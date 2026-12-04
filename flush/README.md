@@ -346,9 +346,9 @@ What the tests establish (each on a fresh tenant and shard):
 
 ### Mutation checks
 
-**D82** (2026-11-28, on a copy of the tree in the scratch area, never in the checkout; each mutant
-against `test/throughput.test.ts`, F8 also `test/flush.test.ts`): see the table in "Mutants of D82"
-below.
+**D82** (2026-12-04, on a copy of the tree in the scratch area, never in the checkout; each mutant
+against `test/throughput.test.ts`, F8 also `test/flush.test.ts`): 8 of 8 killed; see the table in
+"Mutants of D82" below.
 
 `scripts/mutants.mjs` applies one change to the source of a copy of the tree, runs
 `test/flush.test.ts`, and restores the file. **20 of 20 killed** (2026-11-19, on a copy in the
@@ -471,7 +471,18 @@ SHA-256 of 272 KB and the RPC serialisation of 4 MB are in the "rest" line.
 
 ### Mutants of D82
 
-Not run: the mutant run (18 mutants, listed in the PR body draft) was waiting for the machine lock when the work was paused (2026-11-28).
+(2026-12-04, `d82-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each mutant against the test files named, with a module cache of its own; the unmutated files passed first): **8 of 8 killed**.
+
+| Mutant | Killed by (`test/throughput.test.ts` unless named) |
+|---|---|
+| F1 no pipeline (depth 1) | "writes the next segment while the one before it is admitted…" |
+| F2 unbounded lookahead | the same, and "with pipeline 1 it writes one segment at a time…" |
+| F3 no wait for the log | "tells the shard `recorded` in the same run…", "waits no longer than `logWaitMs`…" |
+| F4 the wait ignores its deadline | "waits no longer than `logWaitMs`…" (30 s) |
+| F5 unbounded concurrent runs | "at most `maxConcurrentRuns` at a time…" |
+| F6 a limiter per run | "every R2 request of the invocation shares one limit of six…" |
+| F7 the limiter does not limit | "lets at most `size` calls run at once…", and the shared limit |
+| F8 `recorded` told the committed watermark, not the logged one (with `test/flush.test.ts`) | "waits no longer than `logWaitMs`…" |
 
 ## Contract issues
 

@@ -1,17 +1,20 @@
 # Spike S18: the write side of traces and logs at realistic ingest (D82)
 
-## Paused (2026-11-28, 18:45 UTC: the owner is out of budget)
+## Status (2026-12-04)
 
-- **Done:** D82's code (shard reclaim of recorded payloads, flush pipeline + log wait + concurrent runs
-  under one R2 limit, compaction priced in CPU with a 15 s batch budget), tests (shard 7, flush 9,
-  compact 5, stack 1 new; shard, flush, compact, stack suites green; tsc clean except query's
-  pre-existing missing generated fixtures), the local profile (alternating before/after), D82, the
-  READMEs, DESIGN §4.3/§5.2, UPGRADES §5, the design page source.
-- **Measured on Cloudflare:** this stage run (results below): no stage is left (destroyed 18:30 UTC,
-  inventory unchanged).
-- **Left:** the mutant run (18 mutants on a scratch copy, never started: it waited for the machine
-  lock; the READMEs say "not run"); the stack's gateway suite (`vitest.gateway.config.ts`) not re-run;
-  the PR body (`pr-swrite-body.md` in the scratch area) not written; the adversarial review.
+- **Paused 2026-11-28** (18:45 UTC, the owner out of budget) after the code, the tests, the local
+  profile, D82, the documentation and this stage run; **resumed 2026-12-04**.
+- **Measured on Cloudflare:** this stage run (results below; commit `b34ca10`). No stage is left
+  (destroyed 18:30 UTC 2026-11-28, inventory unchanged). Not re-run on 2026-12-04: the branch already
+  stood on main's head (#10, #11's D77, #12), so merging main changed nothing, and the one change to
+  behaviour since (a tenant's reclaim goes on to every tenant's when its own leaves it refused for the
+  shard's budget) needs a second tenant's recorded payloads on the same shard: S18 had one tenant
+  writing spans and logs, whose own reclaim already gave up every recorded payload there.
+- **Done on 2026-12-04:** D77 checked with D82 (tests in `shard/test/reclaim.test.ts` and
+  `edge/test/atomic.test.ts`); the mutant run, 26 of 26 killed after one test added for the one
+  survivor (C4; tables in the shard, flush and compact READMEs); every affected suite and the stack's
+  gateway suite re-run (the pull request's body says with what results).
+- **Left:** the adversarial review of D82 (`design/REVIEW.md` when it is done).
 
 S10 (`spikes/s10-signals-trial/`) measured on Cloudflare that a tenant's trace buffer filled at about
 2.5 requests a second of 8,200 spans, then refused everything for about 33 s; that flush messages

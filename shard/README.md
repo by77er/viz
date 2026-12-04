@@ -330,7 +330,23 @@ on Cloudflare (S18 ran one tenant).
 
 ### Mutants of D82
 
-Not run yet (paused 2026-11-28); see `spikes/s18-signals-write/README.md`, "Paused".
+(2026-12-04, `d82-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each mutant against the test files named, with a module cache of its own; the unmutated files passed first): **13 of 13 killed** against `test/reclaim.test.ts` (11 tests).
+
+| Mutant | Killed by |
+|---|---|
+| S1 no reclaim before refusing | 9 tests, first "a tenant whose cap is held by recorded payloads is admitted…" |
+| S2 a tenant's cap gives up every tenant's | "never gives up another tenant's payloads for a tenant's own cap", and one more |
+| S3 `retainedBytes` not rebuilt in `load()` | "the retained count is rebuilt from storage after an eviction…" |
+| S4 `recorded()` does not count retained bytes | 10 tests |
+| S5 the reclaim discards unrecorded rows | 9 tests, first "a tenant whose cap is held by recorded payloads…" |
+| S6 the shard-wide reclaim admits without judging again | "for the shard's budget, what is left after giving up every tenant's recorded payloads is judged again" |
+| S7 a tenant's reclaim stops at a shard refusal (the code before 2026-12-04) | "a tenant refused for its cap, then for the shard's budget once its own are given up, gives up other tenants' too" |
+| S8 a tenant's reclaim admits without judging again | 3 tests, first "unrecorded rows still count in full…" |
+| S9 `discardThrough` leaves `retainedBytes` as it was | 9 tests |
+| D1 a `reserve` refused for room still takes a grant (D77) | "a reserve refused after its reclaim stores nothing of the request and holds no room" |
+| D2 room ignores what is granted (D77) | "the room a reclaim frees for a grant is the grant's…" |
+| D3 a live grant is not load (D77) | "the room a reclaim frees for a grant is the grant's…" (the `overload` refusal) |
+| D4 the reclaim runs before the load check | 7 tests, among them "the room a reclaim frees for a grant is the grant's…" (a refusal for load gave up b's payloads) |
 
 ## Rollout (D61)
 
