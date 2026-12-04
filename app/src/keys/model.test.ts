@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest'
+import type { ApiKey } from '../api/keys'
+import { fixedZone } from '../lib/timeInput'
+import { ago, isLastAdmin, isThisTab, listText, masked, mayManage, SCOPE_INFO, stateWords, usedWords, when } from './model'
+
+const NOW = Date.UTC(2026, 11, 4, 14, 10)
+const UTC = fixedZone(0)
+const key = (over: Partial<ApiKey> = {}): ApiKey => ({
+  id: 'k_a',
+  name: 'owner',
+  kind: 'key',
+  scopes: ['admin', 'read'],
+  prefix: 'viz_AAAAAAAAAAAAAAAA',
+  createdAt: Date.UTC(2026, 11, 1, 9, 0),
+  createdBy: { subject: 'key:k_first', kind: 'key', name: 'first admin key' },
+  expiresAt: null,
+  expired: false,
+  disabled: false,
+  rotatedAt: null,
+  previousSecretValidUntil: null,
+  lastUsedAt: null,
+  samples24h: null,
+  ...over,
+})
+
+describe('the last admin key (control guardLastAdmin)', () => {
+  it('is the one enabled, unexpired admin key; another live admin key frees it', () => {
+    const a = key()
+    const reader = key({ id: 'k_r', name: 'grafana', scopes: ['read'] })
+    expect(isLastAdmin(a, [a, reader], NOW)).toBe(true)
+    expect(isLastAdmin(reader, [a, reader], NOW)).toBe(false)
+    const b = key({ id: 'k_b', name: 'second admin' })
+    expect(isLastAdmin(a, [a, b], NOW)).toBe(false)
+  })
+  it('a disabled or expired second admin key does not count; a disabled key is never the last', () => {
+    const a = key()
+    expect(isLastAdmin(a, [a, key({ id: 'k_b', disabled: true })], NOW)).toBe(true)
+    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW - 1 })], NOW)).toBe(true)
+    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 60_000 })], NOW)).toBe(false)
+    expect(isLastAdmin(key({ disabled: true }), [key({ disabled: true })], NOW)).toBe(false)
+  })
+})
+
+describe('words', () => {
+  it('state: enabled, until, the old secret, disabled, expired', () => {
+    expect(stateWords(key(), NOW, UTC).words).toBe('Enabled')
+    expect(stateWords(key({ expiresAt: Date.UTC(2027, 2, 4, 14, 10) }), NOW, UTC).words).toBe('Enabled until 4 Mar 2027 14:10')
+    expect(stateWords(key({ previousSecretValidUntil: NOW + 3_600_000 }), NOW, UTC).words).toBe('Enabled. The old secret works until 15:10')
+    expect(stateWords(key({ disabled: true, expiresAt: NOW - 1 }), NOW, UTC)).toEqual({ state: 'disabled', words: 'Disabled' })
+    expect(stateWords(key({ expiresAt: Date.UTC(2026, 11, 3, 8, 0), expired: true }), NOW, UTC)).toEqual({ state: 'expired', words: 'Expired 3 Dec 08:00' })
+  })
+  it('ages as the system writes them; last use unknown until control reports it', () => {
+    expect(ago(NOW - 2000, NOW)).toBe('just now')
+    expect(ago(NOW - 12_000, NOW)).toBe('12 s ago')
+    expect(ago(NOW - 14 * 60_000, NOW)).toBe('14 min ago')
+    expect(ago(NOW - 3 * 3_600_000, NOW)).toBe('3 h ago')
+    expect(ago(Date.UTC(2026, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 09:30')
+    expect(usedWords(key(), false, NOW)).toBe('Not reported')
+    expect(usedWords(key(), true, NOW)).toBe('Never')
+    expect(when(Date.UTC(2025, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 2025 09:30')
+  })
+  it('a secret is masked to "viz_" and its last four characters', () => {
+    const secret = 'viz_AbCdEfGhIjKlMnOp_0123456789abcdefghij0123456789ABCDEFGH4f2a'
+    expect(masked(secret)).toBe('viz_••••4f2a')
+    expect(masked(secret)).not.toContain('AbCd')
+  })
+  it('every scope control knows has words', () => {
+    expect(SCOPE_INFO.map((s) => s.scope).sort()).toEqual(['admin', 'dashboards:apply', 'dashboards:read', 'dashboards:write', 'monitors:ack', 'monitors:read', 'monitors:write', 'read', 'write'])
+  })
+})
+
+describe('who', () => {
+  it('this tab\'s key is found by its public part, or by whoami\'s subject', () => {
+    const k = key()
+    expect(isThisTab(k, 'viz_AAAAAAAAAAAAAAAA_…', null)).toBe(true)
+    expect(isThisTab(k, 'viz_AAAAAAAAAAAAAAAB_…', null)).toBe(false)
+    expect(isThisTab(k, '', { tenant: 't', subject: 'key:k_a', kind: 'key', name: 'owner', scopes: [] })).toBe(true)
+  })
+  it('only a key with admin may manage keys; an unknown identity is not a no', () => {
+    expect(mayManage(null)).toBeNull()
+    expect(mayManage({ tenant: 't', subject: 's', kind: 'key', name: null, scopes: ['read', 'dashboards:apply'] })).toBe(false)
+    expect(mayManage({ tenant: 't', subject: 's', kind: 'key', name: null, scopes: ['admin'] })).toBe(true)
+  })
+})
+
+describe('the text form', () => {
+  it('says what the table says, and which key is the last admin key', () => {
+    const a = key()
+    const t = listText([a, key({ id: 'k_r', name: 'grafana', scopes: ['read'], prefix: 'viz_R', disabled: true })], 'acme', false, NOW, (k) => k.id === 'k_a', UTC)
+    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. The API does not report when keys were last used yet.')
+    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: admin (manage this tenant), read (read metrics). Enabled. Created 1 Dec 09:00 by first admin key. Last used: not reported. It is the last enabled admin key")
+    expect(t).toContain('grafana (viz_R): a key. Can: read (read metrics). Disabled.')
+  })
+})

@@ -1,7 +1,10 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { useBackendInfo } from './AppShell'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
+
+/** The tenant's keys (src/keys/): a chunk of its own, loaded when Settings opens. */
+const KeysSection = lazy(() => import('../keys/KeysSection'))
 
 const THEMES: [ThemePref, string][] = [
   ['system', 'System'],
@@ -9,7 +12,7 @@ const THEMES: [ThemePref, string][] = [
   ['dark', 'Dark'],
 ]
 
-/** What this browser holds for viz: the key it is signed in with, and the theme. Edited in place; nothing here is a dialog. */
+/** What this browser holds for viz: the key it is signed in with, and the theme; and, for a key with the admin scope, the tenant's keys (their dialogs are the page's only ones). */
 export function SettingsPage() {
   const { session, keyLabel, signOut } = useSession()
   const { pref, setPref } = useTheme()
@@ -108,6 +111,12 @@ export function SettingsPage() {
             </dd>
           </dl>
         </section>
+        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. */}
+        {session.status === 'in' && (
+          <Suspense fallback={null}>
+            <KeysSection />
+          </Suspense>
+        )}
       </div>
     </div>
   )
