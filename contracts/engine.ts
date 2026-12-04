@@ -354,6 +354,14 @@ export interface SignalFilePlan {
    * check before any fetch refuses on it only what the engine would refuse.
    */
   certain?: number
+  /**
+   * ABI 10 (D81), `tqFilePlan('trace_index', …)` only: each chosen row group's `[offset, length]`
+   * and the footer's (everything after the last row group). Any subset of `groups`, read with
+   * `foot` as a sparse file container, is a file the extent calls read (its other groups absent),
+   * so a reader may hand a file larger than a wave over a few groups at a time (`tqExtentAdd`).
+   */
+  groups?: [number, number][]
+  foot?: [number, number]
 }
 
 /** What a TraceQL query reads (`tqPlan`). Nanosecond times as decimal strings. */
