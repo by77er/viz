@@ -331,7 +331,7 @@ export type LokiLabels = string[]
 /** The `data` of `/loki/api/v1/series`: the label sets of the matching streams, sorted. */
 export type LokiSeries = Record<string, string>[]
 
-// ─────────────────── the engine's span and log operations (ABI 6; 7, 8 and 9 additive) ───────────────────
+// ─────────────────── the engine's span and log operations (ABI 6; 7, 8, 9 and 10 additive) ───────────────────
 
 /** How to read one file, from its index fragment: skip it, whole, or these `[offset, length]` byte ranges (footer and row groups). */
 export interface SignalFilePlan {
@@ -448,6 +448,25 @@ export interface SignalEngine {
    * `bound`. `ranges` is absent from an engine before ABI 8 (read the hull).
    */
   tqExtent(indexFiles: Uint8Array[], tailBatches: Uint8Array[], lo: bigint, hi: bigint, traceId?: Uint8Array, budget?: SignalBudget): { traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }
+  /**
+   * ABI 10 (D81, D62 follow-up 2): `tqExtent` with its `trace_index` files handed in waves, so a
+   * search need not hold its bound's `trace_index` at once. `tqExtentNew` reads the tail and keeps
+   * a session in the engine instance; `tqExtentAdd` runs files (whole, or the row groups a plan
+   * read) through pass `pass`: 1, the traces with a piece in `[lo, hi]` and the ids of those with
+   * a piece after it (needs the pieces that end at or after `lo`); 2, those with a piece wholly
+   * before `[lo, hi]` and one after it (the pieces that end before `lo`; left out only when
+   * `after` is 0); 3, the hull, hours and ranges of the traces found (every piece of `bound`; left
+   * out only when `found` is 0). Passes go forward only; moving on runs the tail through the next
+   * pass. `tqExtentEnd` gives what `tqExtent` gives over every file added, the same answer
+   * whatever the order of the files or how they were cut into waves, and ends the session; it is
+   * refused when a pass that had work was not run. An error ends the session; `tqExtentFree` ends
+   * one quietly (call it in `finally`). `budget.maxBytes` bounds what the session holds over all
+   * its calls. An instance keeps at most 64 sessions (past it the oldest is dropped).
+   */
+  tqExtentNew(tailBatches: Uint8Array[], lo: bigint, hi: bigint, traceId?: Uint8Array, budget?: SignalBudget): number
+  tqExtentAdd(handle: number, pass: 1 | 2 | 3, indexFiles: Uint8Array[]): { found: number; after: number; peakBytes: number }
+  tqExtentEnd(handle: number): { traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }
+  tqExtentFree(handle: number): void
   tqSearch(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   tqMetrics(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   /**
