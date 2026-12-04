@@ -4,6 +4,19 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## Resumed 2026-12-04: finishing core functionality (owner: "finish the implementation in parallel; Opus 5.5")
+
+Core = metrics, traces and logs ingested and queryable; dashboards and monitors listed; per-tenant
+limits enforced; retention verified; keys manageable; operator-created tenants. Running now, each
+builder on Opus 5.5:
+1. dashboards and monitors round-4 fixes (dev branch `app/`), then a re-review and a PR listing them;
+2. D82 traces/logs write side (`…-signals-write`): merge main, mutants, PR body;
+3. D81 traces/logs read side (`…-signals-read`): merge main, search in waves, mutants, S17 stage, Grafana;
+4. D83 keys in Settings and a first key that can sign in (`…-keys`, from main).
+Queued after 2 and 3 merge: per-tenant limits enforced (D84), retention and physical deletion verified
+on a stage, switching INGEST_SIGNALS/QUERY_SIGNALS on for `main`, B1 leftovers. Each protocol change
+gets an adversarial review; each UI change an independent design review.
+
 ## Paused 2026-11-28 evening (owner out of budget)
 
 - **Production** (`viz.bitcru.sh`, release 39468db): the API, ingest with D77, and the web UI (Explore,
