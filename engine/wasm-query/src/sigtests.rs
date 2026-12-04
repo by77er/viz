@@ -1133,3 +1133,279 @@ fn d81_measure_trace_by_id_over_an_hour_of_units() {
         }
     }
 }
+
+// ───────────────────────────── D81: extent waves (ABI 10) ─────────────────────────────
+
+/// A small deterministic generator (splitmix64) for the wave cases.
+struct Mix(u64);
+impl Mix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+/// `n` traces of 1 to 4 pieces each, the pieces up to 150 minutes apart, written as 10-minute
+/// flush units (one `trace_index` file each) from `T0 - 180 min` to `T0 + 180 min`, and the span
+/// batch of the last 10 minutes as a tail.
+fn wave_world(seed: u64, n: u64) -> (Vec<viz_storage::SignalFile>, Vec<Vec<u8>>) {
+    let mut m = Mix(seed);
+    let mut by_unit: std::collections::BTreeMap<i64, Vec<([u8; 16], [u8; 8], Option<[u8; 8]>, i64, i64, Vec<(String, String)>)>> = std::collections::BTreeMap::new();
+    for t in 0..n {
+        let id = rid(seed.wrapping_mul(1_000_003) ^ t);
+        let first = T0 - 180 * MIN + m.below(360) as i64 * MIN + m.below(60_000_000_000) as i64;
+        for p in 0..1 + m.below(4) {
+            let s = (first + m.below(150) as i64 * MIN * (p.min(1) as i64)).min(T0 + 180 * MIN - 1);
+            let unit = (s - (T0 - 180 * MIN)).div_euclid(10 * MIN);
+            let mut sid = [0u8; 8];
+            sid[..8].copy_from_slice(&(t * 8 + p + 1).to_be_bytes());
+            by_unit.entry(unit).or_default().push((id, sid, None, s, s + 1 + m.below(5 * MIN as u64) as i64, Vec::new()));
+        }
+    }
+    let last = *by_unit.keys().max().unwrap();
+    let (mut index, mut tails) = (Vec::new(), Vec::new());
+    for (u, rows) in by_unit {
+        if u == last {
+            tails.push(spans_of(&rows));
+        } else {
+            index.extend(span_files(&spans_of(&rows)).1);
+        }
+    }
+    (index, tails)
+}
+
+/// The extent over `files` handed in waves the way the query Worker hands them: per pass, the
+/// row groups its plan chooses (pass 1 the window and after, pass 2 before the window, pass 3
+/// the bound), in a shuffled order, cut into waves of 1 to `most` files.
+fn extent_in_waves(files: &[viz_storage::SignalFile], tails: &[Vec<u8>], window: (i64, i64), bound: (i64, i64), max: u64, m: &mut Mix, most: u64) -> Result<Vec<u8>, String> {
+    let new = W::default().i64(window.0).i64(window.1).u8(0).i64(bound.0).i64(bound.1).u64(max).files(tails);
+    let h = u32::from_le_bytes(run(traces::do_tq_extent_new, new)?[..4].try_into().unwrap());
+    let idx: Vec<Vec<u8>> = files.iter().map(|f| f.index.clone().into_bytes()).collect();
+    let (mut found, mut after) = (0u64, 0u64);
+    for (pass, lo, hi) in [(1u8, window.0, bound.1), (2, bound.0, window.0 - 1), (3, bound.0, bound.1)] {
+        if (pass == 2 && after == 0) || (pass == 3 && found == 0) {
+            continue;
+        }
+        let plans = plans_of(run(traces::do_tq_file_plan, fq(1, None, &[], lo, hi).files(&idx)));
+        let mut read: Vec<Vec<u8>> = files.iter().zip(&plans).filter_map(|(f, p)| as_read(&f.bytes, p)).collect();
+        for i in (1..read.len()).rev() {
+            read.swap(i, m.below(i as u64 + 1) as usize);
+        }
+        // Every pass begins with a call, even when its plan reads nothing: the tail goes through it.
+        let mut waves: Vec<Vec<Vec<u8>>> = vec![Vec::new()];
+        for f in read {
+            if waves.last().unwrap().len() as u64 >= 1 + m.below(most) {
+                waves.push(Vec::new());
+            }
+            waves.last_mut().unwrap().push(f);
+        }
+        for wave in waves {
+            let out = run(traces::do_tq_extent_add, W::default().u32(h).u8(pass).files(&wave))?;
+            found = u64::from_le_bytes(out[..8].try_into().unwrap());
+            after = u64::from_le_bytes(out[8..16].try_into().unwrap());
+        }
+    }
+    run(traces::do_tq_extent_end, W::default().u32(h))
+}
+
+#[test]
+fn d81_extent_in_waves_answers_as_the_extent_of_every_file_at_once() {
+    let mut cases = 0;
+    for seed in 1..=12u64 {
+        let (files, tails) = wave_world(seed, 1500);
+        let whole: Vec<Vec<u8>> = files.iter().map(|f| f.bytes.clone()).collect();
+        let mut m = Mix(seed ^ 0xabc);
+        for (window, margin) in [((T0 - 5 * MIN, T0 + 5 * MIN), 120 * MIN), ((T0 + 160 * MIN, T0 + 180 * MIN), 120 * MIN), ((T0 - 60 * MIN, T0), 30 * MIN), ((T0 - 170 * MIN, T0 - 169 * MIN), 120 * MIN)] {
+            let bound = (window.0 - margin, window.1 + margin);
+            let at_once = run(traces::do_tq_extent, W::default().i64(window.0).i64(window.1).u8(0).i64(bound.0).i64(bound.1).u64(BUDGET).files(&whole).files(&tails)).expect("at once");
+            for most in [1, 3, 40] {
+                let waved = extent_in_waves(&files, &tails, window, bound, BUDGET, &mut m, most).expect("in waves");
+                assert_eq!(String::from_utf8(waved).unwrap(), String::from_utf8(at_once.clone()).unwrap(), "seed {seed} window {window:?} waves of up to {most}");
+                cases += 1;
+            }
+            let e: serde_json::Value = serde_json::from_slice(&at_once).unwrap();
+            assert!(e["traces"].as_u64().unwrap() > 0, "seed {seed}: {e}");
+        }
+    }
+    assert_eq!(cases, 12 * 4 * 3);
+    assert_eq!(traces::extent_sessions(), 0, "every session ended");
+}
+
+#[test]
+fn d81_extent_waves_find_a_trace_that_straddles_the_window_across_waves() {
+    // d: one piece before the window, one after it, in different files (so different waves).
+    let (_, t1) = unit(&[Sp { trace: 0xd, span: 1, parent: 0, name: "d1", from: -30, to: -25 }]);
+    let (_, t2) = unit(&[Sp { trace: 0xd, span: 2, parent: 1, name: "d2", from: 40, to: 45 }]);
+    let (_, t3) = unit(&[Sp { trace: 0xa, span: 3, parent: 0, name: "a", from: 0, to: 1 }]);
+    let window = (T0 - 5 * MIN, T0 + 10 * MIN);
+    let h = |tails: &[Vec<u8>]| u32::from_le_bytes(run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(BOUND.0).i64(BOUND.1).u64(BIG).files(tails)).unwrap()[..4].try_into().unwrap());
+    let add = |h: u32, pass: u8, f: &[Vec<u8>]| run(traces::do_tq_extent_add, W::default().u32(h).u8(pass).files(f)).map(|o| (u64::from_le_bytes(o[..8].try_into().unwrap()), u64::from_le_bytes(o[8..16].try_into().unwrap())));
+    let s = h(&[]);
+    assert_eq!(add(s, 1, &t2).unwrap(), (0, 1));
+    assert_eq!(add(s, 1, &t3).unwrap(), (1, 1));
+    assert_eq!(add(s, 1, &t1).unwrap(), (1, 1));
+    assert_eq!(add(s, 2, &t3).unwrap(), (1, 1));
+    assert_eq!(add(s, 2, &t1).unwrap(), (2, 0));
+    for f in [&t1, &t2, &t3] {
+        add(s, 3, f).unwrap();
+    }
+    let e: serde_json::Value = serde_json::from_slice(&run(traces::do_tq_extent_end, W::default().u32(s)).unwrap()).unwrap();
+    assert_eq!(e, extent(&[t1.clone(), t2.clone(), t3.clone()].concat(), &[], BOUND));
+    assert_eq!(e["traces"], 2);
+    // Its piece after the window in the tail: found the same way.
+    let tail = batch(&[Sp { trace: 0xd, span: 2, parent: 1, name: "d2", from: 40, to: 45 }], &api(), |_| Vec::new());
+    let s = h(&[tail.clone()]);
+    assert_eq!(add(s, 1, &[t1.clone(), t3.clone()].concat()).unwrap(), (1, 1));
+    assert_eq!(add(s, 2, &t1).unwrap(), (2, 0));
+    add(s, 3, &[t1.clone(), t3.clone()].concat()).unwrap();
+    let w: serde_json::Value = serde_json::from_slice(&run(traces::do_tq_extent_end, W::default().u32(s)).unwrap()).unwrap();
+    assert_eq!(w, extent(&[t1.clone(), t3.clone()].concat(), &[tail], BOUND));
+    assert_eq!(w["traces"], 2);
+}
+
+#[test]
+fn d81_an_extent_session_refuses_a_pass_left_out_or_taken_back_and_ends_on_an_error() {
+    let (_, t1) = unit(&[Sp { trace: 0xd, span: 1, parent: 0, name: "d1", from: -30, to: -25 }]);
+    let (_, t2) = unit(&[Sp { trace: 0xd, span: 2, parent: 1, name: "d2", from: 40, to: 45 }]);
+    let window = (T0 - 5 * MIN, T0 + 10 * MIN);
+    let new = || u32::from_le_bytes(run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(BOUND.0).i64(BOUND.1).u64(BIG).files(&[])).unwrap()[..4].try_into().unwrap());
+    let add = |h: u32, pass: u8, f: &[Vec<u8>]| run(traces::do_tq_extent_add, W::default().u32(h).u8(pass).files(f));
+    let end = |h: u32| run(traces::do_tq_extent_end, W::default().u32(h));
+    // A trace after the window waits for pass 2: leaving it out is refused, at pass 3 and at the end.
+    let s = new();
+    add(s, 1, &[t1.clone(), t2.clone()].concat()).unwrap();
+    assert!(add(s, 3, &t1).is_err_and(|m| m.contains("pass 2 left out")));
+    assert!(end(s).is_err_and(|m| m.contains("no extent session")), "an error ends the session");
+    let s = new();
+    add(s, 1, &[t1.clone(), t2.clone()].concat()).unwrap();
+    assert!(end(s).is_err_and(|m| m.contains("pass 2 was not run")));
+    // Found traces wait for pass 3.
+    let s = new();
+    add(s, 1, &[t1.clone(), t2.clone()].concat()).unwrap();
+    add(s, 2, &t1).unwrap();
+    assert!(end(s).is_err_and(|m| m.contains("pass 3 was not run")));
+    // Going back is refused.
+    let s = new();
+    add(s, 2, &t1).unwrap();
+    assert!(add(s, 1, &t1).is_err_and(|m| m.contains("extent pass 1 after pass 2")));
+    // Unknown handles; free is quiet.
+    assert!(add(987_654, 1, &[]).is_err_and(|m| m.contains("no extent session")));
+    run(traces::do_tq_extent_free, W::default().u32(987_654)).unwrap();
+    // A budget too small for the window's traces: refused, and the session is gone.
+    let s = u32::from_le_bytes(run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(BOUND.0).i64(BOUND.1).u64(10).files(&[])).unwrap()[..4].try_into().unwrap());
+    let (_, t3) = unit(&[Sp { trace: 0xa, span: 3, parent: 0, name: "a", from: 0, to: 1 }]);
+    assert_eq!(add(s, 1, &t3), Err("limit max_decoded_bytes".into()));
+    assert!(end(s).is_err_and(|m| m.contains("no extent session")));
+    assert_eq!(traces::extent_sessions(), 0);
+    // At most 64 live: the oldest goes first.
+    let hs: Vec<u32> = (0..70).map(|_| new()).collect();
+    assert_eq!(traces::extent_sessions(), 64);
+    assert!(add(hs[0], 1, &[]).is_err_and(|m| m.contains("no extent session")));
+    assert!(add(hs[69], 1, &[]).is_ok());
+    for h in hs {
+        run(traces::do_tq_extent_free, W::default().u32(h)).unwrap();
+    }
+    assert_eq!(traces::extent_sessions(), 0);
+}
+
+/// Measured here (native release; the bytes are exact and the same in WASM): a one-minute search's
+/// extent at S10's single-span volume (700,000 traces an hour, flush units of 10,500 spans), the
+/// window ending at the data's end ("now": nothing after it) and two hours earlier (two hours of
+/// data after it), with a 2-hour margin: `trace_index` bytes of the bound (read at once, as before
+/// ABI 10), and in waves of at most 16 MiB the bytes, waves and session peak of each pass, the
+/// engine's time both ways, the same answer. Run with
+/// `cargo test --release d81_measure_search -- --ignored --nocapture` (`D81_HOURS`, default 4).
+#[test]
+#[ignore]
+fn d81_measure_search_extent_in_waves() {
+    let hours: i64 = std::env::var("D81_HOURS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let per = 10_500u64;
+    let step = 5_140_000i64; // 700,000 an hour
+    let units = (hours * 3_600_000_000_000 / (per as i64 * step)) as u64 + 1;
+    let mut index: Vec<viz_storage::SignalFile> = Vec::new();
+    for u in 0..units {
+        let rows: Vec<_> = (0..per)
+            .map(|i| {
+                let n = u * per + i;
+                let t = T0 + (n as i64) * step;
+                (rid(n + 1), (n + 1).to_be_bytes(), None, t, t + 2_000_000 + (n % 97) as i64 * 1_000_000, vec![("http.route".to_string(), format!("/api/v1/items/{}", n % 50))])
+            })
+            .collect();
+        index.extend(span_files(&spans_of(&rows)).1);
+    }
+    let end = T0 + (units * per) as i64 * step;
+    let total: usize = index.iter().map(|f| f.bytes.len()).sum();
+    eprintln!("MEASURE {units} units ({} spans, {hours} h), trace_index {total} B ({:.1} B/span)", units * per, total as f64 / (units * per) as f64);
+    let cap = 16u64 << 20;
+    for (name, window) in [("ends now", (end - MIN, end)), ("30 min ago", (end - 30 * MIN - MIN, end - 30 * MIN)), ("2 h ago", (end - 120 * MIN - MIN, end - 120 * MIN))] {
+        let bound = (window.0 - 120 * MIN, window.1 + 120 * MIN);
+        let idx: Vec<Vec<u8>> = index.iter().map(|f| f.index.clone().into_bytes()).collect();
+        let plan_of = |lo: i64, hi: i64| -> Vec<Vec<u8>> {
+            let plans = plans_of(run(traces::do_tq_file_plan, fq(1, None, &[], lo, hi).files(&idx)));
+            index.iter().zip(&plans).filter_map(|(f, p)| as_read(&f.bytes, p)).collect()
+        };
+        let all = plan_of(bound.0, bound.1);
+        let at_bytes: usize = all.iter().map(|f| f.len()).sum();
+        let t0 = std::time::Instant::now();
+        let at_once = run(traces::do_tq_extent, W::default().i64(window.0).i64(window.1).u8(0).i64(bound.0).i64(bound.1).u64(BUDGET).files(&all).files(&[]));
+        let at_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        drop(all);
+        let t0 = std::time::Instant::now();
+        let h = u32::from_le_bytes(run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(bound.0).i64(bound.1).u64(BUDGET).files(&[])).unwrap()[..4].try_into().unwrap());
+        let (mut found, mut after, mut peak_bytes) = (0u64, 0u64, 0u64);
+        let mut report = Vec::new();
+        let mut refused = None;
+        for (pass, lo, hi) in [(1u8, window.0, bound.1), (2, bound.0, window.0 - 1), (3, bound.0, bound.1)] {
+            if (pass == 2 && after == 0) || (pass == 3 && found == 0) {
+                report.push(format!("pass {pass}: not run"));
+                continue;
+            }
+            let files = plan_of(lo, hi);
+            let bytes: usize = files.iter().map(|f| f.len()).sum();
+            let (mut waves, mut wave, mut held) = (0, Vec::new(), 0u64);
+            let mut flush = |wave: &mut Vec<Vec<u8>>| {
+                let out = match run(traces::do_tq_extent_add, W::default().u32(h).u8(pass).files(wave)) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        refused.get_or_insert(e);
+                        wave.clear();
+                        return;
+                    }
+                };
+                found = u64::from_le_bytes(out[..8].try_into().unwrap());
+                after = u64::from_le_bytes(out[8..16].try_into().unwrap());
+                peak_bytes = u64::from_le_bytes(out[16..24].try_into().unwrap());
+                wave.clear();
+            };
+            for f in files {
+                if held + f.len() as u64 > cap && !wave.is_empty() {
+                    flush(&mut wave);
+                    waves += 1;
+                    held = 0;
+                }
+                held += f.len() as u64;
+                wave.push(f);
+            }
+            flush(&mut wave);
+            waves += 1;
+            report.push(format!("pass {pass}: {bytes} B in {waves} waves, found {found}, after {after}"));
+            if refused.is_some() {
+                break;
+            }
+        }
+        let waved = match refused {
+            Some(e) => Err(e),
+            None => run(traces::do_tq_extent_end, W::default().u32(h)),
+        };
+        let w_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(waved, at_once, "{name}");
+        let traces = waved.as_ref().map(|b| serde_json::from_slice::<serde_json::Value>(b).unwrap()["traces"].to_string()).unwrap_or_else(|e| format!("refused ({e}), at once too"));
+        eprintln!("MEASURE {name}: bound's trace_index {at_bytes} B at once ({at_ms:.0} ms); waves {} ({w_ms:.0} ms), session peak {peak_bytes} B; traces {traces}", report.join("; "));
+    }
+}

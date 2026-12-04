@@ -578,6 +578,233 @@ const HOUR_BYTES: u64 = 32;
 const MAX_RANGES: usize = 256;
 const HOUR: i64 = 3_600_000_000_000;
 
+/// What the extent passes hold between `trace_index` files: the call `viz_q_tq_extent` runs one
+/// over all its files at once, and the session calls (`viz_q_tq_extent_new`, `_add`, `_end`; ABI
+/// 10, D81) over files handed in waves, so that a search's `trace_index` need not be held at once
+/// (D62 follow-up 2). Every pass is a set operation over pieces, so the order of the files, and
+/// how they are cut into waves, does not change what it finds; only that every piece of the bound
+/// that a pass needs passes through it.
+pub(crate) struct Extent {
+    lo: i64,
+    hi: i64,
+    id: Option<[u8; 16]>,
+    blo: i64,
+    bhi: i64,
+    mem: Mem,
+    /// The tail's pieces inside the bound, held once for the passes (a tail is at most
+    /// `maxFetchBytes`, and its batches are decoded once rather than once a pass).
+    tail: Vec<([u8; 16], i64, i64)>,
+    /// Pass 1 (by id: the trace has a piece). `found`: a piece overlaps the window; `after`: a
+    /// piece lies wholly after it.
+    found: std::collections::HashSet<[u8; 16]>,
+    after: std::collections::HashSet<[u8; 16]>,
+    /// Pass 2: the traces with a piece wholly before the window and one wholly after it.
+    straddle: Vec<[u8; 16]>,
+    /// The pass the pieces handed in now go through (1, 2 or 3).
+    pass: u8,
+    hull: (i64, i64),
+    hours: BTreeSet<i32>,
+    ranges: Vec<(i64, i64)>,
+}
+
+impl Extent {
+    pub(crate) fn new(lo: i64, hi: i64, id: Option<[u8; 16]>, bound: (i64, i64), max_bytes: u64, tails: &[&[u8]]) -> Res<Extent> {
+        let (blo, bhi) = bound;
+        if blo > bhi {
+            return Err(Fail::Malformed(format!("bound [{blo}, {bhi}] is empty")));
+        }
+        let mut e = Extent {
+            lo,
+            hi,
+            id,
+            blo,
+            bhi,
+            mem: Mem::new(max_bytes),
+            tail: Vec::new(),
+            found: std::collections::HashSet::new(),
+            after: std::collections::HashSet::new(),
+            straddle: Vec::new(),
+            pass: 1,
+            hull: (i64::MAX, i64::MIN),
+            hours: BTreeSet::new(),
+            ranges: Vec::new(),
+        };
+        e.mem.stage = "the unflushed spans it reads";
+        let mut tail = Vec::new();
+        for b in tails {
+            sigfiles::batch_span_times(b, |t, start, end| {
+                if start >= blo && start <= bhi && id.is_none_or(|x| x == t) {
+                    e.mem.charge(PIECE_BYTES)?;
+                    tail.push((t, start, end));
+                }
+                Ok(())
+            })?;
+        }
+        e.tail = tail;
+        e.tail_pass()?;
+        Ok(e)
+    }
+
+    fn in_bound(&self, a: i64, b: i64) -> bool {
+        b >= self.blo && a <= self.bhi
+    }
+
+    fn hour_in(&self, h: i32) -> bool {
+        let start = (h as i64).saturating_mul(HOUR);
+        start.saturating_add(HOUR - 1) >= self.blo && start <= self.bhi
+    }
+
+    /// The tail's pieces through the current pass.
+    fn tail_pass(&mut self) -> Res<()> {
+        let tail = std::mem::take(&mut self.tail);
+        let r = tail.iter().try_for_each(|&(t, a, b)| self.piece(t, a, b, &[a.div_euclid(HOUR) as i32]));
+        self.tail = tail;
+        r
+    }
+
+    /// One piece (a fragment, or a tail span) through the current pass.
+    fn piece(&mut self, t: [u8; 16], a: i64, b: i64, hs: &[i32]) -> Res<()> {
+        if !self.in_bound(a, b) {
+            return Ok(());
+        }
+        match self.pass {
+            1 => {
+                if self.id.is_some_and(|x| x != t) {
+                    return Ok(());
+                }
+                if self.id.is_some() || (b >= self.lo && a <= self.hi) {
+                    if !self.found.contains(&t) {
+                        self.mem.help = WINDOW_HELP;
+                        self.mem.charge_for("the traces of the window", ID_BYTES)?;
+                        self.found.insert(t);
+                    }
+                } else if a > self.hi && !self.after.contains(&t) {
+                    self.mem.help = MARGIN_HELP;
+                    self.mem.charge_for("the ids of the traces in the margin after the window", ID_BYTES)?;
+                    self.after.insert(t);
+                }
+            }
+            2 => {
+                if b < self.lo && !self.found.contains(&t) && self.after.remove(&t) {
+                    self.mem.charge_for("the traces that straddle the window", ID_BYTES)?;
+                    self.straddle.push(t);
+                }
+            }
+            _ => {
+                // Pass 3: hull, hours and ranges of the found traces' pieces, cut to the bound.
+                if !self.found.contains(&t) {
+                    return Ok(());
+                }
+                let (a, b) = (a.max(self.blo), b.min(self.bhi).max(a.max(self.blo)));
+                self.hull = (self.hull.0.min(a), self.hull.1.max(b));
+                for &h in hs {
+                    if self.hour_in(h) && !self.hours.contains(&h) {
+                        self.mem.charge(HOUR_BYTES)?;
+                        self.hours.insert(h);
+                    }
+                }
+                self.mem.charge(RANGE_BYTES)?;
+                self.ranges.push((a, b));
+                if self.ranges.len() >= 8192 {
+                    let before = self.ranges.len();
+                    merge(&mut self.ranges, MAX_RANGES);
+                    self.mem.release(RANGE_BYTES * (before - self.ranges.len()) as u64);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A `trace_index` file (or the row groups of it a plan read) through the current pass.
+    pub(crate) fn file(&mut self, bytes: &[u8]) -> Res<()> {
+        let hours = self.pass == 3;
+        sigfiles::read_trace_extents(bytes, hours, |t, a, b, hs| self.piece(t, a, b, hs))?;
+        Ok(())
+    }
+
+    /// Whether pass 2 has anything to do: some trace has a piece after the window and none in it.
+    pub(crate) fn needs_pass2(&self) -> bool {
+        !self.after.is_empty()
+    }
+
+    /// Whether pass 3 has anything to do: some trace was found.
+    pub(crate) fn needs_pass3(&self) -> bool {
+        !self.found.is_empty() || !self.straddle.is_empty()
+    }
+
+    /// Move on to pass `p` (2 or 3), running the tail's pieces through it. Pass 2 may be left out
+    /// only when it has nothing to do; going back is refused.
+    pub(crate) fn begin(&mut self, p: u8) -> Res<()> {
+        if p < self.pass || p > 3 {
+            return Err(Fail::Malformed(format!("extent pass {p} after pass {}", self.pass)));
+        }
+        while self.pass < p {
+            if self.pass == 1 && p == 3 && self.needs_pass2() {
+                return Err(Fail::Malformed("extent pass 2 left out while traces after the window wait for it".into()));
+            }
+            if self.pass == 2 {
+                self.end_pass2();
+            }
+            self.pass += 1;
+            if self.pass == 2 {
+                self.mem.help = MARGIN_HELP;
+            } else {
+                self.mem.stage = "the ranges of the traces found";
+                self.mem.help = "Narrow the time range.";
+            }
+            self.tail_pass()?;
+        }
+        Ok(())
+    }
+
+    /// The ids after the window are let go; the traces that straddle it are found.
+    fn end_pass2(&mut self) {
+        self.mem.release(ID_BYTES * (self.after.len() + self.straddle.len()) as u64);
+        self.after = std::collections::HashSet::new();
+        for t in std::mem::take(&mut self.straddle) {
+            self.found.insert(t);
+        }
+    }
+
+    /// Counts after the passes so far: traces found (pass 1, and pass 2's once it ends) and ids
+    /// waiting after the window.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        ((self.found.len() + self.straddle.len()) as u64, self.after.len() as u64)
+    }
+
+    pub(crate) fn peak(&self) -> u64 {
+        self.mem.peak
+    }
+
+    /// The answer: refused when a pass that had something to do was not run.
+    pub(crate) fn finish(mut self) -> Res<Vec<u8>> {
+        if self.pass == 1 && self.needs_pass2() {
+            return Err(Fail::Malformed("extent pass 2 was not run while traces after the window wait for it".into()));
+        }
+        if self.pass == 2 {
+            self.end_pass2();
+            self.pass = 3;
+            if !self.found.is_empty() {
+                return Err(Fail::Malformed("extent pass 3 was not run for the traces found".into()));
+            }
+        }
+        if self.pass < 3 && !self.found.is_empty() {
+            return Err(Fail::Malformed("extent pass 3 was not run for the traces found".into()));
+        }
+        let mut ranges = std::mem::take(&mut self.ranges);
+        merge(&mut ranges, MAX_RANGES);
+        let n = self.found.len() as u64;
+        let mut out = serde_json::json!({"traces": n, "hours": self.hours.iter().copied().collect::<Vec<_>>()});
+        if n > 0 && self.hull.0 <= self.hull.1 {
+            // The planner reads spans by start: none of the data starts after the bound.
+            out["lo"] = self.hull.0.to_string().into();
+            out["hi"] = self.hull.1.min(self.bhi).max(self.hull.0).to_string().into();
+            out["ranges"] = ranges.iter().map(|(a, b)| serde_json::json!([a.to_string(), b.to_string()])).collect::<Vec<_>>().into();
+        }
+        Ok(out.to_string().into_bytes())
+    }
+}
+
 /// `viz_q_tq_extent`: the traces whose extent overlaps `[lo, hi]` (or the one trace `id`), from
 /// `trace_index` fragments and the spans of the tail: how many, the hull of their extents, the
 /// `spans` hours that hold them (`contracts/TRACES.md`, `trace_index.hours`), and (ABI 8) the
@@ -592,7 +819,7 @@ const HOUR: i64 = 3_600_000_000_000;
 /// piece overlaps the window, or when it has a piece wholly before the window and one wholly
 /// after it. The call does not hold every trace of the bound (review r2, R2-M3a: an extent per
 /// trace of the window plus 4 h refused a one-minute search at about 10 traces/s). It reads the
-/// pieces in passes, reading only the columns it needs:
+/// pieces in passes ([`Extent`]), reading only the columns it needs:
 ///   1. the ids of the traces with a piece in the window, and of those with a piece after it;
 ///   2. a trace with a piece before the window and one after it, none in it, is found too; the
 ///      ids after the window are let go;
@@ -603,126 +830,108 @@ pub(crate) fn do_tq_extent(mut r: Req<'_>) -> Res<Vec<u8>> {
     let (lo, hi) = (r.i64("lo")?, r.i64("hi")?);
     let id = read_id(&mut r)?;
     let (blo, bhi) = (r.i64("bound_lo")?, r.i64("bound_hi")?);
-    let mut mem = Mem::new(r.u64("max_bytes")?);
+    let max = r.u64("max_bytes")?;
     let index = r.files("trace_index file")?;
     let tails = r.files("tail batch")?;
     r.end()?;
-    if blo > bhi {
-        return Err(Fail::Malformed(format!("bound [{blo}, {bhi}] is empty")));
+    let mut e = Extent::new(lo, hi, id, (blo, bhi), max, &tails)?;
+    for f in &index {
+        e.file(f)?;
     }
-    let hour_in = |h: i32| {
-        let start = (h as i64).saturating_mul(HOUR);
-        start.saturating_add(HOUR - 1) >= blo && start <= bhi
-    };
-    let in_bound = |a: i64, b: i64| b >= blo && a <= bhi;
-    // The tail's pieces inside the bound, held once for the passes (a tail is at most
-    // `maxFetchBytes`, and its batches are decoded once rather than once a pass).
-    mem.stage = "the unflushed spans it reads";
-    let mut tail: Vec<([u8; 16], i64, i64)> = Vec::new();
-    for b in &tails {
-        sigfiles::batch_span_times(b, |t, start, end| {
-            if start >= blo && start <= bhi && id.is_none_or(|x| x == t) {
-                mem.charge(PIECE_BYTES)?;
-                tail.push((t, start, end));
-            }
-            Ok(())
-        })?;
-    }
-    // Pass 1 (by id: the trace has a piece). `found`: a piece overlaps the window; `after`: a
-    // piece lies wholly after it.
-    let mut found: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
-    let mut after: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
-    {
-        let mut pass1 = |t: [u8; 16], a: i64, b: i64, mem: &mut Mem| -> Res<()> {
-            if !in_bound(a, b) || id.is_some_and(|x| x != t) {
-                return Ok(());
-            }
-            if id.is_some() || (b >= lo && a <= hi) {
-                if !found.contains(&t) {
-                    mem.help = WINDOW_HELP;
-                    mem.charge_for("the traces of the window", ID_BYTES)?;
-                    found.insert(t);
-                }
-            } else if a > hi && !after.contains(&t) {
-                mem.help = MARGIN_HELP;
-                mem.charge_for("the ids of the traces in the margin after the window", ID_BYTES)?;
-                after.insert(t);
-            }
-            Ok(())
-        };
+    if e.needs_pass2() {
+        e.begin(2)?;
         for f in &index {
-            sigfiles::read_trace_extents(f, false, |t, a, b, _| pass1(t, a, b, &mut mem))?;
-        }
-        for &(t, a, b) in &tail {
-            pass1(t, a, b, &mut mem)?;
+            e.file(f)?;
         }
     }
-    // Pass 2: a trace with a piece wholly before the window and one wholly after it.
-    if !after.is_empty() {
-        let mut straddle: Vec<[u8; 16]> = Vec::new();
-        mem.help = MARGIN_HELP;
-        let mut pass2 = |t: [u8; 16], a: i64, b: i64, mem: &mut Mem| -> Res<()> {
-            if in_bound(a, b) && b < lo && !found.contains(&t) && after.remove(&t) {
-                mem.charge_for("the traces that straddle the window", ID_BYTES)?;
-                straddle.push(t);
-            }
-            Ok(())
-        };
+    e.begin(3)?;
+    if e.needs_pass3() {
         for f in &index {
-            sigfiles::read_trace_extents(f, false, |t, a, b, _| pass2(t, a, b, &mut mem))?;
-        }
-        for &(t, a, b) in &tail {
-            pass2(t, a, b, &mut mem)?;
-        }
-        mem.release(ID_BYTES * (after.len() + straddle.len()) as u64);
-        drop(after);
-        for t in straddle {
-            found.insert(t);
+            e.file(f)?;
         }
     }
-    // Pass 3: hull, hours and ranges of the found traces' pieces, cut to the bound.
-    mem.stage = "the ranges of the traces found";
-    mem.help = "Narrow the time range.";
-    let (mut hull, mut hours, mut ranges) = ((i64::MAX, i64::MIN), BTreeSet::new(), Vec::new());
-    let mut pass3 = |t: [u8; 16], a: i64, b: i64, hs: &mut dyn Iterator<Item = i32>, mem: &mut Mem| -> Res<()> {
-        if !in_bound(a, b) || !found.contains(&t) {
-            return Ok(());
-        }
-        let (a, b) = (a.max(blo), b.min(bhi).max(a.max(blo)));
-        hull = (hull.0.min(a), hull.1.max(b));
-        for h in hs.filter(|h| hour_in(*h)) {
-            if !hours.contains(&h) {
-                mem.charge(HOUR_BYTES)?;
-                hours.insert(h);
+    e.finish()
+}
+
+thread_local! {
+    /// Extent sessions of queries in flight in this instance (ABI 10): a query hands its
+    /// `trace_index` files in waves between awaits. Dropping the instance drops them.
+    static EXTENTS: std::cell::RefCell<(u32, HashMap<u32, Extent>)> = std::cell::RefCell::new((0, HashMap::new()));
+}
+
+/// At most this many extent sessions live at once in an instance: past it, the oldest
+/// (lowest handle) is dropped, so a caller that never ends or frees its sessions cannot grow the
+/// module without bound (its session's next call is then refused as unknown).
+const MAX_EXTENTS: usize = 64;
+
+/// `viz_q_tq_extent_new` (ABI 10): as `viz_q_tq_extent` without the `trace_index` files; the tail
+/// is read and run through pass 1. Returns `u32 handle`.
+pub(crate) fn do_tq_extent_new(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let (lo, hi) = (r.i64("lo")?, r.i64("hi")?);
+    let id = read_id(&mut r)?;
+    let (blo, bhi) = (r.i64("bound_lo")?, r.i64("bound_hi")?);
+    let max = r.u64("max_bytes")?;
+    let tails = r.files("tail batch")?;
+    r.end()?;
+    let e = Extent::new(lo, hi, id, (blo, bhi), max, &tails)?;
+    Ok(EXTENTS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.1.len() >= MAX_EXTENTS {
+            if let Some(&oldest) = s.1.keys().min() {
+                s.1.remove(&oldest);
             }
         }
-        mem.charge(RANGE_BYTES)?;
-        ranges.push((a, b));
-        if ranges.len() >= 8192 {
-            let before = ranges.len();
-            merge(&mut ranges, MAX_RANGES);
-            mem.release(RANGE_BYTES * (before - ranges.len()) as u64);
-        }
-        Ok(())
-    };
-    if !found.is_empty() {
-        for f in &index {
-            sigfiles::read_trace_extents(f, true, |t, a, b, hs| pass3(t, a, b, &mut hs.iter().copied(), &mut mem))?;
-        }
-        for &(t, a, b) in &tail {
-            pass3(t, a, b, &mut std::iter::once(a.div_euclid(HOUR) as i32), &mut mem)?;
-        }
+        s.0 = s.0.wrapping_add(1).max(1);
+        let h = s.0;
+        s.1.insert(h, e);
+        h
+    })
+    .to_le_bytes()
+    .to_vec())
+}
+
+/// `viz_q_tq_extent_add` (ABI 10): `u32 handle, u8 pass, u32 n, str*` (`trace_index` files, or the
+/// row groups of them a plan read) through pass `pass` (1, 2 or 3; moving on runs the tail through
+/// the next pass). Returns `u64 found, u64 after, u64 peak` (bytes charged at most so far). An
+/// error ends the session.
+pub(crate) fn do_tq_extent_add(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    let pass = r.u8("pass")?;
+    let files = r.files("trace_index file")?;
+    r.end()?;
+    let mut e = EXTENTS.with(|s| s.borrow_mut().1.remove(&h)).ok_or_else(|| Fail::Malformed(format!("no extent session {h}")))?;
+    e.begin(pass)?;
+    for f in &files {
+        e.file(f)?;
     }
-    merge(&mut ranges, MAX_RANGES);
-    let n = found.len() as u64;
-    let mut out = serde_json::json!({"traces": n, "hours": hours.into_iter().collect::<Vec<_>>()});
-    if n > 0 && hull.0 <= hull.1 {
-        // The planner reads spans by start: none of the data starts after the bound.
-        out["lo"] = hull.0.to_string().into();
-        out["hi"] = hull.1.min(bhi).max(hull.0).to_string().into();
-        out["ranges"] = ranges.iter().map(|(a, b)| serde_json::json!([a.to_string(), b.to_string()])).collect::<Vec<_>>().into();
-    }
-    Ok(out.to_string().into_bytes())
+    let (found, after) = e.counts();
+    let mut out = Vec::with_capacity(24);
+    out.extend_from_slice(&found.to_le_bytes());
+    out.extend_from_slice(&after.to_le_bytes());
+    out.extend_from_slice(&e.peak().to_le_bytes());
+    EXTENTS.with(|s| s.borrow_mut().1.insert(h, e));
+    Ok(out)
+}
+
+/// `viz_q_tq_extent_end` (ABI 10): `u32 handle`; `viz_q_tq_extent`'s answer. The session ends.
+pub(crate) fn do_tq_extent_end(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    r.end()?;
+    let e = EXTENTS.with(|s| s.borrow_mut().1.remove(&h)).ok_or_else(|| Fail::Malformed(format!("no extent session {h}")))?;
+    e.finish()
+}
+
+/// `viz_q_tq_extent_free` (ABI 10): `u32 handle`; ends a session (no error if it is gone).
+pub(crate) fn do_tq_extent_free(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    r.end()?;
+    EXTENTS.with(|s| s.borrow_mut().1.remove(&h));
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+pub(crate) fn extent_sessions() -> usize {
+    EXTENTS.with(|s| s.borrow().1.len())
 }
 
 /// What a refusal while the window's traces are held advises.

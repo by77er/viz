@@ -21,7 +21,7 @@
  */
 import type { LogReadPlan, Matcher, PromMatrix, PromScalar, PromString, PromVector, ScanInput, SeriesData, SignalBudget, SignalEngine, SignalFilePlan, TraceReadPlan } from '../../../contracts/engine'
 
-export const ABI_VERSION = 9
+export const ABI_VERSION = 10
 
 /** Bounds on one query (`engine/query` `Limits`, plus the step cap of `viz-promql`). */
 export interface QueryLimits {
@@ -226,7 +226,7 @@ export type { SignalBudget }
 /** The default of `SignalBudget.maxBytes` (query/src/config.ts `maxDecodedBytes` sets the Worker's). */
 export const DEFAULT_SIGNAL_BYTES = 32 << 20
 
-/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`; ABI 9 added `tqProbe` and `bloom` to `tqFilePlan`'s plans). */
+/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`; ABI 9 added `tqProbe` and `bloom` to `tqFilePlan`'s plans; ABI 10 the extent session, `tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`). */
 export interface QueryEngine extends SignalEngine {
   /** What to fetch before evaluating: merged, clamped ranges. `startMs === endMs` plans an instant query. */
   plan(promql: string, startMs: number, endMs: number, stepMs: number, limits?: QueryLimits): FetchRange[]
@@ -353,6 +353,10 @@ type Op =
   | 'viz_q_tq_file_plan'
   | 'viz_q_tq_probe'
   | 'viz_q_tq_extent'
+  | 'viz_q_tq_extent_new'
+  | 'viz_q_tq_extent_add'
+  | 'viz_q_tq_extent_end'
+  | 'viz_q_tq_extent_free'
   | 'viz_q_tq_search'
   | 'viz_q_tq_metrics'
   | 'viz_q_tq_trace'
@@ -683,6 +687,19 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     return req
   }
 
+  /** Extent sessions by the binding's handle: the instance each lives in and its handle there. */
+  const extents = new Map<number, { w: Module; h: number }>()
+  let extentCount = 0
+  const extentOf = (handle: number): { w: Module; h: number } => {
+    const s = extents.get(handle)
+    if (!s) throw new QueryError('internal', `engine: no extent session ${handle}`)
+    if (s.w !== x) {
+      extents.delete(handle)
+      throw new QueryError('internal', 'engine: the extent session was lost (the engine instance was replaced after an error); retry the query')
+    }
+    return s
+  }
+
   const signals: Pick<QueryEngine, keyof SignalEngine> = {
     tqPlan: (kind, query, startNs, endNs, stepNs) => {
       const k = kind === 'search' ? 0 : kind === 'range' ? 1 : 2
@@ -695,6 +712,40 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     },
     tqExtent: (indexFiles, tailBatches, lo, hi, id, budget) =>
       call('viz_q_tq_extent', maxBytes(bound(traceId(new Request().i64(nanos('lo', lo)).i64(nanos('hi', hi)), id), budget), budget).files(indexFiles).files(tailBatches), json<{ traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }>),
+    // ABI 10 (D81): the extent passes over `trace_index` files handed in waves. A handle names
+    // the instance its session lives in: after an instance is replaced (a trap), the session is
+    // gone, and a new instance's session of the same engine number is another query's.
+    tqExtentNew: (tailBatches, lo, hi, id, budget) => {
+      const req = maxBytes(bound(traceId(new Request().i64(nanos('lo', lo)).i64(nanos('hi', hi)), id), budget), budget).files(tailBatches)
+      const h = call('viz_q_tq_extent_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
+      const handle = ++extentCount
+      extents.set(handle, { w: x!, h })
+      return handle
+    },
+    tqExtentAdd: (handle, pass, indexFiles) => {
+      const s = extentOf(handle)
+      if (pass !== 1 && pass !== 2 && pass !== 3) throw new RangeError('engine: an extent pass is 1, 2 or 3')
+      try {
+        return call('viz_q_tq_extent_add', new Request().count('handle', s.h).u8(pass).files(indexFiles), (payload) => {
+          const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
+          return { found: u64At(dv, 0), after: u64At(dv, 8), peakBytes: u64At(dv, 16) }
+        })
+      } catch (e) {
+        // The engine ended the session.
+        extents.delete(handle)
+        throw e
+      }
+    },
+    tqExtentEnd: (handle) => {
+      const s = extentOf(handle)
+      extents.delete(handle)
+      return call('viz_q_tq_extent_end', new Request().count('handle', s.h), json<{ traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }>)
+    },
+    tqExtentFree: (handle) => {
+      const s = extents.get(handle)
+      extents.delete(handle)
+      if (s && s.w === x) call('viz_q_tq_extent_free', new Request().count('handle', s.h), () => undefined)
+    },
     tqSearch: (files, tails, query, q, budget) =>
       call('viz_q_tq_search', spanBudget(new Request(), q.maxSpans, budget).count('limit', q.limit).count('spss', q.spss).i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).str(query).files(files).files(tails), counted),
     tqMetrics: (files, tails, query, q, budget) =>
