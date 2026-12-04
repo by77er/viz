@@ -171,7 +171,9 @@ S18 compared the model with Cloudflare's CPU (`spikes/s18-signals-write/README.m
 
 **Verified** (local workerd): `test/budget.test.ts` (1 test, the budget shared over a batch of three
 tenants); the whole suite, 11 files, 50 passed and 1 skipped (2026-11-28, `--fsModuleCachePath` of this
-tree's own), with the flush consumer's new defaults in every queue test. Mutant M1 ("budget not
+tree's own), with the flush consumer's new defaults in every queue test. Again on 2026-12-04 at the
+branch's head: 12 files, 51 passed and 1 skipped, and the gateway suite (`vitest.gateway.config.ts`,
+not re-run on 2026-11-28) 4 of 4. Mutant M1 ("budget not
 shared") is killed by it (`compact/README.md`, "Mutants of D82").
 
 ## Not implemented
