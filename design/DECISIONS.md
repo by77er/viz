@@ -4956,3 +4956,50 @@ re-examined in their re-review.
 | The controls follow `whoami`'s scopes; the API's 403 also disables them | Always enabled, the API refuses | The task: say why before the press; never send a write the key cannot make | Scopes can change under a session often |
 | The undo is offered by the API's `undoUntil` on an estimated API clock | A local 60 s timer | The window is the API's; a constant would drift from it | The API answers with the time left |
 | No optimistic change: the write's answer is shown, then the monitor is re-read; older reads are dropped | Optimistic update; TanStack Query's cache | A write someone else will see is said only when the API has said it; one mechanism for superseded reads that the tests can break | Writes become slow enough to need an optimistic state |
+
+## D83. The key bootstrap hands over is an owner key that signs in to the web app: made with the first key, which is then removed
+
+Entered 2026-12-04, from spike S16's finding S16-1 (`spikes/s16-app-stage/README.md`): the key
+`deploy/bootstrap.mjs` printed had the `admin` scope only, and the web app signs in only with a key
+that has `read` (the query API checks it literally; `admin` is not `read`), so the person who had
+just deployed viz could not open it without first making a second key through the API.
+
+**Decision.** After the gateway's one-time bootstrap route has made the tenant's first key
+(`Tenant.provision`: `admin`, named "first admin key", unchanged), `bootstrap.mjs` uses it once to
+create the key it hands over, **"owner"**, with `admin`, `read`, `dashboards:read`, `monitors:read`
+and `monitors:ack`; deletes the first key with the owner key (`confirmName`, as control requires;
+the last-admin rule holds because the owner key is an admin key); and asks `whoami` with the owner
+key, printing the scopes the API holds rather than any it was told. The first key exists only in
+the bootstrap process for those three calls and is never shown. If the owner key cannot be made,
+the first key is printed as before and the operator is told it cannot sign in; if the first key
+cannot be deleted, the owner key is printed and the operator is told to delete the other in
+Settings. Code: `deploy/lib/owner.mjs`; tests: `deploy/gateway/test/owner.test.ts` (against
+control's real `Tenant` and HTTP surface) and `deploy/test/owner.test.mjs` (lag, refusals, no
+answer). Existing tenants are unaffected: nothing is migrated, and bootstrap still refuses a
+tenant that has keys (409).
+
+**Alternatives.**
+- *`Tenant.provision` makes the owner key itself* (its scopes default to the five). One place, one
+  audit entry, no delete. Not taken now, for two reasons: the gateway's bootstrap route reports
+  `scopes: ["admin"]` as a constant, and the gateway's code is part of the serving fingerprint
+  the stage vouched for (`deploy/records/app-stage-evidence.json`, `90565874…`), so correcting that
+  answer would invalidate the evidence; and `provision` is the first key of every test tenant in
+  control, mcp and ruler, whose tests use it as the admin-only key.
+- *Bootstrap also makes a separate `web` key* (read, dashboards:read, monitors:read, monitors:ack)
+  and keeps the admin-only key. Two secrets to hand over, and the one that signs in cannot manage
+  keys, so the new Keys section of Settings would be unreachable from the app for the person who
+  deployed it.
+- *The app accepts `admin` as a sign-in.* The app could get in, but every query would be refused:
+  the query API checks `read` literally.
+- *Only document the extra step* (S16's third option). Leaves the first-run path broken.
+
+**Why.** The person who deploys viz is its first administrator and its first reader; one key that
+both signs in and manages keys gets them from bootstrap to the app to Settings, where narrower
+keys are made. The cost is an admin key held in a browser tab (`sessionStorage`, the tab's life,
+D79): Settings' Keys section is where a daily key without `admin` is made, and the owner key can
+then be kept offline.
+
+**Would change if** the gateway is next released with new stage evidence (then `provision` makes
+the owner key and the gateway reports its scopes, and `owner.mjs` goes); people sign in as users
+(`kind: 'user'`), not with keys; or the owner's scopes should include writing data (`write`) or
+changing monitors (`monitors:write`), which the app does not do today.

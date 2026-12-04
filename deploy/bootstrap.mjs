@@ -12,7 +12,10 @@
 //    Tenant.provision for the tenant named in the secret, which refuses a tenant that already
 //    has a key.
 // 3. Deletes the secret (always, also on failure) and checks that it is gone.
-// 4. Prints the admin key ONCE to this terminal (stdout), or writes it to --key-file (mode
+// 4. With that first key (admin only, which cannot sign in to the web app), makes the key the
+//    operator keeps: "owner", with admin, read, dashboards:read, monitors:read and monitors:ack,
+//    and removes the first key, which nobody has seen (D83; lib/owner.mjs).
+// 5. Prints the owner key ONCE to this terminal (stdout), or writes it to --key-file (mode
 //    0600) instead. With --smoke-key-file it also creates a key with the write and read
 //    scopes named "smoke" (for SMOKE_KEY) and writes it there; that one is never printed.
 import { randomBytes, createHash } from 'node:crypto'
@@ -21,6 +24,7 @@ import { pathToFileURL } from 'node:url'
 import { deleteSecret, listSecrets } from './lib/cf.mjs'
 import { checkStage, log, parseArgs } from './lib/common.mjs'
 import { wrangler } from './lib/wrangler.mjs'
+import { makeOwnerKey } from './lib/owner.mjs'
 import { loadManifest } from './release.mjs'
 import { publicUrl } from './smoke.mjs'
 
@@ -81,13 +85,19 @@ export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }) {
   }
   if (result.status === 409) throw new Error(`tenant ${tenant} already has keys: nothing was created. Create further keys through /api/v1/control/keys.`)
   if (result.status !== 201 || !result.body?.key) throw new Error(`bootstrap failed: ${result.status} ${JSON.stringify(result.body ?? result.error ?? '')}`)
-  const admin = result.body.key
+  // D83: the first key has the admin scope only and cannot sign in to the web app. Make the
+  // owner key with it, and remove it.
+  const owner = await makeOwnerKey({ base, firstKey: result.body.key, firstKeyId: result.body.keyId })
+  for (const note of owner.notes) log(`bootstrap: ${note}`)
+  const admin = owner.key
+  const what = `${owner.key === result.body.key ? 'first admin key' : 'owner key'} for ${tenant} (scopes ${owner.scopes.join(', ')})`
 
   if (keyFile) {
     writeFileSync(keyFile, admin + '\n', { mode: 0o600 })
-    log(`bootstrap: admin key for ${tenant} written to ${keyFile} (mode 0600)`)
+    log(`bootstrap: ${what} written to ${keyFile} (mode 0600)`)
   } else {
-    log(`bootstrap: the first admin key of tenant ${tenant}, shown once (store it now; it cannot be shown again):`)
+    const use = owner.scopes.includes('read') ? ' It signs in to the web app, where Settings manages the tenant\'s keys.' : ''
+    log(`bootstrap: the ${what}, shown once (store it now; it cannot be shown again).${use}`)
     console.log(admin)
   }
 
@@ -110,7 +120,7 @@ export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }) {
     writeFileSync(smokeKeyFile, body.secret + '\n', { mode: 0o600 })
     log(`bootstrap: key "smoke" (write, read) written to ${smokeKeyFile} (mode 0600)`)
   }
-  return { tenant, keyId: result.body.keyId }
+  return { tenant, keyId: owner.keyId, scopes: owner.scopes, removedFirst: owner.removedFirst }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

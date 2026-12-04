@@ -20,7 +20,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Writes `generated/<target>/smoke.json` |
 | `gateway/src/api-roots.json` | The API's part of the path space (`/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`): the gateway routes nothing outside it and serves no document inside it, and `lib/app.mjs` reads the same file to refuse a `serve.json` that puts a file there |
 | `records/app-stage-evidence.json`, `scripts/app-stage-evidence.mjs` | The record that a stage went before the first production release with the web app, and the script that writes a stage's entry from what its deploy left in `generated/` ("A stage before production"). The file does not exist until a stage has been deployed |
-| `bootstrap.mjs` | A tenant's first API key, through a one-time token |
+| `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
 | `load.mjs` | Steady write and read load with a cutover report (used by the trial) |
 | `gateway/` | `viz-gateway`, the Worker on `viz.bitcru.sh` and `vis.bitcru.sh` (D75), and its tests |
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
@@ -1290,13 +1290,17 @@ that happens, dispatch it again.
    in `deploy/`:
    ```
    node deploy/configure.mjs --ids-optional > /dev/null     # the manifest names the gateway
-   node deploy/bootstrap.mjs --tenant <tenant-id>            # prints the admin key once
+   node deploy/bootstrap.mjs --tenant <tenant-id>            # prints the owner key once
    ```
-   The first key has the `admin` scope only: it manages the tenant through
-   `/api/v1/control/…` but cannot send or read data (edge and query require the `write` and
-   `read` scopes literally). To also make a data key: add `--smoke-key-file ./smoke.key` (a
-   key named `smoke` with the `write` and `read` scopes, written with mode 0600, never
-   printed); other keys are made with `POST /api/v1/control/keys`.
+   The key printed is the tenant's **owner key** (D83): `admin`, `read`, `dashboards:read`,
+   `monitors:read` and `monitors:ack`. It signs in to the web app, whose Settings page manages
+   the tenant's keys, and it manages the tenant through `/api/v1/control/…`; it cannot send data
+   (edge requires `write` literally). Bootstrap makes it with the tenant's first key (`admin`
+   only, as `Tenant.provision` makes it), then deletes that first key, which is never shown;
+   what it could not do is said in its log (`lib/owner.mjs`). To also make a data key: add
+   `--smoke-key-file ./smoke.key` (a key named `smoke` with the `write` and `read` scopes,
+   written with mode 0600, never printed); other keys are made in Settings or with
+   `POST /api/v1/control/keys`.
 4. **Optional `SMOKE_KEY`**: store that key as the repository secret `SMOKE_KEY` and delete
    the file. From then on every deploy writes and reads real samples (under
    `viz_smoke_samples{run=<uuid>}` of that tenant).
@@ -1317,6 +1321,16 @@ deletes the secret (also when anything failed) and checks it is gone; with no se
 is the ordinary 404. The token never appears on a command line or in a log, and only its hash
 is stored. A version created while the secret existed would carry it, but it expires after 10
 minutes regardless.
+
+The route's key is `provision`'s first key, which has the `admin` scope only and so cannot sign in
+to the web app (spike S16, S16-1). With it, `bootstrap.mjs` creates the key it hands over, `owner`
+(`admin`, `read`, `dashboards:read`, `monitors:read`, `monitors:ack`), deletes the first key with
+the owner key (`confirmName`), and prints the scopes `whoami` reports for the owner key (D83,
+`lib/owner.mjs`). The route's own answer still says `scopes: ["admin"]`, which is true of the
+first key: the gateway is not changed, because its code is part of the serving fingerprint the
+stage vouched for. A 401 while KV has not yet seen a new key is asked again for up to 90 s. If the
+owner key cannot be made, the first key is printed with a line that says it cannot sign in; if the
+first key cannot be deleted, the log says to delete it in Settings.
 
 ## The first release over the 2026-11-19 production
 
