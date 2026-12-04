@@ -1,0 +1,376 @@
+/**
+ * control's key routes (control/README.md, "Keys (screen 8)"; control/src/ops-keys.ts), as control
+ * answers them, over keys kept in memory. THIS IS A MOCK. The keys it knows are the mock's own
+ * (the `--require-token` family of mock/server.ts, each a key here) and those created through it,
+ * which then authenticate like any other: a key made here signs in, a disabled one is refused.
+ *
+ *   GET    /api/v1/control/keys[?limit=&cursor=]     { items, next, usage }
+ *   GET    /api/v1/control/keys/{id}                 { key }
+ *   POST   /api/v1/control/keys                      201 { key, secret, shownOnce, kv }
+ *   POST   /api/v1/control/keys/{id}/disable|enable  { key, kv }
+ *   POST   /api/v1/control/keys/{id}/rotate          { key, secret, shownOnce, overlapSeconds, kv }
+ *   DELETE /api/v1/control/keys/{id}                 { deleted, kv }   (needs confirmName)
+ *
+ * Statuses, problem codes and words are control's, in its order of checks: the route (404, 405),
+ * the key (401), a tenant in the query or body (400), the body (415, 400 bad-json), the scope
+ * (403 missing-scope: these routes need `admin`), then the operation's own (422 invalid with its
+ * field, 404 not-found, 409 name-taken, too-many-keys, last-admin-key). `e2e/contract.cjs` sends
+ * the same requests to control on the local stack and compares the answers.
+ *
+ * Test hooks (`GET /__mock/keys?…`, not control's): `seed=<n>` adds n keys of varied scopes and
+ * states, `reset=1` drops every key created or seeded, `fail=<kind>&count=<n>&op=list|write`
+ * makes the next n requests of that kind fail (`gateway`: deploy/gateway's 502 when control does
+ * not answer; `busy`: control's 503 schema-too-new with Retry-After), `disable=<name>` disables a
+ * key behind the page's back (as another admin would), `drop=<name>` deletes one so, `delay=<ms>`
+ * delays every keys answer.
+ */
+import { createHash, randomBytes } from 'node:crypto'
+import type { MockResponse } from './handler'
+
+export const KEYS_PATH = '/api/v1/control/keys'
+export const KEYS_MOCK_PATH = '/__mock/keys'
+
+/** control's scopes (control/src/routes.ts SCOPES), in its order. */
+export const SCOPES = ['admin', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'write', 'read', 'monitors:read', 'monitors:write', 'monitors:ack'] as const
+/** The owner key's scopes (D83, deploy/lib/owner.mjs). */
+export const OWNER_SCOPES = ['admin', 'read', 'dashboards:read', 'monitors:read', 'monitors:ack']
+const MAX_KEYS = 200
+const MAX_OVERLAP_S = 7 * 86_400
+const MIN_EXPIRY_MS = 5 * 60_000
+const DAY_MS = 86_400_000
+
+interface Actor {
+  subject: string
+  kind: 'user' | 'agent' | 'key' | 'system'
+  name: string | null
+}
+interface Secret {
+  keyId: string
+  token: string
+  validUntil: number | null
+}
+export interface MockKey {
+  id: string
+  name: string
+  kind: 'key' | 'agent'
+  scopes: string[]
+  keyId: string
+  secrets: Secret[]
+  createdAt: number
+  createdBy: Actor
+  expiresAt: number | null
+  disabled: boolean
+  rotatedAt: number | null
+  lastUsedAt: number | null
+  samples: number | null
+}
+
+const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+const randomId = (n: number): string => [...randomBytes(n)].map((b) => B62[b % 62]).join('')
+const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString())
+
+const problem = (status: number, code: string, title: string, detail: string, fix: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}): MockResponse => ({
+  status,
+  body: { type: `https://viz.bitcru.sh/problems/${code}`, title, status, code, detail, fix, ...extra },
+  headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', ...headers },
+})
+const invalid = (detail: string, fix: string, extra: Record<string, unknown> = {}) => problem(422, 'invalid', 'Not valid', detail, fix, extra)
+const notFound = () => problem(404, 'not-found', 'Not found', 'No such key.', 'List the keys you can see and use an id from that list. Ids from another tenant never resolve.')
+const ok = (status: number, body: unknown): MockResponse => ({ status, body, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } })
+
+/** Thrown inside an operation: answered as it is. */
+class Refusal {
+  constructor(readonly response: MockResponse) {}
+}
+
+export interface SeedKey {
+  token: string
+  name: string
+  scopes: string[]
+}
+
+/** The keys of the mock's one tenant. `now` is milliseconds. */
+export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]; now?: () => number }) {
+  const keys = new Map<string, MockKey>()
+  let failure: { kind: string; op: string; left: number } = { kind: '', op: '', left: 0 }
+  let delayMs = 0
+  const SYSTEM: Actor = { subject: 'system:provision', kind: 'system', name: null }
+  // The mock's own keys: created "before" anything made through it, a minute apart, by the system.
+  const base = Date.UTC(2026, 10, 2, 9, 0)
+  function seed(): void {
+    seeds.forEach((s, i) => {
+      const keyId = /^viz_([A-Za-z0-9]+)_/.exec(s.token)?.[1] ?? createHash('sha256').update(s.token).digest('hex').slice(0, 16)
+      const id = `k_mock${createHash('sha256').update(s.name).digest('hex').slice(0, 18)}`
+      keys.set(id, { id, name: s.name, kind: 'key', scopes: [...s.scopes], keyId, secrets: [{ keyId, token: s.token, validUntil: null }], createdAt: base + i * 60_000, createdBy: SYSTEM, expiresAt: null, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null })
+    })
+  }
+  seed()
+
+  /** The key a token is, if it is live: enabled, not expired, its secret within its overlap. */
+  function resolve(token: string | undefined): MockKey | null {
+    if (!token) return null
+    const t = now()
+    for (const k of keys.values()) {
+      const s = k.secrets.find((x) => x.token === token)
+      if (!s) continue
+      if (k.disabled || (k.expiresAt !== null && k.expiresAt <= t) || (s.validUntil !== null && s.validUntil <= t)) return null
+      return k
+    }
+    return null
+  }
+
+  function view(k: MockKey): Record<string, unknown> {
+    const t = now()
+    const previous = k.secrets.filter((s) => s.validUntil !== null && s.validUntil > t).reduce<number | null>((m, s) => Math.max(m ?? 0, s.validUntil!), null)
+    return {
+      id: k.id,
+      name: k.name,
+      kind: k.kind,
+      scopes: [...k.scopes],
+      prefix: `viz_${k.keyId}`,
+      createdAt: iso(k.createdAt),
+      createdBy: k.createdBy,
+      expiresAt: iso(k.expiresAt),
+      expired: k.expiresAt !== null && k.expiresAt <= t,
+      disabled: k.disabled,
+      rotatedAt: iso(k.rotatedAt),
+      previousSecretValidUntil: iso(previous),
+      lastUsedAt: iso(k.lastUsedAt),
+      samples24h: k.lastUsedAt === null ? null : (k.samples ?? 0),
+    }
+  }
+
+  const ordered = (): MockKey[] => [...keys.values()].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+
+  function load(id: string): MockKey {
+    const k = keys.get(id)
+    if (!k) throw new Refusal(notFound())
+    return k
+  }
+
+  function fields(body: unknown, allowed: string[]): Record<string, unknown> {
+    if (body === undefined || body === null) return {}
+    if (typeof body !== 'object' || Array.isArray(body)) throw new Refusal(invalid('The request body must be a JSON object.', 'Send a JSON object.'))
+    for (const k of Object.keys(body)) if (!allowed.includes(k)) throw new Refusal(invalid(`Unknown field "${k}" in the request body.`, `Allowed fields: ${allowed.join(', ')}.`, { field: k }))
+    return body as Record<string, unknown>
+  }
+
+  function guardLastAdmin(k: MockKey, verb: string): void {
+    if (!k.scopes.includes('admin') || k.disabled) return
+    const t = now()
+    const others = [...keys.values()].filter((o) => o.id !== k.id && !o.disabled && (o.expiresAt === null || o.expiresAt > t) && o.scopes.includes('admin'))
+    if (others.length === 0) throw new Refusal(problem(409, 'last-admin-key', 'Conflict', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards.`, 'Create another admin key first, then retry.'))
+  }
+  function guardGrant(k: MockKey, verb: string): void {
+    if (!k.name.startsWith('oauth:')) return
+    const grant = k.name.slice('oauth:'.length)
+    throw new Refusal(problem(409, 'grant-key', 'Conflict', `This key belongs to the OAuth grant ${grant}; it cannot be ${verb} on its own.`, `Revoke the grant instead: POST /api/v1/control/oauth/grants/${grant}/revoke. To suspend it, disable the key.`, { grant }))
+  }
+
+  function list(u: URL): MockResponse {
+    const raw = u.searchParams.get('limit')
+    const n = raw === null ? 50 : Number(raw)
+    if (!Number.isInteger(n) || n < 1 || n > 200) return problem(400, 'bad-limit', 'Bad request', '"limit" must be an integer from 1 to 200.', 'Use a limit from 1 to 200, and follow "next" for more.')
+    const cursor = u.searchParams.get('cursor')
+    let after: [number, string] | null = null
+    if (cursor) {
+      try {
+        const v = JSON.parse(Buffer.from(cursor.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')) as unknown
+        if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'number' || typeof v[1] !== 'string') throw new Error('shape')
+        after = [v[0], v[1]]
+      } catch {
+        return problem(400, 'bad-cursor', 'Bad request', 'The cursor is not one this API issued.', 'Start again without a cursor; use only the "next" value of the previous page.')
+      }
+    }
+    const rows = ordered().filter((k) => !after || k.createdAt > after[0] || (k.createdAt === after[0] && k.id > after[1]))
+    const page = rows.slice(0, n)
+    const last = page[page.length - 1]
+    const next = rows.length > n && last ? Buffer.from(JSON.stringify([last.createdAt, last.id])).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null
+    return ok(200, { items: page.map(view), next, usage: { source: 'Tenant.recordUsage', resolution: '1h' } })
+  }
+
+  function create(body: unknown, actor: Actor): MockResponse {
+    const b = fields(body, ['name', 'scopes', 'kind', 'expiresAt', 'dryRun'])
+    if (b.name === undefined || b.name === null) throw new Refusal(invalid('"name" is required.', 'Send "name" as a string.', { field: 'name' }))
+    if (typeof b.name !== 'string') throw new Refusal(invalid('"name" must be a string.', 'Send "name" as a string.', { field: 'name' }))
+    const name = b.name.trim()
+    if (name.length < 1 || name.length > 80) throw new Refusal(invalid('"name" must be 1 to 80 characters.', 'Shorten or fill in "name".', { field: 'name' }))
+    if (name.startsWith('service:')) throw new Refusal(invalid('Key names starting with "service:" are reserved for keys viz issues to its own services.', 'Choose another name.', { field: 'name' }))
+    if (name.startsWith('oauth:')) throw new Refusal(invalid('Key names starting with "oauth:" are reserved for the keys of OAuth grants.', 'Choose another name.', { field: 'name' }))
+    if (!Array.isArray(b.scopes) || b.scopes.length === 0 || !b.scopes.every((s) => typeof s === 'string' && (SCOPES as readonly string[]).includes(s))) {
+      throw new Refusal(invalid('"scopes" must be a non-empty list of known scopes.', `Choose from: ${SCOPES.join(', ')}.`, { field: 'scopes' }))
+    }
+    const scopes = [...new Set(b.scopes as string[])]
+    const kind = b.kind === undefined ? 'key' : b.kind
+    if (kind !== 'key' && kind !== 'agent') throw new Refusal(invalid('"kind" must be "key" or "agent".', 'Use "agent" for a key an agent will act with, so its changes are shown as made by an agent.', { field: 'kind' }))
+    let expiresAt: number | null = null
+    if (b.expiresAt !== undefined && b.expiresAt !== null) {
+      expiresAt = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : NaN
+      if (!Number.isFinite(expiresAt) || expiresAt < now() + MIN_EXPIRY_MS) {
+        throw new Refusal(invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' }))
+      }
+    }
+    if ([...keys.values()].some((k) => k.name === name)) throw new Refusal(problem(409, 'name-taken', 'Conflict', `A key named "${name}" already exists.`, 'Choose another name, or delete the existing key first.'))
+    if (keys.size >= MAX_KEYS) throw new Refusal(problem(409, 'too-many-keys', 'Conflict', `This tenant already has ${MAX_KEYS} keys, the most it may have.`, 'Delete keys that are no longer used.'))
+    const keyId = randomId(16)
+    const token = `viz_${keyId}_${randomId(40)}`
+    const k: MockKey = { id: `k_${randomId(22)}`, name, kind, scopes, keyId, secrets: [{ keyId, token, validUntil: null }], createdAt: now(), createdBy: actor, expiresAt, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null }
+    const dryRun = b.dryRun === true
+    if (!dryRun) keys.set(k.id, k)
+    return ok(201, { key: view(k), secret: dryRun ? null : token, shownOnce: true, ...(dryRun ? { dryRun: true } : { kv: 'published' }) })
+  }
+
+  function setDisabled(id: string, body: unknown, disabled: boolean): MockResponse {
+    const b = fields(body, ['dryRun'])
+    const k = load(id)
+    if (disabled) guardLastAdmin(k, 'disable')
+    if (b.dryRun === true) return ok(200, { key: { ...view(k), disabled }, dryRun: true })
+    k.disabled = disabled
+    k.secrets = k.secrets.filter((s) => s.validUntil === null || s.validUntil > now())
+    return ok(200, { key: view(k), kv: 'published' })
+  }
+
+  function rotate(id: string, body: unknown): MockResponse {
+    const b = fields(body, ['overlapSeconds', 'dryRun'])
+    let overlap = 0
+    if (b.overlapSeconds !== undefined) {
+      const v = b.overlapSeconds
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > MAX_OVERLAP_S) {
+        throw new Refusal(invalid(`"overlapSeconds" must be an integer from 0 to ${MAX_OVERLAP_S}.`, 'Send "overlapSeconds" as a whole number in that range.', { field: 'overlapSeconds' }))
+      }
+      overlap = v
+    }
+    if (overlap > 0 && overlap < 60) {
+      throw new Refusal(invalid('"overlapSeconds" must be 0 or at least 60.', 'The overlap is a KV expiration, which cannot be shorter than 60 seconds. Use 0 to end the old secret now.', { field: 'overlapSeconds' }))
+    }
+    const k = load(id)
+    guardGrant(k, 'rotated')
+    const t = now()
+    const keyId = randomId(16)
+    const token = `viz_${keyId}_${randomId(40)}`
+    if (b.dryRun === true) return ok(200, { key: view(k), secret: null, shownOnce: true, overlapSeconds: overlap, dryRun: true })
+    const kept = k.secrets.filter((s) => s.validUntil === null || s.validUntil > t)
+    k.secrets = overlap === 0 ? [] : kept.map((s) => (s.validUntil === null ? { ...s, validUntil: t + overlap * 1000 } : s))
+    k.secrets.push({ keyId, token, validUntil: null })
+    k.keyId = keyId
+    k.rotatedAt = t
+    return ok(200, { key: view(k), secret: token, shownOnce: true, overlapSeconds: overlap, kv: 'published' })
+  }
+
+  function remove(id: string, body: unknown, u: URL): MockResponse {
+    const b = fields(body, ['confirmName', 'dryRun'])
+    const k = load(id)
+    const confirm = b.confirmName ?? u.searchParams.get('confirmName') ?? undefined
+    if (confirm !== k.name) {
+      throw new Refusal(invalid('Deleting a key needs its name repeated as confirmation.', 'Send {"confirmName": "<the key\'s exact name>"} in the body (or ?confirmName=). To stop a key without deleting it, disable it.', { field: 'confirmName' }))
+    }
+    guardLastAdmin(k, 'delete')
+    guardGrant(k, 'deleted')
+    if (b.dryRun === true) return ok(200, { deleted: k.id, dryRun: true })
+    keys.delete(k.id)
+    return ok(200, { deleted: k.id, kv: 'published' })
+  }
+
+  /**
+   * One request to the key routes. `caller` is the key the request authenticated as (null: no
+   * key or one that is not live); `contentType` and `rawBody` are the request's.
+   */
+  function handle(method: string, u: URL, rawBody: string, contentType: string, caller: MockKey | null): MockResponse & { delayMs?: number } {
+    const answer = (r: MockResponse) => (delayMs ? { ...r, delayMs } : r)
+    const rest = u.pathname.slice(KEYS_PATH.length)
+    const m = /^(?:\/([^/]+)(?:\/(disable|enable|rotate))?)?$/.exec(rest)
+    if (!m) return answer(problem(404, 'not-found', 'Not found', 'No such resource.', 'See /api/v1/control/openapi.json for the routes.'))
+    const [, id, verb] = m
+    const allow = !id ? ['GET', 'POST'] : verb ? ['POST'] : ['GET', 'DELETE']
+    if (!allow.includes(method)) return answer(problem(405, 'method-not-allowed', 'Method not allowed', `${method} is not supported here.`, `Use one of: ${allow.join(', ')}.`, {}, { Allow: allow.join(', ') }))
+    const write = method !== 'GET'
+    if (failure.left > 0 && (failure.op === '' || failure.op === (write ? 'write' : 'list'))) {
+      failure.left--
+      if (failure.kind === 'busy') return answer(problem(503, 'schema-too-new', 'Unavailable', "This tenant's data was last written by a newer release of the service (storage version 9; this release knows up to 8). Nothing was changed.", 'Retry after the number of seconds in Retry-After. A deployment is in progress or was rolled back.', {}, { 'Retry-After': '30' }))
+      return answer({ status: 502, body: { status: 'error', errorType: 'unavailable', error: 'control did not answer; retry' }, headers: { 'Retry-After': '1' } })
+    }
+    if (!caller) {
+      return answer(problem(401, 'unauthenticated', 'Not authenticated', 'The API key is missing, malformed, unknown, disabled or expired.', 'Send "Authorization: Bearer viz_<keyId>_<secret>" with a key that is enabled and not expired.', {}, { 'WWW-Authenticate': 'Bearer realm="viz"' }))
+    }
+    if (u.searchParams.has('tenant')) return answer(problem(400, 'tenant-not-accepted', 'Bad request', 'A tenant was named in the query string. This API never takes a tenant from a request.', 'Remove it. The tenant is always the one your credential belongs to (see GET /api/v1/control/whoami).'))
+    let body: unknown
+    if (write && rawBody.length > 0) {
+      const type = contentType.split(';')[0]!.trim().toLowerCase()
+      if (type !== 'application/json' && type !== 'application/json-patch+json') return answer(problem(415, 'not-json', 'Unsupported media type', 'The request body must be JSON.', 'Send "Content-Type: application/json".'))
+      try {
+        body = JSON.parse(rawBody)
+      } catch {
+        return answer(problem(400, 'bad-json', 'Bad request', 'The request body is not valid JSON.', 'Send a JSON object.'))
+      }
+      if (typeof body === 'object' && body !== null && !Array.isArray(body) && 'tenant' in body) {
+        return answer(problem(400, 'tenant-not-accepted', 'Bad request', 'A tenant was named in the body. This API never takes a tenant from a request.', 'Remove it. The tenant is always the one your credential belongs to (see GET /api/v1/control/whoami).'))
+      }
+    }
+    if (!caller.scopes.includes('admin')) {
+      return answer(problem(403, 'missing-scope', 'Not allowed', 'This needs one of the scopes: admin.', `Use a key that has one of: admin. This key has: ${caller.scopes.join(', ') || 'none'}.`, { required: ['admin'] }))
+    }
+    const actor: Actor = { subject: `key:${caller.id}`, kind: caller.kind, name: caller.name }
+    try {
+      if (!id) return answer(method === 'GET' ? list(u) : create(body, actor))
+      if (verb === 'disable' || verb === 'enable') return answer(setDisabled(id, body, verb === 'disable'))
+      if (verb === 'rotate') return answer(rotate(id, body))
+      if (method === 'GET') return answer(ok(200, { key: view(load(id)) }))
+      return answer(remove(id, body, u))
+    } catch (e) {
+      if (e instanceof Refusal) return answer(e.response)
+      throw e
+    }
+  }
+
+  /** The test hooks (not control's). */
+  function control(u: URL): MockResponse {
+    const p = u.searchParams
+    if (p.get('reset') === '1') {
+      keys.clear()
+      seed()
+      failure = { kind: '', op: '', left: 0 }
+      delayMs = 0
+    }
+    const n = Number(p.get('seed') ?? 0)
+    if (n > 0) {
+      const t = now()
+      const PATTERNS: [string, string[], 'key' | 'agent'][] = [
+        ['collector', ['write'], 'key'],
+        ['grafana', ['read'], 'key'],
+        ['on-call phone', ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'], 'key'],
+        ['incident agent', ['read', 'dashboards:read', 'dashboards:write'], 'agent'],
+        ['ci deploys', ['dashboards:apply'], 'key'],
+      ]
+      for (let i = 0; i < n; i++) {
+        const [stem, scopes, kind] = PATTERNS[i % PATTERNS.length]!
+        const keyId = randomId(16)
+        const k: MockKey = {
+          id: `k_${randomId(22)}`,
+          name: `${stem} ${String(i + 1).padStart(2, '0')}`,
+          kind,
+          scopes: [...scopes],
+          keyId,
+          secrets: [{ keyId, token: `viz_${keyId}_${randomId(40)}`, validUntil: null }],
+          createdAt: t - (n - i) * 3 * 3_600_000,
+          createdBy: { subject: 'key:k_mockowner', kind: 'key', name: 'owner' },
+          expiresAt: i % 7 === 3 ? t + 30 * DAY_MS : i % 11 === 5 ? t - DAY_MS : null,
+          disabled: i % 9 === 4,
+          rotatedAt: null,
+          lastUsedAt: i % 4 === 0 ? null : t - (i % 13) * 60_000 - 4_000,
+          samples: i % 4 === 0 ? null : stem === 'collector' ? 5_760_000 + i * 1000 : 0,
+        }
+        keys.set(k.id, k)
+      }
+    }
+    const fail = p.get('fail')
+    if (fail !== null) failure = { kind: fail, op: p.get('op') ?? '', left: Number(p.get('count') ?? 1) }
+    if (p.get('delay') !== null) delayMs = Number(p.get('delay'))
+    const off = p.get('disable')
+    if (off !== null) for (const k of keys.values()) if (k.name === off) k.disabled = true
+    const drop = p.get('drop')
+    if (drop !== null) for (const k of [...keys.values()]) if (k.name === drop) keys.delete(k.id)
+    return { status: 200, body: { keys: keys.size, failure, delayMs }, headers: { 'Content-Type': 'application/json' } }
+  }
+
+  return { handle, control, resolve, keys }
+}

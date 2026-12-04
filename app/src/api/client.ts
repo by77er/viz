@@ -271,7 +271,7 @@ export class PromClient {
    * api/monitors.ts): its status and body as parsed, whatever the status. Through the page's
    * limiter, with the key in the Authorization header only; a body is sent as JSON.
    */
-  async json(method: 'GET' | 'POST', path: string, body: unknown, opts?: RequestOptions): Promise<{ status: number; statusText: string; body: unknown; retryAfterMs: number | null }> {
+  async json(method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, opts?: RequestOptions): Promise<{ status: number; statusText: string; body: unknown; retryAfterMs: number | null }> {
     // Never from or through the HTTP cache: two reads of one resource are then two requests in flight (a browser otherwise makes the second wait for the first), and the page decides which answer is current.
     const init: RequestInit = method === 'GET' ? { method, cache: 'no-store' } : { method, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }
     const { res, text } = await this.limited(opts, async () => {
