@@ -11,7 +11,7 @@ import { stepWords, type TimeSpec } from '../lib/time'
 import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
-import { drawSoon, nearNow } from './drawSoon'
+import { drawSoon, layOutNow, nearNow } from './drawSoon'
 import { Note } from './Note'
 import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
@@ -269,7 +269,11 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours }: { id: 
     colours.seed(viewName(result.resolved, id), aligned, query)
     return { ...toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query, shiftMs }), shiftMs }
   }, [result, panel, colours, id])
-  return <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={viewName(result.resolved, id)} textFormId={`chart-text-${id}`} error={null} parked={false} />
+  const view = viewName(result.resolved, id)
+  // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
+  // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
+  useLayoutEffect(() => layOutNow(view), [drawn, view])
+  return <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
 })
 
 const REDUCER_WORDS: Record<string, string> = { last: 'Last value', mean: 'Mean', min: 'Lowest value', max: 'Highest value', sum: 'Sum' }

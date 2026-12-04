@@ -207,5 +207,27 @@ export function drawSoon(el: Element, draw: () => void): (() => void) | null {
   }
 }
 
+/**
+ * Lays out, now, a chart the browser would skip (Chart, "Off screen": `content-visibility: auto`). Far from the window its plot and
+ * legend are neither laid out nor painted until it comes near; a jump during the load then brings three or four of them into view
+ * at once, and the frame that shows them lays them all out (25 to 33 ms at 4x CPU, measured here). Reading the size of what is
+ * inside a skipped chart makes the browser lay it out in this task, once; it stays skipped for style changes, paint and anything
+ * after (a theme change still costs only what is on screen). Nothing drawn changes. A chart near the window is laid out by the
+ * next frame anyway and is left alone.
+ */
+let laidOut = 0
+export function layOutNow(view: string): void {
+  if (!hasObserver()) return
+  const el = document.querySelector(`.vz-chart[data-view="${CSS.escape(view)}"]`)
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  const h = window.innerHeight
+  if (r.bottom > -h && r.top < 2 * h) return
+  laidOut++
+  el.lastElementChild?.getBoundingClientRect()
+}
+/** For checks: how many charts were laid out ahead of the frame. */
+export const chartsLaidOut = () => laidOut
+
 /** For checks: how many charts wait. */
 export const waitingCharts = () => jobs.size

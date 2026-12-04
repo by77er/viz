@@ -22,8 +22,8 @@
 //   firstPaintNet the chart's query_range response ended (Resource Timing responseEnd: the browser has its last byte) -> the
 //                frame that shows the chart. Budget row "Receives a result": 100 ms after it arrives (review round 4: the row
 //                that decides; firstPaint below is printed beside it).
-//   firstPaintRead the page's own read of the chart's query_range body resolved -> the frame that shows the chart: the round-3
-//                definition's meaning ("the body arrived"), read from the page's read and not from a copy's.
+//   firstPaintRead the page's own read of the chart's query_range body ended (its stream reader said done) -> the frame that shows
+//                the chart: the round-3 definition's meaning ("the body arrived"), read from the page's read and not from a copy's.
 //   firstPaint   the chart's query_range body arrived (this harness's read of a copy resolved) -> the frame that shows the chart. Budget
 //                row "Receives a result": 100 ms after it arrives.
 //   ackShown     the press on Acknowledge -> the frame that shows "Acknowledged by you at …"
@@ -64,11 +64,13 @@ function instrument() {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.interactionId) m.events.push({ name: e.name, duration: e.duration, t: e.startTime }) }).observe({ type: 'event', durationThreshold: 16, buffered: true })
   } catch {}
   const afterFrame = (fn) => requestAnimationFrame(() => { const ch = new MessageChannel(); ch.port1.onmessage = () => fn(performance.now()); ch.port2.postMessage(0) })
-  // When the page's own read of a query_range body resolves (its text() promise; this callback is attached before the page's own
-  // continuation, so it runs first): the body has reached the page. firstPaintRead is timed from it.
+  // When the page's own read of a body ends: the page reads a range query's body as a stream (api/client.ts, queryRangeMatrix: a
+  // reader over the body, until it says done), and every other answer with text(). The moment a reader of the page says done (this
+  // callback is attached before the page's own continuation, so it runs first), the whole body has reached the page; on this page
+  // only the chart's range query is read as a stream. firstPaintRead is timed from the last such moment before the chart's frame.
   m.read = []
-  const realText = Response.prototype.text
-  Response.prototype.text = function () { const p = realText.call(this); if (/query_range$/.test(this.url)) p.then(() => m.read.push(performance.now()), () => {}); return p }
+  const realRead = ReadableStreamDefaultReader.prototype.read
+  ReadableStreamDefaultReader.prototype.read = function (...a) { const p = realRead.apply(this, a); p.then((r) => { if (r && r.done) m.read.push(performance.now()) }, () => {}); return p }
   const realFetch = window.fetch
   window.fetch = async (...a) => {
     const url = String(a[0] && a[0].url ? a[0].url : a[0])
