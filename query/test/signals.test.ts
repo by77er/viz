@@ -14,12 +14,12 @@
  */
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { FileEntry } from '../../contracts/ledger'
+import type { FileEntry, LiveFile } from '../../contracts/ledger'
 import { clearLimitsCache } from '../src/config'
 import { hooks } from '../src/coordinator'
 import query from '../src/index'
 import { shardSignalFilter, signalOfShard } from '../src/shards'
-import { readsInWaves } from '../src/signals'
+import { readsInWaves, split } from '../src/signals'
 import { tailHooks } from '../src/tail'
 import seed1 from './fixtures/signals/seed-1.json'
 import seed2 from './fixtures/signals/seed-2.json'
@@ -260,17 +260,31 @@ describe('searches read trace_index in waves (D81)', () => {
     expect([readsInWaves(limits, r(0, 0), false), readsInWaves(limits, r(0, 0), true)]).toEqual([true, false])
   })
 
-  it('one trace_index file whose row groups do not fit a wave: refused before anything is fetched (the fixtures\' tails are larger than their trace_index, so a wave that fits and an at-once read that does not cannot both be made from them)', async () => {
+  it('a file larger than a wave is handed over a few row groups at a time, each with its footer (ABI 10)', () => {
+    const f = { key: 'k', bytes: 400 } as LiveFile
+    const plan = { rows: 30, read: 'whole' as const, groups: [[4, 100], [104, 100], [204, 100]] as [number, number][], foot: [304, 50] as [number, number] }
+    expect(split({ f, plan }, 400)).toEqual([{ f, plan }])
+    expect(split({ f, plan }, 260).map((x) => x.plan.read)).toEqual([[[4, 100], [104, 100], [304, 50]], [[204, 100], [304, 50]]])
+    expect(split({ f, plan }, 100).map((x) => x.plan.read)).toEqual([[[4, 100], [304, 50]], [[104, 100], [304, 50]], [[204, 100], [304, 50]]])
+    // Without the groups (an engine before ABI 10): as planned.
+    expect(split({ f, plan: { rows: 30, read: 'whole' } }, 100)).toEqual([{ f, plan: { rows: 30, read: 'whole' } }])
+  })
+
+  it('one trace_index row group with its footer larger than max_fetch_bytes: refused before anything is fetched (the fixtures\' tails are larger than their trace_index, so a wave that fits and an at-once read that does not cannot both be made from them)', async () => {
     const fx = SEEDS[0]!
     const w = await world()
     await load(w, w.a, fx)
     const index = fx.spans.units.flatMap((u) => u.files).filter((f) => f.table === 'trace_index')
-    const sizes = index.map((f) => unb64(f.bytes).byteLength)
+    // The least one hand-over can be: a row group and the footer, from the fragments.
+    const least = Math.max(...index.map((f) => {
+      const frag = JSON.parse(f.index) as { rg: { len: number }[]; foot: [number, number] }
+      return Math.max(...frag.rg.map((g) => g.len)) + frag.foot[1]
+    }))
     const c = pick(fx, 'search/1/')
-    await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxFetchBytes: Math.max(...sizes) - 1 }))
+    await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxFetchBytes: least - 1 }))
     clearLimitsCache()
     const res = await call(w.a.key, c)
-    expect([res.status, /max_fetch_bytes: the row groups of one trace_index file/.test(await res.text()), cost(res, 'R2-Gets') + cost(res, 'Cache-Hits'), cost(res, 'Tail-Bytes')]).toEqual([422, true, 0, 0])
+    expect([res.status, /max_fetch_bytes: one row group of a trace_index file with its footer/.test(await res.text()), cost(res, 'R2-Gets') + cost(res, 'Cache-Hits'), cost(res, 'Tail-Bytes')]).toEqual([422, true, 0, 0])
   })
 
   it('the passes together are bounded by max_query_fetch_bytes and max_query_files, refused before anything is fetched', async () => {

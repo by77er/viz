@@ -477,7 +477,9 @@ export const readsInWaves = (limits: Pick<TenantLimits, 'maxFetchBytes' | 'maxFi
  *
  * Bounded before anything is fetched: every pass's bytes and files together against
  * `maxQueryFetchBytes` and `maxQueryFiles` (as a split query is); each wave, with the tail, against
- * `maxFetchBytes` and `maxFiles`; one file's chosen row groups must fit a wave on their own. The
+ * `maxFetchBytes` and `maxFiles`. A file larger than a wave is handed over a few row groups at a
+ * time, each with its footer (ABI 10: a compacted `trace_index` file is sorted by trace id, so all
+ * its groups overlap any window); one group with the footer must fit a wave. The
  * tail is read first, under what the largest file leaves. What the session holds between waves
  * (ids, ranges) is the engine's, under `maxDecodedBytes`, which is reserved from the isolate's
  * budget for the session's life, with each wave's bytes while it is held.
@@ -501,14 +503,18 @@ async function extentInWaves(
   ]
   const bytes = passes.reduce((a, p) => a + p.r.bytes, 0)
   const files = passes.reduce((a, p) => a + p.r.files.length, 0)
-  const largest = passes.reduce((a, p) => p.r.files.reduce((m, x) => Math.max(m, plannedBytes(planned(x.f, x.plan))), a), 0)
+  // The least one hand-over can be: a file's chosen row groups as planned, or, for a file the
+  // engine names the groups of (ABI 10), one group with the footer.
+  const least = (x: Round['files'][number]): number =>
+    x.plan.groups && x.plan.foot ? Math.max(...x.plan.groups.map((g) => g[1])) + x.plan.foot[1] : plannedBytes(planned(x.f, x.plan))
+  const largest = passes.reduce((a, p) => p.r.files.reduce((m, x) => Math.max(m, least(x)), a), 0)
   c.cost.filesListed = first.files.length
   c.cost.filesSkipped = first.files.length - passes[2]!.r.files.length
   if (files > c.limits.maxQueryFiles) throw new ApiError('execution', `query exceeded limit max_query_files: reading trace_index in waves takes ${files} file reads over its passes, the limit is ${c.limits.maxQueryFiles}. ${help}`)
   if (bytes > c.limits.maxQueryFetchBytes) {
     throw new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading trace_index in waves takes ${bytes} bytes over its passes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
   }
-  if (largest > cap) throw tooMuchSignal(c, 'the row groups of one trace_index file that the query reads', largest, help)
+  if (largest > cap) throw tooMuchSignal(c, 'one row group of a trace_index file with its footer', largest, help)
   // The tail first: every wave holds it, so it gets what the largest file leaves.
   const tails = await readSignalTail(c, 'traces', first.watermarks, largest, rf, bound)
   if (!tails) return null
@@ -548,10 +554,34 @@ async function extentInWaves(
   }
 }
 
+/**
+ * A file's plan in hand-overs of at most `bytes`: the plan itself when it fits, else (ABI 10) its
+ * row groups a few at a time, each with the footer, as a sparse read (`SignalFilePlan.groups`).
+ */
+export function split(x: { f: LiveFile; plan: SignalFilePlan }, bytes: number): { f: LiveFile; plan: SignalFilePlan }[] {
+  const { groups, foot } = x.plan
+  if (plannedBytes(planned(x.f, x.plan)) <= bytes || !groups || !foot) return [x]
+  const out: { f: LiveFile; plan: SignalFilePlan }[] = []
+  let part: [number, number][] = []
+  let held = foot[1]
+  const flush = () => {
+    if (part.length > 0) out.push({ f: x.f, plan: { rows: null, read: [...part, foot].sort((a, b) => a[0] - b[0]) } })
+    part = []
+    held = foot[1]
+  }
+  for (const g of groups) {
+    if (part.length > 0 && held + g[1] > bytes) flush()
+    part.push(g)
+    held += g[1]
+  }
+  flush()
+  return out
+}
+
 /** A round cut into waves of at most `bytes` and `files` each, in order; at least one (empty) wave. */
 function cut(r: Round, bytes: number, files: number): Round[] {
   const out: Round[] = [{ files: [], bytes: 0, rows: 0, certain: 0, listed: 0 }]
-  for (const x of r.files) {
+  for (const x of r.files.flatMap((y) => split(y, bytes))) {
     const n = plannedBytes(planned(x.f, x.plan))
     let w = out[out.length - 1]!
     if (w.files.length > 0 && (w.bytes + n > bytes || w.files.length >= files)) out.push((w = { files: [], bytes: 0, rows: 0, certain: 0, listed: 0 }))
