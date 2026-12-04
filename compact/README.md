@@ -156,9 +156,9 @@ a warm-up (D51):
 killed; CPU p50 6.1 s, max 15.7 s; actual over modelled 0.45–0.59 for most merging invocations,
 0.98–0.99 for three: the figures are about twice the typical cost and about right for the worst.
 
-**Verified** (local workerd): `test/budget.test.ts`, 5 tests: the price by table; inputs chosen to fit
-the cap by the table's price (and the byte budget binding first for metrics); a file over the cap left
-alone; a step over its budget reads and writes nothing; a run merges while the next merge fits, stops
+**Verified** (local workerd): `test/budget.test.ts`, 6 tests: the price by table; inputs chosen to fit
+the cap by the table's price (and the byte budget binding first for metrics), directly and through a
+log step; a file over the cap left alone; a step over its budget reads and writes nothing; a run merges while the next merge fits, stops
 with `more`, and the next run finishes with the same result; no budget, as before. Mutants: "Mutants of
 D82", below.
 
@@ -320,7 +320,15 @@ in `engine/storage/README.md`.
 
 ## Mutants of D82
 
-Not run yet (paused 2026-11-28); see `spikes/s18-signals-write/README.md`, "Paused".
+(2026-12-04, `d82-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each mutant against the test files named, with a module cache of its own; the unmutated files passed first): **5 of 5 killed**, after one test was added for a survivor.
+
+| Mutant | Killed by |
+|---|---|
+| C1 a merge's inputs ignore the CPU cap | `test/budget.test.ts` "chooses a merge's inputs to fit the step's CPU cap…", "a log step chooses its inputs by the logs price…" |
+| C2 the signal step ignores the budget | "a step whose merge costs more than the budget reads and writes nothing…", "a run merges while the next merge fits…" |
+| C3 a run does not subtract what it spent | "a run merges while the next merge fits…" |
+| C4 a signal step's inputs priced as metric | **survived** the first run (`budget.test.ts` and `signals.test.ts`, 15 tests: the price test called `chooseJob` directly, never through the step). Killed by the test added for it, "a log step chooses its inputs by the logs price, not the metric one" (a cap under any four log files at the logs price, over eight at the metric price) |
+| M1 (stack) a maintenance batch's budget not shared | `stack/test/budget.test.ts` "gives each run what the runs before it left…" |
 
 ## Contract issues
 

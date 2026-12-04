@@ -97,6 +97,23 @@ describe('a run spends at most its CPU budget (D82)', () => {
     expect(live.files.map((f) => f.level)).toEqual([1, 1])
   })
 
+  it('a log step chooses its inputs by the logs price, not the metric one', async () => {
+    const t = await logUnits(4)
+    const bytes = (await t.ledger.plan({ table: 'logs', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.map((f) => f.bytes)
+    const [min, max] = [Math.min(...bytes), Math.max(...bytes)]
+    // A cap under any four files priced as logs, over two priced as logs and over eight as metrics.
+    const cap = modelledCpuMs('logs', 4 * min) - 1
+    expect(modelledCpuMs('logs', 2 * max)).toBeLessThanOrEqual(cap)
+    expect(modelledCpuMs('metric', 8 * max)).toBeLessThanOrEqual(cap)
+    const r = await compactStep(env, engine, t.tenant, { now: QUIET, policy: { maxStepCpuMs: cap } })
+    expect(r.status).toBe('merged')
+    if (r.status !== 'merged') return
+    expect(r.job.table).toBe('logs')
+    expect(r.job.inputs.length).toBeGreaterThanOrEqual(2)
+    expect(r.job.inputs.length).toBeLessThan(4)
+    expect(r.job.modelledCpuMs).toBeLessThanOrEqual(cap)
+  })
+
   it('without a budget it runs as before D82 (the Workflow and direct callers)', async () => {
     const t = await logUnits(4)
     const r = await compactTenant(env, engine, t.tenant, { now: QUIET })
