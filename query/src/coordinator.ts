@@ -127,13 +127,18 @@ export interface Cost {
   bloomBytes: number
   /** Trace by ID (D81): row groups the bloom filters ruled out (not fetched). */
   bloomSkipped: number
+  /**
+   * Search and whole-trace metrics (D81): waves the bound's `trace_index` was read in, over
+   * every pass (0: read at once, as before; README "Traces and logs", "Searches in waves").
+   */
+  indexWaves: number
 }
 
 export const newCost = (): Cost => ({
   ledgerVersion: 0, planAttempts: 0, filesListed: 0, filesSkipped: 0, filesRead: 0, scanSamples: 0, seriesEstimate: 0, bytesRead: 0, cacheHits: 0, r2Gets: 0, leafCalls: 0,
   leavesUsed: 0, leafRounds: 0, shardsAsked: 0, shardCalls: 0, tailBatches: 0, tailBytes: 0, seriesLoaded: 0, samplesLoaded: 0, engineMs: 0, wasmMemoryBytes: 0,
   execution: '', splitReason: '', splitLeaves: 0, readerCalls: 0, rpcBytes: 0, leafPeakWasmBytes: 0, leafMaxSamples: 0, leafReruns: 0, pruning: '', tailMode: '', seriesReads: '',
-  scanRows: 0, rowsDecoded: 0, bloomFiles: 0, bloomBytes: 0, bloomSkipped: 0,
+  scanRows: 0, rowsDecoded: 0, bloomFiles: 0, bloomBytes: 0, bloomSkipped: 0, indexWaves: 0,
 })
 
 /** The plan-only answer's fields that come from what was recorded so far. */
@@ -177,6 +182,8 @@ export const hooks: {
   signalPruning?: boolean
   /** Trace by ID: false never reads the bloom filters (D81), to show that they change no answer. */
   signalBlooms?: boolean
+  /** Search and whole-trace metrics: read `trace_index` in waves of at most this many files, whatever fits at once (D81: to show that waves change no answer). */
+  signalWaveFiles?: number
   /** Answer a split read by id range even when a part saw a foreign series (to show that the rerun is needed: review m-4). */
   ignoreForeign?: boolean
 } = {}

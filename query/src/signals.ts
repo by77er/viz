@@ -30,6 +30,7 @@ import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile,
 import { signalByte, signalShards } from './shards'
 import type { SignalBudget } from '../../engine/wasm-query/js/index'
 import { MAX_NS, NS_PER_MS, msRange } from './sigparams'
+import type { TenantLimits } from './config'
 
 /** The span and log tables (contracts/TRACES.md, LOGS.md), by the names the ledger stores files under. */
 export type SignalTable = 'spans' | 'trace_index' | 'logs'
@@ -393,12 +394,24 @@ async function traceRounds<T>(
       probeBytes += p.bytes
     }
     const r1 = round(first.files, plans1)
-    // Files and bytes only: a fragment is not a span. The engine holds the traces it finds under
-    // the byte budget (`tqExtent`).
-    capsBeforeFetch(c, [r1, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)
-    const [indexFiles, tails] = await Promise.all([fetchRound(c, r1, have, rf.refused), readSignalTail(c, 'traces', first.watermarks, r1.bytes + probeBytes, rf, bound)])
-    if (!indexFiles || !tails) continue
-    const ext = engineCall(c, () => c.engine.tqExtent(indexFiles, tails, window.lo, window.hi, id, budget(c, bound)))
+    let ext: ReturnType<typeof c.engine.tqExtent>
+    let tails: Uint8Array[]
+    if (plans1 && readsInWaves(c.limits, r1, id !== undefined)) {
+      // A search (or whole-trace metrics) whose bound's `trace_index` does not fit at once: in
+      // waves, pass by pass (D81).
+      const w = await extentInWaves(c, first, window, bound, rf, help)
+      if (!w) continue
+      ;({ ext, tails } = w)
+    } else {
+      // Files and bytes only: a fragment is not a span. The engine holds the traces it finds
+      // under the byte budget (`tqExtent`). The `trace_index` files are let go once it has
+      // (they are not kept for a retry), so the span files do not count them (D81).
+      capsBeforeFetch(c, [r1, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)
+      const [indexFiles, got] = await Promise.all([fetchRound(c, r1, new Map(), rf.refused), readSignalTail(c, 'traces', first.watermarks, r1.bytes + probeBytes, rf, bound)])
+      if (!indexFiles || !got) continue
+      tails = got
+      ext = engineCall(c, () => c.engine.tqExtent(indexFiles, got, window.lo, window.hi, id, budget(c, bound)))
+    }
     if (ext.traces === 0 || ext.lo === undefined || ext.hi === undefined) return empty()
     // Every span of every trace found that starts inside the bound starts inside its hull, and
     // inside one of the ranges (an engine before ABI 8 gives none: the hull is read).
@@ -414,7 +427,7 @@ async function traceRounds<T>(
     let plans2 = pruning() ? c.engine.tqFilePlan('spans', candidates.map((f) => f.index), hull.lo, hull.hi, id, ranges) : null
     // By ID (D81): only the `spans` row groups whose bloom filter may hold the id, not the hours'.
     if (id && plans2 && blooms()) {
-      const p = await probed(c, 'spans', candidates, plans2, { lo: hull.lo, hi: hull.hi, id, ranges }, r1.bytes + probeBytes + tailBytes, help, have, rf.refused)
+      const p = await probed(c, 'spans', candidates, plans2, { lo: hull.lo, hi: hull.hi, id, ranges }, probeBytes + tailBytes, help, have, rf.refused)
       if (!p) continue
       plans2 = p.plans
       probeBytes += p.bytes
@@ -425,9 +438,9 @@ async function traceRounds<T>(
     // reads and passes over without holding them; it counts the trace's own (review r2, R2-M4a).
     // Its cost is bounded by the bytes fetched. A search's rows are checked with what would help.
     if (!id) spanRows(c, window, candidates, r2)
-    capsBeforeFetch(c, [r1, r2, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)
-    const total = r1.bytes + r2.bytes + tailBytes + probeBytes
-    if (total > c.limits.maxFetchBytes) throw tooMuchSignal(c, `the trace_index and span files to read plus the unflushed span batches${probeBytes > 0 ? ' and the bloom filters read' : ''}`, total, help)
+    capsBeforeFetch(c, [r2, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)
+    const total = r2.bytes + tailBytes + probeBytes
+    if (total > c.limits.maxFetchBytes) throw tooMuchSignal(c, `the span files to read plus the unflushed span batches${probeBytes > 0 ? ' and the bloom filters read' : ''}`, total, help)
     const release = reserveBytes(r2.bytes)
     try {
       const spanFiles = await fetchRound(c, r2, have, rf.refused)
@@ -439,6 +452,113 @@ async function traceRounds<T>(
     }
   }
   throw new ApiError('unavailable', 'the ledger kept changing while the query was being planned; retry')
+}
+
+/**
+ * Whether a trace query's `trace_index` round is read in waves (D81): a search's or whole-trace
+ * metrics query's whose round does not fit `maxFetchBytes` or `maxFiles` at once (or when a test
+ * asks). Trace by ID never is: its round is cut by the bloom filters, and a hintless lookup over
+ * long retention is refused as before (newest-first waves are not built).
+ */
+export const readsInWaves = (limits: Pick<TenantLimits, 'maxFetchBytes' | 'maxFiles'>, r: { bytes: number; files: unknown[] }, byId: boolean): boolean =>
+  !byId && (r.bytes > limits.maxFetchBytes || r.files.length > limits.maxFiles || hooks.signalWaveFiles !== undefined)
+
+/**
+ * The extent of a search (or a whole-trace metrics query) whose bound's `trace_index` does not
+ * fit `maxFetchBytes` at once (D81; D62 follow-up 2): the engine's extent session
+ * (`tqExtentNew`/`Add`/`End`, ABI 10) over the files in waves, each wave fetched, handed over and
+ * let go before the next. The passes read what each needs, planned from the fragments:
+ *   1. the row groups whose pieces end at or after the window's start (the window and after it);
+ *   2. only if a trace has a piece after the window and none in it: those before the window;
+ *   3. only if a trace was found: every row group of the bound.
+ * So a window that ends now (nothing after it) reads its own `trace_index` once and the bound's
+ * once; a window in the past reads the margin before it twice. The answer is that of `tqExtent`
+ * over every file at once (the passes are set operations; the engine's tests compare them).
+ *
+ * Bounded before anything is fetched: every pass's bytes and files together against
+ * `maxQueryFetchBytes` and `maxQueryFiles` (as a split query is); each wave, with the tail, against
+ * `maxFetchBytes` and `maxFiles`; one file's chosen row groups must fit a wave on their own. The
+ * tail is read first, under what the largest file leaves. What the session holds between waves
+ * (ids, ranges) is the engine's, under `maxDecodedBytes`, which is reserved from the isolate's
+ * budget for the session's life, with each wave's bytes while it is held.
+ */
+async function extentInWaves(
+  c: Context,
+  first: Plan,
+  window: { lo: bigint; hi: bigint },
+  bound: { lo: bigint; hi: bigint },
+  rf: ReturnType<typeof refusals>,
+  help: string,
+): Promise<{ ext: ReturnType<typeof c.engine.tqExtent>; tails: Uint8Array[] } | null> {
+  const cap = c.limits.maxFetchBytes
+  const filesPerWave = Math.max(1, Math.min(hooks.signalWaveFiles ?? c.limits.maxFiles, c.limits.maxFiles))
+  const indexes = first.files.map((f) => f.index)
+  const plan = (lo: bigint, hi: bigint): Round => (lo <= hi ? round(first.files, c.engine.tqFilePlan('trace_index', indexes, lo, hi)) : round([], []))
+  const passes: { pass: 1 | 2 | 3; r: Round }[] = [
+    { pass: 1, r: plan(window.lo, bound.hi) },
+    { pass: 2, r: plan(bound.lo, window.lo - 1n) },
+    { pass: 3, r: plan(bound.lo, bound.hi) },
+  ]
+  const bytes = passes.reduce((a, p) => a + p.r.bytes, 0)
+  const files = passes.reduce((a, p) => a + p.r.files.length, 0)
+  const largest = passes.reduce((a, p) => p.r.files.reduce((m, x) => Math.max(m, plannedBytes(planned(x.f, x.plan))), a), 0)
+  c.cost.filesListed = first.files.length
+  c.cost.filesSkipped = first.files.length - passes[2]!.r.files.length
+  if (files > c.limits.maxQueryFiles) throw new ApiError('execution', `query exceeded limit max_query_files: reading trace_index in waves takes ${files} file reads over its passes, the limit is ${c.limits.maxQueryFiles}. ${help}`)
+  if (bytes > c.limits.maxQueryFetchBytes) {
+    throw new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading trace_index in waves takes ${bytes} bytes over its passes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
+  }
+  if (largest > cap) throw tooMuchSignal(c, 'the row groups of one trace_index file that the query reads', largest, help)
+  // The tail first: every wave holds it, so it gets what the largest file leaves.
+  const tails = await readSignalTail(c, 'traces', first.watermarks, largest, rf, bound)
+  if (!tails) return null
+  const room = cap - tails.reduce((a, b) => a + b.byteLength, 0)
+  const releaseSession = reserveBytes(c.limits.maxDecodedBytes)
+  let h: number | null = null
+  try {
+    h = engineCall(c, () => c.engine.tqExtentNew(tails, window.lo, window.hi, undefined, budget(c, bound)))
+    let found = 0
+    let after = 0
+    for (const { pass, r } of passes) {
+      // Pass 2 only finds traces with a piece after the window and none in it; pass 3 only
+      // reads around the traces found.
+      if ((pass === 2 && after === 0) || (pass === 3 && found === 0)) continue
+      for (const wave of cut(r, room, filesPerWave)) {
+        checkDeadline(c)
+        const release = reserveBytes(wave.bytes)
+        try {
+          const got = wave.files.length === 0 ? [] : await fetchRound(c, wave, new Map(), rf.refused)
+          if (!got) return null
+          const handle = h
+          const o = engineCall(c, () => c.engine.tqExtentAdd(handle, pass, got))
+          found = o.found
+          after = o.after
+          c.cost.indexWaves++
+        } finally {
+          release()
+        }
+      }
+    }
+    const handle = h
+    h = null
+    return { ext: engineCall(c, () => c.engine.tqExtentEnd(handle)), tails }
+  } finally {
+    if (h !== null) c.engine.tqExtentFree(h)
+    releaseSession()
+  }
+}
+
+/** A round cut into waves of at most `bytes` and `files` each, in order; at least one (empty) wave. */
+function cut(r: Round, bytes: number, files: number): Round[] {
+  const out: Round[] = [{ files: [], bytes: 0, rows: 0, certain: 0, listed: 0 }]
+  for (const x of r.files) {
+    const n = plannedBytes(planned(x.f, x.plan))
+    let w = out[out.length - 1]!
+    if (w.files.length > 0 && (w.bytes + n > bytes || w.files.length >= files)) out.push((w = { files: [], bytes: 0, rows: 0, certain: 0, listed: 0 }))
+    w.files.push(x)
+    w.bytes += n
+  }
+  return out
 }
 
 /**

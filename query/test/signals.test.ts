@@ -19,6 +19,7 @@ import { clearLimitsCache } from '../src/config'
 import { hooks } from '../src/coordinator'
 import query from '../src/index'
 import { shardSignalFilter, signalOfShard } from '../src/shards'
+import { readsInWaves } from '../src/signals'
 import { tailHooks } from '../src/tail'
 import seed1 from './fixtures/signals/seed-1.json'
 import seed2 from './fixtures/signals/seed-2.json'
@@ -81,6 +82,7 @@ async function runAll(t: Tenant, fx: Fixture, extra: Record<string, string> = {}
 afterEach(() => {
   delete hooks.signalPruning
   delete hooks.signalBlooms
+  delete hooks.signalWaveFiles
   delete hooks.afterPlan
   delete hooks.alterTail
   delete hooks.tailCap
@@ -210,6 +212,79 @@ describe('trace by ID by membership (D81)', () => {
         expect(ruledOut).toBeGreaterThan(0)
         expect(withBlooms).toBeLessThan(without)
       }
+    }
+  })
+})
+
+describe('searches read trace_index in waves (D81)', () => {
+  /** The cases whose answers need the traces' extents: searches and whole-trace metrics. */
+  const traceCases = (fx: Fixture): Case[] => fx.cases.filter((c) => c.id.startsWith('search/') || c.id.startsWith('metrics'))
+
+  it('one file a wave: every search and metrics answer as read at once, in more waves than files', async () => {
+    for (const fx of SEEDS) {
+      const w = await world()
+      await load(w, w.a, fx)
+      const cases = traceCases(fx)
+      expect(cases.length).toBeGreaterThan(30)
+      hooks.signalWaveFiles = 1
+      let waves = 0
+      let searches = 0
+      for (const c of cases) {
+        const res = await call(w.a.key, c)
+        if (c.id.startsWith('search/') && c.status === 200) {
+          searches++
+          // Every search found something to read around: pass 1 and pass 3 at least, a file each.
+          expect([c.id, cost(res, 'Index-Waves') >= 2]).toEqual([c.id, true])
+        }
+        waves += cost(res, 'Index-Waves')
+        expect(await check(res, c)).toBeNull()
+      }
+      expect(searches).toBeGreaterThan(20)
+      delete hooks.signalWaveFiles
+      // Read at once (it fits): no wave.
+      for (const c of cases.slice(0, 5)) {
+        const res = await call(w.a.key, c)
+        expect([c.id, cost(res, 'Index-Waves')]).toEqual([c.id, 0])
+        expect(await check(res, c)).toBeNull()
+      }
+      expect(waves).toBeGreaterThan(searches * 2)
+    }
+  })
+
+  it('a search or whole-trace metrics query whose trace_index round does not fit max_fetch_bytes or max_files at once reads it in waves; trace by ID never does', () => {
+    const limits = { maxFetchBytes: 1000, maxFiles: 3 }
+    const r = (bytes: number, files: number) => ({ bytes, files: Array.from({ length: files }) })
+    expect([readsInWaves(limits, r(1000, 3), false), readsInWaves(limits, r(1001, 3), false), readsInWaves(limits, r(1000, 4), false)]).toEqual([false, true, true])
+    expect([readsInWaves(limits, r(1001, 3), true), readsInWaves(limits, r(1000, 4), true)]).toEqual([false, false])
+    hooks.signalWaveFiles = 1
+    expect([readsInWaves(limits, r(0, 0), false), readsInWaves(limits, r(0, 0), true)]).toEqual([true, false])
+  })
+
+  it('one trace_index file whose row groups do not fit a wave: refused before anything is fetched (the fixtures\' tails are larger than their trace_index, so a wave that fits and an at-once read that does not cannot both be made from them)', async () => {
+    const fx = SEEDS[0]!
+    const w = await world()
+    await load(w, w.a, fx)
+    const index = fx.spans.units.flatMap((u) => u.files).filter((f) => f.table === 'trace_index')
+    const sizes = index.map((f) => unb64(f.bytes).byteLength)
+    const c = pick(fx, 'search/1/')
+    await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxFetchBytes: Math.max(...sizes) - 1 }))
+    clearLimitsCache()
+    const res = await call(w.a.key, c)
+    expect([res.status, /max_fetch_bytes: the row groups of one trace_index file/.test(await res.text()), cost(res, 'R2-Gets') + cost(res, 'Cache-Hits'), cost(res, 'Tail-Bytes')]).toEqual([422, true, 0, 0])
+  })
+
+  it('the passes together are bounded by max_query_fetch_bytes and max_query_files, refused before anything is fetched', async () => {
+    const fx = SEEDS[1]!
+    const w = await world()
+    await load(w, w.a, fx)
+    hooks.signalWaveFiles = 1
+    const c = pick(fx, 'search/0/')
+    for (const [limits, name] of [[{ maxQueryFetchBytes: 8000 }, 'max_query_fetch_bytes'], [{ maxQueryFiles: 3 }, 'max_query_files']] as const) {
+      await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify(limits))
+      clearLimitsCache()
+      const res = await call(w.a.key, c)
+      const text = await res.text()
+      expect([name, res.status, text.includes(name), cost(res, 'R2-Gets') + cost(res, 'Cache-Hits'), cost(res, 'Tail-Bytes')]).toEqual([name, 422, true, 0, 0])
     }
   })
 })
