@@ -1174,7 +1174,9 @@ fn wave_world(seed: u64, n: u64) -> (Vec<viz_storage::SignalFile>, Vec<Vec<u8>>)
         if u == last {
             tails.push(spans_of(&rows));
         } else {
-            index.extend(span_files(&spans_of(&rows)).1);
+            // Every other unit in row groups of a few rows, as compaction cuts a large file.
+            let opts = viz_storage::SignalWriteOptions { max_row_group_rows: if u % 2 == 0 { 7 } else { 1 << 20 }, ..Default::default() };
+            index.extend(viz_storage::encode_spans_with(&[&spans_of(&rows)], &opts).expect("encode").into_iter().filter(|f| f.table == viz_storage::SignalTable::TraceIndex));
         }
     }
     (index, tails)
@@ -1193,7 +1195,29 @@ fn extent_in_waves(files: &[viz_storage::SignalFile], tails: &[Vec<u8>], window:
             continue;
         }
         let plans = plans_of(run(traces::do_tq_file_plan, fq(1, None, &[], lo, hi).files(&idx)));
-        let mut read: Vec<Vec<u8>> = files.iter().zip(&plans).filter_map(|(f, p)| as_read(&f.bytes, p)).collect();
+        // A file is handed over whole as planned, or (every other time) cut into its row groups
+        // a few at a time, each with the footer, as the query Worker cuts a file larger than a wave.
+        let mut read: Vec<Vec<u8>> = Vec::new();
+        for (f, p) in files.iter().zip(&plans) {
+            let groups = pairs(&p["groups"]);
+            if p["read"] == "skip" {
+                continue;
+            }
+            assert!(!groups.is_empty() && p["foot"].is_array(), "{p}");
+            if groups.len() > 1 && m.below(2) == 0 {
+                let foot = (p["foot"][0].as_u64().unwrap(), p["foot"][1].as_u64().unwrap());
+                let mut at = 0;
+                while at < groups.len() {
+                    let n = 1 + m.below(3) as usize;
+                    let mut ranges: Vec<(u64, u64)> = groups[at..(at + n).min(groups.len())].to_vec();
+                    ranges.push(foot);
+                    read.push(viz_storage::sparse::cut(&f.bytes, &ranges));
+                    at += n;
+                }
+            } else {
+                read.extend(as_read(&f.bytes, p));
+            }
+        }
         for i in (1..read.len()).rev() {
             read.swap(i, m.below(i as u64 + 1) as usize);
         }

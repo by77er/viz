@@ -401,7 +401,9 @@ pub(crate) fn do_tq_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
 /// the flush units its traces' pieces lie in, not every unit of their hull. With an id (ABI 9,
 /// D81), each plan also lists `bloom`: the `[offset, length]` of the chosen row groups' `trace_id`
 /// bloom filters that the fragment names; a reader that fetches them and passes them to
-/// `viz_q_tq_probe` reads only the groups whose filter may hold the id.
+/// `viz_q_tq_probe` reads only the groups whose filter may hold the id. A `trace_index` plan
+/// (ABI 10) also lists `groups` (each chosen row group's `[offset, length]`) and `foot`: any subset
+/// of the groups with the footer, as a sparse file container, is a file the extent calls read.
 pub(crate) fn do_tq_file_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
     let q = FileQuery::read(&mut r)?;
     let raw = r.files("index fragment")?;
@@ -418,6 +420,15 @@ pub(crate) fn do_tq_file_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
             if q.id.is_some() {
                 let bloom: Vec<[u64; 2]> = groups.iter().filter_map(|g| f.rg[*g].bf).map(|(o, l)| [o, l]).collect();
                 plan["bloom"] = serde_json::json!(bloom);
+            }
+            // ABI 10 (D81): a `trace_index` plan names its chosen row groups' byte ranges and the
+            // footer's, so a reader can hand the groups over in waves, a few at a time, each
+            // with the footer (a compacted file's groups all overlap any window).
+            if q.table == 1 && !groups.is_empty() {
+                if let Some((fo, fl)) = f.foot {
+                    plan["groups"] = serde_json::json!(groups.iter().filter_map(|g| f.rg.get(*g)).map(|g| [g.off, g.len]).collect::<Vec<_>>());
+                    plan["foot"] = serde_json::json!([fo, fl]);
+                }
             }
             plan
         })
