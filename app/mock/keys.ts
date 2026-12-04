@@ -94,14 +94,16 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
   const keys = new Map<string, MockKey>()
   let failure: { kind: string; op: string; left: number } = { kind: '', op: '', left: 0 }
   let delayMs = 0
-  const SYSTEM: Actor = { subject: 'system:provision', kind: 'system', name: null }
+  const FIRST: Actor = { subject: 'key:k_mockfirstadminkey000000', kind: 'key', name: 'first admin key' }
   // The mock's own keys: created "before" anything made through it, a minute apart, by the system.
   const base = Date.UTC(2026, 10, 2, 9, 0)
   function seed(): void {
     seeds.forEach((s, i) => {
       const keyId = /^viz_([A-Za-z0-9]+)_/.exec(s.token)?.[1] ?? createHash('sha256').update(s.token).digest('hex').slice(0, 16)
       const id = `k_mock${createHash('sha256').update(s.name).digest('hex').slice(0, 18)}`
-      keys.set(id, { id, name: s.name, kind: 'key', scopes: [...s.scopes], keyId, secrets: [{ keyId, token: s.token, validUntil: null }], createdAt: base + i * 60_000, createdBy: SYSTEM, expiresAt: null, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null })
+      // As bootstrap leaves a tenant (D83): the owner key made by the first key, which is gone; the others made by the owner key.
+      const createdBy: Actor = s.name === 'owner' ? FIRST : { subject: `key:k_mock${createHash('sha256').update('owner').digest('hex').slice(0, 18)}`, kind: 'key', name: 'owner' }
+      keys.set(id, { id, name: s.name, kind: 'key', scopes: [...s.scopes], keyId, secrets: [{ keyId, token: s.token, validUntil: null }], createdAt: base + i * 60_000, createdBy, expiresAt: null, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null })
     })
   }
   seed()

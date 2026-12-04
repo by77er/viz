@@ -97,7 +97,7 @@ async function main() {
       check('the list: the mock\'s two keys and eight seeded, oldest first, this tab\'s key marked', names.length === 10 && names[0] === 'owner (this tab)' && names[1] === 'read key', names.join(' | '))
       check('the caption says how many and in what order', /^10 of 10 keys, oldest first/.test(await text(page, '[data-testid=keys-caption]')), await text(page, '[data-testid=keys-caption]'))
       const owner = await rowOf(page, 'owner').textContent()
-      check('each row: scopes, the public part of the key, who made it and when, last use, state', /admin, read, dashboards:read, monitors:read, monitors:ack/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by viz/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
+      check('each row: scopes, the public part of the key, who made it and when, last use, state', /admin, read, dashboards:read, monitors:read, monitors:ack/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
       check('the owner key is said to be the last admin key, in its row', /The last admin key/.test(owner))
       const states = await page.$$eval('[data-testid=key-row]', (r) => r.map((x) => x.dataset.state))
       check('disabled and expired keys are shown as such', states.includes('disabled') && states.includes('expired'), states.join(','))

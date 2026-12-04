@@ -8,7 +8,8 @@
 //
 // What it checks that the mock cannot: sign-in against control's own `whoami` with keys
 // control made (a read key, a write-only key, a key it never made), and that the same data,
-// which the seed writes sample for sample, is read the same from the real API as from the mock.
+// which the seed writes sample for sample, is read the same from the real API as from the mock;
+// and that the owner key bootstrap hands over (D83) signs in and manages keys in Settings.
 const lib = require('./lib.cjs')
 const { chromium, T0, T1, Q_RATE, Q_CPU, Q_MANY, Q_BAD, makeChecker } = lib
 const { check, failed, results } = makeChecker()
@@ -150,6 +151,51 @@ async function main() {
     check('real API: the dashboards key was sent only as a header, to this origin', !sent.some((u) => u.includes(keys.dash.split('_')[2])))
     await dashCtx.close()
     await mockCtx.close()
+
+    // ---- D83 (S16-1): the key bootstrap hands over signs in, and manages the tenant's keys in Settings
+    const ownerCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const owner = await ownerCtx.newPage()
+    owner.on('pageerror', (e) => errors.push(e.message))
+    const ownerSent = []
+    owner.on('request', (r) => ownerSent.push(r.url()))
+    await owner.goto(`${real}/explore`)
+    await owner.waitForSelector('[data-testid=sign-in]')
+    await owner.fill('[data-testid=sign-in-key]', keys.admin)
+    await owner.click('[data-testid=sign-in-submit]')
+    await owner.waitForSelector('[data-testid=sign-in]', { state: 'detached', timeout: 15000 }).catch(() => {})
+    check('real API (D83): the owner key, as bootstrap makes it, signs in to the app', (await owner.locator('[data-testid=sign-in]').count()) === 0, await owner.locator('[data-testid=sign-in-error]').textContent().catch(() => 'no error shown'))
+    await owner.goto(`${real}/settings`)
+    await owner.waitForSelector('[data-testid=keys-table]', { timeout: 30000 })
+    const listed = await owner.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
+    check('real API (D83): Settings lists the tenant\'s keys from control: the owner key (this tab), app-read, app-write, app-dash; the first key is gone', listed[0] === 'owner (this tab)' && ['app-read', 'app-write', 'app-dash'].every((n) => listed.includes(n)) && !listed.includes('first admin key'), listed.join(' | '))
+    const ownerRow = (await owner.locator('[data-testid=key-row]').first().textContent()).replace(/\s+/g, ' ')
+    check('real API (D83): the owner key\'s row: its five scopes, made by the first admin key, the last admin key', /admin, read, dashboards:read, monitors:read, monitors:ack/.test(ownerRow) && /by first admin key/.test(ownerRow) && /The last admin key/.test(ownerRow), ownerRow)
+    // A key made and deleted through the app, against control.
+    const name = `real-e2e-${Date.now().toString(36)}`
+    await owner.click('[data-testid=new-key]')
+    await owner.fill('[data-testid=create-name]', name)
+    await owner.check('[data-scope="read"]')
+    await owner.click('[data-testid=create-submit]')
+    await owner.waitForSelector('[data-testid=secret-dialog][open]')
+    await owner.click('[data-testid=secret-reveal]')
+    const secret = (await owner.textContent('[data-testid=secret-value]')).trim()
+    const made = await fetch(`${lib.REAL}/api/v1/control/whoami`, { headers: { authorization: `Bearer ${secret}` } }).then((r) => r.json())
+    check('real API: a key made in Settings is a key control knows (whoami answers for it with its scope)', made.name === name && made.scopes.join() === "read", JSON.stringify({ name: made.name, scopes: made.scopes }))
+    await owner.check('[data-testid=secret-saved]')
+    await owner.click('[data-testid=secret-done]')
+    await owner.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
+    const left = await owner.evaluate((s) => document.documentElement.outerHTML.includes(s) || Object.values(sessionStorage).some((v) => v.includes(s)) || location.href.includes(s), secret)
+    check('real API: after Done the secret is not in the page, its storage or its address, and was never in a request address', !left && !ownerSent.some((u) => u.includes(secret.split('_')[2])))
+    const row = owner.locator('[data-testid=key-row]', { has: owner.locator('td[data-key]', { hasText: name }) })
+    await row.locator('button[aria-haspopup=menu]').click()
+    await owner.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
+    await owner.fill('[data-testid=delete-confirm]', name)
+    await owner.click('[data-testid=delete-submit]')
+    await owner.waitForSelector('[data-testid=delete-dialog]', { state: 'detached' })
+    await owner.waitForFunction((n) => ![...document.querySelectorAll('[data-testid=key-row] td[data-key]')].some((t) => t.textContent.trim() === n), name)
+    const gone = await fetch(`${lib.REAL}/api/v1/control/whoami`, { headers: { authorization: `Bearer ${secret}` } })
+    check('real API: deleted with its name typed, control refuses it at once (401)', gone.status === 401, String(gone.status))
+    await ownerCtx.close()
     check('real API: no uncaught error', errors.length === 0, errors.join(' | '))
     await ctx.close()
   } finally {

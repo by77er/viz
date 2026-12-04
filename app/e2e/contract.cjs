@@ -14,6 +14,7 @@
 // compared too, and a difference there is reported as "wording", not a failure, except where
 // the app reads the text (none: it reads errorType and status).
 // The real answers are written to e2e/measurements/contract-real.json (keys never included).
+// Then control's dashboard read routes (bodies whole), and its key routes (keyCases: the owner key of D83).
 const { spawn, spawnSync } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -201,6 +202,113 @@ async function dashboardCases(check, keys, mockKeys, record) {
   check('contract: dashboards, the second page by each side\'s own cursor', ids(second[0]) === ids(second[1]) && ids(second[0]) === 'services_overview' && second[0].json.next === null && second[1].json.next === null, `real ${ids(second[0])} / mock ${ids(second[1])}`)
 }
 
+// ---- control's key routes (control/README.md, "Keys (screen 8)"; mock/keys.ts), with the owner key (D83) and a read-only key.
+// The two sides hold different keys (the stack's app-read, app-write, app-dash; the mock's own), so a list is compared by its
+// shape and by the owner key's row; everything a request creates is the same on both sides, and is compared whole but for
+// what each side mints (ids, the public part, secrets, times).
+const K = '/api/v1/control/keys'
+const SECRET = /^viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}$/
+function keyBody(json) {
+  const view = (k) => {
+    if (!k || typeof k !== 'object') return k
+    const { id, prefix, createdAt, createdBy, rotatedAt, previousSecretValidUntil, expiresAt, ...rest } = k
+    return { ...rest, minted: { id: /^k_[A-Za-z0-9]+$/.test(id), prefix: /^viz_[A-Za-z0-9]{16}$/.test(prefix) || 'seeded', createdAt: typeof createdAt, createdBy: shape(createdBy), rotatedAt: rotatedAt === null ? null : typeof rotatedAt, previousSecretValidUntil: previousSecretValidUntil === null ? null : typeof previousSecretValidUntil, expiresAt: expiresAt === null ? null : typeof expiresAt } }
+  }
+  if (!json || typeof json !== 'object') return json
+  const out = { ...json }
+  if (out.key) out.key = view(out.key)
+  if ('secret' in out) out.secret = out.secret === null ? null : SECRET.test(out.secret) ? 'a secret' : 'not a secret'
+  if ('deleted' in out) out.deleted = typeof out.deleted
+  if (Array.isArray(out.items)) {
+    const owner = out.items.find((k) => k.name === 'owner')
+    out.items = { count: out.items.length > 0 ? 'some' : 'none', shape: shape(out.items[0]), owner: owner ? view({ ...owner, prefix: 'seeded' }) : null }
+  }
+  if ('next' in out) out.next = out.next === null ? null : 'a cursor'
+  return out
+}
+
+async function keyCases(check, keys, mockKeys, record) {
+  if (!keys.admin) throw new Error('real/.wrangler/keys.json has no "admin" key: start the stack again')
+  const name = `contract-${crypto.randomBytes(4).toString('hex')}`
+  const ids = { real: {}, mock: {} }
+  const both = async (label, method, p, body, cred = 'admin', { raw, contentType, expect } = {}) => {
+    const send = async (base, side) => {
+      const key = cred === 'none' ? null : cred === 'admin' ? (side === 'real' ? keys.admin : mockKeys.admin) : side === 'real' ? keys.read : mockKeys.read
+      const h = { Accept: 'application/json' }
+      if (key) h.Authorization = `Bearer ${key}`
+      let b
+      if (raw !== undefined) { b = raw; h['Content-Type'] = contentType || 'application/json' }
+      else if (body !== undefined) { b = JSON.stringify(body); h['Content-Type'] = 'application/json' }
+      const path = typeof p === 'function' ? p(ids[side]) : p
+      const res = await fetch(base + path, { method, headers: h, body: b })
+      const text = await res.text()
+      let json = null
+      try { json = JSON.parse(text) } catch {}
+      const headers = {}
+      for (const [k, v] of res.headers) headers[k] = v
+      return { status: res.status, headers, json, text, path }
+    }
+    const [r, m] = await Promise.all([send(REAL, 'real'), send(MOCK, 'mock')])
+    record.push({ name: `keys: ${label}`, request: { method, path: r.path.replace(/k_[A-Za-z0-9]+/g, '<id>'), body: raw !== undefined ? raw : body ?? null, credential: cred, headers: {} }, status: r.status, headers: Object.fromEntries(Object.entries(r.headers).filter(([k]) => !/^(date|content-length|transfer-encoding|connection|keep-alive)$/.test(k))), body: r.text.replace(/viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}/g, '<a secret, not kept>') })
+    const diffs = []
+    if (r.status !== m.status) diffs.push(`status ${r.status} vs mock ${m.status}`)
+    if (expect !== undefined && r.status !== expect) diffs.push(`real answered ${r.status}, the case expects ${expect}`)
+    const type = (hd) => (hd['content-type'] || '').split(';')[0]
+    if (type(r.headers) !== type(m.headers)) diffs.push(`content-type ${type(r.headers)} vs mock ${type(m.headers)}`)
+    for (const hd of ['www-authenticate', 'allow', 'retry-after', 'cache-control']) if ((r.headers[hd] ?? null) !== (m.headers[hd] ?? null)) diffs.push(`${hd}: ${r.headers[hd]} vs mock ${m.headers[hd]}`)
+    if (!r.json || !m.json) diffs.push(`JSON ${!!r.json} vs mock ${!!m.json}`)
+    else {
+      const a = keyBody(r.json), b = keyBody(m.json)
+      if (stable(a) !== stable(b)) {
+        const differ = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => stable(a[k]) !== stable(b[k]))
+        diffs.push(`body differs in ${differ.join(', ')}: real ${stable(a[differ[0]]).slice(0, 200)} / mock ${stable(b[differ[0]]).slice(0, 200)}`)
+      }
+    }
+    check(`contract: keys: ${label}`, diffs.length === 0, diffs.join('; ') || `${r.status}${r.json && r.json.code ? ` ${r.json.code}` : ''}`)
+    return { r, m }
+  }
+  const owner = await both('the list, by the owner key', 'GET', K, undefined, 'admin', { expect: 200 })
+  ids.real.owner = owner.r.json?.items?.find((k) => k.name === 'owner')?.id
+  ids.mock.owner = owner.m.json?.items?.find((k) => k.name === 'owner')?.id
+  await both('a page of one, with a cursor', 'GET', `${K}?limit=1`, undefined, 'admin', { expect: 200 })
+  await both('a limit of 0', 'GET', `${K}?limit=0`, undefined, 'admin', { expect: 400 })
+  await both('a cursor this API did not issue', 'GET', `${K}?cursor=bm9wZQ`, undefined, 'admin', { expect: 400 })
+  await both('a key without admin (read only)', 'GET', K, undefined, 'read', { expect: 403 })
+  await both('no key', 'GET', K, undefined, 'none', { expect: 401 })
+  await both('a tenant in the query', 'GET', `${K}?tenant=someone-else`, undefined, 'admin', { expect: 400 })
+  await both('a method the route does not take', 'PUT', K, {}, 'admin', { expect: 405 })
+  await both('a key nobody has', 'GET', `${K}/k_nobodyHasThisKey00000`, undefined, 'admin', { expect: 404 })
+  const made = await both('create', 'POST', K, { name, scopes: ['read', 'dashboards:read'], kind: 'key' }, 'admin', { expect: 201 })
+  ids.real.made = made.r.json?.key?.id
+  ids.mock.made = made.m.json?.key?.id
+  await both('create, the name taken', 'POST', K, { name, scopes: ['read'] }, 'admin', { expect: 409 })
+  await both('create, a scope that does not exist', 'POST', K, { name: `${name}-x`, scopes: ['nope'] }, 'admin', { expect: 422 })
+  await both('create, no scopes', 'POST', K, { name: `${name}-x`, scopes: [] }, 'admin', { expect: 422 })
+  await both('create, no name', 'POST', K, { scopes: ['read'] }, 'admin', { expect: 422 })
+  await both('create, a name of 81 characters', 'POST', K, { name: 'n'.repeat(81), scopes: ['read'] }, 'admin', { expect: 422 })
+  await both('create, a reserved name', 'POST', K, { name: 'service:query/x', scopes: ['read'] }, 'admin', { expect: 422 })
+  await both('create, an expiry in the past', 'POST', K, { name: `${name}-x`, scopes: ['read'], expiresAt: '2020-01-01T00:00:00Z' }, 'admin', { expect: 422 })
+  await both('create, a kind that does not exist', 'POST', K, { name: `${name}-x`, scopes: ['read'], kind: 'robot' }, 'admin', { expect: 422 })
+  await both('create, an unknown field', 'POST', K, { name: `${name}-x`, scopes: ['read'], colour: 'blue' }, 'admin', { expect: 422 })
+  await both('create, a tenant in the body', 'POST', K, { name: `${name}-x`, scopes: ['read'], tenant: 'someone-else' }, 'admin', { expect: 400 })
+  await both('create, not JSON', 'POST', K, undefined, 'admin', { raw: 'name=x', contentType: 'application/x-www-form-urlencoded', expect: 415 })
+  await both('create, broken JSON', 'POST', K, undefined, 'admin', { raw: '{"name":', expect: 400 })
+  await both('create, by a key without admin', 'POST', K, { name: `${name}-y`, scopes: ['read'] }, 'read', { expect: 403 })
+  await both('one key', 'GET', (i) => `${K}/${i.made}`, undefined, 'admin', { expect: 200 })
+  await both('disable', 'POST', (i) => `${K}/${i.made}/disable`, undefined, 'admin', { expect: 200 })
+  await both('enable', 'POST', (i) => `${K}/${i.made}/enable`, {}, 'admin', { expect: 200 })
+  await both('rotate, an overlap under 60 s', 'POST', (i) => `${K}/${i.made}/rotate`, { overlapSeconds: 30 }, 'admin', { expect: 422 })
+  await both('rotate, an overlap over 7 days', 'POST', (i) => `${K}/${i.made}/rotate`, { overlapSeconds: 604801 }, 'admin', { expect: 422 })
+  await both('rotate, a 1 h overlap', 'POST', (i) => `${K}/${i.made}/rotate`, { overlapSeconds: 3600 }, 'admin', { expect: 200 })
+  await both('rotate, no overlap', 'POST', (i) => `${K}/${i.made}/rotate`, {}, 'admin', { expect: 200 })
+  await both('disable the last admin key', 'POST', (i) => `${K}/${i.owner}/disable`, undefined, 'admin', { expect: 409 })
+  await both('delete the last admin key', 'DELETE', (i) => `${K}/${i.owner}`, { confirmName: 'owner' }, 'admin', { expect: 409 })
+  await both('delete, the name mistyped', 'DELETE', (i) => `${K}/${i.made}`, { confirmName: `${name}-` }, 'admin', { expect: 422 })
+  await both('delete, no name', 'DELETE', (i) => `${K}/${i.made}`, undefined, 'admin', { expect: 422 })
+  await both('delete', 'DELETE', (i) => `${K}/${i.made}`, { confirmName: name }, 'admin', { expect: 200 })
+  await both('the deleted key', 'GET', (i) => `${K}/${i.made}`, undefined, 'admin', { expect: 404 })
+}
+
 function credential(which, side, keys, mockKeys) {
   if (which === 'none') return null
   if (which === 'bad') return 'viz_AAAAAAAAAAAAAAAA_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -296,9 +404,9 @@ async function main() {
   }
   const keys = JSON.parse(fs.readFileSync(KEYS, 'utf8'))
   // ---- the mock, with a key and a key without the read scope (random: these are not secrets of anything)
-  const mockKeys = { read: `mock_${crypto.randomBytes(8).toString('hex')}`, readless: `mock_${crypto.randomBytes(8).toString('hex')}`, dash: `mock_${crypto.randomBytes(8).toString('hex')}` }
+  const mockKeys = { read: `mock_${crypto.randomBytes(8).toString('hex')}`, readless: `mock_${crypto.randomBytes(8).toString('hex')}`, dash: `mock_${crypto.randomBytes(8).toString('hex')}`, admin: `mock_${crypto.randomBytes(8).toString('hex')}` }
   if (await up(`${MOCK}/__mock/delay`)) throw new Error(`port ${MOCK_PORT} is in use (set VIZ_E2E_MOCK_PORT)`)
-  const mock = spawn(process.execPath, ['--import', 'tsx', 'mock/server.ts', '--port', String(MOCK_PORT), '--require-token', mockKeys.read, '--readless-token', mockKeys.readless, '--dashboards-token', mockKeys.dash], { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'] })
+  const mock = spawn(process.execPath, ['--import', 'tsx', 'mock/server.ts', '--port', String(MOCK_PORT), '--require-token', mockKeys.read, '--readless-token', mockKeys.readless, '--dashboards-token', mockKeys.dash, '--admin-token', mockKeys.admin], { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'] })
   started.push(() => mock.kill('SIGTERM'))
   for (let i = 0; i < 100 && !(await up(`${MOCK}/__mock/delay`)); i++) await sleep(100)
 
@@ -332,6 +440,7 @@ async function main() {
       }
     }
     await dashboardCases(check, keys, mockKeys, record)
+    await keyCases(check, keys, mockKeys, record)
     // A refusal with Retry-After, from the real API itself: an unreadable limits record makes
     // it refuse every query with 503 and Retry-After: 30 (query/src/config.ts). The record is
     // put in the stack's local KV, and the mock is told to fail the same way.
