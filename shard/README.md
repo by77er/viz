@@ -296,17 +296,30 @@ shard however fast flush was (`design/DECISIONS.md` D82).
 `recorded()`, the alarm's discard and the reclaim, and rebuilt from SQLite in `load()`. An append or a
 `reserve` that `roomCheck` would refuse first discards recorded payloads (`discardRecorded`: for the
 tenant's cap, the tenant's own; for the shard's budget, every tenant's), with the same statements as
-the alarm (`discardThrough`: the fence first, in the same synchronous block), then is judged again. No
-await between the check, the discard and the second check. A reader that planned before the discard
+the alarm (`discardThrough`: the fence first, in the same synchronous block), then is judged again. A
+tenant-scope refusal that the tenant's own reclaim turns into a shard-scope one goes on to every
+tenant's (added 2026-12-04). No await between the check, the discard and the second check. A reader that planned before the discard
 gets `stale_watermark` and re-plans. Unrecorded rows count in full; what was given up is counted in
 `stats().reclaimedBytes`. `describe()` shows `retainedBytes`.
 
-**Verified** (local workerd): `test/reclaim.test.ts`, 7 tests: a tenant whose cap is held by recorded
+**With D77.** A reclaim discards only what the ledger already logged and stores nothing, so a 429
+still stores nothing of the request: a `reserve` refused after its reclaim holds no grant and none of
+its batches is stored or known (a resend is stored as new); the room a reclaim frees for a grant is
+the grant's until it is appended or released (a plain append of the same tenant is refused, and
+nothing more is given up for it); a live grant still counts as load (`overloaded`), and a refusal for
+load gives up nothing, because the load check comes before the room check in `reserve` and `admit`.
+
+**Verified** (local workerd): `test/reclaim.test.ts`, 11 tests: a tenant whose cap is held by recorded
 payloads is admitted and a stale reader re-plans; sealed-but-unrecorded rows still refuse, and a
 refusal after a reclaim leaves what was given up given up; another tenant's payloads are never given
-up for a tenant's own cap; for the shard's budget any tenant's are; `reserve` is judged the same way;
-the count survives `evictDurableObject`; the alarm's discard keeps it right. Mutants: below
-("Mutants of D82"). On Cloudflare (S18, `spikes/s18-signals-write/README.md`): one tenant 28,800
+up for a tenant's own cap; for the shard's budget any tenant's are, and what is left is judged again;
+a tenant refused for its cap and then for the shard's budget gives up other tenants' too; `reserve`
+is judged the same way; the count survives `evictDurableObject`; the alarm's discard keeps it right;
+and, with D77 ("reclaim and reservations"), a refused reserve stores and holds nothing, and a grant
+keeps the room a reclaim freed for it and counts as load. End to end through edge:
+`edge/test/atomic.test.ts`, "D77 with D82" (one shard with room only after its reclaim, the other
+full: 429, no batch and no grant on either; with room, stored once). Mutants: below ("Mutants of
+D82"). On Cloudflare (S18, `spikes/s18-signals-write/README.md`): one tenant 28,800
 spans/s for 68 s with 5 of 245 attempts 429; the paced shape that S10 refused 99 of 149 attempts of,
 none.
 

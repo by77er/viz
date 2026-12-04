@@ -4989,7 +4989,14 @@ killed at 32 s.
    rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
    after the alarm's discard (the fence moves in the same transaction). The shard keeps the count
    (`retainedBytes`) and rebuilds it from SQLite on start; `stats().reclaimedBytes` counts what was
-   given up early.
+   given up early. A tenant refused for its cap whose own reclaim leaves it refused for the shard's
+   budget goes on to the shard's reclaim (added 2026-12-04: before, other tenants' recorded payloads
+   could still hold its room). A refusal after a reclaim keeps what was given up. A reclaim discards
+   only what the ledger already logged and stores nothing, so D77's rule holds: a 429 stores nothing
+   of the request; a `reserve` refused after a reclaim holds no room; the room a reclaim frees for a
+   grant is the grant's until it is appended or released, and the grant counts as load as before; a
+   refusal for load gives up nothing (the load check comes first). Tests: `shard/test/reclaim.test.ts`
+   ("reclaim and reservations") and `edge/test/atomic.test.ts` ("D77 with D82").
 2. **Flush, a run.** Up to `PIPELINE_DEPTH` (2) segments are read, encoded and written at once;
    each is admitted only after every one before it, as before. After its last unit a run polls
    `loggedWatermarks` every 250 ms for up to `logWaitMs` (the consumer: 3 s; direct callers: 0) and

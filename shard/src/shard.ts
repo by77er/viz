@@ -904,15 +904,23 @@ export class Shard extends DurableObject<ShardEnv> {
    * and not yet appended (D77). Null: room.
    */
   private roomRefusal(tenant: string, known: Stream | undefined, bytes: number, first = bytes, whole = false): (AppendResult & { status: 'backpressure' }) | null {
-    const refusal = this.roomCheck(tenant, known, bytes, first, whole)
+    let refusal = this.roomCheck(tenant, known, bytes, first, whole)
     if (refusal === null) return null
     // D82: recorded payloads kept only for in-flight queries never cost an append its room. Before
     // refusing, give them up (the tenant's own for its cap, every tenant's for the shard's) and
     // judge again. A query that still needed them is answered `stale_watermark` and re-plans; the
     // ledger's log holds their rows. Synchronous, like the check: no await in between.
+    // A tenant-scope refusal that its own reclaim turns into a shard-scope one goes on to the
+    // shard's reclaim: otherwise other tenants' recorded payloads would still hold its room.
+    if (refusal.scope === 'tenant') {
+      const freed = known ? this.discardRecorded(tenant, known) : 0
+      if (freed === 0) return refusal
+      this.counters.reclaimedBytes += freed
+      refusal = this.roomCheck(tenant, known, bytes, first, whole)
+      if (refusal === null || refusal.scope !== 'shard') return refusal
+    }
     let freed = 0
-    if (refusal.scope === 'tenant') freed = known ? this.discardRecorded(tenant, known) : 0
-    else for (const [t, s] of this.streams) freed += this.discardRecorded(t, s)
+    for (const [t, s] of this.streams) freed += this.discardRecorded(t, s)
     if (freed === 0) return refusal
     this.counters.reclaimedBytes += freed
     return this.roomCheck(tenant, known, bytes, first, whole)
