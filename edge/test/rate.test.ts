@@ -70,10 +70,14 @@ describe('ingest byte rate of spans (D85)', () => {
     const before = await stored(spans, t.tenant)
     const res = await postSignal('/v1/traces', t.key, traces(svc), proto)
     expect(res.status).toBe(429)
-    // The first request's bytes drain at 1 byte a second on its shard: Retry-After says so.
-    expect(Number(res.headers.get('Retry-After'))).toBeGreaterThanOrEqual(10)
+    // The first request's bytes (over a kilobyte) drain at 1 byte a second on its shard: longer than
+    // the 15 minutes Retry-After may say, so it says 15 minutes and the message the whole wait
+    // (second re-check m-11).
+    expect(res.headers.get('Retry-After')).toBe('900')
     const text = new TextDecoder().decode(await res.arrayBuffer())
     expect(text).toContain('trace ingest rate limit reached: the limit is 1 bytes a second of spans per tenant (trace_ingest_bytes_per_second; 1 on each of its 2 span shards)')
+    const over = Number(/over this limit for about (\d+) s more/.exec(text)?.[1])
+    expect(over).toBeGreaterThan(900)
     expect(await stored(spans, t.tenant)).toBe(before)
     // The same body again: refused again (before or after decoding), never stored.
     expect((await postSignal('/v1/traces', t.key, traces(svc), proto)).status).toBe(429)
