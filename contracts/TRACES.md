@@ -347,9 +347,12 @@ Predicates are trees of comparisons on single columns with `and`/`or`, conservat
 (a reader may ignore any of them, or evaluate them on row-group statistics only). Results
 must be identical with pruning on and off; the engine's property tests check this for its
 in-memory source, and any storage reader must be tested the same way. The query path's reader
-does not meet this yet: a trace whose fragments lie partly outside a search's window is answered
-from part of its spans with pruning on (design/reviews/signals-end-to-end.md M-1), and
-`QUERY_SIGNALS` stayed off until D81 answered trace by ID by membership; it is on in production from #21 (D91).
+meets this within a margin (design/DECISIONS.md D62 (2), which fixed
+design/reviews/signals-end-to-end.md M-1): a trace the answer names is evaluated over exactly its
+spans that start inside the window widened by the tenant's `traceMarginMs` (2 h) on each side,
+with pruning on or off. A trace longer than the margin is answered from its part inside it, the
+same part every time; trace by ID without a time hint is bounded by all time, so it reads the
+whole trace. The reader is behind `QUERY_SIGNALS`, on in production from #21 (D91).
 
 ## Ingest batch
 
