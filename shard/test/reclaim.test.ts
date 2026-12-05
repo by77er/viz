@@ -2,8 +2,11 @@
  * D82: recorded payloads kept for in-flight queries (`retainRecordedMs`) never cost an append its
  * room. S10 measured a tenant refused for about 33 s while its 64 MiB cap was held by segments the
  * ledger had already logged: the 30 s retention. Now an append or a reserve that would be refused
- * for room first gives up recorded payloads (the tenant's own for its cap, every tenant's for the
- * shard's), then is judged again; unrecorded rows still count in full.
+ * for room gives up recorded payloads when that admits it (the tenant's own first, then other
+ * tenants' for the shard's budget), oldest first and only as many as it needs, and only those
+ * recorded at least `reclaimMinAgeMs` ago; a request refused anyway, and a probe, give up nothing
+ * (review of D82, M-1 and M-2). Unrecorded rows still count in full. Most tests here set
+ * `reclaimMinAgeMs` to 0; "the floor" tests the default.
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
@@ -33,7 +36,7 @@ async function recordedSegment(s: DurableObjectStub<Shard>, tenant: string, coun
 describe('reclaim of recorded payloads (D82)', () => {
   it('a tenant whose cap is held by recorded payloads is admitted, and a reader of them re-plans', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     const seg = await recordedSegment(s, 'a', 3, 300)
     expect(await s.describe('a')).toMatchObject({ bufferedBytes: 900, retainedBytes: 900, recordedThrough: 3, discardedThrough: 0 })
     // 900 retained + 300 > 1000: before D82 this was `backpressure` (scope tenant) for an hour.
@@ -49,28 +52,31 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('unrecorded rows still count in full: sealed but not recorded, or recorded only up to part of them', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     for (let i = 0; i < 3; i++) expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
     await s.seal('a')
     // Sealed, pending flush: nothing may be given up.
     expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
     expect(await held(s, 'a')).toBe(900)
-    // Recorded, but what is still needed exceeds the cap after giving it up: refused, and what was
-    // given up stays given up (it was only kept for queries).
+    // Recorded, but what is still needed exceeds the cap even after giving it up: refused, and
+    // nothing is given up (review of D82, M-2: the reclaim is priced first).
     const t = fresh()
-    await t.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
-    await recordedSegment(t, 'a', 1, 200)
+    await t.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const seg = await recordedSegment(t, 'a', 1, 200)
     for (let i = 0; i < 3; i++) expect(await append(t, 'a', 250)).toMatchObject({ status: 'ok' })
     // 750 unrecorded + 200 retained + 300 > 1000; without the retained: 1050 > 1000.
     expect(await append(t, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
-    expect(await t.describe('a')).toMatchObject({ bufferedBytes: 750, retainedBytes: 0 })
-    // A smaller batch now fits in what the reclaim freed.
+    expect(await t.describe('a')).toMatchObject({ bufferedBytes: 950, retainedBytes: 200, discardedThrough: 0 })
+    expect(await t.stats()).toMatchObject({ reclaimedBytes: 0 })
+    expect(await t.tailRead('a', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    // A smaller batch fits once the retained 200 are given up: given up then.
     expect(await append(t, 'a', 200)).toMatchObject({ status: 'ok' })
+    expect(await t.describe('a')).toMatchObject({ bufferedBytes: 950, retainedBytes: 0, discardedThrough: 1 })
   })
 
   it('never gives up another tenant\'s payloads for a tenant\'s own cap', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'b', 2, 300)
     for (let i = 0; i < 3; i++) expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
@@ -79,7 +85,7 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('for the shard\'s budget, gives up any tenant\'s recorded payloads before refusing', async () => {
     const s = fresh()
-    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000 })
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'b', 3, 300)
     // Without D82: 900 + 600 > 1000 and 600 is over a's fair share of two: refused (scope shard).
     expect(await append(s, 'a', 600)).toMatchObject({ status: 'ok' })
@@ -91,7 +97,7 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('a tenant refused for its cap, then for the shard\'s budget once its own are given up, gives up other tenants\' too', async () => {
     const s = fresh()
-    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'b', 2, 300)
     await recordedSegment(s, 'a', 1, 300)
     expect(await append(s, 'a', 200)).toMatchObject({ status: 'ok' }) // unrecorded
@@ -106,19 +112,20 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('for the shard\'s budget, what is left after giving up every tenant\'s recorded payloads is judged again', async () => {
     const s = fresh()
-    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000 })
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'b', 1, 300)
     for (let i = 0; i < 2; i++) expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
-    // 900 + 600 > 1000 and a is over its share of two. b's 300 given up: a alone holds 600 + 600 > 1000.
+    // 900 + 600 > 1000 and a is over its share of two. Were b's 300 given up, a alone would hold
+    // 600 + 600 > 1000: refused, so they are not given up (review of D82, M-2).
     expect(await append(s, 'a', 600)).toMatchObject({ status: 'backpressure', scope: 'shard' })
-    expect(await s.describe('b')).toMatchObject({ retainedBytes: 0, discardedThrough: 1 })
-    expect(await s.stats()).toMatchObject({ reclaimedBytes: 300 })
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 300, discardedThrough: 0 })
+    expect(await s.stats()).toMatchObject({ reclaimedBytes: 0 })
     expect(await held(s, 'a')).toBe(600)
   })
 
   it('a reserve is judged the same way (D77 grants), and the room it frees is real', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'a', 3, 300)
     const r = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'x1', bytes: 400 }, { fingerprint: 'x2', bytes: 400 }] })
     expect(r).toMatchObject({ status: 'ok' })
@@ -127,7 +134,7 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('the retained count is rebuilt from storage after an eviction, so the reclaim still happens', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'a', 2, 300)
     expect(await append(s, 'a', 100)).toMatchObject({ status: 'ok' }) // unrecorded, not sealed
     await evictDurableObject(s)
@@ -138,7 +145,7 @@ describe('reclaim of recorded payloads (D82)', () => {
 
   it('the alarm\'s discard after retention keeps the count right (nothing reclaimed twice)', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 0, sealAgeMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 0, reclaimMinAgeMs: 0, sealAgeMs: 3_600_000 })
     await recordedSegment(s, 'a', 2, 300)
     expect(await runDurableObjectAlarm(s)).toBe(true)
     expect(await s.describe('a')).toMatchObject({ bufferedBytes: 0, retainedBytes: 0, discardedThrough: 2 })
@@ -159,16 +166,16 @@ describe('reclaim and reservations (D77 with D82)', () => {
 
   it('a reserve refused after its reclaim stores nothing of the request and holds no room', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'a', 1, 200)
     for (let i = 0; i < 3; i++) expect(await append(s, 'a', 250)).toMatchObject({ status: 'ok' })
     const before = await batchRows(s, 'a')
     // 750 unrecorded + 400 > 1000 even without the 200 retained: refused for the tenant.
     const r = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'r1', bytes: 200 }, { fingerprint: 'r2', bytes: 200 }] })
     expect(r).toMatchObject({ status: 'backpressure', scope: 'tenant' })
-    expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0, refusedReserve: 1, reclaimedBytes: 200 })
+    expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0, refusedReserve: 1, reclaimedBytes: 0 })
     expect(await batchRows(s, 'a')).toEqual(before)
-    expect(await s.describe('a')).toMatchObject({ nextSeq: 5, bufferedBytes: 750 })
+    expect(await s.describe('a')).toMatchObject({ nextSeq: 5, bufferedBytes: 950, retainedBytes: 200 })
     // Nothing of the request is known: its first batch, sent again alone, is stored as new.
     const again = await s.append({ tenant: 'a', epoch: 1, fingerprint: 'r1', payload: payload(200, 1), rows: 1 })
     expect(again).toMatchObject({ status: 'ok', seq: 5 })
@@ -177,7 +184,7 @@ describe('reclaim and reservations (D77 with D82)', () => {
 
   it('the room a reclaim frees for a grant is the grant\'s: a plain append cannot take it, and the grant counts as load', async () => {
     const s = fresh()
-    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     await recordedSegment(s, 'a', 3, 300)
     await recordedSegment(s, 'b', 1, 100)
     const r = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 400 }, { fingerprint: 'g2', bytes: 400 }] })
@@ -200,5 +207,134 @@ describe('reclaim and reservations (D77 with D82)', () => {
     expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0, reclaimedBytes: 900 })
     expect(await s.describe('a')).toMatchObject({ bufferedBytes: 800, retainedBytes: 0 })
     expect(await append(s, 'b', 100)).toMatchObject({ status: 'ok' })
+  })
+})
+
+
+/**
+ * The review of D82 (design/reviews/d82-signals-write.md): M-2's reproductions R1 and R2 and M-1's
+ * R3, now answered the other way; the floor; and the fence after an eviction (mutant X1).
+ */
+describe('a reclaim gives up only what admits the request (review of D82)', () => {
+  it('R1: a tenant over its fair share, refused anyway, leaves another tenant\'s recorded payloads and its reader alone', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    for (let i = 0; i < 4; i++) expect(await append(s, 'a', 200)).toMatchObject({ status: 'ok' }) // a's flush is behind
+    for (let round = 0; round < 3; round++) {
+      // b, inside its share, records a segment; its reader planned before that holds the old watermark.
+      const before = (await s.describe('b'))?.recordedThrough ?? 0
+      const seg = await recordedSegment(s, 'b', 1, 50)
+      // a: 800 + 300 over its share of two (500) whatever b gives up (a alone would hold 1100 > 1000).
+      expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'shard' })
+      expect(await s.tailRead('b', seg.incarnation, before)).toMatchObject({ status: 'ok' })
+    }
+    expect(await s.describe('b')).toMatchObject({ discardedThrough: 0, retainedBytes: 150 })
+    expect(await s.stats()).toMatchObject({ reclaimedBytes: 0 })
+  })
+
+  it('R2: a probe (reserve, hold: false) gives up nothing, whether or not a reclaim would admit it; the reserve that follows does', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const seg = await recordedSegment(s, 'b', 2, 300)
+    // A tenant the shard holds nothing of, past the hard ceiling: refused, nothing given up.
+    expect(await s.reserve({ tenant: 'z', epoch: 1, hold: false, batches: [{ fingerprint: 'z1', bytes: 2500 }] })).toMatchObject({ status: 'backpressure', scope: 'shard' })
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    // z holds 100, so 700 more is over its share of two unless b's 600 go: a reclaim would admit
+    // it. The probe is answered ok, and still nothing is given up.
+    expect(await append(s, 'z', 100)).toMatchObject({ status: 'ok' })
+    expect(await s.reserve({ tenant: 'z', epoch: 1, hold: false, batches: [{ fingerprint: 'z2', bytes: 700 }] })).toMatchObject({ status: 'ok', token: null })
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 600, discardedThrough: 0 })
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    expect(await s.stats()).toMatchObject({ reclaimedBytes: 0, reservations: 0 })
+    // The reserve that follows makes the reclaim.
+    expect(await s.reserve({ tenant: 'z', epoch: 1, batches: [{ fingerprint: 'z2', bytes: 700 }] })).toMatchObject({ status: 'ok' })
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 0, discardedThrough: 2 })
+  })
+
+  it('R3: oldest first and only as far as needed: a reader planned one segment back survives a reclaim that needs one segment', async () => {
+    const s = fresh()
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const first = await recordedSegment(s, 'a', 2, 200)
+    const second = await recordedSegment(s, 'a', 2, 200)
+    expect(await append(s, 'a', 100)).toMatchObject({ status: 'ok' }) // 900 held
+    // 900 + 200 > 1000: 100 bytes needed. The oldest segment (400) admits it; the second is kept.
+    expect(await append(s, 'a', 200)).toMatchObject({ status: 'ok' })
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: first.seqHi, retainedBytes: 400, bufferedBytes: 700 })
+    expect(await s.stats()).toMatchObject({ reclaimedBytes: 400 })
+    // A reader planned after the first record (watermark 2) is answered; one planned before is refused.
+    const r = await s.tailRead('a', second.incarnation, first.seqHi)
+    expect(r).toMatchObject({ status: 'ok' })
+    expect((r as { batches: { seq: number }[] }).batches.map((b) => b.seq)).toEqual([3, 4, 5, 6])
+    expect(await s.tailRead('a', first.incarnation, 0)).toMatchObject({ status: 'stale_watermark', discardedThrough: first.seqHi })
+  })
+
+  it('across tenants, the requester\'s own segments go first, then the oldest of the others, and no more', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const b1 = await recordedSegment(s, 'b', 1, 200)
+    const c1 = await recordedSegment(s, 'c', 1, 200)
+    // Make c's older than b's, whatever the clock did between them.
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE segment SET recorded_at = recorded_at - 60000 WHERE tenant = 'c'`)
+    })
+    const a1 = await recordedSegment(s, 'a', 1, 100)
+    expect(await append(s, 'a', 100)).toMatchObject({ status: 'ok' }) // the shard holds 600
+    // a asks 600: 1200 > 1000 and a's 800 over its share of three (333). Its own 100 freed: 1100,
+    // still over. Then c's (the older): 900, admitted. b's are kept.
+    expect(await append(s, 'a', 600)).toMatchObject({ status: 'ok' })
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: a1.seqHi })
+    expect(await s.describe('c')).toMatchObject({ discardedThrough: c1.seqHi, retainedBytes: 0 })
+    expect(await s.describe('b')).toMatchObject({ discardedThrough: 0, retainedBytes: 200 })
+    expect(await s.tailRead('b', b1.incarnation, 0)).toMatchObject({ status: 'ok' })
+    expect(await s.stats()).toMatchObject({ reclaimedBytes: 300 })
+    // Another tenant's, oldest first, for a tenant with nothing of its own to give.
+    const t2 = fresh()
+    await t2.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    await recordedSegment(t2, 'b', 1, 300)
+    await recordedSegment(t2, 'c', 1, 300)
+    await runInDurableObject(t2, (_i, state) => {
+      state.storage.sql.exec(`UPDATE segment SET recorded_at = recorded_at - 60000 WHERE tenant = 'b'`)
+    })
+    // 600 + 500 > 1000 and 500 over z's share of three.
+    expect(await append(t2, 'z', 500)).toMatchObject({ status: 'ok' })
+    expect(await t2.describe('b')).toMatchObject({ retainedBytes: 0, discardedThrough: 1 })
+    expect(await t2.describe('c')).toMatchObject({ retainedBytes: 300, discardedThrough: 0 })
+  })
+
+  it('the floor: a segment recorded less than reclaimMinAgeMs ago is kept and still counts; once older it may go', async () => {
+    const s = fresh()
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000 })
+    const seg = await recordedSegment(s, 'a', 3, 300)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
+    expect(await s.describe('a')).toMatchObject({ retainedBytes: 900, discardedThrough: 0 })
+    expect(await s.tailRead('a', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE segment SET recorded_at = recorded_at - 5000 WHERE tenant = 'a'`)
+    })
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    expect(await s.describe('a')).toMatchObject({ retainedBytes: 0, discardedThrough: seg.seqHi })
+  })
+
+  it('X1: the fence a reclaim moves is in storage: after an eviction a reader of what was given up is still refused, never handed a hole', async () => {
+    const s = fresh()
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const seg = await recordedSegment(s, 'a', 3, 300)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: seg.seqHi, retainedBytes: 0, bufferedBytes: 300, totalBytes: 300 })
+    expect(await s.tailRead('a', seg.incarnation, 0)).toEqual({ status: 'stale_watermark', incarnation: seg.incarnation, discardedThrough: seg.seqHi })
+  })
+
+  it('a reserve whose reclaim gave up what set the alarm re-arms it before answering (review of D82, n-1)', async () => {
+    const s = fresh()
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    await recordedSegment(s, 'a', 3, 300)
+    const before = await runInDurableObject(s, (_i, state) => state.storage.getAlarm())
+    expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g', bytes: 800 }] })).toMatchObject({ status: 'ok' })
+    // What is left to wait for is the fingerprints' expiry (15 min), not the hour's retention.
+    const after = await runInDurableObject(s, (_i, state) => state.storage.getAlarm())
+    expect(before).not.toBeNull()
+    expect(after).not.toBeNull()
+    expect(after!).toBeLessThan(before! - 30 * 60_000)
   })
 })

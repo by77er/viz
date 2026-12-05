@@ -334,7 +334,7 @@ describe('D77 with D82: a shard that gives up recorded payloads for a request st
     const spans = signalPool(t.map, 'traces')
     const s0 = shardStub(spans, 0)
     const s1 = shardStub(spans, 1)
-    await s0.configure({ retainRecordedMs: 3_600_000 })
+    await s0.configure({ retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
     // Shard 0 holds a recorded segment of an earlier request, kept for queries: all its room.
     expect((await postSignal('/v1/traces', t.key, traces(servicesOn(spans, t.tenant, 0, 3), 20), 'application/x-protobuf')).status).toBe(200)
     const seg = (await s0.seal(t.tenant))!
