@@ -652,30 +652,55 @@
   },
   {
    "file": "28-kv-refused-dark-1440.png",
-   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 47312,
-   "retaken": "round 6 (the mark beside the first line)"
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 45523,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
   },
   {
    "file": "28-kv-refused-dark-400.png",
-   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 24846,
-   "retaken": "round 6 (the mark beside the first line)"
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 26068,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
   },
   {
    "file": "28-kv-refused-light-1440.png",
-   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 49153,
-   "retaken": "round 6 (the mark beside the first line)"
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 47557,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
   },
   {
    "file": "28-kv-refused-light-400.png",
-   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 25754,
-   "retaken": "round 6 (the mark beside the first line)"
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 27445,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
+  },
+  {
+   "file": "28b-kv-refused-row-dark-1440.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 83527,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-dark-400.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 24250,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-light-1440.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 83197,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-light-400.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 24135,
+   "retaken": "round 7 (new: design review r5, M5-1)"
   }
  ],
  "round3": "2026-12-05: 16 states re-taken after the second reviews (marked retaken); the rest are round 2",
  "round5": "2026-12-05 10:02 UTC: 04-last-admin re-taken (the mock now says \"once they expired\"); 27-floor (the standing warning, design review r4 m-r4-1) and 28-kv-refused (D88 kv \"refused\") added; same fixed clock, same build as both speed sessions",
- "round6": "2026-12-05 11:30 UTC: 28-kv-refused re-taken (its mark now beside the first line, as the floor banner). The first-frame change draws fewer rows in the list's first frame only; the final rendering, which every image shows, is unchanged, so no other image was re-taken"
+ "round6": "2026-12-05 11:30 UTC: 28-kv-refused re-taken (its mark now beside the first line, as the floor banner). The first-frame change draws fewer rows in the list's first frame only; the final rendering, which every image shows, is unchanged, so no other image was re-taken",
+ "round7": "Design review r5: 28-kv-refused re-taken (the refused-create dialog: Delete its main action, Close without a tick, nothing about saving; the words in the person's terms) and 28b-kv-refused-row added (the row note after it closes). Same fixed clock and data."
 }

@@ -1,4 +1,12 @@
-# app: keys in Settings (images for design review, round 6)
+# app: keys in Settings (images for design review, round 7)
+
+**Round 7 (2026-12-05, after `review-r5.md`, approve with changes):** `28-kv-refused` re-taken and
+`28b-kv-refused-row` added (M5-1, m-r5-2). A create that KV refused no longer asks the person to save
+a key that cannot be used: the dialog's title says it cannot be used, Delete is its main action, and
+Close needs no tick. Once the dialog is closed, the row carries the failure note, with Delete…. The
+words are now in the person's terms and say whom to tell. Same fixed clock and data. The branch now
+includes `origin/main` (`861bd22`), so other views on this page may differ from main's newer code;
+the keys images other than `28` and `28b` are unchanged in what they show.
 
 **Round 6 (2026-12-05, after the round-5 speed misses on the phone):** `28-kv-refused` re-taken (the
 notice's mark now sits beside its first line, as the floor banner's does). Two changes reach no
@@ -141,7 +149,8 @@ image not made in this round.
 | `25-waiting` | Waiting past 2 s: what is asked, the measured seconds, Cancel |
 | `26-stopped` | Waiting cancelled: said, nothing changed, Ask again |
 | `27-floor` | **Round 5.** A tenant from before D84 whose every admin key expires: the standing warning, a banner with its warn mark beside the first line (m-r4-1, m-r4-2) |
-| `28-kv-refused` | **Round 5; re-taken in round 6** (the mark beside the first line). A new key control could not publish for the data path (`kv: "refused"`, D88): the secret dialog says it does not work, why, and what to do |
+| `28-kv-refused` | **Round 5; re-taken in rounds 6 and 7** (round 7: M5-1, m-r5-2). A new key control could not publish for the data path (`kv: "refused"`, D88): the secret dialog says it does not work, why, and what to do |
+| `28b-kv-refused-row` | **Round 7.** That dialog closed: the row says the key cannot be used, with Delete… focused (M5-1) |
 
 ## Presence test
 
