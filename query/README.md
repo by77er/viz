@@ -32,7 +32,7 @@ and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
 | `src/signals.ts` | Traces and logs: one ledger version of the span or log tables, file plans from the index fragments, files through the leaves, the signal's shard tails, the engine |
 | `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, and the shard signal filter coded against (off until it lands) |
 | `CLEANROOM.md` | The documentation the Tempo and Loki endpoints were written from |
-| `test/signals.test.ts`, `test/signals-load.ts` | Traces and logs: every endpoint against the engines' in-memory answers over three seeds, pruning on and off, tenancy, caps, signals in tails, the seam, the flag, one byte budget over a signal's shards (21 tests) |
+| `test/signals.test.ts`, `test/signals-load.ts` | Traces and logs: every endpoint against the engines' in-memory answers over three seeds, pruning on and off, tenancy, caps, signals in tails, the seam, the flag, one byte budget over a signal's shards; D81: bloom filters on and off, `trace_index` in waves (every search and metrics case a file a wave), the waves' trigger and refusals, `split`, trace by ID as protobuf read back by edge's decoder, trace by ID over units this release wrote (35 tests) |
 | `test/signals.e2e.test.ts` | Traces and logs end to end: the corpus's OTLP and Loki push requests through edge, the shards, the real flush and the ledger, then every case against the in-memory answers, with and without the shards' signal filter (2 tests) |
 | `test/completeness.test.ts` | Traces whole within the margin (review M-1): the review's case and six neighbours through edge, four flush units and a tail; pruning on and off; against "every span" |
 | `test/memory.test.ts` | Memory bounded by bytes held (review M-2): the review's fat resource, fat attributes and fat lines through the Worker, the tenant's `maxDecodedBytes` |
@@ -655,6 +655,68 @@ every trace-by-ID case answers as the in-memory engine with the filters on and o
 written by this release the filters are read and rule out units and fewer bytes are read; on
 fixtures written before D81 (copied from the main tree's, `bf` absent) no filter is read and the
 bytes are the same. The full suites ran on both fixture sets (below, "Verification of D81").
+"Trace by ID over units this release wrote" flushes six units through the real writer, their
+times and id ranges overlapping, so only the filters can tell them apart: with the filters one
+`trace_index` file and one `spans` file are read, without them all twelve, and the answer is the
+same; a `maxFetchBytes` below the filters themselves is refused before anything is fetched.
+
+### Verification of D81 (2026-12-04 and 05, measured here)
+
+Run from a worktree whose `node_modules` link to the main checkout's, every run with a module
+cache of its own (`--fsModuleCachePath`), at most two workers, one heavy job at a time.
+
+| Suite | Command | Result |
+|---|---|---|
+| query | `npx tsc --noEmit` | clean |
+| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 189 of 189, 21 files (2026-12-05 02:10, the branch head's tests) |
+| query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 33 of 33 (2026-12-04 23:53, before the waves' and protobuf tests were added) |
+| engine/wasm-query | `cargo test -j 2 --release --lib` | 32 passed, 2 ignored (the two `d81_measure` runs) |
+| engine/storage | `cargo test -j 2 --release --test otel --test sigmerge` | 19 and 10 passed (2026-11-28, unchanged since) |
+| engine/traceql, engine/logql | not rerun: unchanged against `main` (`git diff origin/main -- engine/traceql engine/logql engine/query engine/wasm` is empty) | as main's |
+
+**Mutants** (each applied to a copy of the component in the scratch area, never in the tree; the
+suite named run against it; restored by deleting the copy):
+
+| Mutant | Where | Caught by |
+|---|---|---|
+| R1 a filter not held says no; R2 a filter that does not parse says no; R3 a group without `bf` is dropped | `traces.rs` probe | `d81_a_filter_that_is_not_named_not_read_or_does_not_parse_keeps_its_row_group` |
+| R4 the probe checks another id | probe | `d81_trace_by_id_answers_the_same_from_the_probed_row_groups`, `…keeps_every_row_group_that_holds_the_id…` |
+| R5 ranges ignored by span calls | span calls | `d81_a_search_cut_to_its_traces_ranges_answers_the_same_and_holds_only_their_neighbourhood` |
+| R6 certain counts groups overlapping the range | `certain` | `d81_certain_rows_are_the_row_groups_wholly_inside_the_range` |
+| R7, R8 certain log groups need not admit every stream / lie inside the range | `certain` | `d81_certain_log_rows_need_the_range_and_every_stream_of_the_group` |
+| R9, R9b the `spans` / `trace_index` writer names another column's filter; R10 `trace_index` written without one | `engine/storage` `spans.rs` | `spans_flush_and_read_back` |
+| W1 pass 1 keeps no id after the window; W2 pass 2 may be left out; W7 the newest session dropped first; W8 going back allowed; W9 an error keeps the session | `Extent` | `d81_an_extent_session_refuses_a_pass_left_out_or_taken_back_and_ends_on_an_error` (W1 also the waves test) |
+| W3 the end does not ask for pass 3 | `Extent::finish` | survived the first run; caught after the session test gained "pass 1 only, traces found, then end" |
+| W4 straddlers not found; W5 counts leave them out | `Extent` | `d81_extent_waves_find_a_trace_that_straddles_the_window_across_waves` |
+| W6 the tail skips the later passes | `Extent` | `extents_count_only_what_lies_inside_the_bound_and_find_a_trace_whose_pieces_straddle_the_window` |
+| W10 a `trace_index` plan names no row groups | `do_tq_file_plan` | `d81_extent_in_waves_answers_as_the_extent_of_every_file_at_once` |
+| W11 a plan names every row group, chosen or not | `do_tq_file_plan` | survived twice; caught by `d81_a_trace_index_plan_names_only_its_chosen_row_groups_and_the_footer`, written for it |
+| T1 pass 2 never runs | `extentInWaves` | "one file a wave", "flush units apart in time", the tail test |
+| T2 pass 3 reads from the window only; T3 pass 1 the window only; T4 a wave ignores the byte cap | `extentInWaves` | "flush units apart in time" (survived until that test existed) |
+| T5 the session's reservation never released | `extentInWaves` | `max_files`, "one file a wave", "flush units apart in time", the tail test |
+| T6 no total bound over the passes | `extentInWaves` | "the passes together are bounded by max_query_fetch_bytes and max_query_files" |
+| T7 a file larger than a wave not refused | `extentInWaves` | "one trace_index row group with its footer larger than max_fetch_bytes" |
+| T8 waves only when a test asks; T10 trace by ID in waves too | `readsInWaves` | the trigger test (T8 also "flush units apart in time" and the row-group refusal) |
+| T9 the tail takes the whole budget | `extentInWaves` | survived; caught by "in waves, the tail may take only what the largest trace_index hand-over leaves", written for it |
+| S1 a file larger than a wave goes whole; S2 a hand-over leaves out the footer | `split` | "a file larger than a wave is handed over a few row groups at a time" |
+| **S3 the least hand-over is the whole file** | `extentInWaves` `least` | **survives**: it only refuses more (a file whose row groups would fit is refused whole). No test world makes a `trace_index` file of several row groups with no tail (the writer's row groups are larger than a test's unit, compaction does not run here, and the seeds' tails are larger than their index); S17 is where such files occur |
+| B1 the span name in another field; B4 protobuf never answered | `otlpproto.ts`, `index.ts` | "v1 and v2: read back by edge's decoder", "values at their defaults" |
+| B2 v2 not wrapped | `otlpproto.ts` | survived; caught by the v2 cases added to the read-back test, and the defaults test |
+| B3 a zero int left out | `otlpproto.ts` | survived; caught by "values at their defaults", written for it |
+| P1 bloom bytes not checked before they are fetched | `probed` | "max_fetch_bytes under the bloom filters themselves" (over units this release wrote; on the seeds the `trace_index` filters fit the old test's cap, so it failed on the unmutated source and was moved) |
+| P2 the `trace_index` probe ignored; P5 the `spans` probe ignored | `traceRounds` | survived on the seeds (each table's probe alone still read fewer bytes than none, which is all the seeds' test asked); caught by "reads only the unit that holds the trace, from both tables", written for them |
+| P3 certain rows are every row | `Round.certain` | `max_spans and max_log_rows` (earlier run only: not rerun in the final one, which the time box ended before it) |
+| **P4 a search not cut to the ranges** | `traceSearch` | **survives**: the answer is the same by design, and the ranges are the found traces' units' fragment ranges, so in a world where every span file is one flush unit no span outside them is in a file the span round reads; a span added to a found trace's unit outside its pieces is held with the ranges too (tried: 6 spans decoded, not 5). The engine side is caught (R5, whose files hold several units' ranges); S17's compacted files are where it matters |
+
+The TypeScript mutants above are from a final run against the branch head's tests (35 in
+`signals.test.ts`; all but P3), one mutant at a time, each with a fresh module cache of its own and the machine
+lock taken for that run alone. Earlier runs, which shaped the tests ("survived; caught by … written
+for it"), shared one module cache across mutants, which can serve a previous mutant's code, and
+once ran with a test failing on the unmutated source; they are not counted. The Rust mutants are
+rebuilt by cargo for each mutant (no such cache).
+
+**Measurements**: `cargo test --release d81_measure -- --ignored --nocapture` in
+`engine/wasm-query` (trace by ID over an hour, search extent in waves); results above.
 
 ### What remains before the flag
 
