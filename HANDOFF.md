@@ -4,6 +4,24 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## State 2026-12-05 ~17:00 UTC
+
+- **Merged and deployed** (production healthy after each): #22 (D89 retention: owed maintenance
+  sent from the alarm, stale retention record refused, nothing expired on give-up), #23 (D85
+  per-tenant limits for traces and logs: leaky bucket per shard in bytes rebuilt from `batch.rate`,
+  one fail-closed `LIMIT_CEILINGS` parser in contracts, query limits that only lower; four review
+  rounds, last approve), #24 (D83/D84/D88 keys in Settings and a first key that can sign in; design
+  review r6 approve; the phone full-job `settingsShell` row is recorded as not settled in
+  `app/README.md`, author's sessions over budget, reviewer's under).
+- **Waiting on the owner:** #21 turns `INGEST_SIGNALS`/`QUERY_SIGNALS` on for production (D91);
+  merging it accepts D91's ceilings. Green and up to date with main at bb3eb03. After it deploys,
+  set `main`'s retention (traces 7 days, logs 30) through control.
+- **Open follow-ups:** keys m-r5-1 (column widths need length tokens), m-r6-1..3; D85 round-1 m-5
+  (operator-only record), no stage measurement of the rate rebuild, Settings does not show the
+  limit fields; B1 leftovers; optional logs/traces UI and monitor editing.
+- Lesson: an orphaned `wrangler dev` from a finished review held port 18960 and hung every lock
+  waiter for 45 minutes. Reviewers and builders must stop servers and check the port.
+
 ## State 2026-12-05 ~12:30 UTC
 
 - Also merged and deployed: #18 (query split test race; a second cause remains, re-investigated on
