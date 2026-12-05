@@ -16,7 +16,7 @@ import { useSession } from '../shell/session'
 import { actorWords, agentOf, AgentBy, DashboardsListPage, NoPermission } from './DashboardsListPage'
 import { DashboardColours } from './colours'
 import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
-import { PanelView } from './PanelView'
+import { PanelView, viewName } from './PanelView'
 import { DashboardStore } from './store'
 import { panelSentences, type AgentName } from './textForm'
 
@@ -142,6 +142,10 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   )
 
   const sections = useMemo(() => (resolved ? sectionsOf(resolved.layout) : []), [resolved])
+  // The colour map is given in page order, whichever panel answers first (D-M4): the timeseries panels in reading order.
+  useMemo(() => {
+    if (resolved) colours.setOrder(sections.flatMap((x) => x.items).filter((p) => resolved.panels[p.panel]?.kind === 'timeseries').map((p) => viewName(resolved, p.panel)))
+  }, [colours, resolved, sections])
   const wait = useWaiting(doc.isFetching && !doc.data)
   const now = Date.now()
   const loading = summary.waiting > 0

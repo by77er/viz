@@ -4,7 +4,7 @@
 //
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-monitors.cjs [name …]
 //
-// The copy is <dir>/app, with ../design-system, ../dashboard and ../ruler linked beside it and
+// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system's dist copied and the rest linked, and
 // node_modules linked into it. For each mutant: the text is replaced (it must occur once), the
 // checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>` a build of
 // the copy and those sections of e2e/monitors.cjs), and the file is restored. A mutant is killed
@@ -50,6 +50,8 @@ const MUTANTS = [
   { name: 'went-symbol', property: 'n-o5: the comparison in words in the history', file: 'src/monitors/model.ts', from: '${OP_WORDS[m.condition.op] ?? m.condition.op}', to: '${m.condition.op}', checks: ['e2e:monitor'] },
   { name: 'warm-chart-left', property: 'M-B1: the chart drawn out of sight to warm the code is removed', file: 'src/charts/warm.ts', from: '      host.remove()\n', to: '', checks: ['e2e:list'] },
   { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
+  // ---- the fifth design review: n-o8 (node e2e/mutants-monitors.cjs menu-into-hit-area, OUT=mutants-monitors-r5.txt)
+  { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/dist/viz.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
   { name: 'not-served', property: '/monitors is a document', file: 'serve.json', from: '"/dashboards", "/monitors",', to: '"/dashboards",', checks: ['unit:src/shell/serve.test.ts'] },
 ]
 
@@ -63,9 +65,19 @@ function copy() {
     fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) })
   }
   fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
-  for (const sib of ['design-system', 'dashboard', 'ruler']) {
+  for (const sib of ['dashboard', 'ruler']) {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
+  }
+  // The design system's built CSS is copied, not linked, so that a mutant of the system's Menu (n-o8) is applied to the copy; the
+  // rest of the system is linked entry by entry.
+  const ds = path.join(DIR, 'design-system')
+  fs.rmSync(ds, { recursive: true, force: true })
+  fs.mkdirSync(ds)
+  for (const entry of fs.readdirSync(path.resolve(SRC, '../design-system'))) {
+    const from = path.resolve(SRC, '../design-system', entry)
+    if (entry === 'dist') fs.cpSync(from, path.join(ds, entry), { recursive: true })
+    else fs.symlinkSync(from, path.join(ds, entry))
   }
 }
 

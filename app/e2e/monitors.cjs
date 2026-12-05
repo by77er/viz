@@ -270,6 +270,25 @@ async function main() {
         check(`[menu] at ${name} the silence menu opens inside the window: no sideways scroll with it open, its right edge at or inside the window's`, m.right <= m.cw && m.left >= 0 && m.sw <= m.cw && sx === 0, JSON.stringify({ ...m, sx }))
         await ctx.close()
       }
+      // With a coarse pointer above the sheet's width the menu opens past the 44 px hit areas of the buttons beside and above it: a tap
+      // at the edge of Acknowledge's or Silence…'s area with the menu open is still theirs (fifth review, n-o8: it lay 2 px into both).
+      for (const width of [700, 1024, 1500]) {
+        const { ctx, page } = await newPage({ viewport: { width, height: 940 }, hasTouch: true })
+        await page.goto(`${APP}/monitors?id=${FIRING.id}`)
+        await settled(page)
+        await page.tap('[data-testid=silence]')
+        await page.waitForSelector('[data-testid=silence-menu][data-open]')
+        await sleep(150)
+        const o = await page.evaluate(() => {
+          const menu = document.querySelector('[data-testid=silence-menu]').getBoundingClientRect()
+          const touch = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-touch'))
+          const reach = (s) => { const r = document.querySelector(s).getBoundingClientRect(); const w = Math.max(r.width, touch); const cx = r.left + r.width / 2; const cy = r.top + r.height / 2; return { left: cx - w / 2, right: cx + w / 2, top: cy - touch / 2, bottom: cy + touch / 2 } }
+          const into = (a) => Math.max(0, Math.min(menu.right, a.right) - Math.max(menu.left, a.left)) > 0 ? Math.max(0, Math.min(menu.bottom, a.bottom) - Math.max(menu.top, a.top)) : 0
+          return { coarse: matchMedia('(pointer: coarse)').matches, menuTop: Math.round(menu.top), ack: into(reach('[data-testid=acknowledge]')), silence: into(reach('[data-testid=silence]')) }
+        })
+        check(`[menu] at ${width} px with a coarse pointer the open silence menu lies outside the 44 px hit areas of Acknowledge and Silence…`, o.coarse && o.ack === 0 && o.silence === 0, JSON.stringify(o))
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ silence and undo

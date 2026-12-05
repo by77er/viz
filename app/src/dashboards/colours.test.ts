@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { AlignedData } from '../lib/series'
-import { chartKey, DashboardColours, identityOf } from './colours'
+import { chartKey, DashboardColours, identityOf, provisionalName, setPostTask } from './colours'
 
 // The chart's own rules (design-system/dist/viz-chart.js registers them on `window`), so the map the
 // dashboard hands over is checked against the algorithm that will read it, not against a copy of it.
@@ -117,3 +117,67 @@ describe('one colour per series identity across a dashboard (D-M2)', () => {
     expect(store.get('vz-series8:v1')).toBe('kept')
   })
 })
+
+describe('D-M4: the dashboard gives colours in page order, not in the order the answers arrive', () => {
+  // Twelve pods, ranked differently by CPU and by memory: which pod takes which slot depends on which panel colours first.
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l']
+  const pods = (metric: string, peaks: number[]) => series(names.map((p) => ({ __name__: metric, pod: p })), peaks)
+  const cpu = pods('cpu', [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+  const mem = pods('mem', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  const order = ['dashboard:d:cpu', 'dashboard:d:mem']
+  let queued: (() => void)[] = []
+  beforeEach(() => {
+    queued = []
+    setPostTask((f) => void queued.push(f))
+  })
+  const run = () => {
+    while (queued.length) queued.shift()!()
+  }
+  function load(first: 'cpu' | 'mem'): { cpu: Record<string, number>; mem: Record<string, number> } {
+    store.clear()
+    const c = new DashboardColours('d')
+    c.setOrder(order)
+    if (first === 'cpu') {
+      c.seed(order[0]!, cpu, 'q')
+      c.seed(order[1]!, mem, 'q')
+    } else {
+      c.seed(order[1]!, mem, 'q')
+      expect(c.nameOf(order[1]!)).toBe(provisionalName(order[1]!)) // the panel above has not answered: provisional
+      c.seed(order[0]!, cpu, 'q')
+    }
+    run()
+    expect(c.nameOf(order[1]!)).toBe(order[1])
+    return { cpu: drawn(order[0]!, cpu), mem: drawn(order[1]!, mem) }
+  }
+  it('the same colours whichever of two panels of one group answers first (a panel not yet drawn takes the page-order map)', () => {
+    const inOrder = load('cpu')
+    const reversed = load('mem')
+    expect(reversed).toEqual(inOrder)
+    // And they are page order's: CPU, above, coloured its own eight largest first.
+    expect(inOrder.cpu.a).toBe(1)
+  })
+  it('a panel drawn off screen and never seen is drawn again under its own view, with the page-order map', () => {
+    const inOrder = load('cpu')
+    store.clear()
+    const c = new DashboardColours('d')
+    c.setOrder(order)
+    c.seed(order[1]!, mem, 'q')
+    let told = 0
+    c.subscribe(order[1]!, () => told++)
+    c.drawn(order[1]!, null) // drawn under its provisional name, not on screen
+    c.seed(order[0]!, cpu, 'q')
+    run()
+    expect(told).toBe(1)
+    expect(c.nameOf(order[1]!)).toBe(order[1])
+    expect(drawn(order[1]!, mem)).toEqual(inOrder.mem)
+  })
+  it('a panel below that failed or had no series does not hold the panels under it', () => {
+    store.clear()
+    const c = new DashboardColours('d')
+    c.setOrder(['x', ...order])
+    c.settle('x')
+    c.seed(order[0]!, cpu, 'q')
+    expect(c.nameOf(order[0]!)).toBe(order[0])
+  })
+})
+

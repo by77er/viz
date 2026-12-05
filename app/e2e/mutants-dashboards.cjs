@@ -101,6 +101,9 @@ const LIST = [
   ['[D-B3] "near" is one screen, not ten (a jump to the end finds the charts it brings into view undrawn)', ['unit', 'dashboard'], 'src/dashboards/drawSoon.ts', 'export const NEAR = 10', 'export const NEAR = 1', 'r4'],
   ['[D-B3] a chart drawn far off screen is not laid out in its answer\'s task (the frame that brings it into view does it)', ['unit'], 'src/dashboards/drawSoon.ts', '  laidOut++\n  el.lastElementChild?.getBoundingClientRect()', '  laidOut++', 'r4'],
   ['[D-B3] every chart drawn is laid out at once, a chart on screen included (a forced layout in every answer\'s task)', ['unit'], 'src/dashboards/drawSoon.ts', '  if (r.bottom > -h && r.top < 2 * h) return\n', '', 'r4'],
+  ['[D-M4] the dashboard colours in the order the answers arrive (every panel final when it answers, as in round 4)', ['unit', 'order'], 'src/dashboards/colours.ts', '  private ready(view: string): boolean {\n    if (!this.order) return true', '  private ready(view: string): boolean {\n    return true', 'r5'],
+  ['[D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours', ['unit', 'order'], 'src/dashboards/colours.ts', '} else if (shown || sameSlots(final, p.slots!)) {', '} else if (true) {', 'r5'],
+  ['[n-d5] nothing says that a colour names other series elsewhere on the dashboard', ['dashboard'], 'src/dashboards/PanelView.tsx', '{others > 0 && (', '{others > 99 && (', 'r5'],
   ['[D-M3] the series the dashboard already coloured are coloured first, the panel\'s largest after them (the round-3 rule)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', 'const top = ranked.slice(0, SLOTS)', 'const top = [...ranked].sort((a, b) => Number(group(b.group).owner.includes(b.id)) - Number(group(a.group).owner.includes(a.id))).slice(0, SLOTS)', 'r4'],
   ['[D-M3] a series does not keep the colour the dashboard gave its identity', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '      if (d > 0 && !taken.has(d)) {', '      if (d < 0 && !taken.has(d)) {', 'r4'],
   ['[n-d1] a panel\'s meta stays where its title ends when it wraps (not at the panel\'s right edge)', ['dashboard'], 'src/app.css', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; margin-left: auto; }', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; }', 'r4'],
@@ -114,7 +117,7 @@ const LIST = [
 const only = process.env.ONLY
 const part = process.env.PART
 // PART=unit: only the mutants a unit test is asked to catch.
-// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's.
+// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's.
 const set = process.env.SET
 const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit')).filter((m) => !set || m[5] === set)
 const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })

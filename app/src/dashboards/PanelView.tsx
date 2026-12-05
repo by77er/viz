@@ -80,6 +80,16 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   const error = state.error
   const halted = state.halted
   const failed = error !== null || halted !== null
+
+  // The dashboard's colours are given in page order (D-M4): a timeseries panel reports its first answer (its series, ranked as its
+  // chart ranks them) or its failure when it comes, drawn or not, so the panels below it know what the panels above them hold.
+  const view = viewName(resolved, id)
+  const aligned = useMemo(() => (result && panel.kind === 'timeseries' && !empty ? alignedOf(result, panel) : null), [result, panel, empty])
+  const query = result ? chartQuery(result, panel) : ''
+  if (panel.kind === 'timeseries' && current.kind === 'timeseries') {
+    if (aligned) colours.seed(view, aligned, query)
+    else if ((failed && !state.waiting) || empty) colours.settle(view)
+  }
   const now = Date.now()
 
   const progress = wait.shown ? (
@@ -103,7 +113,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
   else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} />
   else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />
   else if (empty) body = <Empty result={result} now={now} chart={panel.kind === 'timeseries'} />
-  else if (panel.kind === 'timeseries') body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} />
+  else if (panel.kind === 'timeseries' && aligned) body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} aligned={aligned} query={query} />
   else if (panel.kind === 'stat' && digest) body = <StatBody digest={digest} panel={panel} result={result} now={now} agent={agent} />
   else if (panel.kind === 'table' && digest) body = <TableBody digest={digest} panel={panel} />
   else body = null
@@ -196,7 +206,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 })
 
 /** The name a panel's chart keeps its colours and its reserved height under, for the tab's session. */
-const viewName = (resolved: ResolvedDashboard, id: string) => `dashboard:${resolved.metadata.id}:${id}`
+export const viewName = (resolved: ResolvedDashboard, id: string) => `dashboard:${resolved.metadata.id}:${id}`
 
 /** A panel's place before its first answer: the height its body will have, with nothing drawn in it. */
 function Reserved({ panel, view, agent }: { panel: ResolvedPanel; view: string; agent: AgentName }) {
@@ -238,7 +248,24 @@ function alignedOf(result: PanelResult, panel: ResolvedPanel): AlignedData {
 }
 
 /** A chart drawn at once when its panel is on screen; else in its reserved place, at the height it draws, until `drawSoon` draws it. */
-function DeferredChart({ id, result, panel, colours, place }: { id: string; result: PanelResult; panel: ResolvedPanel; colours: DashboardColours; place: RefObject<Element | null> }) {
+/** What a series with no labels is called: what the dashboard calls its query ("p95") when it gives it a fixed name, else the query itself, as in Explore. */
+function chartQuery(result: PanelResult, panel: ResolvedPanel): string {
+  const queries = panel.kind === 'text' ? [] : panel.queries
+  const first = result.resolved.queries[queries[0] ?? '']
+  return first?.legend && !first.legend.includes('{{') ? first.legend : (first?.expr ?? panel.title)
+}
+
+interface ChartProps {
+  id: string
+  result: PanelResult
+  panel: ResolvedPanel
+  colours: DashboardColours
+  aligned: AlignedData
+  query: string
+}
+
+function DeferredChart({ place, ...props }: ChartProps & { place: RefObject<Element | null> }) {
+  const { id, result } = props
   // Where the panel is now, read in the render of its answer, not where an observer last said: a jump in this task (a key, a
   // link) is not known to one yet. Near the window (`drawSoon.ts`): the chart is drawn in this render, in the answer's task, unless
   // a scroll's frame is owed and the chart is not in its view (`drawNow`): then right after that frame.
@@ -252,29 +279,43 @@ function DeferredChart({ id, result, panel, colours, place }: { id: string; resu
     return withdraw ?? undefined
   }, [show])
   if (!show) return <div ref={ref} className="vz-chart" style={reservedStyle(viewName(result.resolved, id))} data-testid="panel-deferred" />
-  return <ChartBody id={id} result={result} panel={panel} colours={colours} />
+  return <ChartBody {...props} />
 }
 
-const ChartBody = memo(function ChartBody({ id, result, panel, colours }: { id: string; result: PanelResult; panel: ResolvedPanel; colours: DashboardColours }) {
+const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned, query }: ChartProps) {
+  const base = viewName(result.resolved, id)
+  // The name the chart draws under: the view's own, or a provisional one while a panel above it has not answered (D-M4). When the
+  // dashboard colours it again in page order before anyone has seen it, the name changes and the chart is drawn anew under it.
+  const view = useSyncExternalStore(
+    (fn) => colours.subscribe(base, () => flushSync(fn)),
+    () => colours.nameOf(base),
+  )
   const drawn = useMemo(() => {
-    const aligned = alignedOf(result, panel)
     const shiftMs = zoneShiftMs(LOCAL, result.window.end * 1000)
-    const queries = panel.kind === 'text' ? [] : panel.queries
-    // A series with no labels is named by what the dashboard calls its query ("p95") when it gives it a fixed name, else by the query itself, as in Explore.
-    const first = result.resolved.queries[queries[0] ?? '']
-    const query = first?.legend && !first.legend.includes('{{') ? first.legend : (first?.expr ?? panel.title)
     let max = 0
     if (panel.kind === 'timeseries' && panel.unit === 'bytes/s') for (const s of aligned.series) for (let i = 0; i < s.values.length; i++) if (Math.abs(s.values[i]!) > max) max = Math.abs(s.values[i]!)
     const unit = chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined, max)
-    // One colour per series across the dashboard: the panel's chart is handed the dashboard's map before it first draws (D-M2).
-    colours.seed(viewName(result.resolved, id), aligned, query)
     return { ...toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query, shiftMs }), shiftMs }
-  }, [result, panel, colours, id])
-  const view = viewName(result.resolved, id)
+  }, [result, panel, aligned, query])
   // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
   // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
-  useLayoutEffect(() => layOutNow(view), [drawn, view])
-  return <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
+  useLayoutEffect(() => {
+    layOutNow(view)
+    colours.drawn(base, document.querySelector(`.vz-chart[data-view="${CSS.escape(view)}"]`))
+  }, [drawn, view, base, colours])
+  // Eight hues for more than eight series: a colour here may name another series in another panel (n-d5, fifth review). Said
+  // where the legend is, so nobody matches lines across panels by a colour that does not match.
+  const others = colours.othersOf(base)
+  return (
+    <>
+      <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
+      {others > 0 && (
+        <div className="vz-legend-note" data-testid="panel-colour-note">
+          <p>{others === 1 ? 'One colour here names' : `${others} colours here name`} other series elsewhere on this dashboard.</p>
+        </div>
+      )}
+    </>
+  )
 })
 
 const REDUCER_WORDS: Record<string, string> = { last: 'Last value', mean: 'Mean', min: 'Lowest value', max: 'Highest value', sum: 'Sum' }

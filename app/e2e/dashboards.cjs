@@ -223,6 +223,42 @@ async function main() {
       await keyed.close()
     }
 
+    // ------------------------------------------------ D-M4: the colour map is given in page order, whatever order the answers come in
+    if (want('order')) {
+      // Each load in a fresh tab (its own session storage). In the second, "CPU by pod"'s answer is held 2.5 s, so "Memory by pod",
+      // after it on the page and of the same pods, answers first (the fifth review's step).
+      const colours = async (late) => {
+        const { ctx, page } = await newPage()
+        await page.addInitScript(() => {
+          window.__answeredOrder = []
+          new MutationObserver((records) => {
+            for (const r of records) {
+              const p = r.target
+              if (r.attributeName === 'data-state' && p.dataset?.testid === 'panel' && p.dataset.state === 'answered' && !window.__answeredOrder.includes(p.dataset.panel)) window.__answeredOrder.push(p.dataset.panel)
+            }
+          }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-state'] })
+        })
+        if (late)
+          await page.route('**/api/v1/query_range', async (route) => {
+            if (new URLSearchParams(route.request().postData() || '').get('query') === late) await new Promise((r) => setTimeout(r, 2500))
+            await route.continue()
+          })
+        await page.goto(dash('services_overview'))
+        await settled(page, 12)
+        await page.waitForTimeout(300)
+        const out = await page.evaluate(() => ({
+          order: window.__answeredOrder,
+          slots: Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')].map((p) => [p.dataset.panel, Object.fromEntries([...p.querySelectorAll('tbody tr[data-key]')].map((tr) => [tr.dataset.key, tr.querySelector('.vz-swatch')?.dataset.series ?? '']))])),
+        }))
+        await ctx.close()
+        return out
+      }
+      const normal = await colours(null)
+      const reversed = await colours('pod_cpu_usage_cores')
+      const swapped = reversed.order.indexOf('memory') >= 0 && reversed.order.indexOf('memory') < reversed.order.indexOf('cpu')
+      check('[D-M4] the same series have the same colours in every panel whichever order the answers come in ("CPU by pod" held 2.5 s, so "Memory by pod" below it answers first)', swapped && Object.keys(normal.slots).length === 6 && JSON.stringify(normal.slots) === JSON.stringify(reversed.slots), JSON.stringify({ order: reversed.order, differ: Object.keys(normal.slots).filter((k) => JSON.stringify(normal.slots[k]) !== JSON.stringify(reversed.slots[k])) }))
+    }
+
     // ------------------------------------------------ D-B3: a chart that comes into view is drawn in the frame that shows it
     if (want('jump')) {
       // A narrow window, so that the lowest chart is further than "near" (three screens) and waits; the moment it is answered the page
@@ -329,6 +365,12 @@ async function main() {
       // series in Other is larger than a coloured one on a first load (Memory by pod after CPU by pod, review round 4).
       const larger = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')].filter((p) => /larger than a coloured series/.test(p.textContent)).map((p) => p.dataset.panel))
       check('[D-M3] no panel starts with a series in Other larger than a coloured one: the chart\'s note says it of none (Memory by pod included)', larger.length === 0 && Object.keys(slots.memory).length === 8, JSON.stringify({ larger, memory: slots.memory }))
+      // n-d5 (fifth review): eight hues for twelve pods, so a colour in "Memory by pod" can name another pod in "CPU by pod"; the
+      // panel says how many, under its legend, and only a panel that has such a colour says it.
+      const mismatched = (a, b) => Object.entries(slots[b]).filter(([k, v]) => Object.entries(slots[a]).some(([k2, v2]) => (v2 === v && k2 !== k) || (k2 === k && v2 !== v))).length
+      const notes = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')].map((p) => [p.dataset.panel, p.querySelector('[data-testid=panel-colour-note]')?.textContent ?? ''])))
+      const n = mismatched('cpu', 'memory')
+      check('[n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend ("Memory by pod" after "CPU by pod"); the panels whose colours all match say nothing', n > 0 && notes.memory === `${n === 1 ? 'One colour here names' : `${n} colours here name`} other series elsewhere on this dashboard.` && notes.cpu === '' && notes.rate_by_service === '' && notes.errors_by_service === '', JSON.stringify({ n, notes }))
 
       // n-d1 (review round 4): a panel's meta keeps to the panel's right edge, also where it wraps under the title (each stat at 1440 px).
       const metas = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]')].map((p) => { const head = p.querySelector('.vz-panel-head'), meta = p.querySelector('.meta-hold > :not(.is-reserved)'); if (!head || !meta) return null; const h = head.getBoundingClientRect(), m = meta.getBoundingClientRect(), pad = parseFloat(getComputedStyle(head).paddingRight) || 0; return { id: p.dataset.panel, gap: Math.round(h.right - pad - m.right) } }).filter(Boolean))

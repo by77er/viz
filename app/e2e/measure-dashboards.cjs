@@ -46,7 +46,10 @@
 //                 of them). Rule: a chart off screen may wait, but is painted within 100 ms of coming into view.
 //   jumpPaint     the same jump -> the paint of the jumped-to chart's text (its legend's cells and its plot's labels), as Element
 //                 Timing reports it (renderTime of the first entry after the jump): the frame itself, without the tasks that run
-//                 after it before jumpGap's posted task (the answers of other panels arriving meanwhile). Printed beside jumpGap.
+//                 after it before jumpGap's posted task (the answers of other panels arriving meanwhile). Printed beside jumpGap. It
+//                 decides the row (fifth review's ruling) on its condition: every entry of the chart (legend cells and plot labels,
+//                 marked apart) has one renderTime and none precedes the jump. jumpPaintLast, jumpPaintPlot, the counts and
+//                 jumpPaintBefore are kept per run; jumpOneFrame says the condition held, and the summary counts it per build.
 //                 jumpGapWorst counts the charts in view that were answered at the jump and not drawn (a chart answered later is
 //                 timed from its answer, by the paint rows).
 //   cls*          layout-shift entries summed over the phase, twice: `unmarked` (what the
@@ -147,7 +150,7 @@ function instrument() {
         m.jump.others = charts.filter((p) => { const r = p.getBoundingClientRect(); return p !== target && p.dataset.state === 'answered' && r.bottom > 0 && r.top < innerHeight && !p.querySelector('svg.vz-plot') }).map((p) => ({ panel: p.dataset.panel, painted: null, marked: false }))
       }
       // Element Timing: every text of the target's legend and plot is marked before it is first painted (in the task that draws it).
-      if (m.jump && target) for (const el of target.querySelectorAll('.vz-chart td, .vz-chart th, .vz-chart text')) if (!el.hasAttribute('elementtiming')) el.setAttribute('elementtiming', `jump-${target.dataset.panel}`)
+      if (m.jump && target) for (const el of target.querySelectorAll('.vz-chart td, .vz-chart th, .vz-chart text')) if (!el.hasAttribute('elementtiming')) el.setAttribute('elementtiming', el.tagName.toLowerCase() === 'text' ? `jump-${target.dataset.panel}-plot` : `jump-${target.dataset.panel}`)
       if (m.jump && m.jump.painted === null && !m.jump.marked && target && target.querySelector('svg.vz-plot')) { m.jump.marked = true; afterFrame((t) => (m.jump.painted = t)) }
       if (m.jump) for (const o of m.jump.others) { const p = document.querySelector(`[data-testid=panel][data-panel=${o.panel}]`); if (!o.marked && p && p.querySelector('svg.vz-plot')) { o.marked = true; afterFrame((t) => (o.painted = t)) } }
     }
@@ -283,8 +286,17 @@ async function runJump(browser, APP) {
     if (PHONE && !j.coarse) throw new Error('the pointer is no longer coarse: the run is void')
     r.jumpGap = j.painted - j.t
     // The paint itself: the first Element Timing entry of the target's text after the jump (null when the browser reported none).
-    const paints = (j.elementPaints || []).filter((e) => e.id === `jump-${j.panel}` && e.t >= j.t).map((e) => e.t)
-    r.jumpPaint = paints.length ? Math.min(...paints) - j.t : null
+    // The fifth review's condition on jumpPaint (its ruling, (a)): it is the frame that shows the whole chart only while every entry of the
+    // chart's text (the legend's cells and the plot's labels, marked apart) has one renderTime and none precedes the jump. Both are kept
+    // per run (jumpOneFrame) and counted in the summary; a run that breaks them is printed, and its jumpPaint is not the row's.
+    const all = (j.elementPaints || []).filter((e) => (e.id === `jump-${j.panel}` || e.id === `jump-${j.panel}-plot`) && e.t >= j.t).map((e) => e.t)
+    const plot = (j.elementPaints || []).filter((e) => e.id === `jump-${j.panel}-plot` && e.t >= j.t).map((e) => e.t)
+    const before = (j.elementPaints || []).filter((e) => e.id.startsWith(`jump-${j.panel}`) && e.t < j.t).length
+    r.jumpPaint = all.length ? Math.min(...all) - j.t : null
+    r.jumpPaintLast = all.length ? Math.max(...all) - j.t : null
+    r.jumpPaintPlot = plot.length ? Math.min(...plot) - j.t : null
+    r.jumpPaintN = all.length; r.jumpPaintPlotN = plot.length; r.jumpPaintBefore = before
+    r.jumpOneFrame = all.length > 0 && plot.length > 0 && before === 0 && r.jumpPaintLast === r.jumpPaint && r.jumpPaintPlot === r.jumpPaint
     r.jumpGapWorst = Math.max(r.jumpGap, ...j.others.map((o) => o.painted - j.t))
     r.jumpInView = j.others.length
     r.jumpDeferred = j.deferred
@@ -317,7 +329,7 @@ async function main() {
         r.build = build
         r.pair = Math.floor(i / builds.length)
         runs.push(r)
-        if (JUMP) { console.log(`run ${String(i + 1).padStart(2)} ${build}: load ${r.load1.toFixed(2)}  jumpGap ${r.jumpGap.toFixed(0)} paint ${r.jumpPaint?.toFixed(0)} worst in view ${r.jumpGapWorst.toFixed(0)} of ${r.jumpInView} (${r.jumpPanel}, ${r.jumpDeferred ? 'deferred' : 'drawn'} at the jump, ${r.jumpOffScreen ? 'off screen' : 'on screen'}, answered ${r.jumpAnsweredAfterPress.toFixed(0)} ms after the press, ${r.jumpOthersDeferred} waiting)  ${r.uptime}`); continue }
+        if (JUMP) { console.log(`run ${String(i + 1).padStart(2)} ${build}: load ${r.load1.toFixed(2)}  jumpGap ${r.jumpGap.toFixed(0)} paint ${r.jumpPaint?.toFixed(0)} last ${r.jumpPaintLast?.toFixed(0)} plot ${r.jumpPaintPlot?.toFixed(0)} n ${r.jumpPaintN}/${r.jumpPaintPlotN} before ${r.jumpPaintBefore}${r.jumpOneFrame ? '' : ' NOT ONE FRAME'} worst in view ${r.jumpGapWorst.toFixed(0)} of ${r.jumpInView} (${r.jumpPanel}, ${r.jumpDeferred ? 'deferred' : 'drawn'} at the jump, ${r.jumpOffScreen ? 'off screen' : 'on screen'}, answered ${r.jumpAnsweredAfterPress.toFixed(0)} ms after the press, ${r.jumpOthersDeferred} waiting)  ${r.uptime}`); continue }
         console.log(`run ${String(i + 1).padStart(2)} ${build}: load ${r.load1.toFixed(2)}  viewChange ${r.viewChange.toFixed(0)}  viewInp ${r.viewInp.toFixed(0)}  firstPaint ${r.firstPaint?.toFixed(0)} (${r.firstPanel})  paintWorst ${r.paintWorst.toFixed(0)} (${r.paintWorstPanel}) on screen ${r.paintWorstOn.toFixed(0)}  rangeSend ${r.rangeSend?.toFixed(0)}  rangeBusy ${r.rangeBusy?.toFixed(0)}  rangeInp ${r.rangeInp.toFixed(0)}  rangePaintWorst ${r.rangePaintWorst.toFixed(0)} (${r.rangePaintWorstPanel})  cls ${r.clsView.all.toFixed(4)}/${r.clsRange.all.toFixed(4)}`)
       } catch (e) {
         voided.push(String(e.message).slice(0, 200))
@@ -329,7 +341,7 @@ async function main() {
     stopBefore()
     stop()
   }
-  const keys = JUMP ? ['jumpGap', 'jumpPaint', 'jumpGapWorst', 'jumpInView', 'jumpAnsweredAfterPress'] : ['viewChange', 'viewInp', 'panelsShown', 'firstPaint', 'firstPaintNet', 'paintMedian', 'paintWorstOn', 'paintWorstOnNet', 'paintWorst', 'paintWorstOff', 'firstVisible', 'allPainted', 'rangeSend', 'rangeBusy', 'rangeBusyTask', 'rangeInp', 'rangeFirstPaint', 'rangePaintMedian', 'rangePaintWorstOn', 'rangePaintWorstOnNet', 'rangePaintWorst', 'rangeAllPainted']
+  const keys = JUMP ? ['jumpGap', 'jumpPaint', 'jumpPaintLast', 'jumpPaintPlot', 'jumpPaintN', 'jumpPaintPlotN', 'jumpPaintBefore', 'jumpGapWorst', 'jumpInView', 'jumpAnsweredAfterPress'] : ['viewChange', 'viewInp', 'panelsShown', 'firstPaint', 'firstPaintNet', 'paintMedian', 'paintWorstOn', 'paintWorstOnNet', 'paintWorst', 'paintWorstOff', 'firstVisible', 'allPainted', 'rangeSend', 'rangeBusy', 'rangeBusyTask', 'rangeInp', 'rangeFirstPaint', 'rangePaintMedian', 'rangePaintWorstOn', 'rangePaintWorstOnNet', 'rangePaintWorst', 'rangeAllPainted']
   if (BEFORE) {
     // Each build's figures, and the paired differences (after minus before, pair by pair).
     const f0 = (v) => (v == null || !Number.isFinite(v) ? 'n/a' : v.toFixed(0))
@@ -353,6 +365,8 @@ async function main() {
   const summary = {}
   for (const k of keys) { const xs = runs.map((r) => r[k]); summary[k] = { p75: p75(xs), median: median(xs), max: Math.max(...sorted(xs)), min: Math.min(...sorted(xs)), n: sorted(xs).length } }
   if (JUMP) for (const b of builds.map((x) => x[0])) { const xs = runs.filter((r) => r.build === b); summary[`jumpDeferred.${b}`] = { p75: xs.filter((r) => r.jumpDeferred).length, median: xs.length, max: xs.filter((r) => r.jumpOffScreen).length } }
+  // jumpPaint's condition (fifth review): runs whose chart text all painted in one frame, none before the jump, of all runs.
+  if (JUMP) for (const b of builds.map((x) => x[0])) { const xs = runs.filter((r) => r.build === b); summary[`jumpOneFrame.${b}`] = { p75: xs.filter((r) => r.jumpOneFrame).length, median: xs.length, max: xs.filter((r) => r.jumpPaintBefore > 0).length } }
   if (!JUMP) for (const k of ['clsList']) { const xs = runs.map((r) => r[k]); summary[k] = { p75: p75(xs), median: median(xs), max: Math.max(...xs) } }
   if (!JUMP) for (const k of ['clsView', 'clsRange']) for (const kind of ['unmarked', 'all']) { const xs = runs.map((r) => r[k][kind]); summary[`${k}.${kind}`] = { p75: p75(xs), median: median(xs), max: Math.max(...xs) } }
   const loaded = runs.filter((r) => Math.max(r.load1, r.loadEnd) > CORES).length
