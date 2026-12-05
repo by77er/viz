@@ -33,8 +33,10 @@
     // client registrations; without it /oauth/register answers 503 and is not advertised.
     "PUBLIC_URL": "https://viz.bitcru.sh",
     // The shared pool's map, as edge has it; a tenant's first own map gets an epoch above it.
-    "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}"
+    "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
+    // Operator ceilings on tenant limits, e.g. {"active_series":5000000}. One deployment-wide
+    // value (deploy/workers.json shared_vars): edge reads the ingest rates' ceilings from it too (D85).
+    "LIMIT_CEILINGS": "{}"
     // Optional: "CONTROL_CAPS": "{\"maxRevisionsPerDashboard\":500}"   (see src/caps.ts)
-    // Optional: "LIMIT_CEILINGS": "{\"active_series\":5000000}"        (operator ceilings on tenant limits)
   }
 }

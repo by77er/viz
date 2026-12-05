@@ -129,6 +129,22 @@ test('deployment-wide vars override a disagreeing component, with a note', () =>
   }
 })
 
+test('LIMIT_CEILINGS (D85): one value for control and the ingest Worker, and a release whose value the shared parser refuses is refused', () => {
+  // Both Workers that read it get the deployment's value.
+  for (const name of ['viz-ingest', 'viz-control']) assert.equal(gen(name).config.vars.LIMIT_CEILINGS, plan.shared_vars.LIMIT_CEILINGS, name)
+  const withCeilings = (v) => ({ ...plan, shared_vars: { ...plan.shared_vars, LIMIT_CEILINGS: v } })
+  const genWith = (name, v) => {
+    const w = worker(name)
+    const componentDir = join(REPO_ROOT, w.component)
+    return generateWorker({ worker: w, cfg: readJsonc(join(componentDir, 'wrangler.jsonc')), componentDir, plan: withCeilings(v), release: 'abc123', ids, outDir: join(GENERATED_DIR, 'production'), gate: gates.get(name) ?? null, ratelimitIds })
+  }
+  const good = JSON.stringify({ trace_ingest_bytes_per_second: 5_000_000, active_series: 2_000_000 })
+  for (const name of ['viz-ingest', 'viz-control']) assert.equal(genWith(name, good).config.vars.LIMIT_CEILINGS, good)
+  for (const bad of ['5000000', '0', 'not json', '[]', JSON.stringify({ trace_ingest_bytes_per_second: '5000000' }), JSON.stringify({ trace_ingest_bytes_per_second: 1_000 }), JSON.stringify({ log_ingest_bytes_per_second: 0 }), JSON.stringify({ trace_ingest_byte_per_second: 5_000_000 })]) {
+    for (const name of ['viz-ingest', 'viz-control']) assert.throws(() => genWith(name, bad), /LIMIT_CEILINGS/, `${name} ${bad}`)
+  }
+})
+
 test('PUBLIC_URL: control (OAuth issuer), mcp (resource) and the gateway get the same origin, from the domain; APP_URL too', () => {
   const pub = 'https://viz.bitcru.sh'
   assert.equal(publicOrigin(plan), pub)

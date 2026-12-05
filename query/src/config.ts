@@ -211,7 +211,58 @@ export function checkServable(limits: TenantLimits, budget = LIMITS_BUDGET_BYTES
 
 const TTL_MS = 30_000
 const MAX_CACHE = 10_000
-const cache = new Map<string, { limits: TenantLimits; expires: number }>()
+const cache = new Map<string, { limits: TenantLimits; caps: SignalCaps; expires: number }>()
+
+/**
+ * The fields of `limits:<tenant>` that control's limits settings write for Tempo's and Loki's APIs
+ * (D85), and the limits each lowers for a query of that signal. They only lower: the deployment's
+ * limits (`QUERY_LIMITS` over the defaults, and the record's own fields under this code's names)
+ * are sized to this isolate, and an admin key of the tenant may set these.
+ *
+ *   trace_query_max_spans  maxSpans            spans one trace query may hold
+ *   trace_query_max_bytes  maxQueryFetchBytes  bytes of span and trace_index files (and tail) one
+ *                          maxFetchBytes       trace query may read, in all and in one place
+ *   log_query_max_rows     maxLogRows          log rows one log query may hold
+ *   log_query_max_bytes    maxFetchBytes       bytes of log files (and tail) one log query may read
+ *                                              (a log query reads in one place)
+ */
+export const SIGNAL_LIMIT_FIELDS = {
+  traces: { trace_query_max_spans: ['maxSpans'], trace_query_max_bytes: ['maxQueryFetchBytes', 'maxFetchBytes'] },
+  logs: { log_query_max_rows: ['maxLogRows'], log_query_max_bytes: ['maxFetchBytes', 'maxQueryFetchBytes'] },
+} as const satisfies Record<'traces' | 'logs', Record<string, readonly (keyof TenantLimits)[]>>
+
+/** A tenant's signal query fields as its record sets them (D85). */
+export type SignalCaps = Partial<Record<string, number>>
+
+function signalCapsOf(raw: string): SignalCaps {
+  // `overlay` has already refused a record that is not a JSON object.
+  const o = JSON.parse(raw) as Record<string, unknown>
+  const out: SignalCaps = {}
+  for (const fields of Object.values(SIGNAL_LIMIT_FIELDS)) {
+    for (const k of Object.keys(fields)) {
+      const v = o[k]
+      if (v === undefined) continue
+      // Not guessed: a value that is not a positive integer refuses the query (503), as `overlay` does.
+      if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new ConfigError(`the tenant's query limits: ${k} must be a positive integer`)
+      out[k] = v
+    }
+  }
+  return out
+}
+
+/** `limits` for a query of `signal`: each signal field the record sets lowers the limits it maps to, never raises them (D85). */
+export function forSignal(limits: TenantLimits, caps: SignalCaps, signal: 'traces' | 'logs' | null): TenantLimits {
+  if (signal === null) return limits
+  let out = limits
+  const fields: Record<string, readonly (keyof TenantLimits)[]> = SIGNAL_LIMIT_FIELDS[signal]
+  for (const [k, targets] of Object.entries(fields)) {
+    const v = caps[k]
+    if (v === undefined) continue
+    if (out === limits) out = { ...limits }
+    for (const t of targets) out[t] = Math.min(out[t], v)
+  }
+  return out
+}
 
 export function clearLimitsCache(): void {
   cache.clear()
@@ -235,16 +286,23 @@ function overlay(base: TenantLimits, raw: string, what: string): TenantLimits {
   return out
 }
 
-/** The tenant's limits: defaults, then `QUERY_LIMITS`, then `limits:<tenant>` in KV. */
-export async function tenantLimits(env: Env, tenant: string, now = Date.now()): Promise<TenantLimits> {
+/**
+ * The tenant's limits: defaults, then `QUERY_LIMITS`, then `limits:<tenant>` in KV; for a query of
+ * `signal` (Tempo's or Loki's API), lowered by the record's signal fields (D85, `forSignal`).
+ */
+export async function tenantLimits(env: Env, tenant: string, signal: 'traces' | 'logs' | null = null, now = Date.now()): Promise<TenantLimits> {
   const hit = cache.get(tenant)
-  if (hit && hit.expires > now) return hit.limits
+  if (hit && hit.expires > now) return forSignal(hit.limits, hit.caps, signal)
   let limits = env.QUERY_LIMITS ? overlay(DEFAULT_LIMITS, env.QUERY_LIMITS, 'QUERY_LIMITS') : DEFAULT_LIMITS
+  let caps: SignalCaps = {}
   const stored = await env.CONFIG.get(`limits:${tenant}`)
-  if (stored !== null) limits = overlay(limits, stored, 'the tenant\'s query limits')
+  if (stored !== null) {
+    limits = overlay(limits, stored, 'the tenant\'s query limits')
+    caps = signalCapsOf(stored)
+  }
   if (cache.size >= MAX_CACHE) cache.clear()
-  cache.set(tenant, { limits, expires: now + TTL_MS })
-  return limits
+  cache.set(tenant, { limits, caps, expires: now + TTL_MS })
+  return forSignal(limits, caps, signal)
 }
 
 export const leafPoolSize = (env: Env): number => {

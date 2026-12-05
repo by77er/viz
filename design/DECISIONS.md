@@ -5446,6 +5446,199 @@ measured on an open and a closed day in S19, at most 0.40 of their price); a Con
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
 
+## D85. A tenant's spans and logs have limits of their own, set through control: an ingest byte rate per signal, enforced in the span and log shards (429, nothing stored), and trace and log query limits that only lower query's own
+
+(Written 2026-12-05. The number was reserved for this; `spikes/s19-signals-on/README.md` and D91, on
+the signals-on branch, record that before it "the shard's 64 MiB a tenant and edge's limits bound" a
+tenant's spans and logs. Tested in the Workers runtime, with mutants; nothing D85 built was measured on
+Cloudflare. **Revised the same day after its adversarial review** (`design/reviews/d85-limits.md`,
+approve with changes): the overdraft rule replaces "admitted into an empty window" (M-2), the
+ceilings apply where edge reads the rate (M-3), a shard holds no count for a tenant sent no rate
+(M-1), and control's lowest rate is 1 KiB/s (m-4). **Revised again after the re-check**
+(`design/reviews/d85-limits-r2.md`, approve with changes): the shard's count became a leaky bucket
+in bytes, so an overdraft holds the tenant off for its bytes at the rate, not one window (M-5);
+`LIMIT_CEILINGS` has one fail-closed parser that deploy checks before a release (M-6). **Revised a
+third time after the second re-check** (`design/reviews/d85-limits-r3.md`, reject on one blocker):
+the level is held in time, each batch charged at the rate it was sent with, and a batch row records
+that rate, so the level rebuilt after an eviction is the cached one and a rate change re-prices
+nothing (B-1, m-12); a rate refusal's `Retry-After` says at most 15 minutes (m-11). This entry
+replaces the earlier texts.)
+
+**What a tenant's metrics had that its spans and logs did not** (read from the code at `c404c13`):
+
+| Limit | Metrics | Spans and logs before D85 |
+|---|---|---|
+| Ingest volume per tenant | `active_series` (`limits:<tenant>`, default 1,000,000), edge passes each shard its even share, the shard refuses new series past it (D21) | **none**: span and log batches are sent unmetered (`edge/src/route.ts` `appendAll`, "unmetered"); only the shard's buffer (64 MiB a tenant, 512 MiB a shard), which is backpressure on throughput (S19: 24,400–36,000 spans/s, mean about 27,600, for one tenant on two span shards over eight rounds; measured on Cloudflare, stage `s19`, 2026-12-05 08:54–11:44 UTC, `spikes/s19-signals-on/README.md` on main), not a quota |
+| Ingest rate | `samples_per_second`: stored by control, **read by nothing** | none |
+| Request and decode limits | `INGEST_LIMITS` (D71), deployment-wide | the same, deployment-wide |
+| Query rows, bytes, files, time | query's `TenantLimits`, per tenant through `limits:<tenant>` under query's own field names | the same mechanism (`maxSpans`, `maxLogRows`, `maxDecodedBytes`, `maxFetchBytes`, `maxQueryFetchBytes`, `traceMarginMs`, …), but **control cannot set any of them**: control's `query_*` fields have no reader, and query reads only its camelCase names (also true for metrics: below) |
+| Query rate, concurrency, longest range | `query_concurrency`, `query_max_range_days`: stored, read by nothing | none |
+| Retention | `metric_*_days` | `trace_days`, `log_days` (janitor) |
+
+So the gaps that bound cost and isolation are the ingest volume (metrics have one, spans and logs
+none) and control's access to the query limits that already exist. A tenant without a bound on span
+or log bytes can fill its shards' share of every shared span and log shard and buy any amount of
+flush, compaction, R2 and query cost: `design/proposals/accounts-and-teams.md` §6.1 models an
+uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measured).
+
+**Decision.**
+1. **Ingest.** Two limits in `limits:<tenant>`, written by control's limits settings:
+   `trace_ingest_bytes_per_second` and `log_ingest_bytes_per_second` (OTLP logs and Loki push share
+   the log one). Absent: not limited, as before. Edge reads them (the tenant from the credential),
+   divides each evenly over the tenant's slots of the signal's pool, rounded up, and sends the share
+   with every `reserve`, `append` and probe of that signal (`bytesPerSecond`). The shard keeps, per
+   tenant, a **level** in time that drains one second per second (a leaky bucket, the virtual-time
+   token bucket GCRA; re-check M-5): each batch it newly stores with a rate adds its bytes divided by
+   the rate **it was sent with**, so at one rate the level drains its bytes at `bytesPerSecond`, and
+   a rate change re-prices nothing already stored (second re-check B-1, m-12). A batch (at
+   `reserve`, a request's batches together) is refused while the level, plus the tenant's bytes
+   waiting in the open group and granted by `reserve` (at this request's rate), is at or above the
+   window, 10 s (`rateWindowMs`; in bytes the allowance, `bytesPerSecond` x 10 s):
+   `backpressure`/`rate`, nothing stored, `retryAfterMs` when that sum will be below the window. Below the allowance a batch
+   of any size is admitted, an **overdraft**, so a request larger than the allowance is never
+   starved by the tenant's other traffic (review M-2: the first rule admitted such bytes only into an
+   empty window, and the reviewer measured one refused 15 times in 4 s at 60 % of the rate). Its
+   bytes then drain at the rate, so it holds the tenant off for as long as they take (re-check M-5:
+   the second rule let them age out after one window, and the reviewer measured 1,511 times the rate
+   stored by large requests at 1 KiB/s). Over any interval T a shard stores at most rate x T plus the
+   allowance plus one admission (at most `tenantMaxBytes`): over a day, rate x 86,400 plus that, per
+   shard. Edge answers **429** with `Retry-After`, naming the limit, the field and the share;
+   `Retry-After` says at most 900 s (15 minutes) and the message the whole wait when it is longer
+   (second re-check m-11).
+   Duplicates and appends under a grant are not refused (D77). A rate refusal is checked before
+   room, so it gives up no recorded payload (D82 N-2). Only batches that carry a rate are counted, so
+   bytes sent while a limit was lifted, or before one was set (or by an older edge during a gradual
+   deployment), are not owed when it is set; the level is two numbers per tenant, kept until
+   eviction (review M-1, re-check m-8). The level is a function of storage alone: a batch row records
+   the rate it was sent with (`batch.rate`, NULL without one, written by the same `INSERT`; shard
+   schema version 4, additive). After a restart the level is rebuilt from the tenant's rows that
+   carry a rate, newest first, back to a row whose level must have drained before the next (the
+   window plus `tenantMaxBytes` at that row's rate), then replayed in the order stored with the
+   arithmetic the cache uses when it stores them; a check reads the level without changing it. So
+   the cached and the rebuilt level are equal for the same rows (second re-check B-1: the rebuild
+   replayed rows sent without a rate, and a tenant given its first rate after 2 MB of traffic was
+   refused for 32 minutes). The alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload
+   is given up, so a debt older than that (one request larger than 15 minutes of the rate) is
+   forgotten after an eviction, and rows written before version 4 are not counted: the rebuild is
+   low, never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
+   that signal's writes with 503, never "no limit". (contracts/BATCH.md "Ingest byte rate".)
+2. **Query.** Four limits, read by query for Tempo's and Loki's APIs of that tenant:
+   `trace_query_max_spans` (caps `maxSpans`), `trace_query_max_bytes` (caps `maxQueryFetchBytes`
+   and `maxFetchBytes` of a trace query), `log_query_max_rows` (`maxLogRows`) and
+   `log_query_max_bytes` (`maxFetchBytes` of a log query, which reads in one place). Each **only
+   lowers** the deployment's limit (`QUERY_LIMITS` over the defaults, and the record's own camelCase
+   fields); PromQL is untouched. A value query cannot use refuses the query (503).
+3. **Control and the ceilings.** The six are validated as integers in range (an ingest rate at least
+   1,024 bytes a second: below it a typo for kilobytes would hold a tenant to about one request a
+   shard each 10 s) and under `LIMIT_CEILINGS`. `LIMIT_CEILINGS` is one deployment-wide value
+   (`deploy/workers.json` `shared_vars`, declared by control and by the ingest Worker), and **edge
+   applies its two ingest ceilings where it reads the rate**: `min(record, ceiling)`, the ceiling
+   when the record or the field is absent. So a ceiling holds at once for every tenant, including one
+   that never wrote its limits and one whose value was stored before the ceiling was lowered (review
+   M-3). An ingest rate a value leaves out is still stored with its ceiling, so the record says what
+   is enforced; a tenant's GET shows the stored value and, as `effective`, the rates in force under the
+   ceilings (re-check m-10). A ceiling on a query field only stops a value above it being written;
+   query's own limits (`QUERY_LIMITS`) are the operator's cap there, since the signal fields only
+   lower. `LIMIT_CEILINGS` is read by one parser (`contracts/limits.mjs`), shared by control, edge and
+   `deploy/configure.mjs`: a JSON object of limit fields and positive integers, an ingest ceiling at
+   least 1,024 (re-check m-9). `deploy/configure.mjs` refuses a release whose value fails it, so a
+   typo cannot reach production through the deploy path; a value set by hand that still fails it is
+   refused by both readers (edge 503 for traces and logs, control 503 for a PUT of limits), never
+   read as "no ceilings" (re-check M-6: control used to read a parse error as none while edge
+   refused every tenant's writes).
+
+**Alternatives.**
+- (a) **A daily byte budget** per tenant and signal, the proposal's "ingest byte budget per workspace
+  per day". It bounds cost more directly, but needs a counter that outlives the 15 minutes a batch row
+  is kept: a row written per append (row writes are billed, AGENTS.md) or folded into the seal's
+  stream update with the unsealed rows summed on load. And a tenant over it is refused for the rest
+  of the day: senders retry 429 for hours. The rate bounds a day per shard (R x 86,400 bytes plus
+  the allowance and one admission; this held only once the level drained at the rate, re-check
+  M-5). Not built.
+- (b) **A sliding window of stored bytes** (D85 as first built and as revised once): it counts what
+  was stored in the last 10 s, so an overdraft ages out after one window whatever its size, and a
+  tenant that sends large requests stores about one request per shard per window whatever its rate
+  (re-check M-5). Replaced by the leaky bucket, which is what a token bucket with a burst is (Loki's
+  and Tempo's per-tenant ingestion limits are of that kind, `ingestion_rate_*` and
+  `ingestion_burst_size_*`: training knowledge, not checked against their documentation here). Its
+  state needs no write: it is replayed from the rows the shard keeps anyway, back as far as a level
+  could still be draining. Storing the level would let a debt outlive the rows (15 minutes), at a
+  row write per change.
+- (c) **One counter per tenant** (a per-tenant object, or edge's Rate Limiting binding): exact over
+  shards, but an RPC on every request's acknowledgement path and a hot object per busy tenant; the
+  binding counts calls, not bytes, and is approximate. The even share per slot is D21's choice for
+  active series and keeps the sum within the limit; its cost is the same: a tenant whose senders
+  sit on one slot reaches that slot's share first.
+- (d) **400 or `partial_success`** for spans over the limit, as metrics' new series get: a retry would
+  fix it after the wait, so it is a 429, which OTLP and Loki senders retry, and D77 already makes a
+  429 store nothing.
+- (e) **Query limits that may raise as well as lower**, or control writing query's camelCase names:
+  the limits are sized to the query isolate (D62, D81, review of D81 M-2), and an admin key of the
+  tenant may PUT limits, so a tenant could widen its own budget (the signals review's r2 relied on
+  it not being able to). Raising stays the operator's, through `QUERY_LIMITS`.
+- (f) **Active log streams** (metering a log batch's stream ids as series, BATCH.md proposes it), or a
+  separate span count: the cost of spans and logs follows their bytes (flush and compaction are
+  priced per MiB and per thousand rows, D82; R2 by bytes); not built.
+- (g) **A default rate** for every tenant: production's span and log rates are not known (the switch
+  is D91's), and a default below them would refuse the owner's own data. Not set by viz. The operator
+  sets one per tenant, or a ceiling in `LIMIT_CEILINGS`, which caps every tenant from the moment the
+  ingest Worker runs with it (edge reads it; no record has to be written). Re-publishing every
+  tenant's record when the ceilings change was the alternative (review M-3's second fix): it needs
+  a pass over every tenant's control object and a KV write each, at a deploy, and leaves tenants
+  without a record uncapped until each is written; reading the ceiling where the rate is read needs
+  neither.
+- (h) **An empty window for a request larger than the allowance** (D85 as first built): starves it
+  while the tenant's other senders write (review M-2). Replaced by the overdraft.
+- (i) **`LIMIT_CEILINGS` checked only where it is read** (as revised once): a typo in one
+  deployment-wide value stops every tenant's traces and logs at the first request after deploy, and
+  control read the same value the other way (re-check M-6). Now checked by the same parser before a
+  release, and failing closed in both readers.
+- (j) **Another rule for a rate change** (second re-check B-1, m-12). The level in bytes drained at
+  the latest rate (as revised twice) charges history at the new rate: 2 MB stored at 10 MB/s owed
+  32 minutes when the rate fell to 1 KiB/s, and a raised rate drained the time since the last batch
+  at the new rate. Capping a carried level at the new allowance (plus one admission), the
+  reviewer's suggestion, bounds that but forgives an overdraft at every change, each change of rate
+  between edge isolates holding different records (up to 30 s) admitting one more request, and
+  makes `Retry-After` wrong while the cap holds. A level in time needs no rule: a batch is charged
+  once, at its own rate. Its cost: a debt run up at a low rate is not shortened by raising the rate
+  (the operator who raises it for an overdrafted tenant waits for the debt, or the tenant's level is
+  forgotten at the next eviction past 15 minutes). An operator cannot forgive a debt by raising the
+  rate: only time, or the expiry of the rows that carry it (an eviction more than 15 minutes after
+  them), does (third re-check m-14).
+- (k) **An index for `batch.rate`**: a column added by `ALTER TABLE` lies after the payload, so the
+  rebuild reads the overflow pages of each rated row that still holds its payload (at most the
+  tenant's buffered bytes, up to `tenantMaxBytes`, once per tenant after a restart). A partial
+  covering index would avoid that at one more row write on every rated append (billed); not built
+  until the rebuild is measured as costly.
+- (l) **`Retry-After` as the shard computes it, unbounded**: true, but hours after one large request
+  at a low rate, which a sender either honours (and holds or drops its data that long) or clamps.
+  Bounded at 15 minutes, the time a row is kept, with the whole wait in the message: a sender retries
+  every 15 minutes at the cost of one refused request and resumes within 15 minutes of the level
+  allowing it.
+
+**Why.** It closes the one volume gap with the mechanism the system already trusts (an even share per
+slot, refused in the shard before anything is stored, D21 and D77), adds no storage write and no
+call to the acknowledgement path, and refuses explicitly and retryably. The query half gives the
+operator control's API for limits that existed but could only be set by hand in KV, without letting a
+tenant raise what the isolate can serve.
+
+**Would change if.** Self-service tenants arrive (then a daily byte budget, (a), and a default rate per
+plan, (g)); a tenant's senders are so uneven that an even share refuses it well below its limit
+(then per-slot shares weighted by what each slot took, or (c)); a shard's rebuild after eviction is
+measured as costly (it reads the tenant's rated batch rows back as far as a level could still be
+draining, at most what the alarm keeps, and the payload pages of those still holding a payload; then
+(k); modelled, not measured); log
+streams turn out to cost more than their bytes (then (f)); or the owner wants a tenant above the
+deployment's query limits (then a separate operator-only field, never the tenant's own PUT).
+
+**Not done here** (found while reading; out of D85's scope): control's metric query fields
+(`query_max_series`, `query_max_samples`, `query_timeout_seconds`, `query_max_range_days`,
+`query_concurrency`) and `samples_per_second` still have no reader; query rate and concurrency and the
+longest query range exist for no signal; the web app's Settings does not show the new fields. A
+tenant's PUT of its limits replaces the whole `limits:<tenant>` record, so query limits an operator
+wrote by hand into that record (camelCase fields) are erased by the tenant's next PUT (this predates
+D85; review m-5). The fix is an operator-only record or field, which is a contract change of its own.
+
 ## D86. A dashboard draws a chart within ten screens of the window when its answer arrives; a chart further away waits, and a chart drawn far off screen is laid out at once
 
 Entered 2026-12-05 from `app/README.md` ("Decisions (fourth review)"), after the fourth design

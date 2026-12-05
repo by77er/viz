@@ -209,7 +209,7 @@ a person for review instead of describing it in text.
 |---|---|---|
 | `general` | `{ agentsMayApply, proposalTtlDays }` | no |
 | `retention` | `{ metric_samples_days, metric_5m_days?, metric_1h_days?, log_days?, trace_days? }`, 1 to 3650 days, coarser tiers not shorter than finer ones. The value replaces the stored one, so a field left out returns to its default. Any change that shortens what is kept needs `confirmShorter: true`, a field left out included (below) | `retention:<tenant>`, the value as is |
-| `limits` | `{ active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency }`, any subset. `LIMIT_CEILINGS` (JSON, operator) caps them | `limits:<tenant>`, the value as is |
+| `limits` | `{ active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes }`, any subset (the last six since D85: "Trace and log limits" below). `LIMIT_CEILINGS` (JSON, operator) caps them, and fills a left-out ingest rate | `limits:<tenant>`, the value as is |
 | `pool` | `{ pool, slots, spread }`. The pool must be the tenant's dedicated pool, `dedicatedPool(tenant)`: `tenant/<id>` with `_` written `-`, or the shared pool of `DEFAULT_POOL`, and one edge accepts (`validBasePool`: `POOL_NAME`, and no `/traces` or `/logs` suffix; D66, below) | `pool:<tenant>` → `{ pool, slots, spread, epoch }` |
 | `notifications` | `{ email[], webhookUrl, webhookFormat, sendResolved, webhookSecret }`. `webhookFormat` is `alertmanager` (default) or `json` (`viz.notification/v1`); `webhookSecret` (16–512 characters) is **write-only**: kept in `tenant_meta`, never in the value, so no read, list or audit entry holds it; the value shows `webhookSecretSetAt` instead. Left out, the secret is kept while `webhookUrl` is unchanged and dropped when it changes; `null` removes it. The ruler's notifier sends to this webhook as its receiver `viz:default` (below). `email` is stored, not acted on | no: read over the binding (`notificationTarget`), so the secret is not in KV |
 
@@ -262,6 +262,82 @@ tenant's dedicated pool is `dedicatedPool(tenant)`: `tenant/<id>` with `_` writt
 own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (tenant ids are
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
+
+### Trace and log limits (D85, 2026-12-05; revised after its review and its re-check the same day)
+
+**Implemented.** The `limits` section takes six more fields: `trace_ingest_bytes_per_second` and
+`log_ingest_bytes_per_second` (1,024 to 10^10; read by edge, which sends each span or log shard its
+share; the shard refuses past it with 429, contracts/BATCH.md "Ingest byte rate"), and
+`trace_query_max_spans`, `log_query_max_rows` (1 to 10^8), `trace_query_max_bytes`,
+`log_query_max_bytes` (1 to 2^40; read by query for Tempo's and Loki's APIs, where they only lower
+query's own limits). Each is an integer in range and at most its `LIMIT_CEILINGS` entry, if any. A
+value that leaves out an ingest rate is stored with that rate's ceiling when the deployment has
+one, so the record says what is enforced (without a ceiling, left out means not limited). Published,
+as before, as the whole value in `limits:<tenant>`. The openapi description lists them
+(`openapi.json` regenerated).
+
+*The ceilings reach every tenant (review M-3).* A ceiling checked only on a PUT caps neither a
+tenant that never wrote its limits nor a value stored before the ceiling was lowered. So
+`LIMIT_CEILINGS` is now declared in `wrangler.jsonc` (`"{}"`, none) and set once for the deployment
+in `deploy/workers.json` `shared_vars`, which gives the same value to the ingest Worker; edge caps
+the two ingest rates with it where it reads them (edge/README.md). Chosen over republishing every
+tenant's record when the ceilings change: that needs a pass over every tenant's object and a KV
+write each at a deploy, and still leaves tenants without a record uncapped until each is written.
+A ceiling on a query field only stops a higher value being written: query's own limits
+(`QUERY_LIMITS`) are the operator's cap there, since the signal fields only lower them.
+
+*One parser, failing closed (re-check M-6, m-9).* `LIMIT_CEILINGS` is parsed by
+`contracts/limits.mjs` `parseLimitCeilings`, which edge and `deploy/configure.mjs` use too: unset,
+empty or `{}` is no ceilings; otherwise a JSON object of limit fields and positive integers, an
+ingest ceiling at least 1,024 (the floor rates have). Anything else makes a PUT of limits 503
+`limit-ceilings-unusable` naming the variable; before, a parse error here read as "no ceilings" while
+edge refused every tenant's writes. Configure refuses a release with such a value.
+
+*What applies (re-check m-10).* A GET of `limits` (and the answer to a PUT) shows `value`, as
+stored, and `effective`: each ingest rate capped by its ceiling, or the ceiling where the value sets
+none, as edge enforces them. When the ceilings cannot be read, `effective` is the stored value and
+`limitCeilingsError` says why.
+
+*The lowest ingest rate is 1,024 bytes a second (review m-4; `MIN_INGEST_RATE` in
+`contracts/limits.mjs`).* A few bytes a second, a typo for kilobytes, would hold a tenant to one small
+request per shard every few minutes. At 1 KiB/s a tenant on one slot may burst 10 KiB, about one
+small export; lower is not a limit anyone means. Edge enforces whatever the record holds; this
+checks what control writes, and the parser holds a ceiling to it too.
+
+**Not implemented.** Readers for `samples_per_second` and the metric `query_*` fields (found while
+doing this; they were stored and never read before D85 too); a default for the rates (the
+ceiling acts as one); the web app's Settings does not show the new fields. Operator query limits
+written by hand into `limits:<tenant>` (query's camelCase fields) are erased by the tenant's next
+PUT of the section, which replaces the whole record (review m-5; this predates D85): the fix is an
+operator-only record or field, a contract change of its own, not made here.
+
+**How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
+vitest run` 26 files, 233 tests passed (227 before, plus `test/siglimits.test.ts`'s 6); `npx tsc --noEmit` clean. The test reads what control published with the readers that enforce it: edge's
+`ingestRate` and query's `tenantLimits`; bad values (0, negative, fractional, a string, null, a
+boolean, 2^53, over range) are 422 and publish nothing; 1,023 and 1 for a rate are 422; ceilings refuse and fill a left-out rate, and edge, given the
+same ceilings, holds a stored value above a lowered ceiling and a tenant with no record at it;
+another tenant's record is untouched, a `tenant` field is refused, and a `read` key gets 403; a GET
+shows the stored rates and the effective ones under the ceilings; six values the parser refuses make
+a PUT 503 naming `LIMIT_CEILINGS`, publish nothing, and leave the GET answering with the reason.
+
+**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; C1 to C3 on the first version, C1 and C4 on the first revision (killed), and on the second C1 and C4 again with C5, C6 and the shared parser's P1 and P2, all killed, and D1 in `deploy/` (its README); the tenant's own record is published by code D85 did not change, and its scoping is covered by `isolation.test.ts`):
+
+| Mutant | Caught by |
+|---|---|
+| C1: ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C2: a rate of 0 accepted | 1 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
+| C3: ceilings not applied to the new keys | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C1 (rerun on the revision): ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C4: no lowest rate | 1 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
+| C1 (rerun on the second revision): ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C4 (rerun, on the shared constant): no lowest rate | 2 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
+| C5: control reads a refused LIMIT_CEILINGS as none (fails open) | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
+| C6: GET shows the stored rate, not the one in force | 1 failed; first: `test/siglimits.test.ts` "a GET shows what applies: each ingest rate capped by the deployment's ceiling, beside the stored value (re-check m-10)" |
+| P1: the parser accepts a ceiling given as a string | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
+| P2: the parser accepts an unknown field | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
+**Conflict risk.** The keys branch also changes `src/openapi.ts` (a hunk a few lines below the
+settings description changed here) and `openapi.json` (generated: regenerate after merging both).
+Nothing here touches key handling or the app.
 
 ### The service surface (`contracts/control.ts`, decision D39)
 

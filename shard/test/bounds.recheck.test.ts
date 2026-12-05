@@ -469,9 +469,9 @@ describe('configuration values (re-check of D72, r2-m-3)', () => {
   it('the sibling limits: every numeric field refuses undefined, NaN, a negative, a non-integer and a non-number; sizes and counts refuse 0, durations and the limits whose 0 refuses or defers take it; registration is lazy or logged', async () => {
     const { s, tenant, inc } = await three()
     // Listed here independently of the source: which fields 0 is meaningless for.
-    const positive = new Set(['maxBatchBytes', 'sealBytes', 'tenantMaxBytes', 'shardMaxBytes', 'seriesWindowMs', 'seriesExactMax', 'maxGroupBytes', 'tailScanMaxBatches', 'registerTimeoutMs', 'maxRegistrations'])
+    const positive = new Set(['maxBatchBytes', 'sealBytes', 'tenantMaxBytes', 'shardMaxBytes', 'seriesWindowMs', 'seriesExactMax', 'maxGroupBytes', 'tailScanMaxBatches', 'registerTimeoutMs', 'maxRegistrations', 'rateWindowMs'])
     const fields = Object.keys(DEFAULT_CONFIG) as (keyof ShardConfig)[]
-    expect(fields).toHaveLength(27)
+    expect(fields).toHaveLength(28)
     let refused = 0
     for (const k of fields) {
       if (k === 'registration') {
@@ -491,7 +491,7 @@ describe('configuration values (re-check of D72, r2-m-3)', () => {
         refused++
       }
     }
-    expect(refused).toBe(26 * BAD_NUMBERS.length + 10 + 7)
+    expect(refused).toBe(27 * BAD_NUMBERS.length + 11 + 7)
     // Nothing of all that was applied or stored.
     expect(await s.configure({})).toEqual(DEFAULT_CONFIG)
     expect(await show(s, tenant, inc, HOUR0)).toEqual(WHOLE)
