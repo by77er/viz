@@ -1,0 +1,406 @@
+{
+ "when": "2026-12-04T23:44:28.134Z",
+ "layout": "desktop 1440x900, mouse",
+ "keys": 52,
+ "cpu": "4x",
+ "network": "Fast 4G 165 ms",
+ "cores": 4,
+ "calibrationMs": 319,
+ "judged": true,
+ "table": [
+  {
+   "row": "settingsShell",
+   "budget": 100,
+   "p75": 68.6,
+   "median": 64.7,
+   "worst": 93,
+   "state": "met"
+  },
+  {
+   "row": "settingsList",
+   "budget": null,
+   "p75": 677.9,
+   "median": 671.8,
+   "worst": 706.6,
+   "state": "context"
+  },
+  {
+   "row": "firstPaint",
+   "budget": 100,
+   "p75": 87.1,
+   "median": 82.6,
+   "worst": 119.5,
+   "state": "met"
+  },
+  {
+   "row": "listPaint",
+   "budget": null,
+   "p75": 147.7,
+   "median": 141.9,
+   "worst": 176.8,
+   "state": "context"
+  },
+  {
+   "row": "listDom",
+   "budget": null,
+   "p75": 86.8,
+   "median": 81.8,
+   "worst": 118.3,
+   "state": "context"
+  },
+  {
+   "row": "createBusy",
+   "budget": 100,
+   "p75": 34.8,
+   "median": 29,
+   "worst": 47.8,
+   "state": "met"
+  },
+  {
+   "row": "createShown",
+   "budget": null,
+   "p75": 238.5,
+   "median": 232.2,
+   "worst": 248.4,
+   "state": "context"
+  },
+  {
+   "row": "secretPaint",
+   "budget": 100,
+   "p75": 32.1,
+   "median": 30.7,
+   "worst": 39.6,
+   "state": "met"
+  },
+  {
+   "row": "inp",
+   "budget": 200,
+   "p75": 96,
+   "median": 88,
+   "worst": 168,
+   "state": "met"
+  }
+ ],
+ "runs": [
+  {
+   "settingsShell": 62.9,
+   "settingsList": 677.9,
+   "firstPaint": 81.2,
+   "listPaint": 148.4,
+   "listDom": 79.7,
+   "createBusy": 43.2,
+   "createShown": 238.5,
+   "secretPaint": 32.2,
+   "inp": 80,
+   "load": [
+    1.07,
+    1.07
+   ],
+   "uptime": "load average: 1.07, 1.14, 1.25"
+  },
+  {
+   "settingsShell": 57,
+   "settingsList": 651.8,
+   "firstPaint": 75.9,
+   "listPaint": 131.3,
+   "listDom": 74.4,
+   "createBusy": 26.2,
+   "createShown": 229.6,
+   "secretPaint": 32.1,
+   "inp": 88,
+   "load": [
+    1.07,
+    1.06
+   ],
+   "uptime": "load average: 1.06, 1.14, 1.25"
+  },
+  {
+   "settingsShell": 81.9,
+   "settingsList": 685.1,
+   "firstPaint": 87.5,
+   "listPaint": 143,
+   "listDom": 86.8,
+   "createBusy": 34.8,
+   "createShown": 235.5,
+   "secretPaint": 31.8,
+   "inp": 88,
+   "load": [
+    1.06,
+    1.06
+   ],
+   "uptime": "load average: 1.06, 1.14, 1.25"
+  },
+  {
+   "settingsShell": 61.8,
+   "settingsList": 666.2,
+   "firstPaint": 82.5,
+   "listPaint": 140.9,
+   "listDom": 82.3,
+   "createBusy": 26.2,
+   "createShown": 229.2,
+   "secretPaint": 30.5,
+   "inp": 88,
+   "load": [
+    1.06,
+    1.06
+   ],
+   "uptime": "load average: 1.06, 1.14, 1.25"
+  },
+  {
+   "settingsShell": 58.8,
+   "settingsList": 666.9,
+   "firstPaint": 92.2,
+   "listPaint": 146.4,
+   "listDom": 90.6,
+   "createBusy": 26.3,
+   "createShown": 225.4,
+   "secretPaint": 31.7,
+   "inp": 168,
+   "load": [
+    1.06,
+    1.06
+   ],
+   "uptime": "load average: 1.06, 1.14, 1.25"
+  },
+  {
+   "settingsShell": 66.7,
+   "settingsList": 677.7,
+   "firstPaint": 94,
+   "listPaint": 146.7,
+   "listDom": 92.7,
+   "createBusy": 27.6,
+   "createShown": 227.8,
+   "secretPaint": 29.8,
+   "inp": 80,
+   "load": [
+    1.06,
+    1.05
+   ],
+   "uptime": "load average: 1.05, 1.13, 1.25"
+  },
+  {
+   "settingsShell": 60.5,
+   "settingsList": 656.7,
+   "firstPaint": 83.4,
+   "listPaint": 136.9,
+   "listDom": 83.2,
+   "createBusy": 26.1,
+   "createShown": 227.4,
+   "secretPaint": 29.9,
+   "inp": 88,
+   "load": [
+    1.05,
+    1.05
+   ],
+   "uptime": "load average: 1.05, 1.13, 1.25"
+  },
+  {
+   "settingsShell": 68.6,
+   "settingsList": 671.8,
+   "firstPaint": 85.4,
+   "listPaint": 136.1,
+   "listDom": 81.3,
+   "createBusy": 23.9,
+   "createShown": 219.4,
+   "secretPaint": 27.6,
+   "inp": 88,
+   "load": [
+    1.05,
+    1.05
+   ],
+   "uptime": "load average: 1.05, 1.13, 1.25"
+  },
+  {
+   "settingsShell": 65.3,
+   "settingsList": 669,
+   "firstPaint": 82.6,
+   "listPaint": 133.9,
+   "listDom": 80.6,
+   "createBusy": 30.2,
+   "createShown": 241.5,
+   "secretPaint": 35.8,
+   "inp": 88,
+   "load": [
+    1.05,
+    1.05
+   ],
+   "uptime": "load average: 1.05, 1.13, 1.25"
+  },
+  {
+   "settingsShell": 78,
+   "settingsList": 666.5,
+   "firstPaint": 69.2,
+   "listPaint": 131.7,
+   "listDom": 66.9,
+   "createBusy": 27,
+   "createShown": 238.5,
+   "secretPaint": 34.1,
+   "inp": 104,
+   "load": [
+    1.05,
+    1.04
+   ],
+   "uptime": "load average: 1.04, 1.13, 1.24"
+  },
+  {
+   "settingsShell": 90.6,
+   "settingsList": 693.3,
+   "firstPaint": 89.3,
+   "listPaint": 147.7,
+   "listDom": 88.6,
+   "createBusy": 35.8,
+   "createShown": 236.7,
+   "secretPaint": 29.6,
+   "inp": 88,
+   "load": [
+    1.04,
+    1.04
+   ],
+   "uptime": "load average: 1.04, 1.13, 1.24"
+  },
+  {
+   "settingsShell": 58.2,
+   "settingsList": 704.7,
+   "firstPaint": 119.5,
+   "listPaint": 176.8,
+   "listDom": 118.3,
+   "createBusy": 30.9,
+   "createShown": 229.4,
+   "secretPaint": 28.3,
+   "inp": 88,
+   "load": [
+    1.04,
+    1.04
+   ],
+   "uptime": "load average: 1.04, 1.13, 1.24"
+  },
+  {
+   "settingsShell": 61.2,
+   "settingsList": 668,
+   "firstPaint": 87.1,
+   "listPaint": 143.2,
+   "listDom": 86.9,
+   "createBusy": 39.2,
+   "createShown": 240.6,
+   "secretPaint": 28.4,
+   "inp": 88,
+   "load": [
+    1.04,
+    1.04
+   ],
+   "uptime": "load average: 1.04, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 93,
+   "settingsList": 706.6,
+   "firstPaint": 82.2,
+   "listPaint": 162.7,
+   "listDom": 81.3,
+   "createBusy": 29.1,
+   "createShown": 232.2,
+   "secretPaint": 30.7,
+   "inp": 96,
+   "load": [
+    1.04,
+    1.04
+   ],
+   "uptime": "load average: 1.04, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 67.8,
+   "settingsList": 655.1,
+   "firstPaint": 65.6,
+   "listPaint": 120.3,
+   "listDom": 64,
+   "createBusy": 29,
+   "createShown": 234.1,
+   "secretPaint": 30.5,
+   "inp": 104,
+   "load": [
+    1.04,
+    1.03
+   ],
+   "uptime": "load average: 1.03, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 55.6,
+   "settingsList": 639.8,
+   "firstPaint": 61.7,
+   "listPaint": 119.2,
+   "listDom": 61.5,
+   "createBusy": 26.6,
+   "createShown": 231.4,
+   "secretPaint": 32.2,
+   "inp": 112,
+   "load": [
+    1.03,
+    1.03
+   ],
+   "uptime": "load average: 1.03, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 74.1,
+   "settingsList": 672.7,
+   "firstPaint": 82.3,
+   "listPaint": 138.1,
+   "listDom": 81.8,
+   "createBusy": 29.2,
+   "createShown": 238.8,
+   "secretPaint": 39.6,
+   "inp": 88,
+   "load": [
+    1.03,
+    1.03
+   ],
+   "uptime": "load average: 1.03, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 62,
+   "settingsList": 673.9,
+   "firstPaint": 85.9,
+   "listPaint": 151.1,
+   "listDom": 85.5,
+   "createBusy": 47.8,
+   "createShown": 248.4,
+   "secretPaint": 31.9,
+   "inp": 96,
+   "load": [
+    1.03,
+    1.03
+   ],
+   "uptime": "load average: 1.03, 1.12, 1.24"
+  },
+  {
+   "settingsShell": 68,
+   "settingsList": 675.8,
+   "firstPaint": 82.2,
+   "listPaint": 141.9,
+   "listDom": 81.1,
+   "createBusy": 28.6,
+   "createShown": 229.1,
+   "secretPaint": 32,
+   "inp": 88,
+   "load": [
+    1.03,
+    1.19
+   ],
+   "uptime": "load average: 1.19, 1.15, 1.25"
+  },
+  {
+   "settingsShell": 64.7,
+   "settingsList": 680.9,
+   "firstPaint": 85.6,
+   "listPaint": 152.8,
+   "listDom": 84.9,
+   "createBusy": 40.5,
+   "createShown": 241.6,
+   "secretPaint": 30.2,
+   "inp": 96,
+   "load": [
+    1.19,
+    1.19
+   ],
+   "uptime": "load average: 1.19, 1.15, 1.25"
+  }
+ ]
+}

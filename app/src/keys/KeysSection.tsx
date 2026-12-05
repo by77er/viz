@@ -57,6 +57,9 @@ export default function KeysSection() {
   )
 }
 
+/** How many rows the list's first frame holds: more than a 900 px window shows below the page's other sections. */
+const FIRST_ROWS = 20
+
 type DialogState =
   | { kind: 'create' }
   | { kind: 'secret'; issued: Issued; origin: 'create' | 'rotate'; ownNow: boolean }
@@ -83,12 +86,13 @@ function KeysManager({ identity }: { identity: Identity }) {
   const queryKey = useMemo(() => ['keys', connectionId], [connectionId])
   const list = useQuery<KeyList>({ queryKey, queryFn: ({ signal }) => listKeys(client, { signal }), retry: false, staleTime: 0 })
   const wait = useWaiting(list.isFetching && !list.data)
-  const [now, setNow] = useState(() => Date.now())
+  // The clock the words are written against: the answer's time, moved on every 30 s (ages, "expired"). Not set in an effect, which would draw the list twice.
+  const [tick, setTick] = useState(() => Date.now())
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000)
+    const t = setInterval(() => setTick(Date.now()), 30_000)
     return () => clearInterval(t)
   }, [])
-  useEffect(() => setNow(Date.now()), [list.dataUpdatedAt])
+  const now = Math.max(tick, list.dataUpdatedAt)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const returnTo = useRef<string>('[data-testid=new-key]')
   const [busy, setBusy] = useState<string | null>(null)
@@ -97,6 +101,15 @@ function KeysManager({ identity }: { identity: Identity }) {
   const [textOpen, setTextOpen] = useState(false)
 
   const keys = list.data?.items ?? []
+  // A long list is painted a screen of rows first and the rest in the next frame (coarse first, refined in place): fifty
+  // rows' style and layout in one frame took the answer's paint past 100 ms at 4x CPU ("Speed (keys)").
+  const [drawn, setDrawn] = useState(FIRST_ROWS)
+  useEffect(() => {
+    if (keys.length <= drawn) return
+    const r = requestAnimationFrame(() => setDrawn(Number.POSITIVE_INFINITY))
+    return () => cancelAnimationFrame(r)
+  }, [keys.length, drawn])
+  const rows = keys.slice(0, drawn)
   const thisTab = (k: ApiKey) => isThisTab(k, keyLabel, identity)
   const mine = (subject: string) => subject === identity.subject || keys.some((k) => subject === `key:${k.id}` && thisTab(k))
 
@@ -189,7 +202,7 @@ function KeysManager({ identity }: { identity: Identity }) {
         <div className="vz-stack">
           <div>
             <p className="vz-table-caption" data-testid="keys-caption">
-              <span className="vz-qty">{keys.length}</span> of <span className="vz-qty">{keys.length}</span> keys, oldest first
+              <span className="vz-qty">{rows.length}</span> of <span className="vz-qty">{keys.length}</span> keys, oldest first
               {list.data.usageKnown ? '' : '. The API does not report last use yet'}.
             </p>
             <div className="vz-table-wrap">
@@ -220,14 +233,22 @@ function KeysManager({ identity }: { identity: Identity }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {keys.map((k) => {
+                  {rows.map((k) => {
                     const st = stateWords(k, now)
                     const last = isLastAdmin(k, keys, now)
                     return (
                       <tr role="row" key={k.id} data-testid="key-row" data-key-id={k.id} data-state={st.state}>
                         <td role="cell" data-key="">
-                          {k.name}
-                          {thisTab(k) ? <span className="vz-secondary"> (this tab)</span> : null}
+                          {/* One run of text: a folded row lays the key's cell out as a box, which would drop the space. */}
+                          <span>
+                            {k.name}
+                            {thisTab(k) ? (
+                              <>
+                                {' '}
+                                <span className="vz-secondary">(this tab)</span>
+                              </>
+                            ) : null}
+                          </span>
                         </td>
                         <td role="cell" data-label="Can" className="cell-wrap">
                           <span className="vz-num">{k.scopes.join(', ')}</span>
@@ -245,9 +266,11 @@ function KeysManager({ identity }: { identity: Identity }) {
                         <td role="cell" data-label="State" data-priority="1" className="cell-wrap" data-testid="key-state">
                           {/* Enabled: the ok square. Disabled: paused by a person, two bars (neutral). Expired: the dash (Status has no mark for "ended"). */}
                           <span className="vz-status" data-state={st.state === 'enabled' ? 'ok' : st.state === 'disabled' ? 'silenced' : undefined}>
-                            <span>{st.words}</span>
+                            <span>
+                              {st.words}
+                              {last ? '. The last admin key' : ''}
+                            </span>
                           </span>
-                          {last ? <span className="vz-phrase">. The last admin key</span> : null}
                         </td>
                         <td role="cell" className="vz-row-actions">
                           <RowMenu
@@ -443,7 +466,9 @@ function RowMenu({ k, last, busy, onToggle, onRotate, onDelete }: { k: ApiKey; l
       >
         Actions…
       </button>
-      <div className="vz-menu" role="menu" aria-label={`Actions for ${k.name}`} aria-describedby={last ? noteId : undefined} data-open={open ? '' : undefined} data-align="end" data-testid="key-menu">
+      {/* Written only while open: fifty rows would otherwise draw fifty hidden menus. */}
+      {open && (
+        <div className="vz-menu" role="menu" aria-label={`Actions for ${k.name}`} aria-describedby={last ? noteId : undefined} data-open="" data-align="end" data-testid="key-menu">
         {!last && (
           <button role="menuitem" onClick={choose(onToggle)} data-testid="key-toggle">
             {k.disabled ? 'Enable' : 'Disable'}
@@ -465,7 +490,8 @@ function RowMenu({ k, last, busy, onToggle, onRotate, onDelete }: { k: ApiKey; l
             Disable and Delete are not offered: this is the last enabled key with the admin scope, and without it nobody could manage this tenant. Make another admin key first.
           </p>
         )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
