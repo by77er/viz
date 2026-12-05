@@ -5024,55 +5024,88 @@ the owner key and the gateway reports its scopes, and `owner.mjs` goes); people 
 (`kind: 'user'`), not with keys; or the owner's scopes should include writing data (`write`) or
 changing monitors (`monitors:write`), which the app does not do today.
 
-## D84. The last-admin rule covers rotation and counts only admin keys that last; the app never ends the last admin key's secret at once
+## D84. A tenant always keeps an enabled admin key with no expiry; the last-admin rule covers rotation; the app never ends the last admin key's secret at once
 
 Entered 2026-12-05, from the review of D83 (`design/reviews/d83-keys.md`, B-1, m-3, m-4) and the
-design review of keys in Settings (`design-system/reviews/app-keys/review.md`, M2, M3). D83 makes
-every new tenant start with one admin key, the owner key, held in a browser tab. control refused to
-disable or delete the last enabled admin key, but rotated it with no overlap (the app's default),
-ending its old secret at once; if the new secret was then lost (a second Escape closes a
-`<dialog>` whatever the page does, a 502 after the commit, a reload), the tenant had no admin key,
-and bootstrap refuses a tenant that has keys, so nothing could bring one back. The rule also
-counted an admin key that expires in minutes, or a disabled one, as "another admin".
+design review of keys in Settings (`design-system/reviews/app-keys/review.md`, M2, M3). **Rewritten
+the same day after the second review** (`design/reviews/d83-keys-r2.md`, N-1, N-4): this entry
+replaces the earlier D84, which kept the tenant's last *usable* admin key and counted any admin key
+lasting more than an hour as another admin. That earlier rule let a careful administrator lock the
+tenant out one expiry later (E2b, E2c in the review): make a 90-day admin key, delete the owner key
+(allowed, since the 90-day key "lasts"), and when the 90-day key expires nobody can manage the
+tenant, and bootstrap refuses a tenant that has keys.
+
+D83 makes every new tenant start with one admin key, the owner key, with no expiry, held in a
+browser tab. Before D84, control refused to disable or delete the last enabled admin key but rotated
+it with no overlap (the app's default), ending its old secret at once; a lost new secret then meant
+no admin key and no way back.
 
 **Decision.**
-- *control* (`control/src/ops-keys.ts`, `openapi.json`): an admin key counts as "another admin"
-  only if it is enabled and will not expire within the next hour (`ADMIN_MARGIN_MS`). With no such
-  key, the tenant's last usable admin key (admin, enabled, not expired) cannot be disabled or
-  deleted (as before) and cannot be rotated with an overlap under one hour
-  (`LAST_ADMIN_MIN_OVERLAP_S`, 409 `last-admin-key`, `field: overlapSeconds`). A disabled or
-  expired admin key is not guarded: losing it loses no admin. Rotating an expired key is refused
-  (409 `key-expired`): its new secret would be refused everywhere. A disabled key still rotates; its
-  new secret works once it is enabled.
-- *the app* (Settings, Keys): the rotate dialog preselects a 24 h overlap; for the last usable admin
-  key and for this tab's own key it does not offer "end it now" at all (the shortest choice is 1 h),
-  and when "end it now" is chosen for another key the button says "Rotate and end the old secret" in
-  red. Rotate is not offered for an expired key. After rotating this tab's own key, Done switches
-  the tab to the new secret (whoami asks control, which knows it at once); until then the tab keeps
-  the old secret, which works for the overlap. The dialog that shows a secret cannot be dismissed
-  by Escape (pressed once or twice: when the browser closes it anyway it is opened again), the
-  router blocks a navigation away while it is open, and the page asks before it is unloaded. The
-  ids (never secrets) of keys whose secret was shown but not confirmed saved are kept in the tab's
-  `sessionStorage`; their rows say so, and offer Rotate… or Delete….
+- *The invariant* (control, `control/src/ops-keys.ts` `lastAdminRule`): a tenant that holds an
+  enabled admin key with no expiry (a *standing* admin key) keeps one. Its last standing admin key
+  cannot be disabled or deleted, and cannot be rotated with an overlap under one hour
+  (`LAST_ADMIN_MIN_OVERLAP_S`), whatever admin keys that expire exist (409 `last-admin-key`; on
+  rotate with `field: overlapSeconds`). A rotation keeps a key's expiry, so the rotated key is
+  standing still. Admin keys that expire are allowed and work as before; they never count toward
+  the invariant. A disabled admin key is not standing: enabling it again makes it count.
+- *A tenant with no standing admin key* (one from before this rule, or whose standing key was
+  disabled before it): the earlier rule still holds as a floor. Its last usable admin key (admin,
+  enabled, not expired) is guarded the same way unless another enabled admin key lasts more than
+  an hour (`ADMIN_MARGIN_MS`). Creating an admin key with no expiry brings the tenant under the
+  invariant.
+- *Rotating an expired key* is refused (409 `key-expired`): its new secret would be refused
+  everywhere. A disabled key still rotates; its new secret works once it is enabled.
+- *What control cannot know* (N-4): whether anyone received a key's secret. A key made or rotated
+  whose answer was lost, or whose secret dialog was left by an accepted reload, is an ordinary key
+  to control. The page knows: its rows are marked (ids only, in the tab's `sessionStorage`), and
+  the app's rule (`app/src/keys/model.ts` `lastAdminRule`) does not count those keys as another
+  admin, so Settings does not offer Disable or Delete on the key they would stand in for, and its
+  menu names them and says why. Another client, or this page after the tab is closed, does not
+  have that knowledge; control's guard still holds the invariant.
+- *The app* (Settings, Keys): the guarded key's menu offers Rotate… only and says why before any
+  press, naming the expiring admin keys and the unsaved ones that do not count. The rotate dialog
+  preselects 24 h of overlap and does not offer "end it now" for the guarded key or for this tab's
+  own key; "end it now" for another key makes the button a red "Rotate and end the old secret".
+  Rotate is not offered for an expired key. After rotating this tab's own key, Done switches the tab
+  to the new secret, asking again for up to 10 s if the new secret is refused at first (edge reads a
+  key's KV record, which can lag a new secret; N-6), and clears the key's unsaved mark only once the
+  switch succeeded; until then the tab keeps the old secret, which works for the overlap. The secret
+  dialog cannot be dismissed by Escape (pressed once or twice: when the browser closes it anyway it
+  is opened again), the router blocks a navigation away while it is open, and the page asks before
+  it is unloaded.
 
 **Alternatives.**
+- *Recovery through the bootstrap secret* (the review's option 2): let the gateway's one-time
+  bootstrap secret, an operator-only, 10-minute, hash-bound credential, also provision a new admin
+  key for a tenant with no usable admin key. It would also cover a lost new secret and the unsaved
+  keys of N-4. Not chosen: it turns the bootstrap path, which today can only create a tenant's
+  first key, into a standing way to mint an admin key for a tenant that has data and keys, for
+  anyone who can set a Worker secret on the gateway. That is a deploy credential, held more widely
+  and audited less than a tenant's admin key. The invariant needs no new power and keeps
+  bootstrap's "never for a tenant that has keys".
+- *Keep the hour rule with a longer margin* (up to the longest overlap, 7 days). The earlier D84
+  said seven days "would refuse to delete a key whose only partner expires next week, which is not
+  a lock-out". That was wrong: a partner that expires next week is a lock-out next week. Any finite
+  margin only moves the cliff.
 - *Refuse any rotation of the last admin key.* Then the owner key could never get a new secret
   without first making a second admin key, which the person may not want to hold.
-- *Refuse only `overlapSeconds: 0`* (the review's suggestion). A 60 s overlap is almost the same
-  lock-out; one hour is the app's shortest choice and long enough to put a saved secret to use.
-- *No margin, or a margin as long as the longest overlap (7 days).* No margin is the bug (m-3). Seven
-  days would refuse to delete a key whose only partner expires next week, which is not a lock-out.
-- *Treat a closed secret dialog as Done* (M-1's other option). The secret would be gone from the
-  page with nobody having confirmed it was saved; reopening keeps the one copy on screen until the
-  person says it is saved or deletes the key.
-- *A recovery path* (an operator-only route that makes an admin key for a tenant that has none).
-  It would be a second way to mint an admin key without one, which is what the one-time bootstrap
-  secret exists to avoid; not now.
+- *Refuse only `overlapSeconds: 0`.* A 60 s overlap is almost the same lock-out; one hour is the
+  app's shortest choice and long enough to put a saved secret to use.
+- *Treat a closed secret dialog as Done.* The secret would be gone from the page with nobody having
+  confirmed it was saved; reopening keeps the one copy on screen until the person says it is saved
+  or deletes the key.
 
-**Why.** A tenant must not be able to lock itself out by an ordinary action, and rotation of the
-only admin key is an ordinary action; the guard belongs in control, which is the authority whatever
-client calls it, and the app follows it so that the refusal is rarely seen.
+**Why.** A tenant must not be able to lock itself out by an ordinary action: rotating the only
+admin key, or replacing a non-expiring admin key with one that expires, as an expiry policy would
+have it. Only a key with no expiry can stand in for the last one indefinitely. The guard belongs in
+control, the authority whatever client calls it; the app follows it, and is stricter where it knows
+more, so that the refusal is rarely seen.
 
-**Would change if** viz gains a recovery path for a tenant with no admin key (then the margin and
-the overlap minimum could relax); people sign in as users rather than with keys; or a tenant may
-hold no admin key on purpose (a read-only deployment).
+**What remains.** A lost new secret during a rotation with overlap still leaves the old secret
+working for the overlap only; the row says so, and Rotate… is offered again. A tenant can still
+lose every admin key by disabling its last standing key before this rule shipped, or by holding
+only expiring admin keys from before it; the floor rule covers the next hour, not the expiry.
+
+**Would change if** viz gains a recovery path for a tenant with no admin key that does not widen who
+can mint one (then the invariant could relax to the floor rule); people sign in as users rather than
+with keys; or a tenant may hold no admin key on purpose (a read-only deployment).
