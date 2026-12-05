@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createMockApi } from '../../mock/handler'
 import { PromClient } from './client'
-import { getMonitor, listMonitors, RulerApiError, setAcknowledged, silenceMonitor, undoSilence } from './monitors'
+import { getMonitor, getRenderedAlerts, listMonitors, RulerApiError, setAcknowledged, silenceMonitor, undoSilence } from './monitors'
 
 const KEY = 'viz_oncallKey000000000_secretSecret'
 const READER = 'viz_monReadKey00000000_secretSecret'
@@ -75,5 +75,23 @@ describe('the monitors client (api/monitors.ts)', () => {
     const { client: oncall } = recorded()
     const missing = await getMonitor(oncall, 'mon_0000000000000000').catch((x) => x)
     expect([missing.errorType, missing.status, missing.message]).toEqual(['not_found', 404, 'monitor mon_0000000000000000 not found'])
+  })
+})
+
+describe('the ruler\'s rendered annotations (getRenderedAlerts)', () => {
+  it('reads one rule\'s live alerts from GET /api/v1/rules, filtered by group and name, with the key in the header only', async () => {
+    const { client, sent } = recorded(READER)
+    const mon = (await listMonitors(client, 'all')).monitors.find((m) => m.name === 'Checkout 5xx ratio')!
+    expect(mon.group).toBe('monitors/1m')
+    const r = await getRenderedAlerts(client, mon.group, mon.name)
+    const url = new URL(sent.at(-1)!.url, 'http://x')
+    expect([url.pathname, url.searchParams.get('type'), url.searchParams.getAll('rule_group[]'), url.searchParams.getAll('rule_name[]')]).toEqual(['/api/v1/rules', 'alert', ['monitors/1m'], ['Checkout 5xx ratio']])
+    expect(sent.at(-1)!.headers.authorization).toBe(`Bearer ${READER}`)
+    expect(r.alerts).toHaveLength(1)
+    expect(r.alerts[0]!.labels).toEqual(mon.alerts[0]!.labels)
+    expect(r.alerts[0]!.annotations.summary).toMatch(/^Checkout is failing \d+(\.\d+)?% of requests$/)
+    expect(typeof r.lastEvaluationMs).toBe('number')
+    const none = await getRenderedAlerts(client, mon.group, 'No such monitor')
+    expect(none).toEqual({ alerts: [], lastEvaluationMs: null })
   })
 })

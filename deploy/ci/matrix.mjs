@@ -24,6 +24,9 @@ import { REPO_ROOT } from '../lib/common.mjs'
  * that file that makes it depend on `needs`, and deploy/test/matrix.test.mjs fails once the file
  * no longer contains it, so an exclusion cannot outlive its reason.
  */
+/** Where CI's export build of the app is handed over: the runner's temporary directory, outside the checkout. */
+const APP_EXPORT = '$' + '{RUNNER_TEMP:-$' + '{TMPDIR:-/tmp}}/viz-app-export'
+
 export const TS = [
   { dir: 'shard', wasm: true },
   { dir: 'edge' },
@@ -49,7 +52,8 @@ export const TS = [
   { dir: 'control' },
   { dir: 'dashboard' },
   { dir: 'anomaly' },
-  { dir: 'ruler' },
+  // ruler: one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
+  { dir: 'ruler', optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
   { dir: 'publisher' },
   { dir: 'mcp' },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },
@@ -57,10 +61,14 @@ export const TS = [
   // The web app. Its sources import the design system's generated dist/ (git-ignored), which
   // scripts/ensure-design-system.mjs generates before tsc; the token check (check:tokens, without
   // the rendered audit) parses with css-tree and parse5 from design-system/node_modules. After
-  // the unit tests: the production build, and that build read by app/serve.json's rules as the
-  // deploy reads it (deploy/ci/app-build.mjs), so a file the gateway would not know how to serve
-  // fails a pull request, not a deploy. Not run in CI, which has no browser: the end-to-end
-  // suites (npm run e2e, e2e:real, contract), the measurements, the screenshots.
+  // the unit tests: the production build made as the deploy makes it, from an export of app/ and
+  // what deploy/workers.json says it needs (deploy/app.mjs handover, the deploy workflow's
+  // app-build job, without secrets; an import from outside that export fails here, as it failed a
+  // production deploy on 2026-12-05), and that build read by app/serve.json's rules as the deploy
+  // reads it (deploy/ci/app-build.mjs), so a file the gateway would not know how to serve fails a
+  // pull request, not a deploy. `--release ci-export` is no commit: the handover's source gate
+  // (production only) does not apply, and the build is not kept. Not run in CI, which has no
+  // browser: the end-to-end suites (npm run e2e, e2e:real, contract), the measurements, the screenshots.
   {
     dir: 'app',
     // dashboard: the dashboards views import the viz.dashboard/v1 model from dashboard/src by
@@ -68,7 +76,7 @@ export const TS = [
     needs: ['design-system', 'dashboard'],
     install: ['design-system'],
     prepare: ['node scripts/ensure-design-system.mjs'],
-    commands: ['npm run check:tokens', 'npm run build', 'node ../deploy/ci/app-build.mjs dist'],
+    commands: ['npm run check:tokens', `node ../deploy/app.mjs handover --release ci-export --out "${APP_EXPORT}"`, `node ../deploy/ci/app-build.mjs "${APP_EXPORT}/dist"`],
   },
   // The design system: plain Node tools, no TypeScript. `npm test` runs the checks' mutation
   // corpus except the mutants only a browser can catch (VIZ_SLOW=1); the check itself runs
