@@ -980,6 +980,22 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a
   HyperLogLog (1.6% standard error) and a Bloom filter (about 1% of new series pass as
   known) above that.
+- **Limits of spans and logs** (D85): per tenant and per signal, set through control's limits
+  settings (`limits:<tenant>`). Ingest: `trace_ingest_bytes_per_second` and
+  `log_ingest_bytes_per_second`, bytes of stored batches a second, enforced in
+  the span and log shards on an even share per slot as active series are, as a leaky bucket with a
+  burst of 10 s of the rate, held in time (each batch charged at the rate it was sent with, which its
+  row records, so the level rebuilt after a restart is the one the shard had): once a shard's level
+  reaches the burst, a request is refused 429 with `Retry-After` (at most 15 minutes) and nothing of
+  it is stored; below it a request of any size is admitted (an overdraft) and then holds the tenant
+  off for its bytes at the rate, so a shard stores at most the rate plus the burst and one request
+  over any interval. Batches sent without a rate are not counted. Not set, the deployment's ceiling
+  (`LIMIT_CEILINGS`, which edge applies to every tenant where it reads the rate, and which deploy
+  checks before a release), else not limited. Control's lowest rate, and lowest ceiling, is 1 KiB/s.
+  Query:
+  `trace_query_max_spans`, `trace_query_max_bytes`, `log_query_max_rows` and `log_query_max_bytes`,
+  which only lower query's own limits (sized to its isolate). A daily byte budget, active log
+  streams, query rate and the longest query range exist for no signal yet.
 - **Cardinality on the read path:** reported exactly, with caps sized to the isolate (D32);
   what a metric with 10,000, 100,000 and 1,000,000 series costs to store, count and query,
   and where each limit bites, is in `query/CARDINALITY.md`.

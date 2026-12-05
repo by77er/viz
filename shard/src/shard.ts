@@ -115,8 +115,19 @@ export interface ShardConfig {
   maxRegistrations: number
   /** A stream that has waited this long for its registration to be logged is reported (error log, `stats`; review m-1). */
   registerAlertMs: number
-  /** A grant of `reserve` that has not been used up is dropped after this long (D77). */
+  /**
+   * A grant of `reserve` that has not been used up is dropped after this long (D77). Less than
+   * `rateWindowMs` (`configure` refuses otherwise): the rate level's rebuild assumes a grant's bytes
+   * commit within one window (D85, third re-check m-13).
+   */
   reservationTtlMs: number
+  /**
+   * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level,
+   * in time, drains one second per second, and a batch is refused while the level is at or above
+   * this (in bytes, `bytesPerSecond` x this, the allowance). The level is rebuilt from the batch
+   * rows, which the alarm keeps `fingerprintTtlMs` (15 minutes) after their payload is given up.
+   */
+  rateWindowMs: number
 }
 
 export const DEFAULT_CONFIG: ShardConfig = {
@@ -147,6 +158,7 @@ export const DEFAULT_CONFIG: ShardConfig = {
   maxRegistrations: 4,
   registerAlertMs: 60_000,
   reservationTtlMs: 5_000,
+  rateWindowMs: 10_000,
 }
 
 /**
@@ -192,6 +204,7 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   maxRegistrations: 'positive',
   registerAlertMs: 'nonNegative',
   reservationTtlMs: 'nonNegative',
+  rateWindowMs: 'positive',
 }
 
 /** Why `value` may not be the configuration field `key`, or null when it may (`CONFIG_RULES`). */
@@ -204,6 +217,14 @@ export function configFault(key: string, value: unknown): string | null {
   return Number.isSafeInteger(value) && (value as number) >= least ? null : `${key} must be an integer of at least ${least}, not ${shown}`
 }
 
+/** Why the fields of `cfg` may not go together, or null (D85, third re-check m-13). */
+export function pairFault(cfg: ShardConfig): string | null {
+  return cfg.reservationTtlMs < cfg.rateWindowMs ? null : `reservationTtlMs (${cfg.reservationTtlMs}) must be less than rateWindowMs (${cfg.rateWindowMs})`
+}
+
+/** A `bytesPerSecond` the shard enforces (D85): a positive safe integer. */
+const validRate = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1
+
 /**
  * The configuration a stored `cfg` row gives: the defaults, then the stored fields, except that a
  * known field whose stored value breaks its rule keeps the default (a release that stored whatever
@@ -213,6 +234,10 @@ export function configFault(key: string, value: unknown): string | null {
 function storedConfig(stored: unknown): ShardConfig {
   const cfg: Record<string, unknown> = { ...DEFAULT_CONFIG, ...(typeof stored === 'object' && stored !== null && !Array.isArray(stored) ? stored : {}) }
   for (const k of Object.keys(CONFIG_RULES) as (keyof ShardConfig)[]) if (configFault(k, cfg[k]) !== null) cfg[k] = DEFAULT_CONFIG[k]
+  if (pairFault(cfg as unknown as ShardConfig) !== null) {
+    cfg.reservationTtlMs = DEFAULT_CONFIG.reservationTtlMs
+    cfg.rateWindowMs = DEFAULT_CONFIG.rateWindowMs
+  }
   return cfg as unknown as ShardConfig
 }
 
@@ -296,6 +321,21 @@ export const SHARD_SCHEMA: SchemaSpec = {
       if (!have.has('max_ts')) sql.exec(`ALTER TABLE batch ADD COLUMN max_ts INTEGER`)
       sql.exec(`CREATE INDEX IF NOT EXISTS batch_time ON batch (tenant, seq, min_ts, max_ts) WHERE min_ts IS NOT NULL AND max_ts IS NOT NULL`)
     },
+  }, {
+    // ADDITIVE (readableFrom 1): `batch.rate` is the `bytesPerSecond` a span or log batch was sent
+    // with (D85, second re-check B-1), written by the same INSERT as the row (no other row write),
+    // NULL without one. The rate level is rebuilt from the rows that carry it, each at its own rate,
+    // so the rebuilt level is the cached one. Rows already stored, and rows the release before
+    // writes (it names its columns), keep NULL and are not counted: a level rebuilt over them is
+    // low, never high. No index: the column lies after the payload, so the rebuild walks the
+    // overflow pages of each rated row that still holds its payload (at most the tenant's buffered
+    // bytes, once per tenant after `load`); an index would add a row write to every rated append.
+    version: 4,
+    name: 'batch.rate: the bytesPerSecond a span or log batch was sent with, NULL without one (D85)',
+    readableFrom: 1,
+    up: (sql) => {
+      if (!columnsOf(sql, 'batch').has('rate')) sql.exec(`ALTER TABLE batch ADD COLUMN rate INTEGER`)
+    },
   }],
 }
 
@@ -361,6 +401,14 @@ export interface AppendRequest {
    * without a token. A release before D77 ignores the field.
    */
   reservation?: string
+  /**
+   * This shard's share of the tenant's ingest byte rate for the shard's signal (added 2026-12-05,
+   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second, averaged over the shard's
+   * rate window. A positive safe integer; absent: not limited. A batch that would take the bytes the
+   * tenant stored here in the window past `bytesPerSecond` x the window is refused, `backpressure`
+   * with scope `rate`, nothing stored. A release before D85 ignores the field.
+   */
+  bytesPerSecond?: number
 }
 
 /** One batch a caller is about to append: its fingerprint and payload size. */
@@ -378,7 +426,12 @@ export interface ReserveRequest {
   batches: ReservedBatch[]
   /** False: answer as for a grant but hold nothing (a probe). Default true. */
   hold?: boolean
+  /** As `AppendRequest.bytesPerSecond` (D85): the batches together are checked against it, and a grant counts against it until used. */
+  bytesPerSecond?: number
 }
+
+/** Why a `backpressure` refusal was made (see `AppendResult`). `rate` since D85. */
+export type BackpressureScope = 'tenant' | 'shard' | 'overload' | 'registering' | 'rate'
 
 export type ReserveResult =
   /**
@@ -392,7 +445,7 @@ export type ReserveResult =
    */
   | { status: 'ok'; token: string | null; expiresInMs: number }
   /** As `AppendResult`: nothing is held; `release` is not needed. */
-  | { status: 'backpressure'; scope: 'tenant' | 'shard' | 'overload' | 'registering'; retryAfterMs: number }
+  | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }
   | { status: 'too_large'; maxBytes: number }
 
@@ -412,8 +465,12 @@ export type AppendResult =
    * 429 (Remote Write senders must retry 5xx and may drop 429: review M-2). A shard sends it
    * only in registration mode `logged`, which a deployment turns on only once every edge that
    * may run maps it (shard/README.md, "Rollout").
+   * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
+   * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
+   * tenant over a limit, like `tenant`: edge answers it 429. A caller before D85 never sends
+   * `bytesPerSecond`, so never receives it (and would treat it as `tenant`).
    */
-  | { status: 'backpressure'; scope: 'tenant' | 'shard' | 'overload' | 'registering'; retryAfterMs: number }
+  | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }
   /** The payload is over the batch size cap. Nothing was stored; a retry of the same bytes cannot succeed. */
   | { status: 'too_large'; maxBytes: number }
@@ -578,6 +635,20 @@ export interface ShardStats {
   /** Grants alive now, and the bytes they hold. */
   reservations?: number
   reservedBytes?: number
+  /** Appends and `reserve` calls refused for the tenant's ingest byte rate (D85; added 2026-12-05). */
+  refusedRate?: number
+}
+
+/**
+ * A tenant's ingest level (D85, re-check M-5; second re-check B-1): milliseconds of debt as of `t`
+ * (ms), draining one millisecond per millisecond. Each stored batch sent with a rate adds its bytes
+ * at that rate (`charge`), so the level does not depend on a later rate (a leaky bucket in time,
+ * GCRA). A cache of the tenant's `batch` rows: built from them on first use after `load`, then kept
+ * by `commitGroup` with the same arithmetic. Constant size per tenant.
+ */
+interface RateLevel {
+  level: number
+  t: number
 }
 
 /**
@@ -638,9 +709,11 @@ export class Shard extends DurableObject<ShardEnv> {
   private groupTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight = 0
   private pendingBytes = 0
-  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0 }
+  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0, refusedRate: 0 }
   /** Grants of `reserve` by token (D77; memory only, a hint about room, never a source of truth). */
   private grants = new Map<string, Grant>()
+  /** Per tenant, the bytes it stored in the rate window (D85): a cache of `batch` rows, cleared by `load`. */
+  private rates = new Map<string, RateLevel>()
   private grantedBytes = 0
   /** Sum of the live grants' `load`; each live grant also counts as one append in flight (`grants.size`). */
   private grantedLoad = 0
@@ -681,6 +754,8 @@ export class Shard extends DurableObject<ShardEnv> {
     this.streams.clear()
     this.totalBytes = 0
     this.fingerprintsFrom.clear()
+    // Rebuilt from the batch rows when next asked (`rateWindow`).
+    this.rates.clear()
     for (const r of sql.exec(`SELECT * FROM stream`).toArray()) {
       const tenant = r.tenant as string
       const agg = sql
@@ -821,7 +896,7 @@ export class Shard extends DurableObject<ShardEnv> {
   /**
    * Changes the given fields of the configuration and stores it. Refused whole, with nothing changed
    * or stored, when a field is unknown or its value breaks its rule (`CONFIG_RULES`; `undefined`
-   * breaks every rule): a limit is never left holding something the code would have to guess at
+   * breaks every rule), or when the result breaks `pairFault`: a limit is never left holding something the code would have to guess at
    * (re-check of D72, r2-m-3).
    */
   async configure(cfg: Partial<ShardConfig>): Promise<ShardConfig> {
@@ -831,6 +906,8 @@ export class Shard extends DurableObject<ShardEnv> {
       const fault = configFault(k, v)
       if (fault !== null) throw new Error(`shard: configure: ${fault}; nothing was changed`)
     }
+    const pair = pairFault({ ...this.cfg, ...cfg })
+    if (pair !== null) throw new Error(`shard: configure: ${pair}; nothing was changed`)
     this.cfg = { ...this.cfg, ...cfg }
     this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO config (k, v) VALUES ('cfg', ?)`, JSON.stringify(this.cfg))
     return this.cfg
@@ -903,6 +980,70 @@ export class Shard extends DurableObject<ShardEnv> {
 
   private overloadRefusal(): AppendResult & { status: 'backpressure' } {
     return { status: 'backpressure', scope: 'overload', retryAfterMs: this.cfg.overloadRetryMs + Math.floor(Math.random() * this.cfg.overloadRetryMs) }
+  }
+
+  /**
+   * `tenant`'s level (D85; contracts/BATCH.md "Ingest byte rate"). Built the first time it is needed
+   * after `load` by replaying the tenant's `batch` rows that carry a rate (`batch.rate`, schema v4;
+   * a row keeps `at`, `bytes` and `rate` for `fingerprintTtlMs` whatever happens to its payload), in
+   * the order they were stored, with `charge`, as `commitGroup` adds them: the cached and rebuilt
+   * levels are the same function of the rows (second re-check B-1). The read goes newest first and
+   * stops at a row whose level must have drained before the next one: after a row the level is at
+   * most the window plus one admission (at most `tenantMaxBytes`) at that row's rate (re-check M-5;
+   * the early stop, m-3). Every statement names the tenant.
+   */
+  private rateLevel(tenant: string, now: number): RateLevel {
+    let b = this.rates.get(tenant)
+    if (!b) {
+      const rows: { at: number; bytes: number; rate: number }[] = []
+      let next = now
+      for (const r of this.ctx.storage.sql.exec(`SELECT at, bytes, rate FROM batch WHERE tenant = ? AND rate IS NOT NULL ORDER BY seq DESC`, tenant)) {
+        const at = r.at as number
+        const rate = r.rate as number
+        if (at + this.cfg.rateWindowMs + (this.cfg.tenantMaxBytes * 1000) / rate <= next) break
+        rows.push({ at, bytes: r.bytes as number, rate })
+        next = at
+      }
+      b = { level: 0, t: rows.length ? rows[rows.length - 1]!.at : now }
+      for (let i = rows.length - 1; i >= 0; i--) this.charge(b, rows[i]!.at, rows[i]!.bytes, rows[i]!.rate)
+      this.rates.set(tenant, b)
+    }
+    return b
+  }
+
+  /** Adds a stored batch to `b`: drained to `at`, then `bytes` at the `rate` it was sent with. The cache and the rebuild both add through here. */
+  private charge(b: RateLevel, at: number, bytes: number, rate: number): void {
+    if (at > b.t) {
+      b.level = Math.max(0, b.level - (at - b.t))
+      b.t = at
+    }
+    b.level += (bytes * 1000) / rate
+  }
+
+  /** `b`'s level at `now`, without changing it (a check is not stored, so it must not move the cache). */
+  private levelAt(b: RateLevel, now: number): number {
+    return now <= b.t ? b.level : Math.max(0, b.level - (now - b.t))
+  }
+
+  /**
+   * Null, or the refusal of more bytes for `tenant` under its ingest byte rate (D85;
+   * contracts/BATCH.md "Ingest byte rate"): its level at `now`, plus what waits in the open group and
+   * what `reserve` granted it at `bytesPerSecond`, against the window. Refused only at or above the
+   * window: below it any size is admitted (an overdraft, review M-2), whose bytes then hold the
+   * tenant off for as long as they take at its rate (re-check M-5). `retryAfterMs`: when that sum,
+   * waiting and granted bytes taken as stored now (m-1), falls below the window. Without
+   * `bytesPerSecond` nothing is checked; the tenant's level, two numbers, is kept (re-check m-8).
+   * Changes nothing but the cache's build. No await.
+   */
+  private rateRefusal(tenant: string, bytesPerSecond: number | undefined, now: number): (AppendResult & { status: 'backpressure' }) | null {
+    if (bytesPerSecond === undefined) return null
+    const window = this.cfg.rateWindowMs
+    let held = this.grantedTo(tenant)
+    for (const p of this.group) if (p.req.tenant === tenant) held += p.bytes
+    const used = this.levelAt(this.rateLevel(tenant, now), now) + (held * 1000) / bytesPerSecond
+    if (used < window) return null
+    this.counters.refusedRate++
+    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(used - window) + 1) }
   }
 
   /**
@@ -1052,6 +1193,7 @@ export class Shard extends DurableObject<ShardEnv> {
     for (const b of req.batches) {
       if (typeof b?.fingerprint !== 'string' || !Number.isSafeInteger(b.bytes) || b.bytes < 0) throw new Error('shard: reserve: each batch needs a fingerprint and a byte count')
     }
+    if (req.bytesPerSecond !== undefined && !validRate(req.bytesPerSecond)) throw new Error('shard: reserve: bytesPerSecond must be a positive safe integer')
     const now = Date.now()
     this.sweepGrants(now)
     const known = this.streams.get(req.tenant)
@@ -1089,6 +1231,12 @@ export class Shard extends DurableObject<ShardEnv> {
       this.counters.refusedOverload++
       this.counters.refusedReserve++
       return this.overloadRefusal()
+    }
+    // The tenant's ingest byte rate (D85), for the batches together; before room, so a rate refusal reclaims nothing.
+    const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)
+    if (rate) {
+      this.counters.refusedReserve++
+      return rate
     }
     const room = this.roomRefusal(req.tenant, known, bytes, first, true, req.hold === false)
     if (room) {
@@ -1169,6 +1317,7 @@ export class Shard extends DurableObject<ShardEnv> {
 
     // Checked before anything else about the payload, and before a stream is created for it.
     if (bytes > this.cfg.maxBatchBytes) return { status: 'too_large', maxBytes: this.cfg.maxBatchBytes }
+    if (req.bytesPerSecond !== undefined && !validRate(req.bytesPerSecond)) return { status: 'invalid', reason: 'bytesPerSecond must be a positive safe integer' }
 
     // Registration before writes (D61). Before any quota, metering or group, and with no await:
     // a refused append is stored nowhere, counted nowhere, and waits for nothing (D37's bound
@@ -1185,6 +1334,9 @@ export class Shard extends DurableObject<ShardEnv> {
     // reclaim would give up for it is given up only once every refusal below has passed (N-2).
     let through: Map<string, number> | null = null
     if (!granted) {
+      // The tenant's ingest byte rate (D85). A grant was checked against it at `reserve`.
+      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)
+      if (rate) return rate
       const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)
       if ('refusal' in plan) return plan.refusal
       through = plan.through
@@ -1277,8 +1429,8 @@ export class Shard extends DurableObject<ShardEnv> {
           }
           const seq = s.nextSeq
           sql.exec(
-            `INSERT INTO batch (tenant, seq, fingerprint, rows, bytes, at, payload, min_ts, max_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            req.tenant, seq, req.fingerprint, req.rows, p.bytes, p.now, req.payload, p.bounds?.minTs ?? null, p.bounds?.maxTs ?? null,
+            `INSERT INTO batch (tenant, seq, fingerprint, rows, bytes, at, payload, min_ts, max_ts, rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            req.tenant, seq, req.fingerprint, req.rows, p.bytes, p.now, req.payload, p.bounds?.minTs ?? null, p.bounds?.maxTs ?? null, req.bytesPerSecond ?? null,
           )
           s.nextSeq = seq + 1
           s.bufferedBytes += p.bytes
@@ -1304,6 +1456,14 @@ export class Shard extends DurableObject<ShardEnv> {
       }
       return
     }
+    // The rate levels (D85) learn the bytes just stored that carried a rate, before any await (a
+    // level not built yet reads them from the rows).
+    group.forEach((p, i) => {
+      const r = results[i]!
+      if (r.status !== 'ok' || r.duplicate || p.req.bytesPerSecond === undefined) return
+      const b = this.rates.get(p.req.tenant)
+      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)
+    })
     this.counters.groups++
     this.counters.committed += group.length
     this.counters.maxGroup = Math.max(this.counters.maxGroup, group.length)

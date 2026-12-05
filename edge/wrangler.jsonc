@@ -17,7 +17,10 @@
   "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000000" }],
   "vars": {
     // The shared pool used by tenants without a `pool:<tenant>` entry.
-    "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}"
+    "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
+    // The operator's ceilings on tenant limits, shared with control (deploy/workers.json
+    // shared_vars); edge caps the trace and log ingest rates with it (D85). "{}": none.
+    "LIMIT_CEILINGS": "{}"
     // Optional: "INGEST_LIMITS": "{\"acceptBackMs\":3600000}"  (see src/limits.ts)
   }
 }

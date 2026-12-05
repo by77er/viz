@@ -21,6 +21,7 @@ import { fields, int, isRecord, iso } from './util'
  */
 import type { NotificationTargetResult, WebhookFormat } from '../../contracts/control'
 import { DERIVED_SIGNALS, dedicatedPool, validBasePool } from '../../shard/src/pool'
+import { INGEST_RATE_FIELDS, MIN_INGEST_RATE } from '../../contracts/limits.mjs'
 
 export const SECTIONS = ['general', 'retention', 'limits', 'pool', 'notifications'] as const
 export type Section = (typeof SECTIONS)[number]
@@ -72,13 +73,44 @@ export function general(t: Tenant): General {
   return r ? (JSON.parse(r.value) as General) : (DEFAULTS.general as General)
 }
 
-function view(section: Section, r: SettingRow | undefined): Record<string, unknown> {
+/**
+ * What applies of the limits: the stored value, with each ingest rate capped by its ceiling, and the
+ * ceiling where the value sets none, as edge enforces them (D85 re-check m-10). Null ceilings: the
+ * deployment's LIMIT_CEILINGS cannot be read (the view says so instead).
+ */
+function effectiveLimits(value: Record<string, unknown>, ceilings: Record<string, number> | null): Record<string, unknown> {
+  if (!ceilings) return value
+  const out: Record<string, unknown> = { ...value }
+  for (const k of INGEST_RATE_FIELDS) {
+    const c = ceilings[k]
+    const v = value[k]
+    if (c === undefined) continue
+    out[k] = typeof v === 'number' ? Math.min(v, c) : c
+  }
+  return out
+}
+
+function view(section: Section, r: SettingRow | undefined, t?: Tenant): Record<string, unknown> {
+  const stored = r ? (JSON.parse(r.value) as unknown) : null
+  let effective: unknown = stored ?? DEFAULTS[section]
+  let ceilingsError: string | undefined
+  if (section === 'limits' && t) {
+    let ceilings: Record<string, number> | null = null
+    try {
+      ceilings = t.limitCeilings
+    } catch (e) {
+      ceilingsError = e instanceof Error ? e.message : String(e)
+    }
+    effective = effectiveLimits(effective as Record<string, unknown>, ceilings)
+  }
   return {
     section,
     version: r?.version ?? 0,
-    // `value` is what was set; `effective` is what applies, i.e. the default when nothing was set.
-    value: r ? (JSON.parse(r.value) as unknown) : null,
-    effective: r ? (JSON.parse(r.value) as unknown) : DEFAULTS[section],
+    // `value` is what was set; `effective` is what applies: the default when nothing was set, and
+    // for limits each ingest rate as capped by the deployment's ceiling (as edge enforces it).
+    value: stored,
+    effective,
+    ...(ceilingsError ? { limitCeilingsError: ceilingsError } : {}),
     updatedAt: iso(r?.updated_at),
     updatedBy: r ? (JSON.parse(r.updated_by) as Actor) : null,
     publishedTo: section === 'retention' || section === 'limits' || section === 'pool' ? `${section}:<tenant>` : null,
@@ -149,6 +181,28 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
   return out
 }
 
+/**
+ * The limits a value may set, with the range of each. The signal limits (D85) are read by:
+ *
+ *   trace_ingest_bytes_per_second, log_ingest_bytes_per_second
+ *       edge, which passes each span or log shard its share; the shard refuses past it (429).
+ *       At least 1,024. Absent: the deployment's ceiling, if any, which edge applies where it
+ *       reads the rate, else not limited (contracts/BATCH.md "Ingest byte rate").
+ *   trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes
+ *       query, for Tempo's and Loki's APIs: spans or log rows one query may hold, and bytes of
+ *       files and tail one query may read. They only lower the deployment's limits (query's
+ *       `QUERY_LIMITS`), never raise them: those are sized to the query isolate (D62, D81), and
+ *       an admin key of the tenant may set these (query/src/config.ts `forSignal`).
+ *
+ * `active_series` is read by edge and the shard; `samples_per_second` and the `query_*` fields
+ * have no reader yet (control/README.md, "Not implemented").
+ */
+// The lowest ingest rate a value may set, MIN_INGEST_RATE, is 1 KiB a second (D85 review m-4;
+// contracts/limits.mjs, which also holds a ceiling to it, re-check m-9): a few bytes a second, a typo
+// for kilobytes, would hold a tenant to about one small request per shard per ten seconds or worse.
+// At 1 KiB/s a tenant on one slot may burst 10 KiB, about one small export. Edge enforces whatever
+// the record holds: the floor is a check on what control writes.
+
 const LIMIT_KEYS: Record<string, [number, number]> = {
   active_series: [1, 1_000_000_000],
   samples_per_second: [1, 100_000_000],
@@ -157,7 +211,19 @@ const LIMIT_KEYS: Record<string, [number, number]> = {
   query_timeout_seconds: [1, 600],
   query_max_range_days: [1, 3650],
   query_concurrency: [1, 1000],
+  trace_ingest_bytes_per_second: [MIN_INGEST_RATE, 10_000_000_000],
+  log_ingest_bytes_per_second: [MIN_INGEST_RATE, 10_000_000_000],
+  trace_query_max_spans: [1, 100_000_000],
+  trace_query_max_bytes: [1, 1_099_511_627_776],
+  log_query_max_rows: [1, 100_000_000],
+  log_query_max_bytes: [1, 1_099_511_627_776],
 }
+
+/**
+ * Limits whose absence means "not limited" (D85). With an operator ceiling (`LIMIT_CEILINGS`), a
+ * value that leaves one out is stored with the ceiling, so leaving it out cannot lift it.
+ */
+const UNLIMITED_WHEN_ABSENT = ['trace_ingest_bytes_per_second', 'log_ingest_bytes_per_second'] as const
 
 function validateLimits(t: Tenant, v: Record<string, unknown>): Record<string, number> {
   const out: Record<string, number> = {}
@@ -171,6 +237,10 @@ function validateLimits(t: Tenant, v: Record<string, unknown>): Record<string, n
     }
   }
   if (Object.keys(out).length === 0) throw invalid('At least one limit is required.', `Limits: ${Object.keys(LIMIT_KEYS).join(', ')}.`)
+  for (const k of UNLIMITED_WHEN_ABSENT) {
+    const ceiling = ceilings[k]
+    if (out[k] === undefined && typeof ceiling === 'number' && Number.isSafeInteger(ceiling) && ceiling >= 1) out[k] = ceiling
+  }
   return out
 }
 
@@ -321,11 +391,11 @@ function validateGeneral(v: Record<string, unknown>): General {
 
 // ---- operations ----
 
-const list: Op = (t) => ({ status: 200, body: { items: SECTIONS.map((s) => view(s, row(t, s))) } })
+const list: Op = (t) => ({ status: 200, body: { items: SECTIONS.map((s) => view(s, row(t, s), t)) } })
 
 const get: Op = (t, c) => {
   const section = sectionOf(c)
-  return { status: 200, body: view(section, row(t, section)) }
+  return { status: 200, body: view(section, row(t, section), t) }
 }
 
 const put: Op = (t, c) => {
@@ -335,7 +405,7 @@ const put: Op = (t, c) => {
   const current = row(t, section)
   const version = current?.version ?? 0
   if (b.version !== undefined && b.version !== version) {
-    throw new Problem(409, 'stale-version', `The ${section} settings are at version ${version}, not ${String(b.version)}. Nothing was changed.`, 'Read the section again and resend with its current "version".', { currentVersion: version, current: view(section, current) })
+    throw new Problem(409, 'stale-version', `The ${section} settings are at version ${version}, not ${String(b.version)}. Nothing was changed.`, 'Read the section again and resend with its current "version".', { currentVersion: version, current: view(section, current, t) })
   }
   const before = current ? (JSON.parse(current.value) as unknown) : null
   for (const k of Object.keys(b.value)) {
@@ -357,7 +427,7 @@ const put: Op = (t, c) => {
   } else value = validateGeneral(b.value)
 
   const text = JSON.stringify(value)
-  if (current && current.value === text) throw new NoChange({ status: 200, body: { outcome: 'unchanged', ...view(section, current) } })
+  if (current && current.value === text) throw new NoChange({ status: 200, body: { outcome: 'unchanged', ...view(section, current, t) } })
   t.run(
     'INSERT INTO settings (tenant, section, version, value, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant, section) DO UPDATE SET version = excluded.version, value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by',
     t.tenant, section, version + 1, text, c.now, JSON.stringify(c.actor),
@@ -367,7 +437,7 @@ const put: Op = (t, c) => {
   if (section === 'retention') t.publish(`${section}:${t.tenant}`, { ...(value as Record<string, number>), revision: version + 1 }, c.now)
   else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
   t.audit(c.actor, c.now, `settings.${section}`, 'setting', section, { version, value: before }, { version: version + 1, value })
-  return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section)) } }
+  return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t) } }
 }
 
 export const settingsOps = {
