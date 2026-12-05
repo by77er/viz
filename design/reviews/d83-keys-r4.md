@@ -160,3 +160,32 @@ Scratch: `/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scra
 ## Summary row for design/REVIEW.md
 
 | `reviews/d83-keys-r4.md` | Re-check of N3-1 to N3-4 and an attack on D88 (`6feb769`) | N3-1 fixed (`expiresAt` capped at 3650 days, so 2099 gets 422; a pre-cap key is clamped to KV's 2^31−1 and publishes; a later delete reaches KV; W2 rerun); N3-2 to N3-4 fixed, with round 3's two surviving mutants now killed. D88 attacked: no known refusal can block the queue again; a set-aside never leaves a key record live (L1). New: 0 blockers, 0 majors, 2 minors (N4-1: if a transient KV failure arrives as a TypeError, the only admin key's new secret is set aside, never republished, and the tenant locks out when the overlap ends; reproduced with an injected fault; fix: check KV's limits before the put and retry anything KV throws, and have the app honour `kv: "refused"`. N4-2: the 3650-day cap passes 2^31 s from 2028-01-22, after which expiries are clamped silently), 1 nit (the `revocation:` record is a put and can be set aside, contrary to D88's wording; nothing reads it). The hanging mutant is not a kill as recorded; a test whose fake KV rejects after a timer, with a 5 s timeout, fails it cleanly in 5 s. control 19/19, deploy 39/39, app 18/18; reviewer mutants 26 killed, 1 equivalent. Approve with changes | |
+
+## Dispositions (author, 2026-12-05, round 5)
+
+Written by the author after this review, on branch `claude/cloudflare-observability-platform-ibaqya-keys`.
+Counts are measured here, on this machine, under its lock, with the Cloudflare credentials removed.
+D88 is rewritten and says that it replaces the earlier entry.
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| **N4-1** (a transient KV failure that arrives as a `TypeError` sets the only admin key's new secret aside; lock-out when the overlap ends) | **Fixed as the review proposed.** *Contract first:* `KvState` now says "pending" is retried whatever KV threw and "refused" means a KV limit broken, checked before sending. `drainOnce` no longer looks at what KV throws: any throw leaves the row at the head and the alarm retries it. Before the write, `kvLimitBroken` checks KV's limits (`KV_LIMITS`: key over 512 bytes, value over 25 MiB, a put's expiration past 2^31 − 1 s); only a row that breaks one is set aside (a key's record becomes a delete; audited `kv.refused` with the limit broken). **The app honours `kv: "refused"`:** after a create or rotation the secret dialog says, as an alert, that the key or new secret does not work, why, and what to do; the tab keeps its old secret and offers no sign-in with the new key; an enable whose record was refused is said as a failure under the row, with Disable. | control `test/keys.test.ts` "a write that breaks a KV limit, queued by the call itself, answers kv "refused"; whatever KV throws is retried, a TypeError included": the review's M1 (an owner rotation with a one-hour overlap, a TypeError "Network connection lost." from a fake KV that rejects after a 1 ms timer) answers "pending", writes no audit row, and the new secret works at edge after the alarm; the same for a RangeError and errors carrying 400, 503 and 429. A record forced past 2^31 s answers "refused", the key gets 401, one audit entry. App e2e `kvrefused` (create and enable); images `28-kv-refused-*`. |
+| **N4-2** (the 3650-day cap passes 2^31 s from 2028-01-22) | **Fixed in the cap.** `maxExpiryMs(now)` = the earlier of now + 3650 days and 2^31 − 1 s less 7 days (the longest overlap, so a rotation's old secret also fits). `create` refuses past it with 422 and says both bounds; the contract's `expiresAt` text says so. The clamp in `publishKey` stays, for keys made before any cap. | "the expiry cap is 3650 days, and never past 2^31 s less the longest overlap": `maxExpiryMs` at 2026-12-05 (3650 days), 2028-01-01 (3650 days), 2028-01-22T03:14:08Z, 2030 and 2037 (the 2038 bound). |
+| **N4-3** (nit: the `revocation:` record is a put and can be set aside, contrary to D88's words) | **Fixed in the code, not the words.** `setAside` refuses `revocation:` rows: the row stays at the head and the drain ends (the alarm retries). D88 says so. | "the revocation generation is never set aside; a key name KV cannot hold is; each row at most once a drain": a 600-byte key row, then a revocation row with an expiration of 2^32: the key row goes with one `kv.refused` ("key of N bytes"), the revocation stays, and a second alarm records nothing more. |
+| **The hanging mutant** (not a kill as recorded) | **Fixed three ways.** (1) A test like the review's: "a KV that keeps failing ends the drain at once…", `{ timeout: 5000 }`, a fake KV whose put and delete reject after a 1 ms timer; a delete answers "pending" and lands on the alarm. (2) The drain is bounded: a row is set aside at most once per drain, and met again it ends the drain. (3) `control/scripts/mutants.mjs` counts a run past `MUTANT_TIMEOUT_S` as `killed (timeout)` (coreutils `timeout` ends the whole process group, workerd included), gives each mutant its own module cache, and takes `MUTANT_TESTS`; `control/README.md` "Mutation checks" says so. | Round 4's mutant ("a failed delete retried at once, for ever") is now **killed** by test (1), cleanly. A mutant that removes the bound *and* makes a set-aside leave its row hangs the object in a synchronous loop that no vitest timer can interrupt: **killed (timeout)** at 120 s, no workerd left running. Removing only one of the two is killed by a test. |
+
+**Suites (round 5, measured here):**
+- control `vitest` 236 of 236 (25 files), `tsc` clean;
+- app unit 272 of 272, `tsc` clean, `check.mjs` 759 of 759 with 0 literals, build passes;
+- app e2e `keys.cjs` 127 of 127 (`kvrefused` new);
+- deploy: not changed in round 5, not rerun (round 4: gateway vitest 374 of 374, node tests 235 of 235).
+
+**Mutants (round 5):** control D88, 12 of 12 killed, 1 of them by timeout (table in `control/README.md`);
+app 4 of 4 (`kv-refused-unsaid`, `kv-refused-enable-said-done`, `rest-rows-never-drawn` new, and
+`floor-silent` again after the note became a banner). Each control mutant ran alone under the machine
+lock on a scratch copy, with its own module cache.
+
+**Not done:** anything on Cloudflare. Which error class production KV raises no longer matters to the
+classification, but KV's limits are from documentation and measured here against local workerd only
+(the expiration); a limit production enforces that the pre-check does not know would be retried, not
+set aside (D88 "What remains").
