@@ -53,6 +53,13 @@ describe('ingest byte rate (D85)', () => {
     expect(await append(s, 'b', 'f3', 10, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
     // A tenant whose id differs from a's by case only is its own tenant too.
     expect(await append(s, 'A', 'f2', 1000, 100)).toMatchObject({ status: 'ok' })
+    // A window already in memory never takes another tenant's bytes: b's, built before a appends.
+    const u = fresh()
+    await u.configure({ rateWindowMs: 10_000 })
+    expect(await append(u, 'b', 'x', 100, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(u, 'a', 'y', 1000, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(u, 'b', 'z', 800, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(u, 'b', 'w', 101, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
   })
 
   it('bytes age out of the window', async () => {
