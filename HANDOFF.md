@@ -4,6 +4,21 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## State 2026-12-05 ~10:00 UTC
+
+- **Merged and deployed:** #13 (D82 traces/logs write side), #14 (D81 read side), #15 (dashboards and
+  monitors listed; its deploy failed on TS2307 because `app/mock` imported `ruler/src`), #16 (the mock
+  carries its own copy of the ruler's humanize; CI builds the app from the deploy's export; deployed,
+  production serves all five views), #17 (THIRD_PARTY rows and Prometheus licence/NOTICE for the
+  ruler's humanize transcription). INGEST_SIGNALS and QUERY_SIGNALS are still off for `main`.
+- **Keys** (`…-keys`): protocol review r4 approve-with-changes (N4-1..3, a hanging mutant); design
+  review r4 reject on speed only (desktop firstPaint 108–140 ms vs 100). One fix pass running; then the PR.
+- **Running:** switch-on readiness (`…-signals-on`, stage s19); retention and physical deletion
+  (`…-retention`, stage s20); root cause of `query/test/split.test.ts` failing once on #15's deploy
+  (`…-query-flake`). Each opens its own PR after review.
+- **Queued:** D85 per-tenant limits (after the signals branch: both touch shard); switch signals on for
+  `main`; B1 leftovers; optional logs/traces UI and monitor editing.
+
 ## Resumed 2026-12-04: finishing core functionality (owner: "finish the implementation in parallel; Opus 5.5")
 
 Core = metrics, traces and logs ingested and queryable; dashboards and monitors listed; per-tenant
