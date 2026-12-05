@@ -1,6 +1,6 @@
 # Spike S18: the write side of traces and logs at realistic ingest (D82)
 
-## Status (2026-12-04)
+## Status (2026-12-05)
 
 - **Paused 2026-11-28** (18:45 UTC, the owner out of budget) after the code, the tests, the local
   profile, D82, the documentation and this stage run; **resumed 2026-12-04**.
@@ -14,7 +14,10 @@
   `edge/test/atomic.test.ts`); the mutant run, 26 of 26 killed after one test added for the one
   survivor (C4; tables in the shard, flush and compact READMEs); every affected suite and the stack's
   gateway suite re-run (the pull request's body says with what results).
-- **Left:** the adversarial review of D82 (`design/REVIEW.md` when it is done).
+- **Reviewed 2026-12-05** (`design/reviews/d82-signals-write.md`, approve with changes). For its M-3 a
+  second stage run compacted a closed day (results below); the stage was deleted the same morning
+  (02:39 UTC, inventory unchanged). No stage is left.
+- **Left:** queries under write pressure (the review's M-1 experiment); the rows price on Cloudflare.
 
 S10 (`spikes/s10-signals-trial/`) measured on Cloudflare that a tenant's trace buffer filled at about
 2.5 requests a second of 8,200 spans, then refused everything for about 33 s; that flush messages
@@ -204,6 +207,54 @@ deleted at the end of the run whatever happens.
 about 310 requests of traces with retries (against 600 there), no queries, and the stage's flush and
 compaction (the closed day's merges re-read about 2.5 M spans once more: under 0.5 M CPU-ms). The
 first run's measured cost was US$0.068.
+
+## Second run: results (measured on Cloudflare, 2026-12-05)
+
+**What ran.** Commit `e008a29` of this branch (the review's fixes to the shard, flush and the batch's
+CPU accounting; merges still at the bytes price, the rows price came after, from this run) deployed as
+stage `s18` at 02:12 UTC (exit 0 in 63 s), `--expires 2026-12-05T05:00:00Z`, the load Worker's
+deadline the same; main's prebuilt engines. Tenant `s18-load`; `wrangler tail viz-s18-ingest` from
+the deploy to 02:33 (a sample: the tail reconnected once, at the redeploy).
+
+**Phase A, open day** (02:13:52–02:15:42): 300 trace requests of 8,200 spans with start times in
+2026-12-04 hours 20, 21 and 22 (100 each, 4 clients), **300 of 300 accepted**, 59 of 359 attempts 429
+and retried. The open-day merges (level 0 to 1) ran until 02:25:46: 43 merging maintenance
+invocations in the tail, **all `ok`, none killed, CPU p50 11.1 s, max 14.3 s**. Actual over the
+modelled (bytes) price: **up to 1.22** (a single spans step: 9,010 ms against 7,369). Per thousand
+input rows: spans **46–61 ms** (about 14,200 rows a MiB), trace_index up to 11.6 ms (about 35,000 rows
+a MiB). The review's hypothesis that merged inputs are denser in rows did not hold: level-1 spans
+files held the same 14,200 rows a MiB.
+
+**Phase B, the day closed** (redeployed at about 02:26 without `MAINTENANCE`, 84 s; 4 more requests to
+hour 20 at 02:27:35, all accepted): 17 merging invocations 02:27:47–02:30:14, every merge level 2
+(mostly one level-1 file lifted per step, some two or three), **all `ok`, none killed, CPU p50 4.6 s,
+max 7.4 s**, actual over the price **0.51–0.68**, spans 28–32 ms per thousand rows. This is the run
+S10 lost at the 30 s limit; here it used a quarter of the limit.
+
+**The rows price** (`compact/src/compact.ts` `CPU_MS_PER_KROW`, set after this run: spans 65,
+trace_index 12): the single-step invocations above come to 0.73–0.93 of it on the open day and
+0.43–0.48 on the closed day (computed from the tail; modelled, the rows price itself has not been
+deployed).
+
+**Analytics** (02:11–02:33 UTC, measured on Cloudflare): 129 queue invocations (flush and maintenance
+share the `queue` event type), **0 errors**, CPU max 14.3 s, p99 14.0 s; isolate memory max 113.8 MB;
+743 fetch invocations, 0 errors. Durable Object alarms: 49 of the shard's and 35 of the ledger's
+ended `clientDisconnected`, the rest (1,382) `success`; read as the redeploy resetting the objects
+(not checked further). R2: 1,039 PUTs (p50 313 ms, p99 989), 925 GETs. **Cost: US$0.046** at list
+prices (worker CPU US$0.013, SQLite rows written US$0.023), against the stated worst case of
+US$1.10. No bill was read.
+
+**Deleted** (02:33–02:39 UTC): the tail stopped; `driver.mjs load-down` (viz-s18-load-client,
+"still listed: false"); `resources.mjs destroy --stage s18` (exit 0): the four queue consumers, the
+seven Workers, the four queues, `viz-s18-config`, `viz-s18-lake` (983 objects), the six rate-limit ids
+freed; its leftover check found nothing named `viz-s18-`. **Inventory** after (02:39) against before
+(02:11): Workers 28 → 28, R2 buckets 7 → 7, KV namespaces 8 → 8, queues 4 → 4, Durable Object
+namespaces 28 → 28, custom domains 14 → 14, nothing added or removed. The keys were shredded, the
+generated stage config deleted; the tail and the analytics reads are kept in the scratch area only.
+
+**Not done here.** Queries during write pressure (the review's M-1: how often a reader re-plans
+after a reclaim; one tenant again, no query client); the rows price on Cloudflare; logs merges (no
+logs were written in this run).
 
 ## Files
 
