@@ -76,8 +76,9 @@ export function pickId(next: () => string, slots: number): string {
 }
 
 let n = 0
-export async function world(slots = 2): Promise<World> {
-  const id = pickId(() => `${Date.now().toString(36)}${n++}`, slots)
+/** `next`: where the ids come from (the clock by default); a test that needs a particular placement of the senders passes its own. */
+export async function world(slots = 2, next: () => string = () => `${Date.now().toString(36)}${n++}`): Promise<World> {
+  const id = pickId(next, slots)
   const map = mapOf(id, slots)
   const mk = async (which: 'a' | 'b'): Promise<Tenant> => {
     const name = tenantName(which, id)
