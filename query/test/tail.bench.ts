@@ -140,10 +140,11 @@ async function measure(name: string, perWrite: number, cases = true): Promise<vo
         delete tailHooks.previousRelease
         await setLimits(t, {})
         const after = await three(`${name} AFTER (default limits): ${what}`, t, path, params)
-        if (before.status === 200 && after.status === 200) {
-          expect(after.body, what).toBe(before.body)
-          console.log(`MEASURE   identical bodies (${after.body.length} B); previous-release shards with the default limits: HTTP ${refusedBefore.status}`)
-        }
+        // Both sides must answer: a side that does not is a failed comparison, never a skipped one
+        // (review of D81 r2, N-3: a 422 on the BEFORE side skipped it silently).
+        expect([what, before.status, after.status]).toEqual([what, 200, 200])
+        expect(after.body, what).toBe(before.body)
+        console.log(`MEASURE   identical bodies (${after.body.length} B); previous-release shards with the default limits: HTTP ${refusedBefore.status}`)
       }
     } finally {
       delete hooks.sequentialLeaves

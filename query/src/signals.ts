@@ -552,17 +552,24 @@ async function spansInWaves(
   if (largest + tailBytes > cap) throw tooMuchSignal(c, 'one row group of a spans file with its footer, plus the unflushed span batches', largest + tailBytes, help)
   const parts = r.files.flatMap((x) => split(x, cap - tailBytes))
   const bytes = parts.reduce((a, x) => a + plannedBytes(planned(x.f, x.plan)), 0)
-  if (parts.length > c.limits.maxQueryFiles) throw new ApiError('execution', `query exceeded limit max_query_files: reading the span files in waves takes ${parts.length} file reads, the limit is ${c.limits.maxQueryFiles}. ${help}`)
-  if (bytes > c.limits.maxQueryFetchBytes) throw new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading the span files in waves takes ${bytes} bytes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
+  const overFiles = (n: number) => new ApiError('execution', `query exceeded limit max_query_files: reading the span files in waves takes ${n} file reads, the limit is ${c.limits.maxQueryFiles}. ${help}`)
+  const overBytes = (n: number) => new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading the span files in waves takes ${n} bytes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
+  if (parts.length > c.limits.maxQueryFiles) throw overFiles(parts.length)
+  if (bytes > c.limits.maxQueryFetchBytes) throw overBytes(bytes)
   const held = growingReservation()
   let h: number | null = null
   sessionsOpen++
   try {
     h = engineCall(c, () => c.engine.tqSpansNew(op, budget(c, bound, ranges)))
     const what = 'one row group of a spans file with its footer'
+    let read = { bytes: 0, files: 0 }
     for (const wave of waves(parts, () => Math.min(cap - tailBytes, isolateBudget() - held.held()), filesPerWave, held.held, what)) {
       if (wave.files.length === 0) continue
       checkDeadline(c)
+      // A part split again at a smaller room reads its footer again: counted as it goes (r2, N-3).
+      read = { bytes: read.bytes + wave.bytes, files: read.files + wave.files.length }
+      if (read.files > c.limits.maxQueryFiles) throw overFiles(read.files)
+      if (read.bytes > c.limits.maxQueryFetchBytes) throw overBytes(read.bytes)
       const release = once(reserveBytes(wave.bytes))
       try {
         const got = await fetchRound(c, wave, new Map(), rf.refused)
@@ -727,7 +734,8 @@ export function split(x: { f: LiveFile; plan: SignalFilePlan }, bytes: number): 
   let part: [number, number][] = []
   let held = foot[1]
   const flush = () => {
-    if (part.length > 0) out.push({ f: x.f, plan: { rows: null, read: [...part, foot].sort((a, b) => a[0] - b[0]) } })
+    // Each part keeps its groups and the footer, so `waves` can split it again at a smaller room.
+    if (part.length > 0) out.push({ f: x.f, plan: { rows: null, read: [...part, foot].sort((a, b) => a[0] - b[0]), groups: part, foot } })
     part = []
     held = foot[1]
   }
@@ -743,9 +751,12 @@ export function split(x: { f: LiveFile; plan: SignalFilePlan }, bytes: number): 
 /**
  * Hand-overs (`split` parts, in order) cut into waves of at most `room()` bytes and `files` files
  * each, `room` asked again before each wave (it shrinks as the session holds more); at least one
- * (empty) wave. A part larger than the room left beside what the session holds is refused (422).
+ * (empty) wave. A part larger than the room left beside what the session holds is split again at
+ * that room, a few row groups at a time with the footer (review of D81 r2, N-3); only one row group
+ * with its footer that does not fit is refused (422). `parts` is changed in place, so a caller sees
+ * the hand-overs as made.
  */
-function* waves(parts: { f: LiveFile; plan: SignalFilePlan }[], room: () => number, files: number, held: () => number, what: string): Generator<Round> {
+export function* waves(parts: { f: LiveFile; plan: SignalFilePlan }[], room: () => number, files: number, held: () => number, what: string): Generator<Round> {
   let i = 0
   do {
     const w: Round = { files: [], bytes: 0, rows: 0, certain: 0, listed: 0 }
@@ -753,7 +764,14 @@ function* waves(parts: { f: LiveFile; plan: SignalFilePlan }[], room: () => numb
     while (i < parts.length && w.files.length < files) {
       const n = plannedBytes(planned(parts[i]!.f, parts[i]!.plan))
       if (w.files.length > 0 && w.bytes + n > most) break
-      if (n > most) throw sessionTooBig(held(), n, what)
+      if (n > most) {
+        const again = split(parts[i]!, most)
+        if (again.length > 1) {
+          parts.splice(i, 1, ...again)
+          continue
+        }
+        throw sessionTooBig(held(), n, what)
+      }
       w.files.push(parts[i]!)
       w.bytes += n
       i++

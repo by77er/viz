@@ -72,8 +72,10 @@ async function compare(name: string, t: Tenant, calls: [string, string, [string,
     delete tailHooks.previousRelease
     await setLimits(t, {})
     const after = await three(`${name} AFTER (default limits): ${what}`, t, path, params)
-    if (before.status === 200 && after.status === 200) expect(after.body, what).toBe(before.body)
-    console.log(`MEASURE   ${before.status === 200 && after.status === 200 ? 'identical bodies' : 'not both answered'}; before with the default limits: HTTP ${refused.status}`)
+    // Both sides must answer (review of D81 r2, N-3): a failed comparison, never a skipped one.
+    expect([what, before.status, after.status]).toEqual([what, 200, 200])
+    expect(after.body, what).toBe(before.body)
+    console.log(`MEASURE   identical bodies; before with the default limits: HTTP ${refused.status}`)
   }
 }
 

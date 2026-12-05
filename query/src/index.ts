@@ -29,7 +29,7 @@ import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
 import { EngineLoadError, type Grid, QueryError, SessionLost, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
 import wasm from '../../engine/wasm-query/js/viz_query.wasm'
-import { ConfigError, type Env, UnservableLimits, signalEnabled, tenantLimits } from './config'
+import { ConfigError, type Env, UnservableLimits, checkServable, signalEnabled, tenantLimits } from './config'
 import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, addStats, cardinality, gather, gatherSeries, hooks, newCost, timedOut } from './coordinator'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
@@ -429,6 +429,8 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
     // The ONLY source of the tenant.
     const { tenant } = await authenticate(req, env.CONFIG, 'read')
     const limits = await tenantLimits(env, tenant)
+    // Only the span and log paths hold a whole query's files and decoded rows in this isolate (r2, N-3).
+    if (r.dialect === 'tempo' || r.dialect === 'loki') checkServable(limits)
     const params = await readParams(req)
     const ms = timeoutParam(params, limits.timeoutMs)
     const why = `${ms / 1000} s (${ms < limits.timeoutMs ? 'the timeout parameter' : 'the tenant’s limit, timeoutMs'})`

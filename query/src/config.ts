@@ -189,10 +189,12 @@ export const DEFAULT_LIMITS: TenantLimits = {
 export class ConfigError extends Error {}
 
 /**
- * Limits that a query isolate can never serve (review of D81 M-2): a query's span or log files
- * (`maxFetchBytes`) or what its engine holds decoded (`maxDecodedBytes`) above the isolate's budget
- * for data in flight (`ISOLATE_BUDGET_BYTES`, 48 MiB of a 128 MB isolate). Refused when the limits
- * are read, with a status that names them (422), not a retry hint: retrying cannot help.
+ * Limits that a query isolate can never serve for a span or log query (review of D81 M-2): its
+ * span or log files (`maxFetchBytes`) or what its engine holds decoded (`maxDecodedBytes`) above
+ * the isolate's budget for data in flight (`ISOLATE_BUDGET_BYTES`, 48 MiB of a 128 MB isolate).
+ * Refused on the trace and log paths only (review of D81 r2, N-3: a PromQL query splits a read
+ * larger than `maxFetchBytes` across leaves, so the same limits are served there), with a status
+ * that names them (422), not a retry hint: retrying cannot help.
  */
 export class UnservableLimits extends Error {}
 
@@ -240,7 +242,6 @@ export async function tenantLimits(env: Env, tenant: string, now = Date.now()): 
   let limits = env.QUERY_LIMITS ? overlay(DEFAULT_LIMITS, env.QUERY_LIMITS, 'QUERY_LIMITS') : DEFAULT_LIMITS
   const stored = await env.CONFIG.get(`limits:${tenant}`)
   if (stored !== null) limits = overlay(limits, stored, 'the tenant\'s query limits')
-  checkServable(limits)
   if (cache.size >= MAX_CACHE) cache.clear()
   cache.set(tenant, { limits, expires: now + TTL_MS })
   return limits
