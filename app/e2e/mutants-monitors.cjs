@@ -4,7 +4,7 @@
 //
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-monitors.cjs [name …]
 //
-// The copy is <dir>/app, with ../design-system, ../dashboard and ../ruler linked beside it and
+// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system's dist copied and the rest linked, and
 // node_modules linked into it. For each mutant: the text is replaced (it must occur once), the
 // checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>` a build of
 // the copy and those sections of e2e/monitors.cjs), and the file is restored. A mutant is killed
@@ -30,6 +30,28 @@ const MUTANTS = [
   { name: 'superseded-painted', property: 'Superseded reads not painted', file: 'src/monitors/model.ts', from: 'return stamp === this.generation', to: 'return stamp === stamp', checks: ['unit:src/monitors/model.test.ts', 'e2e:superseded'] },
   { name: 'touch-clipped', property: '44 px targets take the tap', file: 'src/monitors/MonitorPage.tsx', from: '<div className="vz-notice-group" data-testid="monitor-actions">', to: "<div className=\"vz-notice-group\" data-testid=\"monitor-actions\" style={{ overflow: 'hidden' }}>", checks: ['e2e:touch'] },
   { name: 'dry-run-sent', property: 'dryRun is used nowhere', file: 'src/api/monitors.ts', from: "fingerprint ? { fingerprint } : {}, opts)", to: '{ dryRun: true }, opts)', checks: ['unit:src/api/monitors.test.ts', 'e2e:ack'] },
+  // ---- the third design review: M-M1, M-M2 and the minors (node e2e/mutants-monitors.cjs <names>, OUT=mutants-monitors-rereview.txt)
+  { name: 'chart-without-unit', property: 'M-M2: the chart in the query\'s unit', file: 'src/monitors/MonitorPage.tsx', from: 'const unit = monitorUnit(monitor)', to: "const unit = 'none' as const", checks: ['e2e:monitor'] },
+  { name: 'values-without-unit', property: 'M-M2: values in the query\'s unit', file: 'src/monitors/model.ts', from: 'return unitValue(v, monitorUnit(m))', to: "return unitValue(v, 'none')", checks: ['unit:src/monitors/model.test.ts', 'e2e:list'] },
+  { name: 'share-not-read', property: 'M-M2: a share is read from the query', file: 'src/monitors/model.ts', from: "if (isShare(q)) return 'percentunit'", to: '', checks: ['unit:src/monitors/model.test.ts'] },
+  { name: 'late-undo-iso', property: 'M-M1: a late Undo in the app\'s words and times', file: 'src/monitors/MonitorPage.tsx', from: "const lateUndo = failure?.action === 'undo'", to: "const lateUndo = false && failure?.action === 'undo'", checks: ['e2e:silence'] },
+  { name: 'threshold-as-written', property: 'o1: the threshold as the app writes durations', file: 'src/monitors/model.ts', from: "if (!m.condition) return m.thresholdText", to: 'return m.thresholdText', checks: ['unit:src/monitors/model.test.ts', 'e2e:list'] },
+  { name: 'template-as-message', property: 'o2: a template is not shown as the message', file: 'src/monitors/MonitorPage.tsx', from: "const sent = monitor && monitor.message.includes('{{')", to: "const sent = false && monitor && monitor.message.includes('{{')", checks: ['e2e:monitor'] },
+  { name: 'error-critical', property: 'o3: cannot be evaluated is the unknown dash', file: 'src/monitors/model.ts', from: "return words('', 'Cannot be evaluated')", to: "return words('critical', 'Cannot be evaluated')", checks: ['e2e:list'] },
+  { name: 'error-lower-case', property: 'o5: the API\'s words as a sentence', file: 'src/monitors/MonitorsListPage.tsx', from: '{sentence(error.message)}', to: '{error.message}', checks: ['e2e:states'] },
+  { name: 'query-cut', property: 'o6: the query is shown whole', file: 'src/monitors/MonitorPage.tsx', from: '<pre className="vz-query is-prose" aria-label="The monitor\'s query"', to: '<pre className="vz-query" style={{ maxWidth: \'20ch\' }} aria-label="The monitor\'s query"', checks: ['e2e:monitor'] },
+  { name: 'mock-fixed-value', property: 'o8: the mock\'s values from its own series', file: 'mock/monitors.ts', from: 'value: a.noData ? null : f.query && !a.noData ? (valueAt(f.query, evaluatedAt(t)) ?? a.value) : a.value,', to: 'value: a.value,', checks: ['e2e:monitor'] },
+  { name: 'open-after-route', property: 'M-B1: the monitor is shown in the press\'s task', file: 'src/monitors/MonitorsListPage.tsx', from: '            e.preventDefault()\n            onOpen(m.id)', to: '            void e', checks: ['e2e:monitor'] },
+  // ---- the fourth design review: M-B2 and the minors (node e2e/mutants-monitors.cjs <names>, OUT=mutants-monitors-r4.txt)
+  { name: 'menu-never-end', property: 'M-B2: the silence menu never runs past the window', file: 'src/monitors/MonitorPage.tsx', from: "data-align={open && place.end ? 'end' : undefined}", to: 'data-align={undefined}', checks: ['e2e:menuplace'] },
+  { name: 'menu-measured-wrong', property: 'M-B2: the menu is measured against the window it opens in', file: 'src/monitors/MonitorPage.tsx', from: 'const end = box.left + w > width && box.right - w >= 0', to: 'const end = box.left + w > width + w && box.right - w >= 0', checks: ['e2e:menuplace'] },
+  { name: 'silenced-someone-has-it', property: 'n-o1: silenced is not "someone has it"', file: 'src/monitors/MonitorPage.tsx', from: ') : monitor.silencedUntil && !monitor.acknowledged ? (', to: ') : false ? (', checks: ['e2e:silence'] },
+  { name: 'nothing-changed-twice', property: 'n-o4: "nothing changed" said once', file: 'src/monitors/MonitorPage.tsx', from: "{failureAfter(failure.action, /nothing (was )?changed/i.test(failure.error.message))}", to: '{failureAfter(failure.action, false)}', checks: ['e2e:failure'] },
+  { name: 'went-symbol', property: 'n-o5: the comparison in words in the history', file: 'src/monitors/model.ts', from: '${OP_WORDS[m.condition.op] ?? m.condition.op}', to: '${m.condition.op}', checks: ['e2e:monitor'] },
+  { name: 'warm-chart-left', property: 'M-B1: the chart drawn out of sight to warm the code is removed', file: 'src/charts/warm.ts', from: '      host.remove()\n', to: '', checks: ['e2e:list'] },
+  { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
+  // ---- the fifth design review: n-o8 (node e2e/mutants-monitors.cjs menu-into-hit-area, OUT=mutants-monitors-r5.txt)
+  { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/dist/viz.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
   { name: 'not-served', property: '/monitors is a document', file: 'serve.json', from: '"/dashboards", "/monitors",', to: '"/dashboards",', checks: ['unit:src/shell/serve.test.ts'] },
 ]
 
@@ -43,9 +65,19 @@ function copy() {
     fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) })
   }
   fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
-  for (const sib of ['design-system', 'dashboard', 'ruler']) {
+  for (const sib of ['dashboard', 'ruler']) {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
+  }
+  // The design system's built CSS is copied, not linked, so that a mutant of the system's Menu (n-o8) is applied to the copy; the
+  // rest of the system is linked entry by entry.
+  const ds = path.join(DIR, 'design-system')
+  fs.rmSync(ds, { recursive: true, force: true })
+  fs.mkdirSync(ds)
+  for (const entry of fs.readdirSync(path.resolve(SRC, '../design-system'))) {
+    const from = path.resolve(SRC, '../design-system', entry)
+    if (entry === 'dist') fs.cpSync(from, path.join(ds, entry), { recursive: true })
+    else fs.symlinkSync(from, path.join(ds, entry))
   }
 }
 
@@ -55,7 +87,10 @@ function runChecks(checks) {
   for (const c of checks) {
     const [kind, what] = c.split(':')
     if (kind === 'unit') {
-      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', ...what.split(',')])
+      // A module cache of its own for every mutant's run (node_modules is a link to the source tree's; AGENTS.md, "Shared machine").
+      const cache = fs.mkdtempSync(path.join(DIR, 'vitest-cache-'))
+      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', cache, ...what.split(',')])
+      fs.rmSync(cache, { recursive: true, force: true })
       const failedTests = [...(r.stdout + r.stderr).matchAll(/(?:×|FAIL)\s+([^\n]+)/g)].map((m) => m[1].trim()).slice(0, 3)
       out.push({ check: c, failed: r.status !== 0, detail: failedTests.join(' | ') || (r.status !== 0 ? (r.stdout + r.stderr).slice(-300) : '') })
     } else if (kind === 'e2e') {
@@ -98,7 +133,7 @@ function main() {
   lines.push(`${killed} of ${list.length} killed`)
   console.log(lines.at(-1))
   fs.mkdirSync(path.join(SRC, 'e2e/measurements'), { recursive: true })
-  fs.writeFileSync(path.join(SRC, 'e2e/measurements/mutants-monitors.txt'), lines.join('\n') + '\n')
+  fs.writeFileSync(path.join(SRC, 'e2e/measurements', process.env.OUT || 'mutants-monitors.txt'), lines.join('\n') + '\n')
 }
 
 main()

@@ -6,7 +6,7 @@
 // `monitors:read`, and `monitors:read` + `monitors:ack`) with its own preview (app port + 20).
 //
 //   node e2e/monitors.cjs
-//   VIZ_ONLY=list,states,monitor,ack,silence,failure,noack,superseded,key,touch node e2e/monitors.cjs
+//   VIZ_ONLY=list,states,monitor,ack,menuplace,silence,failure,noack,superseded,key,touch node e2e/monitors.cjs
 //
 // The safety properties (README, "Monitors": mutants) are marked [key], [scope], [undo],
 // [failed], [colour], [superseded], [touch].
@@ -75,27 +75,24 @@ async function main() {
       const w = watch(page)
       await page.goto(`${APP}/explore`)
       await page.waitForSelector('nav.vz-nav')
-      // Unlisted in this version (src/shell/released.ts): not in the navigation or the palette, reached by its address.
       const nav = await page.evaluate(() => [...document.querySelectorAll('nav.vz-nav a')].map((a) => a.textContent))
-      check('unlisted: the navigation has no Monitors (Explore, Help, Settings)', nav.join(',') === 'Explore,Help,Settings', nav.join(','))
+      check('the navigation has Monitors, after Dashboards', nav.join(',') === 'Explore,Dashboards,Monitors,Help,Settings', nav.join(','))
       await page.keyboard.press('Control+k')
       await page.waitForSelector('dialog.palette[open]')
       await page.keyboard.type('go to monitors')
-      const offered = await page.evaluate(() => [...document.querySelectorAll('dialog.palette [role=menuitem] > span:first-child')].map((s) => s.textContent))
-      check('unlisted: the command palette offers no "Go to Monitors"', !offered.includes('Go to Monitors'), offered.join(' | '))
-      await page.keyboard.press('Escape')
-      await page.waitForSelector('dialog.palette[open]', { state: 'detached' })
-      await page.goto(`${APP}/monitors`)
+      await page.keyboard.press('Enter')
       await page.waitForSelector('[data-testid=monitor-row]')
-      check('the list opens at its address, /monitors', new URL(page.url()).pathname === '/monitors', page.url())
+      check('the command palette\'s "Go to Monitors" opens the list at /monitors', new URL(page.url()).pathname === '/monitors', page.url())
       const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row]')].map((tr) => ({ state: tr.dataset.state, cells: [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()), mark: tr.querySelector('.vz-status')?.dataset.state ?? '' })))
       check('the list opens on "Needs attention" (the API\'s filter=attention): firing first, the one someone has after the one nobody has, then no data, cannot be evaluated, pending', rows.map((r) => r.state).join(',') === 'firing,firing,no_data,error,pending' && rows[0].cells[0] === 'Checkout 5xx ratio' && rows[1].cells[0] === 'Catalog p99 latency' && w.sent.some((r) => /\/api\/v1\/monitors\?filter=attention$/.test(r.url)), JSON.stringify(rows.map((r) => [r.cells[0], r.state])))
-      check('each row has its state with "firing since", its value, its threshold as written, its owner and who it notifies', /^Firing since \d\d:\d\d$/.test(rows[0].cells[1]) && rows[0].cells[3] === '> 0.02 for 5m' && rows[0].cells[4] === 'checkout' && rows[0].cells[5] === 'checkout-oncall (Slack #checkout-oncall)' && /^Silenced until \d\d:\d\d, firing since \d\d:\d\d$/.test(rows[1].cells[1]) && rows[2].cells[2] === 'no data', JSON.stringify(rows.slice(0, 3).map((r) => r.cells)))
+      check('each row has its state with "firing since", its value, its threshold as written, its owner and who it notifies', /^Firing since \d\d:\d\d$/.test(rows[0].cells[1]) && rows[0].cells[3] === '> 2% for 5 min' && /^\d+(\.\d)?%$/.test(rows[0].cells[2]) && rows[0].cells[4] === 'checkout' && rows[0].cells[5] === 'checkout-oncall (Slack #checkout-oncall)' && /^Silenced until \d\d:\d\d, firing since \d\d:\d\d$/.test(rows[1].cells[1]) && rows[2].cells[2] === 'no data', JSON.stringify(rows.slice(0, 3).map((r) => r.cells)))
+      const payments = rows.find((r) => r.cells[0] === 'Payments errors')
+      check('[o3] a monitor that cannot be evaluated has the unknown dash, not the critical mark of a firing one', payments && payments.mark === '' && payments.cells[1] === 'Cannot be evaluated', JSON.stringify(payments))
       // [colour] the state is a shape and a word: every status has words, and the five states drawn are five different marks.
       const marks = await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row] .vz-status')].map((s) => { const b = getComputedStyle(s, '::before'); return { state: s.dataset.state ?? '', words: s.innerText.trim(), shape: [b.width, b.height, b.borderTopWidth, b.borderRadius, b.transform, b.clipPath, b.backgroundImage, b.borderLeftWidth].join('|') } }))
       check('[colour] every state in the list is a mark and words in ink, never colour alone: each has its word, and the marks differ in shape where the states differ', marks.every((m) => m.words.length > 5) && new Set(marks.map((m) => m.shape)).size === new Set(marks.map((m) => m.state)).size && (await page.evaluate(() => [...document.querySelectorAll('[data-testid=monitor-row] .vz-status')].every((s) => getComputedStyle(s).color === getComputedStyle(document.body).color))), JSON.stringify(marks.map((m) => [m.state, m.words.slice(0, 20)])))
       check('the caption and the head say how many and in what order', (await text(page, '[data-testid=monitors-caption]')) === '5 of 7 monitors need attention, firing first.' && /^7 monitors: 2 firing, 1 without data, 1 cannot be evaluated, 1 pending, 2 not firing\. Evaluated (just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=monitors-sub]')), `${await text(page, '[data-testid=monitors-caption]')} | ${await text(page, '[data-testid=monitors-sub]')}`)
-      check('unlisted: the nav marks no section as current; the page is titled', (await page.evaluate(() => document.querySelector('nav.vz-nav a[aria-current=page]'))) === null && (await page.title()) === 'Monitors · viz')
+      check('the nav marks Monitors as the current section; the page is titled', (await page.evaluate(() => document.querySelector('nav.vz-nav a[aria-current=page]')?.textContent)) === 'Monitors' && (await page.title()) === 'Monitors · viz')
       await page.click('[data-testid=monitors-text] summary')
       const digest = await page.waitForSelector('[data-testid=monitors-digest]').then((e) => e.textContent())
       check('the text form carries the same facts as the rows', digest.startsWith('5 of 7 monitors need attention, firing first.\nCheckout 5xx ratio: Firing since') && digest.includes('Catalog p99 latency: Silenced until') && digest.split('\n').length === 6, digest.slice(0, 160))
@@ -110,6 +107,10 @@ async function main() {
       await page.reload()
       await page.waitForFunction(() => document.querySelectorAll('[data-testid=monitor-row]').length === 7)
       check('a reload keeps the filter', new URL(page.url()).searchParams.get('filter') === 'all')
+      // M-B1 (review round 4): the chart drawn out of sight once the list is idle (charts/warm.ts) leaves nothing behind.
+      await page.waitForTimeout(2500)
+      const warm = await page.evaluate(() => ({ el: document.querySelectorAll('.vz-chart').length, stored: Object.keys(sessionStorage).filter((k) => k.startsWith('vz-series8:')), focus: document.activeElement === document.body || !document.activeElement?.closest('.vz-chart') }))
+      check('[warm] the chart warmed up when the list is idle leaves no chart, no stored colour map and no focus in the page', warm.el === 0 && warm.stored.length === 0 && warm.focus, JSON.stringify(warm))
       check('no script error on the list', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -122,11 +123,12 @@ async function main() {
       await page.goto(`${APP}/monitors`)
       await page.waitForSelector('[data-testid=monitors-first-run]')
       check('no monitors at all: a first run that says what a monitor is and, truthfully, that this app cannot make one', /cannot make a monitor yet/.test(await text(page, '[data-testid=monitors-first-run]')) && !(await page.$('[data-testid=monitors-filter]')))
+      check('[o7] the first run is sentences, not a numbered list of one step', !(await page.$('[data-testid=monitors-first-run] ol')))
       await hook('empty=0')
       await hook('fail=list&status=503')
       await page.reload()
       await page.waitForSelector('[data-testid=monitors-error]')
-      check('the list cannot be read: the API\'s own words, its status, and Ask again', (await text(page, '[data-testid=monitors-error-message]')) === 'the ruler did not answer in time; nothing was changed' && /The API answered unavailable with HTTP 503\./.test(await text(page, '[data-testid=monitors-error]')), await text(page, '[data-testid=monitors-error]'))
+      check('the list cannot be read: the API\'s own words, its status, and Ask again', (await text(page, '[data-testid=monitors-error-message]')) === 'The ruler did not answer in time; nothing was changed.' && (await text(page, '[data-testid=monitors-error]')).split(/nothing was changed/i).length === 2 && /The API answered unavailable with HTTP 503\./.test(await text(page, '[data-testid=monitors-error]')), await text(page, '[data-testid=monitors-error]'))
       await page.click('[data-testid=monitors-retry]')
       await page.waitForSelector('[data-testid=monitor-row]')
       check('Ask again reads the list', (await page.$$('[data-testid=monitor-row]')).length === 5)
@@ -159,7 +161,11 @@ async function main() {
       const w = watch(page)
       await page.goto(`${APP}/monitors`)
       await page.waitForSelector('[data-testid=monitor-row]')
+      // [speed] M-B1: the monitor's page is drawn in the press's own task, from the list's row (read in a listener that runs after the page's).
+      await page.evaluate(() => addEventListener('click', () => { window.__opened = { title: document.querySelector('[data-testid=monitor-title]')?.textContent ?? null, mark: !!document.querySelector('[data-testid=monitor-mark]'), list: !!document.querySelector('[data-testid=monitor-row]'), addressed: new URL(location.href).searchParams.get('id') !== null } }, { once: true }))
       await page.click(`[data-testid=open-${FIRING.id}]`)
+      const opened = await page.evaluate(() => window.__opened)
+      check('[speed] a press on a monitor in the list shows its name and state line in the press\'s own task, and the router\'s change of address comes after that frame', opened && opened.title === 'Checkout 5xx ratio' && opened.mark && !opened.list && !opened.addressed, JSON.stringify(opened))
       const shown = await page.waitForFunction(() => document.querySelector('[data-testid=monitor-title]')?.textContent.trim().length > 1 && document.querySelector('[data-testid=monitor-mark]'), null, { timeout: 5000 }).then(() => true, () => false)
       check('opening a monitor from the list shows its name and state from the list at once, at /monitors?id=…', shown && new URL(page.url()).searchParams.get('id') === FIRING.id && (await text(page, '[data-testid=monitor-title]')) === 'Checkout 5xx ratio')
       await settled(page)
@@ -168,18 +174,27 @@ async function main() {
       const sub = await text(page, '[data-testid=monitor-sub]')
       check('the sub-line: nobody has it, who was told and when, when it repeats, how fresh the page is', /^Not acknowledged\. Notified checkout-oncall \(Slack #checkout-oncall\) at \d\d:\d\d; repeats at (\d+ [A-Z][a-z]{2} )?\d\d:\d\d\. Read (just now|\d+ s ago)\.$/.test(sub), sub)
       const def = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=monitor-definition] dt')].map((dt) => [dt.textContent, dt.nextElementSibling.textContent.replace(/\s+/g, ' ').trim()])))
-      check('what it watches: message, description, runbook link, threshold as written, for, receiver, owner, last change', def.Message.startsWith('Checkout is failing') && def.Threshold === '> 0.02 for 5m' && def.For === '5 min' && def.Receiver === 'checkout-oncall (Slack #checkout-oncall)' && def.Owner === 'checkout' && /^changed by key:lee at \d+ Nov \d\d:\d\d$/.test(def.Changed) && (await page.getAttribute('[data-testid=runbook]', 'href')) === 'https://runbooks.example.com/checkout/5xx', JSON.stringify(def))
+      check('what it watches: message, description, runbook link, threshold as written, for, receiver, owner, last change', /^Checkout is failing \d+(\.\d)?% of requests$/.test(def[Object.keys(def).find((k) => k.startsWith('Message, as sent at'))] ?? '') && def['Message template'] === 'Checkout is failing {{ $value | humanizePercentage }} of requests' && def.Threshold === '> 2%' && def.For === '5 min' && def.Receiver === 'checkout-oncall (Slack #checkout-oncall)' && def.Owner === 'checkout' && /^By key:lee, \d+ [A-Z][a-z]{2} \d\d:\d\d$/.test(def.Changed) && (await page.getAttribute('[data-testid=runbook]', 'href')) === 'https://runbooks.example.com/checkout/5xx', JSON.stringify(def))
       const chart = await page.evaluate(() => { const svg = document.querySelector('[data-testid=monitor-chart] svg.vz-plot'); return { lines: svg?.querySelectorAll('.vz-line').length ?? 0, threshold: !!svg?.querySelector('.vz-threshold'), markers: svg?.querySelectorAll('.vz-marker').length ?? 0, words: svg?.textContent ?? '' } })
-      check('the query is drawn with the system\'s chart, the threshold as a labelled line, the two markers (above, fired: the chart drops the later word where they collide) and the firing span', chart.lines >= 1 && chart.threshold && chart.markers === 2 && chart.words.includes('> 0.02 threshold') && /Above \d\d:\d\d/.test(chart.words) && /Firing since \d\d:\d\d/.test(chart.words), JSON.stringify(chart))
+      check('the query is drawn with the system\'s chart, the threshold as a labelled line, the two markers (above, fired: the chart drops the later word where they collide) and the firing span', chart.lines >= 1 && chart.threshold && chart.markers === 2 && chart.words.includes('> 2% threshold') && /Above \d\d:\d\d/.test(chart.words) && /Firing since \d\d:\d\d/.test(chart.words), JSON.stringify(chart))
+      const units = await page.evaluate(() => ({ ticks: [...document.querySelectorAll('[data-testid=monitor-chart] svg.vz-plot text')].map((t) => t.textContent), head: document.querySelector('[data-testid=monitor-chart] thead')?.textContent ?? '', last: document.querySelector('[data-testid=monitor-chart] tbody td[data-c=last]')?.textContent ?? '' }))
+      check('[unit] the monitor\'s chart is in the query\'s unit, as the list, the threshold and the history are (M-M2): its axis and legend in %', units.ticks.some((t) => /%$/.test(t)) && /%/.test(units.head + units.last), JSON.stringify(units))
+      const well = await page.evaluate(() => { const q = document.querySelector('[data-testid=monitor-query]'); return { sw: q.scrollWidth, cw: q.clientWidth, text: q.textContent } })
+      check('[o6] the query is shown whole: it wraps, nothing of it behind a sideways scroll', well.sw <= well.cw + 1 && well.text === FIRING.query, JSON.stringify(well))
+      // [o8] the value the monitor reports is its query's at the last evaluation, as the chart of the same query reads it at its end.
+      const agree = await page.evaluate(() => ({ alert: document.querySelector('[data-testid=alert-row] td:nth-child(3)')?.textContent.trim() ?? '', last: document.querySelector('[data-testid=monitor-chart] tbody td[data-c=last]')?.textContent.trim() ?? '' }))
+      const pct = (t) => Number(t.replace('%', ''))
+      check('[o8] the alert\'s value agrees with the chart of its own query (the mock reads its own series)', Number.isFinite(pct(agree.alert)) && Number.isFinite(pct(agree.last)) && Math.abs(pct(agree.alert) - pct(agree.last)) <= Math.max(0.3, 0.25 * pct(agree.last)), JSON.stringify(agree))
       const q = w.sent.filter((r) => /query_range$/.test(r.url))
       check('the chart asks query_range for the monitor\'s query over the last 3 h by default', q.length === 1 && new URLSearchParams(q[0].body).get('query') === FIRING.query && Number(new URLSearchParams(q[0].body).get('end')) - Number(new URLSearchParams(q[0].body).get('start')) >= 3 * 3600 - 60, q.map((r) => r.body.slice(0, 80)).join(' '))
       const alerts = await page.evaluate(() => [...document.querySelectorAll('[data-testid=alert-row] td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()))
-      check('its alerts: labels, state with since, value, acknowledged', alerts[0].includes('service=checkout') && /^Firing since \d\d:\d\d$/.test(alerts[1]) && alerts[3] === 'not acknowledged', JSON.stringify(alerts))
+      check('its alerts: labels, state with since, value, acknowledged', alerts[0].includes('service=checkout') && /^Firing since \d\d:\d\d$/.test(alerts[1]) && alerts[3] === 'Nobody yet' && /^\d+(\.\d)?%$/.test(alerts[2]), JSON.stringify(alerts))
       const hist = await page.evaluate(() => [...document.querySelectorAll('[data-testid=history-line]')].map((l) => l.textContent.replace(/\s+/g, ' ').trim()))
-      check('its history: transitions and notifications merged, newest first', hist.length === 10 && /^\d\d:\d\dNotified checkout-oncall in #checkout-oncall\.$/.test(hist[0]) && /Fired at 0\.0\d+\./.test(hist[1]) && /Created by key:dana\.$/.test(hist.at(-1)), JSON.stringify(hist.slice(0, 3)))
+      check('its history: transitions and notifications merged, newest first', hist.length === 10 && /^\d\d:\d\dNotified checkout-oncall in #checkout-oncall\.$/.test(hist[0]) && /Fired at \d+(\.\d)?%\./.test(hist[1]) && /Created by key:dana\.$/.test(hist.at(-1)), JSON.stringify(hist.slice(0, 3)))
+      check('[n-o5] the history says the comparison in words: "Went above 2% (8.4%)", no symbol where the verb\'s object goes', hist.some((h) => /Went above 2% \(\d+(\.\d)?%\)\. Pending for 5 min\./.test(h)) && !hist.some((h) => /Went [<>]/.test(h)), JSON.stringify(hist.filter((h) => /Went/.test(h))))
       await page.click('[data-testid=monitor-text] summary')
       const digest = await page.waitForSelector('[data-testid=monitor-digest]').then((e) => e.textContent())
-      check('the text form carries the head\'s facts, the definition, the alerts and the history', digest.split('\n')[0] === `Checkout 5xx ratio. ${state}.` && digest.includes('Threshold: > 0.02 for 5m.') && digest.includes('Not acknowledged.') && digest.includes('History, newest first:'), digest.slice(0, 200))
+      check('the text form carries the head\'s facts, the definition, the alerts and the history', digest.split('\n')[0] === `Checkout 5xx ratio. ${state}.` && digest.includes('Threshold: > 2% for 5 min.') && digest.includes('Message template: Checkout is failing {{') && digest.includes('Not acknowledged.') && digest.includes('History, newest first:'), digest.slice(0, 200))
       const explore = await page.getAttribute('[data-testid=open-in-explore]', 'href')
       check('"Open in Explore" carries the query and the range', new URL(explore, APP).pathname === '/explore' && new URL(explore, APP).searchParams.get('q') === FIRING.query && new URL(explore, APP).searchParams.get('from') === 'now-3h', explore)
       await page.click('[data-testid=range-controls] button:has-text("6 h")')
@@ -220,7 +235,7 @@ async function main() {
       check('it is replaced in place by what is now true, who and when, with Unacknowledge, which has the focus', /^Acknowledged by you at \d\d:\d\d$/.test(done) && (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'unacknowledge', `${done} / ${await page.evaluate(() => document.activeElement?.dataset.testid)}`)
       await page.waitForFunction((n) => document.querySelectorAll('[data-testid=history-line]').length > n, before.history.length)
       const after = await facts(page)
-      check('the page is read again after the write: the state line keeps its words and takes the acknowledged mark; the alert and the history say who', reads() > readsBefore && after.state === before.state && after.mark === 'ack' && after.alerts[0].includes('by you at') && /Acknowledged by you\. Repeats stop until it resolves\./.test(after.history[0]) && /no repeats while someone has it/.test(await text(page, '[data-testid=monitor-sub]')), JSON.stringify([after.mark, after.history[0], after.alerts[0]]))
+      check('the page is read again after the write: the state line keeps its words and takes the acknowledged mark; the alert and the history say who', reads() > readsBefore && after.state === before.state && after.mark === 'ack' && after.alerts[0].includes('By you at') && /Acknowledged by you\. Repeats stop until it resolves\./.test(after.history[0]) && /no repeats while someone has it/.test(await text(page, '[data-testid=monitor-sub]')), JSON.stringify([after.mark, after.history[0], after.alerts[0]]))
       await page.click('[data-testid=unacknowledge]')
       await page.waitForSelector('[data-testid=acknowledge]')
       await page.waitForFunction(() => /taken back/.test(document.querySelector('[data-testid=history-line]')?.textContent ?? ''))
@@ -234,6 +249,46 @@ async function main() {
       const row = await page.evaluate((id) => document.querySelector(`[data-monitor="${id}"] [data-testid=monitor-state]`).textContent, FIRING.id)
       check('the list then says "Acknowledged, firing since …" with the neutral mark, and puts it after what nobody has', /^Acknowledged, firing since \d\d:\d\d$/.test(row) && (await page.evaluate((id) => document.querySelector(`[data-monitor="${id}"] .vz-status`).dataset.state, FIRING.id)) === 'ack', row)
       await ctx.close()
+    }
+
+    // ------------------------------------------------ where the silence menu opens (review round 4, M-B2)
+    if (want('menuplace')) {
+      await hook('reset=1')
+      // 640, 1024 and 1500 px with a mouse, and 200% zoom (a 1500 x 900 window at device scale 2: 750 x 450 CSS px).
+      const sizes = [['640 px', { viewport: { width: 640, height: 900 } }], ['1024 px', { viewport: { width: 1024, height: 900 } }], ['1500 px', { viewport: { width: 1500, height: 900 } }], ['200% zoom', { viewport: { width: 750, height: 450 }, deviceScaleFactor: 2 }]]
+      for (const [name, opts] of sizes) {
+        const { ctx, page } = await newPage(opts)
+        await page.goto(`${APP}/monitors?id=${FIRING.id}`)
+        await settled(page)
+        await page.click('[data-testid=silence]')
+        await page.waitForSelector('[data-testid=silence-menu][data-open]')
+        await sleep(150)
+        const m = await page.evaluate(() => { const r = document.querySelector('[data-testid=silence-menu]').getBoundingClientRect(); const d = document.documentElement; return { left: Math.round(r.left), right: Math.round(r.right), cw: d.clientWidth, sw: d.scrollWidth, iw: innerWidth, sx: scrollX } })
+        // A press at the window's right edge scrolls nothing sideways either (the page has no width to scroll into).
+        await page.evaluate(() => scrollTo(10000, scrollY))
+        const sx = await page.evaluate(() => scrollX)
+        check(`[menu] at ${name} the silence menu opens inside the window: no sideways scroll with it open, its right edge at or inside the window's`, m.right <= m.cw && m.left >= 0 && m.sw <= m.cw && sx === 0, JSON.stringify({ ...m, sx }))
+        await ctx.close()
+      }
+      // With a coarse pointer above the sheet's width the menu opens past the 44 px hit areas of the buttons beside and above it: a tap
+      // at the edge of Acknowledge's or Silence…'s area with the menu open is still theirs (fifth review, n-o8: it lay 2 px into both).
+      for (const width of [700, 1024, 1500]) {
+        const { ctx, page } = await newPage({ viewport: { width, height: 940 }, hasTouch: true })
+        await page.goto(`${APP}/monitors?id=${FIRING.id}`)
+        await settled(page)
+        await page.tap('[data-testid=silence]')
+        await page.waitForSelector('[data-testid=silence-menu][data-open]')
+        await sleep(150)
+        const o = await page.evaluate(() => {
+          const menu = document.querySelector('[data-testid=silence-menu]').getBoundingClientRect()
+          const touch = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-touch'))
+          const reach = (s) => { const r = document.querySelector(s).getBoundingClientRect(); const w = Math.max(r.width, touch); const cx = r.left + r.width / 2; const cy = r.top + r.height / 2; return { left: cx - w / 2, right: cx + w / 2, top: cy - touch / 2, bottom: cy + touch / 2 } }
+          const into = (a) => Math.max(0, Math.min(menu.right, a.right) - Math.max(menu.left, a.left)) > 0 ? Math.max(0, Math.min(menu.bottom, a.bottom) - Math.max(menu.top, a.top)) : 0
+          return { coarse: matchMedia('(pointer: coarse)').matches, menuTop: Math.round(menu.top), ack: into(reach('[data-testid=acknowledge]')), silence: into(reach('[data-testid=silence]')) }
+        })
+        check(`[menu] at ${width} px with a coarse pointer the open silence menu lies outside the 44 px hit areas of Acknowledge and Silence…`, o.coarse && o.ack === 0 && o.silence === 0, JSON.stringify(o))
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ silence and undo
@@ -256,6 +311,8 @@ async function main() {
       check('it is replaced in place by "Silenced by you until HH:MM"', /^Silenced by you until \d\d:\d\d$/.test(await text(page, '[data-testid=silence-done-words]')) || /^Silenced until \d\d:\d\d$/.test(await text(page, '[data-testid=silence-done-words]')), await text(page, '[data-testid=silence-done-words]'))
       await page.waitForFunction(() => /Silenced by you/.test(document.querySelector('[data-testid=history-line]')?.textContent ?? ''))
       check('after the re-read the state line takes the silenced mark and the history says who', (await facts(page)).mark === 'silenced' && /^Silenced by you until \d\d:\d\d$/.test(await text(page, '[data-testid=silence-done-words]')))
+      const sub = await text(page, '[data-testid=monitor-sub]')
+      check('[n-o1] silenced, not acknowledged: the line under the state says no repeats while it is silenced, and until when; not that someone has it', /no repeats while it is silenced \(until \d\d:\d\d\)\./.test(sub) && !/someone has it/.test(sub), sub)
       await page.click('[data-testid=undo]')
       await page.waitForSelector('[data-testid=silence]')
       const undoReq = writes(w).at(-1)
@@ -270,7 +327,7 @@ async function main() {
       await page.click('[data-testid=undo]')
       await page.waitForSelector('[data-testid=action-failure]')
       const f = await text(page, '[data-testid=action-failure]')
-      check('[undo] Undo after the API\'s window: the API\'s 410 in its words, that the silence stays and until when; Undo is gone', /^Could not undo the silence\. The API said: the undo window closed at .+; expire the silence instead \(undo_expired with HTTP 410\)\. The undo window had closed, so the silence stays until \d\d:\d\d\./.test(f) && !(await page.$('[data-testid=undo]')) && !!(await page.$('[data-testid=silence-done]')) && !!(await page.$('[data-testid=undo-closed]')), f)
+      check('[undo] Undo after the API\'s window: said once, in the app\'s words and the page\'s times (M-M1): when Undo closed, that the silence stays and until when, that ending it early is not here; no ISO time, no advice the app cannot follow; Undo is gone', /^Undo had closed at \d\d:\d\d, so the silence stays until \d\d:\d\d\. Ending a silence early is not in this app yet\. \(The API answered undo_expired, HTTP 410\.\)/.test(f) && !/\d{4}-\d\d-\d\dT|expire the silence/.test(f) && !(await page.$('[data-testid=undo]')) && !!(await page.$('[data-testid=silence-done]')) && !(await page.$('[data-testid=undo-closed]')), f)
       await ctx.close()
       // The window closing by this tab's clock: Undo goes away by itself, and the page says when it closed.
       await hook('reset=1')
@@ -304,7 +361,7 @@ async function main() {
       await sleep(600)
       const after = await facts(page)
       const f = await text(page, '[data-testid=action-failure]')
-      check('[failed] a refused acknowledge: the API\'s words under the button, and nothing else on screen changed', /^Could not acknowledge the monitor\. The API said: the ruler did not answer in time; nothing was changed \(unavailable with HTTP 503\)\. Nothing changed: it is still not acknowledged\./.test(f) && JSON.stringify(after) === JSON.stringify(before) && after.ack && !after.done, `${f} ${JSON.stringify(after) === JSON.stringify(before)}`)
+      check('[failed] a refused acknowledge: the API\'s words under the button, and nothing else on screen changed', /^Could not acknowledge the monitor\. The API said: the ruler did not answer in time; nothing was changed \(unavailable with HTTP 503\)\. It is still not acknowledged\./.test(f) && (f.match(/nothing (was )?changed/gi) || []).length === 1 && JSON.stringify(after) === JSON.stringify(before) && after.ack && !after.done, `${f} ${JSON.stringify(after) === JSON.stringify(before)}`)
       await page.click('[data-testid=action-retry]')
       await page.waitForSelector('[data-testid=ack-done]')
       check('Try again acknowledges, and the notice goes with no success message', !(await page.$('[data-testid=action-failure]')))

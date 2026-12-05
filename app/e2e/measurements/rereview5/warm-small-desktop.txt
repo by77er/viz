@@ -1,0 +1,13 @@
+monitors, desktop 1440 x 900, mouse, 12 runs (12 counted), measured here 2026-12-05T06:27:16.164Z to 2026-12-05T06:28:00.346Z
+cores 4, calibration 297 ms, 1-minute load 1.06 to 1.59 (median 1.17), 0 of 24 samples above 4: judged
+
+| What | Limit | p75 (median, worst) |
+|---|---|---|
+| List -> monitor: its page (name, state line, waiting region) painted (`viewChange`) | 100 ms | 104 (96, 112) |
+| That press, Interaction to Next Paint (`viewInp`) | 200 ms | 104 (96, 112) |
+| The chart: query body arrived -> painted (`firstPaint`) | 100 ms | 16 (15, 17) |
+| Acknowledge pressed -> busy painted (`ackPressed`) | 100 ms | 26 (24, 35) |
+| That press, Interaction to Next Paint (`ackInp`) | 200 ms | 24 (24, 32) |
+| Acknowledge pressed -> "Acknowledged by you at …" painted (`ackShown`; one round trip at 165 ms) | context | 215 (213, 221) |
+| Acknowledge pressed -> the re-read painted (history says so) (`ackReread`; two round trips) | context | 384 (382, 393) |
+| Layout shift, press on the list until the monitor has drawn, every entry (`cls.all`) | 0.05 | 0.0023 (0.0023, 0.0023) |

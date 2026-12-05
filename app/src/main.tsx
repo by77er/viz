@@ -1,6 +1,8 @@
+// First, before any module makes a number format (lib/numberFormats.ts).
+import './lib/shareNumberFormats'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { installScrollKeeper } from './lib/scrollKeeper'
 import { router } from './router'
@@ -11,12 +13,25 @@ import { ThemeProvider } from './shell/theme'
 import '../../design-system/dist/viz.css'
 import './app.css'
 
+// A query's answer reaches the components that read it at the end of the task that resolved it, not in a task of its own after
+// it (react-query's default, `setTimeout(0)`): a task posted after the answer could run after a frame, and the chart it draws would
+// wait for the frame after that (review round 4, M-B1: a monitor's chart painted after its answer). Updates are still batched
+// within the task.
+notifyManager.setScheduler(queueMicrotask)
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 })
 
 // Before the app draws: a reload is put back where the page was scrolled to, in the frame its layout is drawn.
 installScrollKeeper()
+
+// The first number format a document makes costs about 50 ms at 4x CPU (the browser loads its number data), and the first is
+// otherwise made by the first chart drawn: profiled as most of a monitor's chart paint and of a dashboard's first chart (the third
+// design review, M-B1 and D-B2). Made here when the page is first idle instead, before any answer can arrive. It draws nothing.
+const warmNumbers = () => void new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(1.5)
+if ('requestIdleCallback' in window) requestIdleCallback(warmNumbers, { timeout: 1000 })
+else setTimeout(warmNumbers, 0)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

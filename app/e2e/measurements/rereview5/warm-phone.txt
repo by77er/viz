@@ -1,0 +1,13 @@
+monitors, phone 400 x 800, touch, coarse pointer, 12 runs (12 counted), measured here 2026-12-05T06:10:52.897Z to 2026-12-05T06:11:38.001Z
+cores 4, calibration 311 ms, 1-minute load 1.26 to 1.72 (median 1.47), 0 of 24 samples above 4: judged
+
+| What | Limit | p75 (median, worst) |
+|---|---|---|
+| List -> monitor: its page (name, state line, waiting region) painted (`viewChange`) | 100 ms | 136 (112, 184) |
+| That press, Interaction to Next Paint (`viewInp`) | 200 ms | 136 (112, 184) |
+| The chart: query body arrived -> painted (`firstPaint`) | 100 ms | 15 (14, 16) |
+| Acknowledge pressed -> busy painted (`ackPressed`) | 100 ms | 40 (34, 52) |
+| That press, Interaction to Next Paint (`ackInp`) | 200 ms | 40 (32, 48) |
+| Acknowledge pressed -> "Acknowledged by you at …" painted (`ackShown`; one round trip at 165 ms) | context | 234 (226, 249) |
+| Acknowledge pressed -> the re-read painted (history says so) (`ackReread`; two round trips) | context | 400 (396, 414) |
+| Layout shift, press on the list until the monitor has drawn, every entry (`cls.all`) | 0.05 | 0.0000 (0.0000, 0.0000) |

@@ -1,0 +1,41 @@
+Mutants of the dashboards views, round 4 (e2e/mutants-dashboards.cjs, SET=r4), applied to a copy in the session's scratch area,
+one mutant per run (ONLY=…), each under the machine lock, each unit run with a module cache of its own. 2026-12-05 02:10 to 02:30 UTC.
+
+SURVIVED  [D-B3] a chart coming into view waits for the viewport's observer (no draw in the frame's scroll steps)
+            checks run: e2e/dashboards.cjs (jump); none failed
+            (run 1, 02:10. Cause: an idle period between the jump and its frame drew the chart by drawSoon's idle path. The check now holds
+            the page's idle callbacks until the jump's frame has been read; rerun at 02:29 below as d14: KILLED)
+SURVIVED  [D-B3] a chart within ten screens is not drawn in its answer's render (it waits for the observers, as in round 3)
+            checks run: e2e/dashboards.cjs (dashboard); none failed
+            (equivalent in effect: the layout effect's drawSoon asks drawNow too and draws a near chart in the same task, before the
+            frame; only a second render is added. Kept and reported. The property is held by d13, which changes drawNow itself: KILLED)
+KILLED    [D-B3] an answer arriving between a jump and its frame draws a chart that frame does not show before it
+            checks run: unit; caught by 1 (unit), e.g. unit: draws a near chart now while no scroll is owed; after a jump, only one in view until the frame shows the jump
+KILLED    [D-B3] "near" is one screen, not ten (a jump to the end finds the charts it brings into view undrawn)
+            checks run: unit; e2e/dashboards.cjs (dashboard); caught by 3 (unit and e2e), e.g. unit: is near up to ten screens above or below the window, and not beyond | unit: draws a near chart now while no scroll is owed; after a jump, only one in view until the frame shows the jump | e2e: [speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at
+            unit: caught it; e2e/dashboards.cjs (dashboard): caught it
+KILLED    [D-B3] a chart drawn far off screen is not laid out in its answer's task (the frame that brings it into view does it)
+            checks run: unit; caught by 1 (unit), e.g. unit: reads the size of what is inside a chart more than a screen below or above the window, and nothing of a chart near it
+KILLED    [D-B3] every chart drawn is laid out at once, a chart on screen included (a forced layout in every answer's task)
+            checks run: unit; caught by 1 (unit), e.g. unit: reads the size of what is inside a chart more than a screen below or above the window, and nothing of a chart near it
+KILLED    [D-M3] the series the dashboard already coloured are coloured first, the panel's largest after them (the round-3 rule)
+            checks run: unit; e2e/dashboards.cjs (dashboard); caught by 6 (unit and e2e), e.g. unit: a service keeps its slot in every panel, whichever panel is drawn first and however the panels rank it | unit: a pod is one identity in its CPU and its memory panel (the metric name is not part of it); a service and a pod do not co | e2e: the run stopped (page.waitForFunction: Timeout 30000ms exceeded.)
+            unit: caught it; e2e/dashboards.cjs (dashboard): caught it
+KILLED    [D-M3] a series does not keep the colour the dashboard gave its identity
+            checks run: unit; e2e/dashboards.cjs (dashboard); caught by 7 (unit and e2e), e.g. unit: a service keeps its slot in every panel, whichever panel is drawn first and however the panels rank it | unit: a pod is one identity in its CPU and its memory panel (the metric name is not part of it); a service and a pod do not co | e2e: [colour] a service has one colour in every panel of the dashboard, and a pod one in CPU and memory | e2e: [D-M3] no panel starts with a series in Other larger than a coloured one: the chart's note says it of none (Memory by pod included
+            unit: caught it; e2e/dashboards.cjs (dashboard): caught it
+KILLED    [n-d1] a panel's meta stays where its title ends when it wraps (not at the panel's right edge)
+            checks run: e2e/dashboards.cjs (dashboard); caught by 1 (e2e), e.g. e2e: [n-d1] every panel's "every 30 s · updated …" ends at its head's right edge, in the narrow stats too
+KILLED    [n-d3] the dashboard's text says "changed by" without when
+            checks run: e2e/dashboards.cjs (dashboard); caught by 1 (e2e), e.g. e2e: [text] the whole dashboard's text form is every panel's text form in page order, with the page's dates and revision words; the mod
+KILLED    [n-d3] an empty panel's text form says "in" a range
+            checks run: e2e/dashboards.cjs (panels); caught by 1 (e2e), e.g. e2e: [n-d3] an empty panel's text form says what the panel says ("from … to"); [n-d2] the dashboard's text counts a heatmap's buckets, 
+KILLED    [n-d2] a heatmap's text form counts series in its bounds' unit
+            checks run: e2e/dashboards.cjs (panels); caught by 1 (e2e), e.g. e2e: [n-d3] an empty panel's text form says what the panel says ("from … to"); [n-d2] the dashboard's text counts a heatmap's buckets, 
+KILLED    [D-B3] an answer whose chart is near but not in view does not draw it (only a chart in view is drawn in its answer's task)
+            checks run: unit; e2e/dashboards.cjs (dashboard); caught by 2 (unit and e2e), e.g. unit: draws a near chart now while no scroll is owed; after a jump, only one in view until the frame shows the jump | e2e: [speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at
+            unit: caught it; e2e/dashboards.cjs (dashboard): caught it
+KILLED    [D-B3] a chart coming into view waits for the viewport's observer (no draw in the frame's scroll steps)
+            checks run: e2e/dashboards.cjs (jump); caught by 1 (e2e), e.g. e2e: [D-B3] a chart answered while off screen and still waiting to be drawn is drawn in the frame a jump brings it into view (before th
+
+14 runs of 13 mutants (d1 twice: before and after the check was given teeth). Final: 12 of 13 killed; 1 survived (d2, equivalent in effect); 0 not applied.
