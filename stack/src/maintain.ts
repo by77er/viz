@@ -1,5 +1,6 @@
 import type { Engine } from '../../contracts/engine'
 import { type LedgerTable, METRIC_TABLES, TENANT_ID } from '../../contracts/ledger'
+import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest } from '../../contracts/maintenance'
 import { type CompactPolicy, type CompactRun, compactTenant } from '../../compact/src/compact'
 import type { FlushResult } from '../../flush/src/flush'
 import { DEFAULT_DELETE_GRACE_MS, DEFAULT_ORPHAN_GRACE_MS, type ExpireResult, type JanitorEnv, type OrphanResult, type PublisherGate, type PurgeResult, expireTenant, purgeTenant, sweepOrphans } from '../../janitor/src/janitor'
@@ -37,17 +38,14 @@ import { NUDGE_TIMEOUT_MS, nudge } from '../../publisher/src/nudge'
  */
 
 /**
- * A maintenance message (format `queue.maint`, src/formats.ts). `v` absent means 1; a
- * consumer that meets another version retries the message (contracts/COMPATIBILITY.md §3.2).
+ * A maintenance message (format `queue.maint`, src/formats.ts): `contracts/maintenance.ts`, which
+ * also lists its producers (flush, the cron, and since D89 control after a retention change). `v`
+ * absent means 1; a consumer that meets another version retries the message
+ * (contracts/COMPATIBILITY.md §3.2).
  */
-export interface MaintMessage {
-  v?: number
-  tenant: string
-  /** Sent after a flush: new objects exist, so the orphan sweep is needed again. */
-  wrote?: boolean
-}
+export type MaintMessage = MaintenanceRequest
 
-export const MAINT_MESSAGE_VERSION = 1
+export const MAINT_MESSAGE_VERSION = MAINTENANCE_REQUEST_VERSION
 
 /** The cell's publisher as maintenance uses it: nudged at the end of a run (D34), asked before deletion (janitor). */
 export interface MaintPublisherNamespace {
