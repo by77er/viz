@@ -22,7 +22,8 @@
  * Test hooks (`GET /__mock/keys?…`, not control's): `seed=<n>` adds n keys of varied scopes and
  * states, `reset=1` drops every key created or seeded, `fail=<kind>&count=<n>&op=list|write`
  * makes the next n requests of that kind fail (`gateway`: deploy/gateway's 502 when control does
- * not answer; `busy`: control's 503 schema-too-new with Retry-After; `lost`: the write is done and
+ * not answer; `busy`: control's 503 schema-too-new with Retry-After; `refused`: a 409, a refusal the
+ * page can be sure of; `lost`: the write is done and
  * then answered with the gateway's 502, as when control commits and its answer is lost),
  * `disable=<name>` disables a key behind the page's back (as another admin would), `drop=<name>`
  * deletes one so, `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
@@ -327,6 +328,8 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (lost) failure.left--
     else if (failure.left > 0 && (failure.op === '' || failure.op === (write ? 'write' : 'list'))) {
       failure.left--
+      // A sure refusal (4xx) that control could give for any write: the key was changed by another admin while this was asked.
+      if (failure.kind === 'refused') return answer(problem(409, 'key-changed', 'Conflict', 'The key was changed by another request while this one was handled.', 'Read the key again, then retry.'))
       if (failure.kind === 'busy') return answer(problem(503, 'schema-too-new', 'Unavailable', "This tenant's data was last written by a newer release of the service (storage version 9; this release knows up to 8). Nothing was changed.", 'Retry after the number of seconds in Retry-After. A deployment is in progress or was rolled back.', {}, { 'Retry-After': '30' }))
       return answer({ status: 502, body: { status: 'error', errorType: 'unavailable', error: 'control did not answer; retry' }, headers: { 'Retry-After': '1' } })
     }

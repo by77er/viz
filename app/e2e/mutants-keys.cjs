@@ -23,23 +23,47 @@ const K = 'src/keys/KeysSection.tsx'
 const MUTANTS = [
   // The secret never in a URL, storage or the DOM after the dialog closes.
   { name: 'secret-in-storage', property: 'The secret never in storage', edits: [[K, '  const k = issued.key\n', "  const k = issued.key\n  try { sessionStorage.setItem('viz.keys.last', issued.secret) } catch {}\n"]], checks: ['e2e:create'] },
-  { name: 'secret-in-url', property: 'The secret never in a URL', edits: [[K, 'disabled={!saved} onClick={onDone}', "disabled={!saved} onClick={() => { history.replaceState(history.state, '', `${location.pathname}?made=${issued.secret}`); onDone() }}"]], checks: ['e2e:create'] },
-  { name: 'secret-left-in-dom', property: 'The secret gone from the DOM after the dialog closes', edits: [[K, "setDialog({ kind: 'secret', issued, origin: 'create', ownNow: false })", "setDialog({ kind: 'secret', issued, origin: 'create', ownNow: false })\n            document.body.dataset.made = issued.secret"]], checks: ['e2e:create'] },
+  { name: 'secret-in-url', property: 'The secret never in a URL', edits: [[K, 'onClick={() => finish(false)} data-testid="secret-done"', "onClick={() => { history.replaceState(history.state, '', `${location.pathname}?made=${issued.secret}`); finish(false) }} data-testid=\"secret-done\""]], checks: ['e2e:create'] },
+  { name: 'secret-left-in-dom', property: 'The secret gone from the DOM after the dialog closes', edits: [[K, "setDialog({ kind: 'secret', issued, origin: 'create', own: false })", "setDialog({ kind: 'secret', issued, origin: 'create', own: false })\n            document.body.dataset.made = issued.secret"]], checks: ['e2e:create'] },
   { name: 'secret-unmasked', property: 'The secret opens masked', edits: [['src/keys/model.ts', 'export const masked = (secret: string) => `viz_••••${secret.slice(-4)}`', 'export const masked = (secret: string) => secret']], checks: ['unit:src/keys/model.test.ts', 'e2e:create'] },
+  // The secret dialog cannot be lost (review d83-keys M-1, design review M2).
+  { name: 'secret-not-reopened', property: 'The secret dialog survives a second Escape', edits: [[K, 'if (state.current.locked || !state.current.onDismiss) d.showModal()', 'if (false) d.showModal()']], checks: ['e2e:escape'] },
+  { name: 'escape-not-refused-at-key', property: 'Escape is refused at the key, so the browser never closes the dialog', edits: [[K, "if (e.key === 'Escape' && state.current.locked) e.preventDefault()", 'void e']], checks: ['e2e:escape'] },
+  { name: 'secret-escape-closes', property: 'The secret dialog survives Escape', edits: [[K, "if (e.key === 'Escape' && state.current.locked) e.preventDefault()", 'void e'], [K, '        e.preventDefault()\n        if (!state.current.locked)', '        if (!state.current.locked)'], [K, 'if (state.current.locked || !state.current.onDismiss) d.showModal()', 'if (false) d.showModal()']], checks: ['e2e:escape'] },
+  { name: 'back-not-blocked', property: 'Back and reload do not lose the secret', edits: [[K, "    disabled: dialog?.kind !== 'secret',", '    disabled: true,']], checks: ['e2e:leave'] },
+  { name: 'unsaved-not-kept', property: 'A reload leaves the row saying its secret was not confirmed saved', edits: [[K, '      writeUnsaved(next)\n      return next', '      return next']], checks: ['e2e:leave'] },
+  { name: 'own-rotation-keeps-old', property: 'Rotating this tab\'s key switches the tab to the new secret (m-7)', edits: [[K, 'if (dialog.own || useInTab) {', 'if (useInTab) {']], checks: ['e2e:own'] },
+  { name: 'own-delete-stays-signed-in', property: 'Deleting this tab\'s own key signs the tab out (m-7)', edits: [[K, "            if (thisTab(k)) {\n              setDialog(null)\n              signOut('left')\n              return\n            }\n", '']], checks: ['e2e:owndel'] },
+  { name: 'own-disable-stays-signed-in', property: 'Disabling this tab\'s own key signs the tab out (m-7)', edits: [[K, "            setDialog(null)\n            signOut('refused')\n", '            setDialog(null)\n']], checks: ['e2e:ownoff'] },
   // A delete never sent without the typed name.
   { name: 'delete-unguarded', property: 'A delete never sent without the typed name', edits: [[K, '    if (busy || !matches) return\n', '    if (busy) return\n'], [K, 'form={`${id}-f`} disabled={!matches} aria-busy', 'form={`${id}-f`} aria-busy']], checks: ['e2e:delete'] },
   { name: 'delete-sends-own-name', property: 'A delete never sent without the typed name (control\'s check made moot)', edits: [[K, '    if (busy || !matches) return\n', '    if (busy) return\n'], [K, 'form={`${id}-f`} disabled={!matches} aria-busy', 'form={`${id}-f`} aria-busy'], [K, 'deleteKey(client, k.id, typed)', 'deleteKey(client, k.id, k.name)']], checks: ['e2e:delete'] },
   // No write sent without admin.
   { name: 'manage-without-admin', property: 'No write sent without admin', edits: [[K, '  const manage = mayManage(identity)', '  const manage = identity ? true : mayManage(identity)']], checks: ['e2e:noadmin'] },
   { name: 'admin-not-read', property: 'No write sent without admin', edits: [['src/keys/model.ts', 'return identity ? identity.scopes.includes(ADMIN) : null', 'return identity ? true : null']], checks: ['unit:src/keys/model.test.ts', 'e2e:noadmin'] },
-  // A failed write changes nothing on screen.
-  { name: 'failed-write-optimistic', property: 'A failed write changes nothing on screen', edits: [[K, ".catch((e: Error) => setFailure({ keyName: k.name, verb: disabled ? 'disable' : 'enable', error: e, retry: () => toggle(k, disabled) }))", ".catch((e: Error) => { queryClient.setQueryData<KeyList>(queryKey, (d) => (d ? { ...d, items: d.items.map((x) => (x.id === k.id ? { ...x, disabled } : x)) } : d)); setFailure({ keyName: k.name, verb: disabled ? 'disable' : 'enable', error: e, retry: () => toggle(k, disabled) }) })"]], checks: ['e2e:failed'] },
-  { name: 'refusal-not-in-control-words', property: 'A refused write said in control\'s words', edits: [[K, '      {error.message}\n      {error instanceof ControlApiError && error.fix ? ` ${error.fix}` : \'\'} Nothing was changed.', "      Something went wrong. Nothing was changed."]], checks: ['e2e:refused'] },
-  // The last admin key: why, before the press.
-  { name: 'last-admin-offered', property: 'The last admin key cannot be removed, said before the press', edits: [['src/keys/model.ts', '  return !all.some((o) => o.id !== k.id && liveAdmin(o, nowMs))', '  return false && !all.some((o) => o.id !== k.id && liveAdmin(o, nowMs))']], checks: ['unit:src/keys/model.test.ts', 'e2e:list'] },
+  // What a failed or unanswered write says is what is true (review d83-keys m-1; design review M5, M7).
+  { name: 'refused-said-done', property: 'A refused write is said refused, not done', edits: [[K, "tone: 'failed', text: `Could not ${verb} “${k.name}”: ${ensure(said(e))} Nothing was changed.`", "tone: 'done', text: `${disabled ? 'Disabled' : 'Enabled'}.`"]], checks: ['e2e:failed'] },
+  { name: 'lost-said-unchanged', property: '"Nothing was changed" never said when the write may have committed', edits: [['src/api/keys.ts', 'return e instanceof PromApiError && e.status >= 400 && e.status < 500', 'return true']], checks: ['unit:src/api/keys.test.ts', 'e2e:lost'] },
+  { name: 'no-reread-after-failure', property: 'A failed write reads the list again, so the row and the note agree', edits: [[K, '        const now2 = await fresh()\n', '        const now2 = list.data\n']], checks: ['e2e:failed,refused'] },
+  { name: 'refusal-not-in-control-words', property: 'A refused write said in control\'s words', edits: [[K, 'const refusalText = (e: Error) => `${ensure(said(e))} Nothing was changed.`', "const refusalText = (e: Error) => (void e, 'Something went wrong. Nothing was changed.')"]], checks: ['e2e:refused'] },
+  // The last admin key (D84): why, before the press; no rotation that could lock the tenant out.
+  { name: 'last-admin-offered', property: 'The last admin key cannot be removed, said before the press', edits: [['src/keys/model.ts', '  return !all.some((o) => o.id !== k.id && lastingAdmin(o, nowMs))', '  return false && !all.some((o) => o.id !== k.id && lastingAdmin(o, nowMs))']], checks: ['unit:src/keys/model.test.ts', 'e2e:list'] },
+  { name: 'brief-admin-counts', property: 'An admin key ending within the hour does not count (D84)', edits: [['src/keys/model.ts', '(k.expiresAt === null || k.expiresAt > nowMs + ADMIN_MARGIN_MS)', '(k.expiresAt === null || k.expiresAt > nowMs)']], checks: ['unit:src/keys/model.test.ts'] },
+  { name: 'last-admin-end-now', property: 'No "end it now" for the last admin key or this tab\'s key (D84)', edits: [['src/keys/model.ts', 'return guarded ? OVERLAP.filter((x) => x.seconds >= LAST_ADMIN_MIN_OVERLAP_S) : OVERLAP', 'return (void guarded, OVERLAP)']], checks: ['unit:src/keys/model.test.ts', 'e2e:rotate,own'] },
+  { name: 'default-end-now', property: 'A rotation defaults to a day of overlap (D84)', edits: [['src/keys/model.ts', "export const DEFAULT_OVERLAP = '24h'", "export const DEFAULT_OVERLAP = 'now'"]], checks: ['unit:src/keys/model.test.ts', 'e2e:rotate'] },
+  // Last use only when known (design review B1); focus after row actions (B2).
+  { name: 'used-never', property: 'Last data use never says "Never"', edits: [['src/keys/model.ts', "ago(k.lastUsedAt, nowMs, zone) : 'Not reported'", "ago(k.lastUsedAt, nowMs, zone) : 'Never'"]], checks: ['unit:src/keys/model.test.ts', 'e2e:list'] },
+  { name: 'focus-lost-after-toggle', property: 'Focus moves to the outcome of Disable or Enable', edits: [[K, "        setNote(doneNote(''))\n        focusWhenDrawn('[data-testid=key-note-action]')\n", "        setNote(doneNote(''))\n"]], checks: ['e2e:keyboard'] },
+  { name: 'focus-lost-after-delete', property: 'Focus moves to a neighbouring row after a delete', edits: [[K, "focusWhenDrawn(next ? actionsOf(next.id) : '[data-testid=new-key]')", 'void next']], checks: ['e2e:delete,keyboard'] },
 ]
 
-const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: APP, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env }, ...opts })
+// VIZ_LOCK: a lock file taken for each check and released between them (a shared machine: AGENTS.md).
+const LOCK = process.env.VIZ_LOCK
+const sh = (cmd, args, opts = {}) =>
+  LOCK
+    ? spawnSync('flock', ['-w', '3600', LOCK, cmd, ...args], { cwd: APP, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env }, ...opts })
+    : spawnSync(cmd, args, { cwd: APP, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env }, ...opts })
+let runs = 0
 
 function copy() {
   fs.rmSync(APP, { recursive: true, force: true })
@@ -61,7 +85,7 @@ function runChecks(checks) {
   for (const c of checks) {
     const [kind, what] = c.split(':')
     if (kind === 'unit') {
-      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', path.join(DIR, 'vitest-cache'), ...what.split(',')])
+      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', path.join(DIR, `vitest-cache-${process.pid}-${++runs}`), ...what.split(',')])
       const failedTests = [...(r.stdout + r.stderr).matchAll(/(?:×|FAIL)\s+([^\n]+)/g)].map((m) => m[1].trim()).slice(0, 3)
       out.push({ check: c, failed: r.status !== 0, detail: failedTests.join(' | ') || (r.status !== 0 ? (r.stdout + r.stderr).slice(-300) : '') })
     } else if (kind === 'e2e') {

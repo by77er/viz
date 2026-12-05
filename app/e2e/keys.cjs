@@ -377,7 +377,16 @@ async function main() {
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('grafana 02') && r.dataset.state === 'disabled'))
       check('Try again disables it, and the note says so', /^Disabled by this tab/.test((await noteOf(page, g2).textContent()).trim()))
-      // A sure refusal (4xx): "Nothing was changed" is said, in control's words. The key was deleted by another admin: it leaves the list.
+      // A sure refusal (4xx): said under the row in control's words with "Nothing was changed.", the row unchanged, Try again.
+      const r3 = await idOf(page, 'on-call phone 03')
+      await hook('fail=refused&op=write&count=1')
+      await menu(page, 'on-call phone 03')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+      await noteOf(page, r3).waitFor()
+      const refusedNote = (await noteOf(page, r3).textContent()).trim()
+      const r3state = await rowOf(page, 'on-call phone 03').getAttribute('data-state')
+      check('[failed] a disable refused (409): under its row, in control\'s words, "Nothing was changed.", the row still enabled, Try again', /^Could not disable “on-call phone 03”: The key was changed by another request while this one was handled\. .*Nothing was changed\./.test(refusedNote) && /Try again$/.test(refusedNote) && r3state === 'enabled', `${refusedNote} / ${r3state}`)
+      // The key was deleted by another admin: it leaves the list.
       await hook('drop=collector%2001')
       await menu(page, 'collector 01')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
