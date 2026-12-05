@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiKey } from '../api/keys'
 import { fixedZone } from '../lib/timeInput'
-import { ago, isLastAdmin, isThisTab, listText, masked, mayManage, SCOPE_INFO, stateWords, usedWords, when } from './model'
+import { ago, briefAdmins, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, listText, masked, mayManage, mayRotate, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
 
 const NOW = Date.UTC(2026, 11, 4, 14, 10)
 const UTC = fixedZone(0)
@@ -23,7 +23,7 @@ const key = (over: Partial<ApiKey> = {}): ApiKey => ({
   ...over,
 })
 
-describe('the last admin key (control guardLastAdmin)', () => {
+describe('the last admin key (control guardLastAdmin, D84)', () => {
   it('is the one enabled, unexpired admin key; another live admin key frees it', () => {
     const a = key()
     const reader = key({ id: 'k_r', name: 'grafana', scopes: ['read'] })
@@ -32,12 +32,29 @@ describe('the last admin key (control guardLastAdmin)', () => {
     const b = key({ id: 'k_b', name: 'second admin' })
     expect(isLastAdmin(a, [a, b], NOW)).toBe(false)
   })
-  it('a disabled or expired second admin key does not count; a disabled key is never the last', () => {
+  it('a disabled, expired, or soon-expiring second admin key does not count; a disabled or expired key is never the last', () => {
     const a = key()
     expect(isLastAdmin(a, [a, key({ id: 'k_b', disabled: true })], NOW)).toBe(true)
     expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW - 1 })], NOW)).toBe(true)
-    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 60_000 })], NOW)).toBe(false)
+    // Within the hour it does not count (review d83-keys, m-3); after it, it does.
+    const brief = key({ id: 'k_b', expiresAt: NOW + 6 * 60_000 })
+    expect(isLastAdmin(a, [a, brief], NOW)).toBe(true)
+    expect(briefAdmins(a, [a, brief], NOW).map((k) => k.id)).toEqual(['k_b'])
+    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 3_600_001 })], NOW)).toBe(false)
+    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 3_600_000 })], NOW)).toBe(true)
     expect(isLastAdmin(key({ disabled: true }), [key({ disabled: true })], NOW)).toBe(false)
+    expect(isLastAdmin(key({ expiresAt: NOW - 1, expired: true }), [key({ expiresAt: NOW - 1, expired: true })], NOW)).toBe(false)
+  })
+  it('rotation: a day by default; never "end it now" for a guarded key; not offered for an expired key', () => {
+    expect(DEFAULT_OVERLAP).toBe('24h')
+    expect(OVERLAP.find((x) => x.id === DEFAULT_OVERLAP)!.seconds).toBe(86_400)
+    expect(overlapChoices(true).map((x) => x.id)).toEqual(['1h', '24h', '7d'])
+    expect(overlapChoices(true).every((x) => x.seconds >= 3600)).toBe(true)
+    expect(overlapChoices(false).map((x) => x.id)).toEqual(['1h', '24h', '7d', 'now'])
+    expect(mayRotate(key(), NOW)).toBe(true)
+    expect(mayRotate(key({ disabled: true }), NOW)).toBe(true)
+    expect(mayRotate(key({ expiresAt: NOW - 1 }), NOW)).toBe(false)
+    expect(mayRotate(key({ expired: true }), NOW)).toBe(false)
   })
 })
 
@@ -49,20 +66,26 @@ describe('words', () => {
     expect(stateWords(key({ disabled: true, expiresAt: NOW - 1 }), NOW, UTC)).toEqual({ state: 'disabled', words: 'Disabled' })
     expect(stateWords(key({ expiresAt: Date.UTC(2026, 11, 3, 8, 0), expired: true }), NOW, UTC)).toEqual({ state: 'expired', words: 'Expired 3 Dec 08:00' })
   })
-  it('ages as the system writes them; last use unknown until control reports it', () => {
+  it('ages as the system writes them; no reported use is "Not reported", never "Never" (design review B1)', () => {
     expect(ago(NOW - 2000, NOW)).toBe('just now')
     expect(ago(NOW - 12_000, NOW)).toBe('12 s ago')
     expect(ago(NOW - 14 * 60_000, NOW)).toBe('14 min ago')
     expect(ago(NOW - 3 * 3_600_000, NOW)).toBe('3 h ago')
     expect(ago(Date.UTC(2026, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 09:30')
-    expect(usedWords(key(), false, NOW)).toBe('Not reported')
-    expect(usedWords(key(), true, NOW)).toBe('Never')
+    expect(usedWords(key(), NOW)).toBe('Not reported')
+    expect(usedWords(key({ lastUsedAt: NOW - 60_000 }), NOW)).toBe('1 min ago')
     expect(when(Date.UTC(2025, 10, 17, 9, 30), NOW, UTC)).toBe('17 Nov 2025 09:30')
   })
   it('a secret is masked to "viz_" and its last four characters', () => {
     const secret = 'viz_AbCdEfGhIjKlMnOp_0123456789abcdefghij0123456789ABCDEFGH4f2a'
     expect(masked(secret)).toBe('viz_••••4f2a')
     expect(masked(secret)).not.toContain('AbCd')
+  })
+  it('what a key can do, in words (design review M1)', () => {
+    expect(canWords(['read', 'admin'])).toBe('Read metrics, Manage this tenant')
+    expect(canWords(['dashboards:apply', 'write'])).toBe('Send data, Change dashboards')
+    expect(canWords(['future:scope'])).toBe('future:scope')
+    expect(canWords([])).toBe('Nothing')
   })
   it('every scope control knows has words', () => {
     expect(SCOPE_INFO.map((s) => s.scope).sort()).toEqual(['admin', 'dashboards:apply', 'dashboards:read', 'dashboards:write', 'monitors:ack', 'monitors:read', 'monitors:write', 'read', 'write'])
@@ -86,9 +109,11 @@ describe('who', () => {
 describe('the text form', () => {
   it('says what the table says, and which key is the last admin key', () => {
     const a = key()
-    const t = listText([a, key({ id: 'k_r', name: 'grafana', scopes: ['read'], prefix: 'viz_R', disabled: true })], 'acme', false, NOW, (k) => k.id === 'k_a', UTC)
-    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. The API does not report when keys were last used yet.')
-    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: admin (manage this tenant), read (read metrics). Enabled. Created 1 Dec 09:00 by first admin key. Last used: not reported. It is the last enabled admin key")
-    expect(t).toContain('grafana (viz_R): a key. Can: read (read metrics). Disabled.')
+    const r = key({ id: 'k_r', name: 'grafana', scopes: ['read'], prefix: 'viz_R', disabled: true, createdBy: { subject: 'key:k_a', kind: 'key', name: 'owner' } })
+    const t = listText([a, r], 'acme', NOW, (k) => k.id === 'k_a', (s) => s === 'key:k_a', UTC)
+    expect(t.split('\n')[0]).toBe('2 keys in acme, oldest first. Last data use is what the data path reports; use of this page and the rest of the control API is not reported.')
+    expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read metrics (read). Enabled. Created 1 Dec 09:00 by first admin key. Last data use: not reported. It is the last admin key")
+    // As the table says it (design review m7): made by this tab's key.
+    expect(t).toContain("grafana (viz_R): a key. Can: read metrics (read). Disabled. Created 1 Dec 09:00 by this tab's key.")
   })
 })

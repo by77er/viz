@@ -38,8 +38,13 @@ export interface ApiKey {
 }
 export interface KeyList {
   items: ApiKey[]
-  /** Whether control reports use at all (until the data path calls `recordUsage`, every key's is null). */
-  usageKnown: boolean
+  /**
+   * Where control's `lastUsedAt` comes from (its `usage`: `{ source, resolution }`), or null when the
+   * answer does not say. The source is the data path's report (`Tenant.recordUsage`): use of the
+   * control API itself, this page included, is not counted, so a null `lastUsedAt` is "not
+   * reported", never "never used" (design review B1).
+   */
+  usage: { source: string; resolution: string } | null
 }
 export interface Issued {
   key: ApiKey
@@ -95,8 +100,8 @@ function refusal(status: number, statusText: string, body: unknown, retryAfterMs
     if (typeof p.field === 'string') (e as ControlApiError & { field?: string }).field = p.field
     return e
   }
-  // deploy/gateway's own answer when control does not answer (502 unavailable, a Prometheus-style envelope).
-  if (typeof p.error === 'string') return new PromApiError('unavailable', p.error, status, retryAfterMs)
+  // deploy/gateway's own answer when control does not answer (502 unavailable, a Prometheus-style envelope): said from the reader's side.
+  if (typeof p.error === 'string') return new PromApiError('unavailable', 'The keys service did not answer.', status, retryAfterMs)
   return new PromApiError('http', `HTTP ${status} ${statusText}`.trim(), status, retryAfterMs)
 }
 
@@ -114,7 +119,7 @@ async function call(client: PromClient, method: 'GET' | 'POST' | 'DELETE', path:
 export async function listKeys(client: PromClient, opts?: RequestOptions): Promise<KeyList> {
   const items: ApiKey[] = []
   let cursor: string | null = null
-  let usageKnown = false
+  let usage: KeyList['usage'] = null
   for (let page = 0; page < 20; page++) {
     const v = await call(client, 'GET', `${KEYS_PATH}?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, undefined, 200, opts)
     if (!Array.isArray(v.items)) throw new PromApiError('parse', 'The answer is not a list of keys', 200)
@@ -122,12 +127,13 @@ export async function listKeys(client: PromClient, opts?: RequestOptions): Promi
       const k = readKey(raw)
       if (!k) throw new PromApiError('parse', 'The answer is not a list of keys', 200)
       items.push(k)
-      if (k.lastUsedAt !== null) usageKnown = true
     }
+    const u = v.usage as { source?: unknown; resolution?: unknown } | null | undefined
+    if (u && typeof u.source === 'string') usage = { source: u.source, resolution: typeof u.resolution === 'string' ? u.resolution : '' }
     cursor = typeof v.next === 'string' ? v.next : null
     if (!cursor) break
   }
-  return { items, usageKnown }
+  return { items, usage }
 }
 
 function issued(v: Record<string, unknown>): Issued {
@@ -155,4 +161,13 @@ export async function rotateKey(client: PromClient, id: string, overlapSeconds: 
 /** Deletes a key. `confirmName` is what the person typed; control refuses it unless it is the key's exact name. */
 export async function deleteKey(client: PromClient, id: string, confirmName: string, opts?: RequestOptions): Promise<void> {
   await call(client, 'DELETE', `${KEYS_PATH}/${encodeURIComponent(id)}`, { confirmName }, 200, opts)
+}
+
+/**
+ * Whether a failed write is known not to have happened: control answered and refused it (4xx). A
+ * network error, a timeout, the gateway's 502 or any 5xx says nothing about whether control
+ * committed it (review d83-keys, m-1): then the list is read again and the page says what is true.
+ */
+export function refusedForSure(e: unknown): boolean {
+  return e instanceof PromApiError && e.status >= 400 && e.status < 500
 }

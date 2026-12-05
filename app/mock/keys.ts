@@ -14,15 +14,20 @@
  * Statuses, problem codes and words are control's, in its order of checks: the route (404, 405),
  * the key (401), a tenant in the query or body (400), the body (415, 400 bad-json), the scope
  * (403 missing-scope: these routes need `admin`), then the operation's own (422 invalid with its
- * field, 404 not-found, 409 name-taken, too-many-keys, last-admin-key). `e2e/contract.cjs` sends
- * the same requests to control on the local stack and compares the answers.
+ * field, 404 not-found, 409 name-taken, too-many-keys, last-admin-key, key-expired; D84's rule:
+ * another admin key counts only if it lasts another hour, and the last usable admin key rotates
+ * only with an hour's overlap). `e2e/contract.cjs` sends the same requests to control on the local
+ * stack and compares the answers.
  *
  * Test hooks (`GET /__mock/keys?…`, not control's): `seed=<n>` adds n keys of varied scopes and
  * states, `reset=1` drops every key created or seeded, `fail=<kind>&count=<n>&op=list|write`
  * makes the next n requests of that kind fail (`gateway`: deploy/gateway's 502 when control does
- * not answer; `busy`: control's 503 schema-too-new with Retry-After), `disable=<name>` disables a
- * key behind the page's back (as another admin would), `drop=<name>` deletes one so, `delay=<ms>`
- * delays every keys answer.
+ * not answer; `busy`: control's 503 schema-too-new with Retry-After; `lost`: the write is done and
+ * then answered with the gateway's 502, as when control commits and its answer is lost),
+ * `disable=<name>` disables a key behind the page's back (as another admin would), `drop=<name>`
+ * deletes one so, `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
+ * there and makes every id and secret it mints from then on (until `reset=1`, which starts the
+ * sequence again) follow one fixed sequence, so that images of the same state show the same keys.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { MockResponse } from './handler'
@@ -66,7 +71,17 @@ export interface MockKey {
 }
 
 const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-const randomId = (n: number): string => [...randomBytes(n)].map((b) => B62[b % 62]).join('')
+/** A fixed sequence of bytes (the `fixed` hook): sha256 of a counter. */
+function sequence(): (n: number) => Buffer {
+  let i = 0
+  return (n) => {
+    const out: Buffer[] = []
+    for (let got = 0; got < n; got += 32) out.push(createHash('sha256').update(`viz-mock-keys-${i++}`).digest())
+    return Buffer.concat(out).subarray(0, n)
+  }
+}
+const ADMIN_MARGIN_MS = 3_600_000
+const LAST_ADMIN_MIN_OVERLAP_S = 3600
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString())
 
 const problem = (status: number, code: string, title: string, detail: string, fix: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}): MockResponse => ({
@@ -90,8 +105,12 @@ export interface SeedKey {
 }
 
 /** The keys of the mock's one tenant. `now` is milliseconds. */
-export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]; now?: () => number }) {
+export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: SeedKey[]; now?: () => number }) {
   const keys = new Map<string, MockKey>()
+  let fixedAt: number | null = null
+  let bytes: ((n: number) => Buffer) | null = null
+  const now = () => fixedAt ?? clock()
+  const randomId = (n: number): string => [...(bytes ? bytes(n) : randomBytes(n))].map((b) => B62[b % 62]).join('')
   let failure: { kind: string; op: string; left: number } = { kind: '', op: '', left: 0 }
   let delayMs = 0
   const FIRST: Actor = { subject: 'key:k_mockfirstadminkey000000', kind: 'key', name: 'first admin key' }
@@ -157,11 +176,25 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
     return body as Record<string, unknown>
   }
 
+  /** D84: a usable admin key (admin, enabled, not expired), and whether another admin key lasts another hour. */
+  const usableAdmin = (k: MockKey) => k.scopes.includes('admin') && !k.disabled && (k.expiresAt === null || k.expiresAt > now())
+  const lasting = (k: MockKey) => [...keys.values()].some((o) => o.id !== k.id && !o.disabled && (o.expiresAt === null || o.expiresAt > now() + ADMIN_MARGIN_MS) && o.scopes.includes('admin'))
   function guardLastAdmin(k: MockKey, verb: string): void {
-    if (!k.scopes.includes('admin') || k.disabled) return
-    const t = now()
-    const others = [...keys.values()].filter((o) => o.id !== k.id && !o.disabled && (o.expiresAt === null || o.expiresAt > t) && o.scopes.includes('admin'))
-    if (others.length === 0) throw new Refusal(problem(409, 'last-admin-key', 'Conflict', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards.`, 'Create another admin key first, then retry.'))
+    if (!usableAdmin(k) || lasting(k)) return
+    throw new Refusal(problem(409, 'last-admin-key', 'Conflict', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`, 'Create another admin key first, then retry.'))
+  }
+  function guardLastAdminRotation(k: MockKey, overlap: number): void {
+    if (overlap >= LAST_ADMIN_MIN_OVERLAP_S || !usableAdmin(k) || lasting(k)) return
+    throw new Refusal(
+      problem(
+        409,
+        'last-admin-key',
+        'Conflict',
+        `Cannot rotate the last enabled key with the admin scope with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`,
+        `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or create another admin key first.`,
+        { field: 'overlapSeconds' },
+      ),
+    )
   }
   function guardGrant(k: MockKey, verb: string): void {
     if (!k.name.startsWith('oauth:')) return
@@ -247,6 +280,10 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
     }
     const k = load(id)
     guardGrant(k, 'rotated')
+    if (k.expiresAt !== null && k.expiresAt <= now()) {
+      throw new Refusal(problem(409, 'key-expired', 'Conflict', `The key "${k.name}" expired at ${iso(k.expiresAt)}; a new secret for it would not work.`, 'Create a new key instead, and delete this one.'))
+    }
+    guardLastAdminRotation(k, overlap)
     const t = now()
     const keyId = randomId(16)
     const token = `viz_${keyId}_${randomId(40)}`
@@ -286,7 +323,9 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
     const allow = !id ? ['GET', 'POST'] : verb ? ['POST'] : ['GET', 'DELETE']
     if (!allow.includes(method)) return answer(problem(405, 'method-not-allowed', 'Method not allowed', `${method} is not supported here.`, `Use one of: ${allow.join(', ')}.`, {}, { Allow: allow.join(', ') }))
     const write = method !== 'GET'
-    if (failure.left > 0 && (failure.op === '' || failure.op === (write ? 'write' : 'list'))) {
+    const lost = failure.kind === 'lost' && failure.left > 0 && write && (failure.op === '' || failure.op === 'write')
+    if (lost) failure.left--
+    else if (failure.left > 0 && (failure.op === '' || failure.op === (write ? 'write' : 'list'))) {
       failure.left--
       if (failure.kind === 'busy') return answer(problem(503, 'schema-too-new', 'Unavailable', "This tenant's data was last written by a newer release of the service (storage version 9; this release knows up to 8). Nothing was changed.", 'Retry after the number of seconds in Retry-After. A deployment is in progress or was rolled back.', {}, { 'Retry-After': '30' }))
       return answer({ status: 502, body: { status: 'error', errorType: 'unavailable', error: 'control did not answer; retry' }, headers: { 'Retry-After': '1' } })
@@ -312,6 +351,18 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
       return answer(problem(403, 'missing-scope', 'Not allowed', 'This needs one of the scopes: admin.', `Use a key that has one of: admin. This key has: ${caller.scopes.join(', ') || 'none'}.`, { required: ['admin'] }))
     }
     const actor: Actor = { subject: `key:${caller.id}`, kind: caller.kind, name: caller.name }
+    // `lost`: whatever control did, the page hears only the gateway's 502.
+    if (lost) {
+      try {
+        if (!id) create(body, actor)
+        else if (verb === 'disable' || verb === 'enable') setDisabled(id, body, verb === 'disable')
+        else if (verb === 'rotate') rotate(id, body)
+        else if (method === 'DELETE') remove(id, body, u)
+      } catch (e) {
+        if (!(e instanceof Refusal)) throw e
+      }
+      return answer({ status: 502, body: { status: 'error', errorType: 'unavailable', error: 'control did not answer; retry' }, headers: { 'Retry-After': '1' } })
+    }
     try {
       if (!id) return answer(method === 'GET' ? list(u) : create(body, actor))
       if (verb === 'disable' || verb === 'enable') return answer(setDisabled(id, body, verb === 'disable'))
@@ -332,6 +383,13 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
       seed()
       failure = { kind: '', op: '', left: 0 }
       delayMs = 0
+      fixedAt = null
+      bytes = null
+    }
+    const fixed = p.get('fixed')
+    if (fixed !== null) {
+      fixedAt = Number(fixed)
+      bytes = sequence()
     }
     const n = Number(p.get('seed') ?? 0)
     if (n > 0) {
@@ -345,20 +403,26 @@ export function createKeys({ seeds, now = () => Date.now() }: { seeds: SeedKey[]
       ]
       for (let i = 0; i < n; i++) {
         const [stem, scopes, kind] = PATTERNS[i % PATTERNS.length]!
-        const keyId = randomId(16)
+        const name = `${stem} ${String(i + 1).padStart(2, '0')}`
+        // Ids and prefixes follow from the name, so the same seed shows the same keys in every image.
+        const h = createHash('sha256').update(`seed:${name}`).digest()
+        const keyId = [...h.subarray(0, 16)].map((b) => B62[b % 62]).join('')
+        const expiresAt = i % 7 === 3 ? t + 30 * DAY_MS : i % 11 === 5 ? t - DAY_MS : null
+        const usedAt = i % 4 === 0 ? null : t - (i % 13) * 60_000 - 4_000
         const k: MockKey = {
-          id: `k_${randomId(22)}`,
-          name: `${stem} ${String(i + 1).padStart(2, '0')}`,
+          id: `k_seed${[...h.subarray(16, 32)].map((b) => B62[b % 62]).join('')}`,
+          name,
           kind,
           scopes: [...scopes],
           keyId,
-          secrets: [{ keyId, token: `viz_${keyId}_${randomId(40)}`, validUntil: null }],
+          secrets: [{ keyId, token: `viz_${keyId}_${[...createHash('sha256').update(`secret:${name}`).digest()].map((b) => B62[b % 62]).join('')}`, validUntil: null }],
           createdAt: t - (n - i) * 3 * 3_600_000,
-          createdBy: { subject: 'key:k_mockowner', kind: 'key', name: 'owner' },
-          expiresAt: i % 7 === 3 ? t + 30 * DAY_MS : i % 11 === 5 ? t - DAY_MS : null,
+          createdBy: { subject: `key:k_mock${createHash('sha256').update('owner').digest('hex').slice(0, 18)}`, kind: 'key', name: 'owner' },
+          expiresAt,
           disabled: i % 9 === 4,
           rotatedAt: null,
-          lastUsedAt: i % 4 === 0 ? null : t - (i % 13) * 60_000 - 4_000,
+          // An expired key was last used before it expired (design review M9).
+          lastUsedAt: usedAt === null ? null : expiresAt !== null && expiresAt <= t ? expiresAt - 2 * 3_600_000 : usedAt,
           samples: i % 4 === 0 ? null : stem === 'collector' ? 5_760_000 + i * 1000 : 0,
         }
         keys.set(k.id, k)

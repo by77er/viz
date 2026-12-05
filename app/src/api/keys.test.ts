@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createMockApi, type MockOptions } from '../../mock/handler'
 import { ControlApiError, PromApiError, PromClient } from './client'
-import { createKey, deleteKey, fieldOf, listKeys, rotateKey, setKeyDisabled } from './keys'
+import { createKey, deleteKey, fieldOf, listKeys, refusedForSure, rotateKey, setKeyDisabled } from './keys'
 
 const OWNER = 'viz_OwnerOwnerOwner0_ownersecretownersecretownersecret0000'
 function viaMock(token: string, opts: MockOptions = { requireToken: 'viz_ReadReadReadRead0_readsecret', adminToken: OWNER }) {
@@ -20,6 +20,8 @@ describe('control\'s key routes, through the app\'s client', () => {
     const { client, f, api } = viaMock(OWNER)
     const before = await listKeys(client)
     expect(before.items.map((k) => [k.name, k.scopes])).toEqual([['owner', ['admin', 'read', 'dashboards:read', 'monitors:read', 'monitors:ack']], ['read key', ['read']]])
+    // Where last use comes from, as control says it (design review B1).
+    expect(before.usage).toEqual({ source: 'Tenant.recordUsage', resolution: '1h' })
     const made = await createKey(client, { name: 'grafana', scopes: ['read'], kind: 'key', expiresAt: null })
     expect(made.secret).toMatch(/^viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}$/)
     expect(made.key.prefix).toBe(made.secret.split('_').slice(0, 2).join('_'))
@@ -83,7 +85,32 @@ describe('control\'s key routes, through the app\'s client', () => {
     const g = await setKeyDisabled(client, 'k_x', true).catch((x) => x)
     expect(g).toBeInstanceOf(PromApiError)
     expect(g).not.toBeInstanceOf(ControlApiError)
-    expect(g).toMatchObject({ status: 502, message: 'control did not answer; retry', retryAfterMs: 1000 })
+    // Said from the reader's side (design review M5), and not a sure refusal: it may have been done (review d83-keys, m-1).
+    expect(g).toMatchObject({ status: 502, message: 'The keys service did not answer.', retryAfterMs: 1000 })
+    expect(refusedForSure(g)).toBe(false)
+    expect(refusedForSure(e)).toBe(true)
+    expect(refusedForSure(new PromApiError('network', 'Failed to fetch', 0))).toBe(false)
+  })
+
+  it('D84: the last admin key rotates only with an hour\'s overlap; an expired key does not rotate; a lost answer may hide a done write', async () => {
+    const { client, api } = viaMock(OWNER)
+    const owner = (await listKeys(client)).items.find((k) => k.name === 'owner')!
+    const now0 = await rotateKey(client, owner.id, 0).catch((x) => x)
+    expect(now0).toMatchObject({ status: 409, errorType: 'last-admin-key' })
+    expect(fieldOf(now0)).toBe('overlapSeconds')
+    expect(await rotateKey(client, owner.id, 60).catch((x) => x)).toMatchObject({ status: 409, errorType: 'last-admin-key' })
+    const ok = await rotateKey(client, owner.id, 3600)
+    expect(api.keys.resolve(OWNER)?.name).toBe('owner')
+    expect(api.keys.resolve(ok.secret)?.name).toBe('owner')
+    // A second admin key that expires within the hour does not free the owner key.
+    const brief = await createKey(viaMockWith(api, ok.secret), { name: 'brief', scopes: ['admin'], kind: 'key', expiresAt: Date.now() + 30 * 60_000 })
+    expect(await setKeyDisabled(viaMockWith(api, ok.secret), owner.id, true).catch((x) => x)).toMatchObject({ errorType: 'last-admin-key' })
+    // The gateway's 502 after control did the write (fail=lost): the key was made all the same.
+    api.handle('GET', '/__mock/keys?fail=lost&count=1&op=write')
+    const lost = await createKey(viaMockWith(api, ok.secret), { name: 'made anyway', scopes: ['read'], kind: 'key', expiresAt: null }).catch((x) => x)
+    expect(lost).toMatchObject({ status: 502 })
+    expect((await listKeys(viaMockWith(api, ok.secret))).items.map((k) => k.name)).toContain('made anyway')
+    void brief
   })
 })
 
