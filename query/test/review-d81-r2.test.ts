@@ -175,6 +175,21 @@ describe('review of D81 r2, N-2: past 64 engine sessions a query is refused retr
 })
 
 describe('review of D81 r2, N-2: the binding', () => {
+  it('a query whose engine instance is full of sessions it did not open is refused 503 with Retry-After, not 500', async () => {
+    const w = await four()
+    hooks.signalSpanWaveFiles = 1
+    const startNs = BigInt(T) * 1_000_000n
+    const op = { metrics: { query: '{ } | rate()', instant: false, startNs, endNs: startNs + 60_000_000_000n, stepNs: 60_000_000_000n, maxSpans: 1000, maxSeries: 100, maxPoints: 1000 } }
+    const others = Array.from({ length: 64 }, () => engine.tqSpansNew(op))
+    try {
+      const r = await search(w.a.key)
+      expect([r.status, r.headers.get('Retry-After'), (await r.text()).trim()]).toEqual([503, '1', 'engine: 64 span sessions are open in this instance; retry the query'])
+    } finally {
+      for (const h of others) engine.tqSpansFree(h)
+    }
+    expect(held()).toBe(NOTHING)
+  })
+
   it('a 65th session of a kind in one instance is refused (SessionsFull, retryable) and the 64 open ones still answer', () => {
     const e = createQueryEngine(wasm)
     const startNs = BigInt(T) * 1_000_000n
