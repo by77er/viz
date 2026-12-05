@@ -1292,15 +1292,19 @@ that happens, dispatch it again.
    node deploy/configure.mjs --ids-optional > /dev/null     # the manifest names the gateway
    node deploy/bootstrap.mjs --tenant <tenant-id>            # prints the owner key once
    ```
-   The key printed is the tenant's **owner key** (D83): `admin`, `read`, `dashboards:read`,
+   The key to keep is the tenant's **owner key** (D83): `admin`, `read`, `dashboards:read`,
    `monitors:read` and `monitors:ack`. It signs in to the web app, whose Settings page manages
    the tenant's keys, and it manages the tenant through `/api/v1/control/…`; it cannot send data
-   (edge requires `write` literally). Bootstrap makes it with the tenant's first key (`admin`
-   only, as `Tenant.provision` makes it), then deletes that first key, which is never shown;
-   what it could not do is said in its log (`lib/owner.mjs`). To also make a data key: add
-   `--smoke-key-file ./smoke.key` (a key named `smoke` with the `write` and `read` scopes,
-   written with mode 0600, never printed); other keys are made in Settings or with
-   `POST /api/v1/control/keys`.
+   (edge requires `write` literally). Bootstrap first prints the tenant's first key (`admin` only,
+   as `Tenant.provision` makes it) the moment it exists, then the owner key the moment it exists,
+   then deletes the first key: the last key printed is the one to keep, and the log ends by naming
+   it. Prefer `--key-file ./owner.key`: the file (new, mode 0600, never a link) holds the first key
+   and then the owner key, and nothing is printed. What could not be done is said in the log
+   (`lib/owner.mjs`). To also make a data key: add `--smoke-key-file ./smoke.key` (a key named
+   `smoke` with the `write` and `read` scopes, written to a new 0600 file, never printed); other
+   keys are made in Settings or with `POST /api/v1/control/keys`. If the run is interrupted, do
+   not rerun it blind: a rerun answers 409 for a tenant that has keys; the keys are in the key
+   file or the terminal of the interrupted run ("Known risks").
 4. **Optional `SMOKE_KEY`**: store that key as the repository secret `SMOKE_KEY` and delete
    the file. From then on every deploy writes and reads real samples (under
    `viz_smoke_samples{run=<uuid>}` of that tenant).
@@ -1323,14 +1327,37 @@ is stored. A version created while the secret existed would carry it, but it exp
 minutes regardless.
 
 The route's key is `provision`'s first key, which has the `admin` scope only and so cannot sign in
-to the web app (spike S16, S16-1). With it, `bootstrap.mjs` creates the key it hands over, `owner`
-(`admin`, `read`, `dashboards:read`, `monitors:read`, `monitors:ack`), deletes the first key with
-the owner key (`confirmName`), and prints the scopes `whoami` reports for the owner key (D83,
-`lib/owner.mjs`). The route's own answer still says `scopes: ["admin"]`, which is true of the
-first key: the gateway is not changed, because its code is part of the serving fingerprint the
-stage vouched for. A 401 while KV has not yet seen a new key is asked again for up to 90 s. If the
-owner key cannot be made, the first key is printed with a line that says it cannot sign in; if the
-first key cannot be deleted, the log says to delete it in Settings.
+to the web app (spike S16, S16-1). `bootstrap.mjs` hands it over at once (key file or stdout),
+because until the owner key exists it is the tenant's only key. Then it removes the one-time secret
+and checks it is gone (a failure there is reported after the keys are out, never instead of them).
+With the first key it creates the key it hands over, `owner` (`admin`, `read`, `dashboards:read`,
+`monitors:read`, `monitors:ack`), hands that over the moment control returns it (the key file is
+replaced by renaming a new 0600 file over it), deletes the first key with the owner key
+(`confirmName`), and prints the scopes `whoami` reports for the owner key, or "scopes not confirmed"
+when `whoami` does not answer (D83, `lib/owner.mjs`). The route's own answer still says
+`scopes: ["admin"]`, which is true of the first key: the gateway is not changed, because its code
+is part of the serving fingerprint the stage vouched for. A 401 while KV has not yet seen a new key
+is asked again for up to 90 s; every request gives up after 15 s. If the owner key cannot be made,
+the first key is the one to keep and the log says it cannot sign in (and, when the answer was lost
+rather than refused, that an `owner` key may exist whose secret nobody received); if the first key
+cannot be deleted, the log says to delete it in Settings. A `--key-file` or `--smoke-key-file` path
+that exists (a link included) is refused before anything is created (`lib/keyfile.mjs`).
+
+**Verification (D83, after its review, 2026-12-05, measured here).**
+`node --test test/owner.test.mjs test/bootstrap.test.mjs`: 21 of 21 pass (`owner.test.mjs` 11:
+lag, refusals, no answer, a timeout, a lost create or delete answer, whoami failing, no key id, a
+tenant mismatch, the hand-over order, and no note holds a key in any of them; `bootstrap.test.mjs`
+10: `bootstrap()` itself with wrangler, the secret API and the network replaced: the first key in
+the file before the owner key is asked for and the owner key in it before the delete, the stdout
+order, existing paths and links refused before anything is created, the 409 wording with and
+without an unanswered attempt, a secret left set reported after the keys are out, "scopes not
+confirmed", the first key kept when the owner key is not made, the smoke key file, the bootstrap
+request's timeout, and `lib/keyfile.mjs` against links and existing files). Against control's real
+`Tenant`: `gateway/test/owner.test.ts` (3). Mutants: `node scripts/mutants-bootstrap.mjs` in a
+copy of `deploy/` outside any work tree: **27 of 27 killed** (the review's 8, of which 3 survived
+before, and 19 for the hand-over order, timeouts, lost answers, wording and key files). The whole
+of `deploy/` after it, under the machine lock: `vitest run` (gateway) 374 of 374, `node --test
+test/*.test.mjs` 224 of 224, `tsc --noEmit` clean.
 
 ## The first release over the 2026-11-19 production
 
@@ -2815,6 +2842,20 @@ production").
   from a declaration a test holds to a few signatures.
 
 ## Known risks
+
+- **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
+  that has keys, and no other route makes a key without one. control refuses the actions that lead
+  there (disable, delete, or rotate with under an hour's overlap, of the last admin key that lasts
+  another hour), but an operator who loses the owner key, or a bootstrap run killed after the
+  first key was made and before it was written anywhere, leaves such a tenant. What to do: keep
+  `--key-file` on a disk that survives the run; after an interrupted run look in that file or the
+  terminal before rerunning; if no admin key is held, use another tenant id. There is no recovery
+  path in viz today (D84, "Alternatives").
+- **Bootstrap's window (D83).** Between the first key's creation and its hand-over there is one
+  request's answer and one write: a run killed in that instant loses the first key, and with it
+  the tenant (above). Between the owner key's creation and its hand-over there is none. If the
+  answer to the owner key's creation is lost, an `owner` key may exist that nobody holds; the log
+  says so, and it is deleted with the first key.
 
 - **The web app's serving rests on asset-layer behaviour seen only in local workerd** (D74): the
   405 for other methods, the redirects for paths that name a file another way, `_headers`

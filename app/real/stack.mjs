@@ -122,7 +122,7 @@ async function start() {
     keys[name] = r.json.secret
   }
   fs.writeFileSync(KEYS, JSON.stringify(keys, null, 2), { mode: 0o600 })
-  console.log(`stack: tenant ${TENANT} provisioned; keys admin (the owner key, D83: ${owner.scopes.join(', ')}), read, write, dash written to ${path.relative(APP, KEYS)} (not printed)`)
+  console.log(`stack: tenant ${TENANT} provisioned; keys admin (the owner key, D83: ${(owner.scopes ?? []).join(', ')}), read, write, dash written to ${path.relative(APP, KEYS)} (not printed)`)
 }
 
 function stop() {
