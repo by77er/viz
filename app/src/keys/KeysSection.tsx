@@ -63,8 +63,12 @@ export default function KeysSection() {
   )
 }
 
-/** How many rows the list's first frame holds: more than a 900 px window shows below the page's other sections. */
-const FIRST_ROWS = 20
+/**
+ * How many rows the list's first frame holds: more than a window shows below the page's other sections. A row is
+ * about 40 px tall in the wide table (20 fill a 900 px window) and four times that folded (under 1200 px: 8 fill an
+ * 800 px phone). Twenty folded rows in one frame took the phone's first paint past 100 ms ("Speed (keys)", round 2).
+ */
+const firstRows = () => (typeof window !== 'undefined' && window.innerWidth < 1200 ? 8 : 20)
 /** The scopes of a key for daily use: what the web app reads, without admin (review d83-keys, m-9). */
 const DAILY_SCOPES = ['read', 'dashboards:read', 'monitors:read', 'monitors:ack']
 /** Where the ids of keys whose secret was shown and not confirmed saved are kept (this tab only; never a secret). */
@@ -149,7 +153,7 @@ function KeysManager({ identity }: { identity: Identity }) {
   const keys = list.data?.items ?? []
   // A long list is painted a screen of rows first and the rest in the next frame (coarse first, refined in place): fifty
   // rows' style and layout in one frame took the answer's paint past 100 ms at 4x CPU ("Speed (keys)").
-  const [drawn, setDrawn] = useState(FIRST_ROWS)
+  const [drawn, setDrawn] = useState(firstRows)
   useEffect(() => {
     if (keys.length <= drawn) return
     const r = requestAnimationFrame(() => setDrawn(Number.POSITIVE_INFINITY))
@@ -266,11 +270,11 @@ function KeysManager({ identity }: { identity: Identity }) {
         if (refusedForSure(e)) {
           setNote({ keyId: k.id, tone: 'failed', text: `Could not ${verb} “${k.name}”: ${ensure(said(e))} Nothing was changed.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         } else if (after && after.disabled === disabled) {
-          setNote(doneNote(`The answer was lost (${ensure(e.message)}), but the list read again shows it done.`))
+          setNote(doneNote(`The answer was lost: ${ensure(e.message)} The list read again shows it done.`))
         } else if (after) {
-          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost (${ensure(e.message)}) The list read again shows “${k.name}” still ${disabled ? 'enabled' : 'disabled'}: nothing was changed.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
+          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} The list read again shows “${k.name}” still ${disabled ? 'enabled' : 'disabled'}: nothing was changed.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         } else {
-          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost (${ensure(e.message)}) and the list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Ask again', run: () => toggle(k, disabled) } })
+          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Ask again', run: () => toggle(k, disabled) } })
         }
         focusWhenDrawn('[data-testid=key-note-action]')
       })
@@ -506,11 +510,11 @@ function KeysManager({ identity }: { identity: Identity }) {
             if (after) {
               // Made, but its secret never reached this page: say so on its row.
               markUnsaved(after.id, true)
-              setNote({ keyId: after.id, tone: 'unknown', text: `The answer was lost (${ensure(e.message)}) “${name}” was made, but its secret never reached this page. Rotate it to get a secret, or delete it.` })
+              setNote({ keyId: after.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} “${name}” was made, but its secret never reached this page. Rotate it to get a secret, or delete it.` })
               close(actionsOf(after.id))
               return null
             }
-            return `The answer was lost (${ensure(e.message)}) The list read again has no key named “${name}”: nothing was made.`
+            return `The answer was lost: ${ensure(e.message)} The list read again has no key named “${name}”: nothing was made.`
           }}
         />
       )}
@@ -574,12 +578,12 @@ function KeysManager({ identity }: { identity: Identity }) {
               setNote({
                 keyId: after.id,
                 tone: 'unknown',
-                text: `The answer was lost (${ensure(e.message)}) “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
+                text: `The answer was lost: ${ensure(e.message)} “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
               })
               close()
               return null
             }
-            return after ? `The answer was lost (${ensure(e.message)}) The list read again shows the key not rotated: nothing was changed.` : `The answer was lost (${ensure(e.message)}) and the list could not be read again, so whether the key was rotated is not known.`
+            return after ? `The answer was lost: ${ensure(e.message)} The list read again shows the key not rotated: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was rotated is not known.`
           }}
           onRefused={() => reread()}
         />
@@ -605,7 +609,7 @@ function KeysManager({ identity }: { identity: Identity }) {
           onLost={async (e) => {
             const l = await fresh()
             if (l && !l.items.some((x) => x.id === dialog.key.id)) return 'gone'
-            return l ? `The answer was lost (${ensure(e.message)}) The list read again still has “${dialog.key.name}”: nothing was changed.` : `The answer was lost (${ensure(e.message)}) and the list could not be read again, so whether the key was deleted is not known.`
+            return l ? `The answer was lost: ${ensure(e.message)} The list read again still has “${dialog.key.name}”: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was deleted is not known.`
           }}
           onRefused={() => reread()}
         />
@@ -622,7 +626,7 @@ function KeysManager({ identity }: { identity: Identity }) {
             const l = await fresh()
             const after = l?.items.find((x) => x.id === dialog.key.id)
             if (l && (!after || after.disabled)) return 'done'
-            return l ? `The answer was lost (${ensure(e.message)}) The list read again shows the key still enabled: nothing was changed.` : `The answer was lost (${ensure(e.message)}) and the list could not be read again with this tab's key, so whether it was disabled is not known. If the next request is refused, it was.`
+            return l ? `The answer was lost: ${ensure(e.message)} The list read again shows the key still enabled: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again with this tab's key, so whether it was disabled is not known. If the next request is refused, it was.`
           }}
           onRefused={() => reread()}
         />
@@ -1146,7 +1150,7 @@ function SecretDialog({
                   if (refusedForSure(e)) return setDiscard({ busy: false, error: refusalText(e) })
                   const l = await fresh()
                   if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
-                  setDiscard({ busy: false, error: l ? `The answer was lost (${ensure(e.message)}) The key is still listed: nothing was changed.` : `The answer was lost (${ensure(e.message)}) and the list could not be read again, so whether the key was deleted is not known.` })
+                  setDiscard({ busy: false, error: l ? `The answer was lost: ${ensure(e.message)} The key is still listed: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was deleted is not known.` })
                 })
             }}
             data-testid="secret-discard"
