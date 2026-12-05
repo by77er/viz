@@ -289,6 +289,17 @@ describe('ingest byte rate (D85)', () => {
     expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'a2', bytes: 50 }], bytesPerSecond: 100, hold: false })).toMatchObject({ status: 'ok' })
   })
 
+  it('refuses at the allowance exactly: a grant of the whole allowance leaves room for nothing (re-check N3)', async () => {
+    const s = fresh()
+    await s.configure({ rateWindowMs: 10_000 })
+    // A grant does not drain: 1,000 bytes held against an allowance of 1,000 (100 B/s x 10 s) is
+    // exactly at the edge, whatever the time between the calls.
+    expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 600 }, { fingerprint: 'g2', bytes: 400 }], bytesPerSecond: 100 })).toMatchObject({ status: 'ok' })
+    const r = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'x', bytes: 1 }], bytesPerSecond: 100, hold: false })
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    expect(retry(r)).toBe(1)
+  })
+
   it('a rate refusal gives up no recorded payload (D82 N-2; review M-4, K6)', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000, tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
