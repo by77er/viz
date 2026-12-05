@@ -58,8 +58,8 @@ sessions, measured here); the waiver lapses on 2026-12-31 unless F1 is decided. 
 with the app needs a stage run of the same serving code (D74 point 6): stage S16 ran it before the
 merge (`spikes/s16-app-stage/`) with check 8 half made (the rollback to a version without the app
 was not run: the session's permission check refused the release without the app that it needed), so
-the evidence entry is incomplete and the first production release goes out on the owner's logged
-override, `app_without_stage_evidence`. Self-monitoring is proposed, not built.
+the evidence entry is incomplete and the first production release went out on the owner's logged
+override, `app_without_stage_evidence` (28 November); later releases deploy from their push to main. Self-monitoring is proposed, not built.
 
 ## 1. What viz is, and how it is deployed
 
