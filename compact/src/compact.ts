@@ -128,9 +128,13 @@ export const CPU_MS_PER_MIB: Readonly<Record<'metric' | SignalTable, number>> = 
  * larger, MODELLED from S18's second stage run (`spikes/s18-signals-write/README.md`, "Second run"),
  * measured on Cloudflare per maintenance invocation: spans' open-day merges cost up to 61 ms per
  * thousand input rows (up to 1.22 times the bytes price, at 14,200 rows a MiB), their closed-day
- * merges 28-32; trace_index up to 11.6. 0: not priced by rows (no measurement: metrics, logs).
+ * merges 28-32; trace_index up to 11.6. Logs (S19, `spikes/s19-signals-on/README.md`, measured on
+ * Cloudflare per maintenance invocation): open-day merges up to 16.6 ms per thousand rows, closed-day
+ * level-2 merges up to 21.3, at 13,500-15,300 rows a MiB, where the bytes price is 2.4 times what
+ * they used; 25 prices only row-dense logs (more than 28,000 rows a MiB) above their bytes. 0: not
+ * priced by rows (no measurement: metrics).
  */
-export const CPU_MS_PER_KROW: Readonly<Record<'metric' | SignalTable, number>> = { metric: 0, spans: 65, trace_index: 12, logs: 0 }
+export const CPU_MS_PER_KROW: Readonly<Record<'metric' | SignalTable, number>> = { metric: 0, spans: 65, trace_index: 12, logs: 25 }
 export const STEP_CPU_MS = 100
 
 /** Modelled CPU of one merge of `bytes` and `rows` of input (D82; rows since its review). */
