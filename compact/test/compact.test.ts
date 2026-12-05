@@ -483,3 +483,17 @@ describe('review R-2: compaction outputs and concurrent deleters', () => {
     expect(await dataKeys(t.tenant)).toEqual([])
   })
 })
+
+describe('the CPU budget on the metric path (re-check of D82, Y8)', () => {
+  it('a metric merge is charged through `charge` as it starts, the price the run reports', async () => {
+    const t = await flushed('y8', 5)
+    const charged: number[] = []
+    const run = await compactTenant(env, engine, t.tenant, { now: QUIET, cpuBudgetMs: 60_000, charge: (ms) => charged.push(ms) })
+    const merged = run.steps.filter((s) => s.status === 'merged')
+    expect(merged.length).toBeGreaterThan(0)
+    expect(merged.every((s) => s.status === 'merged' && s.job.table === undefined)).toBe(true)
+    expect(charged).toEqual(merged.map((s) => (s.status === 'merged' ? s.job.modelledCpuMs : 0)))
+    expect(charged.every((ms) => ms > 0)).toBe(true)
+    expect(run.modelledCpuMs).toBe(charged.reduce((a, b) => a + b, 0))
+  })
+})

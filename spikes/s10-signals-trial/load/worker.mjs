@@ -33,6 +33,25 @@ export default {
     } catch {
       return json({ error: 'body is not JSON' }, 400)
     }
+    // S18's floor counterfactual (re-check of D82, N-1): read or configure the stage's own shards
+    // through a binding to its ingest Worker's Shard class (`SHARD`, only when the driver deployed
+    // with SPIKE_SHARD_BINDING=1). `configure` takes only `reclaimMinAgeMs`.
+    if (op.op === 'shards') {
+      if (!env.SHARD) return json({ error: 'no SHARD binding' }, 400)
+      if (!Array.isArray(op.names) || op.names.length > 16 || !op.names.every((n) => typeof n === 'string' && n.length < 200)) return json({ error: 'names: up to 16 shard names' }, 400)
+      const out = {}
+      for (const name of op.names) {
+        const stub = env.SHARD.get(env.SHARD.idFromName(name))
+        if (op.call === 'configure') {
+          const v = op.reclaimMinAgeMs
+          if (!Number.isSafeInteger(v) || v < 0 || v > 60_000) return json({ error: 'reclaimMinAgeMs: 0 to 60000' }, 400)
+          const cfg = await stub.configure({ reclaimMinAgeMs: v })
+          out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs }
+        } else if (op.call === 'stats') out[name] = { stats: await stub.stats(), tenant: op.tenant ? await stub.describe(op.tenant) : undefined }
+        else return json({ error: 'call: configure or stats' }, 400)
+      }
+      return json(out)
+    }
     if (typeof op.client !== 'string' || op.client.length > 64) return json({ error: 'client: a name' }, 400)
     const stub = env.CLIENT.get(env.CLIENT.idFromName(op.client))
     return stub.fetch('https://client/', { method: 'POST', body: text })
@@ -131,7 +150,8 @@ export class Client extends DurableObject {
     switch (op.gen) {
       case 'traces':
       case 'tracesJson': {
-        const t = B.realisticTraces(rng(seed), nowNs)
+        // `params.t0Ms` (S18's closed-day run): request i ends its spans at t0 + i seconds.
+        const t = B.realisticTraces(rng(seed), p.t0Ms !== undefined ? t0Ns + BigInt(i) * 1_000_000_000n : nowNs)
         const first = t.resource_spans[0].scope_spans[0].spans[0]
         const info = { traceId: [...first.trace_id].map((x) => x.toString(16).padStart(2, '0')).join(''), startNs: String(first.start_time_unix_nano) }
         const json = op.gen === 'tracesJson'

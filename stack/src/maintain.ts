@@ -81,6 +81,14 @@ export interface MaintOptions {
   compaction?: Partial<CompactPolicy>
   /** Merges per run; more work is left for a follow-up message. */
   maxCompactSteps?: number
+  /**
+   * D82: the modelled CPU (compact/ `modelledCpuMs`) this run's merges may spend; a merge that
+   * would take it past this is left for a follow-up message. `consumeMaintBatch` shares one budget,
+   * `MAINT_CPU_BUDGET_MS`, among the runs of a batch: they run in one invocation, under one CPU limit.
+   */
+  cpuBudgetMs?: number
+  /** Called with each merge's price as it starts (compact/ `StepOptions.charge`): what the run spent, even if it then throws. */
+  charge?(modelledCpuMs: number): void
   deleteGraceMs?: number
   orphanGraceMs?: number
   /** For the orphan sweep's rule about compaction outputs; default is the compaction policy's `maxStepMs`. */
@@ -221,7 +229,7 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   const expired = await expireTenant(env, tenant, now)
   let compaction: CompactRun
   try {
-    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8 })
+    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
   } catch (e) {
     // A step that crashed may have left its outputs behind, which only the orphan sweep removes.
     if (!marker.sweep) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
@@ -233,7 +241,7 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // The orphan sweep lists the tenant's whole prefix. It is needed only if objects may have
   // been written since the last sweep that found nothing to wait for: by a flush (the
   // message says so), or by this run's compaction (a merge, a conflict, a refused swap).
-  let sweep = marker.sweep || opts.wrote === true || compaction.steps.some((s) => s.status !== 'idle')
+  let sweep = marker.sweep || opts.wrote === true || compaction.steps.some((s) => s.status !== 'idle' && s.status !== 'budget')
   let orphans: OrphanResult | null = null
   if (sweep && Date.now() - marker.orphansAt >= orphanEveryMs) {
     orphans = await sweepOrphans(env, tenant, { graceMs: opts.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS, maxCompactStepMs: opts.maxCompactStepMs })
@@ -345,16 +353,28 @@ export async function enqueueDue(env: MaintEnv, now = Date.now()): Promise<DueRe
  * One line per run, for the log: what it did and what it waits for (counts only). Tolerates a
  * partial report (a stand-in `run`): logging never changes a run's outcome.
  */
+/** The merges of a run that did their work (whatever came of it): what its modelled CPU counts (review of D82, M-3). */
+const ran = (r: Partial<MaintReport>) => (r.compaction?.steps ?? []).filter((x): x is Extract<typeof x, { job: unknown }> => x.status === 'merged' || x.status === 'conflict' || x.status === 'error')
+/** `, levels 1 1 2`: the level each of those merges wrote, for reading the log against CPU. */
+const levels = (r: Partial<MaintReport>) => (ran(r).length === 0 ? '' : `, levels ${ran(r).map((x) => x.job.level).join(' ')}`)
+
 export function summary(r: Partial<MaintReport>): string {
   const p = r.purged
   return (
-    `maintenance ${r.tenant ?? '?'}: merged ${r.compaction?.merged ?? 0}, expired ${r.expired?.removed.length ?? 0}, deleted ${p?.deleted.length ?? 0}, waiting ${p?.waiting ?? 0}` +
+    `maintenance ${r.tenant ?? '?'}: merged ${r.compaction?.merged ?? 0} (modelled CPU ${r.compaction?.modelledCpuMs ?? 0} ms, input ${ran(r).reduce((a, x) => a + x.job.inputBytes, 0)} bytes, ${ran(r).reduce((a, x) => a + x.job.inputRows, 0)} rows, ${ran(r).length} steps run${levels(r)}), expired ${r.expired?.removed.length ?? 0}, deleted ${p?.deleted.length ?? 0}, waiting ${p?.waiting ?? 0}` +
     (p?.unpublished !== undefined ? ` (for publication ${p.unpublished})` : '') +
     (p?.publisher !== undefined ? `, publisher not asked: ${p.publisher}` : '') +
     `, orphans deleted ${r.orphans?.deleted.length ?? 0}, nudged ${r.nudged === null || r.nudged === undefined ? 'n/a' : r.nudged}` +
     `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}`
   )
 }
+
+/**
+ * D82: the modelled CPU (compact/ `modelledCpuMs`) the merges of ONE maintenance invocation may
+ * spend, over all its tenants: half of a Worker's default 30 s CPU limit. S10 measured runs of 8
+ * merges at 21 and 28 s, and one killed at the limit; the model is set to over-price (compact/).
+ */
+export const MAINT_CPU_BUDGET_MS = 15_000
 
 export interface MaintOutcome {
   tenant: string
@@ -402,18 +422,26 @@ export async function consumeMaintBatch(
     }
   }
   const out: MaintOutcome[] = []
+  // One CPU budget for the whole batch (D82): its runs share the invocation's CPU limit. A run
+  // that finds it spent still expires and deletes; its merges wait for the follow-up message.
+  let budget = opts.cpuBudgetMs ?? MAINT_CPU_BUDGET_MS
   for (const [tenant, messages] of groups) {
     const outcome: MaintOutcome = { tenant, action: 'done' }
     // One run for the group; it knows a flush wrote objects if any message says so.
     const wrote = opts.wrote === true || messages.some((m) => (m.body as MaintMessage).wrote === true)
+    // Each merge is charged as it starts (review of D82, m-1): a run that throws after merging
+    // (a PUT or the ledger's swap failing, the purge, the sweep, the marker) spent that CPU too.
+    let spent = 0
     try {
-      outcome.report = await (opts.run ?? maintainTenant)(env, engine, tenant, { ...opts, wrote })
+      outcome.report = await (opts.run ?? maintainTenant)(env, engine, tenant, { ...opts, wrote, cpuBudgetMs: budget, charge: (ms) => { spent += ms } })
       if (outcome.report.more) await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant })
     } catch (e) {
       // Anything thrown is retried with a delay, including a ledger that refuses with
       // `schema_too_new` during a deploy (contracts/COMPATIBILITY.md §2.4): nothing happened.
       outcome.action = 'again'
       outcome.why = e instanceof Error ? e.message : String(e)
+    } finally {
+      budget = Math.max(0, budget - spent)
     }
     if (outcome.report) console.log(summary(outcome.report))
     const carrier = outcome.action === 'again' ? messages.reduce((a, b) => (b.attempts < a.attempts ? b : a)) : null
