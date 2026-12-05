@@ -4992,7 +4992,7 @@ killed at 32 s.
    `retainedBytes` and, only if giving up recorded payloads would admit it, discards them,
    synchronously: the requester's own oldest first, then other tenants' oldest first (by
    `recorded_at`), only as far as admits the request, never a segment recorded less than
-   `reclaimMinAgeMs` (5 s) ago. A request still refused gives up nothing (an append, also when refused later for its series); a probe (`reserve` with
+   `reclaimMinAgeMs` (5 s; its cost measured and the length decided below, "The floor's length") ago. A request still refused gives up nothing (an append, also when refused later for its series); a probe (`reserve` with
    `hold: false`) never discards. Unrecorded rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
    after the alarm's discard (the fence moves in the same transaction). The shard keeps the count
    (`retainedBytes`) and rebuilds it from SQLite on start; `stats().reclaimedBytes` counts what was
@@ -5050,7 +5050,8 @@ log inside the invocation; what it buys there is the same: every stream recorded
 Worker can do, and over-prices on purpose: the figures are the larger of 2.5 × this machine (S10's
 warm factor for edge's decode) and S10's worst merge.
 
-**Measured on Cloudflare** (S18, 2026-11-28, tenant `s18-load`, S10's driver and load Worker, one
+**Measured on Cloudflare before the floor** (S18's first run, 2026-11-28, at `b34ca10`: before
+`reclaimMinAgeMs` and the priced reclaim; the code being merged measures lower, below), tenant `s18-load`, S10's driver and load Worker, one
 client Durable Object each, every span new): S10's run-1 shape **47 of 48 trace requests accepted, 2 of
 50 attempts 429** (S10: 33 of 48, 132 of 165; S15 on main with D77, today: 33 of 48, 138 of 171), the
 one not accepted a 502 "ingest did not answer" that the driver does not retry; logs and Loki 48 of 48
@@ -5058,7 +5059,8 @@ with no 429. The paced shape: **60 of 60, no 429** (S10: 50 of 60, 99 of 149 att
 4 clients × 40 closed loop: **160 of 160, no 429, 1,312,000 spans in 55.5 s: 23,600 spans/s**, limited by
 the clients (ack p50 1.09 s). 8 clients × 30: **240 of 240 accepted, 5 of 245 attempts 429, 1,968,000
 spans in 68.2 s: 28,800 spans/s** for one tenant on two span shards, about where its buffer starts to
-refuse. Flush invocations (tail): wall p50 2.8 s, max 4.9 s (S10: up to 16.6 s), CPU max 2.1 s.
+refuse (both before the floor; S18's second run, with it, had 59 of 359 attempts 429 at about
+23,000 spans/s, and its third measured the floor against none, below). Flush invocations (tail): wall p50 2.8 s, max 4.9 s (S10: up to 16.6 s), CPU max 2.1 s.
 Maintenance: no invocation killed, CPU max 15.7 s (S10: 28.4 s and a kill at 32 s); actual CPU was
 0.45–0.59 of the modelled for most merging invocations, up to 1.05 for a few (re-read in the review),
 so the model was not generous. These figures were taken at `b34ca10`, before the reclaim changed on
@@ -5106,10 +5108,35 @@ the grant: inherent, bounded by the floor. A refusal for the tenant's own cap no
 tenants' segments (n-1). Other tenants' payloads go only for a tenant over its fair share of a full
 shard, so a tenant whose flush is behind takes others' at once (n-2, written into DESIGN §4.3).
 
+**The floor, measured (S18's third run, 2026-12-05, measured on Cloudflare at `9e37e03`, one tenant,
+two span shards, spans not back-dated, rounds alternated on one warmed stage).** Sustained 4 × 40:
+`reclaimMinAgeMs` 5 s **21,200–25,800 spans/s (mean 23,300), 27 % of attempts 429**; 0 **24,300–27,300
+(mean 26,100), 11 %**; three rounds each, every request accepted. 8 × 30, each side's best shape:
+5 s **24,700–25,200, 55 %**; 0 **27,200–30,500, 44 %**; two rounds each, 0–6 of 240 requests not
+accepted after 8 attempts on either side. So the floor costs about 11–14 % of one tenant's sustained
+spans/s and 1.25–2.5 times the 429s; 2 s (one round per shape) was not measurably better than 5 s.
+Every refusal was on the one of the two shards that took 63 % of the bytes; even with no floor,
+8 × 30 had 42–47 % of attempts 429 where the first run had 2 %, so not all of the difference since
+that run is the floor (the reclaim that gives up only what it needs is the lead). The read side of the
+trade was not run: how often a query is refused at 0 or 5 s is unmeasured.
+
+**The floor's length (decided 2026-12-05, from that run; replaces the review's choice of 5 s from a
+model).** Keep `reclaimMinAgeMs` at **5 s**. Alternatives: **0** (the most write throughput, about
+12 % more here, but no bound at all for a reader: any query that planned before a reclaim is refused,
+and spec F5's bound, an attempt shorter than the floor is never refused, is gone); **2 s** (no
+measurable gain over 5 s in this run, and a shorter bound for readers); **longer than 5 s** (more of the tenant's buffer held, more refusals, for readers that the
+re-plan already serves). Why: the write cost is bounded and retried (every request of the sustained
+shape accepted on both sides), the clients see backpressure, not loss, while a refused read under
+write pressure has no floor at all without it; and more span slots per tenant (D82 (d)) buy write throughput without
+giving up readers (modelled: a third slot is about half as much room again). Would change if the query experiment shows reads refused rarely at 0 (then
+shorten it), or a tenant's spans/s at its cap matters more than readers' (then a reader's watermark
+that holds its segments, not a shorter floor).
+
 **Would change if.** The read side stops needing the recorded tail for in-flight queries (then discard
 at `recorded`); queries are refused under write pressure more than rarely (the experiment: S18's
 paced shape with a query client per tenant, counting `stale_watermark` re-plans and 503s; then a
-longer floor, or a reader's watermark that holds its segments); a tenant needs more than about 29,000 spans/s (then more span slots per tenant, or
+longer floor, or a reader's watermark that holds its segments); a tenant needs more than about 25,000 spans/s on two span shards (measured with the floor; 29,000 was
+before it) (then more span slots per tenant, or
 16 MiB seals once the read side reads by row group, (d)); merges are measured above their price on
 Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own; logs
 are priced by bytes only and unmeasured since D82: the experiment is a closed day with logs on a

@@ -17,7 +17,12 @@
 - **Reviewed 2026-12-05** (`design/reviews/d82-signals-write.md`, approve with changes). For its M-3 a
   second stage run compacted a closed day (results below); the stage was deleted the same morning
   (02:39 UTC, inventory unchanged). No stage is left.
-- **Left:** queries under write pressure (the review's M-1 experiment); the rows price on Cloudflare.
+- **Re-checked 2026-12-05** (`design/reviews/d82-signals-write-r2.md`, approve with changes). For its
+  N-1 a third stage run measured the 5 s floor against none (results below): about 11–14 % fewer
+  spans/s and 1.25–2.5 times the 429s with the floor. The stage was deleted the same morning
+  (inventory below). No stage is left.
+- **Left:** queries under write pressure (the review's M-1 experiment, the read side of the floor's
+  trade); the rows price on Cloudflare; logs merges on Cloudflare (open or closed day).
 
 S10 (`spikes/s10-signals-trial/`) measured on Cloudflare that a tenant's trace buffer filled at about
 2.5 requests a second of 8,200 spans, then refused everything for about 33 s; that flush messages
@@ -117,6 +122,10 @@ after its `Retry-After`, at most 8 attempts; every span new):
 | sustained, traces, 4 × 40 | 160 | **160** | 160, **0**, 0 | **1,312,000 in 55.5 s: 23,600 spans/s** | 1,089 / 1,589 / 1,839 | not run before (S10's buffer filled within 5.4 s) |
 | wide, traces, 8 × 30 | 240 | **240** | 240, 5, 0 | **1,968,000 in 68.2 s: 28,800 spans/s** | 1,562 / 2,529 / 2,956 | not run before |
 
+- **Measured before the floor.** These figures are of `b34ca10`, before the shard's 5 s floor
+  (`reclaimMinAgeMs`) and its priced reclaim; they are not the code being merged. With the floor, the
+  same tenant sustained 21,200–25,800 spans/s at 4 × 40 with 26–29 % of attempts 429, and about
+  25,000 at 8 × 30 with 55 % (the third run, below).
 - **Sustained spans/s per tenant before the buffer fills: about 29,000** (8 clients; two span shards,
   the default pool's 2 slots): the first 429s appear there (5 of 245 attempts, all accepted on retry).
   With 4 clients (23,600/s) none; the clients' closed loop, not the stage, was the limit there. S10's
@@ -289,6 +298,82 @@ spans with their retries, about 2.5 times the first run's 600, whose stated wors
 measured cost US$0.068: **under US$3.00**. Amended at 05:07 UTC, before four more rounds (a second
 8 × 30 pair, and a floor of 2 s at 8 × 30 and 4 × 40: about 880 requests more, 2,360 in all): **under
 US$4.50**.
+
+## Third run: results (measured on Cloudflare, 2026-12-05)
+
+**What ran.** Commit `9e37e03` of this branch (the re-check's N-2 fix in the shard, and the load
+Worker's `shards` op), deployed 04:47:56 UTC as stage `s18`, tenant `s18-load`, the default pool
+`shared/c1`: the tenant's span shards are `shared/c1/traces/1` and `/5`. Spans not back-dated. The
+warm-up (04:49:44–04:50:02, 4 × 10, floor 5 s: 29 of 68 attempts 429, 39 of 40 accepted) is
+discarded. Between rounds a pause of 60 s; the pause did **not** reach "no unrecorded payloads" as the
+plan said: the two shards held 0.5–3.6 MB unrecorded at each start (the open segments), on both
+sides alike. Rounds in the order run, 04:51–05:16 UTC (the floor set with `configure` on both
+shards before each; `reclaimedBytes` and refusals are the shards' counter differences):
+
+| Round | Floor | Shape | Accepted | Attempts 429 | Spans/s (first send to last ack) | Ack p50 / p99 ms | Reclaimed | Shard refusals |
+|---|---|---|---|---|---|---|---|---|
+| a1 | 5 s | 4 × 40 | 160 | 58 of 218 (26.6 %) | 22,844 | 892 / 1,410 | 476 MiB | 42 `reserve`, all on `/1` |
+| b1 | 0 | 4 × 40 | 160 | 30 of 190 (15.8 %) | 24,294 | 892 / 1,420 | 476 MiB | 24 |
+| b2 | 0 | 4 × 40 | 160 | 28 of 188 (14.9 %) | 26,756 | 893 / 1,516 | 476 MiB | 21 |
+| a2 | 5 s | 4 × 40 | 160 | 55 of 215 (25.6 %) | 25,822 | 776 / 1,278 | 478 MiB | 39 |
+| a3 | 5 s | 4 × 40 | 160 | 66 of 226 (29.2 %) | 21,164 | 847 / 1,742 | 478 MiB | 50 |
+| b3 | 0 | 4 × 40 | 160 | **0 of 160** | 27,253 | 1,042 / 1,856 | 476 MiB | 0 |
+| bw | 0 | 8 × 30 | 240 | 172 of 412 (41.7 %) | 30,542 | 903 / 1,464 | 771 MiB | 134 |
+| aw | 5 s | 8 × 30 | 239 | 291 of 530 (54.9 %) | 24,722 | 811 / 1,702 | 767 MiB | 225 |
+| aw2 | 5 s | 8 × 30 | 234 | 297 of 531 (55.9 %) | 25,185 | 815 / 1,618 | 745 MiB | 235 |
+| bw2 | 0 | 8 × 30 | 239 | 211 of 450 (46.9 %) | 27,249 | 866 / 1,537 | 767 MiB | 159 |
+| cw1 | 2 s | 8 × 30 | 231 | 332 of 563 (59.0 %) | 23,827 | 788 / 1,508 | 738 MiB | 254 |
+| cw2 | 2 s | 4 × 40 | 160 | 34 of 194 (17.5 %) | 24,577 | 973 / 1,394 | 474 MiB | 23 |
+
+A request not accepted gave up after 8 attempts (all 429). Spans/s counts accepted spans only.
+
+- **The floor costs write throughput, at this load.** 4 × 40: floor 5 s **21,164–25,822 spans/s,
+  mean 23,300, 27 % of attempts 429** (179 of 659); floor 0 **24,294–27,253, mean 26,100, 11 %**
+  (58 of 538). The spans/s ranges overlap; the 429 rates do not. 8 × 30, each side's best shape:
+  floor 5 s **24,722–25,185, 55 %** (588 of 1,061; 6 and 1 requests not accepted); floor 0
+  **27,249–30,542, 44 %** (383 of 862; 0 and 1 not accepted). About 11 % (4 clients) to 14 %
+  (8 clients) fewer spans/s, and 1.25 to 2.5 times the 429s. Two or three rounds a side: a lead
+  with a size, not a precise figure.
+- **2 s is not measurably between.** cw1 (8 × 30) was the worst round of the run (59 %, 23,827/s, 9
+  not accepted); cw2 (4 × 40) sat with the floor-0 rounds. One round each.
+- **Every shard refusal was on `/1`**, and only for `reserve`: `/1` took 3 of every 5 appends and about
+  63 % of the bytes (a1: 313 MB reclaimed on `/1`, 187 MB on `/5`), so one shard of the two is the
+  limit. Why the tenant's spans split 3 : 2 was not looked into (the generator's trace ids, or the
+  key's hash). The attempts 429 outnumber the shard's refusals (a1: 58 against 42): the rest came from
+  the edge without reaching the shard, read as its hot-shard memory (not checked). The 429s carry no
+  text, so their scope (tenant or shard) was read from the shard's counters, not from the answer.
+- **The shards reclaimed the same on both sides** (474–478 MiB a 4 × 40 round, 745–771 MiB an
+  8 × 30): with or without the floor, the tenant's recorded payloads were given up to make room
+  through every round, so it sat at its cap.
+- **Against the first run** (`b34ca10`, before the floor and before the priced, prefix-wise reclaim):
+  that run's 8 × 30 had 5 of 245 attempts 429 at 28,800 spans/s; here the same shape at floor 0 had
+  42–47 % at 27,200–30,500/s. So the floor is not the only difference in 429s since that run; the
+  reclaim that now gives up only as much as it needs keeps the tenant at its cap, which is a lead,
+  not checked. Its sustained 4 × 40 had 0 of 160; here floor 0 had 0 once in three.
+- **Not measured:** the read side of the same trade (queries refused `stale_watermark` under this
+  load, the M-1 experiment): no query client ran.
+
+**Analytics** (04:48–05:17 UTC, measured on Cloudflare): Worker invocations 9,829, **0 errors**
+(fetch 8,019, queue 1,808, cron 2); queue invocations CPU p50 5.4 s, p99 10.1 s, max 11.4 s, isolate
+memory p99 112.6 MB; R2 5,696 PUTs (p50 325 ms, p99 768), 18,125 GETs (p50 123 ms); flush queue
+average lag 6.2 s, maintenance 18.0 s, no retries. Durable Object alarms ended `clientDisconnected`
+474 of 4,277 times (the shard) and 319 of 913 (the ledger), the rest `success`: there was one deploy,
+before the window, so the second run's reading (a redeploy resetting the objects) does not explain
+these; not explained here (alarms are retried, at least once). **Cost: US$0.47** at list prices
+(Worker CPU US$0.20, SQLite rows written US$0.16, R2 class A US$0.045), against the stated worst case
+of US$4.50. No bill was read.
+
+**Deleted** (05:17–05:54 UTC): `driver.mjs load-down` (viz-s18-load-client, "still listed: false");
+`resources.mjs destroy --stage s18`, whose first run was cut off by the shell's 10-minute timeout while
+it deleted the bucket's objects one by one (its log was lost with it; it deletes the queue consumers,
+the Workers, the queues and `viz-s18-config` before the bucket), and whose second run (exit 0) deleted
+`viz-s18-lake` (4,422 objects) and freed the six rate-limit ids; its leftover check found nothing named
+`viz-s18-`. **Inventory** after (05:55) against before (04:47, before the deploy): no `viz-s18-` name in
+either; nothing added; the only names removed are another builder's `viz-s17-*` (8 Workers, 1 bucket,
+1 KV namespace, 4 queues, 9 Durable Object namespaces), deleted by that builder in the meantime and
+never named by this run's tools; everything else unchanged (custom domains 14 → 14). The keys were
+shredded, the generated stage config deleted; the client results, analytics and inventories are kept
+in the scratch area only.
 
 ## Files
 

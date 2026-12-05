@@ -347,7 +347,10 @@ floor at its default; **X1** after an eviction the fence a reclaim moved is stil
 of what was given up is refused; a reserve's reclaim re-arms the alarm. End to end through edge:
 `edge/test/atomic.test.ts`, "D77 with D82". On Cloudflare (S18, `spikes/s18-signals-write/README.md`):
 one tenant 28,800 spans/s for 68 s with 5 of 245 attempts 429, with the reclaim as it was before the
-review (no floor, everything at once); the amended reclaim was not run under that load.
+review (no floor, everything at once, at `b34ca10`). The amended reclaim, with its floor at 5 s and
+at 0 alternately on one stage (S18's third run, 2026-12-05): 4 × 40 sustained 21,200–25,800 spans/s
+with 26–29 % of attempts 429 at 5 s, 24,300–27,300 with 0–16 % at 0; every shard refusal a `reserve`
+on the one shard of two that took 63 % of the bytes (D82, "The floor, measured").
 
 **Suites after the review's fixes** (2026-12-05, a fresh module cache, 2 workers): the whole shard
 suite **156 of 156** (15 files), `tsc --noEmit` clean.

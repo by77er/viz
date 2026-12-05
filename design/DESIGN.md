@@ -278,10 +278,13 @@ until then. No key is ever accepted by two shards.
 encoded and written while the one before it is admitted, admission staying in sequence order),
 waits up to 3 s for the ledger's log so the shard frees a run's segments in the same run, and
 runs up to three streams of a queue batch at once, every R2 PUT of its runs, the KV and Queue
-calls that ask for maintenance and the dead-letter write under one limit of six connections. Measured on Cloudflare (S18): one tenant on two span shards took 28,800 spans/s
-for 68 s with 5 of 245 requests' attempts refused and retried; flush queue lag 2.8–6.3 s. Before
-(S10) the same tenant's buffer filled at about 20,000 spans/s and refused everything for about
-33 s.
+calls that ask for maintenance and the dead-letter write under one limit of six connections. Measured on Cloudflare (S18's third run, 2026-12-05, as built with the 5 s floor): one tenant on
+two span shards sustained 21,200–25,800 spans/s (4 clients, 27 % of attempts refused and retried,
+every request accepted) and about 25,000 (8 clients, 55 %); with the floor at 0, 26,100 and up to
+30,500. Before the floor (the first run, at `b34ca10`): 28,800 spans/s for 68 s with 5 of 245
+attempts refused; flush queue lag 2.8–6.3 s. Before D82 (S10) the same tenant's buffer filled at
+about 20,000 spans/s and refused everything for about 33 s. The floor's length is a trade between
+this and refused reads, decided in D82 with the read side not yet measured.
 
 Nothing in this chain is called by hand. A seal writes a `{tenant, shard}` message to an
 outbox in the same transaction as the segment boundary and hands it to a queue; the queue's

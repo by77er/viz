@@ -223,6 +223,9 @@ change is slightly slower (the wait for the log is inside the invocation).
 **On Cloudflare** (S18, `spikes/s18-signals-write/README.md`): flush invocations' wall p50 2.8 s, max
 4.9 s (S10: max 16.6 s); the flush queue's lag 2.8–6.3 s per minute (S10: 7–58 s); one tenant took
 28,800 spans/s for 68 s with 5 of 245 attempts 429 (S10: its buffer full at about 20,000 spans/s).
+Those figures are the first run's, at `b34ca10`, before the shard's 5 s floor; with the floor (the
+third run, 2026-12-05) one tenant sustained 21,200–25,800 spans/s with 26–29 % of attempts 429, and
+26,100 on average with the floor at 0 (D82, "The floor, measured").
 The buffer bound that mattered most was the shard's (D82, item 1: `shard/README.md`).
 
 ## R2 operations and time per flush
