@@ -178,7 +178,7 @@ describe('durability', () => {
     expect((await call(t.admin, 'PUT', '/settings/retention', { value: { metric_samples_days: 60 } })).status).toBe(200)
     expect((await auditOf(t.admin)).map((a) => a.action)).toEqual(['settings.retention', 'dashboard.create', 'key.create', 'tenant.provision'])
     expect((await kvKeysOf(t.tenant)).length).toBe(kvBefore.length + 1)
-    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 60 })
+    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 60, revision: 1 })
   })
 
   it('a write refused part-way (a cap) and then retried: one dashboard, one audit entry, never a change without its entry', async () => {

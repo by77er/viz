@@ -69,7 +69,7 @@ const schemas: Record<string, Schema> = {
     ['id', 'name', 'kind', 'scopes', 'prefix', 'createdAt', 'createdBy', 'disabled', 'lastUsedAt', 'samples24h'],
   ),
   KeyWithSecret: obj({ key: ref('Key'), secret: nullable(str('The full key, viz_<keyId>_<secret>. Shown in this response only; null in a dry run.')), shownOnce: { type: 'boolean' }, kv: ref('KvState') }, ['key', 'secret']),
-  KvState: { enum: ['published', 'pending'], description: 'Whether the change has been written to KV for the data path. "pending" is retried within 30 s.' },
+  KvState: { enum: ['published', 'pending'], description: 'Whether the change has been written to KV for the data path. "pending": not yet (KV refused or failed), retried within 30 s; it says nothing else. A retention change also asks for the tenant\'s maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it.' },
   Dashboard: obj(
     {
       id: str(),
