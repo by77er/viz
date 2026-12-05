@@ -5,10 +5,15 @@
 - **Planned 2026-12-05 08:55 UTC**, before anything was deployed (this section and the next).
 - **Run 08:54–09:48 UTC and deleted by 10:14 UTC** (below: what was deployed, results, cost US$0.80
   measured, deletion with the inventory). Answers: 1, explained (the same capacity, a faster
-  acknowledgement; not a fault) and a flush fault found and fixed (D90); 2, the routing of few senders,
+  acknowledgement; not a fault) and duplicate flush writes found (D90: a fix, measured in the fix pass
+  to cost throughput at 5 s, so it ships off); 2, the routing of few senders,
   measured; 3, harmless, measured with a probe; 4, no refusal for the ledger, recent searches refused
   by size; 5, logs merges at most 0.40 of their price, now priced by rows too; 6, from code.
   Recommendation: switch on in the release after this one (D91).
+- **Fix pass, run 10:56–11:44 UTC and deleted by 11:47 UTC** (the review of D90): at the production
+  floor the re-read cost throughput in every alternated pair, so it ships off (D90 rewritten); every
+  acknowledged span, log record and sample was found in the stored files (measured); cost at most
+  US$0.33.
 
 `INGEST_SIGNALS` and `QUERY_SIGNALS` are off in production. S18 (`spikes/s18-signals-write/`) and
 the two reviews of D82 left questions that block switching them on for tenant `main`. This spike
@@ -132,9 +137,10 @@ after 8 attempts at 1 s; a real sender's retry budget is longer).
 segment takes from seal to `recorded`. At floor 0 the hot shard's flush invocations took 7.4–7.8 s
 wall p50 and listed runs of 12–14 segments, because the queue ran three or four invocations of the
 same stream at once, each reading, encoding and writing the same segments (`addUnit` answers a
-replay `ok`): 1,613 of the 1,802 flush files of `/2` in round o2 already existed. That is a fault,
-and fixed (D90, `flush/README.md` item 5): a run reads the ledger's watermark again before each
-segment and passes over what another run admitted meanwhile. **The flush counterfactual** (one
+replay `ok`): 1,613 of the 1,802 flush files of `/2` in round o2 already existed. The change D90 made
+(`flush/README.md` item 5): a run reads the ledger's watermark again before each segment and passes
+over what another run admitted meanwhile. (The fix pass, below, measured it at 5 s on the shipped
+commit: it costs throughput there, so it ships off.) **The flush counterfactual** (one
 commit `af849a6`, the old order by `FLUSH={"recheckAdmitted":false}`, alternated):
 
 | Round | Flush | Floor | Accepted | 429 | Spans/s | Hot unrecorded p50 MiB | Flush invocation wall p50 | Hot shard's flush files created / existing | Segments listed |
@@ -274,8 +280,10 @@ far denser than these (short lines), and a closed day of many hours (one hour he
 ## Recommendation
 
 **Signals are ready to go on for `main`, in the release after this one.** Every limit S19 found
-refuses explicitly and retryably, nothing acknowledged was lost, the faults found are fixed here (D90,
-the logs rows price), and the ceilings are stated (D91). The switch itself is not in this pull request:
+refuses explicitly and retryably, nothing acknowledged was lost (measured in the fix pass, below:
+every acknowledged span, record and sample counted in the stored files), the logs rows price is fixed
+here, the duplicate flush writes are understood (D90: the re-read that stops them ships off, since it
+cost throughput at 5 s), and the ceilings are stated (D91). The switch itself is not in this pull request:
 the rollback floors require production to **serve** a release at the floors before a release may set
 `INGEST_SIGNALS` (not known without reading production; true once this release serves), and putting the
 switch into the repository's config makes five deploy tests that model a release over the 2026-11-19
@@ -363,6 +371,81 @@ reads, and the compaction of what that writes: **under US$4.00**.
 `resources.mjs destroy --stage s19` (leftovers none); the emptier deleted; the inventory before and
 after read for `viz-s19-` names; keys shredded, `deploy/resources.json` restored and the generated
 stage configuration removed.
+
+## Fix pass after the review of D90: what was run and what it found
+
+**Deployed** 2026-12-05 10:56–10:59 UTC from `48c5e3f` (the fixes and the section above; D90's re-read
+on by default in that commit), tenants bootstrapped, the load Worker up; redeployed at 11:03 and 11:19
+with `FLUSH={"recheckAdmitted":false}` and at 11:13 and 11:23 without it (one redeploy waited about 4
+minutes for the machine lock). **Deleted** 11:43–11:47 (below). Every number here is **measured on
+Cloudflare** on this stage unless it says otherwise.
+
+**M-2, the re-read at the production floor** (8 × 30 traces on `s19-load`, floor 5 s, retention 30 s,
+A = re-read on, B = off, alternated; `w0`, 4 × 10, discarded; flush figures from a sampled tail, one
+per arm):
+
+| Round | Arm | UTC | Accepted | 429 | Spans/s | Ack p50 | Flush wall p50 | Hot shard `/2`: existing / all files | Hot unrecorded p50 / max |
+|---|---|---|---|---|---|---|---|---|---|
+| a1 | A | 11:01:31–11:02:58 | 233 / 240 | 52.9 % | 22,438 | 854 ms | 3.4 s | 38 / 269 | 26.9 / 58.3 MiB |
+| b1 | B | 11:05:18–11:06:31 | 240 / 240 | 51.9 % | 27,244 | 795 ms | 2.6 s | 72 / 306 | 20.7 / 52.4 MiB |
+| b2 | B | 11:07:18–11:08:43 | 233 / 240 | 55.3 % | 22,863 | 854 ms | 3.1 s | 98 / 328 | 22.7 / 62.8 MiB |
+| a2 | A | 11:14:57–11:16:26 | 227 / 240 | 61.9 % | 21,287 | 803 ms | 3.9 s | 42 / 252 | 27.2 / 63.6 MiB |
+| a3 | A | 11:17:13–11:18:37 | 234 / 240 | 48.2 % | 23,562 | 978 ms | 2.9 s | 18 / 250 | 22.7 / 51.4 MiB |
+| b3 | B | 11:21:08–11:22:28 | 233 / 240 | 58.2 % | 24,359 | 770 ms | 3.2 s | 102 / 326 | 24.3 / 62.5 MiB |
+
+A: mean 22,400 spans/s (21,300–23,600); B: 24,800 (22,900–27,200). The ranges overlap, but every
+adjacent pair has A lower (−18 %, −7 %, −3 %), as did the first run's one pair at 5 s (−20 %); the 429
+rate does not separate. A cut the hot shard's files that already existed from 24–31 % to 7–17 %. Every
+request not accepted was refused 429 after 8 attempts; no other status. One flush run in a2 ended in an
+exception, logged by class only (`exception Error`, the review's m-3), so its cause is unknown; its
+message was retried and nothing was left behind (M-4 below). **Decision: the re-read ships off**
+(D90, rewritten): B is the order production keeps. Not run: a conditional re-read, more rounds, a
+tuning sweep of either arm.
+
+**M-4, acknowledged against stored**, after sealing every span and log shard of the two tenants
+(11:27:52) and letting flush and compaction run (counted 11:42:27; spans in 102 live files, 100 of them
+compacted to level 1; logs in 2 level-1 files; every shard `sealedThrough` = `recordedThrough` =
+`discardedThrough`, nothing buffered; both ledgers' outboxes empty). Stored rows read from each live
+file's Parquet footer (`num_rows`) through an R2 binding, by a reader written here (checked against
+pyarrow on two local files) and compared with the ledger's own row counts:
+
+| Tenant, signal | Acknowledged (200) | Rows in live files (footers) | Ledger's rows | Refused 429 after 8 attempts |
+|---|---|---|---|---|
+| `s19-load`, spans (all seven rounds) | 1,436 requests, 11,775,200 spans | 11,775,200 | 11,775,200 | 44 requests (360,800 spans), none stored |
+| `s19-logs`, logs | 20 requests, 164,000 records | 164,000 | 164,000 | 0 |
+| `s19-met`, metric samples | 150 Remote Write requests, 600 samples | 600 (`metric_samples`) | 600 | 0 |
+
+**Nothing acknowledged was lost, measured**, and nothing refused was stored. What a count cannot show:
+a lost row and a duplicated one would cancel; distinct span ids were not counted.
+
+**M-3, the watermark read on a tenant with metrics.** `s19-met` got 150 metric segments (150 Remote Write
+requests of 4 new series, each followed by a seal), which flush and compaction turned into **3** live
+`metric_series` files by 11:34: on a compacting stage the live file count stays small, so the stage could
+not show the cost at the reviewer's scale (thousands of live series files; modelled). Then `plan` over
+the old range [1, 0] and the new [2^53 − 1, 0], 200 calls a block, alternated, each block in minutes of
+its own; the ledger namespace's SQLite rows read per minute from the analytics API: old blocks 1,421 and
+1,421 rows (about 7 a call), new blocks 1,021 and 1,021 (about 5 a call), the difference 2 rows a call
+with 3 live series files. Latency from the load Worker did not separate (p50 66–1,062 ms per 100 calls
+in both, dominated by the stage's other work). Locally, in `flush/test/recheck.test.ts`: at most 2 rows
+a call with the new range, one a series file with the old. With D90 off, this read happens once per
+flush attempt, as before S19.
+
+**Cost, measured on Cloudflare** (`analytics.mjs`, 10:56–11:47 UTC, read at about 11:50): Durable
+Objects, SQLite, R2 and queues **US$0.22** (58,223 Durable Object requests, 840 GB-s, rows read 24.4 M
+and written 136,078, R2 7,635 class A and 18,071 class B, queue operations 9,822); Workers, read after
+the scripts were deleted so only under `__unknown__`, which also holds any other script deleted in the
+window (another session's `s20` was): at most 8,877 invocations (fetch 7,664, queue 1,210 of which 8
+`clientDisconnected`, cron 3, errors 0) and 5,252 s of CPU, **at most US$0.11**. Total **at most US$0.33**
+(worst case stated: under US$4.00).
+
+**Deleted, 11:43–11:47 UTC.** `driver.mjs load-down` (deleted, no longer listed); the lake emptied through a
+Worker `viz-s19-emptier` bound to it (`DEADLINE` 13:30Z, a key set on stdin, the request's URL read by
+curl from stdin): one request, 4,832 objects, `empty: true`; `resources.mjs destroy --stage s19`: the
+Workers, queues, KV namespace and bucket (0 objects) deleted, its leftover check naming only the emptier;
+the emptier deleted with wrangler; `destroy` again: leftovers none. **Inventory before (10:55) and after
+(11:44): no `viz-s19-` name in either the difference or the after list**; the difference is another
+session's stage `s20`, removed in the window by that session. Custom domains 14 before and after. Keys
+shredded, the generated stage configuration removed, `deploy/resources.json` unchanged.
 
 ## How to read the run again
 

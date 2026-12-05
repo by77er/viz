@@ -5420,8 +5420,8 @@ is disproved. The tenant takes what it took in S18's first run (24,400–36,000 
 rounds at floor 0, mean 27,600, against 28,800); acknowledgements now take 0.8–1.0 s p50 where they
 took 1.6 s, so the same eight closed-loop clients offer twice the attempts, and the excess is refused
 at once. Not a fault; nothing lost. (ii) *What bounds it* is one stream's flush on the hotter shard
-(about 5.6 MiB/s through it); the duplicate flush runs S19 found are fixed (D90) without changing
-the ceiling. (iii) *The split.* A tenant whose ten senders split 5 : 5 took 15–37 % more spans/s at
+(about 5.6 MiB/s through it); the duplicate flush runs S19 found are not what bounds it, and D90's
+re-read, which stops their duplicate writes, lowered the ceiling at the 5 s floor, so it ships off. (iii) *The split.* A tenant whose ten senders split 5 : 5 took 15–37 % more spans/s at
 the floor of 5 s than one split 4 : 6 (26,600–30,800 against 22,500–23,100). (iv) *Readers under
 write pressure* (the M-1 experiment, two query clients per round searching the tenant being written,
 2,409 queries): no query was refused for the ledger not catching up; of the 21 that planned, 13
@@ -5470,10 +5470,12 @@ re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, po
 |---|---|---|---|
 | Once per document, when the monitors list has drawn and the page is idle (at most 2 s later), one chart is drawn out of sight (`visibility: hidden`, inert, hidden from assistive technology) and removed in the same task, with the colour map it kept | Leave the first draw cold; a warm-up in the chart itself (the system's); a smaller warm-up chart (tried: the task fell from about 43 to about 39 ms, the cost being the code's first run) | Measured here: the system chart's first draw in a document costs about a third more than later ones at 4x CPU; with the warm-up, M-B1's row was met (66 and 57 ms against 103 and 80) | The chart warms itself, or its first draw is cheap; or a press that lands in the warm-up matters more than the chart's first paint: **measured in the fifth review (n-o7)**, such a press waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay, over the press row's 50 ms. Kept for now; starting the warm-up on the first pointer movement (no help to a finger) or dropping it are the owner's choice |
 
-## D90. A flush run reads the ledger's watermark again before each segment, and passes over what a concurrent run of the stream admitted meanwhile
+## D90. A flush run may read the ledger's watermark again before each segment, to pass over what a concurrent run of the stream admitted meanwhile; it is off by default, because at the production floor it cost ingest throughput
 
-(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`, question 1. No format, contract or
-protocol change: the same RPCs, one more ledger call (`committedWatermark`) a segment.)
+(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`, question 1. **Rewritten the same day
+after its adversarial review** (`design/reviews/d90-flush-recheck.md`); it replaces the first version,
+which turned the re-read on by default on the strength of the floor-0 rounds alone. No format,
+contract or protocol change.)
 
 **What was found** (measured on Cloudflare). Under load the flush queue delivered several messages for
 one stream close together and ran three or four invocations of it at once. Each listed every pending
@@ -5481,28 +5483,67 @@ segment and read the ledger's watermark once, so each read, encoded and wrote th
 the ledger answered each replay `ok` (D30's idempotence). At the shard's floor 0, 1,613 of the 1,802
 flush files of the hot span shard in one round already existed, and runs listed 12–14 segments.
 
-**Decision.** Before each segment after the first, a run reads the committed watermark again and
-passes over a segment `isAdmitted` (same incarnation, at or below the watermark). Nothing else
-changes: a segment not passed over is written and replayed through `report`, which still decides
-contiguity, incarnations and the ledger going back. `FlushOptions.recheckAdmitted: false` keeps the
-order before, for counterfactuals; the stack's `FLUSH` var sets it (and the other run options) on a
-stage, and the consumer logs one line per flush group.
+**Decision.** `FlushOptions.recheckAdmitted` (and the consumer's option, and `FLUSH` on a stage): before
+each segment after the first, a run reads the committed watermark again and passes over a segment
+`isAdmitted` (same incarnation, at or below the watermark); anything not passed over is written and
+replayed through `report`, which still decides contiguity, incarnations and the ledger going back.
+**Off by default**: production flushes as before S19, the watermark read once per attempt. The read
+itself asks for a range no file matches ([2^53 − 1, 0]); the range [1, 0] it used read every live
+`metric_series` row of the tenant to return nothing (review M-3), and that once-per-attempt read is
+on every flush, so the narrower range is kept whatever the option.
 
-**Alternatives.** (a) Take the watermark `addUnit` answers instead of a read: it carries only what
-that unit's own run did when the run admitted it first (a mutant showed the read alone decides). (b)
-A per-stream lease (the ledger, or the shard's `flushing` mark) so only one run flushes a stream:
-removes the duplicate listing and reads too, but a lease needs expiry and takeover rules and a
-contract change, and the duplicates were not the limit (below). (c) Deduplicate in the queue
-consumer: only within one batch, and the duplicates came from different invocations.
+**Measured on Cloudflare** (stage `s19`; 8 clients × 30 requests of 8,200 spans on `s19-load`, closed
+loop; spans/s acknowledged over the round; flush wall time and files from a sampled tail; the hot
+shard is `/2`). S19's first run, build `af849a6` (which also took `addUnit`'s answer as the
+watermark), one round an arm:
 
-**Why.** One Durable Object call (about 30 ms) a segment against about 600 ms of read, encode and two
-PUTs; no new state. Measured on one commit, alternated: at floor 0 the hot shard's existing files fell
-from 90 % to 56 % and the segments listed from 1,137 to 465; the 429 rate and the spans/s did not
-change measurably (49 % / 28,700 old, 51 % / 27,000 new; the rounds' spread is larger). So it saves
-R2 writes and CPU and is kept for that; it is not what bounds a tenant's ingest (D82, "Since S19").
+| Round | Arm | Floor | 429 | Spans/s | Flush wall p50 | Hot shard unrecorded p50 |
+|---|---|---|---|---|---|---|
+| n1 | re-read | 5 s | 63.0 % | 20,747 | 3.4 s | 29.9 MiB |
+| o1 | before | 5 s | 56.3 % | 26,046 | 2.3 s | 22.4 MiB |
+| o2 | before | 0 | 49.2 % | 28,717 | 7.6 s | 58.3 MiB |
+| n2 | re-read | 0 | 51.1 % | 26,991 | 7.8 s | 58.1 MiB |
 
-**Would change if.** The duplicate invocations themselves cost enough (CPU, the queue's
-invocations, the shard's `pendingSegments` calls) to matter: then (b).
+The first version of this entry quoted the floor-0 pair only (review M-2). The fix pass then ran the
+commit that ships (`48c5e3f`) at the production floor of 5 s, three rounds an arm alternated A B B A A B,
+the arms differing only in `FLUSH={"recheckAdmitted":false}` (a redeploy between arms):
+
+| Round | Arm | Accepted | 429 | Spans/s | Flush wall p50 | Hot shard files that already existed | Hot shard unrecorded p50 |
+|---|---|---|---|---|---|---|---|
+| a1 | re-read | 233 / 240 | 52.9 % | 22,438 | 3.4 s | 38 of 269 (14 %) | 26.9 MiB |
+| b1 | before | 240 / 240 | 51.9 % | 27,244 | 2.6 s | 72 of 306 (24 %) | 20.7 MiB |
+| b2 | before | 233 / 240 | 55.3 % | 22,863 | 3.1 s | 98 of 328 (30 %) | 22.7 MiB |
+| a2 | re-read | 227 / 240 | 61.9 % | 21,287 | 3.9 s | 42 of 252 (17 %) | 27.2 MiB |
+| a3 | re-read | 234 / 240 | 48.2 % | 23,562 | 2.9 s | 18 of 250 (7 %) | 22.7 MiB |
+| b3 | before | 233 / 240 | 58.2 % | 24,359 | 3.2 s | 102 of 326 (31 %) | 24.3 MiB |
+
+Re-read: 21,300–23,600 spans/s, mean 22,400. Before: 22,900–27,200, mean 24,800 (−9.6 % with the
+re-read). The ranges overlap (a3 is above b2), but in each adjacent pair the re-read was lower (a1/b1
+−18 %, b2/a2 −7 %, a3/b3 −3 %), as it was in S19's first pair (−20 %): four of four. The 429 rate did
+not separate (means 54 % and 55 %). The saving is real too: the hot shard's files that already existed
+fell from 24–31 % to 7–17 %. One run in a2 ended with an exception (logged by class only, `Error`, so
+its cause is not known; the message was retried and the round's end state was clean).
+
+**Why off.** At the production floor the tenant's ingest ceiling is the flush of its hotter stream
+(D82, "Since S19"), and the re-read puts one ledger call, on the tenant's single-threaded ledger that
+three or four concurrent runs, `addUnit`s and `recorded`s already queue on, in front of each next
+segment's write. What it saves is R2 writes at the ceiling (about 60 PUTs a round on the hot shard
+here: about 2 M PUTs, under US$10, a month if a tenant sat at the ceiling all month, modelled); what it costs is up to
+a fifth of the ceiling in these rounds. The ceiling matters more. Both sides ran the consumer's defaults;
+neither was tuned further (no `logStallMs` or `maxConcurrentRuns` sweep).
+
+**Alternatives.** (a) On by default (the first version): costs ingest at 5 s, above. (b) Conditional:
+re-read only after a sign of a concurrent run (a PUT answered `exists`, or `writeSegment` returned null),
+or issue it alongside the next segment's write instead of before it; not built or measured in the time
+the fix pass had. (c) Take the watermark `addUnit` answers instead of a read: only what that run's own
+unit did (a mutant showed the read alone decides). (d) A per-stream lease so only one run flushes a
+stream: removes the duplicate listing and reads too, but needs expiry and takeover rules and a contract
+change. (e) Deduplicate in the queue consumer: only within one batch; the duplicates came from different
+invocations.
+
+**Would change if.** (b) is built and measured at 5 s, alternated, with no throughput cost: then it goes
+on. Or the duplicate invocations cost enough (R2 class A operations, CPU, the queue's invocations) to
+outweigh the ceiling: then (b) or (d).
 
 ## D91. Traces and logs go on in production for `main` in the release after the one that carries S19's fixes, both switches at once, with the ceilings S19 measured stated for the owner to accept
 
@@ -5526,7 +5567,14 @@ plans; logs merges used at most 0.40 of their price, open day and closed, none k
    next one. That is what the rollback floors require (D64, D69: a release that sets `INGEST_SIGNALS`
    is refused, exit 3, nothing uploaded, unless viz-publisher, viz-query and viz-ingest are at their
    floors **as they serve** and in the release). Production was not read here, so whether it already
-   serves a release at the floors is not known; after this release it does.
+   serves a release at the floors is not known; after this release it does. **What this release
+   changes in production's flush, metrics included** (review of D90, M-3): D90's re-read ships off,
+   so the order of a run is as before S19; the one watermark read per attempt now asks the ledger for
+   a range no file matches ([2^53 − 1, 0]) instead of [1, 0], which read every live `metric_series`
+   row of the tenant to return nothing (local: at most 2 rows read a call against one a series file;
+   on the stage, with 3 live series files after compaction, about 7 rows a call against 5, measured
+   on Cloudflare; at production's scale of live series files the old range's cost was modelled by the
+   review, not measured).
 2. The switch: one pull request that adds `"INGEST_SIGNALS": "traces,logs"` to `stack/wrangler.jsonc`
    `vars` (viz-ingest: edge, flush, the ledger, compaction) and `"QUERY_SIGNALS": "traces,logs"` to
    `query/wrangler.jsonc` `vars`, both at once; merging it deploys them. Setting the first in the
@@ -5549,19 +5597,35 @@ serve a release at the floors, and breaks the five deploy tests above; tried and
 first, queries in a later release: data would arrive with no reader; `QUERY_SIGNALS` only reads, and
 turning it off again is a plain revert with no floor. (c) A per-tenant switch in control instead of a
 deploy var: not built; production's tenants are the owner's. (d) Wait for a faster flush of one
-stream or a third span slot: the ceiling is backpressure (429 with `Retry-After`), not loss, and is
-far above what one owner's services are likely to send (not measured: production was not read). (e)
+stream or a third span slot: the ingest ceiling is backpressure (429 with `Retry-After`), not loss, and is
+far above what one owner's services are likely to send (not measured: production was not read); the
+ceiling to compare with `main`'s rate is the search one, about 600 spans/s (modelled), below. (e)
 `trace_days` 30: hintless trace by ID reads every `trace_index` file the tenant holds (D81), so a
 shorter span retention bounds it; logs are read by window and stream and keep 30.
 
 **Why.** Every limit found refuses explicitly and retryably (429 with `Retry-After` at ingest; 422
-naming the limit, or 503, at query), nothing acknowledged was lost (end state: every sealed segment
-recorded, every ledger's outbox empty), the write path no longer writes segments several times
-(D90), and compaction's price is above what it used for every table measured (spans up to 0.82, logs
-0.40).
+naming the limit, or 503, at query); **nothing acknowledged was lost, measured** in S19's fix pass
+(every acknowledged span, log record and metric sample of the run counted in the stored files'
+Parquet footers after flush and compaction: 11,775,200 spans, 164,000 records, 600 samples, exactly,
+and nothing of the 44 requests refused 429 stored; the first version of this entry inferred it from
+the end state, review of D90 M-4); and compaction's price is above what it used for every table
+measured (spans up to 0.82, logs 0.40). The duplicate flush writes S19 found remain (D90's re-read
+ships off, since it cost throughput at the 5 s floor): they cost R2 writes, not data.
 
 **The ceilings to accept** (measured on Cloudflare in S19 unless marked): ingest of one tenant on two
-span shards, 22,500–30,800 spans/s at the floor of 5 s, set by the hotter shard; beyond it, 429s. A
+span shards, 22,500–30,800 spans/s at the floor of 5 s, set by the hotter shard; beyond it, 429s. In
+bytes, which is what binds: one stream's flush gives up about 5.6 MiB/s of the shard's span batches
+(456 MiB in 82 s through the hot shard), and S19's spans were small (about 69 bytes a span as sent:
+563,135 bytes of OTLP protobuf for 8,200 spans), so a service with larger spans reaches the ceiling at
+proportionally fewer spans/s. **The ceiling that binds first is trace search, not ingest** (modelled
+in S19 from 942 MB of `trace_index` for about 15.7 M spans): a search of a window works while the
+tenant has written fewer than about 9 M spans in the 4 h around it, an average of about **600
+spans/s**, some 40 times below the ingest ceiling; above it, searches of that window are refused 422
+(`max_query_fetch_bytes`). Logs compaction is priced at 25 ms per thousand rows from 4 closed-day
+invocations over one hour of logs at 13,500–15,300 rows a MiB (at most 21.3 measured); **not
+measured**: logs much denser than that (short lines) and a closed day of many hours, whose merges sort
+more than linearly; a run is held to 15 s of modelled CPU and a merge to 8 s, so a kill needs the price
+to be more than twice too low. A
 trace search of the newest seconds while the tenant writes near that rate is refused 422
 (`max_fetch_bytes`: its unflushed span batches overlapping the window are over 16 MiB); once the
 tenant has written about 9 M spans in the 4 h around a window, any search of that window is refused
@@ -5571,7 +5635,11 @@ D62's ceilings for trace by ID, searches far in the past, span-local `rate()` an
 **How to watch it, and roll back.** After the switch's deploy: the gateway answers `/v1/traces`,
 `/v1/logs`, Loki push and the Tempo and Loki read paths for `main` (404 before); the workflow's smoke
 and release record (its `floors` entry says what each floor Worker served); Workers analytics for
-viz-ingest's queue invocations (errors 0; maintenance CPU under 15 s), the flush queue's lag, the
+viz-ingest's queue invocations (errors 0; maintenance CPU under 15 s, and logs maintenance's CPU
+against its modelled price, until a 24 h closed day of short lines has been measured), the ledger's
+SQLite rows read (Durable Object analytics for viz-ingest's `Ledger`: release 1 should lower them,
+since a flush's watermark read no longer walks the series rows; and if D90's re-read is ever turned on,
+one more `plan` a flushed segment), the flush queue's lag, the
 flush log line (`flush <tenant> <shard>: …`, `awaiting_log` rare), the Durable Object alarms
 (`clientDisconnected` expected, `scriptThrewException` not, except at a deploy). Roll back with a
 pull request that removes the two vars: viz-query answers 404 at once; edge answers 404 to the
