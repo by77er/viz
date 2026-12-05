@@ -6,7 +6,7 @@
  */
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
-import { runDurableObjectAlarm } from 'cloudflare:test'
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { type FlushResult, Limiter, Stop, consumeFlushBatch, flushTenant } from '../src/index'
 import { engine } from '../src/index'
 import { T0, append, ledgerStub, someSamples, stream } from './helpers'
@@ -177,6 +177,34 @@ describe('the review of D82: duplicate runs and in-flight writes', () => {
     const r = await b
     expect(r).toMatchObject({ status: 'ok', segments: [{ seqLo: 1, outcome: 'already_admitted' }, { seqLo: 2, outcome: 'already_admitted' }] })
     expect(ops.filter((o) => o.op === 'ledger.addUnit')).toEqual([])
+  })
+
+  it('m-2: a listed segment whose payloads are gone but which is NOT recorded still ends the run `segment_incomplete`', async () => {
+    const s = await sealed(1)
+    const ops: Op[] = []
+    const b = flushTenant(instrumented(NONE, ops, performance.now(), (op) => (op === 'shard.readSegment' ? 500 : 0)), engine, s.tenant, s.shardName)
+    await sleep(100)
+    // Something no shard does (it discards only what is recorded): the payloads vanish unrecorded.
+    await runInDurableObject(s.shard, (_i, state) => {
+      state.storage.sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ?`, s.tenant)
+    })
+    expect(await b).toMatchObject({ status: 'error', reason: 'segment_incomplete' })
+  })
+
+  it('X6: the log wait tells the shard what the log holds, not the run\'s last segment', async () => {
+    const s = await sealed(2)
+    // The log takes segment 1 (drained right after its admission) and never segment 2.
+    const r = await flushTenant(env, engine, s.tenant, s.shardName, {
+      logWaitMs: 300,
+      logPollMs: 50,
+      hooks: {
+        afterAddUnit: async (seg) => {
+          if (seg.seqLo === 1) await ledgerStub(s.tenant).drain()
+        },
+      },
+    })
+    expect(r).toMatchObject({ status: 'ok', awaitingLog: true, loggedThrough: 1, recordedThrough: 1 })
+    expect(await s.shard.describe(s.tenant)).toMatchObject({ recordedThrough: 1 })
   })
 
   it('X5: a run that ends on a failure while a later segment\'s PUTs are in flight returns only once they have settled', async () => {

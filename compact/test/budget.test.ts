@@ -116,6 +116,8 @@ describe('a run spends at most its CPU budget (D82)', () => {
 
   it('X4 (review of D82): a merge that ends `conflict` after doing its work is charged, to the run and through `charge` as it starts', async () => {
     const t = await logUnits(4)
+    const day = (await t.ledger.plan({ table: 'logs', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files[0]!.day
+    const next = new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
     let puts = 0
     const charged: number[] = []
     const r = await compactTenant(env, engine, t.tenant, {
@@ -123,9 +125,9 @@ describe('a run spends at most its CPU budget (D82)', () => {
       cpuBudgetMs: 100 * STEP_CPU_MS,
       charge: (ms) => charged.push(ms),
       hooks: {
-        // The second merge's twin (a duplicate run) swaps first: this one then conflicts, its work done.
+        // Retention removes the day between the second merge's PUTs and its swap: it conflicts, its work done.
         afterPut: async () => {
-          if (++puts === 2) expect((await compactStep(env, engine, t.tenant, { now: QUIET })).status).toBe('merged')
+          if (++puts === 2) await t.ledger.expire({ table: 'logs', beforeDay: next })
         },
       },
     })
