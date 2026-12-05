@@ -12,6 +12,7 @@
 import { ApiError } from './coordinator'
 import type { Route } from './index'
 import { NS_PER_S, count, defaultStep, duration, lokiTime, nowNs, tempoMetricsTime, tempoSeconds, traceIdParam } from './sigparams'
+import { traceProto } from './otlpproto'
 import { logLabels, logQuery, traceById, traceMetrics, traceSearch, traceTagValues, traceTags } from './signals'
 
 const HOUR = 3600n * NS_PER_S
@@ -62,6 +63,9 @@ const traceByIdHandler =
     if (json === null) throw new ApiError('not_found', 'trace not found')
     return json
   }
+
+/** Trace by ID answers protobuf when asked (`Accept: application/protobuf`; D81, S17: Grafana asks). */
+const traceByIdProto = (version: 1 | 2) => (json: string): { body: Uint8Array; contentType: string } => ({ body: traceProto(json, version), contentType: 'application/protobuf' })
 
 const search: Route['handler'] = async (c, params) => {
   for (const p of ['tags', 'minDuration', 'maxDuration']) {
@@ -127,7 +131,7 @@ export function tempoRoute(path: string): Route | null {
   let m = /^\/api\/(v2\/)?traces\/([^/]+)$/.exec(path)
   if (m) {
     const id = decode(m[2]!)
-    return id === null ? null : t(traceByIdHandler(m[1] ? 2 : 1), id)
+    return id === null ? null : { ...t(traceByIdHandler(m[1] ? 2 : 1), id), protobuf: traceByIdProto(m[1] ? 2 : 1) }
   }
   m = /^\/api\/(v2\/)?search\/tag\/([^/]+)\/values$/.exec(path)
   if (m) {

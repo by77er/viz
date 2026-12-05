@@ -9,8 +9,11 @@
  *   npm run measure -- test/signals.bench.ts
  *
  * Each call runs on a fresh engine instance (`engine.reset()`), so `X-Viz-Wasm-Memory-Bytes`
- * is that call's peak of WASM linear memory. The caps are raised for the tenant so that the
- * large reads are measured instead of refused.
+ * is that call's peak of WASM linear memory. The row and file caps are raised for the tenant so
+ * that the large reads are measured instead of refused; the byte caps stay at what a query isolate
+ * serves (review of D81 r2, N-3: the 512 MiB and 1 GiB this set before are refused 422 since D81, and
+ * a read over `maxFetchBytes` now goes in waves). Figures recorded before D81 were taken at the
+ * raised byte caps, reading at once.
  */
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
@@ -43,7 +46,7 @@ describe('measured here: traces and logs through the Worker', () => {
       const w = await world()
       await loadSignal(w, w.a, 'traces', fx.spans)
       await loadSignal(w, w.a, 'logs', fx.logs)
-      await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxSpans: 5_000_000, maxLogRows: 5_000_000, maxDecodedBytes: 1 << 30, maxFetchBytes: 512 << 20, maxFiles: 20_000 }))
+      await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxSpans: 5_000_000, maxLogRows: 5_000_000, maxFiles: 20_000 }))
       clearLimitsCache()
       const s = (ns: string) => String(BigInt(ns) / 1_000_000_000n)
       const cases: [string, string, [string, string][]][] = [

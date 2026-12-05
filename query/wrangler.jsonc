@@ -8,6 +8,9 @@
   "name": "viz-query",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  // A client that goes away aborts the request's signal, which ends its lease: its reserved bytes
+  // and engine sessions are let go at once (review of D81 r2, N-1; without it, at its deadline).
+  "compatibility_flags": ["enable_request_signal"],
   "durable_objects": {
     "bindings": [
       { "name": "LEAF", "class_name": "Leaf" },

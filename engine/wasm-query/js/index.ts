@@ -21,7 +21,7 @@
  */
 import type { LogReadPlan, Matcher, PromMatrix, PromScalar, PromString, PromVector, ScanInput, SeriesData, SignalBudget, SignalEngine, SignalFilePlan, TraceReadPlan } from '../../../contracts/engine'
 
-export const ABI_VERSION = 8
+export const ABI_VERSION = 12
 
 /** Bounds on one query (`engine/query` `Limits`, plus the step cap of `viz-promql`). */
 export interface QueryLimits {
@@ -66,6 +66,33 @@ export class QueryError extends Error {
     this.limit = limit
   }
 }
+
+/**
+ * An engine session (ABI 10 extent, ABI 11 spans) was lost: the instance it lived in was replaced
+ * (another call trapped, or the instance was reset) while the query waited between waves.
+ * Nothing was answered; the query may be retried as it is (the caller answers 503).
+ */
+export class SessionLost extends QueryError {
+  override name = 'SessionLost'
+  constructor(what: string) {
+    super('internal', `engine: the ${what} session was lost (the engine instance was replaced while the query waited between waves); retry the query`)
+  }
+}
+
+/**
+ * An engine session (ABI 10 extent, ABI 11 spans) was not opened: the instance already keeps
+ * `MAX_ENGINE_SESSIONS` of that kind, and none is dropped to make room (review of D81 r2, N-2).
+ * Nothing was answered; the query may be retried as it is (the caller answers 503).
+ */
+export class SessionsFull extends QueryError {
+  override name = 'SessionsFull'
+  constructor(what: string) {
+    super('internal', `engine: ${MAX_ENGINE_SESSIONS} ${what} sessions are open in this instance; retry the query`)
+  }
+}
+
+/** Sessions of each kind an engine instance keeps at once (`traces.rs` `MAX_EXTENTS`). */
+export const MAX_ENGINE_SESSIONS = 64
 
 /** The message prefix of `EngineLoadError` (it survives an RPC boundary as text). */
 export const ENGINE_LOAD_PREFIX = 'engine: the WebAssembly module did not load'
@@ -226,7 +253,7 @@ export type { SignalBudget }
 /** The default of `SignalBudget.maxBytes` (query/src/config.ts `maxDecodedBytes` sets the Worker's). */
 export const DEFAULT_SIGNAL_BYTES = 32 << 20
 
-/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`). */
+/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`; ABI 9 added `tqProbe` and `bloom` to `tqFilePlan`'s plans; ABI 10 the extent session, `tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`; ABI 11 the span session, `tqSpansNew`, `tqSpansAdd`, `tqSpansEnd`, `tqSpansFree`). */
 export interface QueryEngine extends SignalEngine {
   /** What to fetch before evaluating: merged, clamped ranges. `startMs === endMs` plans an instant query. */
   plan(promql: string, startMs: number, endMs: number, stepMs: number, limits?: QueryLimits): FetchRange[]
@@ -316,6 +343,11 @@ export interface QueryEngine extends SignalEngine {
   instances(): number
   /** Drop the instance so its memory can be reclaimed; the next call creates a new one. */
   reset(): void
+  /**
+   * Extent and span sessions (ABI 10, 11) of the current instance not yet ended or freed. A
+   * caller that resets to reclaim memory waits for none (review of D81 M-1): a reset loses them.
+   */
+  openSessions(): number
 }
 
 interface Exports {
@@ -351,7 +383,16 @@ type Op =
   | 'viz_q_meta_part'
   | 'viz_q_tq_plan'
   | 'viz_q_tq_file_plan'
+  | 'viz_q_tq_probe'
   | 'viz_q_tq_extent'
+  | 'viz_q_tq_extent_new'
+  | 'viz_q_tq_extent_add'
+  | 'viz_q_tq_extent_end'
+  | 'viz_q_tq_extent_free'
+  | 'viz_q_tq_spans_new'
+  | 'viz_q_tq_spans_add'
+  | 'viz_q_tq_spans_end'
+  | 'viz_q_tq_spans_free'
   | 'viz_q_tq_search'
   | 'viz_q_tq_metrics'
   | 'viz_q_tq_trace'
@@ -662,24 +703,144 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     return req.i64(nanos('bound.lo', lo)).i64(nanos('bound.hi', hi))
   }
   /** `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi`. */
-  const spanBudget = (req: Request, maxSpans: number, b: SignalBudget | undefined): Request => bound(maxBytes(req.u64(limit('maxSpans', maxSpans)), b), b)
+  /** `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, u32 k, (i64 lo, i64 hi)*k` (ABI 9: `ranges`, none by default). */
+  const spanBudget = (req: Request, maxSpans: number, b: SignalBudget | undefined): Request => {
+    const out = bound(maxBytes(req.u64(limit('maxSpans', maxSpans)), b), b).u32(b?.ranges?.length ?? 0)
+    for (const r of b?.ranges ?? []) {
+      if (r.lo > r.hi) throw new RangeError('engine: a range ends before it starts')
+      out.i64(nanos('range.lo', r.lo)).i64(nanos('range.hi', r.hi))
+    }
+    return out
+  }
+
+  /** `u64 gap, u8 table, i64 lo, i64 hi, u8 has_id, [id], u32 k, (i64 lo, i64 hi)*k` (ABI 8: none, every row group of `[lo, hi]`). */
+  const fileQuery = (table: 'spans' | 'trace_index', lo: bigint, hi: bigint, id: Uint8Array | undefined, ranges: { lo: bigint; hi: bigint }[] | undefined): Request => {
+    const req = traceId(new Request().u64(BigInt(RANGE_GAP)).u8(table === 'spans' ? 0 : 1).i64(nanos('lo', lo)).i64(nanos('hi', hi)), id).u32(ranges?.length ?? 0)
+    for (const r of ranges ?? []) {
+      if (r.lo > r.hi) throw new RangeError('engine: a range ends before it starts')
+      req.i64(nanos('range.lo', r.lo)).i64(nanos('range.hi', r.hi))
+    }
+    return req
+  }
+
+  /** Extent sessions by the binding's handle: the instance each lives in and its handle there. */
+  const extents = new Map<number, { w: Module; h: number }>()
+  let extentCount = 0
+  const extentOf = (handle: number): { w: Module; h: number } => {
+    const s = extents.get(handle)
+    if (!s) throw new QueryError('internal', `engine: no extent session ${handle}`)
+    if (s.w !== x) {
+      extents.delete(handle)
+      throw new SessionLost('extent')
+    }
+    return s
+  }
+  /** Sessions of a kind that live in the current instance (those of a replaced one are gone). */
+  const live = (m: Map<number, { w: Module; h: number }>): number => {
+    let n = 0
+    for (const s of m.values()) if (s.w === x) n++
+    return n
+  }
+  /** Span sessions (ABI 11), as `extents`. */
+  const spanSessions = new Map<number, { w: Module; h: number }>()
+  let spanCount = 0
+  const spansOf = (handle: number): { w: Module; h: number } => {
+    const s = spanSessions.get(handle)
+    if (!s) throw new QueryError('internal', `engine: no span session ${handle}`)
+    if (s.w !== x) {
+      spanSessions.delete(handle)
+      throw new SessionLost('span')
+    }
+    return s
+  }
 
   const signals: Pick<QueryEngine, keyof SignalEngine> = {
     tqPlan: (kind, query, startNs, endNs, stepNs) => {
       const k = kind === 'search' ? 0 : kind === 'range' ? 1 : 2
       return call('viz_q_tq_plan', new Request().u8(k).i64(nanos('start', startNs)).i64(nanos('end', endNs)).i64(nanos('step', stepNs)).str(query), json<TraceReadPlan>)
     },
-    tqFilePlan: (table, indexes, lo, hi, id, ranges) => {
-      // ABI 8: `u32 k, (i64 lo, i64 hi)*` (none: every row group of `[lo, hi]`).
-      const req = traceId(new Request().u64(BigInt(RANGE_GAP)).u8(table === 'spans' ? 0 : 1).i64(nanos('lo', lo)).i64(nanos('hi', hi)), id).u32(ranges?.length ?? 0)
-      for (const r of ranges ?? []) {
-        if (r.lo > r.hi) throw new RangeError('engine: a range ends before it starts')
-        req.i64(nanos('range.lo', r.lo)).i64(nanos('range.hi', r.hi))
-      }
-      return call('viz_q_tq_file_plan', req.strs(indexes), json<SignalFilePlan[]>)
+    tqFilePlan: (table, indexes, lo, hi, id, ranges) => call('viz_q_tq_file_plan', fileQuery(table, lo, hi, id, ranges).strs(indexes), json<SignalFilePlan[]>),
+    tqProbe: (table, indexes, lo, hi, id, ranges, blooms) => {
+      if (blooms.length !== indexes.length) throw new RangeError('engine: tqProbe takes one bloom container per fragment')
+      return call('viz_q_tq_probe', fileQuery(table, lo, hi, id, ranges).strs(indexes).files(blooms), json<SignalFilePlan[]>)
     },
     tqExtent: (indexFiles, tailBatches, lo, hi, id, budget) =>
       call('viz_q_tq_extent', maxBytes(bound(traceId(new Request().i64(nanos('lo', lo)).i64(nanos('hi', hi)), id), budget), budget).files(indexFiles).files(tailBatches), json<{ traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }>),
+    // ABI 10 (D81): the extent passes over `trace_index` files handed in waves. A handle names
+    // the instance its session lives in: after an instance is replaced (a trap), the session is
+    // gone, and a new instance's session of the same engine number is another query's.
+    tqExtentNew: (tailBatches, lo, hi, id, budget) => {
+      const req = maxBytes(bound(traceId(new Request().i64(nanos('lo', lo)).i64(nanos('hi', hi)), id), budget), budget).files(tailBatches)
+      if (live(extents) >= MAX_ENGINE_SESSIONS) throw new SessionsFull('extent')
+      const h = call('viz_q_tq_extent_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
+      const handle = ++extentCount
+      extents.set(handle, { w: x!, h })
+      return handle
+    },
+    tqExtentAdd: (handle, pass, indexFiles) => {
+      const s = extentOf(handle)
+      if (pass !== 1 && pass !== 2 && pass !== 3) throw new RangeError('engine: an extent pass is 1, 2 or 3')
+      try {
+        return call('viz_q_tq_extent_add', new Request().count('handle', s.h).u8(pass).files(indexFiles), (payload) => {
+          const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
+          return { found: u64At(dv, 0), after: u64At(dv, 8), peakBytes: u64At(dv, 16) }
+        })
+      } catch (e) {
+        // The engine ended the session.
+        extents.delete(handle)
+        throw e
+      }
+    },
+    tqExtentEnd: (handle) => {
+      const s = extentOf(handle)
+      extents.delete(handle)
+      return call('viz_q_tq_extent_end', new Request().count('handle', s.h), json<{ traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }>)
+    },
+    tqExtentFree: (handle) => {
+      const s = extents.get(handle)
+      extents.delete(handle)
+      if (s && s.w === x) call('viz_q_tq_extent_free', new Request().count('handle', s.h), () => undefined)
+    },
+    // ABI 11 (review of D81): `tqSearch` and `tqMetrics` with their span files handed in waves.
+    tqSpansNew: (op, budget) => {
+      const req = new Request()
+      if ('search' in op) {
+        const q = op.search
+        spanBudget(req.u8(0), q.maxSpans, budget).count('limit', q.limit).count('spss', q.spss).i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).str(q.query)
+      } else {
+        const q = op.metrics
+        spanBudget(req.u8(1), q.maxSpans, budget).u64(limit('maxSeries', q.maxSeries)).u64(limit('maxPoints', q.maxPoints)).u8(q.instant ? 1 : 0)
+          .i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).i64(nanos('step', q.stepNs)).str(q.query)
+      }
+      if (live(spanSessions) >= MAX_ENGINE_SESSIONS) throw new SessionsFull('span')
+      const h = call('viz_q_tq_spans_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
+      const handle = ++spanCount
+      spanSessions.set(handle, { w: x!, h })
+      return handle
+    },
+    tqSpansAdd: (handle, files) => {
+      const s = spansOf(handle)
+      try {
+        return call('viz_q_tq_spans_add', new Request().count('handle', s.h).files(files), (payload) => {
+          const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
+          return { spans: u64At(dv, 0), peakBytes: u64At(dv, 8) }
+        })
+      } catch (e) {
+        // The engine ended the session.
+        spanSessions.delete(handle)
+        throw e
+      }
+    },
+    tqSpansEnd: (handle, tails) => {
+      const s = spansOf(handle)
+      spanSessions.delete(handle)
+      return call('viz_q_tq_spans_end', new Request().count('handle', s.h).files(tails), counted)
+    },
+    tqSpansFree: (handle) => {
+      const s = spanSessions.get(handle)
+      spanSessions.delete(handle)
+      if (s && s.w === x) call('viz_q_tq_spans_free', new Request().count('handle', s.h), () => undefined)
+    },
     tqSearch: (files, tails, query, q, budget) =>
       call('viz_q_tq_search', spanBudget(new Request(), q.maxSpans, budget).count('limit', q.limit).count('spss', q.spss).i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).str(query).files(files).files(tails), counted),
     tqMetrics: (files, tails, query, q, budget) =>
@@ -805,6 +966,11 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     instances: () => created,
     reset: () => {
       x = null
+    },
+    openSessions: () => {
+      let n = 0
+      for (const m of [extents, spanSessions]) for (const s of m.values()) if (s.w === x) n++
+      return n
     },
   }
 }

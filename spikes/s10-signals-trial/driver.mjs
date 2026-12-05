@@ -27,12 +27,13 @@ const HERE = new URL('.', import.meta.url).pathname
 const cfm = await import(pathToFileURL(join(TREE, 'deploy', 'lib', 'cf.mjs')).href)
 const { wrangler } = await import(pathToFileURL(join(TREE, 'deploy', 'lib', 'wrangler.mjs')).href)
 // Another spike can drive its own stage with this driver (S15: SPIKE_STAGE=s15 SPIKE_TENANTS=s15-load):
-// every name below follows the stage, so it never reaches another stage's resources.
+// every name below follows the stage, tenants included (`<stage>-q`, `<stage>-fat`, …; S17), so it
+// never reaches another stage's resources.
 const STAGE = process.env.SPIKE_STAGE ?? 's10'
 if (!/^s[0-9]+$/.test(STAGE)) throw new Error('SPIKE_STAGE: a spike stage name such as s15')
 const LOAD = `viz-${STAGE}-load-client`
 const GATEWAY = `viz-${STAGE}-gateway`
-export const TENANTS = process.env.SPIKE_TENANTS?.split(',') ?? ['s10-load', 's10-q', 's10-fat', 's10-fatattr', 's10-hostile', 's10-load2']
+export const TENANTS = process.env.SPIKE_TENANTS?.split(',') ?? [`${STAGE}-load`, `${STAGE}-q`, `${STAGE}-fat`, `${STAGE}-fatattr`, `${STAGE}-hostile`, `${STAGE}-load2`]
 mkdirSync(join(STATE, 'results'), { recursive: true })
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -162,7 +163,7 @@ async function parallel(ops) {
 // ───────────────────────────── phases ─────────────────────────────
 
 /** Acknowledgement → queryable, from the tail: `runs` runs of 20 traces and 20 log lines (s10-q). */
-async function markers(runs = 3, tenant = 's10-q', label = 'markers') {
+async function markers(runs = 3, tenant = `${STAGE}-q`, label = 'markers') {
   const all = []
   for (let r = 1; r <= runs; r++) {
     const t0 = Date.now()
@@ -180,7 +181,7 @@ async function markers(runs = 3, tenant = 's10-q', label = 'markers') {
 }
 
 /** The realistic 8,200-item bodies through the gateway: `clients` client objects per variant, one variant at a time. */
-async function heavy(variants = ['traces', 'tracesJson', 'logs', 'logsJson', 'loki', 'lokiJson'], clients = 4, requests = 12, gapMs = 70_000, { tenant = 's10-load', uniq = false, seedBase = 0, pauseMs = 0, label = 'heavy' } = {}) {
+async function heavy(variants = ['traces', 'tracesJson', 'logs', 'logsJson', 'loki', 'lokiJson'], clients = 4, requests = 12, gapMs = 70_000, { tenant = `${STAGE}-load`, uniq = false, seedBase = 0, pauseMs = 0, label = 'heavy' } = {}) {
   const all = []
   for (const [vi, gen] of variants.entries()) {
     const t0 = Date.now()
@@ -211,9 +212,9 @@ async function qdata() {
   }
   writeFileSync(join(STATE, 'qdata.json'), JSON.stringify(plan, null, 1) + '\n')
   const t0 = Date.now()
-  const res = await parallel(Object.entries(plan).map(([k, b]) => ({ op: 'ingest', client: `qdata-${k}`, tenant: 's10-q', gen: b.gen, requests: b.total / b.per, seed: 77 + k.charCodeAt(0), attempts: 10, retryCapMs: 3000, maxMs: 400_000, params: { t0Ms: b.t0Ms, per: b.per, from: 0, idBase: b.idBase } })))
+  const res = await parallel(Object.entries(plan).map(([k, b]) => ({ op: 'ingest', client: `qdata-${k}`, tenant: `${STAGE}-q`, gen: b.gen, requests: b.total / b.per, seed: 77 + k.charCodeAt(0), attempts: 10, retryCapMs: 3000, maxMs: 400_000, params: { t0Ms: b.t0Ms, per: b.per, from: 0, idBase: b.idBase } })))
   const t1 = Date.now()
-  mark('qdata', t0, t1, { tenant: 's10-q' })
+  mark('qdata', t0, t1, { tenant: `${STAGE}-q` })
   for (const [i, k] of Object.keys(plan).entries()) console.log(`block ${k}: ${JSON.stringify(summariseIngest([res[i]]))}`)
   console.log(save('qdata', { plan, results: res }))
 }
@@ -222,11 +223,11 @@ async function qdata() {
 async function fat() {
   const now = Date.now()
   const plan = {
-    spans1000: { tenant: 's10-fat', gen: 'fatSpans', t0Ms: now - 10 * H, from: 0, per: 1000, requests: 1 },
-    spans2000: { tenant: 's10-fat', gen: 'fatSpans', t0Ms: now - 4 * H, from: 100_000, per: 2000, requests: 1 },
-    logsA: { tenant: 's10-fat', gen: 'fatLogs', t0Ms: now - 20 * H, job: 'a', lines: 400, per: 4, clients: 4 },
-    logsB: { tenant: 's10-fat', gen: 'fatLogs', t0Ms: now - 22 * H, job: 'b', lines: 40, per: 4, clients: 1 },
-    attrs600: { tenant: 's10-fatattr', gen: 'richSpans', t0Ms: now - 1 * H, from: 0, per: 100, requests: 6, fat: true },
+    spans1000: { tenant: `${STAGE}-fat`, gen: 'fatSpans', t0Ms: now - 10 * H, from: 0, per: 1000, requests: 1 },
+    spans2000: { tenant: `${STAGE}-fat`, gen: 'fatSpans', t0Ms: now - 4 * H, from: 100_000, per: 2000, requests: 1 },
+    logsA: { tenant: `${STAGE}-fat`, gen: 'fatLogs', t0Ms: now - 20 * H, job: 'a', lines: 400, per: 4, clients: 4 },
+    logsB: { tenant: `${STAGE}-fat`, gen: 'fatLogs', t0Ms: now - 22 * H, job: 'b', lines: 40, per: 4, clients: 1 },
+    attrs600: { tenant: `${STAGE}-fatattr`, gen: 'richSpans', t0Ms: now - 1 * H, from: 0, per: 100, requests: 6, fat: true },
   }
   writeFileSync(join(STATE, 'fat.json'), JSON.stringify(plan, null, 1) + '\n')
   const ops = []
@@ -264,39 +265,39 @@ async function queries(which = 'all') {
   const cEnd = C.t0Ms + C.total * 50 + 1000
   const enc = encodeURIComponent
   if (which === 'all' || which === 'q') {
-    out.push(await q('tempo search { } block A (17,280 spans)', 's10-q', `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(A.t0Ms)}&end=${SEC(aEnd) }`, 5))
-    out.push(await q('tempo search filter block A', 's10-q', `/api/search?q=${enc('{ resource.service.name = "svc-3" && span.http.response.status_code = 500 }')}&limit=20&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 3))
-    out.push(await q('tempo search { } block B (30,000 spans)', 's10-q', `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(qd.B.t0Ms)}&end=${SEC(qd.B.t0Ms + 30_000 * 50 + 1000)}`, 2))
-    out.push(await q('tempo trace by id (block A trace 1), no hint', 's10-q', `/api/traces/${(1).toString(16).padStart(32, '0')}`, 3, 200))
-    out.push(await q('tempo trace by id, hint', 's10-q', `/api/v2/traces/${(1).toString(16).padStart(32, '0')}?start=${SEC(A.t0Ms - 60_000)}&end=${SEC(A.t0Ms + 60_000)}`, 3, 200))
-    out.push(await q('traceql metrics rate by service, block A', 's10-q', `/api/metrics/query_range?q=${enc('{ } | rate() by (resource.service.name)')}&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}&step=60s`, 3))
-    out.push(await q('traceql metrics quantile duration, block A', 's10-q', `/api/metrics/query_range?q=${enc('{ } | quantile_over_time(duration, .9) by (span.http.route)')}&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}&step=60s`, 2))
-    out.push(await q('tempo tags', 's10-q', `/api/v2/search/tags?start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 2, 200))
-    out.push(await q('tempo tag values service.name', 's10-q', `/api/v2/search/tag/resource.service.name/values?start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 2, 200))
-    out.push(await q('loki query_range {namespace} limit 100, block C', 's10-q', `/loki/api/v1/query_range?query=${enc('{namespace="shop-prod"}')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&limit=100`, 5))
-    out.push(await q('loki query_range line filter, block C', 's10-q', `/loki/api/v1/query_range?query=${enc('{job="svc-3"} |= "status=500"')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&limit=100`, 3))
-    out.push(await q('loki metric count_over_time by job, block C', 's10-q', `/loki/api/v1/query_range?query=${enc('sum by (job) (count_over_time({namespace="shop-prod"}[1m]))')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&step=60`, 3))
-    out.push(await q('loki query_range block D (45,000 rows)', 's10-q', `/loki/api/v1/query_range?query=${enc('{namespace="shop-prod"}')}&start=${NS(qd.D.t0Ms)}&end=${NS(qd.D.t0Ms + 45_000 * 50 + 1000)}&limit=100`, 2))
-    out.push(await q('loki labels', 's10-q', `/loki/api/v1/labels?start=${NS(C.t0Ms)}&end=${NS(cEnd)}`, 3, 300))
-    out.push(await q('loki label values job', 's10-q', `/loki/api/v1/label/job/values?start=${NS(C.t0Ms)}&end=${NS(cEnd)}`, 3, 300))
+    out.push(await q('tempo search { } block A (17,280 spans)', `${STAGE}-q`, `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(A.t0Ms)}&end=${SEC(aEnd) }`, 5))
+    out.push(await q('tempo search filter block A', `${STAGE}-q`, `/api/search?q=${enc('{ resource.service.name = "svc-3" && span.http.response.status_code = 500 }')}&limit=20&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 3))
+    out.push(await q('tempo search { } block B (30,000 spans)', `${STAGE}-q`, `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(qd.B.t0Ms)}&end=${SEC(qd.B.t0Ms + 30_000 * 50 + 1000)}`, 2))
+    out.push(await q('tempo trace by id (block A trace 1), no hint', `${STAGE}-q`, `/api/traces/${(1).toString(16).padStart(32, '0')}`, 3, 200))
+    out.push(await q('tempo trace by id, hint', `${STAGE}-q`, `/api/v2/traces/${(1).toString(16).padStart(32, '0')}?start=${SEC(A.t0Ms - 60_000)}&end=${SEC(A.t0Ms + 60_000)}`, 3, 200))
+    out.push(await q('traceql metrics rate by service, block A', `${STAGE}-q`, `/api/metrics/query_range?q=${enc('{ } | rate() by (resource.service.name)')}&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}&step=60s`, 3))
+    out.push(await q('traceql metrics quantile duration, block A', `${STAGE}-q`, `/api/metrics/query_range?q=${enc('{ } | quantile_over_time(duration, .9) by (span.http.route)')}&start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}&step=60s`, 2))
+    out.push(await q('tempo tags', `${STAGE}-q`, `/api/v2/search/tags?start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 2, 200))
+    out.push(await q('tempo tag values service.name', `${STAGE}-q`, `/api/v2/search/tag/resource.service.name/values?start=${SEC(A.t0Ms)}&end=${SEC(aEnd)}`, 2, 200))
+    out.push(await q('loki query_range {namespace} limit 100, block C', `${STAGE}-q`, `/loki/api/v1/query_range?query=${enc('{namespace="shop-prod"}')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&limit=100`, 5))
+    out.push(await q('loki query_range line filter, block C', `${STAGE}-q`, `/loki/api/v1/query_range?query=${enc('{job="svc-3"} |= "status=500"')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&limit=100`, 3))
+    out.push(await q('loki metric count_over_time by job, block C', `${STAGE}-q`, `/loki/api/v1/query_range?query=${enc('sum by (job) (count_over_time({namespace="shop-prod"}[1m]))')}&start=${NS(C.t0Ms)}&end=${NS(cEnd)}&step=60`, 3))
+    out.push(await q('loki query_range block D (45,000 rows)', `${STAGE}-q`, `/loki/api/v1/query_range?query=${enc('{namespace="shop-prod"}')}&start=${NS(qd.D.t0Ms)}&end=${NS(qd.D.t0Ms + 45_000 * 50 + 1000)}&limit=100`, 2))
+    out.push(await q('loki labels', `${STAGE}-q`, `/loki/api/v1/labels?start=${NS(C.t0Ms)}&end=${NS(cEnd)}`, 3, 300))
+    out.push(await q('loki label values job', `${STAGE}-q`, `/loki/api/v1/label/job/values?start=${NS(C.t0Ms)}&end=${NS(cEnd)}`, 3, 300))
   }
   if (which === 'all' || which === 'fat') {
     const s1 = fp.spans1000
     const s2 = fp.spans2000
-    out.push(await q('fat: search { } 1,000 spans, 180 KB resource', 's10-fat', `/api/search?q=${enc('{ }')}&limit=20&spss=3&start=${SEC(s1.t0Ms)}&end=${SEC(s1.t0Ms + H)}`, 2))
-    out.push(await q('fat: search { } 2,000 spans, 180 KB resource', 's10-fat', `/api/search?q=${enc('{ }')}&limit=20&spss=3&start=${SEC(s2.t0Ms)}&end=${SEC(s2.t0Ms + H)}`, 2))
-    out.push(await q('fat: loki {job="a"} 400 lines of 200 KB', 's10-fat', `/loki/api/v1/query_range?query=${enc('{job="a"}')}&start=${NS(fp.logsA.t0Ms)}&end=${NS(fp.logsA.t0Ms + H)}&limit=100&step=14`, 2))
-    out.push(await q('fat: loki {job="b"} 40 lines, limit 10', 's10-fat', `/loki/api/v1/query_range?query=${enc('{job="b"}')}&start=${NS(fp.logsB.t0Ms)}&end=${NS(fp.logsB.t0Ms + H)}&limit=10`, 2))
+    out.push(await q('fat: search { } 1,000 spans, 180 KB resource', `${STAGE}-fat`, `/api/search?q=${enc('{ }')}&limit=20&spss=3&start=${SEC(s1.t0Ms)}&end=${SEC(s1.t0Ms + H)}`, 2))
+    out.push(await q('fat: search { } 2,000 spans, 180 KB resource', `${STAGE}-fat`, `/api/search?q=${enc('{ }')}&limit=20&spss=3&start=${SEC(s2.t0Ms)}&end=${SEC(s2.t0Ms + H)}`, 2))
+    out.push(await q('fat: loki {job="a"} 400 lines of 200 KB', `${STAGE}-fat`, `/loki/api/v1/query_range?query=${enc('{job="a"}')}&start=${NS(fp.logsA.t0Ms)}&end=${NS(fp.logsA.t0Ms + H)}&limit=100&step=14`, 2))
+    out.push(await q('fat: loki {job="b"} 40 lines, limit 10', `${STAGE}-fat`, `/loki/api/v1/query_range?query=${enc('{job="b"}')}&start=${NS(fp.logsB.t0Ms)}&end=${NS(fp.logsB.t0Ms + H)}&limit=10`, 2))
     const a = fp.attrs600
-    out.push(await q('fat: search { } 600 spans of own 60 KB attr', 's10-fatattr', `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(a.t0Ms - 60_000)}&end=${SEC(a.t0Ms + 60_000)}`, 2))
+    out.push(await q('fat: search { } 600 spans of own 60 KB attr', `${STAGE}-fatattr`, `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(a.t0Ms - 60_000)}&end=${SEC(a.t0Ms + 60_000)}`, 2))
   }
   if (which === 'all' || which === 'load') {
     const now = Date.now()
-    out.push(await q('load: search { } last hour', 's10-load', `/api/search?q=${enc('{ }')}&limit=20`, 2))
-    out.push(await q('load: loki labels (6 h)', 's10-load', `/loki/api/v1/labels`, 2, 300))
-    out.push(await q('load: loki {job="app-3"} last hour, limit 100', 's10-load', `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&limit=100`, 2))
-    out.push(await q('load: loki count_over_time by job, 1 h', 's10-load', `/loki/api/v1/query_range?query=${enc('sum by (job) (count_over_time({namespace="prod"}[5m]))')}&start=${NS(now - H)}&end=${NS(now)}&step=300`, 2))
-    out.push(await q('load: traceql rate, 1 h', 's10-load', `/api/metrics/query_range?q=${enc('{ } | rate()')}&start=${SEC(now - H)}&end=${SEC(now)}&step=300s`, 2))
+    out.push(await q('load: search { } last hour', `${STAGE}-load`, `/api/search?q=${enc('{ }')}&limit=20`, 2))
+    out.push(await q('load: loki labels (6 h)', `${STAGE}-load`, `/loki/api/v1/labels`, 2, 300))
+    out.push(await q('load: loki {job="app-3"} last hour, limit 100', `${STAGE}-load`, `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&limit=100`, 2))
+    out.push(await q('load: loki count_over_time by job, 1 h', `${STAGE}-load`, `/loki/api/v1/query_range?query=${enc('sum by (job) (count_over_time({namespace="prod"}[5m]))')}&start=${NS(now - H)}&end=${NS(now)}&step=300`, 2))
+    out.push(await q('load: traceql rate, 1 h', `${STAGE}-load`, `/api/metrics/query_range?q=${enc('{ } | rate()')}&start=${SEC(now - H)}&end=${SEC(now)}&step=300s`, 2))
   }
   if (which === 'load2') {
     // A trace the client recorded (its first span: start time and id), and windows around it.
@@ -305,24 +306,24 @@ async function queries(which = 'all') {
     const rec = h2.find((v) => v.gen === 'traces').results.flatMap((r) => r.records ?? []).find((r) => r.status === 200 && r.info)
     const st = Number(BigInt(rec.info.startNs) / 1_000_000n)
     const now = Date.now()
-    out.push(await q('load2: search { } last hour, limit 20', 's10-load2', `/api/search?q=${enc('{ }')}&limit=20`, 3))
-    out.push(await q('load2: search filter, 10 s window', 's10-load2', `/api/search?q=${enc('{ resource.service.name = "svc-3" && span.http.response.status_code = 200 }')}&limit=20&start=${SEC(st - 5000)}&end=${SEC(st + 5000)}`, 3))
-    out.push(await q('load2: search { } 2 s window', 's10-load2', `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(st)}&end=${SEC(st + 2000)}`, 3))
-    out.push(await q('load2: trace by id, no hint', 's10-load2', `/api/traces/${rec.info.traceId}`, 3, 200))
-    out.push(await q('load2: trace by id, hint', 's10-load2', `/api/v2/traces/${rec.info.traceId}?start=${SEC(st - 60_000)}&end=${SEC(st + 60_000)}`, 3, 200))
-    out.push(await q('load2: traceql rate, 1 h', 's10-load2', `/api/metrics/query_range?q=${enc('{ } | rate()')}&start=${SEC(now - H)}&end=${SEC(now)}&step=300s`, 2))
-    out.push(await q('load2: traceql rate, 10 s', 's10-load2', `/api/metrics/query_range?q=${enc('{ } | rate() by (resource.service.name)')}&start=${SEC(st - 5000)}&end=${SEC(st + 5000)}&step=1s`, 2))
-    out.push(await q('load2: loki {job="app-3"} 10 s, limit 100', 's10-load2', `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&start=${NS(st - 5000)}&end=${NS(st + 5000)}&limit=100`, 3))
-    out.push(await q('load2: loki {job="app-3"} last hour', 's10-load2', `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&limit=100`, 2))
-    out.push(await q('load2: loki labels', 's10-load2', `/loki/api/v1/labels`, 2, 300))
-    out.push(await q('load2: loki label values job', 's10-load2', `/loki/api/v1/label/job/values`, 2, 300))
+    out.push(await q('load2: search { } last hour, limit 20', `${STAGE}-load2`, `/api/search?q=${enc('{ }')}&limit=20`, 3))
+    out.push(await q('load2: search filter, 10 s window', `${STAGE}-load2`, `/api/search?q=${enc('{ resource.service.name = "svc-3" && span.http.response.status_code = 200 }')}&limit=20&start=${SEC(st - 5000)}&end=${SEC(st + 5000)}`, 3))
+    out.push(await q('load2: search { } 2 s window', `${STAGE}-load2`, `/api/search?q=${enc('{ }')}&limit=20&start=${SEC(st)}&end=${SEC(st + 2000)}`, 3))
+    out.push(await q('load2: trace by id, no hint', `${STAGE}-load2`, `/api/traces/${rec.info.traceId}`, 3, 200))
+    out.push(await q('load2: trace by id, hint', `${STAGE}-load2`, `/api/v2/traces/${rec.info.traceId}?start=${SEC(st - 60_000)}&end=${SEC(st + 60_000)}`, 3, 200))
+    out.push(await q('load2: traceql rate, 1 h', `${STAGE}-load2`, `/api/metrics/query_range?q=${enc('{ } | rate()')}&start=${SEC(now - H)}&end=${SEC(now)}&step=300s`, 2))
+    out.push(await q('load2: traceql rate, 10 s', `${STAGE}-load2`, `/api/metrics/query_range?q=${enc('{ } | rate() by (resource.service.name)')}&start=${SEC(st - 5000)}&end=${SEC(st + 5000)}&step=1s`, 2))
+    out.push(await q('load2: loki {job="app-3"} 10 s, limit 100', `${STAGE}-load2`, `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&start=${NS(st - 5000)}&end=${NS(st + 5000)}&limit=100`, 3))
+    out.push(await q('load2: loki {job="app-3"} last hour', `${STAGE}-load2`, `/loki/api/v1/query_range?query=${enc('{job="app-3"}')}&limit=100`, 2))
+    out.push(await q('load2: loki labels', `${STAGE}-load2`, `/loki/api/v1/labels`, 2, 300))
+    out.push(await q('load2: loki label values job', `${STAGE}-load2`, `/loki/api/v1/label/job/values`, 2, 300))
   }
   mark(`queries-${which}`, t0, Date.now())
   console.log(save(`queries-${which}`, out))
 }
 
 /** D62's margin experiment: the same narrow search on s10-load at traceMarginMs 0, 1 h, 2 h (KV limits:<tenant>). */
-async function margin(windowStartMs, windowMs = 2000, tenant = 's10-load', traceId = null) {
+async function margin(windowStartMs, windowMs = 2000, tenant = `${STAGE}-load`, traceId = null) {
   // Only the stage's own namespace (viz-s10-config), only the key limits:s10-load; deleted after.
   const kvId = Object.entries(JSON.parse(readFileSync(join(STATE, 'ids.json'), 'utf8')).kv).find(([, t]) => t === `viz-${STAGE}-config`)[0]
   const out = []
@@ -361,7 +362,7 @@ async function hostile() {
     const headers = { 'Content-Type': isJson ? 'application/json' : 'application/x-protobuf' }
     // Loki protobuf goes snappy on the wire (bodies.mjs's realistic Loki case already is).
     if (path === '/loki/api/v1/push' && !isJson && !/snappy/i.test(f)) raw = snappy.compress(raw)
-    const r = await call({ op: 'raw', client: 'hostile', tenant: 's10-hostile', path, headers, bodyB64: gzipSync(raw).toString('base64'), gunzip: true })
+    const r = await call({ op: 'raw', client: 'hostile', tenant: `${STAGE}-hostile`, path, headers, bodyB64: gzipSync(raw).toString('base64'), gunzip: true })
     out.push({ file: f, path, bytes: raw.length, ...r })
     console.log(`${f.padEnd(70)} ${String(r.status).padEnd(4)} ${r.ms} ms ${r.partial ? `partial ${JSON.stringify(r.partial).slice(0, 150)}` : (r.text ?? r.error ?? '').slice(0, 150).replace(/\s+/g, ' ')}`)
   }
@@ -371,11 +372,11 @@ async function hostile() {
     ['oversized: 9 MiB protobuf body', { 'Content-Type': 'application/x-protobuf' }, { bodyB64: gzipSync(nine).toString('base64'), gunzip: true }],
     ['oversized: gzip body inflating to 9 MiB', { 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip' }, { bodyB64: gzipSync(nine).toString('base64'), gunzip: false }],
   ]) {
-    const r = await call({ op: 'raw', client: 'hostile', tenant: 's10-hostile', path: '/v1/traces', headers, ...body })
+    const r = await call({ op: 'raw', client: 'hostile', tenant: `${STAGE}-hostile`, path: '/v1/traces', headers, ...body })
     out.push({ file: name, path: '/v1/traces', ...r })
     console.log(`${name.padEnd(70)} ${String(r.status).padEnd(4)} ${r.ms} ms ${(r.text ?? r.error ?? JSON.stringify(r.partial)).slice(0, 150).replace(/\s+/g, ' ')}`)
   }
-  mark('hostile', t0, Date.now(), { tenant: 's10-hostile' })
+  mark('hostile', t0, Date.now(), { tenant: `${STAGE}-hostile` })
   console.log(save('hostile', out))
 }
 
@@ -384,14 +385,14 @@ async function metrics() {
   const run = `s10-${Date.now()}`
   const t0 = Date.now()
   const w = []
-  for (let i = 0; i < 3; i++) w.push(await call({ op: 'rw', client: 'metrics', tenant: 's10-q', name: 'viz_s10_sanity', run, series: 4 }))
+  for (let i = 0; i < 3; i++) w.push(await call({ op: 'rw', client: 'metrics', tenant: `${STAGE}-q`, name: 'viz_s10_sanity', run, series: 4 }))
   console.log(`remote write: ${w.map((x) => `${x.status} ${x.ms} ms`).join(', ')}`)
   const enc = encodeURIComponent
-  const r1 = await q('count of the run\'s series', 's10-q', `/api/v1/query?query=${enc(`count(viz_s10_sanity{run="${run}"})`)}`, 2, 300)
-  const r2 = await q('sum of the run\'s samples', 's10-q', `/api/v1/query?query=${enc(`sum(viz_s10_sanity{run="${run}"})`)}`, 1, 300)
-  const r3 = await q('a metrics read with no series filter', 's10-q', `/api/v1/query?query=${enc('count({__name__=~".+"})')}`, 1, 300)
-  const r4 = await q('series of the tenant (signals-aware)', 's10-q', `/api/v1/series?${new URLSearchParams({ 'match[]': '{__name__=~"viz_s10.*"}' })}`, 1, 300)
-  mark('metrics', t0, Date.now(), { tenant: 's10-q' })
+  const r1 = await q('count of the run\'s series', `${STAGE}-q`, `/api/v1/query?query=${enc(`count(viz_s10_sanity{run="${run}"})`)}`, 2, 300)
+  const r2 = await q('sum of the run\'s samples', `${STAGE}-q`, `/api/v1/query?query=${enc(`sum(viz_s10_sanity{run="${run}"})`)}`, 1, 300)
+  const r3 = await q('a metrics read with no series filter', `${STAGE}-q`, `/api/v1/query?query=${enc('count({__name__=~".+"})')}`, 1, 300)
+  const r4 = await q('series of the tenant (signals-aware)', `${STAGE}-q`, `/api/v1/series?${new URLSearchParams({ 'match[]': '{__name__=~"viz_s10.*"}' })}`, 1, 300)
+  mark('metrics', t0, Date.now(), { tenant: `${STAGE}-q` })
   console.log(save('metrics', { run, writes: w, reads: [r1, r2, r3, r4] }))
 }
 
@@ -405,7 +406,7 @@ async function filepoll(file, maxMin = 25) {
   while (Date.now() < end && out.some((o) => o.servedFromFileMs === undefined)) {
     for (const o of out) {
       if (o.servedFromFileMs !== undefined) continue
-      const r = await call({ op: 'query', client: 'filepoll', tenant: 's10-q', path: `/api/traces/${o.id}`, repeat: 1, keep: 120 })
+      const r = await call({ op: 'query', client: 'filepoll', tenant: `${STAGE}-q`, path: `/api/traces/${o.id}`, repeat: 1, keep: 120 })
       const x = r.records?.[0]
       if (!x) continue
       const h = x.headers
@@ -485,12 +486,12 @@ if (cmd === 'load-up') await loadUp(flag('expires'))
 else if (cmd === 'load-down') await loadDown()
 else if (cmd === 'ids') await recordIds()
 else if (cmd === 'op') console.log(JSON.stringify(await call(JSON.parse(rest[0])), null, 1))
-else if (cmd === 'markers') await markers(Number(flag('runs') ?? 3), flag('tenant') ?? 's10-q', flag('label') ?? 'markers')
-else if (cmd === 'heavy') await heavy(flag('variants')?.split(',') ?? undefined, Number(flag('clients') ?? 4), Number(flag('requests') ?? 12), Number(flag('gap') ?? 70_000), { tenant: flag('tenant') ?? 's10-load', uniq: rest.includes('--uniq'), seedBase: Number(flag('seed-base') ?? 0), pauseMs: Number(flag('pause') ?? 0), label: flag('label') ?? 'heavy' })
+else if (cmd === 'markers') await markers(Number(flag('runs') ?? 3), flag('tenant') ?? `${STAGE}-q`, flag('label') ?? 'markers')
+else if (cmd === 'heavy') await heavy(flag('variants')?.split(',') ?? undefined, Number(flag('clients') ?? 4), Number(flag('requests') ?? 12), Number(flag('gap') ?? 70_000), { tenant: flag('tenant') ?? `${STAGE}-load`, uniq: rest.includes('--uniq'), seedBase: Number(flag('seed-base') ?? 0), pauseMs: Number(flag('pause') ?? 0), label: flag('label') ?? 'heavy' })
 else if (cmd === 'qdata') await qdata()
 else if (cmd === 'fat') await fat()
 else if (cmd === 'queries') await queries(flag('which') ?? 'all')
-else if (cmd === 'margin') await margin(Number(flag('start')), Number(flag('window') ?? 2000), flag('tenant') ?? 's10-load', flag('trace') ?? null)
+else if (cmd === 'margin') await margin(Number(flag('start')), Number(flag('window') ?? 2000), flag('tenant') ?? `${STAGE}-load`, flag('trace') ?? null)
 else if (cmd === 'hostile') await hostile()
 else if (cmd === 'metrics') await metrics()
 else if (cmd === 'filepoll') await filepoll(flag('file'), Number(flag('max') ?? 25))
