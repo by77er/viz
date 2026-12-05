@@ -16,6 +16,57 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
+/**
+ * The row count a Parquet file's footer states (FileMetaData field 3, `num_rows`), read with two
+ * range reads; null if the object is not there. Thrift compact protocol, skipping what precedes it.
+ */
+async function footerRows_(bucket, key) {
+  const tail = await bucket.get(key, { range: { suffix: 8 } })
+  if (!tail) return null
+  const t = new Uint8Array(await tail.arrayBuffer())
+  if (dec.decode(t.subarray(4)) !== 'PAR1') throw new Error(`${key}: not Parquet`)
+  const len = new DataView(t.buffer, t.byteOffset).getUint32(0, true)
+  const meta = await bucket.get(key, { range: { offset: tail.size - 8 - len, length: len } })
+  const b = new Uint8Array(await meta.arrayBuffer())
+  let i = 0
+  const varint = () => { let r = 0n, s = 0n; for (;;) { const x = b[i++]; r |= BigInt(x & 0x7f) << s; if (!(x & 0x80)) return r; s += 7n } }
+  const zz = (v) => (v >> 1n) ^ -(v & 1n)
+  const skip = (type) => {
+    switch (type) {
+      case 1: case 2: return
+      case 3: i++; return
+      case 4: case 5: case 6: varint(); return
+      case 7: i += 8; return
+      case 8: { const n = Number(varint()); i += n; return }
+      case 9: case 10: {
+        const h = b[i++]
+        const n = (h >> 4) === 15 ? Number(varint()) : h >> 4
+        const et = h & 15
+        for (let k = 0; k < n; k++) et === 1 || et === 2 ? i++ : skip(et)
+        return
+      }
+      case 11: {
+        const n = Number(varint())
+        if (n === 0) return
+        const kv = b[i++]
+        for (let k = 0; k < n; k++) { skip(kv >> 4); skip(kv & 15) }
+        return
+      }
+      case 12: { let last = 0; for (;;) { const h = b[i++]; if (h === 0) return; const d = h >> 4; last = d ? last + d : Number(zz(varint())); skip(h & 15) } }
+      default: throw new Error(`${key}: thrift type ${type}`)
+    }
+  }
+  let field = 0
+  for (;;) {
+    const h = b[i++]
+    if (h === 0) throw new Error(`${key}: no num_rows`)
+    const d = h >> 4
+    field = d ? field + d : Number(zz(varint()))
+    if (field === 3 && (h & 15) === 6) return Number(zz(varint()))
+    skip(h & 15)
+  }
+}
+
 async function sameSecret(a, b) {
   const [x, y] = await Promise.all([a, b].map((s) => crypto.subtle.digest('SHA-256', enc.encode(s))))
   return crypto.subtle.timingSafeEqual(x, y)
@@ -35,7 +86,56 @@ export default {
     }
     // S18's floor counterfactual (re-check of D82, N-1): read or configure the stage's own shards
     // through a binding to its ingest Worker's Shard class (`SHARD`, only when the driver deployed
-    // with SPIKE_SHARD_BINDING=1). `configure` takes only `reclaimMinAgeMs`.
+    // with SPIKE_SHARD_BINDING=1). `configure` takes `reclaimMinAgeMs` and `retainRecordedMs`.
+    // S19: the tenant's ledger's log status (`LEDGER`, deployed with the same flag).
+    if (op.op === 'ledger') {
+      if (!env.LEDGER) return json({ error: 'no LEDGER binding' }, 400)
+      if (typeof op.tenant !== 'string' || op.tenant.length > 64) return json({ error: 'tenant' }, 400)
+      const stub = env.LEDGER.get(env.LEDGER.idFromName(op.tenant))
+      // S19 fix pass (review of D90, M-3): time the flush's watermark read, `plan` over an empty
+      // range, `repeat` times one after another, for a range given as [minTs, maxTs].
+      if (op.timePlan) {
+        const { minTs, maxTs } = op.timePlan
+        const repeat = op.repeat ?? 50
+        if (!Number.isSafeInteger(minTs) || !Number.isSafeInteger(maxTs) || !Number.isSafeInteger(repeat) || repeat < 1 || repeat > 500) return json({ error: 'timePlan: {minTs, maxTs}; repeat 1 to 500' }, 400)
+        const ms = []
+        let files = 0
+        for (let i = 0; i < repeat; i++) {
+          const t = performance.now()
+          const p = await stub.plan({ table: 'metric_series', minTs, maxTs })
+          ms.push(performance.now() - t)
+          files = p.files.length
+        }
+        return json({ minTs, maxTs, repeat, files, ms })
+      }
+      // S19 fix pass (M-4): what the ledger lists of a table now, and, with `footers` and the stage's
+      // bucket bound (LAKE), the rows each live file's Parquet footer says it holds.
+      if (op.table) {
+        if (typeof op.table !== 'string' || op.table.length > 32) return json({ error: 'table' }, 400)
+        const p = await stub.plan({ table: op.table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
+        const out = { table: op.table, version: p.version, files: p.files.length, ledgerRows: p.files.reduce((a, f) => a + f.rows, 0), bytes: p.files.reduce((a, f) => a + f.bytes, 0), byLevel: {} }
+        for (const f of p.files) out.byLevel[f.level] = (out.byLevel[f.level] ?? 0) + 1
+        if (op.footers) {
+          if (!env.LAKE) return json({ error: 'no LAKE binding' }, 400)
+          let footerRows = 0
+          const mismatch = []
+          const missing = []
+          const queue = [...p.files]
+          // Five at a time: under the six connections a request may hold (AGENTS.md).
+          await Promise.all(Array.from({ length: 5 }, async () => {
+            for (let f = queue.shift(); f; f = queue.shift()) {
+              const n = await footerRows_(env.LAKE, f.key)
+              if (n === null) { missing.push(f.key); continue }
+              footerRows += n
+              if (n !== f.rows) mismatch.push({ key: f.key, ledger: f.rows, footer: n })
+            }
+          }))
+          Object.assign(out, { footerRows, missing: missing.length, mismatch: mismatch.slice(0, 20), mismatches: mismatch.length })
+        }
+        return json(out)
+      }
+      return json({ outbox: await stub.outboxDepth(), status: await stub.logStatus() })
+    }
     if (op.op === 'shards') {
       if (!env.SHARD) return json({ error: 'no SHARD binding' }, 400)
       if (!Array.isArray(op.names) || op.names.length > 16 || !op.names.every((n) => typeof n === 'string' && n.length < 200)) return json({ error: 'names: up to 16 shard names' }, 400)
@@ -43,12 +143,22 @@ export default {
       for (const name of op.names) {
         const stub = env.SHARD.get(env.SHARD.idFromName(name))
         if (op.call === 'configure') {
-          const v = op.reclaimMinAgeMs
-          if (!Number.isSafeInteger(v) || v < 0 || v > 60_000) return json({ error: 'reclaimMinAgeMs: 0 to 60000' }, 400)
-          const cfg = await stub.configure({ reclaimMinAgeMs: v })
-          out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs }
+          // S19 also sets `retainRecordedMs` (0 to 60,000): its counterfactual of the reclaim.
+          const set = {}
+          for (const k of ['reclaimMinAgeMs', 'retainRecordedMs']) {
+            if (op[k] === undefined) continue
+            if (!Number.isSafeInteger(op[k]) || op[k] < 0 || op[k] > 60_000) return json({ error: `${k}: 0 to 60000` }, 400)
+            set[k] = op[k]
+          }
+          if (Object.keys(set).length === 0) return json({ error: 'reclaimMinAgeMs or retainRecordedMs' }, 400)
+          const cfg = await stub.configure(set)
+          out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs, retainRecordedMs: cfg.retainRecordedMs }
         } else if (op.call === 'stats') out[name] = { stats: await stub.stats(), tenant: op.tenant ? await stub.describe(op.tenant) : undefined }
-        else return json({ error: 'call: configure or stats' }, 400)
+        // S19 fix pass: seal the tenant's open segment now, so it flushes without waiting for its age.
+        else if (op.call === 'seal' && typeof op.tenant === 'string') {
+          const seg = await stub.seal(op.tenant)
+          out[name] = seg ? { seqLo: seg.seqLo, seqHi: seg.seqHi } : null
+        } else return json({ error: 'call: configure, stats or seal' }, 400)
       }
       return json(out)
     }
@@ -160,7 +270,8 @@ export class Client extends DurableObject {
       }
       case 'logs':
       case 'logsJson': {
-        const l = B.realisticLogs(rng(seed), nowNs)
+        // `params.t0Ms` (S19's logs compaction): request i's records lie in the minute before t0 + i seconds.
+        const l = B.realisticLogs(rng(seed), p.t0Ms !== undefined ? t0Ns + BigInt(i) * 1_000_000_000n : nowNs)
         const json = op.gen === 'logsJson'
         const { body, ce } = await gz(json ? B.logsJson(l) : B.logsProto(l))
         return { path: '/v1/logs', headers: { 'Content-Type': json ? 'application/json' : 'application/x-protobuf', 'Content-Encoding': ce }, body, items: 8200 }
@@ -289,9 +400,18 @@ export class Client extends DurableObject {
   /** GET (or POST) `path` `repeat` times; status, time, the X-Viz-* headers, the start of the body. */
   async query(op, deadline) {
     const out = []
+    const started = Date.now()
     for (let r = 0; r < (op.repeat ?? 1); r++) {
-      if (Date.now() > deadline) break
-      const x = await this.send(op.tenant, op.method ?? 'GET', op.path, op.headers ?? {}, op.body)
+      if (Date.now() > deadline || Date.now() - started > (op.maxMs ?? 600_000)) break
+      // S19: `{startS}`/`{endS}` (seconds) and `{startNs}`/`{endNs}` in the path are the window
+      // `op.window` = [fromMs, toMs] relative to now (e.g. [-3000, -1000]), filled in per request.
+      let path = op.path
+      if (Array.isArray(op.window)) {
+        const now = Date.now()
+        const [a, b] = op.window.map((d) => now + d)
+        path = path.replaceAll('{startS}', String(Math.floor(a / 1000))).replaceAll('{endS}', String(Math.ceil(b / 1000))).replaceAll('{startNs}', `${a}000000`).replaceAll('{endNs}', `${b}000000`)
+      }
+      const x = await this.send(op.tenant, op.method ?? 'GET', path, op.headers ?? {}, op.body)
       out.push({ status: x.status, ms: x.ms, at: x.at, headers: x.headers, bodyBytes: x.bytes.length, body: dec.decode(x.bytes.subarray(0, op.keep ?? 400)) })
       if (op.pauseMs) await sleep(op.pauseMs)
     }
