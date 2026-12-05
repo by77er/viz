@@ -1,0 +1,706 @@
+{
+ "when": "2026-12-05T03:51:00Z (20-write-failed and 21-write-lost re-taken 04:20 after a wording fix)",
+ "clock": "2026-12-04T15:00:00Z, fixed on the page and the mock",
+ "images": [
+  {
+   "file": "00-before-dark-1440.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys) (round 1 image, not re-taken)",
+   "bytes": 24606
+  },
+  {
+   "file": "00-before-dark-400.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys) (round 1 image, not re-taken)",
+   "bytes": 21514
+  },
+  {
+   "file": "00-before-light-1440.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys) (round 1 image, not re-taken)",
+   "bytes": 23543
+  },
+  {
+   "file": "00-before-light-400.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys) (round 1 image, not re-taken)",
+   "bytes": 21014
+  },
+  {
+   "file": "01-list-dark-1440.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; what each can do in words; last data use where reported; disabled, expired and expiring keys",
+   "bytes": 88846,
+   "retaken": "round 3"
+  },
+  {
+   "file": "01-list-dark-400.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; what each can do in words; last data use where reported; disabled, expired and expiring keys",
+   "bytes": 93568,
+   "retaken": "round 3"
+  },
+  {
+   "file": "01-list-light-1440.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; what each can do in words; last data use where reported; disabled, expired and expiring keys",
+   "bytes": 88003,
+   "retaken": "round 3"
+  },
+  {
+   "file": "01-list-light-400.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; what each can do in words; last data use where reported; disabled, expired and expiring keys",
+   "bytes": 92176,
+   "retaken": "round 3"
+  },
+  {
+   "file": "02-text-form-dark-1440.png",
+   "what": "The same list with its text form open",
+   "bytes": 139800,
+   "retaken": "round 3"
+  },
+  {
+   "file": "02-text-form-dark-400.png",
+   "what": "The same list with its text form open",
+   "bytes": 111923,
+   "retaken": "round 3"
+  },
+  {
+   "file": "02-text-form-light-1440.png",
+   "what": "The same list with its text form open",
+   "bytes": 138992,
+   "retaken": "round 3"
+  },
+  {
+   "file": "02-text-form-light-400.png",
+   "what": "The same list with its text form open",
+   "bytes": 110651,
+   "retaken": "round 3"
+  },
+  {
+   "file": "03-row-menu-dark-1440.png",
+   "what": "A key's \"Actions\u2026\": Disable, Rotate\u2026, Delete\u2026 (at 400 px a sheet naming its key)",
+   "bytes": 73800
+  },
+  {
+   "file": "03-row-menu-dark-400.png",
+   "what": "A key's \"Actions\u2026\": Disable, Rotate\u2026, Delete\u2026 (at 400 px a sheet naming its key)",
+   "bytes": 24876
+  },
+  {
+   "file": "03-row-menu-light-1440.png",
+   "what": "A key's \"Actions\u2026\": Disable, Rotate\u2026, Delete\u2026 (at 400 px a sheet naming its key)",
+   "bytes": 73259
+  },
+  {
+   "file": "03-row-menu-light-400.png",
+   "what": "A key's \"Actions\u2026\": Disable, Rotate\u2026, Delete\u2026 (at 400 px a sheet naming its key)",
+   "bytes": 24384
+  },
+  {
+   "file": "04-last-admin-dark-1440.png",
+   "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
+   "bytes": 79838,
+   "retaken": "round 5"
+  },
+  {
+   "file": "04-last-admin-dark-400.png",
+   "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
+   "bytes": 26818,
+   "retaken": "round 5"
+  },
+  {
+   "file": "04-last-admin-light-1440.png",
+   "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
+   "bytes": 79575,
+   "retaken": "round 5"
+  },
+  {
+   "file": "04-last-admin-light-400.png",
+   "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
+   "bytes": 26500,
+   "retaken": "round 5"
+  },
+  {
+   "file": "05-last-row-menu-dark-1440.png",
+   "what": "The last row's menu, its row at the bottom of the screen: whole, in the top layer, the table not scrolled",
+   "bytes": 73613
+  },
+  {
+   "file": "05-last-row-menu-dark-400.png",
+   "what": "The last row's menu, its row at the bottom of the screen: whole, in the top layer, the table not scrolled",
+   "bytes": 21049
+  },
+  {
+   "file": "05-last-row-menu-light-1440.png",
+   "what": "The last row's menu, its row at the bottom of the screen: whole, in the top layer, the table not scrolled",
+   "bytes": 72952
+  },
+  {
+   "file": "05-last-row-menu-light-400.png",
+   "what": "The last row's menu, its row at the bottom of the screen: whole, in the top layer, the table not scrolled",
+   "bytes": 20558
+  },
+  {
+   "file": "06-create-dark-1440.png",
+   "what": "New key: a name, scopes in plain words with their names, 90 days and when it stops; Create key in view",
+   "bytes": 67332
+  },
+  {
+   "file": "06-create-dark-400.png",
+   "what": "New key: a name, scopes in plain words with their names, 90 days and when it stops; Create key in view",
+   "bytes": 25782
+  },
+  {
+   "file": "06-create-light-1440.png",
+   "what": "New key: a name, scopes in plain words with their names, 90 days and when it stops; Create key in view",
+   "bytes": 69938
+  },
+  {
+   "file": "06-create-light-400.png",
+   "what": "New key: a name, scopes in plain words with their names, 90 days and when it stops; Create key in view",
+   "bytes": 26661
+  },
+  {
+   "file": "07-create-refused-dark-1440.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field",
+   "bytes": 67817
+  },
+  {
+   "file": "07-create-refused-dark-400.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field",
+   "bytes": 26677
+  },
+  {
+   "file": "07-create-refused-light-1440.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field",
+   "bytes": 70121
+  },
+  {
+   "file": "07-create-refused-light-400.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field",
+   "bytes": 27574
+  },
+  {
+   "file": "08-secret-dark-1440.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning; Done waits for \"I have saved the key\"; \"Delete this key\u2026\" quiet, at the start of the action row",
+   "bytes": 41656,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08-secret-dark-400.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning; Done waits for \"I have saved the key\"; \"Delete this key\u2026\" quiet, at the start of the action row",
+   "bytes": 22666,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08-secret-light-1440.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning; Done waits for \"I have saved the key\"; \"Delete this key\u2026\" quiet, at the start of the action row",
+   "bytes": 43737,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08-secret-light-400.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning; Done waits for \"I have saved the key\"; \"Delete this key\u2026\" quiet, at the start of the action row",
+   "bytes": 23609,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-dark-1440.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 42520,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-dark-400.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 22053,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-light-1440.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 44479,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-light-400.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 22837,
+   "retaken": "round 3"
+  },
+  {
+   "file": "09-secret-leave-dark-1440.png",
+   "what": "Back pressed with the secret on screen: the navigation is refused, and the dialog says why and what to do; focus on the tick",
+   "bytes": 44939,
+   "retaken": "round 3"
+  },
+  {
+   "file": "09-secret-leave-dark-400.png",
+   "what": "Back pressed with the secret on screen: the navigation is refused, and the dialog says why and what to do; focus on the tick",
+   "bytes": 23229,
+   "retaken": "round 3"
+  },
+  {
+   "file": "09-secret-leave-light-1440.png",
+   "what": "Back pressed with the secret on screen: the navigation is refused, and the dialog says why and what to do; focus on the tick",
+   "bytes": 46943,
+   "retaken": "round 3"
+  },
+  {
+   "file": "09-secret-leave-light-400.png",
+   "what": "Back pressed with the secret on screen: the navigation is refused, and the dialog says why and what to do; focus on the tick",
+   "bytes": 24031,
+   "retaken": "round 3"
+  },
+  {
+   "file": "10-unsaved-row-dark-1440.png",
+   "what": "After a reload with a secret on screen (asked first): the row says its secret was not confirmed saved",
+   "bytes": 77998,
+   "retaken": "round 3"
+  },
+  {
+   "file": "10-unsaved-row-dark-400.png",
+   "what": "After a reload with a secret on screen (asked first): the row says its secret was not confirmed saved",
+   "bytes": 21675,
+   "retaken": "round 3"
+  },
+  {
+   "file": "10-unsaved-row-light-1440.png",
+   "what": "After a reload with a secret on screen (asked first): the row says its secret was not confirmed saved",
+   "bytes": 77544,
+   "retaken": "round 3"
+  },
+  {
+   "file": "10-unsaved-row-light-400.png",
+   "what": "After a reload with a secret on screen (asked first): the row says its secret was not confirmed saved",
+   "bytes": 21282,
+   "retaken": "round 3"
+  },
+  {
+   "file": "11-disabled-done-dark-1440.png",
+   "what": "Disable done, in place under the row: what is now true, by whom and when, and Enable as its undo, focused",
+   "bytes": 77519,
+   "retaken": "round 3"
+  },
+  {
+   "file": "11-disabled-done-dark-400.png",
+   "what": "Disable done, in place under the row: what is now true, by whom and when, and Enable as its undo, focused",
+   "bytes": 29269,
+   "retaken": "round 3"
+  },
+  {
+   "file": "11-disabled-done-light-1440.png",
+   "what": "Disable done, in place under the row: what is now true, by whom and when, and Enable as its undo, focused",
+   "bytes": 77132,
+   "retaken": "round 3"
+  },
+  {
+   "file": "11-disabled-done-light-400.png",
+   "what": "Disable done, in place under the row: what is now true, by whom and when, and Enable as its undo, focused",
+   "bytes": 29065,
+   "retaken": "round 3"
+  },
+  {
+   "file": "12-rotate-dark-1440.png",
+   "what": "Rotate\u2026: a day of overlap preselected, and until when both secrets work",
+   "bytes": 73172
+  },
+  {
+   "file": "12-rotate-dark-400.png",
+   "what": "Rotate\u2026: a day of overlap preselected, and until when both secrets work",
+   "bytes": 30797
+  },
+  {
+   "file": "12-rotate-light-1440.png",
+   "what": "Rotate\u2026: a day of overlap preselected, and until when both secrets work",
+   "bytes": 77044
+  },
+  {
+   "file": "12-rotate-light-400.png",
+   "what": "Rotate\u2026: a day of overlap preselected, and until when both secrets work",
+   "bytes": 32116
+  },
+  {
+   "file": "13-rotate-end-now-dark-1440.png",
+   "what": "Rotate\u2026 with \"No: end it now\" chosen: the button says so, in red",
+   "bytes": 73627
+  },
+  {
+   "file": "13-rotate-end-now-dark-400.png",
+   "what": "Rotate\u2026 with \"No: end it now\" chosen: the button says so, in red",
+   "bytes": 31308
+  },
+  {
+   "file": "13-rotate-end-now-light-1440.png",
+   "what": "Rotate\u2026 with \"No: end it now\" chosen: the button says so, in red",
+   "bytes": 77447
+  },
+  {
+   "file": "13-rotate-end-now-light-400.png",
+   "what": "Rotate\u2026 with \"No: end it now\" chosen: the button says so, in red",
+   "bytes": 32459
+  },
+  {
+   "file": "14-rotate-last-admin-dark-1440.png",
+   "what": "Rotate\u2026 for the last admin key (this tab's): no \"end it now\", and why",
+   "bytes": 75887
+  },
+  {
+   "file": "14-rotate-last-admin-dark-400.png",
+   "what": "Rotate\u2026 for the last admin key (this tab's): no \"end it now\", and why",
+   "bytes": 30903
+  },
+  {
+   "file": "14-rotate-last-admin-light-1440.png",
+   "what": "Rotate\u2026 for the last admin key (this tab's): no \"end it now\", and why",
+   "bytes": 79605
+  },
+  {
+   "file": "14-rotate-last-admin-light-400.png",
+   "what": "Rotate\u2026 for the last admin key (this tab's): no \"end it now\", and why",
+   "bytes": 32212
+  },
+  {
+   "file": "15-rotated-secret-dark-1440.png",
+   "what": "The new secret after a rotation, with when the old one stops; Done disabled until the tick",
+   "bytes": 71535,
+   "retaken": "round 3"
+  },
+  {
+   "file": "15-rotated-secret-dark-400.png",
+   "what": "The new secret after a rotation, with when the old one stops; Done disabled until the tick",
+   "bytes": 25042,
+   "retaken": "round 3"
+  },
+  {
+   "file": "15-rotated-secret-light-1440.png",
+   "what": "The new secret after a rotation, with when the old one stops; Done disabled until the tick",
+   "bytes": 75567,
+   "retaken": "round 3"
+  },
+  {
+   "file": "15-rotated-secret-light-400.png",
+   "what": "The new secret after a rotation, with when the old one stops; Done disabled until the tick",
+   "bytes": 26023,
+   "retaken": "round 3"
+  },
+  {
+   "file": "16-rotated-row-dark-1440.png",
+   "what": "After Done: the rotation said under the row, with when the old secret stops",
+   "bytes": 77011,
+   "retaken": "round 3"
+  },
+  {
+   "file": "16-rotated-row-dark-400.png",
+   "what": "After Done: the rotation said under the row, with when the old secret stops",
+   "bytes": 26463,
+   "retaken": "round 3"
+  },
+  {
+   "file": "16-rotated-row-light-1440.png",
+   "what": "After Done: the rotation said under the row, with when the old secret stops",
+   "bytes": 76689,
+   "retaken": "round 3"
+  },
+  {
+   "file": "16-rotated-row-light-400.png",
+   "what": "After Done: the rotation said under the row, with when the old secret stops",
+   "bytes": 26191,
+   "retaken": "round 3"
+  },
+  {
+   "file": "17-delete-dark-1440.png",
+   "what": "Delete\u2026: what the key can do, its last data use, the name to type (half typed), Delete key disabled",
+   "bytes": 72234,
+   "retaken": "round 3"
+  },
+  {
+   "file": "17-delete-dark-400.png",
+   "what": "Delete\u2026: what the key can do, its last data use, the name to type (half typed), Delete key disabled",
+   "bytes": 26448,
+   "retaken": "round 3"
+  },
+  {
+   "file": "17-delete-light-1440.png",
+   "what": "Delete\u2026: what the key can do, its last data use, the name to type (half typed), Delete key disabled",
+   "bytes": 76094,
+   "retaken": "round 3"
+  },
+  {
+   "file": "17-delete-light-400.png",
+   "what": "Delete\u2026: what the key can do, its last data use, the name to type (half typed), Delete key disabled",
+   "bytes": 27917,
+   "retaken": "round 3"
+  },
+  {
+   "file": "18-deleted-dark-1440.png",
+   "what": "After deleting a middle row (\"grafana 02\", row 4 of 10): said above the list, focus on the next row's Actions\u2026",
+   "bytes": 70779,
+   "retaken": "round 3"
+  },
+  {
+   "file": "18-deleted-dark-400.png",
+   "what": "After deleting a middle row (\"grafana 02\", row 4 of 10): said above the list, focus on the next row's Actions\u2026",
+   "bytes": 27504,
+   "retaken": "round 3"
+  },
+  {
+   "file": "18-deleted-light-1440.png",
+   "what": "After deleting a middle row (\"grafana 02\", row 4 of 10): said above the list, focus on the next row's Actions\u2026",
+   "bytes": 70355,
+   "retaken": "round 3"
+  },
+  {
+   "file": "18-deleted-light-400.png",
+   "what": "After deleting a middle row (\"grafana 02\", row 4 of 10): said above the list, focus on the next row's Actions\u2026",
+   "bytes": 27301,
+   "retaken": "round 3"
+  },
+  {
+   "file": "19-refused-last-admin-dark-1440.png",
+   "what": "A refused write in control's words, and the list read again behind it: disabling this tab's key while the other admin key was disabled elsewhere; Cancel alone, since a retry would be refused the same way",
+   "bytes": 68251,
+   "retaken": "round 3"
+  },
+  {
+   "file": "19-refused-last-admin-dark-400.png",
+   "what": "A refused write in control's words, and the list read again behind it: disabling this tab's key while the other admin key was disabled elsewhere; Cancel alone, since a retry would be refused the same way",
+   "bytes": 26465,
+   "retaken": "round 3"
+  },
+  {
+   "file": "19-refused-last-admin-light-1440.png",
+   "what": "A refused write in control's words, and the list read again behind it: disabling this tab's key while the other admin key was disabled elsewhere; Cancel alone, since a retry would be refused the same way",
+   "bytes": 71734,
+   "retaken": "round 3"
+  },
+  {
+   "file": "19-refused-last-admin-light-400.png",
+   "what": "A refused write in control's words, and the list read again behind it: disabling this tab's key while the other admin key was disabled elsewhere; Cancel alone, since a retry would be refused the same way",
+   "bytes": 27714,
+   "retaken": "round 3"
+  },
+  {
+   "file": "20-write-failed-dark-1440.png",
+   "what": "A disable the keys service did not answer, then read again unchanged: said under the row, with Try again focused",
+   "bytes": 77129,
+   "retaken": "round 3"
+  },
+  {
+   "file": "20-write-failed-dark-400.png",
+   "what": "A disable the keys service did not answer, then read again unchanged: said under the row, with Try again focused",
+   "bytes": 27008,
+   "retaken": "round 3"
+  },
+  {
+   "file": "20-write-failed-light-1440.png",
+   "what": "A disable the keys service did not answer, then read again unchanged: said under the row, with Try again focused",
+   "bytes": 76795,
+   "retaken": "round 3"
+  },
+  {
+   "file": "20-write-failed-light-400.png",
+   "what": "A disable the keys service did not answer, then read again unchanged: said under the row, with Try again focused",
+   "bytes": 26832,
+   "retaken": "round 3"
+  },
+  {
+   "file": "21-write-lost-dark-1440.png",
+   "what": "A disable whose answer was lost but which was done: the list read again says so, under the row",
+   "bytes": 79343,
+   "retaken": "round 3"
+  },
+  {
+   "file": "21-write-lost-dark-400.png",
+   "what": "A disable whose answer was lost but which was done: the list read again says so, under the row",
+   "bytes": 29228,
+   "retaken": "round 3"
+  },
+  {
+   "file": "21-write-lost-light-1440.png",
+   "what": "A disable whose answer was lost but which was done: the list read again says so, under the row",
+   "bytes": 78980,
+   "retaken": "round 3"
+  },
+  {
+   "file": "21-write-lost-light-400.png",
+   "what": "A disable whose answer was lost but which was done: the list read again says so, under the row",
+   "bytes": 29028,
+   "retaken": "round 3"
+  },
+  {
+   "file": "22-no-admin-dark-1440.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs",
+   "bytes": 31861
+  },
+  {
+   "file": "22-no-admin-dark-400.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs",
+   "bytes": 28130
+  },
+  {
+   "file": "22-no-admin-light-1440.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs",
+   "bytes": 30836
+  },
+  {
+   "file": "22-no-admin-light-400.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs",
+   "bytes": 27586
+  },
+  {
+   "file": "23-error-dark-1440.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 34826
+  },
+  {
+   "file": "23-error-dark-400.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 31203
+  },
+  {
+   "file": "23-error-light-1440.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 33816
+  },
+  {
+   "file": "23-error-light-400.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 30643
+  },
+  {
+   "file": "24-empty-dark-1440.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row, \"1 key\", and the offer of a daily key without admin",
+   "bytes": 53453,
+   "retaken": "round 3"
+  },
+  {
+   "file": "24-empty-dark-400.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row, \"1 key\", and the offer of a daily key without admin",
+   "bytes": 49534,
+   "retaken": "round 3"
+  },
+  {
+   "file": "24-empty-light-1440.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row, \"1 key\", and the offer of a daily key without admin",
+   "bytes": 52463,
+   "retaken": "round 3"
+  },
+  {
+   "file": "24-empty-light-400.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row, \"1 key\", and the offer of a daily key without admin",
+   "bytes": 48792,
+   "retaken": "round 3"
+  },
+  {
+   "file": "25-waiting-dark-1440.png",
+   "what": "Waiting past 2 s: what is asked and for how long, measured, and Cancel",
+   "bytes": 30503
+  },
+  {
+   "file": "25-waiting-dark-400.png",
+   "what": "Waiting past 2 s: what is asked and for how long, measured, and Cancel",
+   "bytes": 27358
+  },
+  {
+   "file": "25-waiting-light-1440.png",
+   "what": "Waiting past 2 s: what is asked and for how long, measured, and Cancel",
+   "bytes": 29509
+  },
+  {
+   "file": "25-waiting-light-400.png",
+   "what": "Waiting past 2 s: what is asked and for how long, measured, and Cancel",
+   "bytes": 26816
+  },
+  {
+   "file": "26-stopped-dark-1440.png",
+   "what": "Waiting cancelled: said, nothing changed, Ask again",
+   "bytes": 31811
+  },
+  {
+   "file": "26-stopped-dark-400.png",
+   "what": "Waiting cancelled: said, nothing changed, Ask again",
+   "bytes": 28418
+  },
+  {
+   "file": "26-stopped-light-1440.png",
+   "what": "Waiting cancelled: said, nothing changed, Ask again",
+   "bytes": 30834
+  },
+  {
+   "file": "26-stopped-light-400.png",
+   "what": "Waiting cancelled: said, nothing changed, Ask again",
+   "bytes": 27871
+  },
+  {
+   "file": "27-floor-dark-1440.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 68807,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-dark-400.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 69396,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-light-1440.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 67901,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-light-400.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 68285,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "28-kv-refused-dark-1440.png",
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 45523,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
+  },
+  {
+   "file": "28-kv-refused-dark-400.png",
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 26068,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
+  },
+  {
+   "file": "28-kv-refused-light-1440.png",
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 47557,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
+  },
+  {
+   "file": "28-kv-refused-light-400.png",
+   "what": "A new key whose record could not be passed on (kv \"refused\", D88): the dialog says it cannot be used and whom to tell, asks nothing about saving it; Delete is its main action, Close needs no tick (design review r5, M5-1, m-r5-2)",
+   "bytes": 27445,
+   "retaken": "round 7 (design review r5, M5-1 and m-r5-2)"
+  },
+  {
+   "file": "28b-kv-refused-row-dark-1440.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 83527,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-dark-400.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 24250,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-light-1440.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 83197,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  },
+  {
+   "file": "28b-kv-refused-row-light-400.png",
+   "what": "That dialog closed: the row says the key cannot be used, with Delete\u2026 focused (design review r5, M5-1)",
+   "bytes": 24135,
+   "retaken": "round 7 (new: design review r5, M5-1)"
+  }
+ ],
+ "round3": "2026-12-05: 16 states re-taken after the second reviews (marked retaken); the rest are round 2",
+ "round5": "2026-12-05 10:02 UTC: 04-last-admin re-taken (the mock now says \"once they expired\"); 27-floor (the standing warning, design review r4 m-r4-1) and 28-kv-refused (D88 kv \"refused\") added; same fixed clock, same build as both speed sessions",
+ "round6": "2026-12-05 11:30 UTC: 28-kv-refused re-taken (its mark now beside the first line, as the floor banner). The first-frame change draws fewer rows in the list's first frame only; the final rendering, which every image shows, is unchanged, so no other image was re-taken",
+ "round7": "Design review r5: 28-kv-refused re-taken (the refused-create dialog: Delete its main action, Close without a tick, nothing about saving; the words in the person's terms) and 28b-kv-refused-row added (the row note after it closes). Same fixed clock and data."
+}

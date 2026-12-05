@@ -12,6 +12,7 @@
  */
 import { syntheticStorage } from './data'
 import { dashboardsApi, DASHBOARDS_PATH } from './dashboards'
+import { createKeys, KEYS_MOCK_PATH, KEYS_PATH, OWNER_SCOPES, type SeedKey } from './keys'
 import { createMonitors, MONITORS_MOCK_PATH, MONITORS_PATH, RULES_PATH } from './monitors'
 import { durationSeconds, matchLabels, parseSelector, PromQLError, queryInstant, queryRange, type Matcher } from './promql'
 import type { Labels, SeriesSource, Storage } from './storage'
@@ -41,6 +42,8 @@ export interface MockOptions {
   monitorsToken?: string
   /** A key with `read`, `monitors:read` and `monitors:ack` (on call). */
   oncallToken?: string
+  /** The owner key bootstrap hands over (D83): `admin`, `read`, `dashboards:read`, `monitors:read`, `monitors:ack`. It may manage keys (mock/keys.ts). */
+  adminToken?: string
 }
 
 /**
@@ -225,15 +228,34 @@ export function createMockApi(opts: MockOptions = {}) {
     return all.filter((s) => s.latest(Math.max(start, -8.64e12) - 1e-9, Math.min(end, 8.64e12)) !== undefined)
   }
 
+  /**
+   * The keys of the mock's tenant (mock/keys.ts): with `requireToken`, each configured token is a
+   * key there, and keys created through control's key routes authenticate like them; a disabled,
+   * expired, deleted or rotated-away key is refused.
+   */
+  const seeds: SeedKey[] = opts.requireToken
+    ? ([
+        [opts.adminToken, 'owner', OWNER_SCOPES],
+        [opts.requireToken, 'read key', ['read']],
+        [opts.readlessToken, 'write-only key', ['write']],
+        [opts.dashboardsToken, 'dashboards key', ['read', 'dashboards:read']],
+        [opts.monitorsToken, 'monitors key', ['read', 'monitors:read']],
+        [opts.oncallToken, 'on-call key', ['read', 'monitors:read', 'monitors:ack']],
+      ] as [string | undefined, string, string[]][])
+        .filter((x): x is [string, string, string[]] => !!x[0])
+        .map(([token, name, scopes]) => ({ token, name, scopes }))
+    : []
+  const keyStore = createKeys({ seeds, now: () => now() * 1000 })
+  const bearer = (headers: Record<string, string | undefined>) => /^Bearer\s+(.+)$/i.exec(headers.authorization ?? '')?.[1]?.trim()
+
   function authorize(headers: Record<string, string | undefined>): MockResponse | null {
     if (!opts.requireToken) return null
     const challenge = { 'WWW-Authenticate': 'Bearer realm="viz"' }
     const h = headers.authorization
     if (!h) return fail('unauthorized', 'missing API key', challenge)
-    const token = /^Bearer\s+(.+)$/i.exec(h)?.[1]?.trim()
-    if (opts.readlessToken && token === opts.readlessToken) return fail('forbidden', 'API key lacks the read scope')
-    const known = [opts.requireToken, opts.dashboardsToken, opts.monitorsToken, opts.oncallToken].filter(Boolean)
-    if (!known.includes(token)) return fail('unauthorized', 'invalid API key', challenge)
+    const key = keyStore.resolve(bearer(headers))
+    if (!key) return fail('unauthorized', 'invalid API key', challenge)
+    if (!key.scopes.includes('read')) return fail('forbidden', 'API key lacks the read scope')
     return null
   }
 
@@ -244,18 +266,13 @@ export function createMockApi(opts: MockOptions = {}) {
    */
   function keyOf(headers: Record<string, string | undefined>): { name: string; scopes: string[] } | null {
     if (!opts.requireToken) return { name: 'mock key', scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }
-    const token = /^Bearer\s+(.+)$/i.exec(headers.authorization ?? '')?.[1]?.trim()
-    if (opts.readlessToken && token === opts.readlessToken) return { name: 'write-only key', scopes: ['write'] }
-    if (opts.dashboardsToken && token === opts.dashboardsToken) return { name: 'dashboards key', scopes: ['read', 'dashboards:read'] }
-    if (opts.monitorsToken && token === opts.monitorsToken) return { name: 'monitors key', scopes: ['read', 'monitors:read'] }
-    if (opts.oncallToken && token === opts.oncallToken) return { name: 'on-call key', scopes: ['read', 'monitors:read', 'monitors:ack'] }
-    if (token === opts.requireToken) return { name: 'read key', scopes: ['read'] }
-    return null
+    const key = keyStore.resolve(bearer(headers))
+    return key ? { name: key.name, scopes: [...key.scopes] } : null
   }
   const unauthenticated = (): MockResponse => ({
     status: 401,
     body: {
-      type: 'https://vis.bitcru.sh/problems/unauthenticated',
+      type: 'https://viz.bitcru.sh/problems/unauthenticated',
       title: 'Not authenticated',
       status: 401,
       code: 'unauthenticated',
@@ -281,7 +298,7 @@ export function createMockApi(opts: MockOptions = {}) {
   function whoami(method: string, headers: Record<string, string | undefined>): MockResponse {
     const problem = (status: number, code: string, title: string, detail: string, fix: string, extra?: Record<string, string>): MockResponse => ({
       status,
-      body: { type: `https://vis.bitcru.sh/problems/${code}`, title, status, code, detail, fix },
+      body: { type: `https://viz.bitcru.sh/problems/${code}`, title, status, code, detail, fix },
       headers: { 'Content-Type': 'application/problem+json', ...extra },
     })
     if (method !== 'GET') return problem(405, 'method-not-allowed', 'Method not allowed', `${method} is not supported here.`, 'Use one of: GET.', { Allow: 'GET' })
@@ -306,6 +323,12 @@ export function createMockApi(opts: MockOptions = {}) {
       return monitors.rules(method, u, key ? { id: key.name, scopes: key.scopes } : null, !!headers.authorization)
     }
     if (path === MONITORS_MOCK_PATH) return monitors.control(u)
+    // control's key routes (mock/keys.ts), which need admin.
+    if (path === KEYS_PATH || path.startsWith(`${KEYS_PATH}/`)) {
+      const caller = opts.requireToken ? keyStore.resolve(bearer(headers)) : { id: 'k_mockdev', name: 'mock key', kind: 'key' as const, scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }
+      return keyStore.handle(method, u, body, headers['content-type'] ?? '', caller as Parameters<typeof keyStore.handle>[4])
+    }
+    if (path === KEYS_MOCK_PATH) return keyStore.control(u)
     // control's dashboard read routes (mock/dashboards.ts): the key first, as control identifies before it routes a known path.
     if (path === DASHBOARDS_PATH || path.startsWith(`${DASHBOARDS_PATH}/`)) {
       const key = keyOf(headers)
@@ -390,7 +413,7 @@ export function createMockApi(opts: MockOptions = {}) {
     return new Response(JSON.stringify(res.body), { status: res.status, headers: { 'Content-Type': 'application/json', ...res.headers } })
   }
 
-  return { handle, fetch: mockFetch, monitors }
+  return { handle, fetch: mockFetch, monitors, keys: keyStore }
 }
 
 /** The order the real API lists series in: by their label sets, names sorted. */

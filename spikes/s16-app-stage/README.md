@@ -139,6 +139,9 @@ with `read` (`app/src/shell/session.tsx`). It says so plainly, so nothing is bro
 following the deploy README from bootstrap to the app has to mint a second key through the API first.
 Either the app could accept `admin` for reading (control's dashboards list already does), or bootstrap
 could make a viewing key too, or the deploy README could say this step. Not changed here.
+**Since (2026-12-04): addressed by D83.** `bootstrap.mjs` now hands over an owner key (`admin`, `read`,
+`dashboards:read`, `monitors:read`, `monitors:ack`), made with the first key, which it then deletes; the
+web app signs in with it and manages keys in Settings. Not re-run on a stage.
 
 ## Cleanup (13:53 to 13:56 UTC)
 

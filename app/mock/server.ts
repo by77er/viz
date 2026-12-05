@@ -1,7 +1,10 @@
 /**
  * Development mock of the viz query API. NOT a real backend: synthetic data, PromQL subset.
  *
- *   npx tsx mock/server.ts [--port 8821] [--require-token secret] [--readless-token other] [--dashboards-token third] [--monitors-token fourth] [--oncall-token fifth] [--delay 0]
+ *   npx tsx mock/server.ts [--port 8821] [--require-token secret] [--readless-token other] [--dashboards-token third] [--monitors-token fourth] [--oncall-token fifth] [--admin-token sixth] [--delay 0]
+ *
+ * `--admin-token` is the owner key (D83), which may manage keys: control's key routes (mock/keys.ts,
+ * with its test hooks at /__mock/keys) answer over the mock's own keys and those made through them.
  *
  * Artificial latency, to exercise the waiting states:
  *   --delay <ms> or VIZ_MOCK_DELAY=<ms>   every response waits this long
@@ -62,7 +65,8 @@ const readlessToken = arg('readless-token', '') || undefined
 const dashboardsToken = arg('dashboards-token', '') || undefined
 const monitorsToken = arg('monitors-token', '') || undefined
 const oncallToken = arg('oncall-token', '') || undefined
-const api = createMockApi({ requireToken, readlessToken, dashboardsToken, monitorsToken, oncallToken })
+const adminToken = arg('admin-token', '') || undefined
+const api = createMockApi({ requireToken, readlessToken, dashboardsToken, monitorsToken, oncallToken, adminToken })
 
 const FAILURES: Record<string, () => MockResponse & { text?: string }> = {
   // query/src/index.ts answers every `unavailable` ApiError with Retry-After: 1 (since 2026-11-19; it had none before).

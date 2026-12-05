@@ -72,7 +72,7 @@ export function sessionAfter(hasKey: boolean, outcome: WhoamiOutcome): Session {
 export type SignInResult =
   | { ok: true }
   /** `field`: the key itself is the problem (say so at the field); `notice`: the key could not be checked. */
-  | { ok: false; where: 'field' | 'notice'; message: string }
+  | { ok: false; where: 'field' | 'notice'; message: string; status?: number }
 
 /** What a key typed into the form comes to. Pure. */
 export function signInResult(outcome: WhoamiOutcome): SignInResult {
@@ -87,7 +87,7 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
   }
   const { status, message } = outcome
   if (status === 401 || status === 403) {
-    return { ok: false, where: 'field', message: `The API did not accept this key (HTTP ${status}). It may be mistyped, cut short, disabled or expired. Paste the whole key: viz_, the key's id, and its secret.` }
+    return { ok: false, where: 'field', status, message: `The API did not accept this key (HTTP ${status}). It may be mistyped, cut short, disabled or expired. Paste the whole key: viz_, the key's id, and its secret.` }
   }
   if (status === 404) return { ok: false, where: 'notice', message: 'This API has no sign-in (HTTP 404 from /api/v1/control/whoami), so the key could not be checked.' }
   return { ok: false, where: 'notice', message: status === 0 ? `The key could not be checked: ${message}. Nothing was stored.` : `The key could not be checked: the API answered HTTP ${status}. Nothing was stored.` }

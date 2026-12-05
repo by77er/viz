@@ -70,13 +70,158 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 
 | Operation | Notes |
 |---|---|
-| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` |
+| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
-| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long |
+| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
-The last enabled admin key cannot be disabled or deleted.
+A tenant keeps an enabled admin key with no expiry (a *standing* admin key; D84, rewritten after
+`design/reviews/d83-keys-r2.md`, N-1): its last standing admin key cannot be disabled or deleted, and
+cannot be rotated with an overlap under one hour, whatever admin keys that expire exist (409
+`last-admin-key`). A rotation keeps the key's expiry. A tenant with no standing admin key keeps the
+earlier rule as a floor: its last usable admin key (admin, enabled, not expired) is guarded the same
+way unless another enabled admin key lasts more than an hour. A disabled or expired admin key is not
+guarded. control cannot know whether anyone received a key's secret; the app does not count keys it
+knows were not received (D84). Tests: `test/keys.test.ts`, "the last admin key with no expiry is
+kept…" (the review's E2b with 2 hours, E2c with 1 year, and 90 days; a second standing key lets the
+owner key go; a disabled standing key and a standing key without admin do not count; the floor rule,
+with a brief admin key and a lasting reader that do not count), "the last-admin rule covers rotation…"
+and "rotating an expired key…".
+
+Mutants of D84, applied one at a time to a copy outside the work tree, each run alone under the
+machine lock (`keys.test.ts`, its own module cache): round 1's 8 (no rotation guard, no margin,
+rotation of an expired key allowed, the overlap minimum off by one, any overlap accepted, disabled
+keys counted, keys without admin counted, a disabled row guarded) and round 2's 6 (no standing rule,
+an expiring key counted as standing, a disabled key counted as standing, a key without admin counted
+as standing, a disabled row treated as standing, no floor rule): **14 of 14 killed** (2026-12-05,
+measured here). Four survived their first run on the new code: "no margin" and "keys without admin
+counted" (no test reached the floor rule with a brief key or a lasting reader), and "a disabled key
+counted as standing" and "a key without admin counted as standing" (the floor rule refused those
+cases too, so the standing rule went untested). The tests gained a floor-rule tenant with a
+30-minute admin key and a lasting reader, and a two-hour admin key beside the disabled standing key
+so that only the standing rule refuses; all four were killed on the rerun. Round 1's own first run
+had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc --noEmit` clean.
+
+**A write that breaks KV's limits does not hold up the rest; anything KV throws is retried** (D88,
+from `design/reviews/d83-keys-r3.md` N3-1, rewritten after `design/reviews/d83-keys-r4.md`). KV
+takes a record's `expiration` as 32-bit seconds, so a key expiring after 2038-01-19T03:14:07Z made
+its record's `put` throw, and the in-order outbox stopped there for good: later deletes and disables
+answered `kv: "pending"` and never reached edge.
+
+- **The cap.** `expiresAt` is refused (422) past `maxExpiryMs(now)`: the earlier of now + 3650 days
+  and 2^31 − 1 s less 7 days (the longest overlap), so the cap never passes 2038 (N4-2: 3650 days
+  alone would from 2028-01-22). A key made before the cap publishes with its record ending at KV's
+  limit.
+- **Set aside only what is proven permanent, before the write** (N4-1). `kvLimitBroken` checks KV's
+  limits (`KV_LIMITS`: a key over 512 bytes and a value over 25 MiB, both documented by Cloudflare;
+  a `put` with an expiration past 2^31 − 1, measured in local workerd and not documented, since
+  Cloudflare gives no maximum expiration). A row that breaks one is set aside: a key's record becomes a delete of that record (fail
+  closed), a key name KV cannot hold and any other write are removed, and an audit entry `kv.refused`
+  (by `system`, target `outbox` <seq>, with the limit broken) records it. The call that queued it
+  answers `kv: "refused"`. **Whatever KV throws is retried**, a TypeError included (the binding
+  raises one for a lost connection too): the row stays, the call answers `kv: "pending"`, the alarm
+  retries it. Round 4 set aside on a TypeError, and a transient failure on the only admin key's new
+  secret then locked the tenant out when the overlap ended.
+- **A revocation generation KV cannot take is set aside too** (review d83-keys-r5, N5-1), audited
+  like any other; the next revocation bump publishes a newer one. Round 4 kept such a row at the
+  head (N4-3), where it would have blocked every later write, key deletions included.
+- **The drain is bounded.** A row is set aside at most once in a drain; met again, the drain ends
+  and the alarm retries. No edit to `setAside` can loop it.
+
+No other field reaches KV's limits: every KV key is `key:` plus 16 characters or a section plus a
+tenant id of at most 64 characters, and every value is a small record or a setting.
+
+Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
+3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`);
+"W2: …" (a refused key record and a refused setting at the head of the outbox; a later delete
+publishes, the leaked key gets 401 at edge, the refused key's record is gone, two `kv.refused`
+entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
+"refused"; whatever KV throws is retried, a TypeError included" (a fake KV that rejects after a 1 ms
+timer with a TypeError for a lost connection, a RangeError, and errors carrying 400, 503 and 429: each
+rotation answers "pending", nothing is audited, and after the alarm the new secret works at edge;
+then a create whose record is forced past 2^31 s answers "refused", its key gets 401, one audit
+entry); "a KV that keeps failing ends the drain at once…" (`{ timeout: 5000 }`, the fake KV rejecting
+after a 1 ms timer: a delete answers "pending" and lands on the alarm); "a revocation generation KV
+cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a
+newer one…" (round 6, N5-1: an over-long key row, a revocation row expiring at 2^32 and a key's
+deletion queued in that order; after one alarm the outbox is empty, the key gets 401 at edge, two
+`kv.refused` entries, and a later disable publishes a newer generation); "kvLimitBroken at its
+boundaries" (N5-4: 512 and 513 bytes of key, 25 MiB and one byte over, 2^31 − 1 and 2^31, a
+delete); "create refuses an expiry past the 2038 bound when "now" is 2030" (N5-2, through
+`expiryOf`, the pure check `create` calls); and "the expiry cap is 3650 days, and never past 2^31 s
+less the longest overlap" (`maxExpiryMs` at 2026, 2028, 2030 and 2037).
+
+Mutants, round 5 (2026-12-05, measured here), `MUTANT_TESTS=test/keys.test.ts MUTANT_TIMEOUT_S=120
+node scripts/mutants.mjs "<name>"` on a scratch copy, one mutant per invocation under the machine
+lock, each with its own module cache; the unmutated file passed 18 of 18 there first. **12 of 12
+killed, one of them by timeout**, which `scripts/mutants.mjs` now counts as a kill (see "Mutation
+checks"):
+
+| Mutant (`D88 r5: …`) | Result |
+|---|---|
+| no expiry cap on create | killed (1 test) |
+| the cap ignores 2038 (3650 days only) | killed (1) |
+| no clamp of a record expiration to KV's limit | killed (1) |
+| no limit check before the put (a refusal is only a retry) | killed (3) |
+| a write KV threw on is set aside (a transient failure loses the write) | killed (2) |
+| the revocation generation can be set aside | killed (1) |
+| a key record set aside is dropped, not deleted | killed (2) |
+| a set-aside is not audited | killed (3) |
+| kv state hides a refusal | killed (1) |
+| a failed delete is retried at once, for ever (round 4's hanging mutant) | killed (1): the 5 s test timeout fails it cleanly |
+| a set-aside leaves the row in place | killed (3): the per-drain bound ends the drain |
+| no per-drain bound, and a set-aside leaves the row in place | **killed (timeout)**: a synchronous loop in the object, which no vitest timer can interrupt; no result within 120 s, the process group ended by `timeout` |
+
+The last mutant needs two edits, the bound and the set-aside, so the bound is what keeps a faulty
+set-aside from hanging the object. The suite: 236 of 236 tests (25 files), `npx tsc --noEmit` clean.
+
+Round 6 (2026-12-05, after `design/reviews/d83-keys-r5.md`, measured here), the same way on a fresh
+`git archive` copy (control, contracts, edge, shard, ruler, mcp, dashboard, janitor, compact, flush,
+ledger, publisher) outside git; the unmutated file passed 20 of 20 there first. **15 of 15 killed,
+one of them by timeout.** "The revocation generation can be set aside" is now the intended
+behaviour, so it is replaced by its opposite; three of the reviewer's mutants that survived round 5
+are added:
+
+| Mutant | Result |
+|---|---|
+| `D88 r6`: a revocation generation KV cannot take is never set aside (it blocks the outbox; N5-1) | killed (1) |
+| `D88 RV5-1`: a key of exactly 512 bytes counts as over the limit (N5-4) | killed (1) |
+| `D88 RV5-2`: no value-size check (N5-4) | killed (1) |
+| `D88 RV5-5`: create checks now + 3650 days, not the 2038 bound (N5-2) | killed (1) |
+| the other eleven of round 5 (patterns re-anchored where the revocation line went) | killed, "no per-drain bound…" again by timeout at 120 s; no workerd left running |
+
+The suite: 238 of 238 tests (25 files), `npx tsc --noEmit` clean.
+
+**After merging `origin/main` (D89, `861bd22`) into the keys branch** (2026-12-05, measured here). D89
+moved the maintenance request out of the drain (`maint.owed` in `tenant_meta`, set in the
+transaction that deletes the outbox row, sent by `sendOwed` after each drain step); D88's drain rules
+are unchanged around it. D89's mutants R1 to R7, applied by hand on the retention branch, are now in
+`scripts/mutants.mjs`. Run as above on a fresh `git archive` copy outside git, one mutant per lock
+job, each with its own module cache; the unmutated files passed first (`keys.test.ts` 20 of 20;
+`retention-apply.test.ts` and `settings.test.ts` 17 of 17).
+
+| Mutant | Tests run | Result |
+|---|---|---|
+| the 15 D88 mutants above | `keys.test.ts` | **15 of 15 killed**, "no per-drain bound…" by timeout at 120 s, as before |
+| `D89 R1`: the send back inside the drain, after the KV write | `retention-apply`, `settings` | killed (4) |
+| `D89 R2`: the published retention row owes nothing | same | killed (4) |
+| `D89 R3`: a failed send deletes the owed row | same | killed (2) |
+| `D89 R4`: the alarm ignores an owed request | same | killed (1) |
+| `D89 R5`: the record published without its revision | same | killed (6) |
+| `D89 R6`: the request sent without `retentionRevision` | same | killed (3) |
+| `D89 R7`: the owed revision is the latest, not the highest | same | **survived**, and equivalent: the outbox drains in `seq` order and a record's revision is assigned in the transaction that queues it, so the latest is the highest (as the retention branch found) |
+
+No workerd was left running. The suite on the merged head: **243 of 243** tests (26 files),
+`npx tsc --noEmit` clean.
+
+**After merging `origin/main` (D85 limits, `5bf8146`) into the keys branch** (`bab26b7`, 2026-12-05,
+measured here). The merge had one conflict, `design/DECISIONS.md`, kept as a union in number order;
+`tenant.ts` took D85's `parseLimitCeilings` beside the D88 and D89 drain without a conflict, and
+`openapi.json` regenerates unchanged. The suite: **249 of 249** tests (27 files, D85's
+`siglimits.test.ts` added), `npx tsc --noEmit` clean, under the machine lock with a fresh module cache.
+The D88 and D89 mutants were **not rerun** on this head; all 22 of their replacements were checked to
+still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mutated lines).
 
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
@@ -99,7 +244,9 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 
 A deleted key is the same: edge's cached hit lives 60 s. If KV itself is down when a key
 is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
-key keeps working at edge until it lands.
+key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
+limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
+instead), recorded as `kv.refused` in the audit log, and the response says `"kv": "refused"` (D88).
 
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
@@ -816,7 +963,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. (The Worker, outside any object,
+  afterwards, from the outbox, in order, by one drain at a time. A row that breaks one of KV's
+  limits is set aside with its `kv.refused` audit row in one transaction, so the rows behind it go
+  on; a `revocation:` row never is (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
@@ -1695,10 +1844,14 @@ The review's reproductions, bundled with esbuild from copies of the tree before 
 
 `scripts/mutants.mjs` applies each change on its own, runs the suite and restores the
 files; the last column names the test files that failed and, in brackets, how many tests.
-It runs vitest with at most 2 workers, counts a mutant as killed only when a test ran and
-failed (a suite that crashed or hung is reported as `NO RESULT` and counts as not killed),
-and refuses to run inside a git work tree: run it from `control/` in a copy of the
-repository (its header lists what the copy needs).
+It runs vitest with at most 2 workers and a module cache of its own for each mutant, and counts a
+mutant as killed when a test ran and failed. **Since 2026-12-05 a run that outlives its time limit
+(`MUTANT_TIMEOUT_S`, default 900 s) also counts as killed, reported as `killed (timeout)`**: the
+mutant made the suite hang, as mutation tools count it (`design/reviews/d83-keys-r4.md`). The limit
+is enforced by coreutils `timeout`, which signals the whole process group, workerd included. A suite
+that crashes without a result is still `NO RESULT` and counts as not killed. `MUTANT_TESTS` limits
+the run to some test files. It refuses to run inside a git work tree: run it from `control/` in a
+copy of the repository (its header lists what the copy needs).
 
 **66–93** (OAuth, D44) were run on 2026-11-19 in a copy in a scratch directory outside git, in
 two batches, each taken from the shared tree after its unmutated suite passed there (129 of 129,

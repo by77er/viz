@@ -960,6 +960,21 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
 
 - **Machines:** opaque prefixed API keys, hashed at rest, scoped, cached at the edge,
   revocable at the shard.
+- **Key management.** Bootstrap hands the operator an owner key (`admin`, `read` and the
+  dashboard and monitor scopes; not `write`, so it cannot send data) that signs in to the app, and
+  deletes the first key it was given. It creates its key files (0600, never over an existing file
+  or through a link) before it provisions anything, writes each key as soon as it exists, prints a
+  key whose write fails, and says on a rerun what may already exist (D83). Settings lists a
+  tenant's keys to an admin key and makes, disables, enables, rotates and deletes them through
+  control's key routes; a secret is shown once, in a dialog that Escape, Back and a reload cannot
+  silently close. A tenant keeps an enabled admin key with no expiry: the last one cannot be
+  disabled or deleted, nor rotated with an overlap under an hour, whatever expiring admin keys
+  exist; a tenant without one keeps its last usable admin key unless another lasts the hour, and
+  Settings warns it (D84). A key expires within 3650 days at most, and a week before 2038-01-19 (KV's
+  32-bit expirations); control publishes keys to KV in order. A write that breaks one of KV's
+  limits, checked before it is sent, is set aside and recorded in the audit log (`kv.refused`), a
+  key's record being removed instead, so that it never holds back the revocations behind it;
+  anything KV throws is retried (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
   plane as authorization server and grants that a person with an admin key approves (D44);

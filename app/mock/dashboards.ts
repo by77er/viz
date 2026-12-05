@@ -287,7 +287,7 @@ function outline(spec: Dashboard): Record<string, unknown> {
 
 export const problem = (status: number, code: string, title: string, detail: string, fix: string, headers: Record<string, string> = {}, extra: Record<string, unknown> = {}): MockResponse => ({
   status,
-  body: { type: `https://vis.bitcru.sh/problems/${code}`, title, status, code, detail, fix, ...extra },
+  body: { type: `https://viz.bitcru.sh/problems/${code}`, title, status, code, detail, fix, ...extra },
   headers: { 'Content-Type': 'application/problem+json', ...headers },
 })
 

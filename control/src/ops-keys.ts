@@ -41,6 +41,37 @@ interface KeyRow {
 
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
+/** The latest KV `expiration` the binding takes (seconds; 2^31 - 1): measured in local workerd, not documented by Cloudflare (review d83-keys-r5, N5-3). */
+export const KV_MAX_EXPIRATION_S = 2_147_483_647
+/**
+ * The furthest expiry a key may be given (D88): 3650 days, and never later than KV can say less the
+ * longest rotation overlap. KV takes an expiration as a 32-bit count of seconds, so it refuses anything
+ * after 2038-01-19T03:14:07Z, and 3650 days from now passes that from 2028-01-22 (review d83-keys-r3,
+ * N3-1; r4, N4-2).
+ */
+export const MAX_EXPIRY_DAYS = 3650
+export const maxExpiryMs = (now: number): number => Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)
+
+/**
+ * The expiry `POST /keys` was given, as epoch ms, or null for none; a Problem (422, field expiresAt) when it is not an
+ * RFC 3339 time at least 5 minutes away and no later than `maxExpiryMs(now)` (D88). Pure, so the 2038 bound is tested
+ * at any "now" (review d83-keys-r5, N5-2).
+ */
+export function expiryOf(raw: unknown, now: number): number | null {
+  if (raw === undefined || raw === null) return null
+  const expiresAt = typeof raw === 'string' ? Date.parse(raw) : NaN
+  if (!Number.isFinite(expiresAt) || expiresAt < now + MIN_EXPIRY_MS) {
+    throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
+  }
+  if (expiresAt > maxExpiryMs(now)) {
+    throw invalid(
+      `"expiresAt" must be no later than ${iso(maxExpiryMs(now))}: at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now, and a week before 2038-01-19T03:14:07Z, the last time KV can give a record (measured in local workerd; Cloudflare documents no maximum).`,
+      'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.',
+      { field: 'expiresAt' },
+    )
+  }
+  return expiresAt
+}
 
 /** What a list or a response shows of a key. There is no secret in the row to leak. */
 export function keyView(t: Tenant, row: KeyRow, now: number): Record<string, unknown> {
@@ -88,7 +119,9 @@ function publishKey(t: Tenant, id: string, now: number): void {
       continue
     }
     const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }
-    t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.ceil(end / 1000))
+    // A key made before D88 may expire later than KV can say; its record then ends at KV's limit,
+    // earlier than the key (fail closed), rather than not being published at all.
+    t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S))
   }
 }
 
@@ -142,15 +175,83 @@ export function dropKey(t: Tenant, id: string, now: number): void {
   bumpRevocation(t, now)
 }
 
-/** A tenant must not lock itself out: its last live admin key cannot be disabled or deleted. */
+/**
+ * How long another admin key must stay usable to count as "an admin remains" (D84). A key that expires
+ * sooner would leave the tenant with no admin key by itself, minutes after the guard let the last
+ * lasting one go (review d83-keys, m-3).
+ */
+export const ADMIN_MARGIN_MS = 3_600_000
+/** The shortest overlap a rotation of the last usable admin key may have: time to put the new secret to use (D84). */
+export const LAST_ADMIN_MIN_OVERLAP_S = 3600
+
+/** Admin keys other than `row` that are enabled and usable for at least ADMIN_MARGIN_MS more (the rule for a tenant with no standing admin key). */
+function lastingAdmins(t: Tenant, row: KeyRow, now: number): number {
+  return t
+    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)', t.tenant, row.id, now + ADMIN_MARGIN_MS)
+    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin')).length
+}
+
+/** Whether `row` is a usable admin key (admin, enabled, not expired): the only kind whose loss can lock a tenant out. */
+const usableAdmin = (row: KeyRow, now: number): boolean => (JSON.parse(row.scopes) as string[]).includes('admin') && row.disabled === 0 && (row.expires_at === null || row.expires_at > now)
+
+/** Whether `row` is a standing admin key: admin, enabled, and with no expiry (D84). */
+const standingAdmin = (row: KeyRow): boolean => (JSON.parse(row.scopes) as string[]).includes('admin') && row.disabled === 0 && row.expires_at === null
+
+/** Standing admin keys other than `row`. */
+function otherStandingAdmins(t: Tenant, row: KeyRow): number {
+  return t
+    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND expires_at IS NULL', t.tenant, row.id)
+    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin')).length
+}
+
+/**
+ * Which last-admin rule, if any, `row` falls under (D84):
+ * - `standing`: it is the tenant's last standing admin key. Every other admin key will expire, and
+ *   when the last one has, nobody could manage the tenant (review d83-keys-r2, N-1).
+ * - `usable`: the tenant has no standing admin key left (a tenant from before D84's rule, or one
+ *   whose standing key is disabled), and `row` is its last usable admin key that lasts the hour.
+ * Bootstrap refuses a tenant that has keys, so a tenant with no admin key has no way back.
+ */
+function lastAdminRule(t: Tenant, row: KeyRow, now: number): 'standing' | 'usable' | null {
+  if (standingAdmin(row) && otherStandingAdmins(t, row) === 0) return 'standing'
+  if (usableAdmin(row, now) && lastingAdmins(t, row, now) === 0) return 'usable'
+  return null
+}
+
+const LAST_ADMIN_WHY = {
+  standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they expired.',
+  usable: 'it is the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.',
+} as const
+const LAST_ADMIN_FIX = {
+  standing: 'Create another admin key with no expiry first, then retry.',
+  usable: 'Create another admin key first, then retry.',
+} as const
+
+/**
+ * A tenant must not lock itself out: its last standing admin key, or failing one its last usable
+ * admin key, cannot be disabled or deleted (D84).
+ */
 function guardLastAdmin(t: Tenant, row: KeyRow, now: number, verb: string): void {
-  if (!(JSON.parse(row.scopes) as string[]).includes('admin') || row.disabled === 1) return
-  const others = t
-    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)', t.tenant, row.id, now)
-    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin'))
-  if (others.length === 0) {
-    throw new Problem(409, 'last-admin-key', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards.`, 'Create another admin key first, then retry.')
-  }
+  const rule = lastAdminRule(t, row, now)
+  if (!rule) return
+  throw new Problem(409, 'last-admin-key', `Cannot ${verb} the key "${row.name}": ${LAST_ADMIN_WHY[rule]}`, LAST_ADMIN_FIX[rule])
+}
+
+/**
+ * The same key cannot be rotated without an overlap of at least LAST_ADMIN_MIN_OVERLAP_S, so a lost
+ * new secret is not a lock-out. A rotation keeps the key's expiry, so a standing key stays standing.
+ */
+function guardLastAdminRotation(t: Tenant, row: KeyRow, now: number, overlap: number): void {
+  if (overlap >= LAST_ADMIN_MIN_OVERLAP_S) return
+  const rule = lastAdminRule(t, row, now)
+  if (!rule) return
+  throw new Problem(
+    409,
+    'last-admin-key',
+    `Cannot rotate the key "${row.name}" with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: ${LAST_ADMIN_WHY[rule]} If the new secret were lost, that would happen at once.`,
+    `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or ${LAST_ADMIN_FIX[rule].charAt(0).toLowerCase()}${LAST_ADMIN_FIX[rule].slice(1)}`,
+    { field: 'overlapSeconds' },
+  )
 }
 
 const list: Op = (t, c) => {
@@ -192,13 +293,7 @@ const create: Op = (t, c) => {
   const scopes = [...new Set(b.scopes as string[])]
   const kind = b.kind === undefined ? 'key' : b.kind
   if (kind !== 'key' && kind !== 'agent') throw invalid('"kind" must be "key" or "agent".', 'Use "agent" for a key an agent will act with, so its changes are shown as made by an agent.', { field: 'kind' })
-  let expiresAt: number | null = null
-  if (b.expiresAt !== undefined && b.expiresAt !== null) {
-    expiresAt = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : NaN
-    if (!Number.isFinite(expiresAt) || expiresAt < c.now + MIN_EXPIRY_MS) {
-      throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
-    }
-  }
+  const expiresAt = expiryOf(b.expiresAt, c.now)
   if (t.one('SELECT id FROM keys WHERE tenant = ? AND name = ?', t.tenant, name)) {
     throw new Problem(409, 'name-taken', `A key named "${name}" already exists.`, 'Choose another name, or delete the existing key first.')
   }
@@ -235,6 +330,11 @@ const rotate: Op = (t, c) => {
   }
   const row = load(t, c.input.params.key!)
   guardGrantKey(row, 'rotated')
+  if (row.expires_at !== null && row.expires_at <= c.now) {
+    // A new secret for an expired key would be refused everywhere (review d83-keys, m-4).
+    throw new Problem(409, 'key-expired', `The key "${row.name}" expired at ${iso(row.expires_at)}; a new secret for it would not work.`, 'Create a new key instead, and delete this one.')
+  }
+  guardLastAdminRotation(t, row, c.now, overlap)
   const before = keyView(t, row, c.now)
   purgeStaleSecrets(t, c.now)
   if (overlap === 0) {
