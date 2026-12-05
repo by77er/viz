@@ -472,7 +472,8 @@ export interface SignalEngine {
    * whatever the order of the files or how they were cut into waves, and ends the session; it is
    * refused when a pass that had work was not run. An error ends the session; `tqExtentFree` ends
    * one quietly (call it in `finally`). `budget.maxBytes` bounds what the session holds over all
-   * its calls. An instance keeps at most 64 sessions (past it the oldest is dropped).
+   * its calls. An instance keeps at most 64 sessions and never drops a live one: a 65th
+   * `tqExtentNew` is refused (`SessionsFull`, retryable; review of D81 r2, N-2).
    */
   tqExtentNew(tailBatches: Uint8Array[], lo: bigint, hi: bigint, traceId?: Uint8Array, budget?: SignalBudget): number
   tqExtentAdd(handle: number, pass: 1 | 2 | 3, indexFiles: Uint8Array[]): { found: number; after: number; peakBytes: number }
@@ -488,7 +489,8 @@ export interface SignalEngine {
    * `tqMetrics` answers over every file added then the tail, and ends the session. `budget`
    * bounds what the session holds over all its calls; `peakBytes` is what it holds at most so
    * far. An error ends the session; `tqSpansFree` ends one quietly (call it in `finally`). An
-   * instance keeps at most 64 sessions of each kind (past it the oldest is dropped).
+   * instance keeps at most 64 sessions of each kind and never drops a live one: a 65th
+   * `tqSpansNew` is refused (`SessionsFull`, retryable; review of D81 r2, N-2).
    */
   tqSpansNew(call: { search: { query: string; limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number } } | { metrics: { query: string; instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number } }, budget?: SignalBudget): number
   tqSpansAdd(handle: number, spanFiles: Uint8Array[]): { spans: number; peakBytes: number }
