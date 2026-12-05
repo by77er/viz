@@ -168,5 +168,8 @@ worktree, not in the repository.
 **Cost** (analytics API, `analytics.mjs`, list prices as S10 read them, ignoring allowances; measured on
 Cloudflare): 23:39–00:12, read 00:12:51: 2,638 Worker requests, 378.7 s of Worker CPU, 8,347 Durable
 Object requests, 211.8 GB-s, SQLite 270,906 rows read and 17,626 written, R2 843 class A and 1,066
-class B, 1,143 queue operations: **US$0.035**, against the stated worst case of US$3.50. The minutes
-after 00:12 (the deletion) were not re-read. No bill was read.
+class B, 1,143 queue operations: **US$0.035**, against the stated worst case of US$3.50. Re-read at
+00:33 for 23:39–00:20 (after the deletion, so without Worker invocations, which the dataset no longer
+returns for deleted scripts, as S15 saw): 8,272 Durable Object requests, 221.7 GB-s, 271,233 rows read,
+17,626 written, R2 845 and 1,077, US$0.0266; with the Workers' US$0.0084 read before, **about US$0.035
+in all**. No bill was read.
