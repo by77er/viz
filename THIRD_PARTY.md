@@ -8,6 +8,8 @@ implementation fetch that implementation at run time and do not store it (`engin
 | What | Where | From | Licence | Obligation, and where it is met |
 |---|---|---|---|---|
 | PromQL test corpus, 13 `.test` files, unmodified | `engine/promql/testdata/upstream/` | Prometheus v3.8.0 | Apache-2.0 | Licence and NOTICE accompany the files: `LICENSE`, `NOTICE` there |
+| Alert template `humanize`, `humanize1024`, `humanizeDuration`, `humanizePercentage`, transcribed to TypeScript and changed for JavaScript numbers | `ruler/src/template.ts` (`humanize`) | Prometheus, `template/template.go` | Apache-2.0 | Licence and NOTICE: `ruler/third_party/prometheus/LICENSE`, `NOTICE`; the change is stated in the code's comment |
+| A copy of the row above for the app's mock API (development only; not in the served build) | `app/mock/render.ts` | via `ruler/src/template.ts` | Apache-2.0 | As above, cited in the file header |
 | NAB scorer, line-by-line port to TypeScript | `anomaly/bench/nab.ts` | numenta/NAB | MIT | Copyright and permission notice: `anomaly/bench/LICENSE-NAB.txt`, cited in the file header |
 | NAB data (fetched by `fetch-nab.sh`, git-ignored) | `anomaly/bench/data/` (not committed) | numenta/NAB | MIT | Not redistributed |
 | Fonts: JetBrains Mono, Schibsted Grotesk (variable WOFF2) | `design-system/project/fonts/` | JetBrains; Schibsted | SIL OFL 1.1 | Licence accompanies the fonts: `OFL-*.txt` there; fonts are not sold on their own and keep their names |
