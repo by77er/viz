@@ -1,6 +1,11 @@
-# app: keys in Settings (images for design review, round 2)
+# app: keys in Settings (images for design review, round 3)
 
-**Status: rejected on 2026-12-04 (`review.md`); fixed and re-imaged for a re-review.** These are
+**Status: rejected on 2026-12-04 (`review.md`) and, narrowly, in round 2 (`review-r2.md`: B2 for a
+middle row, R2-M1); fixed, and the 16 changed states re-imaged for a re-review.** Round 3 re-took
+`01`, `02`, `04`, `08`, `08b` (new), `09`, `10`, `11`, `15`, `16`, `17`, `18`, `19`, `20`, `21` and `24`
+under the same fixed clock. The rest are round 2's images: nothing they show changed. In round 3 the
+pointer rests off the content, and the mock derives a new key's public part from its name (m-r2-4).
+The dispositions for round 2 are at the end of `review-r2.md`. These are
 the images of the web app's Keys section of Settings. This file says what is shown and how it was
 made; it does not judge it. The finding-by-finding dispositions are at the end of `review.md`. What
 the section does, what it leaves out, and how it was tested and measured is in `app/README.md`,
@@ -103,7 +108,8 @@ image not made in this round.
 | `05-last-row-menu` | The last row's menu with its row at the bottom of the window: whole, in view, the table not scrolled |
 | `06-create` | New key: name typed, scopes ticked, 90 days and when it stops; Create key in view |
 | `07-create-refused` | Create refused by control (409 name-taken), in its words at the name |
-| `08-secret` | The key shown once, masked; Done disabled; Delete this key in red |
+| `08-secret` | The key shown once, masked; Done disabled; "Delete this key…" quiet, at the start of the action row |
+| `08b-secret-delete-confirm` | "Delete this key…" pressed: "Delete “ingest-eu”?" in place, Keep it focused, a red Delete, away from Done |
 | `09-secret-leave` | Back pressed with the secret on screen: refused, and why, focus on the tick |
 | `10-unsaved-row` | After a reload (asked first): the row says its secret was not confirmed saved |
 | `11-disabled-done` | Disable done: the note under the row, by this tab at 15:00, Enable focused |
@@ -113,8 +119,8 @@ image not made in this round.
 | `15-rotated-secret` | The new secret after a rotation; Done disabled until the tick |
 | `16-rotated-row` | After Done: the rotation said under the row, with when the old secret stops |
 | `17-delete` | Delete…: what the key can do, its last data use, the name half typed, Delete key disabled |
-| `18-deleted` | After the delete: said above the list; the next row's "Actions…" focused |
-| `19-refused-last-admin` | Disabling this tab's key refused by control (409 last-admin-key) in its words; the list read again behind it |
+| `18-deleted` | After deleting row 4 of 10 ("grafana 02"): said above the list; focus on the next row's "Actions…" ("on-call phone 03"). The delete was confirmed with the mouse, so no ring is drawn (`:focus-visible`); e2e `delete` checks the focus for a second after deletes of rows 2, 3 and 4 |
+| `19-refused-last-admin` | Disabling this tab's key refused by control (409 last-admin-key) in its words; the list read again behind it; Cancel alone, since a retry would be refused the same way |
 | `20-write-failed` | A disable the keys service did not answer, the list read again unchanged: said under the row, Try again focused |
 | `21-write-lost` | A disable whose answer was lost but which was done: said under the row, from the list read again |
 | `22-no-admin` | No permission: a key without admin; "Sign out and use an admin key" |
