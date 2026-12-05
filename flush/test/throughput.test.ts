@@ -6,7 +6,8 @@
  */
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
-import { type FlushResult, Limiter, consumeFlushBatch, flushTenant } from '../src/index'
+import { runDurableObjectAlarm } from 'cloudflare:test'
+import { type FlushResult, Limiter, Stop, consumeFlushBatch, flushTenant } from '../src/index'
 import { engine } from '../src/index'
 import { T0, append, ledgerStub, someSamples, stream } from './helpers'
 import { NONE, type Op, instrumented, sleep } from './instrument'
@@ -103,6 +104,16 @@ describe('a run waits for the ledger\'s log (D82)', () => {
     expect(waited).toBeLessThan(3000)
   })
 
+  it('stops waiting once the log has not moved for `logStallMs` (review of D82, m-4): a stalled log does not hold a run slot for the whole wait', async () => {
+    const s = await sealed(1)
+    const t = Date.now()
+    const r = await flushTenant(env, engine, s.tenant, s.shardName, { logWaitMs: 10_000, logPollMs: 50, logStallMs: 400 })
+    const waited = Date.now() - t
+    expect(r).toMatchObject({ status: 'ok', awaitingLog: true, recordedThrough: 0 })
+    expect(waited).toBeGreaterThanOrEqual(400)
+    expect(waited).toBeLessThan(3000)
+  })
+
   it('does not wait at all by default (a direct caller is answered at once)', async () => {
     const s = await sealed(1)
     const t = Date.now()
@@ -147,3 +158,48 @@ describe('the consumer runs a batch\'s streams at once (D82)', () => {
     expect(e.peakR2()).toBe(6)
   })
 })
+
+describe('the review of D82: duplicate runs and in-flight writes', () => {
+  it('m-2: a duplicate run that finds a listed segment already recorded and given up takes it as already admitted, not `segment_incomplete`', async () => {
+    const s = await sealed(2)
+    // Run B lists both segments and reads the ledger, then its segment reads are slow: run A
+    // flushes both meanwhile, the log records them and the shard gives up their payloads.
+    const ops: Op[] = []
+    const b = flushTenant(instrumented(NONE, ops, performance.now(), (op) => (op === 'shard.readSegment' ? 2000 : 0)), engine, s.tenant, s.shardName)
+    await sleep(100)
+    const a = await flushTenant(env, engine, s.tenant, s.shardName)
+    expect(a).toMatchObject({ status: 'ok', segments: [{ outcome: 'admitted' }, { outcome: 'admitted' }] })
+    await ledgerStub(s.tenant).drain()
+    await s.shard.configure({ retainRecordedMs: 0 })
+    expect(await flushTenant(env, engine, s.tenant, s.shardName)).toMatchObject({ status: 'ok', recordedThrough: 2 })
+    await runDurableObjectAlarm(s.shard)
+    expect(await s.shard.describe(s.tenant)).toMatchObject({ discardedThrough: 2 })
+    const r = await b
+    expect(r).toMatchObject({ status: 'ok', segments: [{ seqLo: 1, outcome: 'already_admitted' }, { seqLo: 2, outcome: 'already_admitted' }] })
+    expect(ops.filter((o) => o.op === 'ledger.addUnit')).toEqual([])
+  })
+
+  it('X5: a run that ends on a failure while a later segment\'s PUTs are in flight returns only once they have settled', async () => {
+    const s = await sealed(2)
+    const ops: Op[] = []
+    let started = 0
+    // The second segment's PUTs are slow; the first segment's admission fails (a Stop from the hook).
+    const e = instrumented(NONE, ops, performance.now(), (op, args) => {
+      if (op !== 'r2.put') return 0
+      started++
+      return /-2-2-[0-9a-f]{8}\.parquet$/.test(String(args[0])) ? 400 : 0
+    })
+    const r = await flushTenant(e, engine, s.tenant, s.shardName, {
+      hooks: {
+        afterPut: (seg) => {
+          if (seg.seqLo === 1) throw new Stop('invalid_unit', 'injected')
+        },
+      },
+    })
+    expect(r).toMatchObject({ status: 'error', reason: 'invalid_unit' })
+    const done = ops.filter((o) => o.op === 'r2.put').length
+    expect(started).toBeGreaterThan(1)
+    expect(done).toBe(started)
+  })
+})
+

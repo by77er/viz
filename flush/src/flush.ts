@@ -154,6 +154,8 @@ export interface FlushOptions {
    */
   logWaitMs?: number
   logPollMs?: number
+  /** The log wait stops once the logged watermark has not moved for this long. Default `LOG_STALL_MS`. */
+  logStallMs?: number
   /** At most this many R2 requests in flight, shared with whoever else holds it (the consumer's other runs). Default: a limit of six of this run's own. */
   r2?: Limiter
 }
@@ -162,6 +164,11 @@ export interface FlushOptions {
 export const PIPELINE_DEPTH = 2
 /** See `FlushOptions.logPollMs`. */
 export const LOG_POLL_MS = 250
+/**
+ * See `FlushOptions.logStallMs`. The ledger logs about 0.2-1 s after a commit (S10: its alarm's
+ * wall p50 388 ms, an R2 PUT's p99 962 ms), so a log that has not moved in 1.5 s is not draining.
+ */
+export const LOG_STALL_MS = 1500
 
 /**
  * A counting semaphore: at most `size` calls of `run` in flight. One invocation has six outbound
@@ -251,21 +258,28 @@ interface Ctx {
   r2: Limiter
 }
 
-/** Steps 1 to 3: read, encode, write. Returns the unit to report and what was written. */
-async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; files: FlushedFile[] }> {
+/**
+ * Steps 1 to 3: read, encode, write. Returns the unit to report and what was written, or null when
+ * the shard no longer holds the segment because it is already recorded: another run admitted it,
+ * the ledger logged it and the shard gave up its payloads (review of D82, m-2).
+ */
+async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; files: FlushedFile[] } | null> {
   // Bound to the incarnation and range the segment was listed with: after a storage loss the
   // shard may hold another incarnation's batches under the same sequence numbers, which must
   // never be filed under the old name (spec/README.md F12). The shard answers null then.
   const batches = await c.shard.readSegment(c.tenant, seg.seqLo, seg.incarnation, seg.seqHi)
-  if (batches === null) {
-    const now = await c.shard.describe(c.tenant)
-    if (now?.incarnation !== seg.incarnation) throw new Stop('shard_incarnation_changed', `stream ${c.shardName} is now incarnation ${now?.incarnation ?? 'none'}; segment ${seg.seqLo}..${seg.seqHi} was listed in ${seg.incarnation}`)
-  }
   // A pending segment still has every payload: the shard discards only after `recorded`.
-  // If it does not (another run recorded it and it has since been discarded), say so.
   const complete =
     batches !== null && batches.length === seg.seqHi - seg.seqLo + 1 && batches.every((b, i) => b.seq === seg.seqLo + i)
-  if (!complete) throw new Stop('segment_incomplete', `segment ${seg.seqLo}..${seg.seqHi} is no longer fully held by the shard`)
+  if (!complete) {
+    const now = await c.shard.describe(c.tenant)
+    if (now?.incarnation !== seg.incarnation) throw new Stop('shard_incarnation_changed', `stream ${c.shardName} is now incarnation ${now?.incarnation ?? 'none'}; segment ${seg.seqLo}..${seg.seqHi} was listed in ${seg.incarnation}`)
+    // Another run recorded it (its rows are in the ledger's log) and the payloads went since:
+    // since D82 a reclaim gives them up as soon as an append needs the room, so a duplicate run
+    // meets this routinely. It is already admitted; nothing to write.
+    if (now.recordedThrough >= seg.seqHi) return null
+    throw new Stop('segment_incomplete', `segment ${seg.seqLo}..${seg.seqHi} is no longer fully held by the shard`)
+  }
 
   const encoded = encode(c, seg, batches.map((b) => b.payload))
   const entries: FileEntry[] = []
@@ -452,7 +466,7 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         // only after every one before it, as before. A segment's PUTs overlap the next one's read
         // and encode. Whatever is still in flight when this attempt ends is awaited (settled)
         // before the run goes on: a PUT left running could otherwise race the next attempt's.
-        const writes: (Promise<{ unit: FlushUnit; files: FlushedFile[] }> | undefined)[] = []
+        const writes: (Promise<{ unit: FlushUnit; files: FlushedFile[] } | null> | undefined)[] = []
         const startWrite = (j: number) => {
           const seg = todo[j]
           if (seg === undefined || writes[j] !== undefined || isAdmitted(seg)) return
@@ -468,11 +482,15 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
               // Already admitted by an earlier or concurrent run: nothing to encode or write.
               entry = handled.get(seg.seqLo) ?? { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome: 'already_admitted', files: [] }
             } else {
-              const { unit, files } = await writes[i]!
-              await c.hooks.afterPut?.(seg, files)
-              const { outcome, result } = await report(c, seg, unit)
-              await c.hooks.afterAddUnit?.(seg, result)
-              entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome, files }
+              const written = await writes[i]!
+              if (written === null) entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome: 'already_admitted', files: [] }
+              else {
+                const { unit, files } = written
+                await c.hooks.afterPut?.(seg, files)
+                const { outcome, result } = await report(c, seg, unit)
+                await c.hooks.afterAddUnit?.(seg, result)
+                entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome, files }
+              }
             }
             handled.set(seg.seqLo, entry)
             // Steps 5 and 6. The LOGGED watermark: what survives the loss of the ledger's storage.
@@ -484,13 +502,20 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         }
         // D82: the ledger logs about 0.2-1 s after a commit. Wait for it (bounded), so the shard
         // frees this run's segments now rather than on a retry seconds later.
+        // A log that has not moved for `logStallMs` is not draining (an R2 outage, a ledger busy
+        // elsewhere): the run stops waiting and ends `awaiting_log`, as before D82, instead of
+        // holding one of the batch's run slots for the whole wait (review of D82, m-4).
         const last = todo.at(-1)
         if (last && (opts.logWaitMs ?? 0) > 0) {
           const until = Date.now() + opts.logWaitMs!
+          const stallMs = opts.logStallMs ?? LOG_STALL_MS
           let logged = await loggedWatermark(c, last.incarnation)
-          while (logged < last.seqHi && Date.now() < until) {
+          let movedAt = Date.now()
+          while (logged < last.seqHi && Date.now() < until && Date.now() - movedAt < stallMs) {
             await new Promise((r) => setTimeout(r, Math.max(1, opts.logPollMs ?? LOG_POLL_MS)))
-            logged = await loggedWatermark(c, last.incarnation)
+            const now = await loggedWatermark(c, last.incarnation)
+            if (now > logged) movedAt = Date.now()
+            logged = now
           }
           if (logged > 0) await recordLogged(c, last.incarnation, logged)
         }

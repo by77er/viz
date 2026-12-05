@@ -10,7 +10,11 @@ import { type FlushEngine, type FlushEnv, type FlushOptions, type FlushResult, L
  *     pending segment of the stream, so duplicates and bursts cost nothing.
  *   - The runs of a batch go at once, at most `maxConcurrentRuns` (D82): a run waits mostly on
  *     R2 and Durable Objects, so one after another a batch's wall time was the sum (S10: queue
- *     lag up to 58 s). Their R2 requests share one limit of six, the invocation's connections.
+ *     lag up to 58 s). Their outbound requests through bindings that count toward the
+ *     invocation's six connections (R2, KV, Queues: the PUTs of every run, `onFlushed`, the
+ *     dead-letter PUT) share one limit of six (review of D82, m-3). Durable Object calls are
+ *     not counted there: they are not on Cloudflare's list of what counts (a lead, not
+ *     verified here), and a run's shard and ledger calls are one at a time.
  *   - At-least-once. A group is acknowledged only when its run ended `ok` with nothing left
  *     to do. Otherwise one message of the group is retried (with a growing delay) and the
  *     others are acknowledged, so a group never multiplies. Flush is idempotent, so a
@@ -110,7 +114,9 @@ export async function writeDeadLetters(env: Pick<FlushEnv, 'BUCKET' | 'CELL'>, l
 }
 
 export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: FlushEnv, engine: FlushEngine, opts: ConsumerOptions = {}): Promise<GroupOutcome[]> {
-  const dead = opts.deadLetter ?? ((l: DeadLetter[]) => writeDeadLetters(env, l))
+  // The invocation's connections (R2, KV, Queues): one limit for everything below.
+  const conns = new Limiter(6)
+  const dead = (l: DeadLetter[]) => conns.run(() => (opts.deadLetter ? opts.deadLetter(l) : writeDeadLetters(env, l)))
   const groups = new Map<string, { msg: FlushMessage; messages: Message<unknown>[] }>()
   const junk: Message<unknown>[] = []
   for (const m of batch.messages) {
@@ -140,8 +146,7 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
     }
   }
 
-  const r2 = new Limiter(6)
-  const runOpts: FlushOptions = { r2, logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS, ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}) }
+  const runOpts: FlushOptions = { r2: conns, logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS, ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}) }
   const runGroup = async ({ msg, messages }: { msg: FlushMessage; messages: Message<unknown>[] }): Promise<GroupOutcome> => {
     const outcome: GroupOutcome = { tenant: msg.tenant, shard: msg.shard, messages: messages.length, action: 'done' }
     try {
@@ -153,7 +158,9 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
       else if (result.remaining > 0) outcome.why = 'remaining'
       // Maintenance only when this run changed something, or when an earlier delivery of the
       // group may have and then failed (possibly in this very call): review R-11(b).
-      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)
+      // `onFlushed` (the stack's KV marker and Queue send, one after another) holds one connection.
+      const onFlushed = opts.onFlushed
+      if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1))) await conns.run(async () => onFlushed(result))
     } catch (e) {
       outcome.why = `exception: ${e instanceof Error ? e.message : String(e)}`
     }
