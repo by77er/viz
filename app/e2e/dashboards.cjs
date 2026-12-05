@@ -242,6 +242,16 @@ async function main() {
           }
         }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-state'] })
         window.__jump = null
+        // Until the jump's frame has been read, the page's idle callbacks are held: an idle period between the jump and its frame
+        // would otherwise draw the chart (drawSoon's idle path) and hide whether the frame's scroll steps do (round-4 mutant d1).
+        const ric = window.requestIdleCallback.bind(window)
+        const held = []
+        window.requestIdleCallback = (cb, o) => {
+          if (window.__jump == null) { held.push(cb); return 0 }
+          return ric(cb, o)
+        }
+        const release = () => { if (window.__jump == null) return requestAnimationFrame(release); for (const cb of held.splice(0)) ric(cb) }
+        requestAnimationFrame(release)
         document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
           const charts = [...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')]
           const t = charts[charts.length - 1]
