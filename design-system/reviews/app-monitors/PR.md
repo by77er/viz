@@ -108,11 +108,15 @@ the result: no one who wrote the change reviewed it.
 | Finding | Disposition |
 |---|---|
 | **M-B2** the silence menu runs past the window (blocker) | Fixed: the menu measures itself before the frame that shows it, and again when the window changes; right edges aligned (`data-align="end"`) when there is no room to the right, above (`data-flip`) when there is none below and there is above (Menu, "Where it opens"). Image `05-silence-menu` (1440: the menu's right edge under the button's). Check `[menu]` at 640, 1024, 1500 px and 200% zoom: no sideways scroll, the menu inside the window |
-| **M-B1** the chart's paint after its answer, desktop (blocker) | Fixed in the code, measured: `app/README.md`, "Speed (fourth review)". The chart was the document's first, its code cold: once the list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task, so the monitor's chart is the chart code's second run; react-query hands an answer over in the task that resolved it; one number format per locale and options. Decided on the time from the answer's last byte (`firstPaintNet`); identity of the drawn chart shown. Check `[warm]` (nothing is left behind) |
+| **M-B1** the chart's paint after its answer, desktop (blocker) | Fixed in the code; measured in one session (P) only, before the warm-up was added: `firstPaintNet` p75 63 ms against the anchor's 94, paired -31, 19 of 20 quicker (`app/README.md`, "Speed (fourth review)"). The session rule's second session and the final build are not measured. The chart was the document's first, its code cold: once the list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task, so the monitor's chart is the chart code's second run; react-query hands an answer over in the task that resolved it; one number format per locale and options. Decided on the time from the answer's last byte (`firstPaintNet`); identity of the drawn chart **not yet shown**. Check `[warm]` (nothing is left behind) |
 | n-o1 "no repeats while someone has it" when silenced | Fixed: "… no repeats while it is silenced (until 17:44)." Image `06-silenced-undo` |
 | n-o4 "Nothing changed" twice | Fixed: once. Image `08-write-failed` |
 | n-o5 "Changed: Last changed by", "Went > 2%" | Fixed: "Changed: By key:lee, 25 Nov 16:37"; "Went above 2% (8.4%)". Image `03-monitor-firing` |
 | n-o2 actions move when a notice appears; n-o3 the done state takes a row at 400 px; n-o6 the chart's marker at 200% zoom | Left (n-o6 is the chart's) |
 | o4, o8 (round 3) | Still follow-ups (the system's Notice; a mock that evaluates its rules) |
 
-IMAGES_R4_PLACEHOLDER
+**Not ready for re-review (2026-12-05).** The images named above are the round-3 images: the round-4
+images were not remade, nor were the identity run, the mutants, the e2e suites or the second speed
+session (the machine lock was held by another builder's queue until the time-box ran out). What
+remains is listed in `app/README.md`, "What is left, and known risks (fourth review)". Re-image
+before the re-review.

@@ -3547,6 +3547,15 @@ the mock), never on Cloudflare. The dispositions for the reviewer are in
 `../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
 ("Fourth design review").
 
+**State at hand-off (2026-12-05 01:50 UTC): written, not verified, not ready for the re-review.**
+Every fix below is in the tree, and the checks are written. Not done, because the machine lock was
+held by another builder's queue from 00:37 until the time-box ran out: the second speed session
+(the session rule's), the identity run, the mutants, the remade images and the e2e suites. One
+speed session (P) was taken on the build before `drawNow` and the warm-up; in it **D-B3 was not met**
+(the jump over 100 ms in 4 of 20 desktop and 7 of 20 phone runs, three times quicker than round 3)
+and M-B1's row was met. "Check that fails without it" below says what each check is written to
+catch; no mutant has shown it yet.
+
 ### What was changed
 
 | Finding | Fix | Where | Check that fails without it |
@@ -3628,23 +3637,91 @@ scratch area), the 1-minute load with every run. New in the harness this round:
 - `firstPaintNet`, `paintWorstOnNet`, `rangePaintWorstOnNet` (dashboards): the same from
   `responseEnd`, beside the round-3 rows. See "What it found that was not asked" below.
 
-SESSIONS_PLACEHOLDER
+**Sessions (measured here, 4 cores shared with three other builders; 4x CPU, Fast 4G, the built
+app on the mock).** One session was taken, P (2026-12-05 00:10 to 00:32 UTC, 1-minute load 0.79 to
+2.31, no sample above 4), on the build *before* the last two changes (`drawNow`, frame-first drawing
+after a jump, and the monitors list's chart warm-up were added after it). Its files are in
+`e2e/measurements/rereview4/superseded/P-*` (the `*-S1-*` files there are the paused builder's
+2026-11-28 session of an earlier build). **The session rule is not met for any row:** a second
+session of the final build was queued from 00:37 and never started, because the machine lock was
+held throughout by another builder's queue; it was cancelled at 01:49 when the time-box ran out.
+No row below is decided.
+
+p75 (median), 20 runs per build, alternating with the anchor (`3bed27a`); paired = this minus the
+anchor, median of the 20 pairs.
+
+| Row | Anchor | Session P | Paired (p25 to p75) | Budget |
+|---|---|---|---|---|
+| Jump, desktop: `jumpPaint` | 297 (279) | 85 (52); 4 of 20 over 100, worst 122 | -237 (-255 to -203) | 100: **not met** |
+| Jump, desktop: `jumpGap` | 291 (261) | 97 (91); 4 of 20 over 100, worst 157 | -165 (-240 to -157), 20 of 20 quicker | 100: **not met** |
+| Jump, phone: `jumpPaint` | 251 (239) | 105 (32); 7 of 20 over 100, worst 124 | -182 (-217 to -131) | 100: **not met** |
+| Jump, phone: `jumpGap` | 250 (235) | 125 (110); 13 of 20 over 100 | -120 (-197 to -90) | 100: **not met** |
+| Jump: `jumpAnsweredAfterPress` (desktop / phone) | 921 / 948 | 1027 / 1069 | +95 / +85 | none; a cost of drawing charts as they arrive |
+| Monitors, desktop: `firstPaintNet` (decides M-B1) | 94 (89) | 63 (57) | -31 (-41 to -23), 19 of 20 quicker | 100 from arrival: met in P |
+| Monitors, desktop: `firstPaintRead` | 80 (74) | 53 (48) | -26 (-37 to -22) | |
+| Monitors, phone: `firstPaintNet` | 95 (80) | 60 (58) | -26 (-45 to -17), 19 of 20 quicker | met in P |
+| Monitors: `viewChange` (desktop / phone) | 72 / 80 | 80 / 80 | +8 / 0 | 100: met |
+| Dashboards, desktop: `paintWorstOn` | 38 (25) | 56 (38) | +8 (-12 to 30) | 100: met; within C1's noise band |
+| Dashboards, desktop: `paintWorstOnNet` | 251 (226) | 267 (233) | -7 (-25 to 17) | see "What is left" |
+| Dashboards, desktop: `paintWorst` (any chart) | 374 | 101 | -273 | |
+| Dashboards, desktop: `rangePaintWorstOn` | 48 | 40 | -8 | 100: met |
+| Dashboards, desktop: `viewChange` / `rangeBusy` | 75 / 48 | 66 / 56 | -2 / 0 | 100: met |
+| Dashboards, phone: `paintWorstOn` / `paintWorstOnNet` | 35 / 84 | 37 / 75 | -3 / -10 | met |
+
+Reading it: in P the jump was three times quicker than the anchor but still over 100 ms in 4 of 20
+desktop runs and 7 of 20 phone runs (`jumpPaint`). The phone's slow runs were the ones where another
+panel's answer arrived between the jump and its frame and drew its chart first (bimodal: about 30 ms,
+or 100 to 124 ms). `drawNow` (an off-view chart waits for the jump's frame) was written for exactly
+those runs; a 10-run trial of it was not taken, and **whether it brings D-B3 under 100 ms is not
+known.** M-B1 met its row in P with every pair but one on the quicker side; the warm-up was added
+after P (a 10-pair trial against the P build, `r4t-*`: `firstPaintNet` paired -21 ms, p25 -36 to
+p75 -14, 10 of 10 quicker, measured here), and the final build was not measured.
 
 ### Identity (nothing a person sees changes)
 
-IDENTITY_PLACEHOLDER
+**Not proven for the final build.** The identity run (every view's pixels and text, this build
+against the paused 10-screen build `v10`, `tools/identity.cjs` in the scratch area) was queued behind
+session 2 and did not run. What the changes do to rendering, by reading: `layOutNow` reads a size
+(no write); `drawNow` changes *when* an off-view chart is drawn, not what; the warm-up draws into a
+hidden, inert, fixed host that it removes, and deletes the one `sessionStorage` key the chart writes
+for it (the `[warm]` check in `e2e/monitors.cjs` asserts that; it has not run either).
 
 ### Mutants (fourth review)
 
-MUTANTS_PLACEHOLDER
+**Not run.** Written and not run (queued behind session 2; the lock was not free):
+
+- `e2e/mutants-dashboards.cjs` (SET=r4, 12 entries): the round-3 D-B3 revert (`useState(() =>
+  drawNow(place.current))` to `useState(false)`), NEAR=1, the `layOutNow` read removed, the near
+  skip removed, `drawNow` ignoring an owed scroll, `[n-d1]`'s `margin-left: auto` removed, and the
+  paused builder's six.
+- `e2e/mutants-monitors.cjs`: `warm-chart-left` (the host not removed) and `warm-map-kept` (the
+  sessionStorage key kept), both meant for `[warm]` in `e2e:list`, plus the paused builder's five.
+- By reading, `src/dashboards/drawSoon.test.ts` should catch NEAR=1, the `layOutNow` read removed,
+  and `drawNow` ignoring the scroll; that is not a result.
+
+Run them on a scratch copy (`VIZ_MUTANT_DIR`, `VIZ_MUTANT_PORT`, a module cache of its own), never
+in place.
 
 ### Images (fourth review)
 
-IMAGES_PLACEHOLDER
+**Not remade.** The shots of both views (both themes, 1440 and 400 px) were queued behind session 2
+and did not run. The images in `design-system/reviews/app-dashboards/` and `app-monitors/` are the
+round-3 ones. Expected changes, by reading: dashboards, the narrow panels' meta (n-d1), the heatmap
+and empty-panel text forms (n-d2, n-d3); monitors, the silenced and changed-by wording (n-o1, n-o5).
 
 ### Verification (fourth review)
 
-VERIFICATION_PLACEHOLDER
+All under the machine lock, credentials removed, measured here. **Run, green** (2026-12-05 01:54 UTC,
+tree at `f95d06e` plus uncommitted edits to this README and the two `PR.md` files only; no source
+file differed from `f95d06e`): `npx tsc --noEmit` (exit 0); `npm test` (30 files, 267 tests passed);
+`npm run check:tokens` (exit 0).
+
+**Not run for the final tree:** `npm run build` as a check (it was run only to build what the jump
+session measured, below), and every e2e suite (`e2e:app`, `errors`, `prod`, `dashboards`,
+`monitors`), so `[D-B3]`, `[speed]`, `[n-d1]`, `[menu]`, `[warm]` and the other new browser checks
+have not passed on this tree. The paused builder's tree passed `dashboards` and `monitors` on
+2026-11-28 before `drawNow`, `layOutNow` and the warm-up existed. **No green state of the whole
+component can be reported.**
 
 ### What is left, and known risks (fourth review)
 
@@ -3676,9 +3753,20 @@ VERIFICATION_PLACEHOLDER
   inside a scrolling container would not see its scrolls as owed, and would draw as before.
 - **The warm-up chart** is drawn once per document when the monitors list is idle (up to 2 s after
   it has drawn): an idle task of about 50 ms at 4x CPU (about 12 ms without the slowdown). A press
-  on the list during that task waits for it; the list's own rows measured no change (session rows
-  `viewChange`). Only the monitors list warms the chart; the dashboards list does not (its rows
+  on the list during that task waits for it. Not measured: session P predates the warm-up, so its
+  effect on a press on the list (and on `viewChange`) is unknown. Only the monitors list warms the chart; the dashboards list does not (its rows
   are met without it).
+- **Drawing charts as their answers arrive delays the jumped-to chart's answer** by about 90 ms
+  after the press (`jumpAnsweredAfterPress`, session P: +95 desktop, +85 phone): the main thread
+  is busy drawing the charts answered before it. No budget names this row; it is reported.
+- **To do before the re-review, in order:** a 10-run trial of the final build's jump (does
+  `drawNow` take D-B3 under 100 ms?), and if it does, two sessions of all six rows at least 30
+  minutes apart; the identity run against `v10`; the 19 mutants (12 dashboards, 7 monitors) on a scratch copy; the e2e suites
+  (`app`, `errors`, `prod`, `dashboards`, `monitors`) and `npm run build`; the images. If D-B3 is
+  still over after `drawNow`, the next lever the traces point at is the answer tasks queued
+  around the jump's frame (40 to 90 ms each): drawing only the chart in view in an answer's task
+  while a jump's frame is owed is what `drawNow` does; the rest is drawing each chart in less time
+  (the chart's, C1) or reading bodies off the main thread.
 - **Left from this review:** n-d2 (units in the heatmap's bounds, "/s"), n-d4, n-o2, n-o3, n-o6
   (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); o8's
   second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
