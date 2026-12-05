@@ -60,7 +60,7 @@ export interface ConsumerOptions {
   pipeline?: number
   /** Passed to each run (`FlushOptions.logStallMs`). Default `LOG_STALL_MS`. */
   logStallMs?: number
-  /** Passed to each run (`FlushOptions.recheckAdmitted`). Default true. */
+  /** Passed to each run (`FlushOptions.recheckAdmitted`). Default false (D90). */
   recheckAdmitted?: boolean
 }
 

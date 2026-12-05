@@ -163,8 +163,11 @@ export interface FlushOptions {
    * watermark, so a segment a concurrent run of the same stream admitted meanwhile is passed over
    * instead of read, encoded and written again (S19: under
    * load the flush queue runs several invocations of one stream at once, each listing every pending
-   * segment, and each segment was written by three or four of them). Default true; false is the
-   * order before S19 (the watermark read once per attempt), kept for the stage's counterfactual.
+   * segment, and each segment was written by three or four of them). Default **false**, the order
+   * before S19 (the watermark read once per attempt): at the production floor the re-read lowered a
+   * tenant's ingest ceiling by 3-18 % in each of three alternated pairs of rounds on Cloudflare (D90,
+   * as rewritten after its review), to save R2 writes. It stays an option, for a conditional
+   * re-read later.
    */
   recheckAdmitted?: boolean
 }
@@ -474,12 +477,13 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         const todo = pending.slice(0, maxSegments)
         if (pending.length > maxSegments) out.remaining = pending.length - maxSegments
         const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq
-        // S19: before each segment after the first, the watermark is read again, so a run behind a
+        // S19, when `recheckAdmitted` (off by default, D90): before each segment after the first,
+        // the watermark is read again, so a run behind a
         // concurrent one passes over what that run admitted meanwhile. This only saves work: a
         // segment is passed over only if `isAdmitted` (same incarnation, at or below the
         // watermark); anything else is still written and replayed through `report`, which meets a
         // ledger that went back (rebuilt from its log) with not_contiguous, as before.
-        const recheck = opts.recheckAdmitted ?? true
+        const recheck = opts.recheckAdmitted ?? false
         // D82: up to `depth` segments are read, encoded and written at once; each is admitted
         // only after every one before it, as before. A segment's PUTs overlap the next one's read
         // and encode. Whatever is still in flight when this attempt ends is awaited (settled)

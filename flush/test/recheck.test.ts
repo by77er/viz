@@ -1,6 +1,7 @@
 // D90's re-read pinned (design/reviews/d90-flush-recheck.md, M-1 and M-3). The first three tests are
-// the adversarial reviewer's, adopted as written; each kills one of their mutants R1-R3 in
-// scripts/mutants.mjs. The fourth pins what the re-read costs the ledger.
+// the adversarial reviewer's, adopted with `recheckAdmitted: true` (off by default since the fix
+// pass, D90); each kills one of their mutants R1-R3 in scripts/mutants.mjs. The fourth pins what the
+// re-read costs the ledger; the fifth, that it is off unless asked for.
 import { runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
@@ -29,7 +30,7 @@ describe('D90: the watermark re-read', () => {
     await breakLedgerLog(s.ledger)
     let release!: () => void
     const aDone = new Promise<void>((r) => { release = r })
-    const b = flush(s.tenant, s.shardName, { hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } })
+    const b = flush(s.tenant, s.shardName, { recheckAdmitted: true, hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } })
     await new Promise((r) => setTimeout(r, 50))
     const a = await flush(s.tenant, s.shardName)
     expect(a.segments.map((x) => x.outcome)).toEqual(Array(6).fill('admitted'))
@@ -58,7 +59,7 @@ describe('D90: the watermark re-read', () => {
     const envB = { ...env, BUCKET: counting } as typeof env
     let release!: () => void
     const aDone = new Promise<void>((r) => { release = r })
-    const b = flush(s.tenant, s.shardName, { hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } }, envB)
+    const b = flush(s.tenant, s.shardName, { recheckAdmitted: true, hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } }, envB)
     await new Promise((r) => setTimeout(r, 50))
     const a = await flush(s.tenant, s.shardName)
     const filesA = a.segments.flatMap((x) => x.files).length
@@ -84,7 +85,7 @@ describe('D90: the watermark re-read', () => {
       await append(s.shard, s.tenant, someSamples(s.tenant, T0 + k * 300_000, 20, k + 1), sent)
       await s.shard.seal(s.tenant)
     }
-    const r = await flush(s.tenant, s.shardName)
+    const r = await flush(s.tenant, s.shardName, { recheckAdmitted: true })
     expect(r.segments.map((x) => x.outcome)).toEqual(['admitted', 'admitted', 'admitted'])
     const w = (await s.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 })).watermarks.find((x) => x.shard === s.shardName)!
     expect(w.seq).toBe(r.segments.at(-1)!.seqHi)
@@ -113,7 +114,7 @@ describe('D90: the watermark re-read', () => {
         return cursor
       }) as typeof sql.exec
     })
-    const r = await flush(s.tenant, s.shardName)
+    const r = await flush(s.tenant, s.shardName, { recheckAdmitted: true })
     // The shard still holds the first six (nothing is logged yet): the run passes over them.
     expect(r.segments.map((x) => x.outcome)).toEqual([...Array(6).fill('already_admitted'), ...Array(6).fill('admitted')])
     // At least one plan per attempt and one per segment after the first.
@@ -127,5 +128,19 @@ describe('D90: the watermark re-read', () => {
       return c.rowsRead
     })
     expect(before).toBeGreaterThanOrEqual(12)
+  })
+
+  // D90 after the fix pass: off by default (it cost ingest throughput at the 5 s floor on Cloudflare).
+  it('by default a run behind a concurrent one writes every segment again, as before S19', async () => {
+    const s = await sixSegments()
+    let release!: () => void
+    const aDone = new Promise<void>((r) => { release = r })
+    const b = flush(s.tenant, s.shardName, { hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } })
+    await new Promise((r) => setTimeout(r, 50))
+    expect((await flush(s.tenant, s.shardName)).segments.map((x) => x.outcome)).toEqual(Array(6).fill('admitted'))
+    release()
+    const rb = await b
+    expect(rb.segments.map((x) => x.outcome)).toEqual(Array(6).fill('admitted'))
+    expect(rb.segments.filter((x) => x.files.length > 0).length).toBe(6)
   })
 })

@@ -83,6 +83,8 @@ const mutants = [
   ['R3: the re-read takes another stream\'s watermark', F,
     'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)',
     "if (recheck && i > 0 && !isAdmitted(seg)) { const p = await c.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 }); const top = Math.max(0, ...p.watermarks.map((w) => w.seq)); committed = { incarnation: seg.incarnation, seq: top } }"],
+  ['D90 after the fix pass: the re-read on by default', F,
+    'const recheck = opts.recheckAdmitted ?? false', 'const recheck = opts.recheckAdmitted ?? true'],
   ['M-3: the watermark read walks every metric_series file', F,
     "minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })", 'minTs: 1, maxTs: 0 })'],
 ]
