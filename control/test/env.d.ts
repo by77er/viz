@@ -6,6 +6,7 @@ declare namespace Cloudflare {
   interface Env {
     TENANT: DurableObjectNamespace<import('../src/tenant').Tenant>
     CONFIG: KVNamespace
+    MAINT_QUEUE: Queue<import('../../contracts/maintenance').MaintenanceRequest>
     CORS_ALLOW_ORIGINS?: string
     DEFAULT_POOL?: string
     CONTROL_CAPS?: string

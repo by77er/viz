@@ -4738,7 +4738,7 @@
           "published",
           "pending"
         ],
-        "description": "Whether the change has been written to KV for the data path. \"pending\" is retried within 30 s."
+        "description": "Whether the change has been written to KV for the data path. \"pending\": not yet (KV refused or failed), retried within 30 s; it says nothing else. A retention change also asks for the tenant's maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it."
       },
       "Dashboard": {
         "type": "object",

@@ -52,7 +52,8 @@ describe('retention policy', () => {
   it('reads the retention record control writes (its golden file), as an independent reader', async () => {
     const golden = (await import('../../control/test/golden/formats/kv.settings.v1.json')).default as { version: number; retention: string }
     expect(golden.version).toBe(1)
-    expect(parseRetention(golden.retention)).toEqual({ status: 'ok', policy: { metric_samples_days: JSON.parse(golden.retention).metric_samples_days, trace_days: 30, log_days: 30 }, source: 'record' })
+    const rec = JSON.parse(golden.retention) as { metric_samples_days: number; revision?: number }
+    expect(parseRetention(golden.retention)).toEqual({ status: 'ok', policy: { metric_samples_days: rec.metric_samples_days, trace_days: 30, log_days: 30 }, source: 'record', ...(rec.revision !== undefined ? { revision: rec.revision } : {}) })
   })
 
   it('an unreadable record refuses the whole run for that tenant and says why; a fixed one is applied', async () => {
@@ -66,6 +67,27 @@ describe('retention policy', () => {
     const d = await expireTenant(env, t.tenant, T0)
     expect(d.refused).toBeUndefined()
     expect(d.removed).toHaveLength(2)
+  })
+
+  it('asked for a revision, a record read at an older one, without one, absent or unreadable expires nothing; the same read gives the policy (D89, r2-M1, r2-m1)', async () => {
+    const t = await tenantWith('pol-v', 2, (i) => [100, 0][i]!)
+    const stale = (read: number | null) => ({ beforeDay: null, keepDays: null, removed: [], stale: { asked: 2, read } })
+    // A shorter record (7 days) than the one asked for: applying it would remove the 100-day-old day.
+    await env.CONFIG.put(`retention:${t.tenant}`, JSON.stringify({ metric_samples_days: 7, revision: 1 }))
+    expect(parseRetention(JSON.stringify({ metric_samples_days: 7, revision: 1 }))).toMatchObject({ status: 'ok', revision: 1 })
+    expect(await expireTenant(env, t.tenant, T0, { revisionAtLeast: 2 })).toEqual(stale(1))
+    await env.CONFIG.put(`retention:${t.tenant}`, JSON.stringify({ metric_samples_days: 7 }))
+    expect(await expireTenant(env, t.tenant, T0, { revisionAtLeast: 2 })).toEqual(stale(null))
+    await env.CONFIG.put(`retention:${t.tenant}`, '{"v":2,"metric_samples_days":7,"revision":3}')
+    expect(await expireTenant(env, t.tenant, T0, { revisionAtLeast: 2 })).toEqual(stale(null))
+    await env.CONFIG.delete(`retention:${t.tenant}`)
+    expect(await expireTenant(env, t.tenant, T0, { revisionAtLeast: 2 })).toEqual(stale(null))
+    expect(await liveKeys(t.ledger)).toHaveLength(4)
+    // The revision asked for, or a newer one: applied.
+    await env.CONFIG.put(`retention:${t.tenant}`, JSON.stringify({ metric_samples_days: 7, revision: 3 }))
+    const r = await expireTenant(env, t.tenant, T0, { revisionAtLeast: 2 })
+    expect(r.stale).toBeUndefined()
+    expect(r.removed).toHaveLength(2)
   })
 })
 

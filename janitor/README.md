@@ -19,7 +19,13 @@ publisher; in production viz-publisher's namespace, bound by viz-ingest).
 
 ## What is implemented
 
-### `expireTenant(env, tenant, now)`: retention
+### `expireTenant(env, tenant, now, opts)`: retention
+
+With `opts.revisionAtLeast` (D89: a maintenance request from control names the record's revision),
+the record read is the one checked: if its `revision` is lower, absent, or the record is absent or
+unreadable, nothing is expired and the result carries `stale: { asked, read }` (re-check of D89,
+r2-M1 and r2-m1: one read, compared before the ledger is asked for anything). `parseRetention`
+returns the record's `revision` when it has one.
 
 Reads `retention:<tenant>` from KV (format `kv.settings` v1, written by `control/`:
 `{"metric_samples_days": N, "trace_days": N, "log_days": N, …}`; `v` absent means 1; other
@@ -55,9 +61,10 @@ logs sees no change in its log. A ledger that refuses the request (a release bef
 tables answers `unknown table`) costs the metric expiry nothing: the result's `signals` entry
 carries the error, it is logged, and the next run tries again. `ExpireResult.signals` lists
 each request with its cutoff, `keepDays` and how many files it removed; a signal whose field
-cannot be read makes no request and has no entry. (`stack/`'s due time
-still follows the metric `keepDays` only: a tenant whose spans or logs expire before its
-metrics is expired at its next run, not at the exact midnight.)
+cannot be read makes no request and has no entry. `stack/` makes the tenant due from each entry's
+`keepDays` and its tables' oldest day, and within the hour for an entry with an `error` (D89; before
+it, from the metric `keepDays` only, so an idle tenant's spans and logs waited for its metrics, or for
+ever without metric files).
 
 A refusal is visible in three places: the error log of the run; `stack/`'s maintenance marker
 (`retention: <reason>`), which the hourly cron lists and logs every hour; and the run is due
@@ -210,7 +217,9 @@ Not measured on Cloudflare; the experiment is a deployed purge of 10,000 keys
 - **A remembered policy.** The reviewer's optional second step for R-1 (keep the last policy
   read successfully and never apply a shorter one without an explicit change) is not built:
   see "Known risks" for the one path it would close.
-- **Tiers.** One number per tenant and signal, raw metric samples only (no rollup tiers).
+- **Tiers.** One number per tenant and signal, raw metric samples only. No rollup table exists (no
+  writer, reader, ledger table or Iceberg table), so `metric_5m_days` and `metric_1h_days`, which
+  control validates and stores, are read by nothing (S20).
 - **Compaction of spans and logs** (not built in `compact/`): their files stay level 0 until
   retention removes them. The orphan sweep's compaction-output rule never meets them.
 - **Partial days.** Retention removes whole UTC days; a file is never rewritten to trim it.
@@ -221,12 +230,22 @@ Not measured on Cloudflare; the experiment is a deployed purge of 10,000 keys
 - **`unknown_stream` flush files** are still kept for ever (above).
 - **Streams are never retired** (review m-3): `ensureStream` on a shard of a retired pool
   creates a stream there. No pool is retired today; see `shard/README.md`, "Not implemented".
-- On Cloudflare only inside staged trials of viz-ingest (`deploy/README.md`). In Trial 3 the
-  deletion gate held back 8 objects the ledger offered after its (shortened) grace, with the
-  removal published and the snapshot naming them retained; their release was not waited for.
-  R2's `uploaded` time and list consistency in the tests here are miniflare's.
+- On Cloudflare only on stages. In Trial 3 the deletion gate held back 8 objects the ledger offered
+  after its (shortened) grace, with the removal published and the snapshot naming them retained;
+  their release was not waited for. **S20 (2026-12-05, `spikes/s20-retention/`) ran the whole cycle
+  on a stage** for metrics, spans with trace_index, and logs: expiry, the hold while a retained
+  snapshot named the files, their release and deletion, two orphan flush files swept and an
+  unknown name kept; with the graces shortened by the stage's `MAINTENANCE` and the publisher's
+  settings (results there). Not measured there: a purge of thousands of keys (the 5.5 s per 1,000
+  above is still modelled).
 
 ## How it was verified
+
+**Re-check of D89 (2026-12-05; `design/reviews/d89-retention-r2.md`, r2-M1, r2-m1).** `npx vitest
+run --maxWorkers=2` with a fresh `--fsModuleCachePath`: **34 passed** (5 files). New: a record read
+at an older revision, without one, unreadable or absent expires nothing and returns `stale`; one at
+the revision or newer expires. The golden readback now expects the record's `revision`. `tsc
+--noEmit` clean. Mutants J1, T2, J3, J4 killed (`stack/README.md`, D89 section).
 
 **Review m-1 of spans and logs (2026-11-19; `design/reviews/signals-end-to-end.md`).** `npx vitest
 run --maxWorkers=2`: **33 passed, 0 failed** (5 files; `test/signals.test.ts` 8, two of them new);
@@ -367,7 +386,11 @@ from a copy of `stack/` (never in the checkout); results in `stack/README.md`.
   Control asks for confirmation of any change that shortens what this reader keeps, a field left
   out of a replacing PUT included (D63, review B-1), but a writer other than control is not held
   to it, and control's copy of `DEFAULT_SIGNAL_DAYS` is tied to this one only by a test in the
-  same tree.
+  same tree. Since D89 the next run comes about two minutes after the change, even for an idle
+  tenant, which before waited for its old due date. A shortening reverted within about a minute
+  can still be applied by a run that reads the shortened copy before the revert reaches it in KV: a
+  flush's or the cron's run, or the first change's own request (D89, "Undo"; review m-4). The
+  revert's request never expires with it (`revisionAtLeast`; re-check r2-M1).
 - **A partly unreadable record keeps one signal for ever** until it is fixed: refusing is the
   point (review m-1), and it is reported hourly, but nothing else escalates it.
 - **Leftover compaction outputs** stay until an input of theirs is purged (D30): storage, not
