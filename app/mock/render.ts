@@ -10,6 +10,10 @@
  * (a mock that imported them broke the production build, 2026-12-05). The copy is kept honest by
  * ruler/test/app-mock-render.test.ts, which renders the same templates with the ruler's own code
  * and requires identical text. Pure: no imports.
+ *
+ * The `humanize` family here is therefore derived from prometheus/template/template.go
+ * (Apache-2.0, Copyright The Prometheus Authors); its licence and NOTICE are in
+ * ruler/third_party/prometheus/ (THIRD_PARTY.md).
  */
 
 function expPart(exp: number): string {
