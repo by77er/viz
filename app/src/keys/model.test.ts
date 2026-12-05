@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiKey } from '../api/keys'
 import { fixedZone } from '../lib/timeInput'
-import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, kvRefusedWords, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
+import { ago, canWords, DEFAULT_OVERLAP, FIRST_ROWS, rowsInWindow, isLastAdmin, isThisTab, kvRefusedWords, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
 
 const NOW = Date.UTC(2026, 11, 4, 14, 10)
 const UTC = fixedZone(0)
@@ -162,5 +162,15 @@ describe('the text form', () => {
     expect(t).toContain("owner (viz_AAAAAAAAAAAAAAAA, this tab's key): a key. Can: manage this tenant (admin), read metrics (read). Enabled. Created 1 Dec 09:00 by first admin key. Last data use: not reported. It is the last admin key")
     // As the table says it (design review m7): made by this tab's key.
     expect(t).toContain("grafana (viz_R): a key. Can: read metrics (read). Disabled. Created 1 Dec 09:00 by this tab's key.")
+  })
+})
+
+describe('the first frame of the list (design review r4 R4-B1; round 6)', () => {
+  it('holds the rows the window can show below the keys region: at least one, at most FIRST_ROWS', () => {
+    expect(rowsInWindow(1050, 800, 368)).toBe(1) // a phone: the region starts below the window
+    expect(rowsInWindow(500, 800, 368)).toBe(4) // folded rows: 300 px of room, rows of at least 96 px
+    expect(rowsInWindow(745, 900, 1392)).toBe(5) // wide rows of at least 32 px in 155 px
+    expect(rowsInWindow(0, 900, 1392)).toBe(FIRST_ROWS)
+    expect(rowsInWindow(-400, 800, 368)).toBe(FIRST_ROWS) // scrolled past the region's top: the whole window is room
   })
 })

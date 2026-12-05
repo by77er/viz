@@ -229,3 +229,22 @@ export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number,
   if (floor) lines.splice(1, 0, floor)
   return lines.join('\n')
 }
+
+/**
+ * The list's first frame holds the rows the window can show, the rest follow in the next frame, and the final
+ * rendering is the same. Twenty rows in one frame took the phone's first paint past 100 ms (round 2) and the desktop's
+ * (design review r4, R4-B1); eight still took the phone's past it when three sessions were pooled (round 5): the time
+ * is React's render and commit of the rows ("Speed (keys)"). So the first frame holds as many rows as fit between
+ * where the keys region starts and the bottom of the window, counted at the smallest a row can be (a wide row is one
+ * line; a folded one, under 1200 px of table, three), at least one and at most FIRST_ROWS. Below the fold that is one.
+ */
+export const FIRST_ROWS = 8
+/** The least height of a row, in CSS pixels, as drawn by components.css: wide (one line) and folded (three lines). */
+const ROW_LEAST = { wide: 32, folded: 96 } as const
+/** The table folds below this width of its container (components.css, data-fold="wide"). */
+const FOLDS_BELOW = 1200
+export function rowsInWindow(regionTop: number, windowHeight: number, regionWidth: number): number {
+  const room = windowHeight - Math.max(0, regionTop)
+  const least = regionWidth < FOLDS_BELOW ? ROW_LEAST.folded : ROW_LEAST.wide
+  return Math.max(1, Math.min(FIRST_ROWS, Math.ceil(room / least)))
+}

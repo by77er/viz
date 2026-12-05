@@ -37,7 +37,7 @@
 /* A note under a row is not a row of its own to point at: it never takes the row hover (design review r2, m-r2-5). */
 .key-table tbody tr.key-note-row:hover td, .key-table[data-fold] tbody tr.key-note-row:hover { background: transparent; }
 
-/* The note when every admin key expires (a banner): its mark sits beside the first line, as a timeline line's does, however
-   many lines the words wrap to at 400 px (design review r4, m-r4-1). */
-.key-floor { align-items: flex-start; }
-.key-floor > .vz-mark { margin-top: calc((1lh - var(--mark-size)) / 2); }
+/* The note when every admin key expires (a banner), and the secret dialog's kv "refused" notice: the mark sits beside the
+   first line, as a timeline line's does, however many lines the words wrap to at 400 px (design review r4, m-r4-1). */
+.key-floor, .key-kv-refused { align-items: flex-start; }
+.key-floor > .vz-mark, .key-kv-refused > .vz-mark { margin-top: calc((1lh - var(--mark-size)) / 2); }

@@ -3,7 +3,11 @@
 // (165 ms), as e2e/measure-monitors.cjs sets them, at the desktop layout (1440 x 900, mouse) or
 // the phone layout (--phone: 400 x 800, touch emulation, coarse pointer). Measured here only.
 //
-//   node e2e/measure-keys.cjs [--phone] [--runs 20] [--keys 50]
+//   node e2e/measure-keys.cjs [--phone] [--runs 20] [--keys 50] [--shell-only] [--app <dir>] [--out <file>]
+//
+// --shell-only ends each run at settingsShell (for comparing builds without the keys section, such as
+// main's); --app serves the build in <dir>/dist (default this app); --out writes the JSON there
+// instead of e2e/measurements/keys-<layout>.json.
 //
 // One run is one fresh tab, signed in with the owner key, on a mock reset and seeded with
 // --keys keys (and its own two): Help is loaded, then Settings is pressed in the navigation;
@@ -15,7 +19,8 @@
 //   settingsList   the press on "Settings" -> the frame that shows every key's row (context: it
 //                  includes the keys chunk and the list's round trip at Fast 4G).
 //   firstPaint     the list's body arrived -> the frame that shows its first screen of rows (the
-//                  app's first frame: 8 rows at every width since design review r4, R4-B1). Budget row
+//                  app's first frame, as many rows as its window shows: the table's data-first-rows,
+//                  read from the page; 8 at every width in round 5). Budget row
 //                  "Receives a result": 100 ms after it arrives, coarse first, refined in place.
 //   listPaint      the list's body arrived -> the frame that shows every row (context).
 //   listDom        the list's body arrived -> the rows are in the document (before style, layout
@@ -37,6 +42,7 @@ const { chromium } = lib
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback }
 const PHONE = process.argv.includes('--phone')
+const SHELL_ONLY = process.argv.includes('--shell-only')
 const RUNS = Number(arg('runs', '20'))
 const KEYS = Number(arg('keys', '50'))
 const APP = `http://127.0.0.1:${lib.APP_PORT + 70}`
@@ -52,7 +58,7 @@ const p75 = (xs) => { const s = sorted(xs); return s.length ? s[Math.min(s.lengt
 const median = (xs) => { const s = sorted(xs); return s.length ? s[Math.floor((s.length - 1) / 2)] : null }
 const hook = (q) => fetch(`${MOCK}/__mock/keys?${q}`).then((r) => r.json())
 
-function instrument([total, first]) {
+function instrument([total]) {
   const m = (window.__m = { events: [], marks: {}, press: {}, arrived: {} })
   try {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.interactionId) m.events.push({ name: e.name, duration: e.duration, t: e.startTime }) }).observe({ type: 'event', durationThreshold: 16, buffered: true })
@@ -73,7 +79,8 @@ function instrument([total, first]) {
     if (m.press.settings) {
       if (document.querySelector('h1.vz-page-title')?.textContent === 'Settings') once('settings:shell')
       const n = document.querySelectorAll('[data-testid=key-row]').length
-      if (n >= Math.min(first, total)) once('settings:first')
+      const first = Number(document.querySelector('[data-testid=keys-table]')?.dataset.firstRows || 8)
+      if (n > 0 && n >= Math.min(first, total)) { m.first ??= n; once('settings:first') }
       if (n >= total) { m.marks['settings:dom'] ??= performance.now(); once('settings:list') }
     }
     if (m.press.create) {
@@ -86,7 +93,7 @@ function instrument([total, first]) {
 
 async function main() {
   const stops = [await lib.startMock(lib.MOCK_PORT + 70, ['--require-token', READ, '--admin-token', OWNER])]
-  stops.push(await lib.startPreview(lib.APP_PORT + 70, MOCK))
+  stops.push(await lib.startPreview(lib.APP_PORT + 70, MOCK, arg('app', undefined)))
   const browser = await chromium.launch(PHONE ? {} : {})
   const runs = []
   const [cal] = calibrate()
@@ -97,7 +104,7 @@ async function main() {
       const load0 = os.loadavg()[0]
       const ctx = await lib.contextWithKey(browser, OWNER, { ...LAYOUT })
       const page = await ctx.newPage()
-      await page.addInitScript(instrument, [total, 8]) // the app's FIRST_ROWS (src/keys/KeysSection.tsx), at every width
+      await page.addInitScript(instrument, [total])
       const cdp = await ctx.newCDPSession(page)
       await page.goto(`${APP}/help`)
       await page.waitForSelector('nav a[href="/settings"]')
@@ -109,6 +116,16 @@ async function main() {
       await page.waitForTimeout(300)
       if (PHONE) await page.tap('nav a[href="/settings"]')
       else await page.click('nav a[href="/settings"]')
+      if (SHELL_ONLY) {
+        await page.waitForFunction(() => window.__m.marks['settings:shell'], null, { timeout: 60000 })
+        await page.waitForTimeout(300)
+        const m = await page.evaluate(() => window.__m)
+        const run = { settingsShell: Math.round((m.marks['settings:shell'] - m.press.settings) * 10) / 10, inp: Math.max(0, ...m.events.map((e) => e.duration)), load: [Math.round(load0 * 100) / 100, Math.round(os.loadavg()[0] * 100) / 100] }
+        runs.push(run)
+        console.log(`run ${i + 1}: ${JSON.stringify(run)}`)
+        await ctx.close()
+        continue
+      }
       await page.waitForFunction(() => window.__m.marks['settings:list'], null, { timeout: 60000 })
       await page.waitForTimeout(300)
       if (PHONE) await page.tap('[data-testid=new-key]')
@@ -129,6 +146,7 @@ async function main() {
         firstPaint: d(m.arrived.list, m.marks['settings:first']),
         listPaint: d(m.arrived.list, m.marks['settings:list']),
         listDom: d(m.arrived.list, m.marks['settings:dom']),
+        firstRows: m.first ?? null,
         createBusy: d(m.press.create, m.marks['create:busy']),
         createShown: d(m.press.create, m.marks['create:shown']),
         secretPaint: d(m.arrived.create, m.marks['create:shown']),
@@ -144,15 +162,15 @@ async function main() {
     await browser.close()
     for (const s of stops.reverse()) s()
   }
-  const rows = [['settingsShell', 100], ['settingsList', null], ['firstPaint', 100], ['listPaint', null], ['listDom', null], ['createBusy', 100], ['createShown', null], ['secretPaint', 100], ['inp', 200]]
+  const rows = SHELL_ONLY ? [['settingsShell', 100], ['inp', 200]] : [['settingsShell', 100], ['settingsList', null], ['firstPaint', 100], ['listPaint', null], ['listDom', null], ['createBusy', 100], ['createShown', null], ['secretPaint', 100], ['inp', 200]]
   const judged = runs.filter((r) => r.load[0] <= CORES).length > runs.length / 2
   const table = rows.map(([k, budget]) => {
     const xs = runs.map((r) => r[k])
     const v = p75(xs)
     return { row: k, budget, p75: v, median: median(xs), worst: sorted(xs).at(-1), state: budget == null ? 'context' : !judged ? 'not judged' : v <= budget ? 'met' : 'NOT met' }
   })
-  const out = { when: new Date().toISOString(), layout: PHONE ? 'phone 400x800, touch, coarse' : 'desktop 1440x900, mouse', keys: KEYS + 2, cpu: '4x', network: 'Fast 4G 165 ms', cores: CORES, calibrationMs: Math.round(cal), judged, table, runs }
-  const file = path.join(lib.ROOT, 'e2e', 'measurements', `keys-${PHONE ? 'phone' : 'desktop'}.json`)
+  const out = { when: new Date().toISOString(), app: path.resolve(arg('app', lib.ROOT)), shellOnly: SHELL_ONLY, layout: PHONE ? 'phone 400x800, touch, coarse' : 'desktop 1440x900, mouse', keys: KEYS + 2, cpu: '4x', network: 'Fast 4G 165 ms', cores: CORES, calibrationMs: Math.round(cal), judged, table, runs }
+  const file = arg('out', null) ? path.resolve(arg('out')) : path.join(lib.ROOT, 'e2e', 'measurements', `keys-${PHONE ? 'phone' : 'desktop'}.json`)
   fs.writeFileSync(file, JSON.stringify(out, null, 1) + '\n')
   console.table(table)
   console.log(`cores ${CORES}, calibration ${Math.round(cal)} ms, loads ${runs.map((r) => r.load[0]).join(' ')}; written to ${path.relative(lib.ROOT, file)}`)

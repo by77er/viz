@@ -4,7 +4,7 @@
 // read-only key) and `vite preview` on it: VIZ_E2E_APP_PORT + 50 and VIZ_E2E_MOCK_PORT + 50.
 //
 //   node e2e/keys.cjs
-//   VIZ_ONLY=list,floor,kvrefused,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
+//   VIZ_ONLY=list,firstframe,floor,kvrefused,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
 //
 // The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
@@ -756,6 +756,32 @@ async function main() {
     }
 
     // ------------------------------------------------ phone: a coarse pointer at 400 px
+    if (want('firstframe')) {
+      // The list's first frame holds the rows the window can show, then the rest (design review r4 R4-B1, round 6).
+      await hook('reset=1&seed=50')
+      for (const [label, layout] of [['phone', { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true }], ['desktop', { viewport: { width: 1440, height: 900 } }]]) {
+        const ctx = await lib.contextWithKey(browser, OWNER, layout)
+        const page = await ctx.newPage()
+        await page.addInitScript(() => {
+          new MutationObserver(() => {
+            const n = document.querySelectorAll('[data-testid=key-row]').length
+            if (n > 0 && window.__firstFrame === undefined) window.__firstFrame = n
+          }).observe(document, { subtree: true, childList: true })
+        })
+        await page.goto(`${APP}/settings`)
+        await ready(page)
+        await page.waitForFunction(() => document.querySelectorAll('[data-testid=key-row]').length === 52)
+        const f = await page.evaluate(() => {
+          const t = document.querySelector('[data-testid=keys-table]')
+          const shown = [...document.querySelectorAll('[data-testid=key-row]')].filter((r) => r.getBoundingClientRect().top < innerHeight).length
+          return { first: window.__firstFrame, said: Number(t.dataset.firstRows), shown, scrollY }
+        })
+        check(`[first frame] ${label}: the first frame holds every row the window shows and no more than 8, then all 52 (R4-B1)`, f.first === f.said && f.first >= f.shown && f.first <= 8 && f.scrollY === 0, JSON.stringify(f))
+        if (label === 'phone') check('[first frame] phone: the keys start below an 800 px window, so the first frame holds one row', f.first === 1 && f.shown === 0, JSON.stringify(f))
+        await ctx.close()
+      }
+    }
+
     if (want('touch')) {
       await hook('reset=1&seed=4')
       const { ctx, page } = await open(OWNER, { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true })

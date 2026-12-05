@@ -7,7 +7,7 @@ import type { Identity } from '../api/types'
 import { useWaiting, WAIT } from '../explore/waiting'
 import { useSession } from '../shell/session'
 import './keys.css'
-import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, kvRefusedWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
+import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, FIRST_ROWS, rowsInWindow, isLastAdmin, isThisTab, lastAdminWords, kvRefusedWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
 
 /**
  * Settings, Keys: the tenant's API keys, for a key with the admin scope (control's key routes).
@@ -63,14 +63,6 @@ export default function KeysSection() {
   )
 }
 
-/**
- * How many rows the list's first frame holds; the rest follow in the next frame, and the final rendering is the same.
- * Eight folded rows fill an 800 px phone. Twenty folded rows in one frame took the phone's first paint past 100 ms
- * (round 2), and twenty wide rows took the desktop's past it in two sessions (design review r4, R4-B1): the time
- * is React's render and commit of the rows, so the first frame holds eight at every width ("Speed (keys)").
- */
-export const FIRST_ROWS = 8
-const firstRows = () => FIRST_ROWS
 /** The scopes of a key for daily use: what the web app reads, without admin (review d83-keys, m-9). */
 const DAILY_SCOPES = ['read', 'dashboards:read', 'monitors:read', 'monitors:ack']
 /** Where the ids of keys whose secret was shown and not confirmed saved are kept (this tab only; never a secret). */
@@ -163,13 +155,22 @@ function KeysManager({ identity }: { identity: Identity }) {
   const floor = noStandingAdminWords(keys, now, unsaved)
   // A long list is painted a screen of rows first and the rest in the next frame (coarse first, refined in place): fifty
   // rows' style and layout in one frame took the answer's paint past 100 ms at 4x CPU ("Speed (keys)").
-  const [drawn, setDrawn] = useState(firstRows)
+  // Counted once, in the render the list first arrives in, from the region already on screen (it has no rows yet).
+  const region = useRef<HTMLDivElement>(null)
+  const firstCount = useRef<number | null>(null)
+  if (firstCount.current === null && list.data) {
+    const box = region.current?.getBoundingClientRect()
+    firstCount.current = box ? rowsInWindow(box.top, window.innerHeight, box.width) : FIRST_ROWS
+  }
+  const [drawn, setDrawn] = useState(0)
+  const first = firstCount.current ?? FIRST_ROWS
+  const limit = Math.max(drawn, first)
   useEffect(() => {
-    if (keys.length <= drawn) return
+    if (keys.length <= limit) return
     const r = requestAnimationFrame(() => setDrawn(Number.POSITIVE_INFINITY))
     return () => cancelAnimationFrame(r)
-  }, [keys.length, drawn])
-  const rows = keys.slice(0, drawn)
+  }, [keys.length, limit])
+  const rows = keys.slice(0, limit)
   const thisTab = (k: ApiKey) => isThisTab(k, keyLabel, identity)
   const mine = (subject: string) => subject === identity.subject || keys.some((k) => subject === `key:${k.id}` && thisTab(k))
 
@@ -301,7 +302,7 @@ function KeysManager({ identity }: { identity: Identity }) {
   const onlyAdminKeyInTab = !!ownAdmin && keys.length > 0 && !keys.some((k) => !k.scopes.includes('admin') && k.scopes.includes('read') && !k.disabled)
 
   return (
-    <div className="vz-sections" aria-busy={list.isFetching} data-testid="keys-region">
+    <div className="vz-sections" aria-busy={list.isFetching} data-testid="keys-region" ref={region}>
       <div className="vz-stack">
         <p className="vz-secondary" data-testid="keys-lead">
           A key&apos;s secret is shown once, when the key is made or rotated; viz keeps only a hash of it.
@@ -396,7 +397,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                 : 'The API does not say where last use comes from, so none is shown.'}
             </p>
             <div className="vz-table-wrap">
-              <table className="vz-table key-table" data-fold="wide" role="table" data-testid="keys-table">
+              <table className="vz-table key-table" data-fold="wide" role="table" data-testid="keys-table" data-first-rows={first}>
                 <thead>
                   <tr role="row">
                     <th role="columnheader" className="vz-label">
@@ -1164,7 +1165,7 @@ function SecretDialog({
         )}
         {issued.kv === 'refused' && (
           // control could not publish the record (D88): say it does not work, never "wait" (review d83-keys-r4, N4-1).
-          <div className="vz-notice" role="alert" data-testid="secret-kv-refused">
+          <div className="vz-notice key-kv-refused" role="alert" data-testid="secret-kv-refused">
             <span className="vz-mark" data-state="critical" />
             <p>{kvRefusedWords(origin, k.name, overlapUntil, Date.now())}</p>
           </div>
