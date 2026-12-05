@@ -14,3 +14,9 @@ KILLED    [n-d5] a panel seen with its provisional colours keeps the note it had
             checks run: unit; caught by 1 (unit), e.g. unit: a panel seen with its provisional colours keeps them, and says (n-d5) how many name other series once the panel above an
 
 4 of 4 killed
+
+Run again, 2026-12-05 07:25 to 07:28 UTC, on the final code (8336a32), after the note moved into
+ColourNote and the first run's from-string ({others > 0 && () no longer existed: the mutant is now
+"  if (others <= 0) return null" -> "  if (others <= 99) return null"):
+KILLED    [n-d5] nothing says that a colour names other series elsewhere on the dashboard
+            checks run: e2e/dashboards.cjs (dashboard); caught by 1 (e2e), e.g. e2e: [n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend
