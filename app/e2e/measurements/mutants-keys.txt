@@ -1,0 +1,29 @@
+mutants of Settings, Keys, 2026-12-04T23:41:39.878Z, on a copy at /tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/keys-mut/app
+secret-in-storage [The secret never in storage]: KILLED by e2e:create; e2e:create failed (FAIL  [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request  — sessionStorage  | FAIL  [secret] nor after a reload)
+secret-in-url [The secret never in a URL]: KILLED by e2e:create; e2e:create failed (FAIL  [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request  — the address  | FAIL  [secret] nor after a reload)
+secret-left-in-dom [The secret gone from the DOM after the dialog closes]: KILLED by e2e:create; e2e:create failed (FAIL  [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request  — the DOM )
+secret-unmasked [The secret opens masked]: KILLED by unit:src/keys/model.test.ts, e2e:create; unit:src/keys/model.test.ts failed (a secret is masked to "viz_" and its last four characters 5ms | src/keys/model.test.ts > words > a secret is masked to "viz_" and its last four characters); e2e:create failed (FAIL  [secret] the key opens masked: "viz_", four dots, its last four characters  — viz_S8kEctSFozszlmgW_7hUm297uST6HWY0QU9STVjZWTcm3deximT6GHGAV)
+delete-unguarded [A delete never sent without the typed name]: KILLED by e2e:delete; e2e:delete failed (FAIL  [confirm] Delete key is disabled until the name is typed; the field has no placeholder | FAIL  [confirm] with the name mistyped, Enter and a press send nothing  — DELETE {"confirmName":"grafana 0"} | FAIL  [confirm] one DELETE, its confirmName the name as typed  — {"confirmName":"grafana 0"},{"confirmName":"grafana 02"})
+delete-sends-own-name [A delete never sent without the typed name (control's check made moot)]: KILLED by e2e:delete; e2e:delete failed (FAIL  [confirm] Delete key is disabled until the name is typed; the field has no placeholder | FAIL  [confirm] with the name mistyped, Enter and a press send nothing  — DELETE {"confirmName":"grafana 02"})
+manage-without-admin [No write sent without admin]: KILLED by e2e:noadmin; e2e:noadmin failed ( locator('[data-testid=keys-no-admin]') to be visible[22m
+
+    at main (/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/keys-mut/app/e2e/keys.cjs:344:18) {
+  log: [
+    "  - waiting for locator('[data-testid=keys-no-admin]') to be visible"
+  ],
+  name: 'TimeoutError'
+}
+)
+admin-not-read [No write sent without admin]: KILLED by unit:src/keys/model.test.ts, e2e:noadmin; unit:src/keys/model.test.ts failed (only a key with admin may manage keys; an unknown identity is not a no 5ms | src/keys/model.test.ts > who > only a key with admin may manage keys; an unknown identity is not a no); e2e:noadmin failed ( locator('[data-testid=keys-no-admin]') to be visible[22m
+
+    at main (/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/keys-mut/app/e2e/keys.cjs:344:18) {
+  log: [
+    "  - waiting for locator('[data-testid=keys-no-admin]') to be visible"
+  ],
+  name: 'TimeoutError'
+}
+)
+failed-write-optimistic [A failed write changes nothing on screen]: KILLED by e2e:failed; e2e:failed failed (FAIL  [failed] a failed disable: a notice with what was not done and why, and nothing else changes  — Could not disable “grafana 02”: control did not answer; re)
+refusal-not-in-control-words [A refused write said in control's words]: KILLED by e2e:refused; e2e:refused failed (FAIL  [failed] control refuses the last admin key: its words in the dialog, nothing changed  — Something went wrong. Nothing was changed.)
+last-admin-offered [The last admin key cannot be removed, said before the press]: KILLED by unit:src/keys/model.test.ts, e2e:list; unit:src/keys/model.test.ts failed (is the one enabled, unexpired admin key; another live admin key frees it 7ms | a disabled or expired second admin key does not count; a disabled key is never the last 1ms | says what the table says, and which key is the last admin key 4ms); e2e:list failed (FAIL  the owner key is said to be the last admin key, in its row | FAIL  [last admin] its menu offers neither Disable nor Delete, and says why before any press  — Disable,Rotate…,Delete… / null | FAIL  the text form: the count, each key, and which is the last admin key  — 10 keys in viz-mock, oldest first. owner (viz_e2eOwnerKey000000, this tab's key): a)
+11 of 11 killed

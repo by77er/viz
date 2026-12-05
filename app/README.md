@@ -119,6 +119,11 @@ node e2e/monitors.cjs                       # the monitors views alone (VIZ_ONLY
 node e2e/measure-monitors.cjs [--phone]     # the speed budgets on the monitors views (20 runs)
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-monitors.cjs            # the monitors views' mutants, on a copy outside the tree
 node e2e/monitors-shots.cjs                 # the design-review images of the monitors views
+node e2e/keys.cjs                           # Settings, Keys alone (VIZ_ONLY=list,keyboard,create,validate,disable,failed,rotate,delete,refused,noadmin,error,waiting,empty,touch,dark,own)
+node e2e/measure-keys.cjs [--phone]         # Settings with 50 keys opened, and a create's press to its secret (20 runs)
+VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-keys.cjs                # Keys' mutants, on a copy outside the tree
+node e2e/keys-shots.cjs [out] [before app]  # the design-review images of Keys
+npx tsx mock/server.ts --port 8841 --require-token viz_devKey00000000000_devSecret --admin-token viz_devOwner000000000_ownerSecret   # a mock whose owner key manages keys
 node e2e/dashboards.cjs                     # the dashboards views alone (VIZ_ONLY=list,states,dashboard,panels,variables,requests,key,narrow)
 node e2e/measure-dashboards.cjs [--phone]   # the speed budgets on the dashboards views (20 runs)
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs          # the dashboards views' mutants, on a copy outside the tree
@@ -147,7 +152,9 @@ key); `e2e/prod.cjs` uses `VIZ_PROD_PORT` (18940) and the two after it.
 Mock options: `--port`, `--require-token <t>` (a key that reads metrics only), `--readless-token <t>`
 (a key that is valid but lacks the read scope), `--dashboards-token <t>` (a key with `read` and
 `dashboards:read`), `--monitors-token <t>` (`read` and `monitors:read`), `--oncall-token <t>`
-(`read`, `monitors:read` and `monitors:ack`), `GET /__mock/monitors?…` (the monitors API's test
+(`read`, `monitors:read` and `monitors:ack`), `--admin-token <t>` (the owner key of D83: `admin`, `read`,
+`dashboards:read`, `monitors:read`, `monitors:ack`; it may manage keys, `mock/keys.ts`), `GET /__mock/keys?…` (the key
+routes' test hooks: `seed=<n>`, `reset=1`, `fail=gateway|busy&op=list|write&count=<n>`, `disable=<name>`, `drop=<name>`, `delay=<ms>`), `GET /__mock/monitors?…` (the monitors API's test
 hooks, "Monitors"), `VIZ_MOCK_LOG=1` (logs requests), `GET /__mock/inflight[?reset=1]` (how many
 API requests the mock is answering now, and the most at once), and artificial latency to
 exercise the waiting states:
@@ -225,6 +232,9 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `e2e/v9-shots.cjs` | Before/after images for design review |
 | `e2e/measure-review2.cjs` | One timing of "Show 50 more" and "Copy link" at both layouts (the second review's fixes) |
 | `src/lib/scrollKeeper.ts` | A reload lands where the page was scrolled to |
+| `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
+| `mock/keys.ts` | control's key routes over keys kept in memory (the mock's own keys and those made through it), with test hooks (`/__mock/keys`) |
+| `e2e/keys.cjs`, `measure-keys.cjs`, `mutants-keys.cjs`, `keys-shots.cjs` | Keys end to end; their speed; their mutants on a copy; their review images |
 
 ## The views that exist
 
@@ -237,14 +247,192 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `/monitors` | **Monitors**: every monitor with its state, "firing since", value, threshold, owner, receiver; "Needs attention" (default), "Silenced", "All"; empty, first-run, waiting, error and no-permission states |
 | `/monitors?id=<id>` | **One monitor**: state line, who was told, Acknowledge / Unacknowledge, Silence… with Undo for the API's 60 s window; its query with the threshold over a range around now; its alerts, definition and history; `from` and `to` in the address |
 | `/help` | what Explore does, the keyboard, which commands the palette has on which page, API keys, and the button that opens the command palette |
-| `/settings` | whose key this is, Sign out, the theme, the API's address and version |
-| (anywhere) | the command palette (`Ctrl/Cmd+K`), the app's only dialog |
+| `/settings` | whose key this is, Sign out, the theme, the API's address and version; for a key with the admin scope, the tenant's **keys**: list, make, disable and enable, rotate, delete ("Keys in Settings") |
+| (anywhere) | the command palette (`Ctrl/Cmd+K`); the keys' dialogs are the app's only other dialogs |
 
-There is no logs or traces view, no editing of dashboards or monitors and no key management
-("Not implemented"). The gateway serves six document paths (`serve.json`): `/`, `/explore`,
+There is no logs or traces view and no editing of dashboards or monitors ("Not implemented"). The gateway serves six document paths (`serve.json`): `/`, `/explore`,
 `/dashboards`, `/monitors`, `/help`, `/settings`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
+
+## Keys in Settings
+
+Settings manages the tenant's API keys for a key with the `admin` scope, on control's key routes
+(`../control/README.md`, "Keys (screen 8)"). It is a chunk of its own (`src/keys/`, about 9 kB
+compressed), loaded when Settings opens; `serve.json` is unchanged (no new document path), so the
+serving fingerprint the stage vouched for holds (below). Design review: **not reviewed**; the images
+and what they show are in `../design-system/reviews/app-keys/PR.md`.
+
+The person: whoever administers a tenant, often the person who just deployed it (D83: the key
+bootstrap hands over is the owner key, which signs in and holds `admin`). The question: which keys
+exist, what can each do, which are in use, and how do I make, retire or replace one safely.
+
+### What exists
+
+- **Who may.** The section follows `whoami`'s scopes: with `admin` it lists the keys; without, it
+  says which key the tab is signed in with, what it can do, and that managing keys needs a key with
+  the admin scope, with "Sign in with an admin key"; it asks nothing of the key routes. If control
+  then refuses the list (403, the key's scopes changed since sign-in), the refusal is shown in
+  control's words. While `whoami` has not answered, the section says so and lists nothing.
+- **The list**, control's order (oldest first, every page followed): name ("(this tab)" for the key
+  the tab is signed in with, found by its public part), scopes (their names, in mono, as control and
+  its errors write them), the public part `viz_<keyId>`, created when and by whom, last use (control
+  reports none until the data path calls `recordUsage`: "Not reported", and the caption says so),
+  state (Enabled, Enabled until …, "The old secret works until …" after a rotation with an overlap,
+  Disabled, Expired …) as a `vz-status`, and "Actions…". A folding table (`data-fold="wide"`, State
+  kept). A text form under it. With only one key: "This is the tenant's only key", and why to make more.
+- **New key…** (the page's one blue button): name, the scopes as checkboxes in plain words with each
+  scope's name and meaning, who holds it (a person or a program; an agent), expiry (never, 30 or 90
+  days, 1 year, and the time it stops). An empty name or no scope is said at its field and nothing is
+  sent; control's refusals (name taken, reserved prefix, …) are said at the field in control's words.
+- **The secret shown once** (the system's Secret, in a native modal dialog): masked as `viz_••••` and
+  its last four characters; Reveal / Hide; Copy key copies the whole key and says "Copied" for 2 s (if
+  the browser refuses, a notice and "Reveal and select it"); the warning; "I have saved the key";
+  Done stays disabled until it is ticked; Escape does not close it; "Discard this key" deletes a key
+  just made. The secret is held in that dialog's state only: never in storage, an address, a request
+  other than the one control answered, or a log, and gone from the page when the dialog closes.
+- **Disable / Enable** in place, from the row's menu; nothing changes on screen before control has
+  answered; then the list is read again. Disabling this tab's own key asks first (the tab is signed
+  out). A failed disable or enable is a `vz-notice` under the list: what was not done, the API's
+  words, "Nothing was changed.", Try again, Dismiss.
+- **Rotate…**: "Keep the old secret working": no (end it now), 1 h, 24 h, 7 days (control's
+  `overlapSeconds`: 0, 3600, 86400, 604800), with until when both work; then the new secret shown
+  once. Rotating this tab's own key with no overlap signs the tab out after Done, to the sign-in form,
+  where the new secret is pasted; with an overlap the tab keeps working until it ends.
+- **Delete…**: a dialog whose field is labelled with the key's name to type (no placeholder); "Delete
+  key" (red) is disabled until the field is the exact name, Enter does nothing until then, and what is
+  sent as `confirmName` is what was typed.
+- **The last admin key** (enabled, unexpired, the only one with `admin`, by control's own rule): its
+  state says "The last admin key", and its menu offers Rotate… only, with the sentence why Disable and
+  Delete are not offered, before any press. If the page's list is out of date and control refuses
+  (409 `last-admin-key`), the dialog says so in control's words and nothing changes.
+- **Waiting**: nothing under 400 ms; then "Asking the API for this tenant's keys." and the measured
+  seconds. **Error**: the API's words and "Ask again"; a 401 says the key is no longer accepted.
+- Keyboard: every action (New key…, each field, the scopes, the row menu with arrows, Home, End and
+  Escape back to its button, every dialog button); focus returns to what opened a dialog (to New key…
+  when that row is gone). Coarse pointer: every control 44 px; the row menu is a sheet at 400 px.
+
+### Not implemented (keys)
+
+- Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
+- Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
+  `Tenant.recordUsage`, which nothing calls yet; the column says "Not reported".
+- `vz-done` with Undo after Disable (the system's rule for an action others see): the row's state
+  changes and the menu offers Enable instead. A question for the design review.
+- The failure notice of an in-place action sits under the list, naming the key, not under the row's
+  "Actions…" (a notice in the row's last cell would widen the table). A question for the design review.
+- Expired has the unknown dash as its mark: Status has no mark for "ended". Needed from the system.
+- Searching or filtering the list; sorting other than control's order; OAuth grants' keys are listed
+  as keys (rotate and delete go through the grant, and control says so when asked).
+- Not run against a deployed viz, Safari or Firefox, a screen reader by ear, or real touch hardware.
+
+### Verification (keys)
+
+All on 2026-12-04, on this branch, in this shared machine's scratch worktree (4 cores; every run
+under the machine lock unless said):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, a module cache of its own) | 28 files, 265 tests pass (13 new: `src/keys/model.test.ts`, `src/api/keys.test.ts`, the second against the mock's key routes in-process) |
+| `npx tsc --noEmit` | passes |
+| `npm run check:tokens` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 88 file(s)` |
+| `npm run build` | passes; `KeysSection` chunk 30.8 kB (9.1 kB gzip) and 0.14 kB of CSS; the shell 180.65 kB gzip (180.54 before) |
+| `node e2e/keys.cjs` | **70 of 70** (list, keyboard, create, secret, validate, disable, failed, rotate, delete, refused, noadmin, error, waiting, empty, touch, dark, own; axe on seven states) |
+| `node e2e/app.cjs`, `errors.cjs`, `dashboards.cjs`, `prod.cjs` | 159 of 159, 14 of 14, 107 of 107, 23 of 23 |
+| `node e2e/monitors.cjs` | **65 of 70**: five checks fail between about 23:00 and 01:00 UTC, where the mock's times cross midnight and carry a date the checks do not expect ("Notifications stop until 5 Dec 00:41"). The same five fail on `main` (39468db) built and run at the same minute; not caused by this change (it does not touch the monitors views) |
+| `node e2e/contract.cjs` (real stack: `real/stack.mjs start` and `seed`) | **152 of 152**: 60 to the query API, 37 to control's dashboard reads, **36 to control's key routes**, and the limits-record case |
+| `node e2e/real.cjs` | **31 of 31**, six new: the owner key (as bootstrap makes it, D83) signs in; Settings lists control's keys (owner, this tab; app-read, app-write, app-dash; no "first admin key"); the owner row's scopes and "made by first admin key"; a key made in Settings is one control's `whoami` knows; after Done its secret is not in the page, its storage, its address or a request address; deleted with its name typed, control refuses it at once (401) |
+
+The real stack read the engines' WebAssembly built in the main checkout on 2026-11-28
+(`engine/wasm*/js/*.wasm` are build output, copied here, not rebuilt); the key routes do not use them.
+
+### Mutants of the keys change
+
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs`, on a copy outside the tree (record:
+`e2e/measurements/mutants-keys.txt`). **11 of 11 killed.**
+
+| Mutant | Property | Killed by |
+|---|---|---|
+| `secret-in-storage` (the secret written to `sessionStorage`) | never in storage | e2e create ("after Done the key is nowhere in the page": sessionStorage) |
+| `secret-in-url` (the secret in the address at Done) | never in a URL | e2e create (the address) |
+| `secret-left-in-dom` (the secret in a `data-` attribute of the body) | gone from the DOM | e2e create (the DOM) |
+| `secret-unmasked` (`masked` returns the secret) | opens masked | unit model.test.ts; e2e create |
+| `delete-unguarded` (the typed-name guard and the disabled button removed) | no delete without the typed name | e2e delete (the button is enabled; a mistyped name sends a DELETE) |
+| `delete-sends-own-name` (that, and the key's own name sent as `confirmName`) | the same, with control's own check made moot | e2e delete |
+| `manage-without-admin` (the section manages keys for any identity) | no write without admin | e2e noadmin (the list is asked, New key… is offered, and a create is sent) |
+| `admin-not-read` (`mayManage` true for any identity) | no write without admin | unit model.test.ts; e2e noadmin |
+| `failed-write-optimistic` (a failed disable marks the row disabled anyway) | a failed write changes nothing | e2e failed |
+| `refusal-not-in-control-words` ("Something went wrong") | refusals in control's words | e2e refused |
+| `last-admin-offered` (`isLastAdmin` always false) | the last admin key, said before the press | unit model.test.ts; e2e list |
+
+`manage-without-admin` and `admin-not-read` were killed by a time-out (the no-permission text never
+came), not by the check of what was sent. A stronger check (judge what was sent whatever the page
+shows, and try a create when New key… is offered) is written but not yet run: the machine lock was held
+by another builder's mutation campaign for the rest of this session, and the check is not committed
+until it has run. Follow-up.
+
+### Speed (keys)
+
+Measured here (this shared 4-core machine, Chromium headless shell, 4x CPU slowdown, Fast 4G 165 ms,
+the built app on the mock with 52 keys; `node e2e/measure-keys.cjs [--phone] --runs 20`; one session
+each, 2026-12-04 23:43 and 23:44 UTC; the 1-minute load at every run's start and end is in
+`e2e/measurements/keys-desktop.json` and `keys-phone.json`: 1.03 to 1.19 desktop, 1.13 to 1.33 phone,
+under the 4 cores, so every row is judged). 75th percentile (median, worst), ms:
+
+| Row | Budget | Desktop 1440 | Phone 400, touch | State |
+|---|---|---|---|---|
+| Settings pressed in the navigation -> its page drawn (`settingsShell`) | 100 | 68.6 (64.7, 93.0) | 84.8 (77.0, 114.6) | met |
+| The list's answer arrived -> its first screen of rows drawn (`firstPaint`) | 100 | 87.1 (82.6, 119.5) | 94.5 (85.4, 169.4) | met, with little margin on the phone |
+| The list's answer arrived -> all 52 rows drawn (`listPaint`, the next frame) | context | 147.7 (141.9, 176.8) | 166.4 (151.5, 275.7) | context |
+| Settings pressed -> all rows drawn (`settingsList`: the chunk, one round trip) | context | 677.9 (671.8, 706.6) | 705.9 (690.4, 824.4) | context |
+| Create key pressed -> busy (`createBusy`) | 100 | 34.8 (29.0, 47.8) | 40.3 (39.8, 46.9) | met |
+| Create key pressed -> the secret shown (`createShown`: one round trip) | context | 238.5 (232.2, 248.4) | 249.4 (246.0, 254.0) | context |
+| The create's answer arrived -> the secret drawn (`secretPaint`) | 100 | 32.1 (30.7, 39.6) | 34.1 (32.9, 42.0) | met |
+| Interaction to next paint, worst per run (`inp`) | 200 | 96 (88, 168) | 128 (120, 232) | met |
+
+**Tuning, including what did not help enough.** The first build drew every row's menu, hidden, and set
+the clock in an effect (a second render): 52 rows painted 124 to 126 ms after their answer (desktop,
+two runs). Writing a menu only while it is open, and taking the clock from the answer's time, gave 97
+to 111 ms (three runs). The rows reach the document about 35 to 45 ms after the answer; the rest is
+style, layout and paint of a folding table of 52 rows. So the first 20 rows (more than a 900 px window
+holds under the page's other sections) are drawn in the answer's first frame and the rest in the next,
+the caption counting the rows drawn ("20 of 52 keys" for that one frame). That is the build measured
+above. No before: the view is new.
+
+### The serving fingerprint
+
+`servingFingerprint` (`deploy/lib/app.mjs`) of this branch, as `deploy/test/app.test.mjs` computes it
+(the gateway's code, the assets configuration, `serve.json`'s headers and document headers, wrangler's
+version): `90565874546a75b90dedb05457525cc82faaec6e94765fa280dd3d8c9d228f05`, the value recorded for
+stage s16 in `../deploy/records/app-stage-evidence.json`. `app/serve.json` and `deploy/gateway/src`
+are unchanged (D83 was built so that the gateway would not change), so that evidence stays valid.
+
+### Mock and real: the key routes
+
+`e2e/contract.cjs`, `keyCases`: the owner key and a read-only key on each side (the stack's own keys
+differ from the mock's, so a list is compared by its shape and by the owner key's row); 36 requests:
+the list, a page of one, `limit=0`, a cursor never issued, a key without admin (403), no key (401), a
+tenant in the query and in the body (400), PUT (405), a key nobody has (404); create, and create
+refused for a taken name, an unknown scope, no scopes, no name, 81 characters, a reserved name, an
+expiry in the past, an unknown kind, an unknown field, a form body (415), broken JSON, a key without
+admin; one key, disable, enable, rotate with an overlap under 60 s, over 7 days, of 1 h and none;
+disable and delete of the last admin key (409); delete with the name mistyped and with none (422);
+delete; the deleted key (404). Statuses, `Content-Type`, `WWW-Authenticate`, `Allow`, `Retry-After`,
+`Cache-Control` and the bodies, whole for problems and for key views but for what each side mints (ids,
+the public part, the secret, times), are equal on all 36. Found on the way: the owner key's
+`createdBy` (the mock's own keys were made "by viz"; bootstrap's owner key is made by the first admin
+key) and the problem `type` of control's other routes (`vis.bitcru.sh` in the mock, `viz.bitcru.sh` in
+control since D75, which failed twelve dashboards cases); both fixed in the mock.
+
+### Known risks (keys)
+
+- An admin key lives in a browser tab (`sessionStorage`, the tab's life, D79). The owner key (D83)
+  can read metrics and manage keys; the list's "only key" sentence asks for narrower keys, and the
+  owner key can then be kept offline.
+- The secret is in the page's memory while its dialog is open, and in the clipboard if copied; the
+  page cannot clear a clipboard.
+- Revocation reaches edge within about a minute (control/README.md, "How long a revoked key keeps
+  working"); the delete dialog says "up to a minute".
 
 ## The second design review: fixes (2026-11-27)
 
@@ -1609,8 +1797,8 @@ serves the build is D74 (with D75 for the hostnames).
   under "How deploy/ serves the app".
 - **Speed is not measured on the final build** except at the desktop layout for 36 and 200
   series in one tuning run; the phone layout of the final build is unmeasured ("Speed").
-- **Sign-in by a person.** There is only the API key; control has no user identity yet. No key
-  can be made, listed or revoked from the app (control's Keys API is not used).
+- **Sign-in by a person.** There is only the API key; control has no user identity yet. Keys are
+  managed in Settings with an admin key ("Keys in Settings", and what it leaves out there).
 - No auto-refresh, query history, multiple queries per view, exemplars, thresholds, markers
   or annotations (the chart can draw the last three; nothing feeds them).
 - The table is derived from the range result (the last sample of each series), not from an
