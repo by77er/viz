@@ -66,8 +66,10 @@ push to main
                                             viz-flush-dlq, viz-maint-dlq; viz-control's six Rate Limiting
                                             namespace ids (the account's bindings read, nothing created)
                  configure.mjs              generated/production/*.jsonc + manifest.json; refuses a
-                                            viz-control without its rate limits (D70), and a web app
-                                            build that is missing, stale or altered (D74)
+                                            viz-control without its rate limits (D70), a web app
+                                            build that is missing, stale or altered (D74), and a
+                                            LIMIT_CEILINGS its readers cannot use (D85: parsed by
+                                            contracts/limits.mjs, as control and edge parse it)
                  release.mjs deploy         plan → refuse unacknowledged migrations, again a web
                                             app build that is not this release's, and the first
                                             release with the web app when no stage is recorded to
@@ -1457,6 +1459,20 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 ## How it was verified
 
 All measured here unless it says Cloudflare.
+
+- **D85's re-check: `LIMIT_CEILINGS` checked before deploy (2026-12-05).** Nothing deployed; no
+  Cloudflare call. `configure.mjs` runs `contracts/limits.mjs`'s parser, the one control and edge
+  read the value with, on `LIMIT_CEILINGS` for each Worker that carries it, and refuses the release
+  with the parser's reason. Test: `test/configure.test.mjs`, "LIMIT_CEILINGS (D85): one value for
+  control and the ingest Worker, and a release whose value the shared parser refuses is refused"
+  (eight values, for viz-ingest and viz-control). Suites: `npx vitest run` 5 files, 371 passed;
+  `node --test test/*.test.mjs` 204 of 204 (a first run had 11 failures in `app-serve.test.mjs`
+  because another tree's orphaned `wrangler dev` held port 18960; rerun once it was stopped, with
+  nothing left listening there after). Mutant, on a copy outside git:
+
+  | Mutant | Caught by |
+  |---|---|
+  | D1: configure does not check LIMIT_CEILINGS | 1 failed; first: `test/configure.test.mjs` "LIMIT_CEILINGS (D85): one value for control and the ingest Worker, and a release whose value the shared parser refuses is refused" |
 
 - **D74 assembled with D75 for `main` (2026-11-28).** The development branch's D74 (`3134cbc`, the
   gateway serving the app, with its review's dispositions) merged by hand with `main`'s D75

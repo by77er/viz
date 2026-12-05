@@ -241,7 +241,7 @@ own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (te
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
 
-### Trace and log limits (D85, 2026-12-05; revised after its review the same day)
+### Trace and log limits (D85, 2026-12-05; revised after its review and its re-check the same day)
 
 **Implemented.** The `limits` section takes six more fields: `trace_ingest_bytes_per_second` and
 `log_ingest_bytes_per_second` (1,024 to 10^10; read by edge, which sends each span or log shard its
@@ -264,11 +264,23 @@ write each at a deploy, and still leaves tenants without a record uncapped until
 A ceiling on a query field only stops a higher value being written: query's own limits
 (`QUERY_LIMITS`) are the operator's cap there, since the signal fields only lower them.
 
-*The lowest ingest rate is 1,024 bytes a second (review m-4).* The shard admits a request while its
-share of the window is not used up (the overdraft), so no rate stops a tenant, but a few bytes a
-second, a typo for kilobytes, would hold it to about one request a shard each 10 s. At 1 KiB/s a
-tenant on one slot may store 10 KiB a window, about one small export; lower is not a limit anyone
-means. Edge enforces whatever the record holds; this checks what control writes.
+*One parser, failing closed (re-check M-6, m-9).* `LIMIT_CEILINGS` is parsed by
+`contracts/limits.mjs` `parseLimitCeilings`, which edge and `deploy/configure.mjs` use too: unset,
+empty or `{}` is no ceilings; otherwise a JSON object of limit fields and positive integers, an
+ingest ceiling at least 1,024 (the floor rates have). Anything else makes a PUT of limits 503
+`limit-ceilings-unusable` naming the variable; before, a parse error here read as "no ceilings" while
+edge refused every tenant's writes. Configure refuses a release with such a value.
+
+*What applies (re-check m-10).* A GET of `limits` (and the answer to a PUT) shows `value`, as
+stored, and `effective`: each ingest rate capped by its ceiling, or the ceiling where the value sets
+none, as edge enforces them. When the ceilings cannot be read, `effective` is the stored value and
+`limitCeilingsError` says why.
+
+*The lowest ingest rate is 1,024 bytes a second (review m-4; `MIN_INGEST_RATE` in
+`contracts/limits.mjs`).* A few bytes a second, a typo for kilobytes, would hold a tenant to one small
+request per shard every few minutes. At 1 KiB/s a tenant on one slot may burst 10 KiB, about one
+small export; lower is not a limit anyone means. Edge enforces whatever the record holds; this
+checks what control writes, and the parser holds a ceiling to it too.
 
 **Not implemented.** Readers for `samples_per_second` and the metric `query_*` fields (found while
 doing this; they were stored and never read before D85 too); a default for the rates (the
@@ -278,14 +290,15 @@ PUT of the section, which replaces the whole record (review m-5; this predates D
 operator-only record or field, a contract change of its own, not made here.
 
 **How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
-vitest run` 26 files, 231 tests passed (227 before, plus `test/siglimits.test.ts`'s 4, one of
-them extended in the fix pass); `npx tsc --noEmit` clean. The test reads what control published with the readers that enforce it: edge's
+vitest run` 26 files, 233 tests passed (227 before, plus `test/siglimits.test.ts`'s 6); `npx tsc --noEmit` clean. The test reads what control published with the readers that enforce it: edge's
 `ingestRate` and query's `tenantLimits`; bad values (0, negative, fractional, a string, null, a
 boolean, 2^53, over range) are 422 and publish nothing; 1,023 and 1 for a rate are 422; ceilings refuse and fill a left-out rate, and edge, given the
 same ceilings, holds a stored value above a lowered ceiling and a tenant with no record at it;
-another tenant's record is untouched, a `tenant` field is refused, and a `read` key gets 403.
+another tenant's record is untouched, a `tenant` field is refused, and a `read` key gets 403; a GET
+shows the stored rates and the effective ones under the ceilings; six values the parser refuses make
+a PUT 503 naming `LIMIT_CEILINGS`, publish nothing, and leave the GET answering with the reason.
 
-**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; C1 to C3 on the first version, C1 again and C4 on the revision: 2 mutants, both killed; the tenant's own record is published by code D85 did not change, and its scoping is covered by `isolation.test.ts`):
+**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; C1 to C3 on the first version, C1 and C4 on the first revision (killed), and on the second C1 and C4 again with C5, C6 and the shared parser's P1 and P2, all killed, and D1 in `deploy/` (its README); the tenant's own record is published by code D85 did not change, and its scoping is covered by `isolation.test.ts`):
 
 | Mutant | Caught by |
 |---|---|
@@ -294,6 +307,12 @@ another tenant's record is untouched, a `tenant` field is refused, and a `read` 
 | C3: ceilings not applied to the new keys | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
 | C1 (rerun on the revision): ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
 | C4: no lowest rate | 1 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
+| C1 (rerun on the second revision): ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C4 (rerun, on the shared constant): no lowest rate | 2 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
+| C5: control reads a refused LIMIT_CEILINGS as none (fails open) | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
+| C6: GET shows the stored rate, not the one in force | 1 failed; first: `test/siglimits.test.ts` "a GET shows what applies: each ingest rate capped by the deployment's ceiling, beside the stored value (re-check m-10)" |
+| P1: the parser accepts a ceiling given as a string | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
+| P2: the parser accepts an unknown field | 1 failed; first: `test/siglimits.test.ts` "a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)" |
 **Conflict risk.** The keys branch also changes `src/openapi.ts` (a hunk a few lines below the
 settings description changed here) and `openapi.json` (generated: regenerate after merging both).
 Nothing here touches key handling or the app.

@@ -455,7 +455,7 @@ R1b, R1c, R2 and the "after every outcome" test failed there).
 503 where a 429 used to be when a grant is lost (Remote Write senders retry 5xx, which is the safer
 direction, M-2); remembered bodies cost up to about 4 MiB of isolate memory.
 
-## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review the same day)
+## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review and its re-check the same day)
 
 **Implemented.** `limits:<tenant>` may set `trace_ingest_bytes_per_second` and
 `log_ingest_bytes_per_second` (control's limits settings write them; contracts/BATCH.md "Ingest
@@ -479,10 +479,14 @@ ingest Worker (`stack/wrangler.jsonc`) and control both declare and `deploy/work
 `shared_vars` sets for both, may hold either rate's ceiling, and `ingestRate` returns
 `min(record, ceiling)`, the ceiling when the record or its field is absent, and no limit only when
 both are absent. So a ceiling caps a tenant that never wrote its limits and a value stored before
-the ceiling was lowered, with nothing republished. A rate, in the record or the ceiling, that is not
-a positive safe integer, a record that is not a JSON object, or a `LIMIT_CEILINGS` that is not one,
-refuses that signal's writes with **503** and `Retry-After: 30` (never "no limit"), while metrics
-and (when its own values are usable) the other signal go on.
+the ceiling was lowered, with nothing republished. `LIMIT_CEILINGS` is parsed by the function control
+and `deploy/configure.mjs` use too (`contracts/limits.mjs`, re-check M-6): unset, empty or `{}` is
+no ceilings; anything but a JSON object of limit fields and positive integers, an ingest ceiling at
+least 1,024, refuses **both** signals' writes with 503 (configure refuses such a release, so only a
+value set by hand reaches this). A tenant's rate that is not a positive safe integer, or a record
+that is not a JSON object, refuses that signal's writes with **503** and `Retry-After: 30` (never
+"no limit"), while metrics and the other signal go on. The shard holds a tenant off for an
+overdraft's bytes at the rate (contracts/BATCH.md), so `Retry-After` can be long.
 
 **Not implemented.** A default rate set by viz (D85 (g): the operator's ceiling is the deployment's
 default); a daily byte budget; a
@@ -499,11 +503,12 @@ for metrics; the log rate not applying to spans nor the trace rate to logs; two 
 shard objects, each under its own limit, with `X-Scope-OrgID` naming the other ignored; unusable
 values (0, negative, fractional, a string, null, a non-object record) answered 503 with metrics and
 the other signal unaffected; the ceilings (a tenant without a record and one above the ceiling held
-at it, one below kept, `{}`, empty and unset meaning none, four unusable values answered 503 for
-that signal only), and through the Worker a tenant with no record refused 429 at a ceiling of
-1 byte a second and not limited without it.
+at it, one below kept, `{}`, empty and unset meaning none, eight unusable values, among them
+`5000000`, `0`, a string, 1,023 and a misspelt field, answered 503 for both signals), and through
+the Worker a tenant with no record refused 429 at a ceiling of 1,024 bytes a second and not limited
+without it.
 
-**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache). E1 to E10 ran on the first version (all killed); G1 to G4 on the revision: 4 mutants, all killed.
+**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache). E1 to E10 ran on the first version (all killed); G1 to G4 on the first revision (all killed); G1 to G5 on the second (G5: a value the shared parser refuses read as no ceilings), all killed (the G1 to G5 rows below are this run's).
 
 | Mutant | Caught by |
 |---|---|
@@ -521,15 +526,16 @@ that signal only), and through the Worker a tenant with no record refused 429 at
 | G2: ceiling not applied over a higher rate | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 | G3: unusable ceiling read as none | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 | G4: ceiling cache not keyed by value | 2 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
+| G5: a value the parser refuses read as no ceilings | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 **Known risks.** The even share refuses a tenant whose senders sit on few slots before its whole
 limit (as for active series). The limit is cached 30 s per isolate, so a change takes up to 30 s
 to apply. The message counts bytes of stored batches, which a sender cannot compute from its
 request; it can only lower its rate. A `limits:<tenant>` record that is not a JSON object now
 refuses that tenant's traces and logs (503) even for a signal with no rate; before D85 it affected
 only metrics, which fall back to the default (review m-7: control cannot write one, so only a hand
-edit can). A `LIMIT_CEILINGS` edge cannot use refuses every tenant's traces and logs (503) until it
-is fixed, where control ignores such a value (control's behaviour before D85, unchanged): a typo in
-the deployment's ceilings is an outage of those two signals, by the rule "refuse rather than guess".
+edit can). A `LIMIT_CEILINGS` the parser refuses stops every tenant's traces and logs (503) until it is fixed;
+`deploy/configure.mjs` refuses a release with such a value, so this needs a value set by hand (in
+the dashboard), and control then refuses PUTs of limits the same way.
 Conflict risk with the unmerged branches: none in `edge/`.
 
 ## Not implemented

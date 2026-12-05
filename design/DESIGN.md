@@ -967,12 +967,15 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   known) above that.
 - **Limits of spans and logs** (D85): per tenant and per signal, set through control's limits
   settings (`limits:<tenant>`). Ingest: `trace_ingest_bytes_per_second` and
-  `log_ingest_bytes_per_second`, bytes of stored batches a second over a 10 s window, enforced in
-  the span and log shards on an even share per slot as active series are; once a shard's share of
-  the window is used, a request is refused 429 with `Retry-After` and nothing of it is stored, and
-  below it a request of any size is admitted (an overdraft that ages out). Not set, the deployment's
-  ceiling (`LIMIT_CEILINGS`, which edge applies to every tenant where it reads the rate), else not
-  limited. Control's lowest rate is 1 KiB/s. Query:
+  `log_ingest_bytes_per_second`, bytes of stored batches a second, enforced in
+  the span and log shards on an even share per slot as active series are, as a leaky bucket in bytes
+  with a burst of 10 s of the rate: once a shard's level reaches the burst, a request is refused 429
+  with `Retry-After` and nothing of it is stored; below it a request of any size is admitted (an
+  overdraft) and then holds the tenant off for its bytes at the rate, so a shard stores at most the
+  rate plus the burst and one request over any interval. Not set, the deployment's ceiling
+  (`LIMIT_CEILINGS`, which edge applies to every tenant where it reads the rate, and which deploy
+  checks before a release), else not limited. Control's lowest rate, and lowest ceiling, is 1 KiB/s.
+  Query:
   `trace_query_max_spans`, `trace_query_max_bytes`, `log_query_max_rows` and `log_query_max_bytes`,
   which only lower query's own limits (sized to its isolate). A daily byte budget, active log
   streams, query rate and the longest query range exist for no signal yet.
