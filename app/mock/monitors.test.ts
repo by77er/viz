@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { fmtG } from '../../ruler/src/template'
 import { createMockApi } from './handler'
+import { fmtG } from './render'
 
 /**
  * The mock's monitors API against the ruler's own description of it (ruler/openapi.json): every

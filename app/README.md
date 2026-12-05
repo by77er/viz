@@ -4013,9 +4013,13 @@ labels were the first firing alert's, not those of the history entry its value c
   the ruler is asked the row says "Asking the ruler for the message."; the row is there from the
   first frame, as before.
 - **The mock** answers `GET /api/v1/rules` (`mock/monitors.ts` `rules`) in Prometheus' shape, with
-  annotations expanded by the ruler's own template code (`../ruler/src/template.ts`, imported by the
-  mock only; nothing of it ships in the app) from each alert's labels and its value at the last
-  evaluation, as the ruler's state machine does.
+  annotations filled in from each alert's labels and its value at the last evaluation, as the
+  ruler's state machine does, by `mock/render.ts`: a copy of the ruler's rendering for the forms
+  the mock uses, held to `../ruler/src/template.ts` by `../ruler/test/app-mock-render.test.ts`
+  (identical text over fixed and 2000 seeded values). This replaces an import of the ruler's
+  template code, which broke the production build on 2026-12-05: the deploy builds the app from an
+  export of `app/` and `workers.json`'s `app.needs`, which holds no ruler sources. CI's `app` check
+  now makes that export build (deploy/README.md, "CI").
 - **Two of the review's minor notes**: `figure()` no longer slices the unit off a formatted string
   (`formatFor` returns the bare figure too). The render-time `seed` / `settle` in `PanelView` and a
   possible double load at a step boundary are left, with reasons, in
