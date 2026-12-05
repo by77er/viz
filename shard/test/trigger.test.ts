@@ -180,7 +180,7 @@ describe('pending tenants and the pending marker', () => {
 
   it('an idle shard has no alarm, no outbox row and, once asked, no marker', async () => {
     const { name, s } = fresh()
-    await s.configure({ sealBytes: 1 << 20, sealAgeMs: 3_600_000, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0 })
+    await s.configure({ sealBytes: 1 << 20, sealAgeMs: 3_600_000, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0, rateWindowMs: 1 })
     const payload = new Uint8Array(32)
     new DataView(payload.buffer).setUint32(12, 1, true)
     await s.append({ tenant: 'a', epoch: 1, fingerprint: 'f1', payload, rows: 1, seriesIds: BigInt64Array.of(7n) })

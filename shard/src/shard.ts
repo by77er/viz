@@ -117,6 +117,13 @@ export interface ShardConfig {
   registerAlertMs: number
   /** A grant of `reserve` that has not been used up is dropped after this long (D77). */
   reservationTtlMs: number
+  /**
+   * The window of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant may
+   * have stored at most `bytesPerSecond` x this many seconds of payload in the last this-many ms.
+   * Batch rows are kept at least this long (whatever `fingerprintTtlMs`), so the count is rebuilt
+   * exactly from them.
+   */
+  rateWindowMs: number
 }
 
 export const DEFAULT_CONFIG: ShardConfig = {
@@ -147,6 +154,7 @@ export const DEFAULT_CONFIG: ShardConfig = {
   maxRegistrations: 4,
   registerAlertMs: 60_000,
   reservationTtlMs: 5_000,
+  rateWindowMs: 10_000,
 }
 
 /**
@@ -192,6 +200,7 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   maxRegistrations: 'positive',
   registerAlertMs: 'nonNegative',
   reservationTtlMs: 'nonNegative',
+  rateWindowMs: 'positive',
 }
 
 /** Why `value` may not be the configuration field `key`, or null when it may (`CONFIG_RULES`). */
@@ -210,6 +219,9 @@ export function configFault(key: string, value: unknown): string | null {
  * it was given may have written one: `NaN` is stored as `null`). Fields this release does not know
  * are carried as they are, so a rollback does not drop what a later release stored.
  */
+/** A `bytesPerSecond` the shard enforces (D85): a positive safe integer. */
+const validRate = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1
+
 function storedConfig(stored: unknown): ShardConfig {
   const cfg: Record<string, unknown> = { ...DEFAULT_CONFIG, ...(typeof stored === 'object' && stored !== null && !Array.isArray(stored) ? stored : {}) }
   for (const k of Object.keys(CONFIG_RULES) as (keyof ShardConfig)[]) if (configFault(k, cfg[k]) !== null) cfg[k] = DEFAULT_CONFIG[k]
@@ -595,6 +607,21 @@ export interface ShardStats {
   /** Grants alive now, and the bytes they hold. */
   reservations?: number
   reservedBytes?: number
+  /** Appends and `reserve` calls refused for the tenant's ingest byte rate (D85; added 2026-12-05). */
+  refusedRate?: number
+}
+
+/**
+ * A tenant's stored bytes in the rate window (D85), oldest first: a cache of its `batch` rows'
+ * `at` and `bytes`, built from them on first use after `load` and kept by `commitGroup`.
+ */
+interface RateWindow {
+  at: number[]
+  bytes: number[]
+  /** Entries before this have left the window. */
+  head: number
+  /** Bytes of the entries from `head` on. */
+  sum: number
 }
 
 /**
@@ -655,9 +682,11 @@ export class Shard extends DurableObject<ShardEnv> {
   private groupTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight = 0
   private pendingBytes = 0
-  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0 }
+  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0, refusedRate: 0 }
   /** Grants of `reserve` by token (D77; memory only, a hint about room, never a source of truth). */
   private grants = new Map<string, Grant>()
+  /** Per tenant, the bytes it stored in the rate window (D85): a cache of `batch` rows, cleared by `load`. */
+  private rates = new Map<string, RateWindow>()
   private grantedBytes = 0
   /** Sum of the live grants' `load`; each live grant also counts as one append in flight (`grants.size`). */
   private grantedLoad = 0
@@ -698,6 +727,8 @@ export class Shard extends DurableObject<ShardEnv> {
     this.streams.clear()
     this.totalBytes = 0
     this.fingerprintsFrom.clear()
+    // Rebuilt from the batch rows when next asked (`rateWindow`).
+    this.rates.clear()
     for (const r of sql.exec(`SELECT * FROM stream`).toArray()) {
       const tenant = r.tenant as string
       const agg = sql
@@ -943,6 +974,68 @@ export class Shard extends DurableObject<ShardEnv> {
    * refusal (`invalid`, an unreadable series window, `series_limit`) has passed, so an append
    * refused there gives up nothing either (re-check of D82, N-2).
    */
+  /**
+   * `tenant`'s bytes in the rate window at `now` (D85): from its `batch` rows the first time after
+   * `load` (a row keeps `at` and `bytes` at least `rateWindowMs`, see `alarm`), then kept by
+   * `commitGroup`. Every statement names the tenant.
+   */
+  private rateWindow(tenant: string, now: number): RateWindow {
+    const span = this.cfg.rateWindowMs
+    let w = this.rates.get(tenant)
+    if (!w) {
+      w = { at: [], bytes: [], head: 0, sum: 0 }
+      for (const r of this.ctx.storage.sql.exec(`SELECT at, bytes FROM batch WHERE tenant = ? AND at > ? ORDER BY seq`, tenant, now - span)) {
+        w.at.push(r.at as number)
+        w.bytes.push(r.bytes as number)
+        w.sum += r.bytes as number
+      }
+      this.rates.set(tenant, w)
+    }
+    while (w.head < w.at.length && w.at[w.head]! + span <= now) {
+      w.sum -= w.bytes[w.head]!
+      w.head++
+    }
+    if (w.head > 1024 && w.head * 2 > w.at.length) {
+      w.at = w.at.slice(w.head)
+      w.bytes = w.bytes.slice(w.head)
+      w.head = 0
+    }
+    return w
+  }
+
+  /**
+   * Null, or the refusal of `bytes` more for `tenant` under its ingest byte rate (D85;
+   * contracts/BATCH.md "Ingest byte rate"): what it stored in the window, what waits in the open
+   * group and what `reserve` granted it, against `bytesPerSecond` x the window. Bytes over the
+   * allowance by themselves are admitted into an empty window. No await.
+   */
+  private rateRefusal(tenant: string, bytes: number, bytesPerSecond: number | undefined, now: number): (AppendResult & { status: 'backpressure' }) | null {
+    if (bytesPerSecond === undefined) return null
+    const span = this.cfg.rateWindowMs
+    const allowance = (bytesPerSecond * span) / 1000
+    const w = this.rateWindow(tenant, now)
+    let waiting = 0
+    for (const p of this.group) if (p.req.tenant === tenant) waiting += p.bytes
+    const used = w.sum + waiting + this.grantedTo(tenant)
+    if (used === 0 || used + bytes <= allowance) return null
+    // When enough stored bytes have aged out; bytes that cannot fit at all wait for the window to empty.
+    let at = now + span
+    if (w.head < w.at.length) at = w.at[w.at.length - 1]! + span
+    if (bytes <= allowance) {
+      const need = used + bytes - allowance
+      let freed = 0
+      for (let i = w.head; i < w.at.length; i++) {
+        freed += w.bytes[i]!
+        if (freed >= need) {
+          at = w.at[i]! + span
+          break
+        }
+      }
+    }
+    this.counters.refusedRate++
+    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(at - now)) }
+  }
+
   private roomRefusal(tenant: string, known: Stream | undefined, bytes: number, first = bytes, whole = false, probe = false): (AppendResult & { status: 'backpressure' }) | null {
     const plan = this.roomPlan(tenant, known, bytes, first, whole)
     if ('refusal' in plan) return plan.refusal
@@ -1069,6 +1162,7 @@ export class Shard extends DurableObject<ShardEnv> {
     for (const b of req.batches) {
       if (typeof b?.fingerprint !== 'string' || !Number.isSafeInteger(b.bytes) || b.bytes < 0) throw new Error('shard: reserve: each batch needs a fingerprint and a byte count')
     }
+    if (req.bytesPerSecond !== undefined && !validRate(req.bytesPerSecond)) throw new Error('shard: reserve: bytesPerSecond must be a positive safe integer')
     const now = Date.now()
     this.sweepGrants(now)
     const known = this.streams.get(req.tenant)
@@ -1106,6 +1200,12 @@ export class Shard extends DurableObject<ShardEnv> {
       this.counters.refusedOverload++
       this.counters.refusedReserve++
       return this.overloadRefusal()
+    }
+    // The tenant's ingest byte rate (D85), for the batches together; before room, so a rate refusal reclaims nothing.
+    const rate = this.rateRefusal(req.tenant, bytes, req.bytesPerSecond, now)
+    if (rate) {
+      this.counters.refusedReserve++
+      return rate
     }
     const room = this.roomRefusal(req.tenant, known, bytes, first, true, req.hold === false)
     if (room) {
@@ -1186,6 +1286,7 @@ export class Shard extends DurableObject<ShardEnv> {
 
     // Checked before anything else about the payload, and before a stream is created for it.
     if (bytes > this.cfg.maxBatchBytes) return { status: 'too_large', maxBytes: this.cfg.maxBatchBytes }
+    if (req.bytesPerSecond !== undefined && !validRate(req.bytesPerSecond)) return { status: 'invalid', reason: 'bytesPerSecond must be a positive safe integer' }
 
     // Registration before writes (D61). Before any quota, metering or group, and with no await:
     // a refused append is stored nowhere, counted nowhere, and waits for nothing (D37's bound
@@ -1202,6 +1303,9 @@ export class Shard extends DurableObject<ShardEnv> {
     // reclaim would give up for it is given up only once every refusal below has passed (N-2).
     let through: Map<string, number> | null = null
     if (!granted) {
+      // The tenant's ingest byte rate (D85). A grant was checked against it at `reserve`.
+      const rate = this.rateRefusal(req.tenant, bytes, req.bytesPerSecond, now)
+      if (rate) return rate
       const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)
       if ('refusal' in plan) return plan.refusal
       through = plan.through
@@ -1321,6 +1425,16 @@ export class Shard extends DurableObject<ShardEnv> {
       }
       return
     }
+    // The rate windows (D85) learn the bytes just stored, before any await (a window not built yet reads them from the rows).
+    group.forEach((p, i) => {
+      const r = results[i]!
+      if (r.status !== 'ok' || r.duplicate) return
+      const w = this.rates.get(p.req.tenant)
+      if (!w) return
+      w.at.push(p.now)
+      w.bytes.push(p.bytes)
+      w.sum += p.bytes
+    })
     this.counters.groups++
     this.counters.committed += group.length
     this.counters.maxGroup = Math.max(this.counters.maxGroup, group.length)
@@ -1873,7 +1987,7 @@ export class Shard extends DurableObject<ShardEnv> {
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
     if (!this.marked && this.env.CONFIG && this.anyPending()) due = Math.min(due, Date.now() + this.cfg.notifyRetryMs)
-    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + this.cfg.fingerprintTtlMs)
+    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + Math.max(this.cfg.fingerprintTtlMs, this.cfg.rateWindowMs))
     // A registration's next call (or the deadline of one in flight): the same one alarm (D61).
     for (const r of this.regs.values()) due = Math.min(due, r.at)
     const current = await this.ctx.storage.getAlarm()
@@ -1933,8 +2047,10 @@ export class Shard extends DurableObject<ShardEnv> {
       if (hi !== null) this.discardThrough(tenant, s, hi)
       // 3. Forget fingerprints of discarded batches once clients can no longer be retrying
       //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12).
-      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {
-        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)
+      //    A row is also kept through the rate window, from which the tenant's rate is rebuilt (D85).
+      const keep = Math.max(this.cfg.fingerprintTtlMs, this.cfg.rateWindowMs)
+      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + keep <= now) {
+        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, keep, now)
         const left = sql.exec(`SELECT MIN(at) AS at FROM batch WHERE tenant = ? AND payload IS NULL`, tenant).one().at as number | null
         if (left === null) this.fingerprintsFrom.delete(tenant)
         else this.fingerprintsFrom.set(tenant, left)
