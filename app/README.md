@@ -328,8 +328,8 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
-All on 2026-12-04, on this branch, in this shared machine's scratch worktree (4 cores; every run
-under the machine lock unless said):
+All on 2026-12-04, on this branch, in this shared machine's scratch worktree (4 cores; the suites,
+the contract and real-stack runs, the mutants and the speed runs under the machine lock):
 
 | Command | Result |
 |---|---|
