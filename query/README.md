@@ -628,8 +628,8 @@ the window only when an id waits after it, pass 3 the bound only when a trace wa
 under `maxFetchBytes` with the tail and `maxFiles`, each fetched, handed over and let go; a file
 larger than a wave goes over a few row groups at a time with its footer (`split`;
 `SignalFilePlan.groups`/`.foot`). Every pass together is bounded by `maxQueryFetchBytes` and
-`maxQueryFiles` before a fetch; the session's `maxDecodedBytes` is reserved from the isolate's
-budget for its life. `X-Viz-Index-Waves` counts the waves. The `trace_index` files are let go once
+`maxQueryFiles` before a fetch (every hand-over's footer counted, review of D81 m-4); the session
+reserves from the isolate's budget what it holds, growing as each wave reports its peak (review M-2). `X-Viz-Index-Waves` counts the waves. The `trace_index` files are let go once
 the extent is known (read at once too), so the span round counts only the span files and the tail.
 Measured here (`cargo test --release d81_measure_search -- --ignored --nocapture`; native, bytes
 exact): a one-minute search over 4 h of single-span traces at 700,000 an hour, window ending now:
@@ -644,6 +644,24 @@ bytes of filters, 89 row groups ruled out (S10: refused). A 2 s or 10 s search r
 in 22.5–29.7 MB of compacted `spans` files (row groups cut by service, few prune by time). With
 `maxFetchBytes` 32 MiB for the tenant both answered (6.6–9.8 s, WASM 75 MB). Logs: block C answers
 beside block D. Grafana 12.3: trace by ID (with protobuf, below), search, metrics and Loki render.
+
+**The span round in waves** (D81 7., ABI 11; `spansInWaves` in `src/signals.ts`): when the span
+files of the found traces' pieces do not fit `maxFetchBytes` with the tail (or `maxFiles`), a search
+or whole-trace metrics query hands them to an engine span session a wave at a time (a compacted file
+a few row groups at a time with its footer; a `spans` plan now names `groups` and `foot`), the tail
+last at the end; the answer is the at-once call's. Bounded before a fetch by `maxQueryFetchBytes` and
+`maxQueryFiles`; `maxSpans` and `maxDecodedBytes` bound what the session holds. `X-Viz-Span-Waves`
+counts the waves. Sessions between waves (both kinds) are protected: the coordinator resets its
+engine only when none is open, a lost session is 503 `Retry-After: 1`, and limits above the isolate's
+48 MiB are refused 422 when read (review of D81 M-1, M-2). Bloom reads are joined past 120 a table
+(`coalesceReads`; `X-Viz-Bloom-Unprobed` counts tables left unprobed). Tempo tag names and unfiltered
+tag values hold a set id a span (ABI 12).
+
+**S17 rerun at the default limits (2026-12-05, 828,200 single-span traces):** 2 s and 10 s searches
+**200** in 5.2–9.5 s (6 `trace_index` waves, 2 span waves, 88–100 MB, WASM 50.8–69.9 MiB), the same
+traces as at once under a raised cap; trace by ID 200 in 0.34–1.3 s (71 groups ruled out, 1.83 MB);
+Tempo tags and tag values over rich spans 200. Still refused: the last hour (`max_decoded_bytes`)
+and span-local `rate()` over 10 s (17.7 MB of span files, not read in waves).
 
 **Trace by ID as protobuf** (D81 6., `src/otlpproto.ts`): with `Accept: application/protobuf` the
 answer is protobuf (v1: field 1 repeating OTLP `ResourceSpans`; v2: that message in field 1),
@@ -668,9 +686,9 @@ cache of its own (`--fsModuleCachePath`), at most two workers, one heavy job at 
 | Suite | Command | Result |
 |---|---|---|
 | query | `npx tsc --noEmit` | clean |
-| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 189 of 189, 21 files (2026-12-05 02:10, the branch head's tests) |
-| query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 33 of 33 (2026-12-04 23:53, before the waves' and protobuf tests were added) |
-| engine/wasm-query | `cargo test -j 2 --release --lib` | 32 passed, 2 ignored (the two `d81_measure` runs) |
+| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 201 of 201, 21 files (2026-12-05 04:55, after the review's fixes and ABI 12; 189 of 189 at 02:10 before them) |
+| query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts`, `review-r2.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 62 of 62 (2026-12-05 05:04, every test of the branch head, the waves' and the review's included; 33 of 33 on 2026-12-04) |
+| engine/wasm-query | `cargo test -j 2 --release --lib` | 38 passed, 2 ignored (the two `d81_measure` runs), 2026-12-05 06:10 with ABI 12 |
 | engine/storage | `cargo test -j 2 --release --test otel --test sigmerge` | 19 and 10 passed (2026-11-28, unchanged since) |
 | engine/traceql, engine/logql | not rerun: unchanged against `main` (`git diff origin/main -- engine/traceql engine/logql engine/query engine/wasm` is empty) | as main's |
 
@@ -705,25 +723,53 @@ suite named run against it; restored by deleting the copy):
 | B3 a zero int left out | `otlpproto.ts` | survived; caught by "values at their defaults", written for it |
 | P1 bloom bytes not checked before they are fetched | `probed` | "max_fetch_bytes under the bloom filters themselves" (over units this release wrote; on the seeds the `trace_index` filters fit the old test's cap, so it failed on the unmutated source and was moved) |
 | P2 the `trace_index` probe ignored; P5 the `spans` probe ignored | `traceRounds` | survived on the seeds (each table's probe alone still read fewer bytes than none, which is all the seeds' test asked); caught by "reads only the unit that holds the trace, from both tables", written for them |
-| P3 certain rows are every row | `Round.certain` | `max_spans and max_log_rows` (earlier run only: not rerun in the final one, which the time box ended before it) |
-| **P4 a search not cut to the ranges** | `traceSearch` | **survives**: the answer is the same by design, and the ranges are the found traces' units' fragment ranges, so in a world where every span file is one flush unit no span outside them is in a file the span round reads; a span added to a found trace's unit outside its pieces is held with the ranges too (tried: 6 spans decoded, not 5). The engine side is caught (R5, whose files hold several units' ranges); S17's compacted files are where it matters |
+| P3 certain rows are every row | `Round.certain` | `max_spans and max_log_rows` (rerun by the D81 review with a fresh cache: caught) |
+| P4 a search not cut to the ranges | `traceSearch` | `review-r2.test.ts` "R2-M3 … one long trace" (422 `max_spans` at 450 instead of 200), found by the D81 review (m-1). This table first called P4 a survivor, from a run against `signals.test.ts` alone and a wrong argument: the ranges are the found traces' pieces, not their units, so a unit's other traces outside them are passed over |
 
-The TypeScript mutants above are from a final run against the branch head's tests (35 in
-`signals.test.ts`; all but P3), one mutant at a time, each with a fresh module cache of its own and the machine
+The TypeScript mutants above are from a final run against `signals.test.ts` alone (35 tests; all but
+P3), which is how P4 was wrongly reported as a survivor; the review's fixes' mutants (below) ran
+against every query suite. Each ran one mutant at a time, each with a fresh module cache of its own and the machine
 lock taken for that run alone. Earlier runs, which shaped the tests ("survived; caught by … written
 for it"), shared one module cache across mutants, which can serve a previous mutant's code, and
 once ran with a test failing on the unmutated source; they are not counted. The Rust mutants are
 rebuilt by cargo for each mutant (no such cache).
+
+**Review of D81: fixes (2026-12-05).** Mutants of the fixes, ABI 11 and ABI 12, each applied to a
+scratch copy of the tree, run against **every query suite** (TypeScript: 21 files, 201 or 202 tests)
+or the crate's lib tests (Rust), one at a time, each with a fresh module cache and the machine lock
+for that run alone, restored after:
+
+| Mutant | Where | Caught by |
+|---|---|---|
+| R1 the reset ignores open sessions | `index.ts` | "another request ending … during a wave" (both rounds) |
+| R2 a lost session is a 500 | `index.ts` | "a session lost all the same … 503, Retry-After" |
+| R3 a wave's room ignores what the session holds | `spansInWaves` | "a wave that cannot fit beside what its own session holds … 422" |
+| R4 the session reserves `maxDecodedBytes` up front | `extentInWaves` | "the reviewer's reproductions" (M-2) |
+| R5 unservable limits not refused | `config.ts` | "limits no isolate can serve are refused when they are read" (and a split test) |
+| R6 the span round never in waves | `traceRounds` | `max_files`, the span-waves tests, "a session lost" |
+| R7 span waves handed over newest first | `spansInWaves` | survived every suite (no test world re-sent a span across flush units); caught by "a span re-sent in a later flush unit wins across waves", written for it |
+| **R8 a span part larger than the room goes anyway** | `spansInWaves` pre-check | **survives**: `waves()` refuses the same part 422 (`sessionTooBig`) as it comes, so only the message and whether earlier waves were fetched differ; a test at `maxFetchBytes` below the largest span file still answered (the span round's sparse parts are smaller than files), and no test world makes one row group with its footer larger than the cap |
+| R9 bloom reads never capped; R10 the largest gaps joined first | `probed`, `coalesceReads` | "past the cap on bloom range reads …" and the `coalesceReads` unit test |
+| **R11 the pre-fetch total counts a split file's footer once** | `extentInWaves` | **survives**: the running total checked as waves go still refuses, after some waves; no test world writes a `trace_index` file split into parts (m-2) |
+| R12 `q=0` still asks for protobuf; R13 no `Vary: Accept` | `otlpproto.ts`, `index.ts` | "JSON without the header, and with another Accept" |
+| X1 (Rust) a wave's span files added newest first | `do_tq_spans_add` | `review_d81_search_and_metrics_with_span_files_in_waves_answer_as_at_once` |
+| X2 (Rust) bloom ranges never joined | `do_tq_file_plan` | `review_d81_bloom_ranges_less_than_the_gap_apart_are_joined_and_still_probe` |
+| X3 (Rust) tag sets: the first copy of a span wins | `latest_sets` | survived (the seeded worlds' names are the same either way); caught by `abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy`, written for it |
+| X4 (Rust) a span not let go as it is reduced | `latest_sets` | `abi12_tag_names_and_values_over_rich_spans_answer_where_the_spans_do_not_fit` |
+| X6 (Rust) a superseded copy's set counts | `latest_sets` | `abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy` |
+| **X5 (Rust) a distinct set not charged; X7 items kept while their set is still charged** | `latest_sets` | **survive**: they change only what is charged, not what is held; the tests' peaks (allocations measured against the budget plus 8 MiB slack) do not reach the slack with sets of tag names. The double hold the charges exist to bound (the first version cloned the sets) was caught by `r2_m2`'s peak checks |
 
 **Measurements**: `cargo test --release d81_measure -- --ignored --nocapture` in
 `engine/wasm-query` (trace by ID over an hour, search extent in waves); results above.
 
 ### What remains before the flag
 
-0. ~~**D81 on Cloudflare**~~: S17 ran (2026-12-04, above and `spikes/s17-signals-volume/README.md`).
-   Open from it: **the span round in waves** (or `spans` cut by time at compaction): a short search
-   at single-span volume, and span-local TraceQL metrics over busy minutes, are refused by the span
-   files they touch (22.5–29.7 MB). The owner decides whether the flag may go on with that ceiling.
+0. ~~**D81 on Cloudflare**~~: S17 ran (2026-12-04), then again at the default limits after the
+   review of D81 (2026-12-05; above and `spikes/s17-signals-volume/README.md`): short searches, trace
+   by ID and tags answer at single-span volume. Open: span-local TraceQL metrics over busy minutes
+   (`rate()` over 10 s: 17.7 MB of span files, read at once); a search over the last hour
+   (`max_decoded_bytes`); tag values with a filter over rich spans; a re-review of the fixes and of
+   ABI 11 and 12. The owner decides whether the flag may go on with those ceilings.
 
 1. ~~A narrow re-check of R2-M1 to R2-M4(a)~~: done 2026-11-26, D62 approved
    (`design/reviews/signals-end-to-end-r3.md`: 0 blockers, 0 majors, 4 minors, all corrections to
@@ -1331,9 +1377,10 @@ were run again (the reads around them changed), 53, 86 and 96 name the new signa
   `maxDuration`), Tempo's `q` and span pruning on trace by ID, protobuf for any path but trace by ID,
   exemplars, Loki's `interval`, live tail, volume, patterns and the index stats endpoints; the
   plan-only endpoint for these queries; cost headers specific to them beyond `X-Viz-Scan-Rows`
-  and `X-Viz-Rows-Decoded`. The trace-by-ID protobuf is read back by edge's OTLP decoder (another
-  reader) and rendered by Grafana; the JSON is compared with an answer written independently from
-  the decoded batches, not decoded by an OTLP implementation. S17 ran D81 on Cloudflare (above).
+  and `X-Viz-Rows-Decoded`. The trace-by-ID protobuf is read back by edge's OTLP decoder in the tests
+  (viz's own code, so not an independent reader); the independent checks are the D81 review's
+  (`opentelemetry-proto`'s Python classes decoded 49 of 49 bodies equal to the JSON,
+  `design/reviews/d81-signals-read.md`) and Grafana 12.3 rendering it on S17. S17 ran D81 on Cloudflare (above).
 
 - **Split execution, what is left.** Queries that do not decompose (`quantile` or
   `absent` over raw series, binary operators between vectors below an aggregation,
