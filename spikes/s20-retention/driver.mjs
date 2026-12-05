@@ -11,7 +11,7 @@
 //   node driver.mjs retention '<json>' [--confirm] [--dry-run]   PUT /api/v1/control/settings/retention
 //   node driver.mjs r2list [--prefix P]        objects in the stage's bucket (REST listing)
 //   node driver.mjs r2put <key> <text>         write one object (the orphans)
-//   node driver.mjs fetch <out dir>            local copy of the Iceberg metadata and the tenant's data files
+//   node driver.mjs fetch <out dir>            local copy of the Iceberg metadata and every stage tenant's data files
 //
 // Keys: STATE/keys/admin.key (control) and STATE/keys/rw.key (write and read), from
 // deploy/bootstrap.mjs --key-file / --smoke-key-file, mode 0600; never printed. Results go to
@@ -192,7 +192,7 @@ async function r2put(k, text) {
 }
 
 async function fetchCopy(outDir) {
-  const keys = (await list()).map((o) => o.key).filter((k) => k.startsWith('cell-0/iceberg/') || k.includes(`/tenant=${TENANT}/`))
+  const keys = (await list()).map((o) => o.key).filter((k) => k.startsWith('cell-0/iceberg/') || k.includes(`/tenant=${STAGE}-`))
   for (const k of keys) {
     const res = await cfm.cf('GET', `/r2/buckets/${BUCKET}/objects/${encodeURIComponent(k)}`, undefined, { raw: true })
     if (!res.ok) throw new Error(`GET ${k}: ${res.status}`)
