@@ -90,6 +90,8 @@ describe('reclaim of recorded payloads (D82)', () => {
     // Without D82: 900 + 600 > 1000 and 600 is over a's fair share of two: refused (scope shard).
     expect(await append(s, 'a', 600)).toMatchObject({ status: 'ok' })
     expect(await s.describe('b')).toMatchObject({ retainedBytes: 0, discardedThrough: 3, bufferedBytes: 0 })
+    // The shard's own total went down with them (mutant X13).
+    expect(await s.describe('a')).toMatchObject({ bufferedBytes: 600, totalBytes: 600 })
     // What is left is judged as before: unrecorded rows over the budget are refused.
     expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'shard' })
