@@ -40,8 +40,8 @@ of them are put to me for a ruling.
 | **Monitors** | **Approve** | M-B2 resolved at every width from 320 to 1500 px and at 200% zoom; M-B1 resolved (author 66 and 57, mine 60, against 100). No blocker, no major; minors below |
 
 Approval of dashboards depends on my ruling for `jumpPaint` (next section). Had I ruled for
-`jumpGap`, dashboards would be **rejected** on D-B3 at the phone layout (four of four sessions over,
-pooled 111 by the author's three); what would meet it is given below.
+`jumpGap`, dashboards would be **rejected** on D-B3 at the phone layout (five of five sessions over,
+101 to 127; pooled 111 by the author's three); what would meet it is given below.
 
 ## Ruling: which measure decides D-B3 (asked of me)
 
@@ -65,10 +65,10 @@ Why:
    *first* Element Timing entry of the chart's text after the jump. That would flatter the row if the
    legend painted a frame before the plot, or if some text had painted before the jump. My scratch copy
    of the harness (`measure-rv5.cjs`: the plot's labels marked apart from the legend cells, and the
-   first, last and plot-only entries kept) shows, in 40 of 40 runs: every entry of the chart (40 text
-   elements on the desktop, 18 on the phone; 13 and 9 of them the plot's labels) has the same
+   first, last and plot-only entries kept) shows, in 80 of 80 runs (two sessions, both layouts): every entry of the chart (40 text
+   elements on the desktop, 18 or 19 on the phone; 13 and 9 or 10 of them the plot's labels) has the same
    `renderTime`, so first = last = plot; no entry precedes the jump; the chart was drawn in the jump's
-   task in every run (`jumpDeferred` 0 of 20), and no other answered chart was in view without a plot
+   task in every run (`jumpDeferred` 0 in every session), and no other answered chart was in view without a plot
    (`jumpInView` 0). The frame Element Timing reports is the frame that shows the whole chart. In some
    runs it is up to 19 ms *later* than `jumpGap` (the author's S2 to S4: `jumpGap − jumpPaint` from
    −19 to +180 ms): the presentation follows the main thread's part of the frame, which is what a paint
@@ -84,18 +84,18 @@ Why:
 
 **The row by `jumpPaint`, under SR.** p75 ms (runs over 100 of 20).
 
-| Layout | S2 (author) | S3 (author) | S4 (author) | R1 (mine, 04:33) | R2 (mine, R2_TIME) | By SR |
+| Layout | S2 (author) | S3 (author) | S4 (author) | R1 (mine, 04:33) | R2 (mine, 05:09) | By SR |
 |---|---|---|---|---|---|---|
-| desktop | 59 (4) | 72 (5) | **110** (6) | 61 (2) | R2_DP | **Met**: S2 and S3 agree, which decides it (SR 3); S4 is reported and does not reopen it. Mine agree with S2 and S3. Pooled S2 to S4, 97 (my count, `ceil(0.75 n) − 1`; the author prints 99) |
-| phone | 52 (0) | 69 (3) | 47 (0) | 31 (0) | R2_PP | **Met** in every session |
+| desktop | 59 (4) | 72 (5) | **110** (6) | 61 (2) | 70 (5) | **Met**: S2 and S3 agree, which decides it (SR 3); S4 is reported and does not reopen it. Both of mine agree with S2 and S3. Pooled S2 to S4, 97 (my count, `ceil(0.75 n) − 1`; the author prints 99) |
+| phone | 52 (0) | 69 (3) | 47 (0) | 31 (0) | 53 (0) | **Met** in every session |
 
 The desktop row is bimodal (author's sessions: 13 to 16 runs at 37 to 72 ms, then 4 to 7 at 97 to
 148 ms; mine the same shape), and its 75th percentile falls at the seam. It is met, by the rule; it
 is not comfortably met. A real device can put it either side.
 
-**If `jumpGap` were the measure** (it is not): S2 104, S3 100, S4 98, R1 94, R2 R2_DG (desktop: S2 and
-S3 disagree, S4 third, pooled 102: not met by the author's three; my two read under 100); phone S2 106,
-S3 111, S4 108, R1 101, R2 R2_PG: **not met**. What would meet it is not a faster frame but a
+**If `jumpGap` were the measure** (it is not): desktop S2 104, S3 100, S4 98, R1 94, R2 109 (S2 and S3
+disagree, S4 third, pooled 102: not met); phone S2 106, S3 111, S4 108, R1 101, R2 127: **not met** in
+any session. What would meet it is not a faster frame but a
 quieter queue behind it: draw a chart that is near but not in view at a priority below rendering and
 input (after the next frame, one chart per task, for instance `scheduler.postTask` with background
 priority, or a yield before each such draw), so the frame's own posted task, and any tap, run before
@@ -161,11 +161,11 @@ assignment cannot be made independent of answer order without delaying a panel's
 
 | Finding | State | What I saw (running view at `4b9b926`) | Image |
 |---|---|---|---|
-| D-B3 a panel jumped to during the load is empty for 200 to 460 ms | **Resolved** (by `jumpPaint`, ruled above) | Desktop p75 59 to 110 by session, mine 61 and R2_DP; phone 47 to 69, mine 31 and R2_PP; three to four times quicker than round 3 in every pair. The jumped-to chart is drawn in the task its answer arrives (20 of 20 runs) and painted whole in the jump's frame. No screenshot can show the gap; the runs are in my scratch records and summarised here | (timings) |
+| D-B3 a panel jumped to during the load is empty for 200 to 460 ms | **Resolved** (by `jumpPaint`, ruled above) | Desktop p75 59 to 110 by session, mine 61 and 70; phone 47 to 69, mine 31 and 53; three to four times quicker than round 3 in every pair. The jumped-to chart is drawn in the task its answer arrives (every run of both my sessions) and painted whole in the jump's frame. No screenshot can show the gap; the runs are in my scratch records and summarised here | (timings) |
 | D-M3 a panel's largest series can start in Other | **Resolved** | "Memory by pod" colours its eight largest on first draw, in normal and reversed answer order; no note, no "Colour the eight largest" | `D-M4-pods-normal-order-1500-light.png`, `D-M4-pods-cpu-answer-late-1500-light.png` |
 | n-d1 meta mid-head | **Resolved** | "every 30 s · updated just now" ends at each panel's right edge, the stats and every panel at 400 px | `D-full-top-1500-light.png`, `D-full-top-400-coarse-dark.png` |
 | n-d2 heatmap words | **Half** (as the author says) | "12 buckets" fixed; "5ms", "/s" left | author `13-dashboard-text-*` |
-| n-d3 text words differ | **Resolved** | "Revision 1, changed 24 Nov 16:12 by Dana." | author `13-dashboard-text-light-1440.png` |
+| n-d3 text words differ | **Resolved** | Pod capacity's text: "Revision 1, changed 2 Nov 08:01 by Lee.", the page's words | author `13-dashboard-text-light-1440.png` |
 | n-d4 note one line low | **Not fixed** (left) | | |
 | d2, d4 (round 3) | Not fixed (the system's) | | |
 
@@ -215,10 +215,10 @@ dashboard's colour map is assigned in the order the panels' answers arrive.**
   chart on arrival ties it to answer order directly.
 - Images: `D-M4-pods-normal-order-1500-light.png`, `D-M4-pods-cpu-answer-late-1500-light.png`.
 - Smallest change (the author picks one, and the amendment's text says which):
-  (a) **page order for the map, not draw order**: a panel's first draw may use a dashboard slot only
-  once every panel above it of the same group has answered or failed; until then it seeds from its own
-  rank into slots no panel above could claim. This can hold a panel's first paint behind an earlier
-  panel's answer, so measure "receives a result" after it; or
+  (a) **page order for the map, not draw order**: hold a panel's first draw (its place stays
+  reserved) until every panel above it of the same group has answered or failed, so the map is always
+  written in page order. This can hold a panel's first paint behind an earlier panel's answer, so
+  measure "receives a result" after it; or
   (b) **re-seed what nobody has seen**: a panel lower on the page that answers first and is off screen
   is drawn with provisional slots, and re-seeded in page order once the panels above it of the same
   group have answered, before it is first painted on screen (a chart no one has seen may change colour
@@ -254,14 +254,14 @@ My sessions: one build (`4b9b926`, no anchor: these give absolute figures, no pa
 |---|---|---|---|---|
 | R1 jump desktop / phone | 04:33 to 04:37 | `jumpPaint`, `jumpGap` | 1.05 to 1.90 | 312, 314 ms |
 | R1 monitors desktop | 04:43 to 04:45 | `firstPaintNet`, `viewChange` | 1.61 to 2.30 | 394 ms |
-| R2 jump desktop / phone | R2_WHEN | `jumpPaint`, `jumpGap` | R2_LOAD | R2_CAL |
+| R2 jump desktop / phone | 05:09 to 05:16 (waited 30 min after R1; then for the lock) | `jumpPaint`, `jumpGap` | 1.46 to 2.65 | 299, 342 ms |
 
 | Row (limit) | Layout | R1 p75 (median, worst; over 100) | R2 | Author |
 |---|---|---|---|---|
-| D-B3 `jumpPaint` (100) | desktop | 61 (46, 149; 2) | R2_DPF | S2 59, S3 72, S4 110 |
-| | phone | 31 (28, 78; 0) | R2_PPF | 52, 69, 47 |
-| D-B3 `jumpGap` (not the measure; reported) | desktop | 94 (81, 158; 4) | R2_DGF | 104, 100, 98 |
-| | phone | 101 (88, 154; 6) | R2_PGF | 106, 111, 108 |
+| D-B3 `jumpPaint` (100) | desktop | 61 (46, 149; 2) | 70 (48, 122; 5) | S2 59, S3 72, S4 110 |
+| | phone | 31 (28, 78; 0) | 53 (29, 82; 0) | 52, 69, 47 |
+| D-B3 `jumpGap` (not the measure; reported) | desktop | 94 (81, 158; 4) | 109 (92, 146; 7) | 104, 100, 98 |
+| | phone | 101 (88, 154; 6) | 127 (104, 166; 12) | 106, 111, 108 |
 | Monitors chart, `firstPaintNet` (100) | desktop | 60 (56, 102; 1) | | S3 66, S4 57 |
 | Monitors opens, `viewChange` (100) | desktop | 64 (64, 88; 0) | | 72, 56 |
 
@@ -291,7 +291,8 @@ Read after the findings above were formed.
 - Hit areas, coarse pointer: dashboards at 400 px (two scroll positions) and 1500 px, the monitors list
   and a monitor at 400 px and 1500 px: none under 44 px, none covered, except with the silence menu
   open (n-o8). One "Min" sort button read 43 x 45 at 1500 px once; probed pixel by pixel at the
-  window's centre it is 44 x 44, so it is not reported.
+  window's centre it is 44 x 44, so it is not reported (Explore's reads 43 wide the same way; out of
+  scope, and at the probe's 1 px resolution).
 - Keyboard through the silence menu (above). Not re-checked: the rest of the tab order (round 4).
 
 ## What I did not check
@@ -307,8 +308,10 @@ Read after the findings above were formed.
 
 ## Housekeeping
 
-- Written in the repository: this file and `rereview-r5-images/` (17 PNG files). No commit, no push,
-  no Cloudflare call.
+- Written in the repository: this file and `rereview-r5-images/` (17 PNG files, 824 KB). I made no
+  commit and no push, and no Cloudflare call. While I worked, another agent's snapshot committed my
+  draft of this file and the images as `274cd73` ("Work in progress: fifth design re-review … (draft)");
+  the file on disk is the final text, and differs from that commit.
 - My scratch copy (`git archive` of `4b9b926`), its build, the scratch harness copy and the records
   are in my scratch area. Every mock and preview I started was stopped by the scripts that started
   them; every browser job and the build ran under the machine lock, one at a time.
