@@ -131,7 +131,8 @@ export class Client extends DurableObject {
     switch (op.gen) {
       case 'traces':
       case 'tracesJson': {
-        const t = B.realisticTraces(rng(seed), nowNs)
+        // `params.t0Ms` (S18's closed-day run): request i ends its spans at t0 + i seconds.
+        const t = B.realisticTraces(rng(seed), p.t0Ms !== undefined ? t0Ns + BigInt(i) * 1_000_000_000n : nowNs)
         const first = t.resource_spans[0].scope_spans[0].spans[0]
         const info = { traceId: [...first.trace_id].map((x) => x.toString(16).padStart(2, '0')).join(''), startNs: String(first.start_time_unix_nano) }
         const json = op.gen === 'tracesJson'

@@ -171,6 +171,40 @@ minutes; its merges were open-hour level-1 merges, which are what S10's 8-merge 
 of what was stored (the suites check that; the D62 caps refuse trace queries at this volume anyway,
 S10); a multi-tenant load (fair share between tenants reclaiming each other's recorded payloads).
 
+## Second run: a closed-day compaction (review of D82, M-3; planned 2026-12-05, before deploying)
+
+The review found that the case D82 cites as fixed, S10's closed-day maintenance run killed at the
+30 s CPU limit, was never run (the first stage lived 30 minutes, inside one UTC day). This run makes
+a day close on a stage and reads the CPU of its closed-day merges against their modelled price.
+
+**How a day is made to close.** Spans are accepted up to 24 h back (`edge/src/limits.ts`). The stage
+is deployed with `MAINTENANCE={"compaction":{"closeAfterMs":108000000}}` on viz-s18-ingest (a day
+closes 30 h after it ends, so 2026-12-04 is open), spans are written with start times in three hours of
+2026-12-04 (20:10, 21:10 and 22:10 UTC, about 100 requests of 8,200 spans each), and the open-day
+level-1 merges run as they would on a live day. Then the stage is deployed again without the variable
+(the default, a day closes 2 h after it ends: 2026-12-04 is closed), one more request is written to
+that day so a flush asks for maintenance, and the closed-day merges (level 1 to level 2, per hour)
+run. Read: every maintenance invocation's CPU (tail and analytics), `exceededResources`, and its log
+line, which now carries the input bytes and rows of every merge that ran (conflicts included) and the
+levels written.
+
+**From where.** This worktree at the commit that adds this section (D82 with the review's fixes to the
+shard, flush and the batch's CPU accounting); main's prebuilt engines as before (`engine/` unchanged).
+`deploy/deploy.sh --stage s18` (`VIZ_SKIP_NPM_CI=1`, `VIZ_WASM_PREBUILT=1`, `VIZ_STAGE_VARS`:
+viz-ingest `INGEST_SIGNALS=traces,logs` and the `MAINTENANCE` above). The load Worker as before
+(`SPIKE_STAGE=s18`), whose `traces` generator now takes `params.t0Ms`.
+
+**Names, secrets, delete.** As the first run: only `viz-s18-*`, workers.dev only, tenant `s18-load`,
+keys generated into 0600 files in the scratch area and set on stdin, inventory before and after, and
+deleted with `driver.mjs load-down` and `resources.mjs destroy --stage s18` when the reading is done.
+**Expiry:** `--expires` and the load Worker's deadline at most 3 hours after the deploy; the stage is
+deleted at the end of the run whatever happens.
+
+**Worst-case cost, modelled** (list prices, allowances ignored): the first run's bound, US$1.10, holds:
+about 310 requests of traces with retries (against 600 there), no queries, and the stage's flush and
+compaction (the closed day's merges re-read about 2.5 M spans once more: under 0.5 M CPU-ms). The
+first run's measured cost was US$0.068.
+
 ## Files
 
 | File | What it is |
