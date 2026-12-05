@@ -193,6 +193,28 @@ are added:
 
 The suite: 238 of 238 tests (25 files), `npx tsc --noEmit` clean.
 
+**After merging `origin/main` (D89, `861bd22`) into the keys branch** (2026-12-05, measured here). D89
+moved the maintenance request out of the drain (`maint.owed` in `tenant_meta`, set in the
+transaction that deletes the outbox row, sent by `sendOwed` after each drain step); D88's drain rules
+are unchanged around it. D89's mutants R1 to R7, applied by hand on the retention branch, are now in
+`scripts/mutants.mjs`. Run as above on a fresh `git archive` copy outside git, one mutant per lock
+job, each with its own module cache; the unmutated files passed first (`keys.test.ts` 20 of 20;
+`retention-apply.test.ts` and `settings.test.ts` 17 of 17).
+
+| Mutant | Tests run | Result |
+|---|---|---|
+| the 15 D88 mutants above | `keys.test.ts` | **15 of 15 killed**, "no per-drain bound…" by timeout at 120 s, as before |
+| `D89 R1`: the send back inside the drain, after the KV write | `retention-apply`, `settings` | killed (4) |
+| `D89 R2`: the published retention row owes nothing | same | killed (4) |
+| `D89 R3`: a failed send deletes the owed row | same | killed (2) |
+| `D89 R4`: the alarm ignores an owed request | same | killed (1) |
+| `D89 R5`: the record published without its revision | same | killed (6) |
+| `D89 R6`: the request sent without `retentionRevision` | same | killed (3) |
+| `D89 R7`: the owed revision is the latest, not the highest | same | **survived**, and equivalent: the outbox drains in `seq` order and a record's revision is assigned in the transaction that queues it, so the latest is the highest (as the retention branch found) |
+
+No workerd was left running. The suite on the merged head: **243 of 243** tests (26 files),
+`npx tsc --noEmit` clean.
+
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
 are KV expirations on the record, so edge needs no new field. A rotation issues a new
