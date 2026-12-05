@@ -46,6 +46,12 @@ const { chromium, APP, MOCK } = lib
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback }
 const PHONE = process.argv.includes('--phone')
+// --warm-press (fifth review, n-o7): the press on the monitor's name is sent from inside the list's warm-up task (src/charts/warm.ts):
+// the page's idle callback that draws the hidden chart is held, then run in a task that first asks this harness to press (an exposed
+// function: the press is sent while the task runs) and then draws. Each run records whether the press's pointerdown arrived inside
+// that task (warmInside), the task's length (warmTask) and the press's input delay (pressDelay: Event Timing's processingStart minus
+// startTime, the time it waited for the task). Budget row "Press": 50 ms.
+const WARM_PRESS = process.argv.includes('--warm-press')
 const RUNS = Number(arg('runs', '20'))
 const LABEL = arg('label', 'monitors')
 const LAYOUT = PHONE ? { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } }
@@ -61,8 +67,11 @@ function instrument() {
   const m = (window.__m = { shifts: [], events: [], arrived: [], marks: {}, press: null })
   try {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) m.shifts.push({ value: e.value, marked: e.hadRecentInput, t: e.startTime }) }).observe({ type: 'layout-shift', buffered: true })
-    new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.interactionId) m.events.push({ name: e.name, duration: e.duration, t: e.startTime }) }).observe({ type: 'event', durationThreshold: 16, buffered: true })
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.interactionId) m.events.push({ name: e.name, duration: e.duration, t: e.startTime, delay: e.processingStart - e.startTime }) }).observe({ type: 'event', durationThreshold: 16, buffered: true })
   } catch {}
+  // --warm-press: the warm-up's idle callback (the only one the page asks for with a 2 s timeout) is held until the harness runs it.
+  const realRic = window.requestIdleCallback
+  if (realRic && window.__warmPressMode) window.requestIdleCallback = function (cb, o) { if (o && o.timeout === 2000 && !m.warmHeld) { m.warmHeld = cb; return 0 } return realRic.call(window, cb, o) }
   const afterFrame = (fn) => requestAnimationFrame(() => { const ch = new MessageChannel(); ch.port1.onmessage = () => fn(performance.now()); ch.port2.postMessage(0) })
   // When the page's own read of a body ends: the page reads a range query's body as a stream (api/client.ts, queryRangeMatrix: a
   // reader over the body, until it says done), and every other answer with text(). The moment a reader of the page says done (this
@@ -118,6 +127,7 @@ async function run(browser, id, APP) {
   await hook('reset=1')
   const ctx = await browser.newContext({ ...LAYOUT, colorScheme: 'light' })
   const page = await ctx.newPage()
+  if (WARM_PRESS) await page.addInitScript(() => { window.__warmPressMode = true })
   await page.addInitScript(instrument)
   const cdp = await ctx.newCDPSession(page)
   await cdp.send('Network.enable')
@@ -133,7 +143,12 @@ async function run(browser, id, APP) {
     const sel = `[data-testid=open-${id}]`
     await page.evaluate((s) => { window.__m.phase = 'view'; window.__m.press = { selector: s, t: 0 } }, sel)
     const shiftsFrom = await page.evaluate(() => performance.now())
-    if (PHONE) await page.tap(sel)
+    if (WARM_PRESS) {
+      if (!(await page.evaluate(() => typeof window.__m.warmHeld === 'function'))) throw new Error('the warm-up was not held')
+      const b = await page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }, sel)
+      await page.exposeFunction('__warmPress', () => (PHONE ? page.touchscreen.tap(b.x, b.y) : page.mouse.click(b.x, b.y)))
+      await page.evaluate(() => setTimeout(() => { window.__warmPress(); const t0 = performance.now(); window.__m.warmHeld(); window.__m.warm = { start: t0, end: performance.now() } }, 0))
+    } else if (PHONE) await page.tap(sel)
     else await page.click(sel)
     await page.waitForFunction(() => window.__m.marks['view:settled'] > 0 && window.__m.marks['view:chart'] > 0, null, { timeout: 30000 })
     await page.waitForTimeout(600)
@@ -153,6 +168,12 @@ async function run(browser, id, APP) {
     r.firstPaintRead = v.read.length ? v.marks['view:chart'] - Math.max(...v.read.filter((t) => t <= v.marks['view:chart'])) : null
     r.firstPaintNet = await page.evaluate((mark) => { const e = performance.getEntriesByType('resource').filter((x) => /query_range$/.test(x.name) && x.responseEnd > 0 && x.responseEnd <= mark); return e.length ? mark - Math.max(...e.map((x) => x.responseEnd)) : null }, v.marks['view:chart'])
     r.viewInp = Math.max(0, ...v.events.filter((e) => e.t >= v.press.t - 50 && e.t <= v.press.t + 500).map((e) => e.duration))
+    if (WARM_PRESS) {
+      const down = v.events.filter((e) => ['pointerdown', 'mousedown', 'touchstart'].includes(e.name) && e.t >= v.press.t - 300 && e.t <= v.press.t + 50)
+      r.warmTask = v.warm ? v.warm.end - v.warm.start : null
+      r.warmInside = !!(v.warm && down.length && down[0].t >= v.warm.start && down[0].t <= v.warm.end)
+      r.pressDelay = Math.max(0, ...v.events.filter((e) => e.t >= v.press.t - 300 && e.t <= v.press.t + 500).map((e) => e.delay))
+    }
     const within = v.shifts.filter((s) => s.t >= shiftsFrom)
     r.cls = { all: within.reduce((a, s) => a + s.value, 0), unmarked: within.filter((s) => !s.marked).reduce((a, s) => a + s.value, 0) }
     // Acknowledge, at the top of the page.
@@ -195,6 +216,7 @@ async function main() {
       r.build = build
       r.pair = Math.floor(i / builds.length)
       runs.push(r)
+      if (WARM_PRESS) console.log(`run ${i + 1} ${build}: warm-up task ${r.warmTask?.toFixed(0)} ms, press inside it: ${r.warmInside}, press input delay ${r.pressDelay?.toFixed(0)}, viewChange ${r.viewChange?.toFixed(0)}, viewInp ${r.viewInp?.toFixed(0)}${r.void ? ` VOID ${r.error}` : ''}`)
       console.log(`run ${i + 1} ${build}: view ${r.viewChange?.toFixed(0)} chart ${r.firstPaint?.toFixed(0)} (read ${r.firstPaintRead?.toFixed(0)}, net ${r.firstPaintNet?.toFixed(0)}) ackBusy ${r.ackPressed?.toFixed(0)} ackShown ${r.ackShown?.toFixed(0)} cls ${r.cls?.all?.toFixed(4)} load ${r.load1.toFixed(2)}${r.void ? ` VOID ${r.error ?? 'pointer not coarse'}` : ''}`)
     }
   } finally {
