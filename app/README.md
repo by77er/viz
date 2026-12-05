@@ -320,7 +320,24 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
     puts focus back on "Delete this key…" (design review r3, R3-B1).
 - **A tenant whose admin keys all expire** (only one from before D84) is told so above the list,
   with the admin key that lasts longest and when it expires, and asked to make an admin key with no
-  expiry; the text form says it too (review d83-keys-r3, N3-2).
+  expiry; the text form says it too (review d83-keys-r3, N3-2). It is a `vz-banner` with a warn mark,
+  not a `vz-notice`: in the design system `vz-notice` is the failure notice, for an action that
+  failed, at the control that started it (`design-system/src/components.css`), and a standing
+  condition of the page is said in a banner (`design-system/project/README.md`, as for "Offline or
+  stalled"). The `kv: "refused"` alert in the secret dialog stays a `vz-notice`: it is the failure of
+  the action just taken. Round 4 reused the notice (design review r4, m-r4-2); round 5 moved it.
+  The mark sits beside the note's first line at every width (m-r4-1).
+- **The screen and the text form agree while a new admin key is unsaved** (design review r4,
+  m-r4-3): `listText` takes this tab's unsaved keys, as the rows do, so an admin key whose secret
+  was not confirmed saved counts in neither, and the warning and "the last admin key" read the same
+  in both.
+- **A key control could not publish for the data path** (`kv: "refused"`, D88): said truthfully,
+  never as done or as "wait". After a create or a rotation the secret dialog says, as an alert, that
+  the key (or the new secret) does not work, why (the audit log has it as `kv.refused`), and what to
+  do: delete it and make another, or rotate again before the old secret ends; the own-key "after
+  Done it uses the new secret" is not said, the tab keeps its old secret, and no sign-in with the
+  new key is offered. An enable whose record was refused is said under the row as a failure, with
+  Disable offered. A `kv: "pending"` is unchanged: the row works once KV takes it.
 
   The dialog cannot be lost by accident (review d83-keys M-1, design review M2):
   - Escape is refused at the key. Any close the browser makes without a key (a back gesture) is
@@ -396,6 +413,18 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
+Round 5, after both fourth reviews (2026-12-05 UTC, same machine and rules):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, own module cache) | 28 files, **272** tests pass (new: `kvRefusedWords`; the text form counts unsaved keys) |
+| `npx tsc --noEmit` | passes |
+| `node ../design-system/tools/check.mjs` on `KeysSection.tsx`, `model.ts`, `keys.css` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 4 file(s)` |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **127 of 127** (new: the section `kvrefused`: a create whose record control refused says so in the secret dialog and offers no sign-in; an enable refused so is said as a failure under the row) |
+| `node e2e/keys-shots.cjs`, `VIZ_ONLY=04-last-admin,27-floor,28-kv-refused` | 12 images: `04-last-admin` re-taken, `27-floor` and `28-kv-refused` new |
+| other e2e suites | **not rerun in round 5**: nothing they cover changed |
+
 Round 4, after both third reviews (2026-12-05 UTC, same machine and rules):
 
 | Command | Result |
@@ -443,6 +472,16 @@ The real stack read the engines' WebAssembly built in the main checkout on 2026-
 `VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
 outside the tree. It takes the lock for each build and each check and releases it between them, and
 gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
+
+Round 5 (2026-12-05, after the fourth reviews): **4 of 4 killed**, on a fresh copy, each check under
+the machine lock: 3 new, and `floor-silent` again, since the note became a banner.
+
+| Mutant | Property | Result |
+|---|---|---|
+| `kv-refused-unsaid` | A new key whose record control could not publish (`kv: "refused"`, D88) is said not to work in the secret dialog (review d83-keys-r4, N4-1) | **killed** by e2e:kvrefused |
+| `kv-refused-enable-said-done` | An enable whose record control could not publish is not said done (N4-1) | **killed** by e2e:kvrefused |
+| `rest-rows-never-drawn` | The rows past the first frame are drawn in the next one, so the final list is whole (design review r4, R4-B1) | **killed** by e2e:list |
+| `floor-silent` | A tenant whose admin keys all expire is warned (r3 N3-2) | **killed** by e2e:floor |
 
 Round 4 (2026-12-05, after the third reviews): **6 of 6 killed**, on a fresh copy, each check under
 the machine lock: the 4 new mutants and 2 whose code sits beside this round's changes
@@ -522,6 +561,48 @@ removes the keydown refusal alone. Both are killed by "Escape twice". Runs: 2026
 batches on fresh copies outside the tree, each check under the machine lock with its own vitest cache.
 
 ### Speed (keys)
+
+**Round 5** (after the fourth reviews, 2026-12-05): the first frame of the list now draws 8 rows at
+every width (it drew 20 on desktop), the rest in the next frame (design review r4, R4-B1). Then, by
+the session rule (`chart-speed/third-review.md`, SR), sessions on that one build (the same bundle,
+checked by its hash before each), each job under the machine lock alone, 20 runs per layout,
+`node e2e/measure-keys.cjs [--phone] --runs 20`: session 1 at 09:43 to 09:46 UTC, session 2 at
+10:23 to 10:28 (37 minutes after session 1 ended), and, because sessions 1 and 2 disagreed on the
+phone's `firstPaint`, a phone-only session 3 at 10:58 to 11:00 UTC (30 minutes after session 2 ended), pooled with them (SR). Values are the
+75th percentile (median, worst), in ms, measured here:
+
+| Row | Budget | Session 1 | Session 2 | Session 3 | By SR |
+|---|---|---|---|---|---|
+| Desktop `settingsShell` | 100 | 73.8 (66.2, 92.9) | 84.8 (66.5, 103.7) | – | met |
+| **Desktop `firstPaint`** (R4-B1) | 100 | **86.2** (67.6, 112.1) | **81.6** (68.4, 95.1) | – | **met** |
+| Desktop `createBusy` / `secretPaint` / `inp` | 100 / 100 / 200 | 36.9 / 44.4 / 112 | 32.0 / 43.4 / 112 | – | met |
+| **Phone `settingsShell`** | 100 | **101.4** (82.8, 131.9) | **110.8** (84.9, 139.9) | 112.1 (86.5, 130.3); pooled 60 runs: 110.8 | **not met**: both sessions over |
+| Phone `firstPaint` | 100 | 75.9 (69.7, 118.6) | **109.0** (87.7, 153.2) | 107.5 (85.2, 140.9); pooled 60 runs: **102.1** (75.6, 153.2) | **not met**: pooled over 100 |
+| Phone `createBusy` / `secretPaint` / `inp` | 100 / 100 / 200 | 47.1 / 52.9 / 184 | 53.0 / 61.2 / 200 | 50.6 / 59.6 / **208** (pooled `inp` 200) | met |
+| `listPaint` (context) | – | desktop 160.3, phone 164.2 | desktop 162.5, phone 221.5 | phone 250.8 | context |
+
+Calibration 332 and 321 ms (session 1), 334 and 328 ms (session 2), 346 ms (session 3); the 1-minute
+load stayed under the 4 cores (session 1: 1.12 to 1.51; session 2: desktop 0.95 to 1.09, phone 1.43
+to 2.08; session 3: 0.99 to 1.50). By SR, load and calibration are context and excuse no row.
+
+- **R4-B1 is met**: desktop `firstPaint` is at or under 100 ms in both sessions.
+- **Phone `settingsShell` is not met** in either session, by 1.4 and 10.8 ms at the 75th percentile.
+  It is the press on "Settings" to the frame with the page's title, before the keys chunk or the
+  list. A probe of 10 runs (session 1's build) put the press-to-click at 0 ms, the click to the title
+  in the document at 55.8 ms median (63.4 p75), and the document to the frame at 22.2 ms (24.1).
+  A CPU profile was mostly the browser's own time ("(program)"); the app's JavaScript self time was
+  small. No fix was found in this round, and the build was not changed after session 1, so that both
+  sessions measure one build. It is not a regression of this change: round 4's counterfactual measured
+  round 2's build at 111.1 ms on this row. **Open.** No spinner or skeleton was added.
+- The phone's `firstPaint` is **not met** by SR either: session 1 met it (75.9) and session 2 did not (109.0), so a third
+  session was run and the three pooled: 102.1 ms at the 75th percentile, over by 2.1. The phone
+  already drew 8 rows in its first frame in rounds 2 to 4, so this round's change did not touch it;
+  round 4 measured it at 89.1 (author) and 85.9 (reviewer). `listDom` tracks it within a few ms, so
+  the time is React's render and commit of 8 folded rows on a 4x-slowed CPU. Fewer rows (as many as
+  a 400 px window shows, about 4) is the next step; not done in this round's time box, since it
+  would change the build again. **Open.** Session 3 also put the phone's `inp` at 208 (sessions 1
+  and 2: 184 and 200, met; pooled 200, met). The measurement files hold session 2 (desktop) and
+  session 3 (phone); sessions 1 to 3 are kept in the scratch record, not in the tree.
 
 **Round 4** (after the third reviews, 2026-12-05 08:40 to 09:00 UTC): every row run again once on
 this round's build, desktop and phone, 20 runs each, as the design review's m-r3-2 asked. The machine
@@ -633,6 +714,9 @@ control since D75, which failed twelve dashboards cases); both fixed in the mock
   tab, another person, or this tab after it closes counts that key as control does.
 - Two rotations of one key within the first one's overlap shorten the first new secret to the second's
   overlap (review d83-keys-r2, N-7, not changed); the row's note names only this tab's rotation.
+- The `kv: "refused"` notice in the secret dialog centres its mark on the whole paragraph, where the
+  floor banner now puts it beside the first line (image `28-kv-refused`). Not changed in round 5:
+  the app's build had to stay the one both speed sessions measured.
 - Switching the tab to its own rotated key asks again for 10 s on a refusal; a longer lag is said as a
   delay, and is not measured (the mock has no KV lag).
 
