@@ -7,7 +7,8 @@
 // place in the shared checkout. The script refuses to run in a git checkout; copy the tree
 // (with each component's node_modules linked) and run it from the copy's flush/.
 import { execSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -19,8 +20,8 @@ if (existsSync(`${ROOT}.git`)) {
 const F = 'src/flush.ts'
 const mutants = [
   ['shard acknowledged with the COMMITTED watermark instead of the logged one', F,
-    'const logged = await loggedWatermark(c, seg.incarnation)',
-    'const cw = await committedWatermark(c)\n          const logged = cw && cw.incarnation === seg.incarnation ? cw.seq : 0'],
+    'const logged = known ?? (await loggedWatermark(c, incarnation))',
+    'const cw = await committedWatermark(c)\n  const logged = known ?? (cw && cw.incarnation === incarnation ? cw.seq : 0)'],
   ['PUT without If-None-Match', F, "    onlyIf: { etagDoesNotMatch: '*' },\n", ''],
   ['contiguity handling dropped (not_contiguous taken as admitted)', F,
     "      if (w >= seg.seqLo) throw new Stop('overlap', `the ledger's watermark ${w} is inside segment ${seg.seqLo}..${seg.seqHi}`)",
@@ -55,16 +56,37 @@ const mutants = [
   ['invalid answer from the ledger ignored', F,
     "      throw new Stop('invalid_unit', result.reason)", "      return { outcome: 'admitted', result }"],
   ['already-admitted segments encoded and reported again', F,
-    'if (committed && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq) {', 'if (false) {'],
+    'const isAdmitted = (seg: Segment) => committed !== null &&', 'const isAdmitted = (seg: Segment) => false &&'],
   ['gap in front of the first pending segment not detected', F,
     'if (first && first.seqLo > next && !(committed && committed.incarnation > incarnation)) {', 'if (false) {'],
-  ['shard never told recorded', F, '          if (logged > 0) {', '          if (false) {'],
+  ['shard never told recorded', F, '  if (logged > 0) {\n    const r = await c.shard.recorded', '  if (false) {\n    const r = await c.shard.recorded'],
   ['shard told recorded BEFORE the unit is reported', F,
     '            const { outcome, result } = await report(c, seg, unit)',
     '            await c.shard.recorded(tenant, seg.incarnation, seg.seqHi)\n            const { outcome, result } = await report(c, seg, unit)'],
   ['one unit per file instead of one per segment', F,
     '  let result = await c.ledger.addUnit(unit)\n',
     '  for (const f of unit.files.slice(0, -1)) await c.ledger.addUnit({ ...unit, files: [f] })\n  let result = await c.ledger.addUnit({ ...unit, files: unit.files.slice(-1) })\n'],
+  // S19 (D90): a run passes over what a concurrent run of the stream admitted meanwhile.
+  ['S19: the watermark not re-read before each segment', F,
+    'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)', 'if (false) committed = await committedWatermark(c)'],
+  ['S19: a segment passed over by sequence alone, whatever its incarnation', F,
+    'const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq',
+    'const isAdmitted = (seg: Segment) => committed !== null && seg.seqHi <= committed.seq'],
+  // The adversarial review of D90 (design/reviews/d90-flush-recheck.md, M-1): its mutants R1-R3,
+  // killed by test/recheck.test.ts. M-3: the re-read's range walks every series file again.
+  ['R1: a segment passed over is still read, encoded and PUT', F,
+    'if (seg === undefined || writes[j] !== undefined || isAdmitted(seg)) return',
+    'if (seg === undefined || writes[j] !== undefined) return'],
+  ['R2: a segment passed over is reported recorded at the committed watermark', F,
+    'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)',
+    'if (recheck && i > 0 && !isAdmitted(seg)) { committed = await committedWatermark(c); if (isAdmitted(seg)) await c.shard.recorded(c.tenant, seg.incarnation, seg.seqHi) }'],
+  ['R3: the re-read takes another stream\'s watermark', F,
+    'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)',
+    "if (recheck && i > 0 && !isAdmitted(seg)) { const p = await c.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 }); const top = Math.max(0, ...p.watermarks.map((w) => w.seq)); committed = { incarnation: seg.incarnation, seq: top } }"],
+  ['D90 after the fix pass: the re-read on by default', F,
+    'const recheck = opts.recheckAdmitted ?? false', 'const recheck = opts.recheckAdmitted ?? true'],
+  ['M-3: the watermark read walks every metric_series file', F,
+    "minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })", 'minTs: 1, maxTs: 0 })'],
 ]
 
 const stack = process.argv.includes('--stack')
@@ -82,15 +104,22 @@ for (const [name, file, from, to] of mutants) {
   writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
+  let cache = ''
   try {
     // At most two test workers (AGENTS.md, shared machine).
-    execSync(stack ? 'npx vitest run --maxWorkers=2 test/e2e.test.ts' : 'npx vitest run --maxWorkers=2 test/flush.test.ts', { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    // A module cache of its own for every run (AGENTS.md, shared machine): a copy whose
+    // node_modules is a link shares the linked tree's cache and can load its files.
+    // A fresh one per run, removed after: a reused directory may serve the previous mutant's code
+    // (AGENTS.md; the D82 review lost three mutants' results this way).
+    cache = mkdtempSync(`${tmpdir()}/flush-mutant-cache-`)
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
   } catch (e) {
     failed = true
     const out = String(e.stdout) + String(e.stderr)
     detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
+    if (cache) rmSync(cache, { recursive: true, force: true })
   }
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)

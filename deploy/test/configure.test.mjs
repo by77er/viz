@@ -185,6 +185,10 @@ test('refuses what it does not understand instead of guessing', () => {
   assert.throws(() => gen('viz-query', undefined, badScript), /not a Worker/)
   assert.throws(() => gen('viz-query', undefined, { ...base, r2_buckets: [{ binding: 'X', bucket_name: 'not-ours' }] }), /not in deploy\/workers.json/)
   assert.throws(() => gen('viz-query', undefined, { ...base, kv_namespaces: [{ binding: 'OTHER', id: '0'.repeat(32) }] }), /no namespace/)
+  // FLUSH is a stage's knob only (review of D90, m-4): refused in production config, kept on a stage.
+  const ingest = readJsonc(join(REPO_ROOT, 'stack/wrangler.jsonc'))
+  assert.throws(() => gen('viz-ingest', undefined, { ...ingest, vars: { ...ingest.vars, FLUSH: '{}' } }), /FLUSH is for a stage only/)
+  assert.equal(gen('viz-ingest', 'trial', { ...ingest, vars: { ...ingest.vars, FLUSH: '{}' } }).config.vars.FLUSH, '{}')
   const w = worker('viz-query')
   assert.throws(
     () => generateWorker({ worker: w, cfg: base, componentDir: join(REPO_ROOT, 'query'), plan, stage: undefined, release: 'x', ids: {}, outDir: GENERATED_DIR }),

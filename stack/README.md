@@ -273,6 +273,19 @@ workers, and the source restored and compared after each. The unmutated copy pas
 | S12 | A request not carried by the run is acknowledged on failure (lost) | the consumer test |
 | S13 | The oldest revision asked for is checked, not the newest | the consumer test |
 
+**S19 (2026-12-05).** `FLUSH` (a JSON var, like `MAINTENANCE`) sets the flush consumer's run options on
+a stage: `logWaitMs` and `logStallMs` (integers 0–10,000), `maxConcurrentRuns` (1–6), `pipeline` (1–4)
+and `recheckAdmitted` (a boolean; D90); anything else, or out of range, keeps the default (review of
+D90, m-4: more runs or a deeper pipeline would lift the memory bound). Production leaves it unset, and
+`deploy/configure.mjs` refuses it in a production config (`STAGE_ONLY_VARS`). Each flush group's outcome
+is one log line, `flush <tenant> <shard>: <why|done>, N segments (A admitted here), files C created E
+existing, recorded R, logged L, batch M ms`, which is how S19 found the duplicate flush runs on
+Cloudflare (`spikes/s19-signals-on/README.md`). An exception is logged by its class only (`exception
+TypeError`), never its message, which can quote tenant label names (review of D90, m-3).
+`test/flushopts.test.ts` (2 tests, the bounds and the class-only line). The whole suite after the
+review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh module cache,
+2026-12-05).
+
 ## Not implemented
 
 - **A query Worker.** The read path here is test code; viz-query (`query/`) serves queries. Only
