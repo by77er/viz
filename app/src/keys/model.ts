@@ -108,12 +108,15 @@ export function noStandingAdminWords(all: readonly ApiKey[], nowMs: number, unsa
 /**
  * What to say when control answers kv "refused" (D88): KV would not take the key's record, so control removed it
  * and the key, or its new secret, does not work on the data path or here (review d83-keys-r4, N4-1). Never "wait".
+ * In the person's terms first: what happened, what to do, whom to tell; the internal name last, for whoever is
+ * told (design review r5, m-r5-2).
  */
 export function kvRefusedWords(what: 'create' | 'rotate' | 'enable', name: string, oldUntil: number | null, nowMs: number, zone: Zone = LOCAL): string {
-  const why = 'control could not publish its record for the data path (the audit log has it as kv.refused)'
-  if (what === 'create') return `“${name}” does not work: ${why}. Delete it and make another; if that is refused too, report it.`
-  if (what === 'rotate') return `The new secret does not work: ${why}. ${oldUntil !== null && oldUntil > nowMs ? `The old secret works until ${when(oldUntil, nowMs, zone)}; rotate again before then.` : 'Rotate again.'} If that is refused too, report it.`
-  return `“${name}” is enabled, but it does not work: ${why}. Rotate it to publish a new record; if that is refused too, report it.`
+  const why = 'viz could not pass it on to the services that check keys'
+  const tell = 'If this happens again, tell whoever runs viz for you (its operator, or your administrator), with the time; viz records it in its audit log as “kv.refused”.'
+  if (what === 'create') return `“${name}” was made, but it cannot be used: ${why}. Delete it and make another. ${tell}`
+  if (what === 'rotate') return `The new secret cannot be used: ${why}. ${oldUntil !== null && oldUntil > nowMs ? `The old secret works until ${when(oldUntil, nowMs, zone)}; rotate again before then.` : 'Rotate again.'} ${tell}`
+  return `“${name}” is enabled, but it cannot be used: ${why}. Rotate it to try again. ${tell}`
 }
 
 /** Whether Rotate… is offered: not for an expired key, whose new secret would be refused (control: key-expired). */

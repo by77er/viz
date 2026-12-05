@@ -191,7 +191,9 @@ function KeysManager({ identity }: { identity: Identity }) {
 
   // A secret on screen: leaving would lose it (design review M2). The router's navigation is blocked; an unload is asked about.
   const secretOpen = useRef(false)
-  secretOpen.current = dialog?.kind === 'secret'
+  // A create whose record was refused holds a secret that does not work: nothing to lose (design review r5, M5-1).
+  const holdsSecret = dialog?.kind === 'secret' && !(dialog.origin === 'create' && dialog.issued.kv === 'refused')
+  secretOpen.current = holdsSecret
   const [leaveTried, setLeaveTried] = useState(0)
   useBlocker({
     shouldBlockFn: () => {
@@ -200,7 +202,7 @@ function KeysManager({ identity }: { identity: Identity }) {
       return true
     },
     enableBeforeUnload: () => secretOpen.current,
-    disabled: dialog?.kind !== 'secret',
+    disabled: !holdsSecret,
   })
 
   // When each id was marked in this tab: a list fetched before then cannot know the key yet.
@@ -564,6 +566,20 @@ function KeysManager({ identity }: { identity: Identity }) {
               }
               if (!r.ok && r.status === 401) return `This tab could not switch to the new key yet: the API has not accepted it for 10 s, which can happen while a new key reaches every location. ${dialog.own ? 'The tab keeps the old secret, which works for the overlap. ' : ''}Keep the key saved, wait a minute and press Done again.`
               if (!r.ok) return `This tab could not switch to the new key: ${ensure(r.message)}${dialog.own ? ' It keeps the old secret, which works for the overlap.' : ''}`
+            }
+            if (dialog.origin === 'create' && refusedKv) {
+              // Made, but its record refused (D88): however the dialog is left, the row says the key cannot be used,
+              // with Delete, as rotate's refusal does (design review r5, M5-1). Its secret was never saved, so the
+              // row keeps that mark too, and the key does not count as another admin.
+              reread()
+              setNote({
+                keyId: k.id,
+                tone: 'failed',
+                text: `Made by this tab at ${when(Date.now(), Date.now())}. ${kvRefusedWords('create', k.name, null, Date.now())}`,
+                action: { label: 'Delete…', run: () => open({ kind: 'delete', key: k }, actionsOf(k.id)) },
+              })
+              close('[data-testid=key-note-action]')
+              return null
             }
             // Only now is the secret known to be in use or saved: the row's mark goes after the switch, not before it.
             markUnsaved(k.id, false)
@@ -1126,6 +1142,44 @@ function SecretDialog({
     })
   }
   const overlapUntil = origin === 'rotate' && issued.overlapSeconds ? issued.key.previousSecretValidUntil : null
+  // A create whose record control could not publish (D88): the key cannot be used, so nothing asks the person to save
+  // it. Delete is the main action; Close (or Escape) needs no tick and leaves a note on the row (design review r5, M5-1).
+  const dead = origin === 'create' && issued.kv === 'refused'
+  const remove = () => {
+    if (discard.busy) return
+    setDiscard({ busy: true, error: null, confirming: !dead })
+    deleteKey(client, k.id, k.name)
+      .then(() => onDiscarded(k.id))
+      .catch(async (e: Error) => {
+        if (refusedForSure(e)) return backToAsk(refusalText(e))
+        const l = await fresh()
+        if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
+        backToAsk(l ? `${lost(e)} The list read again at ${at()} still has it.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.`)
+      })
+  }
+  if (dead) {
+    return (
+      <Modal labelledBy={`${id}-t`} locked={false} onDismiss={() => finish(false)} testid="secret-dialog">
+        <h2 className="vz-dialog-title" id={`${id}-t`}>
+          &ldquo;{k.name}&rdquo; cannot be used
+        </h2>
+        <div className="vz-notice key-kv-refused" role="alert" data-testid="secret-kv-refused">
+          <span className="vz-mark" data-state="critical" />
+          <p>{kvRefusedWords(origin, k.name, null, Date.now())}</p>
+        </div>
+        {discard.error && <Refusal text={discard.error} testid="secret-discard-refused" />}
+        {doneError && <Refusal text={doneError} testid="secret-done-refused" />}
+        <div className="vz-dialog-actions">
+          <button className="vz-button" disabled={discard.busy} onClick={() => finish(false)} data-testid="secret-done">
+            Close
+          </button>
+          <button ref={askRef} className="vz-button" data-tone="red" aria-busy={discard.busy || undefined} onClick={remove} data-testid="secret-discard">
+            Delete &ldquo;{k.name}&rdquo;
+          </button>
+        </div>
+      </Modal>
+    )
+  }
   return (
     <Modal labelledBy={`${id}-t`} locked testid="secret-dialog">
       <h2 className="vz-dialog-title" id={`${id}-t`}>
@@ -1213,18 +1267,7 @@ function SecretDialog({
                 className="vz-button"
                 data-tone="red"
                 aria-busy={discard.busy || undefined}
-                onClick={() => {
-                  if (discard.busy) return
-                  setDiscard({ busy: true, error: null, confirming: true })
-                  deleteKey(client, k.id, k.name)
-                    .then(() => onDiscarded(k.id))
-                    .catch(async (e: Error) => {
-                      if (refusedForSure(e)) return backToAsk(refusalText(e))
-                      const l = await fresh()
-                      if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
-                      backToAsk(l ? `${lost(e)} The list read again at ${at()} still has it.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.`)
-                    })
-                }}
+                onClick={remove}
                 data-testid="secret-discard"
               >
                 Delete

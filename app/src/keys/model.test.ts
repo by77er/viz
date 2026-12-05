@@ -78,10 +78,16 @@ describe('the last admin key (control guardLastAdmin, D84)', () => {
     expect(noStandingAdminWords([reader], NOW, [], UTC)).toBeNull()
   })
   it('kv "refused" is said as not working, with what to do, never as a delay (review d83-keys-r4, N4-1)', () => {
-    expect(kvRefusedWords('create', 'ingest', null, NOW, UTC)).toBe('“ingest” does not work: control could not publish its record for the data path (the audit log has it as kv.refused). Delete it and make another; if that is refused too, report it.')
+    expect(kvRefusedWords('create', 'ingest', null, NOW, UTC)).toBe('“ingest” was made, but it cannot be used: viz could not pass it on to the services that check keys. Delete it and make another. If this happens again, tell whoever runs viz for you (its operator, or your administrator), with the time; viz records it in its audit log as “kv.refused”.')
+    // In the person's terms, and names whom to tell (design review r5, m-r5-2).
+    for (const w of ['create', 'rotate', 'enable'] as const) {
+      const t = kvRefusedWords(w, 'x', null, NOW, UTC)
+      expect(t).not.toMatch(/control|data path|report it/i)
+      expect(t).toMatch(/its operator, or your administrator/)
+    }
     expect(kvRefusedWords('rotate', 'owner', NOW + 3_600_000, NOW, UTC)).toContain('The old secret works until 15:10; rotate again before then.')
     expect(kvRefusedWords('rotate', 'owner', null, NOW, UTC)).toContain('Rotate again.')
-    expect(kvRefusedWords('enable', 'grafana', null, NOW, UTC)).toMatch(/^“grafana” is enabled, but it does not work/)
+    expect(kvRefusedWords('enable', 'grafana', null, NOW, UTC)).toMatch(/^“grafana” is enabled, but it cannot be used/)
     for (const w of ['create', 'rotate', 'enable'] as const) expect(kvRefusedWords(w, 'x', null, NOW, UTC)).not.toMatch(/wait/i)
   })
   it('the text form counts unsaved keys as the screen does (design review r4, m-r4-3)', () => {
