@@ -110,7 +110,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 
   let body: ReactNode
   if (failed && !state.waiting) body = <PanelError error={error} halted={halted} kind={panel.kind} retryId={`${titleId}-retry`} onRetry={() => store.reload(id)} onSignIn={onSignIn} />
-  else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} />
+  else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} colours={colours} />
   else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />
   else if (empty) body = <Empty result={result} now={now} chart={panel.kind === 'timeseries'} />
   else if (panel.kind === 'timeseries' && aligned) body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} aligned={aligned} query={query} />
@@ -209,8 +209,14 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 export const viewName = (resolved: ResolvedDashboard, id: string) => `dashboard:${resolved.metadata.id}:${id}`
 
 /** A panel's place before its first answer: the height its body will have, with nothing drawn in it. */
-function Reserved({ panel, view, agent }: { panel: ResolvedPanel; view: string; agent: AgentName }) {
-  if (panel.kind === 'timeseries') return <div className="vz-chart" style={reservedStyle(view)} data-testid="panel-reserved" />
+function Reserved({ panel, view, agent, colours }: { panel: ResolvedPanel; view: string; agent: AgentName; colours: DashboardColours }) {
+  if (panel.kind === 'timeseries')
+    return (
+      <>
+        <div className="vz-chart" style={reservedStyle(view)} data-testid="panel-reserved" />
+        <ColourNote others={colours.othersOf(view)} />
+      </>
+    )
   if (panel.kind === 'stat')
     // The figure's place, and the thresholds' line (the spec's, so known before the answer): the panel is as tall waiting as answered.
     return (
@@ -278,7 +284,13 @@ function DeferredChart({ place, ...props }: ChartProps & { place: RefObject<Elem
     if (withdraw === null) setShow(true)
     return withdraw ?? undefined
   }, [show])
-  if (!show) return <div ref={ref} className="vz-chart" style={reservedStyle(viewName(result.resolved, id))} data-testid="panel-deferred" />
+  if (!show)
+    return (
+      <>
+        <div ref={ref} className="vz-chart" style={reservedStyle(viewName(result.resolved, id))} data-testid="panel-deferred" />
+        <ColourNote others={props.colours.othersOf(viewName(result.resolved, id))} />
+      </>
+    )
   return <ChartBody {...props} />
 }
 
@@ -306,19 +318,28 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
     layOutNow(view)
     colours.drawn(base, document.querySelector(`.vz-chart[data-view="${CSS.escape(view)}"]`))
   }, [drawn, view, base, colours])
-  // Eight hues for more than eight series: a colour here may name another series in another panel (n-d5, fifth review). Said
-  // where the legend is, so nobody matches lines across panels by a colour that does not match.
   return (
     <>
       <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
-      {others > 0 && (
-        <div className="vz-legend-note" data-testid="panel-colour-note">
-          <p>{others === 1 ? 'One colour here names' : `${others} colours here name`} other series elsewhere on this dashboard.</p>
-        </div>
-      )}
+      <ColourNote others={others} />
     </>
   )
 })
+
+/**
+ * Eight hues for more than eight series: a colour here may name another series in another panel (n-d5, fifth review). Said where
+ * the legend is, so nobody matches lines across panels by a colour that does not match. Shown wherever the count is known, also in
+ * a chart's reserved place (waiting for its answer on a later load in the tab, or answered and waiting to be drawn), so the panel is
+ * as tall before its chart is drawn as after.
+ */
+function ColourNote({ others }: { others: number }) {
+  if (others <= 0) return null
+  return (
+    <div className="vz-legend-note" data-testid="panel-colour-note">
+      <p>{others === 1 ? 'One colour here names' : `${others} colours here name`} other series elsewhere on this dashboard.</p>
+    </div>
+  )
+}
 
 const REDUCER_WORDS: Record<string, string> = { last: 'Last value', mean: 'Mean', min: 'Lowest value', max: 'Highest value', sum: 'Sum' }
 const STATE: Record<string, { state: string; words: string }> = {
