@@ -7,7 +7,7 @@ import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLo
 import { exportResponse as signalResponse } from './otel'
 import { decodeOtlpJson, decodeOtlpProto, exportResponse, statusBody } from './otlp'
 import { decodeRemoteWrite } from './prw'
-import { type Limited, type Outcome, type RouteEnv, appendAll, clearMapCache, refuseEarly } from './route'
+import { type Limited, type Outcome, RATE_FIELD, type RateLimited, type RouteEnv, appendAll, clearMapCache, refuseEarly } from './route'
 import { snappyDecompress } from './snappy'
 import { SpanCollector, decodeTracesJson, decodeTracesProto } from './spans'
 import { enabledSignals } from '../../shard/src/pool'
@@ -97,6 +97,11 @@ const retryAfter = (ms: number): string => String(Math.max(1, Math.ceil(ms / 100
 export const limitMessage = (l: Limited): string =>
   `active series limit reached: the limit is ${l.limit} active series per tenant (${l.share} on each of its shards, ${l.current} active on the fullest); ` +
   `${l.series} new series with ${l.rows} samples refused; samples of series that are already active were accepted`
+
+/** What the sender is told when its spans or logs were refused for the tenant's ingest byte rate (D85). Nothing was stored. */
+export const rateMessage = (r: RateLimited): string =>
+  `${r.signal === 'traces' ? 'trace' : 'log'} ingest rate limit reached: the limit is ${r.limit} bytes a second of ${r.signal === 'traces' ? 'spans' : 'log records'} per tenant ` +
+  `(${RATE_FIELD[r.signal]}; ${r.share} on each of its ${r.slots} ${r.signal === 'traces' ? 'span' : 'log'} shards); nothing was stored; retry the whole request`
 
 // ───────────────────────── Prometheus Remote Write ─────────────────────────
 
@@ -286,6 +291,7 @@ function refusal(
   render: (status: number, message: string, headers: Record<string, string>) => Response,
 ): Response {
   if (outcome.status === 'backpressure') {
+    if (outcome.rate) return render(429, rateMessage(outcome.rate), { 'Retry-After': retryAfter(outcome.retryAfterMs) })
     return render(429, 'ingest buffer is full; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   if (outcome.status === 'overloaded') {

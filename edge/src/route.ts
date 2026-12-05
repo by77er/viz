@@ -75,10 +75,21 @@ export interface Plan {
   slots: [number, ReservedBatch[]][]
 }
 
+/** A request refused for the tenant's ingest byte rate of its signal (D85): the limit, and the share of it one shard enforces. */
+export interface RateLimited {
+  signal: 'traces' | 'logs'
+  limit: number
+  share: number
+  slots: number
+}
+
 export type Outcome =
   | { status: 'ok'; rows: number; batches: number; limited?: Limited }
-  /** A tenant or shard buffer is full: 429. Nothing of the request was stored (D77). `plan`: its batches, when known. */
-  | { status: 'backpressure'; retryAfterMs: number; plan?: Plan }
+  /**
+   * A tenant or shard buffer is full, or the tenant is over its ingest byte rate (`rate`, D85): 429.
+   * Nothing of the request was stored (D77). `plan`: its batches, when known.
+   */
+  | { status: 'backpressure'; retryAfterMs: number; plan?: Plan; rate?: RateLimited }
   /** A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender retries. */
   | { status: 'overloaded'; retryAfterMs: number }
   /** 503; part of the request may be stored, a full retry stores each batch once. */
@@ -130,38 +141,84 @@ export function clearMapCache(): void {
 
 /** Active series a tenant may have when `limits:<tenant>` says nothing. */
 export const DEFAULT_ACTIVE_SERIES = 1_000_000
-const limits = new Map<string, { limit: number; expires: number }>()
+
+/**
+ * The fields of `limits:<tenant>` that edge enforces (contracts/BATCH.md "Active series" and
+ * "Ingest byte rate"). A rate is null when the record does not set it (not limited), or the
+ * reason the stored value cannot be used.
+ */
+interface IngestLimits {
+  activeSeries: number
+  rates: Record<'traces' | 'logs', number | null | { invalid: string }>
+}
+const limits = new Map<string, { limits: IngestLimits; expires: number }>()
+
+/** The record's field for each signal's ingest byte rate (D85). */
+export const RATE_FIELD = { traces: 'trace_ingest_bytes_per_second', logs: 'log_ingest_bytes_per_second' } as const
+
+/** A rate field's value: absent is null (not limited); anything but a positive safe integer cannot be used. */
+function rateOf(record: Record<string, unknown> | null, field: string): number | null | { invalid: string } {
+  const v = record?.[field]
+  if (v === undefined) return null
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) return v
+  return { invalid: `${field} must be a positive integer` }
+}
+
+async function ingestLimits(env: RouteEnv, tenant: string): Promise<IngestLimits> {
+  const now = Date.now()
+  const hit = limits.get(tenant)
+  if (hit && hit.expires > now) return hit.limits
+  let activeSeries = DEFAULT_ACTIVE_SERIES
+  let record: Record<string, unknown> | null = null
+  let unreadable = false
+  const stored = await env.CONFIG.get(`limits:${tenant}`)
+  if (stored !== null) {
+    try {
+      const v: unknown = JSON.parse(stored)
+      if (v && typeof v === 'object' && !Array.isArray(v)) record = v as Record<string, unknown>
+      else unreadable = true
+    } catch {
+      unreadable = true
+    }
+    const version = record?.v === undefined ? 1 : record.v
+    if (record && version !== 1) {
+      // Written by a newer release (contracts/COMPATIBILITY.md §3.2): keep the last good
+      // value, else refuse (503). Never fall back to a default that could loosen the limit.
+      if (hit) return hit.limits
+      throw new HttpError(503, `limits record version ${String(version)} is newer than this release reads`, { 'Retry-After': '30' })
+    }
+    const n = record?.active_series
+    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) activeSeries = n
+  }
+  // A record that cannot be read gives the active-series default, not "no limit"; for the rates,
+  // whose default is no limit, it is a refusal of that signal's writes (D85), never a guess.
+  const rates = unreadable
+    ? { traces: { invalid: 'the limits record is not a JSON object' }, logs: { invalid: 'the limits record is not a JSON object' } }
+    : { traces: rateOf(record, RATE_FIELD.traces), logs: rateOf(record, RATE_FIELD.logs) }
+  const out: IngestLimits = { activeSeries, rates }
+  if (limits.size >= MAX_CACHE) limits.clear()
+  limits.set(tenant, { limits: out, expires: now + MAP_TTL_MS })
+  return out
+}
 
 /**
  * The tenant's active-series limit: `limits:<tenant>` in KV = `{ "active_series": N }`,
  * else the default. A record that cannot be read gives the default, not "no limit".
  */
 export async function activeSeriesLimit(env: RouteEnv, tenant: string): Promise<number> {
-  const now = Date.now()
-  const hit = limits.get(tenant)
-  if (hit && hit.expires > now) return hit.limit
-  let limit = DEFAULT_ACTIVE_SERIES
-  const stored = await env.CONFIG.get(`limits:${tenant}`)
-  if (stored !== null) {
-    let record: { v?: unknown; active_series?: unknown } | null = null
-    try {
-      record = JSON.parse(stored) as { v?: unknown; active_series?: unknown }
-    } catch {
-      // keep the default
-    }
-    const version = record?.v === undefined ? 1 : record.v
-    if (record && version !== 1) {
-      // Written by a newer release (contracts/COMPATIBILITY.md §3.2): keep the last good
-      // value, else refuse (503). Never fall back to a default that could loosen the limit.
-      if (hit) return hit.limit
-      throw new HttpError(503, `limits record version ${String(version)} is newer than this release reads`, { 'Retry-After': '30' })
-    }
-    const n = record?.active_series
-    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n
-  }
-  if (limits.size >= MAX_CACHE) limits.clear()
-  limits.set(tenant, { limit, expires: now + MAP_TTL_MS })
-  return limit
+  return (await ingestLimits(env, tenant)).activeSeries
+}
+
+/**
+ * The tenant's ingest byte rate for spans or logs (D85; contracts/BATCH.md "Ingest byte rate"):
+ * `limits:<tenant>`'s `trace_ingest_bytes_per_second` or `log_ingest_bytes_per_second`, null when
+ * it sets none. A value this code cannot use refuses the signal's writes (503, retryable once the
+ * record is fixed): falling back to no limit would loosen it.
+ */
+export async function ingestRate(env: RouteEnv, tenant: string, signal: 'traces' | 'logs'): Promise<number | null> {
+  const r = (await ingestLimits(env, tenant)).rates[signal]
+  if (r !== null && typeof r === 'object') throw new HttpError(503, `the tenant's limits record cannot be used: ${r.invalid}`, { 'Retry-After': '30' })
+  return r
 }
 
 /**
@@ -171,6 +228,9 @@ export async function activeSeriesLimit(env: RouteEnv, tenant: string): Promise<
  * the sum over its shards never exceeds the limit by more than one series per slot.
  */
 export const shardShare = (limit: number, map: PoolMap, tenant: string): number => Math.ceil(limit / tenantSlots(map, tenant).length)
+
+/** One shard's share of the tenant's ingest byte rate (D85): as `shardShare`, over the tenant's slots of the signal's pool. */
+export const rateShare = (limit: number, map: PoolMap, tenant: string): number => shardShare(limit, map, tenant)
 
 /**
  * Whether a pool may be the base pool of a map is `validBasePool` (shard/src/pool.ts): one function
@@ -254,7 +314,7 @@ interface Stored {
  * (review of D77, M-2; the shard also drops a grant on a refusal under it, and an unreleased one
  * expires).
  */
-async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: number, batches: Batch[], fingerprints: string[], seriesLimit: number, token: string | null, stored: Stored): Promise<SlotResult> {
+async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: number, batches: Batch[], fingerprints: string[], seriesLimit: number, bytesPerSecond: number | null, token: string | null, stored: Stored): Promise<SlotResult> {
   let stub: DurableObjectStub<Shard> | null = null
   let sent = 0
   const done = async (r: SlotResult): Promise<SlotResult> => {
@@ -273,7 +333,8 @@ async function appendSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: num
     for (let i = 0; i < batches.length; i++) {
       const b = batches[i]!
       last = await stub.append({
-        tenant, epoch: map.epoch, fingerprint: fingerprints[i]!, payload: b.bytes, rows: b.rows, seriesIds: b.seriesIds, seriesLimit, ...(token !== null ? { reservation: token } : {}),
+        tenant, epoch: map.epoch, fingerprint: fingerprints[i]!, payload: b.bytes, rows: b.rows, seriesIds: b.seriesIds, seriesLimit,
+        ...(bytesPerSecond !== null ? { bytesPerSecond } : {}), ...(token !== null ? { reservation: token } : {}),
       })
       // A status this code does not know is never success (fail closed).
       if (!KNOWN.has(last.status)) return await done({ status: 'error' })
@@ -302,10 +363,10 @@ const RESERVE_KNOWN: ReadonlySet<string> = new Set(['ok', 'backpressure', 'stale
  * then appended without a token, as before D77, and anything refused after a batch was stored
  * is still answered 503.
  */
-async function reserveSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: number, batches: ReservedBatch[], hold: boolean): Promise<ReserveResult | null> {
+async function reserveSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: number, batches: ReservedBatch[], hold: boolean, bytesPerSecond: number | null): Promise<ReserveResult | null> {
   try {
     const stub = env.SHARD.get(env.SHARD.idFromName(shardName(map, slot)))
-    const r = await stub.reserve({ tenant, epoch: map.epoch, batches, hold })
+    const r = await stub.reserve({ tenant, epoch: map.epoch, batches, hold, ...(bytesPerSecond !== null ? { bytesPerSecond } : {}) })
     if (!r || typeof r !== 'object' || !RESERVE_KNOWN.has(r.status)) return null
     if (r.status === 'backpressure' && r.scope === 'overload') noteOverload(map, slot, r.retryAfterMs)
     return r
@@ -314,19 +375,21 @@ async function reserveSlot(env: RouteEnv, map: PoolMap, tenant: string, slot: nu
   }
 }
 
-/** Ask every slot of a plan, without holding anything, whether its batches would be admitted now (D77). Refusals only. */
-export async function probePlan(env: RouteEnv, map: PoolMap, tenant: string, plan: Plan): Promise<SlotResult[]> {
-  const answers = await Promise.all(plan.slots.map(([slot, batches]) => reserveSlot(env, map, tenant, slot, batches, false)))
+/** Ask every slot of a plan, without holding anything, whether its batches would be admitted now (D77). Refusals only. `rate`: the tenant's ingest byte rate of the plan's signal (D85). */
+export async function probePlan(env: RouteEnv, map: PoolMap, tenant: string, plan: Plan, rate: number | null = null): Promise<SlotResult[]> {
+  const share = rate === null ? null : rateShare(rate, map, tenant)
+  const answers = await Promise.all(plan.slots.map(([slot, batches]) => reserveSlot(env, map, tenant, slot, batches, false, share)))
   return answers.filter((r): r is Exclude<ReserveResult, { status: 'ok' }> => r !== null && r.status !== 'ok') as SlotResult[]
 }
 
-async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected, build: BuildBatches, maxBatchBytes: number, limit: number, stored: Stored, skip?: Uint8Array): Promise<{ results: SlotResult[]; batches: number; plan: Plan }> {
+async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected, build: BuildBatches, maxBatchBytes: number, limit: number, rate: number | null, stored: Stored, skip?: Uint8Array): Promise<{ results: SlotResult[]; batches: number; plan: Plan }> {
   // Senders repeat few routing keys, so the slot is computed once per distinct key.
   const slotOfRoute = c.routes.map((key) => slotFor(map, tenant, key))
   const slotOfSeries = new Int32Array(c.nSeries)
   for (let i = 0; i < c.nSeries; i++) slotOfSeries[i] = slotOfRoute[c.routeOf[i]!]!
   const bySlot = build(slotOfSeries, maxBatchBytes, skip)
   const share = shardShare(limit, map, tenant)
+  const bytesPerSecond = rate === null ? null : rateShare(rate, map, tenant)
   let batches = 0
   const slots: { slot: number; list: Batch[]; fingerprints: string[] }[] = []
   for (const [slot, list] of bySlot) {
@@ -337,7 +400,7 @@ async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected
   // One batch is all or nothing by itself. More: room on every shard first, then the appends (D77).
   const tokens: (string | null)[] = slots.map(() => null)
   if (batches > 1) {
-    const granted = await Promise.all(plan.slots.map(([slot, list]) => reserveSlot(env, map, tenant, slot, list, true)))
+    const granted = await Promise.all(plan.slots.map(([slot, list]) => reserveSlot(env, map, tenant, slot, list, true, bytesPerSecond)))
     const refused = granted.filter((r): r is Exclude<ReserveResult, { status: 'ok' }> => r !== null && r.status !== 'ok')
     if (refused.length > 0) {
       // Nothing of the request is appended; give the other shards their room back (a grant
@@ -356,7 +419,7 @@ async function attempt(env: RouteEnv, map: PoolMap, tenant: string, c: Collected
       if (r?.status === 'ok') tokens[i] = r.token
     })
   }
-  const pending = slots.map((s, i) => appendSlot(env, map, tenant, s.slot, s.list, s.fingerprints, share, tokens[i]!, stored))
+  const pending = slots.map((s, i) => appendSlot(env, map, tenant, s.slot, s.list, s.fingerprints, share, bytesPerSecond, tokens[i]!, stored))
   return { results: await Promise.all(pending), batches, plan }
 }
 
@@ -370,9 +433,11 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   const make: BuildBatches = build ?? ((s, m, k) => buildBatches(c as Collector, s, m, k))
   let map = signalMap(await poolMap(env, tenant), signal)
   const limit = signal === 'metrics' ? await activeSeriesLimit(env, tenant) : 0
+  // Spans and logs: the tenant's ingest byte rate of the signal, if it has one (D85).
+  const rate = signal === 'metrics' ? null : await ingestRate(env, tenant, signal)
   // Whether any attempt stored a batch of this request: then no refusal of it may be a 429 (D77).
   const stored: Stored = { any: false }
-  let { results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, stored)
+  let { results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored)
 
   const stale = results.find((r) => r.status === 'stale_epoch')
   if (stale) {
@@ -380,7 +445,7 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     const fresh = signalMap(await poolMap(env, tenant, true), signal)
     if (fresh.epoch <= map.epoch) return { status: 'unavailable', reason: 'shard map is being updated' }
     map = fresh
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, stored))
+    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, c.limits.maxBatchBytes, limit, rate, stored))
     if (results.some((r) => r.status === 'stale_epoch')) return { status: 'unavailable', reason: 'shard map is being updated' }
   }
   if (results.some((r) => r.status === 'error')) return { status: 'unavailable', reason: 'shard unavailable' }
@@ -393,7 +458,7 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   if (tooLarge.length > 0) {
     for (const r of tooLarge) if (r.status === 'too_large') cap = Math.min(cap, r.maxBytes)
     if (cap >= c.limits.maxBatchBytes) return { status: 'unavailable', reason: 'shard refused the batch size' }
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, stored))
+    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))
     // Still refused: a single row does not fit the shard's cap, or the map moved. Either
     // way nothing is acknowledged; the whole request is retryable (contracts/BATCH.md).
     if (results.some((r) => r.status === 'too_large' || r.status === 'stale_epoch')) {
@@ -426,7 +491,7 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     for (let i = 0; i < c.nSeries; i++) series += skip[i]!
     for (let r = 0; r < c.nRows; r++) rows += skip[c.rowSeries[r]!]!
     limited = { limit, share: shardShare(limit, map, tenant), current, series, rows }
-    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, stored, skip))
+    ;({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored, skip))
     if (results.some((r) => r.status === 'too_large' || r.status === 'stale_epoch')) return { status: 'unavailable', reason: 'shard map is being updated' }
     if (results.some((r) => r.status === 'error')) return { status: 'unavailable', reason: 'shard unavailable' }
   }
@@ -436,17 +501,21 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   // Remote Write senders MUST retry 5xx and MAY drop 429. A full buffer stays 429.
   let overloadMs = 0
   let retryAfterMs = 0
+  let rated = false
   for (const r of results) {
     if (r.status !== 'backpressure') continue
     const scope = (r as { scope: string }).scope
     if (scope === 'overload' || scope === 'registering') overloadMs = Math.max(overloadMs, r.retryAfterMs, 1)
     else retryAfterMs = Math.max(retryAfterMs, r.retryAfterMs, 1)
+    if (scope === 'rate') rated = true
   }
   if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs) }
   // A full buffer is a 429 only if nothing of the request was stored (D77): a shard that lost its
   // grant, a shard of a release without `reserve`, or a later round can refuse after another stored.
   if (retryAfterMs > 0) {
     if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }
+    // Over the tenant's ingest byte rate (D85): the sender is told which limit.
+    if (rated && rate !== null && signal !== 'metrics') return { status: 'backpressure', retryAfterMs, plan, rate: { signal, limit: rate, share: rateShare(rate, map, tenant), slots: tenantSlots(map, tenant).length } }
     return { status: 'backpressure', retryAfterMs, plan }
   }
   return limited ? { status: 'ok', rows: c.nRows - limited.rows, batches, limited } : { status: 'ok', rows: c.nRows, batches }

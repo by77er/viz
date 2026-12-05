@@ -1,4 +1,5 @@
-import { type Outcome, type Plan, type RouteEnv, type Signal, poolMap, probePlan, signalMap } from './route'
+import { type Outcome, type Plan, type RateLimited, type RouteEnv, type Signal, ingestRate, poolMap, probePlan, rateShare, signalMap } from './route'
+import { tenantSlots } from '../../shard/src/pool'
 
 /**
  * Refusing a body before it is decoded when its answer is already known (D77; S10: "A 429 costs
@@ -40,7 +41,7 @@ export function planCost(key: string, plan: Plan): number {
 }
 
 const suspects = new Map<string, number>()
-const bodies = new Map<string, { plan: Plan; until: number; expires: number; cost: number }>()
+const bodies = new Map<string, { plan: Plan; until: number; expires: number; cost: number; rate?: RateLimited }>()
 let bodyBytes = 0
 
 function forget(key: string): void {
@@ -95,7 +96,7 @@ export async function refuseKnown(env: RouteEnv, tenant: string, signal: Signal,
   }
   // Still being refused: the tenant stays suspect, so its bodies go on being hashed.
   suspects.set(suspectKey(tenant, signal), now + SUSPECT_MS)
-  if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now }
+  if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now, ...(e.rate ? { rate: e.rate } : {}) }
   const map = signalMap(await poolMap(env, tenant), signal)
   // Routed with another map: the batches would go elsewhere. Decode.
   if (map.pool !== e.plan.pool || map.epoch !== e.plan.epoch) {
@@ -104,16 +105,21 @@ export async function refuseKnown(env: RouteEnv, tenant: string, signal: Signal,
   }
   let full = 0
   let overload = 0
-  for (const r of await probePlan(env, map, tenant, e.plan)) {
+  let rated = false
+  // The probe asks about the tenant's ingest byte rate too (D85), as the append would.
+  const rate = signal === 'metrics' ? null : await ingestRate(env, tenant, signal)
+  for (const r of await probePlan(env, map, tenant, e.plan, rate)) {
     if (r.status !== 'backpressure') continue
     if (r.scope === 'overload' || r.scope === 'registering') overload = Math.max(overload, r.retryAfterMs, 1)
     else full = Math.max(full, r.retryAfterMs, 1)
+    if (r.scope === 'rate') rated = true
   }
   if (overload > 0) return { status: 'overloaded', retryAfterMs: Math.max(overload, full) }
   if (full === 0) return null
   e.until = now + full
   e.expires = now + REMEMBER_MS
-  return { status: 'backpressure', retryAfterMs: full }
+  e.rate = rated && rate !== null && signal !== 'metrics' ? { signal, limit: rate, share: rateShare(rate, map, tenant), slots: tenantSlots(map, tenant).length } : undefined
+  return { status: 'backpressure', retryAfterMs: full, ...(e.rate ? { rate: e.rate } : {}) }
 }
 
 /** Learn from a request's outcome: a 429 marks its tenant suspect and remembers its body (if hashed); an acceptance forgets it. */
@@ -127,7 +133,7 @@ export function noteOutcome(tenant: string, signal: Signal, key: string | null, 
       const cost = planCost(key, outcome.plan)
       if (cost > MAX_BODY_BYTES / 16) return
       while (bodies.size > 0 && (bodies.size >= MAX_BODIES || bodyBytes + cost > MAX_BODY_BYTES)) forget(bodies.keys().next().value!)
-      bodies.set(key, { plan: outcome.plan, until: now + outcome.retryAfterMs, expires: now + REMEMBER_MS, cost })
+      bodies.set(key, { plan: outcome.plan, until: now + outcome.retryAfterMs, expires: now + REMEMBER_MS, cost, rate: outcome.rate })
       bodyBytes += cost
     }
   } else if (key !== null && outcome.status === 'ok') {
