@@ -3547,16 +3547,17 @@ the mock), never on Cloudflare. The dispositions for the reviewer are in
 `../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
 ("Fourth design review").
 
-**State at hand-off (2026-12-05 02:10 UTC): written, partly verified, not ready for the re-review.**
-Every fix below is in the tree, and the checks are written. tsc, the unit tests and the token check
-pass. Not done, because the machine lock was held by another builder's queue from 00:37 to 01:54 and
-the time-box then ran out: the session rule's second session (except the jump rows), the identity
-run, the mutants, the remade images, the build check and the e2e suites. Full session P (the
-build before `drawNow` and the warm-up): D-B3 not met (the jump over 100 ms in 4 of 20 desktop and 7
-of 20 phone runs, three times quicker than round 3), M-B1's row met. Jump rows of the final build
-(S2): by the paint, p75 59 ms desktop and 52 phone (4 of 20 desktop runs over 100, none on the
-phone); by the harness's posted task, p75 104 and 106. "Check that fails without it" below says what
-each check is written to catch; no mutant has shown it yet.
+**State (2026-12-05 04:25 UTC): verified, ready for the re-review, with D-B3 left to the reviewer.**
+Every fix and check is in the tree. tsc, the unit tests, the token check, the build and the five
+e2e suites pass; identity of the drawn charts is shown (28 of 28); the mutants ran (dashboards 12 of
+13 killed, the survivor equivalent in effect; monitors 7 of 7); the images are remade; the speed
+rows have two or three sessions each. **M-B1 is met** (monitors desktop `firstPaintNet` p75 66 and
+57 ms against the anchor's 103 and 80, beyond noise in both sessions). **D-B3 depends on the
+definition of "the frame"**: by the chart's paint (Element Timing) the phone is met in all three
+sessions and the desktop in two of three (pooled 99 ms); by the harness's posted task (`jumpGap`)
+the phone is over in all three (106 to 111) and the desktop pooled at 103. Every session is three
+to four times quicker than round 3. Which measure decides is the re-reviewer's; the next lever if
+`jumpGap` counts is under "What is left".
 
 ### What was changed
 
@@ -3639,63 +3640,67 @@ scratch area), the 1-minute load with every run. New in the harness this round:
 - `firstPaintNet`, `paintWorstOnNet`, `rangePaintWorstOnNet` (dashboards): the same from
   `responseEnd`, beside the round-3 rows. See "What it found that was not asked" below.
 
-**Sessions (measured here, 4 cores shared with three other builders; 4x CPU, Fast 4G, the built
-app on the mock).** One session was taken, P (2026-12-05 00:10 to 00:32 UTC, 1-minute load 0.79 to
-2.31, no sample above 4), on the build *before* the last two changes (`drawNow`, frame-first drawing
-after a jump, and the monitors list's chart warm-up were added after it). Its files are in
-`e2e/measurements/rereview4/superseded/P-*` (the `*-S1-*` files there are the paused builder's
-2026-11-28 session of an earlier build). **The session rule is not met for any row:** a second
-session of the final build was queued from 00:37 and never started, because the machine lock was
-held throughout by another builder's queue; it was cancelled at 01:49 when the time-box ran out.
-No row below is decided.
+**Sessions (measured here, 4 cores shared with other builders; 4x CPU, Fast 4G, the built app on the
+mock).** Every session is 20 runs per build, alternating with the anchor (the round-3 build the
+reviewer measured, `3bed27a`), the 1-minute load read with every run; no sample of any session was
+above 4. The final build is `f95d06e`'s source (no `src/` change since). Files:
+`e2e/measurements/rereview4/{S2,S3,S4,S5}-*` (and `superseded/P-*`, the build before `drawNow` and
+the warm-up).
 
-**Session S2, jump rows only, on the final build** (2026-12-05 02:00 to 02:07 UTC, tree `f95d06e`,
-`drawNow` included, 1-minute load 1.09 to 2.28, no sample above 4; `e2e/measurements/rereview4/S2-jump-*`).
-The lock came free at 01:54. There was time only for the D-B3 rows, not the other four layouts
-or a third session at least 30 minutes later:
+| Session | When (UTC, 2026-12-05) | Layouts | 1-minute load |
+|---|---|---|---|
+| P (superseded build) | 00:10 to 00:32 | all six | 0.79 to 2.31 |
+| S2 | 02:00 to 02:07 | the two jump layouts | 1.09 to 2.28 |
+| S3 | 02:31 to 03:00 | all six | 0.91 to 2.01 |
+| S4 | 03:19 to 04:06 | all six | 0.90 to 2.15 |
+| S5 | 04:07 to 04:14 | monitors, phone (a third for its row in dispute) | 0.81 to 1.96 |
 
-| Row | Anchor p75 (median) | Final p75 (median), worst | Runs over 100 | Paired (p25 to p75) |
+p75 in ms (the anchor's in brackets); paired = this minus the anchor, median of the 20 pairs, and
+how many of 20 were quicker. C1's rule: beyond noise when the paired median is outside ±10 ms and
+at least 15 of 20 pairs are on its side.
+
+**D-B3, the jump** (budget: painted within 100 ms of coming into view). Both definitions of "the
+frame" are given; which one decides is the re-reviewer's.
+
+| Row | S2 | S3 | S4 | Pooled S2 to S4 (60 runs) | Paired (S2 / S3 / S4) |
+|---|---|---|---|---|---|
+| desktop `jumpPaint` (Element Timing: the chart's paint) | 59 (338); 4 of 20 over 100 | 72 (296); 5 over | **110** (289); 6 over | 99 (310); 15 of 60 over | -264 / -233 / -194, 20 of 20 quicker each |
+| desktop `jumpGap` (the harness's posted task after the frame) | **104** (326); 6 over | 100 (287); 5 over | 98 (275); 5 over | **103** (299); 16 over | -213 / -202 / -169, 20 of 20 each |
+| phone `jumpPaint` | 52 (201); 0 over | 69 (236); 3 over | 47 (203); 0 over | 53 (214); 3 over | -149 / -164 / -136, 20 of 20 each |
+| phone `jumpGap` | **106** (221); 11 over | **111** (246); 12 over | **108** (196); 7 over | **111** (232); 30 over | -94 / -122 / -84, 19 or 20 of 20 |
+| `jumpAnsweredAfterPress` desktop / phone (no budget) | 1101 / 1046 | 1065 / 1184 | 1025 / 963 | | +92 / +109 / +64; +58 / +102 / +4 |
+
+Read by the session rule: **by the paint, phone met** (all three sessions agree); **desktop met by
+S2 and S3, which agree, not met by S4**, and pooled over the three at 99 ms, at the edge. **By the
+posted task, phone not met in any session** (106 to 111) and desktop not met pooled (103; S3 and S4
+at 100 and 98 met it, S2 at 104 did not). Every session is three to four times quicker than round 3
+at the 75th percentile, every pair quicker. The posted task adds the answer tasks queued behind the
+frame: other panels' answers drawing their charts (40 to 90 ms each at 4x). The jumped-to chart's
+answer comes later after the press (`jumpAnsweredAfterPress`, +4 to +109 ms): the main thread draws
+the charts answered before it.
+
+**M-B1, the monitor's chart, and the other rows.**
+
+| Row | S3 | S4 | Paired (S3 / S4), quicker of 20 | Budget |
 |---|---|---|---|---|
-| Jump, desktop: `jumpPaint` | 338 (309) | 59 (51), worst 148 | 4 of 20 (103, 118, 120, 148) | -264 (-280 to -232), 20 of 20 quicker |
-| Jump, desktop: `jumpGap` | 326 (288) | 104 (91), worst 169 | 6 of 20 | -213 (-253 to -180), 20 of 20 quicker |
-| Jump, phone: `jumpPaint` | 201 (185) | 52 (34), worst 96 | **0 of 20** | -149 (-167 to -135), 20 of 20 quicker |
-| Jump, phone: `jumpGap` | 221 (192) | 106 (100), worst 215 | 11 of 20 | -94 (-141 to -63), 19 of 20 quicker |
-| Jump: `jumpAnsweredAfterPress` (desktop / phone) | 990 / 978 | 1101 / 1046 | | +92 / +58 |
+| monitors desktop `firstPaintNet` (decides M-B1) | 66 (103) | 57 (80) | -38, 18 / -21, 19: beyond noise | 100: **met** in both |
+| monitors desktop `firstPaintRead` | 55 (92) | 48 (68) | -36 / -20 | met |
+| monitors phone `firstPaintNet` | 87 (105) | 67 (80) | -24 / -23 | met |
+| monitors `viewChange` desktop | 72 (80) | 56 (56) | 0 / 0 | met |
+| monitors `viewChange` phone | **104** (96) | 88 (80) | -8 / 0: noise | 100: S3 and S4 disagree; S5 80 (88), paired 0; pooled S3 to S5 82 (88), 7 of 60 over: **met** |
+| dashboards desktop `viewChange` | 73 (69) | 69 (69) | 0 / -4 | met |
+| dashboards desktop `paintWorstOn` | 57 (46) | 62 (52) | -11, 11 / +8, 9: noise | met |
+| dashboards desktop `rangeBusy` / `rangePaintWorstOn` | 48 / 48 | 48 / 43 | S3 0 / -5; S4 0 / -14 | met |
+| dashboards desktop `paintWorstOnNet` (from `responseEnd`) | 266 (274) | 266 (250) | -13 / +16: noise | see "What is left" |
+| dashboards phone `viewChange` / `paintWorstOn` | 79 / 40 | 81 / 36 | S3 -3 / +9; S4 0 / +1 | met |
+| dashboards phone `paintWorstOnNet` | 97 (78) | 85 (90) | +3 / +4: noise | met |
 
-Against P, `drawNow` removed the phone's slow mode for the paint (7 of 20 over 100 to 0 of 20).
-By the paint (Element Timing), D-B3's 75th percentile is met on both layouts in this one session,
-with 4 of 20 desktop runs over; by the system harness's frame (`jumpGap`, which adds the answer tasks
-queued behind the frame) it is not met at the 75th percentile on either layout. **D-B3 is not
-decided:** one session, not two, and which definition of "the frame" decides is the reviewer's.
+Session P (the superseded build, kept for the record): jump `jumpPaint` desktop 85, phone 105 (7 of
+20 over, bimodal: an answer task before the frame); `drawNow` was written for those runs and the
+phone's paint has had at most 3 of 20 over since. Monitors desktop `firstPaintNet` 63 (anchor 94).
+A 10-pair trial of the warm-up against the P build: `firstPaintNet` paired -21 ms (p25 -36 to p75
+-14), 10 of 10 quicker.
 
-p75 (median), 20 runs per build, alternating with the anchor (`3bed27a`); paired = this minus the
-anchor, median of the 20 pairs.
-
-| Row | Anchor | Session P | Paired (p25 to p75) | Budget |
-|---|---|---|---|---|
-| Jump, desktop: `jumpPaint` | 297 (279) | 85 (52); 4 of 20 over 100, worst 122 | -237 (-255 to -203) | 100: **not met** |
-| Jump, desktop: `jumpGap` | 291 (261) | 97 (91); 4 of 20 over 100, worst 157 | -165 (-240 to -157), 20 of 20 quicker | 100: **not met** |
-| Jump, phone: `jumpPaint` | 251 (239) | 105 (32); 7 of 20 over 100, worst 124 | -182 (-217 to -131) | 100: **not met** |
-| Jump, phone: `jumpGap` | 250 (235) | 125 (110); 13 of 20 over 100 | -120 (-197 to -90) | 100: **not met** |
-| Jump: `jumpAnsweredAfterPress` (desktop / phone) | 921 / 948 | 1027 / 1069 | +95 / +85 | none; a cost of drawing charts as they arrive |
-| Monitors, desktop: `firstPaintNet` (decides M-B1) | 94 (89) | 63 (57) | -31 (-41 to -23), 19 of 20 quicker | 100 from arrival: met in P |
-| Monitors, desktop: `firstPaintRead` | 80 (74) | 53 (48) | -26 (-37 to -22) | |
-| Monitors, phone: `firstPaintNet` | 95 (80) | 60 (58) | -26 (-45 to -17), 19 of 20 quicker | met in P |
-| Monitors: `viewChange` (desktop / phone) | 72 / 80 | 80 / 80 | +8 / 0 | 100: met |
-| Dashboards, desktop: `paintWorstOn` | 38 (25) | 56 (38) | +8 (-12 to 30) | 100: met; within C1's noise band |
-| Dashboards, desktop: `paintWorstOnNet` | 251 (226) | 267 (233) | -7 (-25 to 17) | see "What is left" |
-| Dashboards, desktop: `paintWorst` (any chart) | 374 | 101 | -273 | |
-| Dashboards, desktop: `rangePaintWorstOn` | 48 | 40 | -8 | 100: met |
-| Dashboards, desktop: `viewChange` / `rangeBusy` | 75 / 48 | 66 / 56 | -2 / 0 | 100: met |
-| Dashboards, phone: `paintWorstOn` / `paintWorstOnNet` | 35 / 84 | 37 / 75 | -3 / -10 | met |
-
-Reading it: in P the jump was three times quicker than the anchor but still over 100 ms in 4 of 20
-desktop runs and 7 of 20 phone runs (`jumpPaint`). The phone's slow runs were the ones where another
-panel's answer arrived between the jump and its frame and drew its chart first (bimodal: about 30 ms,
-or 100 to 124 ms). `drawNow` (an off-view chart waits for the jump's frame) was written for exactly
-those runs; in S2 (above) the phone's paint had no run over 100 ms. M-B1 met its row in P with every pair but one on the quicker side; the warm-up was added
-after P (a 10-pair trial against the P build, `r4t-*`: `firstPaintNet` paired -21 ms, p25 -36 to
-p75 -14, 10 of 10 quicker, measured here), and the final build's monitors rows were not measured.
 
 ### Identity (nothing a person sees changes)
 
@@ -3756,10 +3761,20 @@ Results: `e2e/measurements/mutants-dashboards-r4.txt` and `mutants-monitors-r4.t
 
 ### Images (fourth review)
 
-**Not remade.** The shots of both views (both themes, 1440 and 400 px) were queued behind session 2
-and did not run. The images in `design-system/reviews/app-dashboards/` and `app-monitors/` are the
-round-3 ones. Expected changes, by reading: dashboards, the narrow panels' meta (n-d1), the heatmap
-and empty-panel text forms (n-d2, n-d3); monitors, the silenced and changed-by wording (n-o1, n-o5).
+**Remade** 2026-12-05 04:06 to 04:21 UTC (measured here, under the machine lock), with
+`e2e/dashboards-shots.cjs` and `e2e/monitors-shots.cjs`, both themes, 1440 and 400 px, encoded with
+`e2e/encode-review-images.py --flat`, replacing the round-3 images in
+`../design-system/reviews/app-dashboards/` (60) and `app-monitors/` (52), `images.json` with them.
+Against the round-3 images, by pixel: dashboards 28 changed, 32 the same; monitors 40 changed, 12
+the same. Most monitors images change for the mock's clock alone (its times are relative to now).
+What the fixes change, to look for: dashboards `08-dashboard` (each panel's meta at the head's right
+edge, n-d1; "Memory by pod" colours its eight largest, D-M3), `09`, `10`, `11`, `15` (the meta),
+`13-dashboard-text` (n-d2, n-d3); monitors `05-silence-menu` (the menu's right edge under the
+button's at 1440, M-B2), `06-silenced-undo` (n-o1), `03-monitor-firing` (n-o5), `08-write-failed`
+(n-o4). `12-dashboard-first-load` is taken 0.5 s into a slow load and its 400 px heights differ
+between the themes by 60 px (6705 and 6765): what has arrived at that moment differs from run to
+run. The images are not composed before/after pairs (the round-3 directories hold the after images
+only, as before); the round-3 images are in git at `8dd30dc`.
 
 ### Verification (fourth review)
 
@@ -3784,11 +3799,11 @@ No source file changed between these runs (`src/` as at `f95d06e`); the changes 
 
 - **Not asked, found by the new `responseEnd` rows (dashboards, desktop):** from the moment the
   browser has an on-screen panel's last byte to the frame that shows it reads about 250 ms at the
-  75th percentile, in the round-3 build as in this one (session P: anchor 251, this 267, paired
-  -7, 11 of 20 quicker; the row the reviewer judged, from the harness's read of a copy of the
-  body, reads 38 and 56). The difference is time the answer waits for the page's main thread
+  75th percentile, in the round-3 build as in this one (S3: anchor 274, this 266, paired -13; S4:
+  250 and 266, paired +16; the row the reviewer judged, from the harness's read of a copy of the
+  body, reads 57 and 62). The difference is time the answer waits for the page's main thread
   while other panels' charts are drawn (six answers arrive together); on the phone layout, with
-  one panel on screen, it reads 75 to 84. This is not a regression of this round; whether
+  one panel on screen, it reads 78 to 97 in both builds. This is not a regression of this round; whether
   "after it arrives" means the browser or the page has the answer is the reviewer's and the
   system owner's to say (the same question as Event Timing for "shows"). If it is the browser, the
   dashboards' on-screen row is not met by either build, and the fix is off the main thread
@@ -3810,20 +3825,20 @@ No source file changed between these runs (`src/` as at `f95d06e`); the changes 
   inside a scrolling container would not see its scrolls as owed, and would draw as before.
 - **The warm-up chart** is drawn once per document when the monitors list is idle (up to 2 s after
   it has drawn): an idle task of about 50 ms at 4x CPU (about 12 ms without the slowdown). A press
-  on the list during that task waits for it. Not measured: session P predates the warm-up, so its
-  effect on a press on the list (and on `viewChange`) is unknown. Only the monitors list warms the chart; the dashboards list does not (its rows
-  are met without it).
+  on the list during that task waits for it. Monitors `viewChange` (a press on the list) with the
+  warm-up: desktop 72 and 56 ms, phone 104, 88 and 80 (S3 to S5; pooled 82), paired 0 or -8 against
+  the anchor, which has no warm-up: no measurable cost at the 75th percentile, though a press that
+  lands in the idle task would wait up to its 50 ms. Only the monitors list warms the chart; the
+  dashboards list does not (its rows are met without it).
 - **Drawing charts as their answers arrive delays the jumped-to chart's answer** by about 90 ms
-  after the press (`jumpAnsweredAfterPress`, session P: +95 desktop, +85 phone): the main thread
+  after the press (`jumpAnsweredAfterPress`, paired +64 to +109 desktop, +4 to +102 phone over S2 to
+  S4): the main thread
   is busy drawing the charts answered before it. No budget names this row; it is reported.
-- **To do before the re-review, in order:** a second session of the final build's jump rows at least 30
-  minutes after S2 (and a third if it disagrees), then two sessions of all six rows at least 30
-  minutes apart; the identity run against `v10`; the 19 mutants (12 dashboards, 7 monitors) on a scratch copy; the e2e suites
-  (`app`, `errors`, `prod`, `dashboards`, `monitors`) and `npm run build`; the images. If D-B3 is
-  still over after `drawNow`, the next lever the traces point at is the answer tasks queued
-  around the jump's frame (40 to 90 ms each): drawing only the chart in view in an answer's task
-  while a jump's frame is owed is what `drawNow` does; the rest is drawing each chart in less time
-  (the chart's, C1) or reading bodies off the main thread.
+- **If the re-reviewer decides on `jumpGap`** (the posted task after the jump's frame): it is over
+  on the phone in every session, by the answer tasks queued behind the frame (other panels' charts,
+  40 to 90 ms each at 4x). The levers: drawing each chart in less time (the chart's, C1), or
+  reading bodies off the main thread (`api/matrixWorker.ts` exists and nothing uses it). Not tried,
+  as the lead asked: only if both sessions show it over and a reviewer says it counts.
 - **Left from this review:** n-d2 (units in the heatmap's bounds, "/s"), n-d4, n-o2, n-o3, n-o6
   (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); o8's
   second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
