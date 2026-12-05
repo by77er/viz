@@ -374,7 +374,9 @@ from a copy of `stack/` (never in the checkout); results in `stack/README.md`.
   Control asks for confirmation of any change that shortens what this reader keeps, a field left
   out of a replacing PUT included (D63, review B-1), but a writer other than control is not held
   to it, and control's copy of `DEFAULT_SIGNAL_DAYS` is tied to this one only by a test in the
-  same tree.
+  same tree. Since D89 the next run comes about two minutes after the change, even for an idle
+  tenant, which before waited for its old due date. A shortening reverted within about a minute
+  can still be applied by a run that reads a stale copy of it in KV (D89, "Undo"; review m-4).
 - **A partly unreadable record keeps one signal for ever** until it is fixed: refusing is the
   point (review m-1), and it is reported hourly, but nothing else escalates it.
 - **Leftover compaction outputs** stay until an input of theirs is purged (D30): storage, not

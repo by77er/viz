@@ -124,7 +124,7 @@ every signal: 2026-12-02 is then past retention and 2026-12-05 is not. The minim
 | 09:20:56 | Batch i1, both ages; flushed and merged 09:31 (the 2026-12-02 files at level 2), committed (v4) about 09:33:12 | tail |
 | 09:33:13 | Old answered: PromQL 9 samples, Tempo 3 spans, search 1, Loki 3 lines | `query-i1-old-…09-33-13` |
 | 09:33:17 | PUT retention `{1,1,1}` confirmed, through control from `79330ec`. **No request by hand from here on** | `retention-…09-33-17` |
-| 09:35:21.8 | A `viz-s20-maint` queue invocation (CPU 13 ms, wall 1,976 ms), 124 s after the PUT: `expired 5, waiting 14 (for publication 9)` | tail |
+| 09:35:21.8 | A `viz-s20-maint` queue invocation (CPU 13 ms, wall 1,976 ms), 124 s after the PUT: `expired 5, waiting 14 (for publication 9)`. Attributed to control's request by its timing (120 s plus the batch timeout): the tail does not show the message, but no flush ran between 09:31:03 and 10:19 and the cron runs at minute 7 | tail |
 | about 09:36:32 | Commit v5: the idle tenant's 2026-12-02 files out of the current snapshot | readback 3 (`state/results/`) |
 | 09:45:22 | Old: PromQL 0, Tempo by id 404, search 0, Loki 0. New (09:45:25): 9 samples, 3 spans, 1 trace, 3 lines | `query-i1-*-09-45-*` |
 | 09:45:52 | **A file still referenced is not released**: `safeToDelete(s20-idle)` lists nine level-0 merge inputs and **none** of the five 2026-12-02 level-2 files, which v4, a retained snapshot, still names | `state/results/safeToDelete-idle-0947.json`, readback 3 |

@@ -474,9 +474,13 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   wait for it (D63). Control asks for confirmation of any change that shortens what the janitor
   keeps, including a field a replacing PUT leaves out, which returns to its default (D63).
   Since D89, once control has published a changed record to KV it sends the tenant a maintenance
-  request on the maintenance queue, delayed 120 s so the run reads the new record; before, a
-  shortened policy waited for the tenant's next flush or for its marker, computed under the old
-  policy. The tiers are not built: only the raw tables exist, and `metric_5m_days` and
+  request on the maintenance queue, delayed 120 s so the run usually reads the new record; before,
+  a shortened policy waited for the tenant's next flush or for its marker, computed under the old
+  policy. The record carries its `revision` and the request names it: a run that reads an older
+  copy does not run on it and is retried, and after five deliveries (about six minutes after the
+  change) runs on what it reads and comes back within the hour. The request is owed in control's
+  storage and sent apart from its in-order KV outbox, so a queue outage holds back no other
+  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
   `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit

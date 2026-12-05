@@ -5435,7 +5435,10 @@ re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, po
 ## D89. Retention reaches an idle tenant: its maintenance marker comes due by each signal's own retention, and control asks for the tenant's maintenance run after a retention change
 
 (Written 2026-12-05 from spike S20, `spikes/s20-retention/`. D88 was taken on the keys branch when
-this was written; if another entry takes D89 first, this one is renumbered at merge.)
+this was written; if another entry takes D89 first, this one is renumbered at merge. Revised the
+same day after the adversarial review `design/reviews/d89-retention.md`. The revised (2), the
+reason given for (e), "Undo" and "Cost of it" replace the first text. The first text sent the
+request inside the KV outbox's drain and did not let a run tell a stale record.)
 
 **What S20 found.** On a stage, an idle tenant's retention shortened through control (confirmed, 30
 days to 1 for every signal) left data three days old answered by PromQL, Tempo and Loki: control
@@ -5450,11 +5453,19 @@ and for ever when it had no metric file (with nothing else due, its marker was d
 metric tables with `metric_samples_days`, of `spans` and `trace_index` with `trace_days`, of `logs`
 with `log_days`, each from the `keepDays` `expireTenant` applied; a signal whose expiry the ledger
 refused, or whose files cannot be listed, is looked at again within the hour. (2) The maintenance
-queue's message becomes a contract (`contracts/maintenance.ts`, `queue.maint` v1, unchanged on the
-wire), and viz-control is one of its producers: after the Tenant object has published a changed
-`retention:<tenant>` to KV, it sends `{ v: 1, tenant }` to `viz-maint` with `delaySeconds` 120
-(`RETENTION_APPLY_DELAY_S`), before deleting the outbox row, so a failed send is retried with the
-publication by the outbox's alarm.
+queue's message becomes a contract (`contracts/maintenance.ts`, `queue.maint` v1), and viz-control
+is one of its producers.
+- **The revision.** The published `retention:<tenant>` carries `revision`, the section's version,
+  which only grows.
+- **The request.** When the outbox has written a changed record to KV, the same transaction that
+  deletes the row records the request as owed (`tenant_meta`, the highest revision). The Tenant
+  object then sends `{ v: 1, tenant, retentionRevision }` to `viz-maint` with `delaySeconds` 120
+  (`RETENTION_APPLY_DELAY_S`). The send is apart from the drain, and the one alarm retries it.
+- **The consumer.** A run asked for a revision reads the record's revision before expiring
+  anything. If the copy it reads is older, or has none, it does not run on it, and the consumer
+  retries every message of the tenant. From the 5th delivery (`RETENTION_STALE_MAX_ATTEMPTS`, about
+  345 s after the change) it logs that it gives up, runs on what it reads, and makes the tenant due
+  within the hour.
 
 **Alternatives.** (a) Control writes the tenant's maintenance marker (due now) in KV instead of a
 message. (b) Every tenant with data runs at least once a day (the marker never later than the next
@@ -5471,9 +5482,31 @@ reader sees, and in R2, and puts a KV read for the policy on every query. (d) A 
 anywhere may read KV before the write reaches its location (KV says "up to 60 seconds or more";
 training knowledge, not measured here), apply the old policy and compute its due time from it: the
 change would then wait as before. 120 s is a margin, not a guarantee; a run that reads the old
-record applies what a run just before the change would have. (e) needs a schema change of the
-Tenant object for no gain: sending before deleting the row gives the same at-least-once delivery,
-and a request is harmless twice.
+record applies what a run just before the change would have; with the revision it is retried
+instead. (e) was first rejected with "sending before deleting the row gives the same at-least-once
+delivery". That was wrong: inside the in-order drain, a queue that was down held back every later
+publication of the tenant, a key's disable included. The review reproduced it; that is its M-1. The
+owed request is (e) in effect, kept in `tenant_meta` rather than as an outbox row of a new kind:
+the outbox's drain stays KV-only, and the request still commits in the transaction that removes
+the row.
+
+**Undo (review m-4).** A confirmed shortening takes effect at the next run, usually about two
+minutes later. No delay rule ("applies N minutes after the change") is added.
+- **The evidence.**
+  - An undo window never existed for a tenant that sends data. Every flush that writes asks for a
+    run. On S20's stage a batch was flushed and run about 10 minutes after it was written. S18
+    measured flush queue lag of 2.8–6.3 s under load (both measured on Cloudflare). Before D89,
+    then, only an idle tenant ever had a window, and only by the accident this decision fixes.
+  - The protection that exists is the confirmation. An unconfirmed shortening is refused with the
+    fields and the days it would lose, and a dry run shows the change (both measured on S20). The
+    confirmation now also says the deletion usually happens within minutes.
+  - A delay rule would need the record to carry both policies and an effective time, and the
+    janitor to apply the longer until then: a format change and a second due time per change.
+    That is for an undo nobody has asked for.
+- **What remains.** A shortening reverted within about a minute can still be applied by a run that
+  reads a stale copy of it: any run, and a request for the first change, which reads a revision
+  at least its own. The request for the revert does not run on the stale copy. `janitor/README.md`,
+  "Known risks", says so.
 
 **Measured** (on Cloudflare, S20, 2026-12-05; `spikes/s20-retention/README.md`). Before (2): a
 confirmed shortening at 09:11:47 left three-day-old metrics, spans and logs answered at 09:11:49 and
@@ -5483,10 +5516,20 @@ all five of its old files, and PromQL, Tempo and Loki no longer returned them. (
 fire on the stage (it needs an idle tenant to reach a midnight past its retention); it is
 verified locally (`stack/test/retention-due.test.ts`, two of three mutants killed and the third
 equivalent, `stack/README.md`). Control's request: 3 tests, 6 of 6 mutants killed (`control/README.md`).
+The 09:35:21 run is attributed to control's request by its timing (120 s plus the batch timeout).
+The tail does not show the message, and a flush's request would look the same, but no flush ran
+between 09:31:03 and 10:19 (tail) and the cron runs at minute 7. The revised (2), with the owed request and the revision, has run only in local
+workerd; it was not deployed again.
 
-**Cost of it.** Each maintenance run lists the span, trace_index and logs files of the tenant
-(three more ledger `plan` calls, as it already did for the metric pair). One queue message per
-retention change. viz-control gains a producer binding to `viz-maint`.
+**Cost of it (modelled from the code, not measured).**
+- **Listing.** Each maintenance run lists the span, trace_index and logs files of the tenant: three
+  more ledger `plan` calls, as it already did for the metric pair, all five issued at once since the
+  review. Each returns every file of its table to find one day.
+- **Messages.** One queue message per retention change, and per retry while a stale copy is read
+  (at most 4 more).
+- **Reads.** One KV read per run that a request names a revision for.
+- **Control.** viz-control gains a producer binding to `viz-maint` and a `tenant_meta` row while a
+  request is owed.
 
 **Would change if.** KV gives read-after-write across locations, or the retention record moves into
 a Durable Object the run reads (then no delay); the rollup tiers are built (their tables then join
