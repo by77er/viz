@@ -32,8 +32,11 @@ export interface MaintenanceRequest {
    * `revision`, or none, has read a copy older than the change: it does not run the tenant on it
    * (a stale shortened record could expire what the current policy keeps; a stale longer one would
    * leave the change waiting for the old due date), and retries the request. After
-   * `RETENTION_STALE_MAX_ATTEMPTS` deliveries it gives up: it logs that it did, runs on what it
-   * reads, and makes the tenant due again within the hour. Absent: run on whatever is read.
+   * `RETENTION_STALE_MAX_ATTEMPTS` deliveries it gives up waiting: it logs that it did, expires
+   * nothing with the copy it read (review of D89, r2-M1: a stale shorter record would delete what
+   * the current policy keeps), may run the parts of maintenance that cannot remove live data, and
+   * makes the tenant due again within the hour. The revision compared is that of the record the
+   * expiry would use, read once (r2-m1). Absent: run on whatever is read.
    */
   retentionRevision?: number
 }
