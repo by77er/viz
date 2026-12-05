@@ -18,8 +18,8 @@ Cloudflare, and staged copies of the deployment were trialled and destroyed (`VE
 
 Spans and logs are on `main` end to end: ingest decoding, shards, flush, the ledger, compaction
 (D68), Iceberg publication (D67) and the Tempo and Loki read APIs (D62), built behind
-`INGEST_SIGNALS` and `QUERY_SIGNALS`, both off in production; D91 turns both on in the release
-after the one that carries S19's fixes (§6.4). Their adversarial review
+`INGEST_SIGNALS` and `QUERY_SIGNALS`, both on in production for every tenant from D91's switch
+release (#<n>), the release after the one that carries S19's fixes (#19; §6.4). Their adversarial review
 (`reviews/signals-end-to-end.md`) found a blocker and six majors, all fixed; D62 was reviewed
 again (`reviews/signals-end-to-end-r2.md`, approve with changes), its four findings fixed, and
 the fixes re-checked on 2026-11-26 (`reviews/signals-end-to-end-r3.md`: D62 approved, measured
@@ -29,8 +29,9 @@ was left: the 429 rate at load (a closed-loop client meeting the same capacity, 
 span shard (the hotter of a tenant's two shards sets its ceiling), the `clientDisconnected` alarms
 (alarms the objects moved or deleted just before they were due; no work lost), readers under write
 pressure (none refused for the ledger, but recent searches refused by size at high write rates) and
-logs compaction (at most 0.40 of its price, open and closed day). D91 plans the switch: S19's fixes
-in one release, both switches in the next, with those ceilings stated for the owner to accept (§6.4).
+logs compaction (at most 0.40 of its price, open and closed day). D91 made the switch: S19's fixes
+in one release (#19), both switches in the next (#<n>), with those ceilings stated for the owner to
+accept by merging it (§6.4).
 
 The first release over fb77292, which put six Rate Limiting bindings on viz-control (D70), was run
 on a stage before #9 merged (`spikes/s13-upgrade-trial/`, 2026-11-28, measured on Cloudflare):
@@ -396,7 +397,7 @@ and time.
 
 The span and log tables are written and listed as built on the write side (stage 2, behind
 `INGEST_SIGNALS`): flush, the ledger, retention and deletion; `query` reads them behind
-`QUERY_SIGNALS` (D62, §6.4; off in production until D91's switch release, the owner's acceptance of
+`QUERY_SIGNALS` (D62, §6.4; on in production from D91's switch release, #<n>, the owner's acceptance of
 the stated ceilings being the merge of that pull request: `design/reviews/signals-end-to-end-r3.md`, D91),
 and both halves are joined through the gateway (stage 3), and they
 are compacted (D68, §5.2). The publisher publishes them as Iceberg tables of their own (D67, §5.3;
@@ -629,8 +630,8 @@ all four are fixed as D62's second rewrite (2026-11-19) describes, with its repr
 The narrow re-check of those four (`design/reviews/signals-end-to-end-r3.md`, 2026-11-26; measured
 here on the ABI 8 module, not on Cloudflare) closes all four and approves D62, with four corrections
 to stated ceilings (below, and D62 "Corrections from the narrow re-check"). The D81 branch is merged;
-D91 (2026-12-05) plans `QUERY_SIGNALS` with `INGEST_SIGNALS` in one release after the one carrying
-S19's fixes, with the ceilings S19 measured on Cloudflare stated for the owner to accept by merging it: ingest 22,500–30,800 spans/s a
+D91 (2026-12-05) turns `QUERY_SIGNALS` on with `INGEST_SIGNALS` in one release (#<n>) after the one carrying
+S19's fixes (#19), with the ceilings S19 measured on Cloudflare stated for the owner to accept by merging it: ingest 22,500–30,800 spans/s a
 tenant on two span shards at the 5 s floor (429 beyond it); a search of the newest seconds refused 422
 while the tenant's unflushed span batches overlapping it are over 16 MiB, and any search once about
 9 M spans lie in the 4 h around its window (modelled from S19); D81's ceilings for trace by ID, old
@@ -1086,6 +1087,6 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |
 | Moving the address to `viz.bitcru.sh` (D75): OAuth clients connected through `vis.bitcru.sh` must reconnect, and scripts calling control, monitors or the agent API on vis must change their base URL (a 308; most clients drop `Authorization` across hosts) | vis keeps the data paths, served with `Deprecation` and a successor `Link`; the deploy refuses to detach vis or touch another hostname; the transition ends only on the owner's word, from analytics, as a change of its own |
-| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Partly fixed** (compaction priced in CPU and flush pipelined, D82; duplicate flush writes, D90, a re-read that ships off; trace queries, D81); decode CPU open. Both flags are off in production until D91's switch release. Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `trace_id` and `trace_index` and `spans` read in waves were built by D81 (S17's rerun at default limits, 2026-12-05: trace by ID and 2 s and 10 s searches at 828,200 single-span traces answer; the last hour and span-local `rate()` over 10 s are still refused); smaller row groups not built. Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); S19 (2026-12-05, measured on Cloudflare): the 429s at load are backpressure at the same capacity (about 27,600 spans/s a tenant at floor 0), the flush's duplicate runs understood (D90: the re-read that stops their writes cost throughput at the 5 s floor, so it ships off; nothing acknowledged lost, measured by counting stored rows), logs merges at most 0.40 of their price and priced by rows too, `clientDisconnected` alarms harmless. D91: both flags on in the release after S19's fixes, with the ceilings stated for the owner to accept |
+| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Partly fixed** (compaction priced in CPU and flush pipelined, D82; duplicate flush writes, D90, a re-read that ships off; trace queries, D81); decode CPU open. Both flags are on in production from D91's switch release (#<n>). Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `trace_id` and `trace_index` and `spans` read in waves were built by D81 (S17's rerun at default limits, 2026-12-05: trace by ID and 2 s and 10 s searches at 828,200 single-span traces answer; the last hour and span-local `rate()` over 10 s are still refused); smaller row groups not built. Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); S19 (2026-12-05, measured on Cloudflare): the 429s at load are backpressure at the same capacity (about 27,600 spans/s a tenant at floor 0), the flush's duplicate runs understood (D90: the re-read that stops their writes cost throughput at the 5 s floor, so it ships off; nothing acknowledged lost, measured by counting stored rows), logs merges at most 0.40 of their price and priced by rows too, `clientDisconnected` alarms harmless. D91: both flags on in production from #<n>, the release after S19's fixes, with the ceilings stated for the owner to accept by merging it |
 | Cloudflare ships an overlapping product | Open formats, PromQL/TraceQL, external sources, agent surface |
 | Platform-wide outage | Accepted for a Cloudflare-only product; data remains plain Parquet and Iceberg |

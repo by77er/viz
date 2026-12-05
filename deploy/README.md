@@ -32,7 +32,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs` and of the rate-limit ids in `resources.mjs` (run on a copy) |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
-| `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"); the fixture holds the vars fb77292's own configure.mjs generates for production |
+| `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
 | `test/oauth-gate.test.mjs`, `test/resources.test.mjs` | D70's gate on the key and the oauth-public floor, end to end; the rate-limit id allocation |
 | `records/<sha>.formats.json`, `scripts/record-formats.mjs` | The format versions a release from before format records writes and reads, made from its own sources (`git archive`) by this tree's `lib/formats.mjs`; release.mjs uses one wherever a record or version of that release declares none. Today: fb77292 (review of D69, round 2, M2-1) |
 | `resources.json` | KV namespace ids by title (not secret; rewritten by `resources.mjs`) |
@@ -1410,6 +1410,43 @@ viz-ingest, and every rollback to fb77292, `--only` any Worker included, was ref
    the stage is the only place where a wrong assumption about Cloudflare's asset layer shows
    before production.
 
+## The signals switch (D91)
+
+**Status (2026-12-05): in the pull request that carries this section (#<n>), not deployed.** It sets
+`"INGEST_SIGNALS": "traces,logs"` in `stack/wrangler.jsonc` (viz-ingest) and `"QUERY_SIGNALS":
+"traces,logs"` in `query/wrangler.jsonc` (viz-query), for every tenant; nothing else in production
+changes. #19 (`45f25dd`), which carried S19's fixes, is the release before it, and per D91 must be
+serving first. Tenant `main`'s retention (D91 (3): `trace_days` 7, `log_days` 30, proposed) is set
+through control after the deploy, not by this change.
+
+**What the tooling checks at its deploy** ("Rollback floors"): the release sets the switch, so the
+plan and the deploy refuse it, exit 3 and nothing uploaded, unless viz-publisher (`publisher.Publisher`
+schema ≥ 4), viz-query and viz-ingest (`VIZ_FLOORS` naming `signal-data`) are at their floors both in
+this release and **as they serve**; and while viz-ingest's serving or newest version carries
+`INGEST_SIGNALS` as a secret. This tree's own Workers are at their floors (configure stamps them).
+Whether production's serving Workers are, after #19's deploy, was **not checked here** (production
+was not read): if they are not, the push's deploy is refused at the plan and nothing changes.
+Afterwards the release record's `floors` entry says `signal-data` `on`, its value, and each floor
+Worker at its floor here and serving.
+
+**Rollback.** A pull request that removes the two vars. viz-query answers 404 on the Tempo and Loki
+paths at once and edge 404 on the signal ingest paths; the data stays. A `release.mjs rollback` to
+#19's record is allowed (every floor Worker stays at its floor); to a record below the floors
+(fb77292's, say) it is refused once any kept viz-ingest version set the switch.
+
+**The deploy tests.** Setting the switch in the repository made five tests fail as they stood
+(D91 (2)); they now test what is true:
+
+| Test | Before | Now |
+|---|---|---|
+| `configure.test.mjs`, "stack's test config differs … only by the publisher binding, the test main and the signals switch" | the two configs' vars equal | the switch is an allowed difference: production's config has `INGEST_SIGNALS` `traces,logs`, the test config has none (the stack's tests set it per test, on and off), and every other var is equal |
+| `domains.test.mjs`, the two that failed of its tests of the first release over fb77292 with D75's hosts | the release of the tree as it stood | every production release in the file is the release before the switch (`releaseBeforeSwitch` in `test/fake-account.mjs` removes the two vars from the generated configs, and the test asserts it removed exactly those two): #19's tree, what production received before this switch |
+| `upgrade-production.test.mjs`, "the first release over the 2026-11-19 production" | the release of the tree as it stood | **first, the switch release over fb77292 is refused**, by plan and by deploy: exit 3, exactly three problems, the serving viz-publisher, viz-query and viz-ingest each below its floor, and no wrangler call; then the release before the switch, as before; then, step 6, the switch release over a production at the floors goes on (record: `signal-data` on, value `traces,logs`, each floor Worker at its floor here and serving; both vars serve), a rollback of it to the release before is allowed and turns the vars off, and a rollback to fb77292 is refused by the floor |
+| `upgrade-production.test.mjs`, "RV2-1, fixed: after the first release, each Worker but viz-control can go back to fb77292 alone" | its first release, the tree as it stood | its first release is the release before the switch |
+
+The synthetic floor refusals (`release-checks.test.mjs`, `workflow.test.mjs`, `review-d69.test.mjs`)
+are unchanged.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pull requests to `main`, pushes to `claude/**`, and is
@@ -1457,6 +1494,26 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 ## How it was verified
 
 All measured here unless it says Cloudflare.
+
+- **D91's signals switch (2026-12-05).** Both vars set ("The signals switch (D91)"), the five deploy
+  tests brought to what is true, and the refusal over fb77292 kept and made exact. Nothing deployed;
+  no Cloudflare call; production not read (every command with the Cloudflare variables unset). Suites
+  (`cd deploy`, under the machine lock): `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`
+  **371 of 371**; `node --test --test-concurrency=2 'test/*.test.mjs'` **203 of 203** (198 before the
+  tests were changed: the five above failed).
+
+  Mutants of the release gate, the floors' refusal of the switch, on a scratch copy outside git
+  (`deploy/node_modules` linked), under the machine lock, against `upgrade-production`,
+  `release-checks`, `workflow`, `review-d69`, `domains` and `configure`: **11 of 11 killed**.
+  Failing tests in brackets, then against `upgrade-production` alone. The serving-below-floor check
+  removed (4; 1); the schema floor off by one, so publisher 3 passes 4 (6; 1); an unstamped Worker
+  counts as at its evidence floor (7; 2); a switch naming two signals not seen as on (5; 1); the
+  release's generated vars not read, so the switch is never seen (6; 1); the serving Worker judged by
+  the release's code (3; 1); deploy ignores the floor problems (8; 1); plan ignores them (2; 1);
+  viz-query's floor dropped from the rule (11; 1); the publisher's floor lowered to schema 3 in
+  `workers.json` (7; 1); the release's own Worker below its floor not refused (1; **0**: it
+  survives `upgrade-production` alone, whose releases carry this tree's Workers, all at their floors;
+  `release-checks` kills it).
 
 - **D74 assembled with D75 for `main` (2026-11-28).** The development branch's D74 (`3134cbc`, the
   gateway serving the app, with its review's dispositions) merged by hand with `main`'s D75

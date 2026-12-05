@@ -5551,6 +5551,20 @@ outweigh the ceiling: then (b) or (d).
 entry does **not** set either switch; it carries the fixes S19 found (D90, the logs rows price) and
 this plan. The switch is the next pull request, below.)
 
+**Switched in #<n>** (2026-12-05, after #19, which carried S19's fixes, merged as `45f25dd`). That
+pull request sets both vars as (2) below says and nothing else in production; tenant `main`'s
+retention (3) is set through control after its deploy, not by it. The five deploy tests now test what
+is true: `stack/wrangler.test.jsonc` may differ from production's config by the switch (the stack's
+tests set it per test); the scenarios of the first release over `fb77292` (`domains.test.mjs`,
+`upgrade-production.test.mjs`) run on the release before the switch, #19's tree, which is what
+production received, by removing the two vars from the generated configs
+(`deploy/test/fake-account.mjs` `releaseBeforeSwitch`); and the refusal is kept and made exact: the
+switch release over `fb77292` is refused, exit 3, with exactly the three floor problems (publisher
+at schema 3, query and ingest unstamped) and nothing uploaded, by plan and by deploy, and once a
+release at the floors serves, the switch release goes on and its rollbacks behave as below (to the
+release before the switch, allowed; to `fb77292`, refused). Mutants of the release gate on a copy:
+11 of 11 killed (`deploy/README.md`, "Rollback floors").
+
 **What stood between them and production** (DESIGN §6.4, D82 "Would change if"): the 429 rate at load
 (S18's third run), the hot span shard, the `clientDisconnected` alarms, how often a reader is refused
 under write pressure (M-1), logs compaction on a closed day, and the owner's acceptance of the
