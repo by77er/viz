@@ -3763,17 +3763,22 @@ and empty-panel text forms (n-d2, n-d3); monitors, the silenced and changed-by w
 
 ### Verification (fourth review)
 
-All under the machine lock, credentials removed, measured here. **Run, green** (2026-12-05 01:54 UTC,
-tree at `f95d06e` plus uncommitted edits to this README and the two `PR.md` files only; no source
-file differed from `f95d06e`): `npx tsc --noEmit` (exit 0); `npm test` (30 files, 267 tests passed);
-`npm run check:tokens` (exit 0).
+All measured here, under the machine lock (one job per hold), Cloudflare credentials removed.
 
-**Not run for the final tree:** `npm run build` as a check (it was run only to build what the jump
-session measured, below), and every e2e suite (`e2e:app`, `errors`, `prod`, `dashboards`,
-`monitors`), so `[D-B3]`, `[speed]`, `[n-d1]`, `[menu]`, `[warm]` and the other new browser checks
-have not passed on this tree. The paused builder's tree passed `dashboards` and `monitors` on
-2026-11-28 before `drawNow`, `layOutNow` and the warm-up existed. **No green state of the whole
-component can be reported.**
+| What | When (UTC, 2026-12-05) | Result |
+|---|---|---|
+| `npx tsc --noEmit` | 01:54 | exit 0 |
+| `npm test` | 01:54 | 30 files, 267 tests passed |
+| `npm run check:tokens` | 01:54 | exit 0 |
+| `npm run build` | 03:02 | built |
+| `e2e/app.cjs` | 03:05 | 156 of 156 |
+| `e2e/errors.cjs` | 03:07 | 14 of 14 |
+| `e2e/prod.cjs` | 03:11 | 23 of 23 |
+| `e2e/dashboards.cjs` | 03:12 | 127 of 127 (with the `[D-B3]` check's idle hold) |
+| `e2e/monitors.cjs` | 03:16, then 03:19 | 81 of 82, then **82 of 82**: the one failure was the check of the last change's date, written in November with the month fixed (`\d+ Nov`); the mock's change is three days before now, which is 2 Dec on 5 Dec. The check now takes any month. Run outside 23:00 to 01:00 UTC |
+
+No source file changed between these runs (`src/` as at `f95d06e`); the changes after 01:54 are to
+`e2e/` checks and this README.
 
 ### What is left, and known risks (fourth review)
 
