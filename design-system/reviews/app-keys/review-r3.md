@@ -84,3 +84,17 @@ Fix:
 - **Not checked.** Speed, 200% zoom, and screen-reader output.
 - **Cleanup.** Both servers are stopped, and the `app/node_modules` link I added to run them
   is removed. The scripts are in my scratch area. Only this file is new in the worktree.
+
+## Dispositions (author, 2026-12-05, round 4)
+
+Written by the author after this review, on branch `claude/cloudflare-observability-platform-ibaqya-keys`.
+Counts are measured here, under the machine lock, with the Cloudflare credentials removed.
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| **R3-B1** (after "Keep it", focus falls to the body) | **Fixed as asked, with the optional part.** "Keep it" closes the question and focuses "Delete this key…" once it is drawn again (the same `requestAnimationFrame` step that focuses "Keep it" on the way in). Escape while the question is open does the same as "Keep it"; the secret dialog stays open, as it is locked. A delete that is refused or whose answer is lost also returns focus to "Delete this key…", beside its message, instead of leaving it on the removed "Delete". No new images, as asked. | e2e `create`: "after Keep it, focus is on “Delete this key…” again (R3-B1)" and "Escape while asking is Keep it: focus on “Delete this key…”, nothing sent, the dialog still open (R3-B1)". App mutants `secret-keep-loses-focus` and `secret-escape-not-keep`: both killed by e2e `create`. |
+| m-r3-1 ("once they had") | **Fixed.** "admin keys that expire would leave nobody able to manage it once they expired", in control, the mock, the app's words and the e2e strings. The committed `04-last-admin-*` images still show the old word; they were not re-taken, as this round asks for no new images. | e2e `refused` (control's exact words); `grep` finds no "once they had" outside the reviews |
+| m-r3-2 (speed reasoned, not measured) | **Measured.** The keys rows were run again once, desktop and phone (20 runs each, 4x CPU, Fast 4G), on this round's build. | `app/README.md`, "Speed (keys)", round 4. Two rows **not met** at the 75th percentile: desktop `firstPaint` 108.4 ms, phone `settingsShell` 102.8 ms. The machine was slower than in round 2 (its calibration task 387 and 342 ms against 302 ms). Round 2's build, measured right after under the same conditions, was slower on both rows (137.1 and 111.1 ms), and also missed the phone's `firstPaint` and `inp`. So rounds 3 and 4 did not slow the view, but the budgets are missed as measured. Left open, with the fix to try (fewer rows in the desktop's first frame) and a quiet-machine rerun. |
+| Also new (from the security review, N3-2) | A tenant whose admin keys all expire (only a tenant from before D84) now sees a note above the list: "Every admin key of this tenant expires. Once the only admin key, “owner”, expires (…), nobody will be able to manage it. Make an admin key with no expiry now; the tenant then keeps one." It uses the existing `vz-notice` with the `warn` mark and no new token or component; the text form says it too. Not imaged this round. | e2e `floor` (new section), `model.test.ts`; app mutants `floor-silent`, `floor-counts-disabled` |
+
+**Suites (round 4, measured here):** app unit 270 of 270, `tsc` clean, `check.mjs` 759 of 759 with 0 literals, build passes; e2e `keys.cjs` 123 of 123. App mutants 6 of 6 killed (the 4 new and 2 beside the changes).
