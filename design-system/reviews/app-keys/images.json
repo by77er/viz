@@ -1,0 +1,365 @@
+{
+ "when": "2026-12-04T23:46:32.623Z",
+ "images": [
+  {
+   "file": "00-before-light-1440.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys)",
+   "bytes": 77574
+  },
+  {
+   "file": "00-before-light-400.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys)",
+   "bytes": 56387
+  },
+  {
+   "file": "00-before-dark-1440.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys)",
+   "bytes": 77447
+  },
+  {
+   "file": "00-before-dark-400.png",
+   "what": "Before: Settings for the same key, as the app was before this change (no keys)",
+   "bytes": 56164
+  },
+  {
+   "file": "01-list-light-1440.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; disabled, expired and expiring keys; the text form closed",
+   "bytes": 202633
+  },
+  {
+   "file": "01-list-light-400.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; disabled, expired and expiring keys; the text form closed",
+   "bytes": 217688
+  },
+  {
+   "file": "01-list-dark-1440.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; disabled, expired and expiring keys; the text form closed",
+   "bytes": 201929
+  },
+  {
+   "file": "01-list-dark-400.png",
+   "what": "The list for the owner key: ten keys, oldest first; this tab's key marked and said to be the last admin key; disabled, expired and expiring keys; the text form closed",
+   "bytes": 217037
+  },
+  {
+   "file": "02-text-form-light-1440.png",
+   "what": "The same list with its text form open",
+   "bytes": 341268
+  },
+  {
+   "file": "02-text-form-light-400.png",
+   "what": "The same list with its text form open",
+   "bytes": 273210
+  },
+  {
+   "file": "02-text-form-dark-1440.png",
+   "what": "The same list with its text form open",
+   "bytes": 340339
+  },
+  {
+   "file": "02-text-form-dark-400.png",
+   "what": "The same list with its text form open",
+   "bytes": 273224
+  },
+  {
+   "file": "03-row-menu-light-1440.png",
+   "what": "A key's \"Actions…\": Disable, Rotate…, Delete… (a sheet at 400 px)",
+   "bytes": 159423
+  },
+  {
+   "file": "03-row-menu-light-400.png",
+   "what": "A key's \"Actions…\": Disable, Rotate…, Delete… (a sheet at 400 px)",
+   "bytes": 61832
+  },
+  {
+   "file": "03-row-menu-dark-1440.png",
+   "what": "A key's \"Actions…\": Disable, Rotate…, Delete… (a sheet at 400 px)",
+   "bytes": 159478
+  },
+  {
+   "file": "03-row-menu-dark-400.png",
+   "what": "A key's \"Actions…\": Disable, Rotate…, Delete… (a sheet at 400 px)",
+   "bytes": 61420
+  },
+  {
+   "file": "04-last-admin-light-1440.png",
+   "what": "The last admin key's menu: Rotate… only, and the sentence that says why Disable and Delete are not offered, before any press",
+   "bytes": 162341
+  },
+  {
+   "file": "04-last-admin-light-400.png",
+   "what": "The last admin key's menu: Rotate… only, and the sentence that says why Disable and Delete are not offered, before any press",
+   "bytes": 67440
+  },
+  {
+   "file": "04-last-admin-dark-1440.png",
+   "what": "The last admin key's menu: Rotate… only, and the sentence that says why Disable and Delete are not offered, before any press",
+   "bytes": 162634
+  },
+  {
+   "file": "04-last-admin-dark-400.png",
+   "what": "The last admin key's menu: Rotate… only, and the sentence that says why Disable and Delete are not offered, before any press",
+   "bytes": 67298
+  },
+  {
+   "file": "05-create-light-1440.png",
+   "what": "New key: a name, two scopes in plain words with their names, who holds it, 90 days and when it stops",
+   "bytes": 182272
+  },
+  {
+   "file": "05-create-light-400.png",
+   "what": "New key: a name, two scopes in plain words with their names, who holds it, 90 days and when it stops",
+   "bytes": 78171
+  },
+  {
+   "file": "05-create-dark-1440.png",
+   "what": "New key: a name, two scopes in plain words with their names, who holds it, 90 days and when it stops",
+   "bytes": 174367
+  },
+  {
+   "file": "05-create-dark-400.png",
+   "what": "New key: a name, two scopes in plain words with their names, who holds it, 90 days and when it stops",
+   "bytes": 75392
+  },
+  {
+   "file": "06-create-refused-light-1440.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field; nothing else changed",
+   "bytes": 182199
+  },
+  {
+   "file": "06-create-refused-light-400.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field; nothing else changed",
+   "bytes": 82051
+  },
+  {
+   "file": "06-create-refused-dark-1440.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field; nothing else changed",
+   "bytes": 173924
+  },
+  {
+   "file": "06-create-refused-dark-400.png",
+   "what": "New key refused by control: the name is taken, in control's words at the field; nothing else changed",
+   "bytes": 79296
+  },
+  {
+   "file": "07-secret-light-1440.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning, \"I have saved the key\"; Done waits for the tick; Discard this key",
+   "bytes": 112742
+  },
+  {
+   "file": "07-secret-light-400.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning, \"I have saved the key\"; Done waits for the tick; Discard this key",
+   "bytes": 57717
+  },
+  {
+   "file": "07-secret-dark-1440.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning, \"I have saved the key\"; Done waits for the tick; Discard this key",
+   "bytes": 105672
+  },
+  {
+   "file": "07-secret-dark-400.png",
+   "what": "The key shown once: masked, Reveal, Copy key, the warning, \"I have saved the key\"; Done waits for the tick; Discard this key",
+   "bytes": 53971
+  },
+  {
+   "file": "08-secret-copied-light-1440.png",
+   "what": "The same after Copy key and the tick: \"Copied\", Done enabled",
+   "bytes": 112821
+  },
+  {
+   "file": "08-secret-copied-light-400.png",
+   "what": "The same after Copy key and the tick: \"Copied\", Done enabled",
+   "bytes": 58171
+  },
+  {
+   "file": "08-secret-copied-dark-1440.png",
+   "what": "The same after Copy key and the tick: \"Copied\", Done enabled",
+   "bytes": 105833
+  },
+  {
+   "file": "08-secret-copied-dark-400.png",
+   "what": "The same after Copy key and the tick: \"Copied\", Done enabled",
+   "bytes": 54209
+  },
+  {
+   "file": "09-rotate-light-1440.png",
+   "what": "Rotate…: keep the old secret for 24 h, and until when both work",
+   "bytes": 175375
+  },
+  {
+   "file": "09-rotate-light-400.png",
+   "what": "Rotate…: keep the old secret for 24 h, and until when both work",
+   "bytes": 73913
+  },
+  {
+   "file": "09-rotate-dark-1440.png",
+   "what": "Rotate…: keep the old secret for 24 h, and until when both work",
+   "bytes": 162568
+  },
+  {
+   "file": "09-rotate-dark-400.png",
+   "what": "Rotate…: keep the old secret for 24 h, and until when both work",
+   "bytes": 69128
+  },
+  {
+   "file": "10-rotated-secret-light-1440.png",
+   "what": "The new secret after a rotation, with when the old one stops working",
+   "bytes": 176926
+  },
+  {
+   "file": "10-rotated-secret-light-400.png",
+   "what": "The new secret after a rotation, with when the old one stops working",
+   "bytes": 66238
+  },
+  {
+   "file": "10-rotated-secret-dark-1440.png",
+   "what": "The new secret after a rotation, with when the old one stops working",
+   "bytes": 162937
+  },
+  {
+   "file": "10-rotated-secret-dark-400.png",
+   "what": "The new secret after a rotation, with when the old one stops working",
+   "bytes": 61189
+  },
+  {
+   "file": "11-delete-light-1440.png",
+   "what": "Delete…: the name to type, the name half typed, Delete key disabled",
+   "bytes": 172834
+  },
+  {
+   "file": "11-delete-light-400.png",
+   "what": "Delete…: the name to type, the name half typed, Delete key disabled",
+   "bytes": 73143
+  },
+  {
+   "file": "11-delete-dark-1440.png",
+   "what": "Delete…: the name to type, the name half typed, Delete key disabled",
+   "bytes": 160622
+  },
+  {
+   "file": "11-delete-dark-400.png",
+   "what": "Delete…: the name to type, the name half typed, Delete key disabled",
+   "bytes": 67691
+  },
+  {
+   "file": "12-refused-last-admin-light-1440.png",
+   "what": "A refused write in control's words: disabling this tab's key while the other admin key was disabled elsewhere (409 last-admin-key)",
+   "bytes": 159118
+  },
+  {
+   "file": "12-refused-last-admin-light-400.png",
+   "what": "A refused write in control's words: disabling this tab's key while the other admin key was disabled elsewhere (409 last-admin-key)",
+   "bytes": 70908
+  },
+  {
+   "file": "12-refused-last-admin-dark-1440.png",
+   "what": "A refused write in control's words: disabling this tab's key while the other admin key was disabled elsewhere (409 last-admin-key)",
+   "bytes": 148104
+  },
+  {
+   "file": "12-refused-last-admin-dark-400.png",
+   "what": "A refused write in control's words: disabling this tab's key while the other admin key was disabled elsewhere (409 last-admin-key)",
+   "bytes": 66805
+  },
+  {
+   "file": "13-write-failed-light-1440.png",
+   "what": "A failed disable (the gateway answered for control, 502): the notice under the list says what was not done; the row is unchanged",
+   "bytes": 212972
+  },
+  {
+   "file": "13-write-failed-light-400.png",
+   "what": "A failed disable (the gateway answered for control, 502): the notice under the list says what was not done; the row is unchanged",
+   "bytes": 228637
+  },
+  {
+   "file": "13-write-failed-dark-1440.png",
+   "what": "A failed disable (the gateway answered for control, 502): the notice under the list says what was not done; the row is unchanged",
+   "bytes": 212287
+  },
+  {
+   "file": "13-write-failed-dark-400.png",
+   "what": "A failed disable (the gateway answered for control, 502): the notice under the list says what was not done; the row is unchanged",
+   "bytes": 228373
+  },
+  {
+   "file": "14-no-admin-light-1440.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs; nothing is asked of the key routes",
+   "bytes": 94168
+  },
+  {
+   "file": "14-no-admin-light-400.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs; nothing is asked of the key routes",
+   "bytes": 73167
+  },
+  {
+   "file": "14-no-admin-dark-1440.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs; nothing is asked of the key routes",
+   "bytes": 94041
+  },
+  {
+   "file": "14-no-admin-dark-400.png",
+   "what": "No permission: a key without admin is told which key it is, what it can do, and what managing keys needs; nothing is asked of the key routes",
+   "bytes": 72840
+  },
+  {
+   "file": "15-error-light-1440.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 102732
+  },
+  {
+   "file": "15-error-light-400.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 81216
+  },
+  {
+   "file": "15-error-dark-1440.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 102519
+  },
+  {
+   "file": "15-error-dark-400.png",
+   "what": "Error: the list could not be read (502 from the gateway); Ask again",
+   "bytes": 80950
+  },
+  {
+   "file": "16-empty-light-1440.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row and what to do next",
+   "bytes": 128562
+  },
+  {
+   "file": "16-empty-light-400.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row and what to do next",
+   "bytes": 108843
+  },
+  {
+   "file": "16-empty-dark-1440.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row and what to do next",
+   "bytes": 128107
+  },
+  {
+   "file": "16-empty-dark-400.png",
+   "what": "Only this tab's key (a tenant right after bootstrap): one row and what to do next",
+   "bytes": 108534
+  },
+  {
+   "file": "17-waiting-light-1440.png",
+   "what": "Waiting over 400 ms: what is asked and for how long, measured (the mock delays its answer 3 s)",
+   "bytes": 90660
+  },
+  {
+   "file": "17-waiting-light-400.png",
+   "what": "Waiting over 400 ms: what is asked and for how long, measured (the mock delays its answer 3 s)",
+   "bytes": 70492
+  },
+  {
+   "file": "17-waiting-dark-1440.png",
+   "what": "Waiting over 400 ms: what is asked and for how long, measured (the mock delays its answer 3 s)",
+   "bytes": 90432
+  },
+  {
+   "file": "17-waiting-dark-400.png",
+   "what": "Waiting over 400 ms: what is asked and for how long, measured (the mock delays its answer 3 s)",
+   "bytes": 70183
+  }
+ ]
+}
