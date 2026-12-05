@@ -353,8 +353,7 @@ const STATE: Record<string, { state: string; words: string }> = {
 function figure(unit: Parameters<typeof chartUnitOf>[0], v: number | null): { text: string; unit: string } {
   if (v === null || !Number.isFinite(v)) return { text: 'no value', unit: '' }
   const f = formatFor(unit, [v])
-  const text = f.value(v)
-  return f.unit === '' ? { text, unit: '' } : { text: text.slice(0, text.length - (f.unit === '%' ? 1 : f.unit.length + 1)), unit: f.unit }
+  return { text: f.figure(v), unit: f.unit }
 }
 
 function StatBody({ digest, panel, result, now, agent }: { digest: PanelDigest; panel: ResolvedPanel; result: PanelResult; now: number; agent: AgentName }) {
