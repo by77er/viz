@@ -583,8 +583,9 @@ all four are fixed as D62's second rewrite (2026-11-19) describes, with its repr
 The narrow re-check of those four (`design/reviews/signals-end-to-end-r3.md`, 2026-11-26; measured
 here on the ABI 8 module, not on Cloudflare) closes all four and approves D62, with four corrections
 to stated ceilings (below, and D62 "Corrections from the narrow re-check"). `QUERY_SIGNALS` stays off
-until S10's realistic and fat shapes are run again on Cloudflare with ABI 8, Grafana has run against
-a staged gateway, and the owner accepts those ceilings for the tenants in question (`query/README.md`,
+until the D81 branch (whose S17 run on Cloudflare at S10's shapes and whose Grafana run are done) is
+reviewed and merged, and the owner accepts the stated ceilings for the tenants in question, among
+them that a short search at single-span volume is refused by its span files (`query/README.md`,
 "Traces and logs", "What remains before the flag"). Spike S10 (measured on Cloudflare, 2026-11-19, on the build before those fixes) found the memory
 budget held (isolate at most 70.8 MiB) but every trace query refused at about 690,000 spans in five
 minutes, by `maxFetchBytes` against one hour's bytes: one place serves trace by ID up to about
@@ -596,8 +597,19 @@ alone (named in the fragment, `bf`) and fetches only the groups that may hold th
 tables; span calls hold only the spans inside the found traces' pieces; the row caps are checked
 before a fetch on the rows certain to be held. Measured here (native, one hour of 66 units of
 single-span traces at 700,000 an hour): trace by ID fetched 41.7 MB without the filters (refused)
-and 2.8 to 3.4 MB with them. Searches paging `trace_index` in waves are not built: a search's
-ceiling is unchanged. Not yet run on Cloudflare (`spikes/s17-signals-volume/README.md`).
+and 2.8 to 3.4 MB with them. A search (or whole-trace metrics query) whose `trace_index` does not
+fit `maxFetchBytes` at once reads it in waves (D81 5.: the engine keeps the extent passes as a
+session, ABI 10; a compacted file goes over a few row groups at a time), bounded over its passes by
+`maxQueryFetchBytes`; measured here, a one-minute search over 4 h of single-span traces at 700,000
+an hour (51.5 MB of `trace_index`) is answered in 5 waves holding 1.0 MB of ids. Trace by ID answers
+protobuf when asked (D81 6.), as Grafana's Tempo data source asks. **Measured on Cloudflare (S17,
+`spikes/s17-signals-volume/README.md`, 877,400 single-span traces in five minutes, compacted as they
+arrived)**: trace by ID 200 in 0.5–1.3 s from 1.9 MB (S10: refused); a 2 s or 10 s search read its
+`trace_index` in 5 waves (62 MB over the passes) and was then refused by the span round, 22.5–29.7
+MB of compacted `spans` files (their row groups are cut by service, so few prune by time): the span
+round in waves, or compaction cutting `spans` by time, is the next ceiling to lift, and until then
+a short search at that volume is refused; logs sent together hours apart no longer refuse each
+other; Grafana 12.3 rendered trace by ID, search, TraceQL metrics and Loki as the gateway answers.
 The write side of stage 2
 (D63) flushes and lists the `spans`, `trace_index` and `logs` tables, and tail reads choose
 batches by signal (`signals`) and, given a time range, skip span and log batches whose time
@@ -611,7 +623,7 @@ ingest and query Workers (`stack/README.md`, "Through the gateway"); answers equ
 engines' in-memory ones over whole corpora through edge, flush and the ledger are query's own
 end-to-end test (`query/test/signals.e2e.test.ts`). The engines (`engine/traceql`,
 `engine/logql`, clean-room, D35, D40, D50) are linked into the read path's one WASM module
-(`engine/wasm-query`, ABI 8), which reads the files `engine/storage` writes and the span and log
+(`engine/wasm-query`, ABI 10 on the D81 branch), which reads the files `engine/storage` writes and the span and log
 tail batches through the engines' read seams. The seam with the tail is the metrics one (§2):
 one ledger version per query, tails strictly after the plan and above its watermarks, refusals
 re-planned. Every read sends its signal to the shards (`signals`), asks only its signal's shards

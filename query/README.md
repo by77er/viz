@@ -616,11 +616,39 @@ three rounds alternating without and with the filters, same ids):
 | Without the filters (ABI 8's plan) | 41,719,840 (refused: over 16 MiB) | 66 | 3,598 / 3,915 / 3,649 ms |
 | With them | 3,427,699 / 2,796,293 / 2,796,265 (2,164,932 of filters: 16,401 B per unit and table) | 2 / 1 / 1 | 106 / 67 / 56 ms |
 
-Ceilings that follow (modelled from those bytes and S10's; not run on Cloudflare): hinted trace
-by ID up to about 2 M single-span traces an hour (the filters of the hint and both margins); a
-hintless one over about 14 hours of uncompacted units at 700,000 an hour, more once compacted;
-**search unchanged** for `trace_index` (about 620,000 single-span traces in the window and both
-margins; D81 "What is not built": waves).
+Ceilings that follow (modelled from those bytes and S10's): hinted trace by ID up to about 2 M
+single-span traces an hour (the filters of the hint and both margins); a hintless one over about
+14 hours of uncompacted units at 700,000 an hour, more once compacted.
+
+**Searches read `trace_index` in waves** (D81 5., ABI 10; `src/signals.ts` `extentInWaves`): when a
+search's or whole-trace metrics query's `trace_index` round does not fit `maxFetchBytes` or
+`maxFiles` at once (`readsInWaves`), the engine keeps the extent passes as a session and the Worker
+hands each pass the row groups its time range needs (pass 1 the window and after, pass 2 before
+the window only when an id waits after it, pass 3 the bound only when a trace was found), in waves
+under `maxFetchBytes` with the tail and `maxFiles`, each fetched, handed over and let go; a file
+larger than a wave goes over a few row groups at a time with its footer (`split`;
+`SignalFilePlan.groups`/`.foot`). Every pass together is bounded by `maxQueryFetchBytes` and
+`maxQueryFiles` before a fetch; the session's `maxDecodedBytes` is reserved from the isolate's
+budget for its life. `X-Viz-Index-Waves` counts the waves. The `trace_index` files are let go once
+the extent is known (read at once too), so the span round counts only the span files and the tail.
+Measured here (`cargo test --release d81_measure_search -- --ignored --nocapture`; native, bytes
+exact): a one-minute search over 4 h of single-span traces at 700,000 an hour, window ending now:
+51.5 MB of `trace_index` (refused at once), in waves 0.76 MB for pass 1 and 51.5 MB in 4 waves for
+pass 3, 1.0 MB held, 0.7 s, 11,684 traces, the same answer; 30 min ago: 13.3 + 51.1 + 64.1 MB in 9
+waves, 23.2 MB held (350,194 ids after the window); 2 h ago: refused by `maxDecodedBytes` as at once.
+
+**On Cloudflare (S17, `spikes/s17-signals-volume/README.md`, 877,400 single-span traces in five
+minutes, compacted as they arrived):** trace by ID 200 in 0.5–1.3 s, 1.89 MB read of which 431,538
+bytes of filters, 89 row groups ruled out (S10: refused). A 2 s or 10 s search read `trace_index` in
+5 waves (62.2 MB over the passes) and was **refused by the span round**: the found traces' pieces lie
+in 22.5–29.7 MB of compacted `spans` files (row groups cut by service, few prune by time). With
+`maxFetchBytes` 32 MiB for the tenant both answered (6.6–9.8 s, WASM 75 MB). Logs: block C answers
+beside block D. Grafana 12.3: trace by ID (with protobuf, below), search, metrics and Loki render.
+
+**Trace by ID as protobuf** (D81 6., `src/otlpproto.ts`): with `Accept: application/protobuf` the
+answer is protobuf (v1: field 1 repeating OTLP `ResourceSpans`; v2: that message in field 1),
+encoded from the engine's JSON; without it, JSON as before. Grafana 12.3's Tempo data source asks
+this way (S17, observed black-box) and could not read JSON. Clean-room: `CLEANROOM.md`.
 
 Tests (workerd, `test/signals.test.ts` "trace by ID by membership (D81)"): over all three seeds,
 every trace-by-ID case answers as the in-memory engine with the filters on and off; on fixtures
@@ -630,8 +658,10 @@ bytes are the same. The full suites ran on both fixture sets (below, "Verificati
 
 ### What remains before the flag
 
-0. **D81 on Cloudflare** (`spikes/s17-signals-volume/README.md`): not run; the plan is there.
-   Search at single-span volume stays refused above the ceiling above until waves are built.
+0. ~~**D81 on Cloudflare**~~: S17 ran (2026-12-04, above and `spikes/s17-signals-volume/README.md`).
+   Open from it: **the span round in waves** (or `spans` cut by time at compaction): a short search
+   at single-span volume, and span-local TraceQL metrics over busy minutes, are refused by the span
+   files they touch (22.5–29.7 MB). The owner decides whether the flag may go on with that ceiling.
 
 1. ~~A narrow re-check of R2-M1 to R2-M4(a)~~: done 2026-11-26, D62 approved
    (`design/reviews/signals-end-to-end-r3.md`: 0 blockers, 0 majors, 4 minors, all corrections to
@@ -642,8 +672,9 @@ bytes are the same. The full suites ran on both fixture sets (below, "Verificati
    0, 1 and 2 hours: files read, bytes, wall time, and the extent call's time at 10 to 70 traces a
    second), and the peak memory of every call type in a real 128 MB isolate
    (`X-Viz-Wasm-Memory-Bytes` against "Memory" below, the review's inputs and the per-call table).
-3. **A Grafana run** against a staged deployment ("Grafana", below). Not done. The gateway routes
-   `/api/echo` since 2026-11-26 (R2-m4; `deploy/README.md`).
+3. ~~**A Grafana run**~~: done on S17 (Grafana 12.3.0 against viz-s17-gateway): health, trace by ID
+   (after protobuf was added), TraceQL search, TraceQL metrics, Loki `query_range`, labels, label
+   values and series, each the same as the gateway's own answer.
 4. ~~The contract~~: done. `contracts/engine.ts` has `SignalBudget` (ABI 7) and, changed before the
    code this time (R2-m2), its widening for ABI 8.
 5. **The tail's limit** ("The tail") is now only a backlog of more than `maxFetchBytes` inside one
@@ -697,7 +728,7 @@ Nothing ran on Cloudflare.
 
 | Endpoint | Supports | Not supported (answered `unsupported`, 422, or as noted) |
 |---|---|---|
-| `GET /api/traces/<id>`, `/api/v2/traces/<id>` | ids of up to 32 hex digits (shorter ones left-padded, Tempo's 64-bit ids); `start`/`end` (seconds) narrow the `trace_index` read to the hint and the margin ("Completeness"); v1 `{"batches":[…]}`, v2 `{"trace":{"batches":[…]}}`; 404 when not found | `q`, `keep_hierarchy`, `match_depth`, `ancestor_depth`, `span_pruning*` (other than `span_pruning=false`); `Accept: application/protobuf` and the LLM format (JSON is always answered) |
+| `GET /api/traces/<id>`, `/api/v2/traces/<id>` | ids of up to 32 hex digits (shorter ones left-padded, Tempo's 64-bit ids); `start`/`end` (seconds) narrow the `trace_index` read to the hint and the margin ("Completeness"); v1 `{"batches":[…]}`, v2 `{"trace":{"batches":[…]}}`; with `Accept: application/protobuf` (D81 6., since 2026-12-04) the same trace as protobuf; 404 when not found | `q`, `keep_hierarchy`, `match_depth`, `ancestor_depth`, `span_pruning*` (other than `span_pruning=false`); the LLM format |
 | `GET /api/search` | `q` (TraceQL; default `{ }`), `limit` (20), `spss` (3), `start`/`end` (seconds; default the last hour) | `tags`, `minDuration`, `maxDuration` (tag-based search) |
 | `GET /api/search/tags`, `/api/v2/search/tags` | `scope` (`resource`, `span`, `intrinsic`, `event`, `link`, `instrumentation`), `start`/`end`, `limit` per scope | `maxStaleValues` (ignored), `q` on v2 tags (ignored) |
 | `GET /api/search/tag/<tag>/values`, `/api/v2/search/tag/<tag>/values` | v1: string values of a span or resource attribute; v2: TraceQL identifiers (`.k`, `span.k`, `resource.k`, `event.k`, `link.k`, `instrumentation.k`, `name`, `status`, `kind`, `statusMessage`) with types, and `q` (a filter that does not parse filters nothing, as Tempo documents) | other intrinsics as tags (400), `maxStaleValues` (ignored) |
@@ -1228,19 +1259,19 @@ were run again (the reads around them changed), 53, 86 and 96 name the new signa
   waves for trace by ID without a time hint (every day is planned at once, under the caps:
   D62 "Cost of it" states where that refuses, R2-M4(b)); expiring `trace_index` by the day of its
   fragments' last end (R2-m1; retention is the janitor's); page reads inside a unit (trace by ID decodes a row group its bloom filter may hold the id in,
-  whole, holding only the trace's spans; D81 built the filters); searches that page `trace_index`
-  in waves (D81 "What is not built": a search's `trace_index` over the window and both margins is
-  still read at once, under `maxFetchBytes`); coalescing a file's bloom filters into one read
-  (one range each now);
+  whole, holding only the trace's spans; D81 built the filters); **the span round of a search in
+  waves** (D81 "What is not built" (e): `trace_index` is read in waves, the span files of the found
+  traces' pieces still at once, under `maxFetchBytes`; S17 refused short searches at volume there);
+  coalescing a file's bloom filters into one read (one range each now);
   projection by the TraceQL plan's columns (the tag calls hold whole records for their keys or
   values); an exact count of what LogQL's vector operations hold (they run on viz-promql and are
   charged by an estimate, D62 1.); tag-based search (`tags`, `minDuration`,
-  `maxDuration`), Tempo's `q` and span pruning on trace by ID, `Accept: application/protobuf`,
+  `maxDuration`), Tempo's `q` and span pruning on trace by ID, protobuf for any path but trace by ID,
   exemplars, Loki's `interval`, live tail, volume, patterns and the index stats endpoints; the
   plan-only endpoint for these queries; cost headers specific to them beyond `X-Viz-Scan-Rows`
-  and `X-Viz-Rows-Decoded`. No independent OTLP reader was run on the trace-by-ID JSON (it is
-  compared with an answer written independently from the decoded batches, not decoded by an OTLP
-  implementation). Nothing of it ran on Cloudflare.
+  and `X-Viz-Rows-Decoded`. The trace-by-ID protobuf is read back by edge's OTLP decoder (another
+  reader) and rendered by Grafana; the JSON is compared with an answer written independently from
+  the decoded batches, not decoded by an OTLP implementation. S17 ran D81 on Cloudflare (above).
 
 - **Split execution, what is left.** Queries that do not decompose (`quantile` or
   `absent` over raw series, binary operators between vectors below an aggregation,
