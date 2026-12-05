@@ -157,3 +157,11 @@ This list does not judge the result: no one who wrote the change reviewed it.
 **Images remade (2026-12-05)**, both themes, 1440 and 400 px. To look at: `08-dashboard` (the pods
 row: the same colours as in round 4's normal order, and the note under "Memory by pod"). This list
 does not judge the result.
+
+## Pull request #15 review: minor notes (2026-12-05)
+
+| Note | Disposition |
+|---|---|
+| `figure()` gets the number back by slicing the unit off `formatFor`'s text | **Fixed.** `formatFor` returns the bare figure as well (`figure`), and the stat panel uses it; no slicing |
+| `PanelView` calls `colours.seed` / `colours.settle` during render | **Left.** Moving them into a layout effect would run them after the chart (a child) has rendered with no slots yet: React renders children before the parent's layout effects. They are idempotent, so StrictMode and discarded renders are safe, as the review says. The conventional shape needs the chart to take its starting map as an input (C1, the system's) |
+| A rare double dashboard load at a step boundary (`askFor` computes the window a frame before the page's effect does) | **Left, recorded.** By the review's reading (not reproduced here), every panel is then asked twice, about once in step ÷ frame delay presses. Closing it means handing the press's window to the page's own resolution of the address, which touches the D-B2 path measured in rounds 3 to 5; not done without a session |

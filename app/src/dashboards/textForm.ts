@@ -28,13 +28,14 @@ const WHOLE = new Intl.NumberFormat('en-US')
 const EXACT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 })
 
 /** One number format for a set of figures in a unit, as the chart would write them (the unit it picks for the largest, its decimals). */
-export function formatFor(unit: Unit, values: readonly (number | null | undefined)[]): { unit: string; value: (v: number | null | undefined) => string } {
+export function formatFor(unit: Unit, values: readonly (number | null | undefined)[]): { unit: string; value: (v: number | null | undefined) => string; figure: (v: number) => string } {
   const vs = values.filter(finite)
-  if ((unit === undefined || unit === 'none' || unit === 'count') && vs.every((v) => Number.isInteger(v))) return { unit: '', value: (v) => (finite(v) ? WHOLE.format(v) : 'no value') }
+  if ((unit === undefined || unit === 'none' || unit === 'count') && vs.every((v) => Number.isInteger(v))) return { unit: '', value: (v) => (finite(v) ? WHOLE.format(v) : 'no value'), figure: (v) => WHOLE.format(v) }
   const lo = Math.min(0, ...vs)
   const hi = Math.max(0, ...vs)
   const f = figureFormat(chartRules(), chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
-  return { unit: f.unit, value: (v) => (finite(v) ? withUnit(f.value(v), f.unit) : 'no value') }
+  // `figure`: the number alone, for a place that sets the unit apart (a stat panel's figure).
+  return { unit: f.unit, value: (v) => (finite(v) ? withUnit(f.value(v), f.unit) : 'no value'), figure: (v) => f.value(v) }
 }
 
 /** A value a person wrote (a threshold) in the unit a figure is read in, with no more digits than it has: "2%", "1 s", "8 GiB". */
