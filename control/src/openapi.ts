@@ -69,7 +69,7 @@ const schemas: Record<string, Schema> = {
     ['id', 'name', 'kind', 'scopes', 'prefix', 'createdAt', 'createdBy', 'disabled', 'lastUsedAt', 'samples24h'],
   ),
   KeyWithSecret: obj({ key: ref('Key'), secret: nullable(str('The full key, viz_<keyId>_<secret>. Shown in this response only; null in a dry run.')), shownOnce: { type: 'boolean' }, kv: ref('KvState') }, ['key', 'secret']),
-  KvState: { enum: ['published', 'pending', 'refused'], description: 'Whether the change has been written to KV for the data path. "pending": KV failed or did not answer, and the write is retried within 30 s, whatever the error. "refused": a write this call queued breaks one of KV\'s limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key\'s record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. The tenant\'s revocation generation is never set aside. Each such write is in the audit log as "kv.refused" (D88).' },
+  KvState: { enum: ['published', 'pending', 'refused'], description: 'Whether the change has been written to KV for the data path. "pending": KV failed or did not answer, and the write is retried within 30 s, whatever the error. "refused": a write this call queued breaks one of KV\'s limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s; the first two are documented by Cloudflare, the third is measured in local workerd and not documented), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key\'s record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. A revocation generation set aside is replaced by the next one published. Each such write is in the audit log as "kv.refused" (D88).' },
   Dashboard: obj(
     {
       id: str(),
@@ -235,7 +235,7 @@ const operations: Record<string, OpDoc> = {
     summary: 'Create an API key',
     description: 'The full key is in this response and nowhere else, ever. Only the SHA-256 of its secret is stored.',
     scopes: ADMIN,
-    body: obj({ name: str(), scopes: arr(ref('Scope')), kind: { enum: ['key', 'agent'], description: 'agent: changes made with this key are shown as made by an agent, and it cannot apply its own proposals.' }, expiresAt: time('When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record. Leave it out for a key that does not expire. A later time is refused (422) (D88).'), dryRun }, ['name', 'scopes']),
+    body: obj({ name: str(), scopes: arr(ref('Scope')), kind: { enum: ['key', 'agent'], description: 'agent: changes made with this key are shown as made by an agent, and it cannot apply its own proposals.' }, expiresAt: time('When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record (a bound measured in local workerd; Cloudflare documents no maximum expiration). Leave it out for a key that does not expire. A later time is refused (422) (D88).'), dryRun }, ['name', 'scopes']),
     ok: [201, 'Created', ref('KeyWithSecret')],
     errors: [409, 422],
   },
