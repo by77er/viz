@@ -112,7 +112,9 @@ describe('R2-M2: derived structures and answers are charged as they grow, before
     await flush()
     const r = await query(t, '/api/v2/search/tag/span.blob/values', [['start', sec(T0)], ['end', sec(T0 + HOUR)]])
     console.log(`R2-M2 tag values: ${r.status}, ${(r.wasm / MiB).toFixed(1)} MiB of WASM, ${cost(r.res, 'Bytes-Read')} bytes read`)
-    expect([r.status, /max_decoded_bytes: the tag values it lists/.test(r.text)], r.text.slice(0, 300)).toEqual([422, true])
+    // ABI 12: the spans are no longer held while the values are kept, so the 30 MB of values fit
+    // and the answer (as large again) is what is refused; before, the values were refused as listed.
+    expect([r.status, /max_decoded_bytes: (the tag values it lists|its answer)/.test(r.text)], r.text.slice(0, 300)).toEqual([422, true])
     expect(r.wasm).toBeLessThan(32 * MiB + cost(r.res, 'Bytes-Read') + SLACK)
   }, 120_000)
 

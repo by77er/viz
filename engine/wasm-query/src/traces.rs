@@ -300,6 +300,72 @@ impl<T> Latest<T> {
     }
 }
 
+/// The spans of the call's data (later wins), each reduced by `reduce` to a few small items as it
+/// is read and let go (ABI 12: tag names, and the values of one tag without a filter); then the
+/// items of the kept copies, with repeats, moved to `keep` (charging under `stage`). A span costs a
+/// key and a set id; each distinct set is held (and charged, `size` per item) once, so many spans
+/// with the same names cost about nothing. A set's charge is released as its items move to `keep`,
+/// which charges what it keeps: the items are never held twice.
+#[allow(clippy::too_many_arguments)]
+fn latest_sets<T: Ord + Clone + std::hash::Hash>(
+    files: &[&[u8]],
+    tails: &[&[u8]],
+    budget: &mut Budget,
+    mut reduce: impl FnMut(&SpanRec, &mut EngineResources, &mut Mem) -> Res<Vec<T>>,
+    size: impl Fn(&T) -> u64,
+    stage: &'static str,
+    mut keep: impl FnMut(T, &mut Mem) -> Res<()>,
+) -> Res<()> {
+    let mut by: Latest<u32> = Latest::new();
+    let mut ids: HashMap<Rc<Vec<T>>, u32> = HashMap::new();
+    let mut sets: Vec<Rc<Vec<T>>> = Vec::new();
+    let charge = |set: &[T]| SET_BYTES + set.iter().map(|x| KEPT + size(x)).sum::<u64>();
+    each_span(files, tails, budget, |r, mem, engine_res| {
+        let mut set = reduce(&r, engine_res, mem)?;
+        let k = (r.trace_id, r.span_id);
+        mem.release(sigfiles::span_bytes(&r));
+        drop(r);
+        set.sort_unstable();
+        set.dedup();
+        let id = match ids.get(&set) {
+            Some(i) => *i,
+            None => {
+                mem.charge(charge(&set))?;
+                let set = Rc::new(set);
+                sets.push(set.clone());
+                ids.insert(set, (sets.len() - 1) as u32);
+                (sets.len() - 1) as u32
+            }
+        };
+        mem.charge(SPAN_SET_BYTES)?;
+        by.put(k, id, SPAN_SET_BYTES, mem);
+        Ok(())
+    })?;
+    drop(ids);
+    let mem = &mut budget.mem;
+    let mut used: BTreeSet<u32> = BTreeSet::new();
+    for (id, c) in by.kept.iter().flatten() {
+        used.insert(*id);
+        mem.release(*c);
+    }
+    drop(by);
+    mem.stage = stage;
+    for (i, set) in sets.into_iter().enumerate() {
+        let set = Rc::try_unwrap(set).unwrap_or_else(|rc| (*rc).clone());
+        mem.release(charge(&set));
+        if used.contains(&(i as u32)) {
+            for x in set {
+                keep(x, mem)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What [`latest_sets`] charges per span kept (its key, index entry and set id) and per distinct set.
+const SPAN_SET_BYTES: u64 = 64;
+const SET_BYTES: u64 = 64;
+
 /// The spans of the call's data, de-duplicated (later wins), as records.
 fn latest_records(files: &[&[u8]], tails: &[&[u8]], budget: &mut Budget) -> Res<Vec<SpanRec>> {
     let mut by: Latest<SpanRec> = Latest::new();
@@ -1606,44 +1672,41 @@ pub(crate) fn do_tq_tags(mut r: Req<'_>) -> Res<Vec<u8>> {
         return Err(Fail::Query(QueryError::bad_data(format!("unknown scope {scope:?}: one of resource, span, intrinsic, event, link, instrumentation"))));
     }
     budget.advise("Narrow the time range.");
-    let spans = latest_records(&files, &tails, &mut budget)?;
-    // Each name is charged when it is first kept.
-    budget.mem.stage = "the tag names it lists";
     let mut names: BTreeMap<&str, BTreeSet<String>> = SCOPES.iter().map(|s| (*s, BTreeSet::new())).collect();
     names.get_mut("intrinsic").unwrap().extend(INTRINSICS.iter().map(|s| s.to_string()));
-    let mem = &mut budget.mem;
-    let mut put = |scope: &str, name: String, mem: &mut Mem| -> Res<()> {
-        let set = names.get_mut(scope).expect("a scope");
-        if !set.contains(&name) {
-            mem.charge(KEPT + name.len() as u64)?;
-            set.insert(name);
-        }
-        Ok(())
-    };
-    for s in &spans {
-        for a in s.resource.iter() {
-            put("resource", a.key.clone(), mem)?;
-        }
-        for a in &s.attrs {
-            put("span", a.key.clone(), mem)?;
-        }
-        for e in &s.events {
-            for (k, _) in sigfiles::kv_texts(&e.attrs)? {
-                put("event", k, mem)?;
+    // Each span is reduced to the set of its names as it is read (ABI 12): what is held is a key
+    // and a set id per span and each distinct set once, not the spans (rich spans were refused
+    // at `max_decoded_bytes` here, S17). Each name is charged when it is first kept.
+    latest_sets(
+        &files,
+        &tails,
+        &mut budget,
+        |s, _, _| {
+            let mut v: Vec<(u8, String)> = Vec::new();
+            v.extend(s.resource.iter().map(|a| (0, a.key.clone())));
+            v.extend(s.attrs.iter().map(|a| (1, a.key.clone())));
+            for e in &s.events {
+                v.extend(sigfiles::kv_texts(&e.attrs)?.into_iter().map(|(k, _)| (3, k)));
             }
-        }
-        for l in &s.links {
-            for (k, _) in sigfiles::kv_texts(&l.attrs)? {
-                put("link", k, mem)?;
+            for l in &s.links {
+                v.extend(sigfiles::kv_texts(&l.attrs)?.into_iter().map(|(k, _)| (4, k)));
             }
-        }
-        if !s.scope_attrs.is_empty() {
-            for (k, _) in sigfiles::kv_texts(&s.scope_attrs)? {
-                put("instrumentation", k, mem)?;
+            if !s.scope_attrs.is_empty() {
+                v.extend(sigfiles::kv_texts(&s.scope_attrs)?.into_iter().map(|(k, _)| (5, k)));
             }
-        }
-    }
-    drop(spans);
+            Ok(v)
+        },
+        |(_, k)| k.len() as u64,
+        "the tag names it lists",
+        |(scope, name), mem| {
+            let set = names.get_mut(SCOPES[scope as usize]).expect("a scope");
+            if !set.contains(&name) {
+                mem.charge(KEPT + name.len() as u64)?;
+                set.insert(name);
+            }
+            Ok(())
+        },
+    )?;
     let take = if limit == 0 { usize::MAX } else { limit };
     // The answer (`serde_json`'s form: keys in order), its exact length charged before it is written.
     let list = |out: &mut String, set: &mut dyn Iterator<Item = &String>| {
@@ -1741,6 +1804,35 @@ fn tag_of(version: u8, t: &str) -> Res<Tag> {
     Err(Fail::Query(QueryError::bad_data(format!("not a TraceQL attribute or supported intrinsic: {t:?}"))))
 }
 
+/// The values of `tag` on one span, typed, appended to `found`.
+fn values_of(tag: &Tag, s: &viz_traceql::Span, found: &mut Vec<(&'static str, String)>) {
+    let mut put = |v: &AttrValue| {
+        if let Some(x) = typed(v) {
+            found.push(x);
+        }
+    };
+    match tag {
+        Tag::Name => put(&AttrValue::Str(s.name.clone())),
+        Tag::StatusMessage => put(&AttrValue::Str(s.status_message.clone())),
+        Tag::Status => found.push(("keyword", s.status.name().to_string())),
+        Tag::Kind => found.push(("keyword", s.kind.name().to_string())),
+        Tag::Attr(scope, k) => {
+            let get = |list: &[(String, AttrValue)]| viz_traceql::data::attr(list, k).cloned();
+            match scope {
+                Scope::Span => get(&s.attrs).iter().for_each(&mut put),
+                Scope::Resource => get(&s.resource).iter().for_each(&mut put),
+                Scope::None => {
+                    get(&s.attrs).iter().for_each(&mut put);
+                    get(&s.resource).iter().for_each(&mut put);
+                }
+                Scope::Event => s.events.iter().for_each(|e| get(&e.attrs).iter().for_each(&mut put)),
+                Scope::Link => s.links.iter().for_each(|l| get(&l.attrs).iter().for_each(&mut put)),
+                Scope::Instrumentation => get(&s.scope_attrs).iter().for_each(&mut put),
+            }
+        }
+    }
+}
+
 /// `viz_q_tq_tag_values`: values of one tag on the spans that start in `[lo, hi]` (and, with
 /// a filter `q`, that match it: Tempo's filtered tag values; a filter that does not parse
 /// filters nothing, as Tempo documents). Version 1: `{"tagValues":["…"]}` (string values);
@@ -1758,62 +1850,52 @@ pub(crate) fn do_tq_tag_values(mut r: Req<'_>) -> Res<Vec<u8>> {
     r.end()?;
     let filter = (!q.trim().is_empty()).then(|| viz_traceql::parse(&q).ok().filter(|root| matches!(root.query, Query::Search(_))).map(|_| q.clone())).flatten();
     budget.advise("Narrow the time range, or pass a filter (q) that matches fewer spans.");
-    let recs = latest_records(&files, &tails, &mut budget)?;
-    let mut grouped: BTreeMap<[u8; 16], Vec<viz_traceql::Span>> = BTreeMap::new();
-    // Each record is let go as its engine span is made, so the two are not held whole at once.
-    for s in recs {
-        let span = engine_span(&s, &mut budget.engine_res, &mut budget.mem)?;
-        grouped.entry(s.trace_id).or_default().push(span);
-    }
-    // Each distinct value is charged when it is first kept (ABI 8; review r2 R2-M2: 500 spans
-    // with 60 KB values held 107.7 MiB before the answer was charged).
-    budget.mem.stage = "the tag values it lists";
     let mut values: BTreeSet<(&'static str, String)> = BTreeSet::new();
-    let mut found: Vec<(&'static str, String)> = Vec::new();
-    for (t, mut spans) in grouped {
-        spans.sort_by(|a, b| (a.start_unix_nano, a.span_id).cmp(&(b.start_unix_nano, b.span_id)));
-        let trace = Trace::new(t, spans);
-        let chosen: Vec<usize> = match &filter {
-            None => (0..trace.spans.len()).collect(),
-            Some(q) => {
+    let mut keep = |x: (&'static str, String), mem: &mut Mem| -> Res<()> {
+        if !values.contains(&x) {
+            mem.charge(KEPT + x.1.len() as u64)?;
+            values.insert(x);
+        }
+        Ok(())
+    };
+    match &filter {
+        // Without a filter a value is the span's own: each span is reduced to its values of the
+        // tag as it is read (ABI 12), as for tag names.
+        None => {
+            // Each distinct value is charged when it is first kept (ABI 8; review r2 R2-M2).
+            let reduce = |r: &SpanRec, engine_res: &mut EngineResources, mem: &mut Mem| {
+                let s = engine_span(r, engine_res, mem)?;
+                let mut found = Vec::new();
+                values_of(&tag, &s, &mut found);
+                Ok(found)
+            };
+            latest_sets(&files, &tails, &mut budget, reduce, |x| x.1.len() as u64, "the tag values it lists", &mut keep)?;
+        }
+        // A filter is matched against whole traces (structure, `rootName`, aggregates), so the
+        // spans are held until each trace is grouped.
+        Some(q) => {
+            let recs = latest_records(&files, &tails, &mut budget)?;
+            let mut grouped: BTreeMap<[u8; 16], Vec<viz_traceql::Span>> = BTreeMap::new();
+            // Each record is let go as its engine span is made, so the two are not held whole at once.
+            for s in recs {
+                let span = engine_span(&s, &mut budget.engine_res, &mut budget.mem)?;
+                grouped.entry(s.trace_id).or_default().push(span);
+            }
+            // Each distinct value is charged when it is first kept (ABI 8; review r2 R2-M2: 500
+            // spans with 60 KB values held 107.7 MiB before the answer was charged).
+            budget.mem.stage = "the tag values it lists";
+            for (t, mut spans) in grouped {
+                spans.sort_by(|a, b| (a.start_unix_nano, a.span_id).cmp(&(b.start_unix_nano, b.span_id)));
+                let trace = Trace::new(t, spans);
                 let mut v: Vec<usize> = viz_traceql::matching_spansets(q, &trace).map_err(tq_err)?.into_iter().flatten().collect();
                 v.sort_unstable();
                 v.dedup();
-                v
-            }
-        };
-        for i in chosen {
-            let s = &trace.spans[i];
-            found.clear();
-            let mut put = |v: &AttrValue| {
-                if let Some(x) = typed(v) {
-                    found.push(x);
-                }
-            };
-            match &tag {
-                Tag::Name => put(&AttrValue::Str(s.name.clone())),
-                Tag::StatusMessage => put(&AttrValue::Str(s.status_message.clone())),
-                Tag::Status => found.push(("keyword", s.status.name().to_string())),
-                Tag::Kind => found.push(("keyword", s.kind.name().to_string())),
-                Tag::Attr(scope, k) => {
-                    let get = |list: &[(String, AttrValue)]| viz_traceql::data::attr(list, k).cloned();
-                    match scope {
-                        Scope::Span => get(&s.attrs).iter().for_each(&mut put),
-                        Scope::Resource => get(&s.resource).iter().for_each(&mut put),
-                        Scope::None => {
-                            get(&s.attrs).iter().for_each(&mut put);
-                            get(&s.resource).iter().for_each(&mut put);
-                        }
-                        Scope::Event => s.events.iter().for_each(|e| get(&e.attrs).iter().for_each(&mut put)),
-                        Scope::Link => s.links.iter().for_each(|l| get(&l.attrs).iter().for_each(&mut put)),
-                        Scope::Instrumentation => get(&s.scope_attrs).iter().for_each(&mut put),
+                for i in v {
+                    let mut found = Vec::new();
+                    values_of(&tag, &trace.spans[i], &mut found);
+                    for x in found {
+                        keep(x, &mut budget.mem)?;
                     }
-                }
-            }
-            for x in found.drain(..) {
-                if !values.contains(&x) {
-                    budget.mem.charge(KEPT + x.1.len() as u64)?;
-                    values.insert(x);
                 }
             }
         }

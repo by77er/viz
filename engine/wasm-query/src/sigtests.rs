@@ -1654,3 +1654,77 @@ fn review_d81_bloom_ranges_less_than_the_gap_apart_are_joined_and_still_probe() 
     assert_eq!(j, a);
     assert!(j["skipped"].as_u64().unwrap() as usize >= apart.len() - 2, "{j}");
 }
+
+/// Rows for the tag tests: `n` spans over 30 traces, each with a few of eight keys (values of
+/// `pad` bytes), then `re` re-sends of earlier keys with other attributes, some outside the window.
+fn tag_world(seed: u64, n: u64, re: u64, pad: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<(([u8; 16], [u8; 8]), i64, Vec<(String, String)>)>) {
+    let mut m = Mix(seed);
+    type Row = ([u8; 16], [u8; 8], Option<[u8; 8]>, i64, i64, Vec<(String, String)>);
+    let attrs = |m: &mut Mix| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = Vec::new();
+        for k in 0..8 {
+            if m.below(3) == 0 {
+                v.push((format!("a{k}"), format!("v{}{}", m.below(5), "x".repeat(pad))));
+            }
+        }
+        v
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    for i in 0..n {
+        let (t, s) = (id16(1 + m.below(30)), T0 + m.below(50) as i64 * MIN);
+        rows.push((t, (i + 1).to_be_bytes(), None, s, T0 + 51 * MIN, attrs(&mut m)));
+    }
+    for _ in 0..re {
+        let i = m.below(n) as usize;
+        let start = if m.below(4) == 0 { T0 + 200 * MIN } else { T0 + m.below(50) as i64 * MIN };
+        rows.push((rows[i].0, rows[i].1, None, start, start + MIN, attrs(&mut m)));
+    }
+    let batches: Vec<Vec<u8>> = rows.chunks(40).map(spans_of).collect();
+    let (tails, older) = batches.split_at(batches.len().min(2));
+    let files: Vec<Vec<u8>> = older.iter().flat_map(|b| span_files(b).0.into_iter().map(|f| f.bytes)).collect();
+    // The order the call reads: files, then the tails; the later copy of a key wins.
+    let order: Vec<&Row> = rows[40 * tails.len()..].iter().chain(rows[..40 * tails.len()].iter()).collect();
+    let mut latest: std::collections::BTreeMap<([u8; 16], [u8; 8]), (i64, Vec<(String, String)>)> = std::collections::BTreeMap::new();
+    for r in order {
+        latest.insert((r.0, r.1), (r.3, r.5.clone()));
+    }
+    (files, tails.to_vec(), latest.into_iter().map(|(k, (s, a))| (k, s, a)).collect())
+}
+
+#[test]
+fn abi12_tag_names_and_unfiltered_values_answer_as_the_spans_kept_and_as_a_filter_that_keeps_all() {
+    let (lo, hi) = (T0, T0 + 60 * MIN);
+    for seed in 1..=6u64 {
+        let (files, tails, latest) = tag_world(seed, 400, 160, 0);
+        let names = run(traces::do_tq_tags, W::default().u8(2).item(b"span").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails)).unwrap();
+        // Expected: the keys of the latest copy of each span, if that copy starts in the window.
+        let want: std::collections::BTreeSet<String> = latest.iter().filter(|(_, s, _)| (lo..=hi).contains(s)).flat_map(|(_, _, a)| a.iter().map(|(k, _)| k.clone())).collect();
+        let want = format!("{{\"metrics\":{{}},\"scopes\":[{{\"name\":\"span\",\"tags\":[{}]}}]}}", want.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(","));
+        assert_eq!(String::from_utf8(names).unwrap(), want, "seed {seed}");
+        for tag in ["span.a3", ".a5", "name", "status"] {
+            let v = |q: &str| run(traces::do_tq_tag_values, W::default().u8(2).item(tag.as_bytes()).item(q.as_bytes()).i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails));
+            let plain = v("");
+            assert_eq!(plain, v("{ }"), "seed {seed} {tag}");
+            assert!(plain.as_ref().unwrap().len() > 30, "{plain:?}");
+        }
+    }
+}
+
+#[test]
+fn abi12_tag_names_and_values_over_rich_spans_answer_where_the_spans_do_not_fit() {
+    // 2,400 spans with eight 20 KB values each (about 48 MB of attributes as records, more than
+    // the 32 MiB budget): names and unfiltered values hold a set id per span and answer; a
+    // filtered call still holds the spans and is refused, as before.
+    let (files, tails, _) = tag_world(7, 2400, 0, 20_000);
+    let (lo, hi) = (T0, T0 + 60 * MIN);
+    let (names, held) = peak(|| run(traces::do_tq_tags, W::default().u8(1).item(b"").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails)));
+    eprintln!("PEAK abi12 tag names over rich spans: {held} bytes");
+    assert!(names.as_ref().is_ok_and(|b| String::from_utf8_lossy(b).contains("\"a7\"")), "{names:?}");
+    assert!(held <= BUDGET + SLACK, "held {held}");
+    let (vals, held) = peak(|| run(traces::do_tq_tag_values, W::default().u8(2).item(b"name").item(b"").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails)));
+    eprintln!("PEAK abi12 tag values over rich spans: {held} bytes");
+    assert!(vals.is_ok(), "{vals:?}");
+    assert!(held <= BUDGET + SLACK, "held {held}");
+    let filtered = run(traces::do_tq_tag_values, W::default().u8(2).item(b"name").item(b"{ }").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails));
+    assert_eq!(filtered, Err("limit max_decoded_bytes".into()));
+}

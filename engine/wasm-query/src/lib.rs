@@ -78,8 +78,8 @@
 //! | `viz_q_tq_search` | `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, u32 limit, u32 spss, i64 start_ns, i64 end_ns, str query, u32 n, str* (spans files, precedence order), u32 m, str* (tail batches)` | `u64 spans decoded, u64 traces`, then Tempo's `/api/search` body |
 //! | `viz_q_tq_metrics` | `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, u64 max_series, u64 max_points, u8 instant, i64 start_ns, i64 end_ns, i64 step_ns, str query, files, tails` | as search: Tempo's `/api/metrics/query_range` (or `/query`) body |
 //! | `viz_q_tq_trace` | `u8 version (1, 2), [16 bytes trace id], u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, files, tails` | `u8 found, u64 spans decoded`, then the trace as OTLP JSON (`{"batches":[…]}`, v2 `{"trace":{…}}`) when found; `max_spans` counts the trace's spans only (ABI 8) |
-//! | `viz_q_tq_tags` | `u8 version, str scope, i64 lo_ns, i64 hi_ns, u32 limit, u64 max_spans, u64 max_bytes, files, tails` | Tempo's tag names body (v1 `tagNames`, v2 `scopes`) |
-//! | `viz_q_tq_tag_values` | `u8 version, str tag, str q, i64 lo_ns, i64 hi_ns, u32 limit, u64 max_spans, u64 max_bytes, files, tails` | Tempo's tag values body (v1 strings, v2 `{type, value}`) |
+//! | `viz_q_tq_tags` | `u8 version, str scope, i64 lo_ns, i64 hi_ns, u32 limit, u64 max_spans, u64 max_bytes, files, tails` | Tempo's tag names body (v1 `tagNames`, v2 `scopes`). ABI 12: each span is reduced to its set of names as it is read; a set id a span is held, not the span |
+//! | `viz_q_tq_tag_values` | `u8 version, str tag, str q, i64 lo_ns, i64 hi_ns, u32 limit, u64 max_spans, u64 max_bytes, files, tails` | Tempo's tag values body (v1 strings, v2 `{type, value}`). ABI 12: without `q`, each span is reduced to its values of the tag as it is read; with `q` the spans are held to match whole traces |
 //! | `viz_q_lq_plan` | `u8 kind (0 range, 1 instant), i64 start_ns, i64 end_ns, i64 step_ns, str query` | JSON `{"metric":bool,"selectors":[{"matchers":[…],"start":"ns","end":"ns"}]}` (`viz_logql::selectors`; half-open) |
 //! | `viz_q_lq_file_plan` | `u64 gap, u32 n, (i64 start_ns, i64 end_ns, u32 n_matchers, matcher*)*, u32 m, str* (index fragments)` | JSON `[plan, …]`: row groups by time and stream list |
 //! | `viz_q_lq_query` | `u64 max_rows, u64 max_bytes, u64 max_series, u64 max_steps, u32 limit, u8 direction (0 backward, 1 forward), u8 kind (0 range, 1 instant), i64 start_ns, i64 end_ns, i64 step_ns, str query, files, tails` | `u64 rows decoded`, then Loki's `data` object |
@@ -118,7 +118,7 @@ use std::collections::{BTreeSet, HashMap};
 use viz_query::split::{self, Gathered, Grid, LeafBudget, LeafOutput};
 use viz_query::{EvalOptions, FetchRange, FileRead, Limits, MatchOp, Matcher, Options, PartFilter, QueryError, ScanInput, SplitKey, SplitPlan, Stats};
 
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 const OK: u32 = 0;
 const MALFORMED: u32 = 5;
 
