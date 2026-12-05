@@ -5031,6 +5031,51 @@ session (`tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`; ABI 10).)
    `TracesData`), v2 that message in field 1 (clean-room, `query/CLEANROOM.md`; read back by edge's
    OTLP decoder in the tests, rendered by Grafana on S17).
 
+7. **The span round is read in waves too** (added 2026-12-05, answering S17 and the review of
+   D81; ABI 11). When the span files of the found traces' pieces do not fit `maxFetchBytes` with
+   the tail (or `maxFiles`) at once, the engine keeps a span session (`tqSpansNew` with the search
+   or metrics request, `tqSpansAdd(files)` a wave at a time, `tqSpansEnd(tails)`): it holds the
+   spans that are part of the data, de-duplicated as they come in the at-once call's precedence
+   (files in order, the tail last), so the answer is the at-once call's whatever the cut; a `spans`
+   plan now names its row groups and footer (`groups`, `foot`) so a compacted file goes over a few
+   groups at a time. The session's spans stay under `maxSpans` and `maxDecodedBytes`; every wave
+   together is bounded by `maxQueryFetchBytes` and `maxQueryFiles` before anything is fetched.
+   Chosen over **compaction cutting `spans` row groups by time** (the alternative the coordinator
+   named): that would make the found traces' pieces prune most of a compacted file, but it changes
+   the write side (D68's merge order and its row groups, owned by the D82 work), it does not help
+   flush units or a window whose traces' pieces still span many groups, and a file written before
+   it would still need waves. Waves change nothing stored. **Would change if** waves at volume cost
+   too much time (S17 below: 5.5–7.5 s for 88–97 MB read): then compaction by time as well, so
+   fewer bytes are read, not only fewer at once.
+8. **Sessions between waves are safe in a shared isolate** (review of D81 M-1, M-2). The
+   coordinator never resets its engine while any request's session is open (`openSessions()`,
+   as the leaf already did); a session lost anyway (an instance replaced after an error) is a
+   retryable 503 with `Retry-After: 1` (`SessionLost`), not a 500. A session reserves from the
+   isolate's 48 MiB what it actually holds, growing with the `peakBytes` each wave reports, not
+   `maxDecodedBytes` up front, and each wave is cut to what is left (`min(maxFetchBytes - tail,
+   budget - held)`): a query alone always fits, and beside others it waits for room as before. A
+   part that cannot fit even alone is refused 422 (`max_fetch_bytes`). Limits that can never be
+   served (`maxFetchBytes` or `maxDecodedBytes` above the 48 MiB budget) are refused when the
+   tenant's limits are read, 422 naming the limit, never a 503 that retrying cannot fix.
+9. **Fewer, coalesced bloom reads, counted** (review of D81 m-3, m-4). The engine joins a file's
+   filter ranges less than the gap apart (ABI 11); past 120 range reads a table (twenty round
+   trips of six) the Worker joins the closest ranges until there are 120, and only if they cannot
+   be joined (more files than reads) or the joined bytes do not fit is the table left unprobed and
+   its groups read as planned (`X-Viz-Bloom-Unprobed`). (A cap of 60 without joining left one
+   compacted `spans` file of S17's volume unprobed and refused trace by ID; measured 2026-12-05.)
+   The waves' pre-fetch total counts every hand-over's footer again (a split file re-reads it), and
+   the running total is checked as waves go. The filter `trace_index` now carries costs every
+   search that reads a flush unit's `trace_index` about 6 % more bytes (16 KiB on about 283 KB at
+   S10's bytes, once a pass): accepted, the price of trace by ID by membership.
+10. **Tag names, and tag values without a filter, hold a set id a span, not the span** (ABI 12;
+   S17 found them refused at `max_decoded_bytes` over 17,280 rich spans since ABI 8 charged the
+   records they held). Each span is reduced to its set of names (or its values of the tag) as it is
+   read, each distinct set kept once; the latest copy of a span still decides (a key and a set id
+   a span). Same answers (tested against the spans kept and against a filter that keeps every
+   span). Tag values with a filter still hold the spans: the filter is matched against whole
+   traces (structure, trace intrinsics), so lifting it would need the span waves' session with a
+   per-trace reduction; not built, recorded.
+
 **Alternatives considered (numbers: S10's 69 bytes of `spans` and 27 of `trace_index` per span,
 flush units of about 10,500 spans, about 66 an hour at 700,000 spans an hour; "measured here" is
 `engine/wasm-query` `d81_measure_trace_by_id_over_an_hour_of_units`, native release build, 66 such
@@ -5097,10 +5142,19 @@ prune by time); with `maxFetchBytes` raised to 32 MiB for the stage tenant both 
 WASM 75 MB). Logs: block C answered beside block D (S10: refused before a fetch). Grafana 12.3: trace
 by ID (after 6.), search, metrics and Loki render as the gateway answers.
 
-**What is not built, and is next.** (e) **The span round in waves** (an engine session that holds
-the found traces' spans as span files arrive, as the extent session holds ids), or compaction cutting
-`spans` row groups by time: S17's binding limit for short searches at volume, and for span-local
-TraceQL metrics (`rate()` over 10 s: 29.7 MB). (a) Searches over a window far in the past at single-span
+**Rerun on Cloudflare at the default limits (S17's second run, 2026-12-05 04:22–04:59, 828,200
+single-span traces in five minutes; after 7. to 10.).** The 2 s and 10 s searches answer **200** in
+5.2–9.5 s: `trace_index` in 6 waves and the span files in 2 waves (88–100 MB read, 50.8–69.9 MiB of
+WASM), the same 20 traces and the same counts as read at once under a raised `maxFetchBytes` (the
+review's m-2, compared on Cloudflare). Trace by ID 200 in 0.34–1.3 s (71 row groups ruled out, 1.83 MB
+read) once bloom reads were joined past the cap (9.; with a bare cap of 60 it was refused). Tempo tags
+and tag values over block A: 200 (10.). Still refused: the last hour (`max_decoded_bytes`, the window's
+traces) and span-local `rate()` over 10 s (17.7 MB of span files at once). US$0.017 for the window.
+
+**What is not built, and is next.** (e) ~~The span round in waves~~: built (7.). Span-local
+TraceQL metrics (`rate()` without a whole-trace plan) are still read at once: `rate()` over 10 s at
+S17's volume is refused by `max_fetch_bytes` (17.5 MB of span files; measured on Cloudflare
+2026-12-05); the same session would serve them. (f) Tag values with a filter over rich spans (10.). (a) Searches over a window far in the past at single-span
 volume: the ids after the window bind (above); a pass 1 that keeps only the after-window ids that
 also have a piece before the window (read pass 2's range first) would hold the straddlers only.
 (b) Newest-first waves for hintless trace by ID (stop at the newest day holding the trace, then
@@ -5112,15 +5166,17 @@ an engine that stops at `limit` traces. None of them changes answers.
 the previous release ignores `bf` and the new filter (it reads the same row groups and footer as
 before); this release reads files written before D81 as before (no `bf`: nothing is probed).
 So reader and writer may ship in one release, and a rollback across it is safe in both directions
-(UPGRADES.md). The engine ABI is 10 (9: `tqProbe`, a span call's budget carries `ranges`; 10: the
-extent session, a `trace_index` plan's `groups` and `foot`): the query Worker and its leaves load one module, so they cannot disagree. Waves
-(5.) change no file and no stored state: an extent session lives in one engine instance for one
-query and is gone with it. Protobuf for trace by ID (6.) is answered only when asked; JSON is
+(UPGRADES.md). The engine ABI is 12 (9: `tqProbe`, a span call's budget carries `ranges`; 10: the
+extent session, a `trace_index` plan's `groups` and `foot`; 11: the span session, a `spans` plan's
+`groups` and `foot`, bloom ranges joined by the gap; 12: tag calls hold sets, not spans): the query
+Worker and its leaves load one module, so they cannot disagree. Waves (5., 7.) change no file and no
+stored state: a session lives in one engine instance for one query and is gone with it. Protobuf for trace by ID (6.) is answered only when asked; JSON is
 unchanged. Shown by tests: the query suites
 pass on fixtures written before D81 (no filter is read; every answer the same) and on fixtures
 written now (filters read and ruling out units; every answer the same with them on and off).
 
-**Would change if.** Cloudflare shows the waves' re-reads cost too much (a window in the past
+**Would change if.** Searches in waves take too long at volume (5–10 s on S17 for 88–100 MB: then
+compaction cuts `spans` row groups by time too, 7.); Cloudflare shows the waves' re-reads cost too much (a window in the past
 reads its margin before the window twice: then cache a wave's bytes across passes where the isolate
 has room, or plan pass 2 first), or that searches over windows far in the past at single-span
 volume matter (then (a) above, then split execution); Cloudflare shows the filter reads cost too much (a range read each: then

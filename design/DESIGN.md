@@ -600,16 +600,22 @@ single-span traces at 700,000 an hour): trace by ID fetched 41.7 MB without the 
 and 2.8 to 3.4 MB with them. A search (or whole-trace metrics query) whose `trace_index` does not
 fit `maxFetchBytes` at once reads it in waves (D81 5.: the engine keeps the extent passes as a
 session, ABI 10; a compacted file goes over a few row groups at a time), bounded over its passes by
-`maxQueryFetchBytes`; measured here, a one-minute search over 4 h of single-span traces at 700,000
-an hour (51.5 MB of `trace_index`) is answered in 5 waves holding 1.0 MB of ids. Trace by ID answers
+`maxQueryFetchBytes`; measured here, for a one-minute search over 4 h of single-span traces at 700,000
+an hour (51.5 MB of `trace_index`), its extent is found in 5 waves holding 1.0 MB of ids (the span
+round was not part of that measurement). The span round is read in waves the same way when the
+found traces' span files do not fit at once (D81 7., ABI 11: a span session keeps the spans as they
+come, in the at-once call's precedence). A session between waves never loses its instance to
+another request's reset, reserves what it holds as it grows, and limits that could never be served
+are refused 422 when read (D81 8.). Trace by ID answers
 protobuf when asked (D81 6.), as Grafana's Tempo data source asks. **Measured on Cloudflare (S17,
 `spikes/s17-signals-volume/README.md`, 877,400 single-span traces in five minutes, compacted as they
 arrived)**: trace by ID 200 in 0.5–1.3 s from 1.9 MB (S10: refused); a 2 s or 10 s search read its
 `trace_index` in 5 waves (62 MB over the passes) and was then refused by the span round, 22.5–29.7
-MB of compacted `spans` files (their row groups are cut by service, so few prune by time): the span
-round in waves, or compaction cutting `spans` by time, is the next ceiling to lift, and until then
-a short search at that volume is refused; logs sent together hours apart no longer refuse each
-other; Grafana 12.3 rendered trace by ID, search, TraceQL metrics and Loki as the gateway answers.
+MB of compacted `spans` files (their row groups are cut by service, so few prune by time). **Rerun
+2026-12-05 on a fresh stage at default limits with the span round in waves**: the 2 s and 10 s
+searches answer 200 in 5.5–9.4 s (6 `trace_index` waves and 2 span waves, 88–97 MB read, 53 MiB of
+WASM), the same traces as read at once under a raised `maxFetchBytes`; logs sent together hours
+apart no longer refuse each other; Grafana 12.3 rendered trace by ID, search, TraceQL metrics and Loki as the gateway answers.
 The write side of stage 2
 (D63) flushes and lists the `spans`, `trace_index` and `logs` tables, and tail reads choose
 batches by signal (`signals`) and, given a time range, skip span and log batches whose time
@@ -1018,6 +1024,6 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |
 | Moving the address to `viz.bitcru.sh` (D75): OAuth clients connected through `vis.bitcru.sh` must reconnect, and scripts calling control, monitors or the agent API on vis must change their base URL (a 308; most clients drop `Authorization` across hosts) | vis keeps the data paths, served with `Deprecation` and a successor `Link`; the deploy refuses to detach vis or touch another hostname; the transition ends only on the owner's word, from analytics, as a change of its own |
-| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Open**, none fixed. Both flags are off in production. Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `spans.trace_id`, `trace_index` read in waves, smaller row groups (D62, not built). Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); `QUERY_SIGNALS` still waits for a rerun of S10 on this build, a Grafana run and the owner's acceptance of the stated ceilings |
+| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Open**, none fixed. Both flags are off in production. Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `trace_id` and `trace_index` and `spans` read in waves were built by D81 (S17's rerun at default limits, 2026-12-05: trace by ID and 2 s and 10 s searches at 828,200 single-span traces answer; the last hour and span-local `rate()` over 10 s are still refused); smaller row groups not built. Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); `QUERY_SIGNALS` still waits for a rerun of S10 on this build, a Grafana run and the owner's acceptance of the stated ceilings |
 | Cloudflare ships an overlapping product | Open formats, PromQL/TraceQL, external sources, agent surface |
 | Platform-wide outage | Accepted for a Cloudflare-only product; data remains plain Parquet and Iceberg |
