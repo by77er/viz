@@ -265,14 +265,17 @@ until then. No key is ever accepted by two shards.
 4. The shard discards a segment once the ledger has acknowledged the unit, and records how
    far it has discarded. As built, `flush` tells the shard only what the ledger has **logged**
    to R2, and the shard keeps a recorded segment's payloads 30 s more for queries already in
-   flight; those payloads never cost an append its room: an append that would be refused for
-   room first gives them up, and a query that still needed them re-plans (D82).
+   flight. Those payloads give way to an append that needs the room (D82, as amended by its
+   review): only when giving them up admits it, oldest first and only as many as it needs (the
+   appending tenant's own, then other tenants'), and never within 5 s of their being recorded
+   (`reclaimMinAgeMs`); a request refused anyway, or a probe, gives up nothing. A query that still
+   needed what was given up re-plans.
 
 **Throughput (as built, D82).** Flush overlaps a stream's segments (the next one is read,
 encoded and written while the one before it is admitted, admission staying in sequence order),
 waits up to 3 s for the ledger's log so the shard frees a run's segments in the same run, and
-runs up to three streams of a queue batch at once, every R2 request of the invocation under one
-limit of six. Measured on Cloudflare (S18): one tenant on two span shards took 28,800 spans/s
+runs up to three streams of a queue batch at once, every R2 PUT of its runs, the KV and Queue
+calls that ask for maintenance and the dead-letter write under one limit of six connections. Measured on Cloudflare (S18): one tenant on two span shards took 28,800 spans/s
 for 68 s with 5 of 245 requests' attempts refused and retried; flush queue lag 2.8–6.3 s. Before
 (S10) the same tenant's buffer filled at about 20,000 spans/s and refused everything for about
 33 s.
@@ -420,10 +423,16 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
   memory (measured locally).
 - **CPU (D82).** A Worker cannot read its own CPU, so every merge is priced before it starts
-  from its table and input bytes (a model set above what Cloudflare measured), its inputs are
-  chosen to fit 8 s, and one maintenance invocation's merges, over all its tenants, never start
-  past 15 s of that price; what is left goes to a follow-up message. Measured on Cloudflare
-  (S18): no run killed, at most 15.7 s of CPU (S10: 28.4 s, and one killed at the 30 s limit).
+  from its table and the larger of its input bytes and, for spans and `trace_index`, its input
+  rows (a model; since the review of D82 the rows term prices spans at 65 ms per thousand rows,
+  above the 61 measured), its inputs are chosen to fit 8 s, and one maintenance invocation's
+  merges, over all its tenants, never start past 15 s of that price, charged as each merge
+  starts, whether it then succeeds, conflicts or throws; what is left goes to a follow-up message.
+  Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
+  price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
+  30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
+  what the rows term covers; a closed day's level-2 merges used at most 7.4 s, 0.68 of it. The
+  rows price itself has not run on Cloudflare: measured single merges come to 0.43–0.93 of it.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the
@@ -566,8 +575,11 @@ with label-based access rules. A caller cannot omit it.
   never split. A shard of the previous release answers unfiltered and is read as before. Split readers read their id range
   of the series files and the split runs again by name and time when any part saw a series whose
   key is not its id, or cannot say (a reader of the previous release, during a deploy: D59). Shards
-  keep recorded segments for a short bounded time, and a refused split is retried on its
-  own with a fresh ledger read, so a busy shard cannot make a whole query loop.
+  keep recorded segments 30 s, or at least 5 s when appends need the room (D82): an attempt
+  whose plan-to-last-tail-read is shorter than that is never refused (spec F5). A longer one at a
+  shard under write pressure can be refused once per segment recorded while it runs; a refused
+  split is retried on its own with a fresh ledger read, and the fourth refusal of one shard ends
+  the query with a 503. How often that happens under load is not measured.
 - **Leaves are Durable Objects.** Measured on Cloudflare (`spikes/s1-fanout-r2/`): R2 reads
   are limited to six at a time per request, and a Worker reached through a service binding
   spends from its caller's budget, so 96 reads take about 750 ms however they are spread

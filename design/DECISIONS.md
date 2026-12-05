@@ -4962,7 +4962,10 @@ re-examined in their re-review.
 (Written 2026-11-28, from S10's findings on D63 and D68: `spikes/s10-signals-trial/README.md`, "Ingest",
 "Flush, ledger, compaction, publication", "What it means". Verified on Cloudflare in S18,
 `spikes/s18-signals-write/README.md`. No format, contract or protocol changes: the shard's wire
-answers, the flush message, the ledger's RPCs and every file are as before.)
+answers, the flush message, the ledger's RPCs and every file are as before. Amended 2026-12-05 after
+its adversarial review, `design/reviews/d82-signals-write.md`: items 1 and 4 below replace the earlier
+text, which reclaimed every recorded payload at once, even for a request still refused, and priced
+merges by bytes only; "Since the review" says what else changed.)
 
 **The profile first** (`flush/test/profile.prof.ts`, `npm run profile` in `flush/`; "here" is local
 workerd, "modelled" is the same code with S10's measured Cloudflare latencies put in front of each
@@ -4984,14 +4987,17 @@ killed at 32 s.
 
 **Decision.**
 1. **Shard.** A recorded payload is kept for queries only while nobody needs the room: an append or
-   a `reserve` that would be refused for room first discards recorded payloads (the tenant's own for
-   its cap; every tenant's for the shard's budget), synchronously, and is judged again. Unrecorded
-   rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
+   a `reserve` that would be refused for room first prices a reclaim from the in-memory
+   `retainedBytes` and, only if giving up recorded payloads would admit it, discards them,
+   synchronously: the requester's own oldest first, then other tenants' oldest first (by
+   `recorded_at`), only as far as admits the request, never a segment recorded less than
+   `reclaimMinAgeMs` (5 s) ago. A request still refused gives up nothing; a probe (`reserve` with
+   `hold: false`) never discards. Unrecorded rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
    after the alarm's discard (the fence moves in the same transaction). The shard keeps the count
    (`retainedBytes`) and rebuilds it from SQLite on start; `stats().reclaimedBytes` counts what was
    given up early. A tenant refused for its cap whose own reclaim leaves it refused for the shard's
    budget goes on to the shard's reclaim (added 2026-12-04: before, other tenants' recorded payloads
-   could still hold its room). A refusal after a reclaim keeps what was given up. A reclaim discards
+   could still hold its room). A reclaim that discarded re-arms the alarm. A reclaim discards
    only what the ledger already logged and stores nothing, so D77's rule holds: a 429 stores nothing
    of the request; a `reserve` refused after a reclaim holds no room; the room a reclaim frees for a
    grant is the grant's until it is appended or released, and the grant counts as load as before; a
@@ -5004,8 +5010,10 @@ killed at 32 s.
 3. **Flush, a batch.** The consumer runs up to `MAX_CONCURRENT_RUNS` (3) streams at once, and every
    R2 request of the invocation goes through one `Limiter` of six (AGENTS.md: six connections an
    invocation).
-4. **Compaction.** A merge is priced before it starts (`modelledCpuMs`: `CPU_MS_PER_MIB` metric 200,
-   spans 700, trace_index 350, logs 700, plus 100 ms a step); its inputs are chosen to fit
+4. **Compaction.** A merge is priced before it starts (`modelledCpuMs`: the larger of
+   `CPU_MS_PER_MIB` × input MiB, metric 200, spans 700, trace_index 350, logs 700, and, since the
+   review, `CPU_MS_PER_KROW` × thousands of input rows, spans 65, trace_index 12, plus 100 ms a step);
+   a merge is charged to the budget as it starts, whatever it then answers; its inputs are chosen to fit
    `maxStepCpuMs` (8 s) as well as the byte budget; `compactTenant` never starts a merge whose price
    is more than what is left of `cpuBudgetMs` (status `budget`, `more`: the follow-up message does
    it); a maintenance batch shares one budget, `MAINT_CPU_BUDGET_MS` (15 s), among its tenants. The
@@ -5051,8 +5059,9 @@ the clients (ack p50 1.09 s). 8 clients × 30: **240 of 240 accepted, 5 of 245 a
 spans in 68.2 s: 28,800 spans/s** for one tenant on two span shards, about where its buffer starts to
 refuse. Flush invocations (tail): wall p50 2.8 s, max 4.9 s (S10: up to 16.6 s), CPU max 2.1 s.
 Maintenance: no invocation killed, CPU max 15.7 s (S10: 28.4 s and a kill at 32 s); actual CPU was
-0.45–0.59 of the modelled for most merging invocations, up to 0.99 for a few, so the model is not
-generous. The flush queue's lag, per minute: 2.8–6.3 s (analytics; S10: 7–58 s), no retries. The
+0.45–0.59 of the modelled for most merging invocations, up to 1.05 for a few (re-read in the review),
+so the model was not generous. These figures were taken at `b34ca10`, before the reclaim changed on
+2026-12-04 and before the review's fixes; S18 ran one tenant and no query. The flush queue's lag, per minute: 2.8–6.3 s (analytics; S10: 7–58 s), no retries. The
 queue invocations' isolate memory reached 149.6 MB (analytics, as reported; S10 saw 158.1 MiB in a
 maintenance run), unexplained, as in S10. Cost: US$0.068 at list prices (worst case stated: US$1.10).
 
@@ -5066,9 +5075,30 @@ more level-2 files per day. Concurrent maintenance runs of one tenant (a flush's
 follow-up's) still do the same merge twice, the second answered `conflict` (D30's rule; seen in S18 as
 duplicate invocations): CPU spent, nothing wrong.
 
+**Since the review (2026-12-05).** Besides items 1 and 4: a maintenance batch deducts the CPU of a
+tenant's run even when the run throws after merging (m-1); a flush run settles its in-flight segment
+writes before it returns or restarts; a run that finds its segment already recorded by a concurrent
+run answers `already_admitted`, not `segment_incomplete` (m-2); the log wait stops after
+`LOG_STALL_MS` (1.5 s) without progress (m-4); the consumer's KV, queue and dead-letter calls share
+the R2 limiter of six, the Durable Object calls do not (m-3: they are not on Cloudflare's list of what
+counts toward the six, a lead not verified here, and a run's shard and ledger calls are one at a time); the Compact RPC starts at most
+15 s of modelled CPU (n-2). **Spec F5** (`spec/README.md`) no longer rests on a fixed 30 s: a reader
+is refused only if its segments were given up, which under write pressure can happen after
+`reclaimMinAgeMs` (5 s); the coordinator re-plans up to three times and answers 503 on the fourth
+refusal. How often that happens under real write pressure is not measured (S18 ran no query).
+**A closed day measured on Cloudflare** (S18's second run, 2026-12-05, the bytes price): open-day
+spans merges used up to 61 ms of CPU per thousand input rows, up to 1.22 times the bytes price
+(invocation max 14.3 s); a closed day's level-2 merges at most 7.4 s an invocation, 0.68 of the price,
+28–32 ms per thousand rows: no invocation killed. The rows price was set from those runs and has
+not itself run on Cloudflare: measured single merges come to 0.43–0.93 of it. A level-1 file larger
+than one step at the rows price (about 120,000 spans) is no longer lifted to level 2 on a closed day;
+only stages hold such files (production does not ingest signals yet).
+
 **Would change if.** The read side stops needing the recorded tail for in-flight queries (then discard
-at `recorded`); a tenant needs more than about 29,000 spans/s (then more span slots per tenant, or
+at `recorded`); queries are refused under write pressure more than rarely (the experiment: S18's
+paced shape with a query client per tenant, counting `stale_watermark` re-plans and 503s; then a
+longer floor, or a reader's watermark that holds its segments); a tenant needs more than about 29,000 spans/s (then more span slots per tenant, or
 16 MiB seals once the read side reads by row group, (d)); merges are measured above their price on
-Cloudflare (then raise `CPU_MS_PER_MIB`, or (h) for a script of its own); a Container takes merges (j);
+Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own); a Container takes merges (j);
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).

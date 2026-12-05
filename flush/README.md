@@ -179,12 +179,29 @@ format or protocol (`design/DECISIONS.md` D82):
    hook that throws) is awaited before the run goes on. After a crash, up to two segments' objects
    may exist unadmitted (the orphan sweep keeps them as pending units; the retry adopts them).
 2. **A run waits for the ledger's log.** After its last unit it polls `loggedWatermarks` every
-   `logPollMs` (250 ms) for up to `logWaitMs` and tells the shard `recorded` in the same run. The
-   consumer passes `LOG_WAIT_MS` (3 s); a direct caller (`flushTenant`, the RPC, `POST /flush`)
-   passes nothing and is answered at once, as before.
+   `logPollMs` (250 ms) for up to `logWaitMs` and tells the shard `recorded` in the same run, with
+   the logged watermark. The consumer passes `LOG_WAIT_MS` (3 s); a direct caller (`flushTenant`,
+   the RPC, `POST /flush`) passes nothing and is answered at once, as before. Since the review of
+   D82 (m-4) the wait also stops once the logged watermark has not moved for `logStallMs`
+   (`LOG_STALL_MS`, 1.5 s): a log that is not draining (R2 failing, a ledger busy elsewhere) costs a
+   run slot 1.5 s, not 3 s, and the run ends `awaiting_log` as before D82. Polls stay at most 13 a
+   run; they are Durable Object calls to the tenant's one ledger, a few at once when a batch holds
+   several of its streams (S18: 101 calls, p50 83 ms). Not measured with several tenants or a slow log.
 3. **The consumer runs a batch's streams at once**, at most `MAX_CONCURRENT_RUNS` (3;
-   `ConsumerOptions.maxConcurrentRuns`), every R2 request of the invocation under ONE `Limiter` of
-   six (`FlushOptions.r2`). Outcomes and acknowledgements are per group, as before.
+   `ConsumerOptions.maxConcurrentRuns`). Every R2 PUT of its runs, the `onFlushed` call (the stack's
+   KV marker read and write and its Queue send, one after another: one connection) and the
+   dead-letter PUT go through ONE `Limiter` of six (`FlushOptions.r2`; the review of D82, m-3: before,
+   only the runs' PUTs did). Durable Object calls do not go through it: Cloudflare's list of what
+   counts toward the six connections names R2, KV and Queues among others and not Durable Objects
+   (a lead from training knowledge, not verified here), and a run makes its shard and ledger calls one
+   at a time. A HEAD or GET after a PUT refused as existing runs inside the PUT's slot. Outcomes and
+   acknowledgements are per group, as before.
+4. **A duplicate run meets an already recorded segment** (the review of D82, m-2). Since D82 a reclaim
+   can give up a recorded segment's payloads seconds after another run recorded it, so a duplicate run
+   (a re-delivered message, the sweep's re-enqueue) that listed it as pending finds it gone. When the
+   shard says it is recorded (`describe().recordedThrough` covers it, same incarnation), the run takes
+   it as `already_admitted` and goes on; only a segment gone and not recorded ends the run
+   `segment_incomplete`, as before.
 
 **Profile** (`npm run profile`; "here": local workerd; "modelled": the same code with S10's
 Cloudflare latencies in front of each call, R2 PUT 335 ms, a ledger RPC 32 ms, `addUnit` 47 ms, the
@@ -468,6 +485,25 @@ SHA-256 of 272 KB and the RPC serialisation of 4 MB are in the "rest" line.
 | fetching: 2 plans, 4 R2 GETs, 1 `tailRead` | 13–30 ms |
 | WASM linear memory | 33.0 MB |
 | `select` of one metric (100 series, 24,000 samples), same inputs | 7–23 ms |
+
+### Mutants of the review of D82 (2026-12-05)
+
+The whole suite after the review's fixes (a fresh module cache, 2 workers): **74 of 74** (8 files,
+`test/signals.test.ts` loading, with `bench/node_modules` linked), `tsc --noEmit` clean.
+
+(2026-12-05, `swrite-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each
+mutant against `test/throughput.test.ts` with a module cache of its own, made fresh for the run; the
+unmutated file passed, 14 of 14): **5 of 5 killed**. X5 and X6 are the review's (m-7); X6 was
+"not settled" there because its run reused another mutant's module cache.
+
+| Mutant | Killed by (`test/throughput.test.ts`) |
+|---|---|
+| X5 in-flight segment writes not settled when an attempt ends | "X5: a run that ends on a failure while a later segment's PUTs are in flight returns only once they have settled" |
+| X6 the log wait tells the shard the last segment's `seqHi`, not the logged watermark | "X6: the log wait tells the shard what the log holds, not the run's last segment" |
+| F2a any segment the shard no longer holds is taken as already admitted | "m-2: a listed segment whose payloads are gone but which is NOT recorded still ends the run `segment_incomplete`" |
+| F2b an already recorded segment ends the run `segment_incomplete` (the code before the review) | "m-2: a duplicate run that finds a listed segment already recorded and given up takes it as already admitted…" |
+| F4 the log wait does not stop when the log stalls | "stops waiting once the log has not moved for `logStallMs`…" |
+| (m-3, the limiter over KV, queue and dead letters) | no mutant run: the consumer's tests pass `Limiter` through `runOpts.r2` and wrap `onFlushed` and the dead-letter writer; a mutant that bypasses the limiter for those calls was not tried |
 
 ### Mutants of D82
 

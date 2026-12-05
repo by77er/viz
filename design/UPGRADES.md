@@ -227,7 +227,11 @@ COMPATIBILITY §6 states them; here is how they apply today.
   directions are safe at any skew: a shard of either release reads the other's rows, a flush of
   either release talks to a ledger and shard of the other, and a rollback to a release before D82
   only brings back its limits (a tenant's recorded payloads counted against its room for 30 s, one
-  run at a time, merges unpriced). No floor, no migration, no acknowledgement needed.
+  run at a time, merges unpriced). No floor, no migration, no acknowledgement needed. The review's
+  fixes (2026-12-05) add `ShardConfig.reclaimMinAgeMs` (a configured value; absent means the 5 s
+  default) and price merges by rows too, which makes level-1 spans files written at the bytes price
+  that are larger than one step at the rows price stay at level 1 on a closed day (read the same;
+  only stages hold them).
 - **A limit can make a release forward-only for some tenants, as a schema can.** A ledger
   release before checkpoints in parts (D47) cannot hold, checkpoint or rebuild a state above
   16 MiB. So production keeps `LEDGER_STATE_MAX_BYTES` at 16 MiB (`stack/wrangler.jsonc`), and
