@@ -39,8 +39,12 @@ describe('the CPU model (D82)', () => {
     // Few rows: the bytes price.
     expect(modelledCpuMs('spans', 10 * MiB, 1000)).toBe(modelledCpuMs('spans', 10 * MiB))
     expect(modelledCpuMs('trace_index', 10 * MiB, 1_000_000)).toBe(Math.ceil(STEP_CPU_MS + 1000 * CPU_MS_PER_KROW.trace_index))
-    // Logs and metrics are not priced by rows (no measurement).
-    expect(modelledCpuMs('logs', 10 * MiB, 10_000_000)).toBe(modelledCpuMs('logs', 10 * MiB))
+    // Metrics are not priced by rows (no measurement).
+    expect(modelledCpuMs('metric', 10 * MiB, 10_000_000)).toBe(modelledCpuMs('metric', 10 * MiB))
+    // Logs (S19): at S19's density (15,000 rows a MiB) the bytes price; row-dense logs by rows.
+    expect(modelledCpuMs('logs', 10 * MiB, 150_000)).toBe(modelledCpuMs('logs', 10 * MiB))
+    expect(modelledCpuMs('logs', 10 * MiB, 400_000)).toBe(Math.ceil(STEP_CPU_MS + 400 * CPU_MS_PER_KROW.logs))
+    expect(modelledCpuMs('logs', 10 * MiB, 400_000)).toBeGreaterThan(modelledCpuMs('logs', 10 * MiB))
     // A merge's inputs are chosen by the larger price: spans files of 3 MiB with 50,000 rows each
     // (3,250 ms by rows, 2,100 by bytes): two fit 8 s, three do not.
     const spans = (i: number) => { const u = unit(i, 3 * MiB); (u.files[0] as { rows: number }).rows = 50_000; return u }

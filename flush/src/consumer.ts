@@ -58,6 +58,10 @@ export interface ConsumerOptions {
   logWaitMs?: number
   /** Passed to each run (`FlushOptions.pipeline`). */
   pipeline?: number
+  /** Passed to each run (`FlushOptions.logStallMs`). Default `LOG_STALL_MS`. */
+  logStallMs?: number
+  /** Passed to each run (`FlushOptions.recheckAdmitted`). Default false (D90). */
+  recheckAdmitted?: boolean
 }
 
 /** See `ConsumerOptions.maxConcurrentRuns`. Bounds memory too: each run holds up to `PIPELINE_DEPTH` segments (about 4 MiB each) and their files. */
@@ -73,6 +77,8 @@ export interface GroupOutcome {
   action: 'done' | 'again'
   /** Why it is retried: a flush failure reason, `awaiting_log`, `remaining`, or `exception: …`. */
   why?: string
+  /** For `exception: …`: the error's class (`Error`, `TypeError`, …), which a log line may print where the message may not (it can quote tenant label names). */
+  errorName?: string
   result?: FlushResult
 }
 
@@ -146,7 +152,13 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
     }
   }
 
-  const runOpts: FlushOptions = { r2: conns, logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS, ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}) }
+  const runOpts: FlushOptions = {
+    r2: conns,
+    logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS,
+    ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}),
+    ...(opts.logStallMs !== undefined ? { logStallMs: opts.logStallMs } : {}),
+    ...(opts.recheckAdmitted !== undefined ? { recheckAdmitted: opts.recheckAdmitted } : {}),
+  }
   const runGroup = async ({ msg, messages }: { msg: FlushMessage; messages: Message<unknown>[] }): Promise<GroupOutcome> => {
     const outcome: GroupOutcome = { tenant: msg.tenant, shard: msg.shard, messages: messages.length, action: 'done' }
     try {
@@ -163,6 +175,7 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
       if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1))) await conns.run(async () => onFlushed(result))
     } catch (e) {
       outcome.why = `exception: ${e instanceof Error ? e.message : String(e)}`
+      outcome.errorName = e instanceof Error ? e.name : typeof e
     }
     if (outcome.why !== undefined) outcome.action = 'again'
     // One message carries the retry; the rest of the group would only repeat it.
