@@ -42,7 +42,7 @@ export interface StackEnv extends MaintEnv {
   MAINTENANCE?: string
   /**
    * JSON overriding the flush consumer's run options (`logWaitMs`, `logStallMs`,
-   * `maxConcurrentRuns`, `pipeline`; numbers only, anything else ignored). Stage experiments
+   * `maxConcurrentRuns`, `pipeline`: numbers; `recheckAdmitted`: a boolean; anything else ignored). Stage experiments
    * (S19); production leaves it unset.
    */
   FLUSH?: string
@@ -61,7 +61,7 @@ function maintOptions(env: StackEnv): MaintOptions {
 }
 
 /** The numeric run options `FLUSH` sets; a value that is not a non-negative finite number is left at its default. */
-export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline'> {
+export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> {
   if (!env.FLUSH) return {}
   let v: unknown
   try {
@@ -69,8 +69,10 @@ export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions
   } catch {
     return {}
   }
-  const out: Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline'> = {}
+  const out: Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> = {}
   if (!v || typeof v !== 'object') return out
+  const re = (v as Record<string, unknown>).recheckAdmitted
+  if (typeof re === 'boolean') out.recheckAdmitted = re
   for (const k of ['logWaitMs', 'logStallMs', 'maxConcurrentRuns', 'pipeline'] as const) {
     const x = (v as Record<string, unknown>)[k]
     if (typeof x === 'number' && Number.isFinite(x) && x >= 0) out[k] = x
@@ -82,7 +84,10 @@ export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions
 export function flushLine(o: GroupOutcome, ms: number): string {
   const r = o.result
   const segs = r ? r.segments.length : 0
-  return `flush ${o.tenant} ${o.shard}: ${o.why ?? 'done'}, ${segs} segments, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
+  const admitted = r ? r.segments.filter((s) => s.outcome === 'admitted').length : 0
+  const files = r ? r.segments.flatMap((s) => s.files) : []
+  const created = files.filter((f) => f.put === 'created').length
+  return `flush ${o.tenant} ${o.shard}: ${o.why ?? 'done'}, ${segs} segments (${admitted} admitted here), files ${created} created ${files.length - created} existing, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): Promise<void> {
