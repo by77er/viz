@@ -1,5 +1,5 @@
 {
- "when": "2026-12-05T04:11:10.844Z",
+ "when": "2026-12-05T07:07:32.540Z",
  "range": [
   "2026-11-18T09:30:00.000Z",
   "2026-11-18T12:30:00.000Z"
@@ -128,25 +128,25 @@
   {
    "file": "06-list-waiting-dark-1440.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 47016,
+   "bytes": 47034,
    "height": 900
   },
   {
    "file": "06-list-waiting-dark-400.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 29124,
+   "bytes": 29142,
    "height": 800
   },
   {
    "file": "06-list-waiting-light-1440.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 47213,
+   "bytes": 47189,
    "height": 900
   },
   {
    "file": "06-list-waiting-light-400.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 29373,
+   "bytes": 29365,
    "height": 800
   },
   {
@@ -176,26 +176,26 @@
   {
    "file": "08-dashboard-dark-1440.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 727225,
-   "height": 3483
+   "bytes": 733956,
+   "height": 3509
   },
   {
    "file": "08-dashboard-dark-400.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 637050,
-   "height": 8787
+   "bytes": 640641,
+   "height": 8813
   },
   {
    "file": "08-dashboard-light-1440.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 727648,
-   "height": 3483
+   "bytes": 734464,
+   "height": 3509
   },
   {
    "file": "08-dashboard-light-400.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 637171,
-   "height": 8787
+   "bytes": 640726,
+   "height": 8813
   },
   {
    "file": "09-dashboard-variables-dark-1440.png",
@@ -248,50 +248,50 @@
   {
    "file": "11-dashboard-waiting-dark-1440.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 223814,
+   "bytes": 223102,
    "height": 1497
   },
   {
    "file": "11-dashboard-waiting-dark-400.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 204923,
+   "bytes": 204299,
    "height": 3292
   },
   {
    "file": "11-dashboard-waiting-light-1440.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 223707,
+   "bytes": 223006,
    "height": 1497
   },
   {
    "file": "11-dashboard-waiting-light-400.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 204329,
+   "bytes": 203713,
    "height": 3292
   },
   {
    "file": "12-dashboard-first-load-dark-1440.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 254407,
-   "height": 2771
+   "bytes": 253849,
+   "height": 2753
   },
   {
    "file": "12-dashboard-first-load-dark-400.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 266091,
-   "height": 6705
+   "bytes": 266786,
+   "height": 6735
   },
   {
    "file": "12-dashboard-first-load-light-1440.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 255720,
-   "height": 2771
+   "bytes": 255217,
+   "height": 2753
   },
   {
    "file": "12-dashboard-first-load-light-400.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 268525,
-   "height": 6765
+   "bytes": 268264,
+   "height": 6735
   },
   {
    "file": "13-dashboard-text-dark-1440.png",

@@ -260,6 +260,26 @@
    "file": "13-monitor-error-dark-400.png",
    "what": "A monitor that cannot be evaluated: the ruler's last error, the query's refusal in the chart's place, nothing to act on",
    "bytes": 140276
+  },
+  {
+   "file": "14-silence-menu-coarse-light-1440.png",
+   "what": "Silence… open with a coarse pointer (touch), n-o8 of the fifth review: the menu opens below the 6 px hit extension of its opener, so it covers neither Acknowledge's nor Silence…'s 44 px reach (2026-12-05, release build; 700 px rather than 400 because at phone width the menu is a sheet)",
+   "bytes": 136850
+  },
+  {
+   "file": "14-silence-menu-coarse-light-700.png",
+   "what": "Silence… open with a coarse pointer (touch), n-o8 of the fifth review: the menu opens below the 6 px hit extension of its opener, so it covers neither Acknowledge's nor Silence…'s 44 px reach (2026-12-05, release build; 700 px rather than 400 because at phone width the menu is a sheet)",
+   "bytes": 102756
+  },
+  {
+   "file": "14-silence-menu-coarse-dark-1440.png",
+   "what": "Silence… open with a coarse pointer (touch), n-o8 of the fifth review: the menu opens below the 6 px hit extension of its opener, so it covers neither Acknowledge's nor Silence…'s 44 px reach (2026-12-05, release build; 700 px rather than 400 because at phone width the menu is a sheet)",
+   "bytes": 136018
+  },
+  {
+   "file": "14-silence-menu-coarse-dark-700.png",
+   "what": "Silence… open with a coarse pointer (touch), n-o8 of the fifth review: the menu opens below the 6 px hit extension of its opener, so it covers neither Acknowledge's nor Silence…'s 44 px reach (2026-12-05, release build; 700 px rather than 400 because at phone width the menu is a sheet)",
+   "bytes": 102463
   }
  ]
 }
