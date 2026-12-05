@@ -799,6 +799,15 @@ time, a fresh module cache and the machine lock for that run alone, restored aft
    (`max_decoded_bytes`); tag values with a filter over rich spans; a re-review of the fixes and of
    ABI 11 and 12. The owner decides whether the flag may go on with those ceilings.
 
+   **Under write pressure (S19, 2026-12-05, measured on Cloudflare, `spikes/s19-signals-on/README.md`).**
+   2,409 searches of the newest seconds of a tenant written at 22,500–30,800 spans/s: none refused for
+   the ledger not catching up (503 after three refusals: 0); 21 planned, 13 of them re-planned
+   (`X-Viz-Plan-Attempts` 2–11), 4 timed out at 30 s re-planning; the rest refused 422 before planning,
+   `max_fetch_bytes` (the unflushed span batches overlapping the window over 16 MiB) or
+   `max_query_fetch_bytes` (`trace_index` over the window ± `traceMarginMs` over 512 MiB, at about 60
+   bytes a span over the passes: about 9 M spans in the 4 h around the window, modelled). D89 states
+   these ceilings for the owner and plans the flag in the release after S19's fixes.
+
 1. ~~A narrow re-check of R2-M1 to R2-M4(a)~~: done 2026-11-26, D62 approved
    (`design/reviews/signals-end-to-end-r3.md`: 0 blockers, 0 majors, 4 minors, all corrections to
    D62's stated ceilings, made there under "Corrections from the narrow re-check").
