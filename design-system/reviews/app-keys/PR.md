@@ -1,4 +1,10 @@
-# app: keys in Settings (images for design review, round 5)
+# app: keys in Settings (images for design review, round 6)
+
+**Round 6 (2026-12-05, after the round-5 speed misses on the phone):** `28-kv-refused` re-taken (the
+notice's mark now sits beside its first line, as the floor banner's does). Two changes reach no
+settled image: the list's first frame holds only the rows the window shows (one on an 800 px phone,
+five at 1440 x 900), and the keys section renders after Settings' first paint. The final list and
+page are the same, so the other images stand.
 
 **Round 5 (2026-12-05, after `review-r4.md`, which rejected on speed alone):** `04-last-admin` re-taken
 (m-r4-5), `27-floor` (m-r4-1, m-r4-2, m-r4-4) and `28-kv-refused` (D88) added, under the same fixed
@@ -135,7 +141,7 @@ image not made in this round.
 | `25-waiting` | Waiting past 2 s: what is asked, the measured seconds, Cancel |
 | `26-stopped` | Waiting cancelled: said, nothing changed, Ask again |
 | `27-floor` | **Round 5.** A tenant from before D84 whose every admin key expires: the standing warning, a banner with its warn mark beside the first line (m-r4-1, m-r4-2) |
-| `28-kv-refused` | **Round 5.** A new key control could not publish for the data path (`kv: "refused"`, D88): the secret dialog says it does not work, why, and what to do |
+| `28-kv-refused` | **Round 5; re-taken in round 6** (the mark beside the first line). A new key control could not publish for the data path (`kv: "refused"`, D88): the secret dialog says it does not work, why, and what to do |
 
 ## Presence test
 
@@ -156,6 +162,15 @@ image not made in this round.
 | Daily key offer (only key that can read) | How to stop signing in with the owner key |
 
 ## Speed
+
+**Round 6**, measured here by the session rule (every session in `app/README.md`, "Speed (keys)"),
+on the final build: **every row is met**. Desktop in two sessions 38 minutes apart (`settingsShell` 91.0
+and 66.0, `firstPaint` 74.8 and 72.4). Phone `settingsShell` 106.3 then 81.1, so a third session ran
+(86.8): **met pooled, 91.5**; phone `firstPaint` 70.0, 63.9, 62.4. The phone's shell was slower than
+`main`'s before the fix (pooled 113.9 against 93.9) because the keys section rendered in the page's
+own render; it now renders after the first paint, and the branch is level with `main` (95.8 against
+93.9 pooled; 3.0 and 7.3 behind, then 3.4 ahead, per session). `main` itself missed in one session
+(103.0): a finding for the design system's speed work.
 
 **Round 5**, measured here by the session rule, every session reported in `app/README.md`, "Speed
 (keys)": desktop `firstPaint` (R4-B1) is **met**, 86.2 and 81.6 ms at p75 in two sessions 37 minutes

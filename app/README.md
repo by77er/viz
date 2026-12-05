@@ -61,6 +61,7 @@ development mock); none on a device or on Cloudflare. 75th percentiles; budget 1
 | Explore, phone, Chart → Table, 36 series (B1, never waived) | 101, 86, 107 ms in three sessions; **pooled 101.1 ms** (17 of 60 runs over 100) | `chart-speed/PR.md`, "Phone, chart to table: the third session" | **Not met.** Not caused by the chart change; needs a fix in the table's markup or CSS, or a waiver of its own after that is tried (`third-review.md`, C5) |
 | Explore, phone, Chart → Table, 200 series (B1, never waived) | 91, 127, 115 ms in three sessions; **pooled 103.1 ms** (18 of 60 over 100) | as above | **Not met**, as above |
 | Dashboards (unlisted) | slowest panel painted 144 to 197 ms after its answer; all panels marked waiting after a range change 127 to 165 ms | `rereview.md`, D-B2; "Speed (dashboards)" below | Not met; one reason the view is unlisted |
+| Settings, phone, the press to the title (on `main`, before keys) | `main` (`c404c13`) pooled over two jobs a session: 103.0, 88.2 and 86.6 ms in three sessions; **93.9** over all 120 runs, 25 over 100 | "Speed (keys)", round 6, the counterfactual | Met pooled, but one session in three misses; a finding for the design system's speed work. Keys in Settings now adds nothing measurable to it |
 | Monitors (unlisted) | opening a monitor 117 ms desktop, 146 ms phone; its chart painted 143 / 122 ms after the answer | `rereview.md`, part 3; "Speed (monitors)" below | Not met; one reason the view is unlisted |
 
 The design rule (AGENTS.md, "Design changes", 5 and 7) is that a change merges on an approve
@@ -413,6 +414,20 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
+Round 6, after the round-5 speed misses and review d83-keys-r5 (2026-12-05 UTC, same machine and rules;
+the final build, `308a65d`):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, own module cache) | 28 files, **273** tests pass (new: `rowsInWindow`, the first frame's row count, at a phone, a desktop, a region above the window and one starting at its top) |
+| `npx tsc --noEmit` | passes |
+| `node ../design-system/tools/check.mjs` on `KeysSection.tsx`, `model.ts`, `keys.css`, `SettingsPage.tsx` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 5 file(s)` |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **130 of 130**, before and after the Settings change (new: the section `firstframe`, 50 keys: the first frame holds the count the table states, at least the rows the window shows and at most eight, with the page unscrolled; one row on a 400 x 800 phone, five at 1440 x 900) |
+| `node e2e/app.cjs` | **159 of 159** (rerun: `SettingsPage.tsx` changed) |
+| `node e2e/keys-shots.cjs`, `VIZ_ONLY=28-kv-refused` | 4 images re-taken (the notice's mark beside its first line) |
+| other e2e suites | **not rerun in round 6**: nothing they cover changed |
+
 Round 5, after both fourth reviews (2026-12-05 UTC, same machine and rules):
 
 | Command | Result |
@@ -472,6 +487,18 @@ The real stack read the engines' WebAssembly built in the main checkout on 2026-
 `VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
 outside the tree. It takes the lock for each build and each check and releases it between them, and
 gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
+
+Round 6 (2026-12-05): **5 of 5 killed**, on a fresh copy of the final build, each build and check under the machine
+lock, each unit run with its own module cache: the 2 new mutants for the first frame's count, and 3
+whose code this round touched.
+
+| Mutant | Property | Result |
+|---|---|---|
+| `first-rows-ignore-window` | The first frame holds only the rows the window shows (round 6) | **killed** by e2e:firstframe (the phone's first frame held 8) |
+| `first-rows-folded-as-wide` | A folded row is counted at its folded least height | **killed** by unit `model.test.ts` |
+| `rest-rows-never-drawn` | The rows past the first frame are drawn in the next one | **killed** by e2e:list |
+| `kv-refused-unsaid` | A new key `kv: "refused"` is said not to work (its notice changed in round 6) | **killed** by e2e:kvrefused |
+| `floor-silent` | A tenant whose admin keys all expire is warned (its mark rule is shared with the notice) | **killed** by e2e:floor |
 
 Round 5 (2026-12-05, after the fourth reviews): **4 of 4 killed**, on a fresh copy, each check under
 the machine lock: 3 new, and `floor-silent` again, since the note became a banner.
@@ -561,6 +588,84 @@ removes the keydown refusal alone. Both are killed by "Escape twice". Runs: 2026
 batches on fresh copies outside the tree, each check under the machine lock with its own vitest cache.
 
 ### Speed (keys)
+
+**Round 6** (2026-12-05, 11:19 to 12:59 UTC). Two changes to the build, then three sessions on the final
+build (the third for the phone, as the session rule asks when two disagree) (`308a65d`, the same bundle hash before each job), every row, each job under the machine lock
+alone, 20 runs per job, 4x CPU, Fast 4G.
+
+1. **The list's first frame holds the rows the window shows** (`rowsInWindow`, `src/keys/model.ts`):
+   as many as fit between the keys region's top and the window's bottom, counted at a row's least
+   height (32 px wide, 96 px folded), at least one, at most eight. On an 800 px phone the keys start
+   below the window, so the first frame holds one row; at 1440 x 900 it holds five. The rest follow
+   in the next frame; the final list is unchanged (e2e `firstframe`, `list`). `measure-keys.cjs` reads
+   the count from the table (`data-first-rows`) instead of assuming eight.
+2. **The keys section renders after Settings' first paint** (`SettingsPage.tsx`), found by the
+   counterfactual below.
+
+**The Settings shell on the phone, main against this branch (counterfactual).** `origin/main`
+(`c404c13`, 91 commits ahead of this branch's base `39468db`) and this branch were each built from a scratch `git archive` the same way, and measured
+by the same harness (`measure-keys.cjs --phone --shell-only`: the press on Settings to the frame
+with its title; 20 runs a job), alternated in one window, neither side tuned. p75 (median), ms:
+
+| Session | main | branch before the fix (`e74d8e5`) | branch, keys section removed | branch, keys a frame later (first try) | final branch (`308a65d`) |
+|---|---|---|---|---|---|
+| A, 11:24 to 11:27 | 82.9 (69.2), 91.9 (76.2) | 95.9 (79.6), 106.9 (89.2) | – | – | – |
+| Diagnosis, 11:39 to 11:43 | 75.0 (68.2), 87.6 (75.8) | 83.7 (77.7), 98.4 (92.9) | 79.1 (71.3), 86.8 (78.0) | 117.2 (98.2), 112.7 (92.5) | – |
+| Check, 11:44 to 11:46 (load 1.9 to 2.75) | 114.0 (93.7) | 105.5 (86.5) | – | – | 111.3 (90.5) |
+| S1, 11:50 to 11:55 | 89.6 (75.3), 105.3 (100.5) | 115.9 (93.9), 111.7 (88.3) | – | – | 96.6 (85.3), 110.8 (90.1) |
+| S2, 12:28 to 12:35 | 85.1 (74.4), 89.1 (84.0) | 116.2 (105.6), 101.5 (86.6) | – | – | 95.5 (84.9), 93.9 (87.6) |
+| S3, 12:57 to 12:59 | 85.0 (76.4), 86.6 (80.0) | – | – | – | 85.5 (76.7), 80.8 (75.5) |
+
+Each session's two jobs a side pooled (40 runs; p75, median, runs over 100):
+
+| Session | main | branch before the fix | final branch |
+|---|---|---|---|
+| A | 89.9, 73.9, 2 | 98.6, 86.1, 10 | – |
+| S1 | **103.0**, 89.1, 14 | 114.1, 93.8, 16 | **106.0**, 89.8, 11 |
+| S2 | 88.2, 81.0, 5 | 111.0, 96.0, 17 | 95.5, 86.5, 9 |
+| S3 | 86.6, 77.3, 6 | – | 83.2, 76.8, 4 |
+| S1 to S3 (120 runs a side; 80 before the fix) | 93.9, 80.3, 25 | 113.9, 94.6, 33 | 95.8, 83.0, 24 |
+
+- **Before the fix the branch was slower than main** in every job pair of A and the diagnosis (by
+  8.7 to 15.0 ms at p75), and again in S1 and S2 (pooled by 11.1 and 22.8 ms), while the branch
+  without its keys section was within a few ms of main. The branch's only other changes on that path
+  are a comment (`ErrorBoundary.tsx`) and a type field (`session.tsx`); main's 91 newer commits are the
+  same on both sides of the keys-removed check.
+  So the cost was the keys section: `SettingsPage` rendered the lazy section, which suspended, in
+  the page's own render. **The fix** renders it from a task queued by the first frame callback, after
+  that frame's paint, and fetches its chunk at once. The first try set the flag in the frame callback
+  itself, which runs before the paint, and was slower (117.2 and 112.7); it was not kept.
+- **After the fix the branch is level with main** within the spread of either side's own jobs: pooled
+  over S1 to S3, 95.8 against 93.9 at p75 (83.0 against 80.3 at the median; 24 and 25 of 120 runs over
+  100). Per session the final branch was 3.0 and 7.3 ms behind main (S1, S2) and 3.4 ms ahead (S3);
+  main's own two jobs differ by up to 15.7 ms (S1). No further cause was looked for.
+- **Main misses the budget too**: pooled 103.0 in S1 (one job 105.3), 114.0 in the check at a load
+  over 2, and 25 of its 120 runs over 100 in S1 to S3. The phone's Settings shell is near 100 ms on
+  main itself; that is pre-existing, a finding for the design system's speed work, not for this change.
+- Load and calibration are context (SR); the check row ran at a load of 1.9 to 2.75 from other work
+  on the machine and is shown, not used.
+
+**Every row, final build** (p75, median and worst, ms):
+
+| Row | Budget | S1 (11:47 to 11:50) | S2 (12:25 to 12:28) | S3, phone (12:56) | By SR |
+|---|---|---|---|---|---|
+| Desktop `settingsShell` | 100 | 91.0 (74.0, 124.3) | 66.0 (61.4, 118.2) | – | met |
+| Desktop `firstPaint` (five rows in the first frame) | 100 | 74.8 (70.2, 101.6) | 72.4 (66.8, 121.4) | – | met |
+| Desktop `createBusy` / `secretPaint` / `inp` | 100 / 100 / 200 | 37.1 / 52.7 / 136 | 32.2 / 45.5 / 120 | – | met |
+| Phone `settingsShell` | 100 | **106.3** (91.1, 120.0) | 81.1 (73.3, 104.5) | 86.8 (83.0, 124.5) | **met, pooled 91.5** (60 runs, 12 over 100) |
+| Phone `firstPaint` (one row in the first frame) | 100 | 70.0 (60.6, 115.6) | 63.9 (56.8, 88.7) | 62.4 (58.0, 97.9) | met |
+| Phone `createBusy` / `secretPaint` / `inp` | 100 / 100 / 200 | 42.5 / 57.8 / 184 | 40.7 / 44.5 / 144 | 43.5 / 46.8 / 176 | met |
+| `listPaint` (context) | – | desktop 160.7, phone 204.7 | desktop 163.9, phone 173.6 | phone 164.9 | context |
+
+Calibration 347 and 338 ms (S1), 340 and 320 (S2), 361 (S3); loads 1.34 to 1.79 (S1), 1.56 to 2.3
+(S2), 1.6 to 1.99 (S3). S1 and S2 disagreed on the phone's `settingsShell`, so S3 ran 31 minutes
+after S2 and the three are pooled (SR). Session A, on the build before the shell fix (`e74d8e5`,
+11:19 to 11:22), read: desktop `settingsShell` 79.1, `firstPaint` 74.5; phone `settingsShell` 100.6,
+`firstPaint` 56.5; every other row met. `e2e/measurements/keys-*.json` hold S2; every session's files
+are in the round's scratch record only.
+
+**Every row is met by the session rule on the final build.** The phone's `settingsShell` is met
+pooled, with a margin of 8.5 ms, and one session of three missed; main misses it as often.
 
 **Round 5** (after the fourth reviews, 2026-12-05): the first frame of the list now draws 8 rows at
 every width (it drew 20 on desktop), the rest in the next frame (design review r4, R4-B1). Then, by
@@ -714,9 +819,6 @@ control since D75, which failed twelve dashboards cases); both fixed in the mock
   tab, another person, or this tab after it closes counts that key as control does.
 - Two rotations of one key within the first one's overlap shorten the first new secret to the second's
   overlap (review d83-keys-r2, N-7, not changed); the row's note names only this tab's rotation.
-- The `kv: "refused"` notice in the secret dialog centres its mark on the whole paragraph, where the
-  floor banner now puts it beside the first line (image `28-kv-refused`). Not changed in round 5:
-  the app's build had to stay the one both speed sessions measured.
 - Switching the tab to its own rotated key asks again for 10 s on a refusal; a longer lag is said as a
   delay, and is not measured (the mock has no KV lag).
 
