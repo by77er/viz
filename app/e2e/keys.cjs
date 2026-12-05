@@ -4,9 +4,9 @@
 // read-only key) and `vite preview` on it: VIZ_E2E_APP_PORT + 50 and VIZ_E2E_MOCK_PORT + 50.
 //
 //   node e2e/keys.cjs
-//   VIZ_ONLY=list,keyboard,create,validate,secret,disable,failed,rotate,delete,refused,noadmin,error,waiting,empty,touch,dark,own node e2e/keys.cjs
+//   VIZ_ONLY=list,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
 //
-// The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed].
+// The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
 const { chromium, makeChecker, axe, hitAreas, overflow } = lib
 const { check, failed, results } = makeChecker()
@@ -22,7 +22,31 @@ const READ = 'viz_e2eReadKey0000000_readOnlySecretReadOnlySecretReadOnl'
 
 const hook = (q) => fetch(`${MOCK}/__mock/keys?${q}`).then((r) => r.json())
 const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.textContent?.replace(/\s+/g, ' ').trim() ?? null, sel)
-const rowOf = (page, name) => page.locator('[data-testid=key-row]', { has: page.locator('td[data-key]', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(this tab\\))?$`) }) })
+const rowOf = (page, name) => page.locator('[data-testid=key-row]', { has: page.locator('td[data-key]', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\((this tab|an agent)\\))?$`) }) })
+/** The note under a key's row (the outcome of an action on it). */
+const noteOf = (page, id) => page.locator(`[data-testid=key-note-row][data-key-id="${id}"] [data-testid=key-note]`)
+const idOf = (page, name) => rowOf(page, name).getAttribute('data-key-id')
+const focused = (page) => page.evaluate(() => ({ testid: document.activeElement?.dataset?.testid ?? null, label: document.activeElement?.getAttribute('aria-label') ?? null, text: document.activeElement?.textContent ?? null }))
+/** hitAreas for each control matched by `sel`, each scrolled to the middle of its scroll box first: what a person sees when they get to it. */
+async function scrolledAreas(page, sel) {
+  const out = { count: 0, small: [], covered: [], coarse: true }
+  const all = page.locator(sel)
+  const n = await all.count()
+  for (let i = 0; i < n; i++) {
+    const el = all.nth(i)
+    if (!(await el.isVisible())) continue
+    const name = await el.evaluate((e) => {
+      e.scrollIntoView({ block: 'center' })
+      return (e.getAttribute('data-testid') || e.getAttribute('aria-label') || e.textContent || e.value || e.tagName).trim().replace(/\s+/g, ' ').slice(0, 32)
+    })
+    const a = await hitAreas(page)
+    out.count++
+    out.coarse = out.coarse && a.coarse
+    out.small.push(...a.small.filter((x) => x.startsWith(`${name} `)))
+    out.covered.push(...a.covered.filter((x) => x === name))
+  }
+  return out
+}
 /** Every request of a page to the API: method, address, body. */
 function watch(page) {
   const w = { sent: [] }
@@ -95,16 +119,19 @@ async function main() {
       await ready(page)
       const names = await page.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
       check('the list: the mock\'s two keys and eight seeded, oldest first, this tab\'s key marked', names.length === 10 && names[0] === 'owner (this tab)' && names[1] === 'read key', names.join(' | '))
-      check('the caption says how many and in what order', /^10 of 10 keys, oldest first/.test(await text(page, '[data-testid=keys-caption]')), await text(page, '[data-testid=keys-caption]'))
+      const caption = await text(page, '[data-testid=keys-caption]')
+      check('the caption: how many, in what order, and where last use comes from (once; not in the lead)', /^10 keys in viz-mock, oldest first\. Last data use is what the data path reports, by the hour; use of this page and the rest of the control API is not reported\.$/.test(caption) && !/10/.test(await text(page, '[data-testid=keys-lead]')), caption)
       const owner = await rowOf(page, 'owner').textContent()
-      check('each row: scopes, the public part of the key, who made it and when, last use, state', /admin, read, dashboards:read, monitors:read, monitors:ack/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
+      check('each row: what it can do in words, the public part of the key, who made it and when, last data use, state', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
+      const used = await page.$$eval('[data-testid=key-used]', (c) => c.map((x) => x.textContent.trim()))
+      check('[used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1)', used.includes('Not reported') && used.some((u) => /ago$/.test(u)) && !used.some((u) => /never/i.test(u)) && used[0] === 'Not reported', used.join(','))
       check('the owner key is said to be the last admin key, in its row', /The last admin key/.test(owner))
       const states = await page.$$eval('[data-testid=key-row]', (r) => r.map((x) => x.dataset.state))
       check('disabled and expired keys are shown as such', states.includes('disabled') && states.includes('expired'), states.join(','))
       await menu(page, 'owner')
       const items = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
       const note = await text(page, '[data-testid=key-menu][data-open] [data-testid=key-last-admin]')
-      check('[last admin] its menu offers neither Disable nor Delete, and says why before any press', items.join(',') === 'Rotate…' && /last enabled key with the admin scope.*Make another admin key first/.test(note ?? ''), `${items.join(',')} / ${note}`)
+      check('[last admin] its menu offers neither Disable nor Delete, and says why before any press', items.join(',') === 'Rotate…' && /this is the last admin key.*Make another admin key first/.test(note ?? ''), `${items.join(',')} / ${note}`)
       await page.keyboard.press('Escape')
       await menu(page, 'read key')
       const others = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
@@ -113,10 +140,85 @@ async function main() {
       await page.click('[data-testid=keys-text] summary')
       await page.waitForSelector('[data-testid=keys-text] pre')
       const digest = await text(page, '[data-testid=keys-text] pre')
-      check('the text form: the count, each key, and which is the last admin key', /^10 keys in viz-mock, oldest first\./.test(digest) && /owner \(viz_e2eOwnerKey000000, this tab's key\)/.test(digest) && /last enabled admin key/.test(digest), (digest || '').slice(0, 200))
+      check('the text form: the count, each key, and which is the last admin key', /^10 keys in viz-mock, oldest first\./.test(digest) && /owner \(viz_e2eOwnerKey000000, this tab's key\)/.test(digest) && /last admin key/.test(digest) && /by this tab's key/.test(digest), (digest || '').slice(0, 200))
       check('reading the list sends no write', keyWrites(w).length === 0)
       await axe(page, 'Settings with keys, light', check)
       check('no page errors', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ the row menu outside the table's scroll box (design review B3)
+    if (want('menus')) {
+      await hook('reset=1&seed=8')
+      const { ctx, page } = await open()
+      await ready(page)
+      await menu(page, 'owner')
+      const top = await page.evaluate(() => {
+        const m = document.querySelector('[data-testid=key-menu][data-open]')
+        const n = m.querySelector('[data-testid=key-last-admin]')
+        const wrap = document.querySelector('[data-testid=keys-table]').closest('.vz-table-wrap')
+        const r = m.getBoundingClientRect()
+        return { popover: m.matches(':popover-open'), noteFits: n.scrollWidth <= n.clientWidth + 1, noteLines: Math.round(n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight)), wrapSideways: wrap.scrollWidth > wrap.clientWidth + 1, inView: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight }
+      })
+      check('[menu] the first row\'s menu is in the top layer, its last-admin note wraps whole, and the table does not scroll sideways', top.popover && top.noteFits && top.noteLines >= 2 && !top.wrapSideways && top.inView, JSON.stringify(top))
+      await page.keyboard.press('Escape')
+      const lastName = await page.$$eval('[data-testid=key-row] td[data-key]', (t) => t.at(-1).textContent.replace(/ \(.*\)$/, '').trim())
+      await rowOf(page, lastName).locator('button[aria-haspopup=menu]').scrollIntoViewIfNeeded()
+      const before = await page.evaluate(() => document.querySelector('.vz-table-wrap').scrollTop)
+      await menu(page, lastName)
+      const bottom = await page.evaluate(() => {
+        const m = document.querySelector('[data-testid=key-menu][data-open]').getBoundingClientRect()
+        const wrap = document.querySelector('.vz-table-wrap')
+        const items = [...document.querySelectorAll('[data-testid=key-menu][data-open] [role=menuitem]')].map((b) => b.getBoundingClientRect())
+        return { top: Math.round(m.top), bottom: Math.round(m.bottom), vh: innerHeight, wrapScroll: wrap.scrollTop, itemsInView: items.every((r) => r.top >= 0 && r.bottom <= innerHeight) }
+      })
+      check('[menu] the last row\'s menu: whole and in view, and the table did not scroll to show it', bottom.itemsInView && bottom.bottom <= bottom.vh && bottom.wrapScroll === before, JSON.stringify(bottom))
+      await page.keyboard.press('Escape')
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ the secret dialog cannot be lost by Escape, Back or a reload (review d83-keys M-1; design review M2)
+    if (want('escape') || want('leave')) {
+      await hook('reset=1')
+      const { ctx, page, w } = await open()
+      // Arrive at Settings through the app, so Back has somewhere to go.
+      await page.goto(`${APP}/explore`)
+      await page.click('a[href="/settings"]')
+      await ready(page)
+      await make(page, 'kept-1', ['read'])
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      const twice = await page.evaluate(() => ({ open: document.querySelector('[data-testid=secret-dialog]')?.open === true, value: !!document.querySelector('[data-testid=secret-value]') }))
+      check('[secret] Escape twice: the dialog is still open, and what the app holds agrees', twice.open && twice.value, JSON.stringify(twice))
+      await page.click('[data-testid=secret-reveal]') // a click: the browser lets a page refuse Escape once more
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      check('[secret] after Reveal, Escape three times: still open', await page.evaluate(() => document.querySelector('[data-testid=secret-dialog]')?.open === true))
+      // A close request no keydown precedes (Android's back gesture; here the dialog closed by script): opened again.
+      await page.evaluate(() => document.querySelector('[data-testid=secret-dialog]').close())
+      await page.waitForTimeout(200)
+      const reopened = await page.evaluate(() => ({ open: document.querySelector('[data-testid=secret-dialog]')?.open === true, modal: !!document.querySelector('[data-testid=secret-dialog]:modal') }))
+      check('[secret] closed by the browser without a key (a back gesture): opened again, still modal', reopened.open && reopened.modal, JSON.stringify(reopened))
+      await page.click('[data-testid=secret-reveal]')
+      await page.goBack({ timeout: 3000 }).catch(() => {})
+      await page.waitForTimeout(300)
+      const back = await page.evaluate(() => ({ path: location.pathname, open: document.querySelector('[data-testid=secret-dialog]')?.open === true, said: document.querySelector('[data-testid=secret-leave]')?.textContent ?? '' }))
+      check('[secret] Back with the secret on screen: blocked, the dialog stays, and it says why and what to do', back.path === '/settings' && back.open && /Leaving now would lose this secret/.test(back.said), JSON.stringify(back))
+      check('…and focus is on "I have saved the key"', (await focused(page)).testid === 'secret-saved')
+      // A reload is asked about (beforeunload); accepted, the row says its secret was not confirmed saved.
+      let asked = ''
+      page.once('dialog', (d) => {
+        asked = d.type()
+        void d.accept()
+      })
+      await page.reload()
+      await ready(page)
+      const st = (await rowOf(page, 'kept-1').locator('[data-testid=key-state]').textContent()).replace(/\s+/g, ' ')
+      check('[secret] a reload is asked about first; afterwards the row says its secret was not confirmed saved', asked === 'beforeunload' && /Its secret was not confirmed saved/.test(st), `${asked} / ${st}`)
+      const stored = await page.evaluate(() => sessionStorage.getItem('viz.keys.unsaved'))
+      check('[secret] what the tab keeps of it is the key\'s id, never its secret', /^\["k_[A-Za-z0-9]+"\]$/.test(stored ?? ''), stored)
+      void w
       await ctx.close()
     }
 
@@ -146,11 +248,12 @@ async function main() {
       check('[secret] Escape does not close the secret shown once', await page.isVisible('[data-testid=secret-dialog][open]'))
       await page.focus('[data-testid=secret-saved]')
       await page.keyboard.press('Space')
-      await page.keyboard.press('Tab')
-      await page.keyboard.press('Tab')
+      await page.focus('[data-testid=secret-done]')
       await page.keyboard.press('Enter')
       await page.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
       await rowOf(page, 'kbd-made').waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Actions for kbd-made', null, { timeout: 2000 }).catch(() => {})
+      check('[focus] after Done, focus is on the new key\'s "Actions…"', (await focused(page)).label === 'Actions for kbd-made', JSON.stringify(await focused(page)))
       // The row menu by keyboard: Enter opens it, arrows move, Escape returns to its button.
       const actions = rowOf(page, 'kbd-made').locator('button[aria-haspopup=menu]')
       await actions.focus()
@@ -162,6 +265,16 @@ async function main() {
       await page.keyboard.press('Escape')
       const back = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
       check('the row menu: Enter opens it on its first row, arrows move, Escape returns to "Actions for …"', first === 'Disable' && second === 'Rotate…' && back === 'Actions for kbd-made', `${first} / ${second} / ${back}`)
+      // Disable by keyboard: focus goes to the result, the row's "Enable" (design review B2, M8).
+      await page.keyboard.press('Enter')
+      await page.waitForSelector('[data-testid=key-menu][data-open]')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'key-note-action', null, { timeout: 3000 }).catch(() => {})
+      const f1 = await focused(page)
+      check('[focus] Disable by keyboard: focus on the row\'s "Enable", in the note that says what is now true', f1.testid === 'key-note-action' && f1.text === 'Enable', JSON.stringify(f1))
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'key-note-action' && document.activeElement.textContent === 'Disable', null, { timeout: 3000 }).catch(() => {})
+      check('[focus] Enable (its undo) by keyboard: focus stays in the row, now on "Disable"', (await focused(page)).text === 'Disable', JSON.stringify(await focused(page)))
       await ctx.close()
     }
 
@@ -199,14 +312,14 @@ async function main() {
       await page.reload()
       await ready(page)
       check('[secret] nor after a reload', (await leftovers(page, copied)).length === 0)
-      check('the new row: name, scope, expiry', /ingest-eu.*write.*Enabled until/.test((await rowOf(page, 'ingest-eu').textContent()).replace(/\s+/g, ' ')))
+      check('the new row: name, what it can do, expiry', /ingest-eu.*Send data.*Enabled until/.test((await rowOf(page, 'ingest-eu').textContent()).replace(/\s+/g, ' ')))
       // Discard: a key made and not wanted is deleted, and says so.
       const dw = watch(page)
       await make(page, 'not-wanted', ['read'])
       await page.click('[data-testid=secret-discard]')
       await page.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
       const del = keyWrites(dw).find((r) => r.method === 'DELETE')
-      check('Discard this key deletes it (with its name as confirmation) and it leaves the list', !!del && JSON.parse(del.body).confirmName === 'not-wanted' && (await rowOf(page, 'not-wanted').count()) === 0)
+      check('"Delete this key" deletes it (with its name as confirmation), it leaves the list, and the page says so', !!del && JSON.parse(del.body).confirmName === 'not-wanted' && (await rowOf(page, 'not-wanted').count()) === 0 && /^Deleted “not-wanted”/.test(await text(page, '[data-testid=keys-notice]')))
       check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -244,38 +357,102 @@ async function main() {
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('collector 01') && r.dataset.state === 'disabled'))
       const d = keyWrites(w).at(-1)
       check('Disable: one POST to …/disable, then the row says Disabled', d && /\/disable$/.test(d.path) && d.method === 'POST', d && d.path)
+      const c1 = await idOf(page, 'collector 01')
+      check('[done] under the row: "Disabled by this tab at hh:mm", with Enable as its undo (design review M8)', /^Disabled by this tab at \d\d:\d\d\./.test((await noteOf(page, c1).textContent()).trim()) && (await noteOf(page, c1).locator('button').textContent()) === 'Enable', await noteOf(page, c1).textContent())
       await menu(page, 'collector 01')
       check('a disabled key\'s menu offers Enable', (await text(page, '[data-testid=key-menu][data-open] [data-testid=key-toggle]')) === 'Enable')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('collector 01') && r.dataset.state === 'enabled'))
       check('Enable: the row says Enabled again', true)
-      // [failed] the gateway answers for control: nothing on screen changes, the notice says so where it was asked.
+      // [failed] the gateway answers for control and nothing was done: the list is read again, and the note under the row says what is true.
       const before = await rows(page)
       await hook('fail=gateway&op=write&count=1')
+      const g2 = await idOf(page, 'grafana 02')
       await menu(page, 'grafana 02')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
-      await page.waitForSelector('[data-testid=keys-notice]')
-      const notice = await text(page, '[data-testid=keys-notice]')
-      check('[failed] a failed disable: a notice with what was not done and why, and nothing else changes', /^Could not disable “grafana 02”: control did not answer; retry Nothing was changed\./.test(notice) && JSON.stringify(await rows(page)) === JSON.stringify(before), notice)
-      await page.click('[data-testid=keys-notice-retry]')
-      await page.waitForSelector('[data-testid=keys-notice]', { state: 'detached' })
+      await noteOf(page, g2).waitFor()
+      const notice = (await noteOf(page, g2).textContent()).trim()
+      check('[failed] a disable whose answer is lost: read again, the note under its row says it is still enabled, and nothing else changes', /^The answer was lost: The keys service did not answer\. The list read again shows “grafana 02” still enabled: nothing was changed\./.test(notice) && JSON.stringify(await rows(page)) === JSON.stringify(before), notice)
+      check('[focus] …and focus is on its Try again', (await focused(page)).text === 'Try again', JSON.stringify(await focused(page)))
+      await page.keyboard.press('Enter')
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('grafana 02') && r.dataset.state === 'disabled'))
-      check('Try again disables it and the notice goes', true)
+      check('Try again disables it, and the note says so', /^Disabled by this tab/.test((await noteOf(page, g2).textContent()).trim()))
+      // A sure refusal (4xx): "Nothing was changed" is said, in control's words. The key was deleted by another admin: it leaves the list.
+      await hook('drop=collector%2001')
+      await menu(page, 'collector 01')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+      await page.waitForSelector('[data-testid=keys-notice]')
+      check('[failed] a key deleted elsewhere: the list is read again and says so', /no longer listed; another admin deleted it/.test(await text(page, '[data-testid=keys-notice]')) && (await rowOf(page, 'collector 01').count()) === 0, await text(page, '[data-testid=keys-notice]'))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ [lost] control did the write, and its answer was lost (review d83-keys m-1)
+    if (want('lost')) {
+      await hook('reset=1&seed=3')
+      const { ctx, page } = await open()
+      await ready(page)
+      const g2 = await idOf(page, 'grafana 02')
+      await hook('fail=lost&op=write&count=1')
+      await menu(page, 'grafana 02')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+      await noteOf(page, g2).waitFor()
+      const n1 = (await noteOf(page, g2).textContent()).trim()
+      check('[lost] a disable done but unanswered: never "nothing was changed"; the list read again shows it done', /^The answer was lost: .* The list read again shows it done\. Disabled by this tab/.test(n1) && !/Nothing was changed/i.test(n1) && (await rowOf(page, 'grafana 02').getAttribute('data-state')) === 'disabled', n1)
+      // A create whose answer is lost: the key exists, its secret never arrived; its row says so.
+      await hook('fail=lost&op=write&count=1')
+      await page.click('[data-testid=new-key]')
+      await page.fill('[data-testid=create-name]', 'lost-made')
+      await page.check('[data-scope="read"]')
+      await page.click('[data-testid=create-submit]')
+      await page.waitForSelector('[data-testid=create-dialog]', { state: 'detached' })
+      await rowOf(page, 'lost-made').waitFor()
+      const lm = await idOf(page, 'lost-made')
+      const n2 = (await noteOf(page, lm).textContent()).trim()
+      check('[lost] a create done but unanswered: its row exists, and its note says the secret never arrived and what to do', /“lost-made” was made, but its secret never reached this page\. Rotate it to get a secret, or delete it\./.test(n2) && /Its secret was not confirmed saved/.test(await rowOf(page, 'lost-made').locator('[data-testid=key-state]').textContent()), n2)
+      // A delete whose answer is lost: it is gone; the page says it was deleted.
+      await hook('fail=lost&op=write&count=1')
+      await menu(page, 'lost-made')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
+      await page.fill('[data-testid=delete-confirm]', 'lost-made')
+      await page.click('[data-testid=delete-submit]')
+      await page.waitForSelector('[data-testid=delete-dialog]', { state: 'detached' })
+      check('[lost] a delete done but unanswered: the row is gone and the page says it was deleted', (await rowOf(page, 'lost-made').count()) === 0 && /^Deleted “lost-made”/.test(await text(page, '[data-testid=keys-notice]')))
+      // A gateway 502 with nothing done, on delete: "nothing was changed" only after the list read again shows it.
+      await hook('fail=gateway&op=write&count=1')
+      await menu(page, 'collector 01')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
+      await page.fill('[data-testid=delete-confirm]', 'collector 01')
+      await page.click('[data-testid=delete-submit]')
+      await page.waitForSelector('[data-testid=delete-refused]')
+      check('[lost] a delete not done: the dialog says the list read again still has it', /The list read again still has “collector 01”: nothing was changed\./.test(await text(page, '[data-testid=delete-refused]')), await text(page, '[data-testid=delete-refused]'))
       await ctx.close()
     }
 
     // ------------------------------------------------ rotate with an overlap
     if (want('rotate')) {
-      await hook('reset=1&seed=2')
+      await hook('reset=1&seed=6')
       const { ctx, page, w } = await open()
       await ready(page)
+      // The last admin key: no "end it now" (D84).
+      await menu(page, 'owner')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-rotate]')
+      await page.waitForSelector('[data-testid=rotate-dialog][open]')
+      const ownerChoices = await page.$$eval('[data-overlap]', (b) => b.map((x) => x.dataset.overlap))
+      check('[last admin] rotating the last admin key: no "end it now", and the dialog says why', ownerChoices.join(',') === '1h,24h,7d' && /“End it now” is not offered: this is the last admin key/.test(await text(page, '[data-testid=rotate-help]')), ownerChoices.join(','))
+      await page.keyboard.press('Escape')
+      // An expired key: no Rotate, and the menu says why.
+      await menu(page, 'collector 06')
+      check('an expired key\'s menu offers no Rotate, and says why', (await page.locator('[data-testid=key-menu][data-open] [data-testid=key-rotate]').count()) === 0 && /has expired/.test(await text(page, '[data-testid=key-menu][data-open] [data-testid=key-expired-note]')))
+      await page.keyboard.press('Escape')
       const oldPrefix = (await rowOf(page, 'collector 01').locator('td[data-label=Key]').textContent()).trim()
       await menu(page, 'collector 01')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-rotate]')
       await page.waitForSelector('[data-testid=rotate-dialog][open]')
-      check('Rotate opens on "No: end it now", which says what happens', /refused from now/.test(await text(page, '[data-testid=rotate-help]')))
+      check('[rotate] Rotate opens on "For 24 h", never on "end it now" (design review M3)', (await page.getAttribute('[data-overlap="24h"]', 'aria-pressed')) === 'true' && (await page.getAttribute('[data-overlap="now"]', 'aria-pressed')) === 'false')
+      check('an overlap says until when both secrets work', /^Both secrets work until \d+ \w+ \d\d:\d\d; then only the new one \(the old one may get through for up to a minute more while caches expire\)\.$/.test(await text(page, '[data-testid=rotate-help]')), await text(page, '[data-testid=rotate-help]'))
+      await page.click('[data-overlap="now"]')
+      check('[rotate] "end it now" chosen: the button says so, in red', (await text(page, '[data-testid=rotate-submit]')) === 'Rotate and end the old secret' && (await page.getAttribute('[data-testid=rotate-submit]', 'data-tone')) === 'red' && /refused from now/.test(await text(page, '[data-testid=rotate-help]')))
       await page.click('[data-overlap="24h"]')
-      check('an overlap says until when both secrets work', /^Both secrets work until \d+ \w+ \d\d:\d\d; then only the new one\.$/.test(await text(page, '[data-testid=rotate-help]')), await text(page, '[data-testid=rotate-help]'))
       await page.click('[data-testid=rotate-submit]')
       await page.waitForSelector('[data-testid=secret-dialog][open]')
       const r = keyWrites(w).at(-1)
@@ -285,6 +462,8 @@ async function main() {
       await page.waitForFunction((p) => !document.body.textContent.includes(p), oldPrefix)
       const row = (await rowOf(page, 'collector 01').textContent()).replace(/\s+/g, ' ')
       check('the row: a new public part, and "The old secret works until"', !row.includes(oldPrefix) && /The old secret works until/.test(row), row)
+      const c1 = await idOf(page, 'collector 01')
+      check('[done] under the row: "Rotated by this tab at hh:mm" and until when the old secret works; focus on its Actions…', /^Rotated by this tab at \d\d:\d\d\. The old secret works until/.test((await noteOf(page, c1).textContent()).trim()) && (await focused(page)).label === 'Actions for collector 01', `${await noteOf(page, c1).textContent()} / ${JSON.stringify(await focused(page))}`)
       await ctx.close()
     }
 
@@ -296,6 +475,7 @@ async function main() {
       await menu(page, 'grafana 02')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
       await page.waitForSelector('[data-testid=delete-dialog][open]')
+      check('the delete dialog says what the key can do and its last data use (design review M4)', /^It can: read metrics\. Last data use: (\d+ min ago|just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=key-facts]')), await text(page, '[data-testid=key-facts]'))
       check('[confirm] Delete key is disabled until the name is typed; the field has no placeholder', (await page.isDisabled('[data-testid=delete-submit]')) && !(await page.getAttribute('[data-testid=delete-confirm]', 'placeholder')))
       await page.fill('[data-testid=delete-confirm]', 'grafana 0')
       await page.press('[data-testid=delete-confirm]', 'Enter')
@@ -307,8 +487,8 @@ async function main() {
       await page.waitForSelector('[data-testid=delete-dialog]', { state: 'detached' })
       const del = keyWrites(w).filter((x) => x.method === 'DELETE')
       check('[confirm] one DELETE, its confirmName the name as typed', del.length === 1 && JSON.parse(del[0].body).confirmName === 'grafana 02', del.map((x) => x.body).join())
-      await page.waitForFunction(() => document.activeElement?.dataset.testid === 'new-key', null, { timeout: 2000 }).catch(() => {})
-      check('the row is gone, and focus is on New key… (the row it came from is gone)', (await rowOf(page, 'grafana 02').count()) === 0 && (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'new-key')
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Actions for collector 01', null, { timeout: 3000 }).catch(() => {})
+      check('[focus] the row is gone, the page says so, and focus is on the row before it (it was the last) (design review B2)', (await rowOf(page, 'grafana 02').count()) === 0 && /^Deleted “grafana 02” at \d\d:\d\d\.$/.test(await text(page, '[data-testid=keys-notice]')) && (await focused(page)).label === 'Actions for collector 01', JSON.stringify(await focused(page)))
       await ctx.close()
     }
 
@@ -330,10 +510,37 @@ async function main() {
       await page.click('[data-testid=disable-own-submit]')
       await page.waitForSelector('[data-testid=disable-own-refused]')
       const words = await text(page, '[data-testid=disable-own-refused]')
-      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the last enabled key with the admin scope: nobody could manage this tenant afterwards. Create another admin key first, then retry. Nothing was changed.' && JSON.stringify(await rows(page)) === JSON.stringify(before), words)
+      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count. Create another admin key first, then retry. Nothing was changed.', words)
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('second admin') && r.dataset.state === 'disabled'), null, { timeout: 3000 }).catch(() => {})
+      check('[failed] after the refusal the list is read again: behind the dialog "second admin" is shown disabled, as the refusal implies (design review M7)', (await rowOf(page, 'second admin').getAttribute('data-state')) === 'disabled' && JSON.stringify(await rows(page)) !== JSON.stringify(before))
       await page.keyboard.press('Escape')
       check('still signed in after the refusal', await page.isVisible('[data-testid=keys-table]'))
       await axe(page, 'Settings after a refusal', check)
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ [own] this tab's key disabled or deleted (with another admin key): the tab is signed out (review d83-keys m-7)
+    for (const how of ['ownoff', 'owndel']) {
+      if (!want(how)) continue
+      await hook('reset=1')
+      const { ctx, page } = await open()
+      await ready(page)
+      await make(page, 'second admin', ['admin'])
+      await done(page)
+      await rowOf(page, 'second admin').waitFor()
+      await menu(page, 'owner')
+      if (how === 'ownoff') {
+        await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+        await page.click('[data-testid=disable-own-submit]')
+      } else {
+        await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
+        await page.fill('[data-testid=delete-confirm]', 'owner')
+        await page.click('[data-testid=delete-submit]')
+      }
+      const out = await page.waitForSelector('[data-testid=sign-in]', { timeout: 5000 }).then(() => true, () => false)
+      const reason = out ? await page.getAttribute('[data-testid=sign-in]', 'data-reason') : null
+      const kept = await page.evaluate(() => sessionStorage.getItem('viz.key'))
+      check(`[own] ${how === 'ownoff' ? 'disabling' : 'deleting'} this tab's own key signs the tab out (${how === 'ownoff' ? 'refused' : 'left'}) and forgets the key`, out && reason === (how === 'ownoff' ? 'refused' : 'left') && !kept, `${out} ${reason} ${kept ? 'key kept' : ''}`)
       await ctx.close()
     }
 
@@ -341,12 +548,23 @@ async function main() {
     if (want('noadmin')) {
       await hook('reset=1')
       const { ctx, page, w } = await open(READ)
-      await page.waitForSelector('[data-testid=keys-no-admin]')
-      const words = await text(page, '[data-testid=keys-no-admin]')
+      // Whatever the section shows: the property is checked on what was sent, also if the page offered more than it should.
+      await page.waitForSelector('[data-testid=keys-no-admin], [data-testid=keys-region]')
+      const words = (await text(page, '[data-testid=keys-no-admin]')) ?? ''
       check('[admin] without admin: which key, what it can do, and that managing keys needs admin', /signed in with read key \(viz_e2eReadKey0000000_…\), which can read metrics\. .*needs a key with the admin scope/.test(words), words)
+      check('the way out says it signs out first (design review m6)', (await text(page, '[data-testid=keys-sign-in]')) === 'Sign out and use an admin key')
       await page.waitForTimeout(500)
+      const offered = await page.locator('[data-testid=new-key]').count()
+      if (offered) {
+        // A page that offers New key… to a key without admin: try it, as a person would.
+        await page.click('[data-testid=new-key]')
+        await page.fill('[data-testid=create-name]', 'not allowed')
+        await page.check('[data-scope="read"]')
+        await page.click('[data-testid=create-submit]')
+        await page.waitForTimeout(500)
+      }
       const asked = w.sent.filter((r) => r.path.startsWith('/api/v1/control/keys'))
-      check('[admin] nothing is asked of the key routes, and there is no New key…', asked.length === 0 && (await page.locator('[data-testid=new-key]').count()) === 0, asked.map((r) => `${r.method} ${r.path}`).join(' '))
+      check('[admin] nothing is asked of the key routes, nothing is written, and there is no New key…', asked.length === 0 && keyWrites(w).length === 0 && offered === 0, asked.map((r) => `${r.method} ${r.path}`).join(' '))
       await axe(page, 'Settings without admin', check)
       await ctx.close()
     }
@@ -356,7 +574,7 @@ async function main() {
       await hook('reset=1&fail=gateway&op=list&count=1')
       const { ctx, page } = await open()
       await page.waitForSelector('[data-testid=keys-error]')
-      check('a list that fails: the API\'s words and Ask again', /The keys could not be listed\s*control did not answer; retry/.test(await text(page, '[data-testid=keys-error]')), await text(page, '[data-testid=keys-error]'))
+      check('a list that fails: what happened, from the reader\'s side, and Ask again', /The keys could not be listed\s*The keys service did not answer\./.test(await text(page, '[data-testid=keys-error]')), await text(page, '[data-testid=keys-error]'))
       await page.click('[data-testid=keys-retry]')
       await ready(page)
       check('Ask again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
@@ -371,14 +589,45 @@ async function main() {
       const line = await text(page, '[data-testid=keys-progress]')
       await ready(page)
       check('waiting: after 400 ms, what is being asked and for how long (measured), then the list', /^Asking the API for this tenant's keys\.\s*\d+\.\d s$/.test(line), `${line} (shown ${shownAt} ms after the page was asked for)`)
+      // From 2 s, Cancel (design review M6); cancelled, the page says so and offers Ask again.
+      await hook('delay=4000')
+      await page.reload()
+      await page.waitForSelector('[data-testid=keys-cancel]', { timeout: 4000 })
+      const at = await text(page, '[data-testid=keys-progress] .vz-qty')
+      await page.click('[data-testid=keys-cancel]')
+      await page.waitForSelector('[data-testid=keys-stopped]')
+      check('[waiting] Cancel from 2 s; then "Stopped asking … Nothing was changed." and Ask again', parseFloat(at) >= 2 && /^Stopped asking for the keys\. Nothing was changed\./.test(await text(page, '[data-testid=keys-stopped]')), at)
       await hook('delay=0')
+      await page.click('[data-testid=keys-ask-again]')
+      await ready(page)
+      check('Ask again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
       await ctx.close()
     }
     if (want('empty')) {
       await hook('reset=1&drop=read%20key')
       const { ctx, page } = await open()
       await ready(page)
-      check('only this tab\'s key: one row, and what to do next', (await page.locator('[data-testid=key-row]').count()) === 1 && /only key\. Make a key for each sender, tool and person/.test(await text(page, '[data-testid=keys-only-one]')))
+      check('only this tab\'s key: one row, "1 key", and what to do next', (await page.locator('[data-testid=key-row]').count()) === 1 && /^1 key in viz-mock/.test(await text(page, '[data-testid=keys-caption]')) && /only key\. Make a key for each sender, tool and person/.test(await text(page, '[data-testid=keys-only-one]')))
+      await ctx.close()
+    }
+    if (want('daily')) {
+      // The owner key in a tab: a key for daily use is offered, and the tab can switch to it (review d83-keys m-9).
+      await hook('reset=1&drop=read%20key')
+      const { ctx, page } = await open()
+      await ready(page)
+      await page.click('[data-testid=keys-daily-make]')
+      await page.waitForSelector('[data-testid=create-dialog][open]')
+      const preset = { name: await page.inputValue('[data-testid=create-name]'), scopes: await page.$$eval('[data-scope]:checked', (c) => c.map((x) => x.dataset.scope)) }
+      check('"Make a daily key…": named "daily", reading without admin', preset.name === 'daily' && preset.scopes.join() === 'read,dashboards:read,monitors:read,monitors:ack', JSON.stringify(preset))
+      await page.click('[data-testid=create-submit]')
+      await page.waitForSelector('[data-testid=secret-dialog][open]')
+      await page.click('[data-testid=secret-reveal]')
+      const daily = await text(page, '[data-testid=secret-value]')
+      await page.check('[data-testid=secret-saved]')
+      await page.click('[data-testid=secret-use]')
+      await page.waitForSelector('[data-testid=keys-no-admin]')
+      check('"Done, and use it in this tab": the tab is signed in with the daily key, which cannot manage keys', (await page.evaluate(() => sessionStorage.getItem('viz.key'))) === daily && /signed in with daily/.test(await text(page, '[data-testid=keys-no-admin]')))
+      check('[secret] the daily key is not in the page', !(await page.evaluate((s) => document.documentElement.outerHTML.includes(s), daily)))
       await ctx.close()
     }
 
@@ -387,17 +636,16 @@ async function main() {
       await hook('reset=1&seed=4')
       const { ctx, page } = await open(OWNER, { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true })
       await ready(page)
-      await page.locator('[data-testid=keys-table]').scrollIntoViewIfNeeded()
-      const list = await hitAreas(page)
-      const ofKeys = (a) => a.filter((c) => /Actions for|new-key|Text form/.test(c))
-      check('[touch] the list\'s controls take 44 px taps, none covered', list.coarse && ofKeys(list.small).length === 0 && ofKeys(list.covered).length === 0, JSON.stringify({ small: list.small, covered: list.covered }))
+      // Every row's "Actions…", "New key…" and the text form, each in the middle of the screen in turn, not only the first screen (design review B4).
+      const a = await scrolledAreas(page, '[data-testid=key-row] button[aria-haspopup=menu], [data-testid=new-key], [data-testid=keys-text] > summary')
+      check('[touch] every row\'s "Actions…" and the section\'s buttons take a 44 px tap, none covered, each scrolled into view', a.coarse && a.count >= 7 && a.small.length === 0 && a.covered.length === 0, JSON.stringify(a))
       const o = await overflow(page)
       check('no sideways scroll at 400 px', o.sw <= o.iw, JSON.stringify(o))
       await rowOf(page, 'collector 01').locator('button[aria-haspopup=menu]').tap()
       await page.waitForSelector('[data-testid=key-menu][data-open]')
-      const sheet = await page.evaluate(() => { const m = document.querySelector('[data-testid=key-menu][data-open]').getBoundingClientRect(); return { bottom: Math.round(m.bottom), left: Math.round(m.left), width: Math.round(m.width) } })
+      const sheet = await page.evaluate(() => { const el = document.querySelector('[data-testid=key-menu][data-open]'); const m = el.getBoundingClientRect(); return { bottom: Math.round(m.bottom), left: Math.round(m.left), width: Math.round(m.width), align: getComputedStyle(el).textAlign, name: el.querySelector('.key-menu-name')?.offsetParent ? el.querySelector('.key-menu-name').textContent : null } })
       const menuAreas = await hitAreas(page)
-      check('[touch] the row menu is a sheet across the bottom, its rows 44 px', sheet.bottom === 800 && sheet.left === 0 && sheet.width === 400 && menuAreas.small.filter((c) => /^(Disable|Rotate…|Delete…)/.test(c)).length === 0, JSON.stringify({ sheet, small: menuAreas.small }))
+      check('[touch] the row menu is a sheet across the bottom, left-aligned, naming its key, its rows 44 px', sheet.bottom === 800 && sheet.left === 0 && sheet.width === 400 && sheet.align === 'left' && sheet.name === 'collector 01' && menuAreas.small.filter((c) => /^(Disable|Rotate…|Delete…)/.test(c)).length === 0, JSON.stringify({ sheet, small: menuAreas.small }))
       await page.locator('[data-testid=key-menu][data-open] [data-testid=key-delete]').tap()
       await page.waitForSelector('[data-testid=delete-dialog][open]')
       const dlg = await hitAreas(page)
@@ -405,8 +653,8 @@ async function main() {
       await page.keyboard.press('Escape')
       await page.locator('[data-testid=new-key]').tap()
       await page.waitForSelector('[data-testid=create-dialog][open]')
-      const c = await hitAreas(page)
-      check('[touch] the create dialog: every control 44 px (those in view)', c.small.length === 0 && c.covered.length === 0, JSON.stringify(c))
+      const c = await scrolledAreas(page, '[data-testid=create-dialog] :is(button, input:not([type=checkbox]), select, textarea, label.vz-check)')
+      check('[touch] the create dialog: every control 44 px and clear of the action bar, each scrolled into view', c.count >= 8 && c.small.length === 0 && c.covered.length === 0, JSON.stringify(c))
       await axe(page, 'the create dialog, 400 px', check)
       await ctx.close()
     }
@@ -429,21 +677,21 @@ async function main() {
       await menu(page, 'owner')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-rotate]')
       await page.waitForSelector('[data-testid=rotate-dialog][open]')
-      check('rotating this tab\'s key says what happens to this tab', /This tab is signed in with this key and will need the new secret/.test(await text(page, '[data-testid=rotate-help]')))
+      const choices = await page.$$eval('[data-overlap]', (b) => b.map((x) => x.dataset.overlap))
+      check('[own] rotating this tab\'s key: no "end it now", a day preselected, and what happens to this tab', choices.join(',') === '1h,24h,7d' && (await page.getAttribute('[data-overlap="24h"]', 'aria-pressed')) === 'true' && /keeps working until you press Done on the next window, then uses the new secret/.test(await text(page, '[data-testid=rotate-help]')), choices.join(','))
       await page.click('[data-testid=rotate-submit]')
       await page.waitForSelector('[data-testid=secret-dialog][open]')
       await page.click('[data-testid=secret-reveal]')
       const secret = await text(page, '[data-testid=secret-value]')
-      check('the secret dialog says this tab needs the new secret', /sign in with this one/.test(await text(page, '[data-testid=secret-dialog]')))
+      check('the secret dialog says this tab switches to the new secret after Done', /after Done it uses the new secret/.test(await text(page, '[data-testid=secret-dialog]')))
+      const old = await fetch(`${MOCK}/api/v1/control/whoami`, { headers: { authorization: `Bearer ${OWNER}` } })
+      check('[own] until Done the tab\'s old secret still works (the overlap)', old.status === 200 && (await page.evaluate(() => sessionStorage.getItem('viz.key'))) === OWNER)
       await done(page)
-      await page.waitForSelector('[data-testid=sign-in]')
-      check('after Done this tab is signed out, the old secret being refused', (await page.getAttribute('[data-testid=sign-in]', 'data-reason')) === 'refused')
-      check('[secret] and the new secret is nowhere in the page', (await leftovers(page, secret)).length === 0)
-      await page.fill('[data-testid=sign-in] input', secret)
-      await page.keyboard.press('Enter')
-      await page.goto(`${APP}/settings`)
+      await page.waitForFunction((s) => sessionStorage.getItem('viz.key') === s, secret, { timeout: 5000 }).catch(() => {})
+      check('[own] after Done the tab holds the new secret and stays signed in; Settings lists the keys with it', (await page.evaluate(() => sessionStorage.getItem('viz.key'))) === secret && (await page.locator('[data-testid=sign-in]').count()) === 0)
       await ready(page)
-      check('the new secret signs in, and Settings lists the keys again', /owner \(this tab\)/.test(await text(page, '[data-testid=keys-table]')))
+      check('…and the row says it was rotated and this tab uses the new secret', /This tab now uses the new secret/.test(await text(page, '[data-testid=key-note]')) && /owner \(this tab\)/.test(await text(page, '[data-testid=keys-table]')))
+      check('[secret] the new secret is not in the page (only in the tab\'s key store)', !(await page.evaluate((s) => document.documentElement.outerHTML.includes(s) || location.href.includes(s), secret)))
       await ctx.close()
     }
   } finally {

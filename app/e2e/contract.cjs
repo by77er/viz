@@ -301,6 +301,14 @@ async function keyCases(check, keys, mockKeys, record) {
   await both('rotate, an overlap over 7 days', 'POST', (i) => `${K}/${i.made}/rotate`, { overlapSeconds: 604801 }, 'admin', { expect: 422 })
   await both('rotate, a 1 h overlap', 'POST', (i) => `${K}/${i.made}/rotate`, { overlapSeconds: 3600 }, 'admin', { expect: 200 })
   await both('rotate, no overlap', 'POST', (i) => `${K}/${i.made}/rotate`, {}, 'admin', { expect: 200 })
+  // D84: the last admin key is not rotated with an overlap under an hour, and an admin key that ends within the hour does not count.
+  await both('rotate the last admin key, no overlap', 'POST', (i) => `${K}/${i.owner}/rotate`, {}, 'admin', { expect: 409 })
+  await both('rotate the last admin key, 3599 s', 'POST', (i) => `${K}/${i.owner}/rotate`, { overlapSeconds: 3599 }, 'admin', { expect: 409 })
+  const brief = await both('create an admin key that expires in 30 minutes', 'POST', K, { name: `${name}-brief`, scopes: ['admin'], expiresAt: new Date(Date.now() + 1_800_000).toISOString() }, 'admin', { expect: 201 })
+  ids.real.brief = brief.r.json?.key?.id
+  ids.mock.brief = brief.m.json?.key?.id
+  await both('rotate the last admin key, another admin key ending within the hour', 'POST', (i) => `${K}/${i.owner}/rotate`, { overlapSeconds: 60 }, 'admin', { expect: 409 })
+  await both('delete the admin key that ends within the hour', 'DELETE', (i) => `${K}/${i.brief}`, { confirmName: `${name}-brief` }, 'admin', { expect: 200 })
   await both('disable the last admin key', 'POST', (i) => `${K}/${i.owner}/disable`, undefined, 'admin', { expect: 409 })
   await both('delete the last admin key', 'DELETE', (i) => `${K}/${i.owner}`, { confirmName: 'owner' }, 'admin', { expect: 409 })
   await both('delete, the name mistyped', 'DELETE', (i) => `${K}/${i.made}`, { confirmName: `${name}-` }, 'admin', { expect: 422 })

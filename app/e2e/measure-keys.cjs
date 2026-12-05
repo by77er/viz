@@ -14,8 +14,9 @@
 //                  Budget row "Moves to a view whose data is not loaded": 100 ms.
 //   settingsList   the press on "Settings" -> the frame that shows every key's row (context: it
 //                  includes the keys chunk and the list's round trip at Fast 4G).
-//   firstPaint     the list's body arrived -> the frame that shows its first screen of rows (20,
-//                  more than the window holds under the page's other sections). Budget row
+//   firstPaint     the list's body arrived -> the frame that shows its first screen of rows (the
+//                  app's first frame: 20 rows in the wide table, 8 folded under 1200 px, each more
+//                  than the window holds under the page's other sections). Budget row
 //                  "Receives a result": 100 ms after it arrives, coarse first, refined in place.
 //   listPaint      the list's body arrived -> the frame that shows every row (context).
 //   listDom        the list's body arrived -> the rows are in the document (before style, layout
@@ -52,7 +53,7 @@ const p75 = (xs) => { const s = sorted(xs); return s.length ? s[Math.min(s.lengt
 const median = (xs) => { const s = sorted(xs); return s.length ? s[Math.floor((s.length - 1) / 2)] : null }
 const hook = (q) => fetch(`${MOCK}/__mock/keys?${q}`).then((r) => r.json())
 
-function instrument(total) {
+function instrument([total, first]) {
   const m = (window.__m = { events: [], marks: {}, press: {}, arrived: {} })
   try {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.interactionId) m.events.push({ name: e.name, duration: e.duration, t: e.startTime }) }).observe({ type: 'event', durationThreshold: 16, buffered: true })
@@ -73,7 +74,7 @@ function instrument(total) {
     if (m.press.settings) {
       if (document.querySelector('h1.vz-page-title')?.textContent === 'Settings') once('settings:shell')
       const n = document.querySelectorAll('[data-testid=key-row]').length
-      if (n >= Math.min(20, total)) once('settings:first')
+      if (n >= Math.min(first, total)) once('settings:first')
       if (n >= total) { m.marks['settings:dom'] ??= performance.now(); once('settings:list') }
     }
     if (m.press.create) {
@@ -97,7 +98,7 @@ async function main() {
       const load0 = os.loadavg()[0]
       const ctx = await lib.contextWithKey(browser, OWNER, { ...LAYOUT })
       const page = await ctx.newPage()
-      await page.addInitScript(instrument, total)
+      await page.addInitScript(instrument, [total, LAYOUT.viewport.width < 1200 ? 8 : 20])
       const cdp = await ctx.newCDPSession(page)
       await page.goto(`${APP}/help`)
       await page.waitForSelector('nav a[href="/settings"]')

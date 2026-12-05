@@ -38,26 +38,45 @@ const createFilled = async (page) => {
   await page.click('[data-expiry="90d"]')
 }
 
+/** The row of a key in the middle of the screen: a state on a row is imaged where the row is. */
+const toRow = (page, name) => page.locator('[data-testid=key-row]', { has: page.locator('td[data-key]', { hasText: name }) }).first().evaluate((el) => el.scrollIntoView({ block: 'center' }))
+const menuItem = (page, id) => page.click(`[data-testid=key-menu][data-open] [data-testid=${id}]`)
+const made = async (page) => { await createFilled(page); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]') }
+const rotated = async (page, name) => { await settings(page); await rowMenu(page, name); await menuItem(page, 'key-rotate'); await page.waitForSelector('[data-testid=rotate-dialog][open]'); await page.click('[data-testid=rotate-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]') }
+const noteShown = (page) => page.waitForSelector('[data-testid=key-note]')
+
 // [name, what is shown, how to get there, options: screen (the viewport, not the whole page), key, seed]
 const STATES = [
-  ['01-list', 'The list for the owner key: ten keys, oldest first; this tab\'s key marked and said to be the last admin key; disabled, expired and expiring keys; the text form closed', settings],
+  ['01-list', 'The list for the owner key: ten keys, oldest first; this tab\'s key marked and said to be the last admin key; what each can do in words; last data use where reported; disabled, expired and expiring keys', settings],
   ['02-text-form', 'The same list with its text form open', async (page) => { await settings(page); await page.click('[data-testid=keys-text] summary'); await page.waitForSelector('[data-testid=keys-text] pre') }],
-  ['03-row-menu', 'A key\'s "Actions…": Disable, Rotate…, Delete… (a sheet at 400 px)', async (page) => { await settings(page); await rowMenu(page, 'grafana 02') }, { screen: true }],
-  ['04-last-admin', 'The last admin key\'s menu: Rotate… only, and the sentence that says why Disable and Delete are not offered, before any press', async (page) => { await settings(page); await rowMenu(page, 'owner') }, { screen: true }],
-  ['05-create', 'New key: a name, two scopes in plain words with their names, who holds it, 90 days and when it stops', async (page) => { await createFilled(page); await page.check('[data-scope="read"]') }, { screen: true }],
-  ['06-create-refused', 'New key refused by control: the name is taken, in control\'s words at the field; nothing else changed', async (page) => { await settings(page); await page.click('[data-testid=new-key]'); await page.fill('[data-testid=create-name]', 'read key'); await page.check('[data-scope="read"]'); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=create-name-error]') }, { screen: true }],
-  ['07-secret', 'The key shown once: masked, Reveal, Copy key, the warning, "I have saved the key"; Done waits for the tick; Discard this key', async (page) => { await createFilled(page); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]') }, { screen: true }],
-  ['08-secret-copied', 'The same after Copy key and the tick: "Copied", Done enabled', async (page) => { await createFilled(page); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]'); await page.click('[data-testid=secret-copy]'); await page.check('[data-testid=secret-saved]') }, { screen: true, clipboard: true }],
-  ['09-rotate', 'Rotate…: keep the old secret for 24 h, and until when both work', async (page) => { await settings(page); await rowMenu(page, 'collector 01'); await page.click('[data-testid=key-menu][data-open] [data-testid=key-rotate]'); await page.click('[data-overlap="24h"]') }, { screen: true }],
-  ['10-rotated-secret', 'The new secret after a rotation, with when the old one stops working', async (page) => { await settings(page); await rowMenu(page, 'collector 01'); await page.click('[data-testid=key-menu][data-open] [data-testid=key-rotate]'); await page.click('[data-overlap="24h"]'); await page.click('[data-testid=rotate-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]') }, { screen: true }],
-  ['11-delete', 'Delete…: the name to type, the name half typed, Delete key disabled', async (page) => { await settings(page); await rowMenu(page, 'grafana 02'); await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]'); await page.fill('[data-testid=delete-confirm]', 'grafana') }, { screen: true }],
-  ['12-refused-last-admin', 'A refused write in control\'s words: disabling this tab\'s key while the other admin key was disabled elsewhere (409 last-admin-key)', async (page) => { await page.goto(`${APP}/settings`); await ready(page); await hook('disable=second%20admin'); await rowMenu(page, 'owner'); await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]'); await page.click('[data-testid=disable-own-submit]'); await page.waitForSelector('[data-testid=disable-own-refused]') }, { screen: true, seed: 'second-admin' }],
-  ['13-write-failed', 'A failed disable (the gateway answered for control, 502): the notice under the list says what was not done; the row is unchanged', async (page) => { await settings(page); await hook('fail=gateway&op=write&count=1'); await rowMenu(page, 'grafana 02'); await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]'); await page.waitForSelector('[data-testid=keys-notice]') }],
-  ['14-no-admin', 'No permission: a key without admin is told which key it is, what it can do, and what managing keys needs; nothing is asked of the key routes', async (page) => { await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-no-admin]') }, { key: READ }],
-  ['15-error', 'Error: the list could not be read (502 from the gateway); Ask again', async (page) => { await hook('fail=gateway&op=list&count=1'); await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-error]') }],
-  ['16-empty', 'Only this tab\'s key (a tenant right after bootstrap): one row and what to do next', settings, { seed: 'owner-only' }],
-  ['17-waiting', 'Waiting over 400 ms: what is asked and for how long, measured (the mock delays its answer 3 s)', async (page) => { await hook('delay=3000'); await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-progress]'); await sleep(900) }],
+  ['03-row-menu', 'A key\'s "Actions…": Disable, Rotate…, Delete… (at 400 px a sheet naming its key)', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await rowMenu(page, 'grafana 02') }, { screen: true }],
+  ['04-last-admin', 'The last admin key\'s menu: Rotate… only, and why Disable and Delete are not offered, before any press; the sentence wraps whole', async (page) => { await settings(page); await rowMenu(page, 'owner') }, { screen: true }],
+  ['05-last-row-menu', 'The last row\'s menu, its row at the bottom of the screen: whole, in the top layer, the table not scrolled', async (page) => { await settings(page); await page.locator('[data-testid=key-row]').last().evaluate((el) => el.scrollIntoView({ block: 'end' })); await rowMenu(page, 'on-call phone 08') }, { screen: true }],
+  ['06-create', 'New key: a name, scopes in plain words with their names, 90 days and when it stops; Create key in view', async (page) => { await createFilled(page); await page.check('[data-scope="read"]') }, { screen: true }],
+  ['07-create-refused', 'New key refused by control: the name is taken, in control\'s words at the field', async (page) => { await settings(page); await page.click('[data-testid=new-key]'); await page.fill('[data-testid=create-name]', 'read key'); await page.check('[data-scope="read"]'); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=create-name-error]') }, { screen: true }],
+  ['08-secret', 'The key shown once: masked, Reveal, Copy key, the warning; Done waits for "I have saved the key"; Delete this key in red', made, { screen: true }],
+  ['09-secret-leave', 'Back pressed with the secret on screen: the navigation is refused, and the dialog says why and what to do; focus on the tick', async (page) => { await page.goto(`${APP}/explore`); await page.click('a[href="/settings"]'); await ready(page); await page.click('[data-testid=new-key]'); await page.fill('[data-testid=create-name]', 'ingest-eu'); await page.check('[data-scope="write"]'); await page.click('[data-testid=create-submit]'); await page.waitForSelector('[data-testid=secret-dialog][open]'); await page.goBack({ timeout: 3000 }).catch(() => {}); await page.waitForSelector('[data-testid=secret-leave]') }, { screen: true }],
+  ['10-unsaved-row', 'After a reload with a secret on screen (asked first): the row says its secret was not confirmed saved', async (page) => { await made(page); page.once('dialog', (d) => void d.accept()); await page.reload(); await ready(page); await toRow(page, 'ingest-eu') }, { screen: true }],
+  ['11-disabled-done', 'Disable done, in place under the row: what is now true, by whom and when, and Enable as its undo, focused', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await rowMenu(page, 'grafana 02'); await menuItem(page, 'key-toggle'); await noteShown(page); await toRow(page, 'grafana 02') }, { screen: true }],
+  ['12-rotate', 'Rotate…: a day of overlap preselected, and until when both secrets work', async (page) => { await settings(page); await rowMenu(page, 'collector 01'); await menuItem(page, 'key-rotate'); await page.waitForSelector('[data-testid=rotate-dialog][open]') }, { screen: true }],
+  ['13-rotate-end-now', 'Rotate… with "No: end it now" chosen: the button says so, in red', async (page) => { await settings(page); await rowMenu(page, 'collector 01'); await menuItem(page, 'key-rotate'); await page.click('[data-overlap="now"]') }, { screen: true }],
+  ['14-rotate-last-admin', 'Rotate… for the last admin key (this tab\'s): no "end it now", and why', async (page) => { await settings(page); await rowMenu(page, 'owner'); await menuItem(page, 'key-rotate'); await page.waitForSelector('[data-testid=rotate-dialog][open]') }, { screen: true }],
+  ['15-rotated-secret', 'The new secret after a rotation, with when the old one stops; Done disabled until the tick', (page) => rotated(page, 'collector 01'), { screen: true }],
+  ['16-rotated-row', 'After Done: the rotation said under the row, with when the old secret stops', async (page) => { await rotated(page, 'collector 01'); await page.check('[data-testid=secret-saved]'); await page.click('[data-testid=secret-done]'); await noteShown(page); await toRow(page, 'collector 01') }, { screen: true }],
+  ['17-delete', 'Delete…: what the key can do, its last data use, the name to type (half typed), Delete key disabled', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await rowMenu(page, 'grafana 02'); await menuItem(page, 'key-delete'); await page.fill('[data-testid=delete-confirm]', 'grafana') }, { screen: true }],
+  ['18-deleted', 'After a delete: said above the list, focus on the next row\'s Actions…', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await rowMenu(page, 'grafana 02'); await menuItem(page, 'key-delete'); await page.fill('[data-testid=delete-confirm]', 'grafana 02'); await page.click('[data-testid=delete-submit]'); await page.waitForSelector('[data-testid=keys-notice]') }, { screen: true }],
+  ['19-refused-last-admin', 'A refused write in control\'s words, and the list read again behind it: disabling this tab\'s key while the other admin key was disabled elsewhere', async (page) => { await page.goto(`${APP}/settings`); await ready(page); await hook('disable=second%20admin'); await rowMenu(page, 'owner'); await menuItem(page, 'key-toggle'); await page.click('[data-testid=disable-own-submit]'); await page.waitForSelector('[data-testid=disable-own-refused]') }, { screen: true, seed: 'second-admin' }],
+  ['20-write-failed', 'A disable the keys service did not answer, then read again unchanged: said under the row, with Try again focused', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await hook('fail=gateway&op=write&count=1'); await rowMenu(page, 'grafana 02'); await menuItem(page, 'key-toggle'); await noteShown(page); await toRow(page, 'grafana 02') }, { screen: true }],
+  ['21-write-lost', 'A disable whose answer was lost but which was done: the list read again says so, under the row', async (page) => { await settings(page); await toRow(page, 'grafana 02'); await hook('fail=lost&op=write&count=1'); await rowMenu(page, 'grafana 02'); await menuItem(page, 'key-toggle'); await noteShown(page); await toRow(page, 'grafana 02') }, { screen: true }],
+  ['22-no-admin', 'No permission: a key without admin is told which key it is, what it can do, and what managing keys needs', async (page) => { await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-no-admin]') }, { key: READ }],
+  ['23-error', 'Error: the list could not be read (502 from the gateway); Ask again', async (page) => { await hook('fail=gateway&op=list&count=1'); await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-error]') }],
+  ['24-empty', 'Only this tab\'s key (a tenant right after bootstrap): one row, "1 key", and the offer of a daily key without admin', settings, { seed: 'owner-only' }],
+  ['25-waiting', 'Waiting past 2 s: what is asked and for how long, measured, and Cancel', async (page) => { await hook('delay=30000'); await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-cancel]') }],
+  ['26-stopped', 'Waiting cancelled: said, nothing changed, Ask again', async (page) => { await hook('delay=30000'); await page.goto(`${APP}/settings`); await page.click('[data-testid=keys-cancel]'); await page.waitForSelector('[data-testid=keys-stopped]') }],
 ]
+
+/** The time every image is taken at, on the page's clock and the mock's (design review M9: the same data in every image). */
+const FIXED = Date.UTC(2026, 11, 4, 15, 0)
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
@@ -69,7 +88,7 @@ async function main() {
   const browser = await chromium.launch()
   const written = []
   const prepare = async (seed) => {
-    await hook('reset=1&delay=0')
+    await hook(`reset=1&delay=0&fixed=${FIXED}`)
     if (seed === 'owner-only') await hook('drop=read%20key')
     else if (seed === 'second-admin') {
       await fetch(`${MOCK}/api/v1/control/keys`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'second admin', scopes: ['admin'] }) })
@@ -79,9 +98,10 @@ async function main() {
   const shoot = async (name, what, go, opts, theme, width, base) => {
     await prepare(opts.seed)
     const layout = width === 400 ? { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } }
-    const ctx = await lib.contextWithKey(browser, opts.key || OWNER, { ...layout, colorScheme: theme })
+    const ctx = await lib.contextWithKey(browser, opts.key || OWNER, { ...layout, colorScheme: theme, timezoneId: 'UTC' })
     if (opts.clipboard) await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base })
     const page = await ctx.newPage()
+    await page.clock.setFixedTime(FIXED)
     try {
       await go(page, base)
       await page.evaluate(() => document.fonts.ready)
