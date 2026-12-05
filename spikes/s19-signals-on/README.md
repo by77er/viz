@@ -311,6 +311,59 @@ For a later stage: emptying a lake of more than a few thousand objects through `
 REST call per object takes longer than ten minutes and spends the account's API limit; a binding's
 `delete(keys[])` takes one request a thousand.
 
+## Fix pass after the review of D90: plan and worst-case cost (written before the second deploy)
+
+The adversarial review (`design/reviews/d90-flush-recheck.md`) asked for three measurements the
+first run did not make. **M-2:** D90's re-read against the order before it, at the production floor
+(5 s), on the commit that ships, at least three alternated rounds an arm. **M-3:** what the re-read
+costs on a tenant that has `metric_series` files, now that it asks for a range no file can match
+(`minTs` = 2^53 − 1). **M-4:** what was acknowledged against what is stored, per tenant and signal,
+after flush and compaction.
+
+**From where.** This branch at the commit that adds this section and the fixes before it; the same
+worktree, engines and deploy flags as above (`VIZ_WASM_PREBUILT=1`, `VIZ_SKIP_NPM_CI=1`,
+`VIZ_WITHOUT_APP=1`), `VIZ_STAGE_VARS` as above (viz-ingest `INGEST_SIGNALS=traces,logs` and the
+30 h `closeAfterMs`; viz-query `QUERY_SIGNALS=traces,logs`), plus `FLUSH={"recheckAdmitted":false}`
+on viz-ingest for the rounds without the re-read.
+
+**Exact names.** Only `viz-s19-*`, as above: the stage's Workers (gateway on workers.dev only), their
+Durable Object namespaces, `viz-s19-lake`, `viz-s19-config`, the `viz-s19-*` queues, the rate-limit
+ids, and `viz-s19-load-client`, now also bound to `viz-s19-lake` (it reads Parquet footers; it writes
+nothing there). Tenants `s19-load` (spans, the same 4 : 6 split), `s19-logs` (logs) and `s19-met`
+(metrics only). Keys in 0600 files, set on stdin, shredded at the end.
+
+**Expiry.** `VIZ_STAGE_EXPIRES_AT` and the load Worker's `DEADLINE`: 2026-12-05 13:30 UTC.
+
+**Load and measurements** (from inside Cloudflare, one client Durable Object each, as above):
+
+1. M-2: six rounds of 8 × 30 traces on `s19-load` at floor 5 s, retention 30 s, alternated
+   A B B A A B: A is this commit as it ships (re-read on), B the same commit with
+   `FLUSH={"recheckAdmitted":false}` (a redeploy between arms). Each round settles first, as above.
+2. M-4: 20 requests of 8,200 log records into `s19-logs` (today), then every span and log shard of
+   the two tenants sealed, flushed and left to compact; the ledger's live `spans` and `logs` files
+   listed, and each file's Parquet footer read for its row count, against the clients' acknowledged
+   requests times their items.
+3. M-3: `s19-met` given `metric_series` files by about 150 Remote Write requests each followed by a
+   seal of its two metric shards; then `plan` over the old empty range [1, 0] and the new one
+   [2^53 − 1, 0], 100 calls each, alternated in blocks, timed from the load Worker, with the ledger's
+   SQLite rows read from the analytics API for each block's minute.
+
+**What would count.** M-2: if A's spans/s at 5 s is below B's by more than the spread within an arm,
+the re-read costs throughput at the production setting, and D90 is made conditional or dropped. M-4:
+stored rows equal to acknowledged spans and records (fewer is loss; more would be duplicates).
+M-3: the new range's rows read stay flat as the tenant's series files grow; the old one's grow with them.
+
+**Worst-case cost, modelled** (Workers Paid list prices, allowances ignored): about 1,440 trace requests
+of 8,200 spans with retries (the first run: 2,360 requests and about 2,000 queries, US$0.80 measured),
+20 log requests, 150 Remote Write requests and 300 seals, 400 ledger plans, a few thousand R2 range
+reads, and the compaction of what that writes: **under US$4.00**.
+
+**Delete.** `driver.mjs load-down`; the lake emptied through an R2 binding (a Worker `viz-s19-emptier`,
+1,000 keys a `delete` call, a key set on stdin, `DEADLINE` 13:30Z), never a parallel REST delete;
+`resources.mjs destroy --stage s19` (leftovers none); the emptier deleted; the inventory before and
+after read for `viz-s19-` names; keys shredded, `deploy/resources.json` restored and the generated
+stage configuration removed.
+
 ## How to read the run again
 
 The scripts that summarised the rounds, the tails and the client results stayed in the scratch area

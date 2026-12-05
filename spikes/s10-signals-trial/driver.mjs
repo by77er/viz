@@ -92,6 +92,8 @@ async function loadUp(expires) {
     services: [{ binding: 'GATEWAY', service: GATEWAY }],
     durable_objects: { bindings: [{ name: 'CLIENT', class_name: 'Client' }, ...(process.env.SPIKE_SHARD_BINDING === '1' ? [{ name: 'SHARD', class_name: 'Shard', script_name: `viz-${STAGE}-ingest` }, { name: 'LEDGER', class_name: 'Ledger', script_name: `viz-${STAGE}-ingest` }] : [])] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['Client'] }],
+    // S19 fix pass: the stage's bucket, read-only use (Parquet footers of live files), with the same flag.
+    ...(process.env.SPIKE_SHARD_BINDING === '1' ? { r2_buckets: [{ binding: 'LAKE', bucket_name: `viz-${STAGE}-lake` }] } : {}),
     vars: { DEADLINE: expires },
     alias: { snappyjs: join(TREE, 'edge', 'node_modules', 'snappyjs', 'index.js') },
     observability: { enabled: false },

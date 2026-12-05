@@ -16,6 +16,57 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
+/**
+ * The row count a Parquet file's footer states (FileMetaData field 3, `num_rows`), read with two
+ * range reads; null if the object is not there. Thrift compact protocol, skipping what precedes it.
+ */
+async function footerRows_(bucket, key) {
+  const tail = await bucket.get(key, { range: { suffix: 8 } })
+  if (!tail) return null
+  const t = new Uint8Array(await tail.arrayBuffer())
+  if (dec.decode(t.subarray(4)) !== 'PAR1') throw new Error(`${key}: not Parquet`)
+  const len = new DataView(t.buffer, t.byteOffset).getUint32(0, true)
+  const meta = await bucket.get(key, { range: { offset: tail.size - 8 - len, length: len } })
+  const b = new Uint8Array(await meta.arrayBuffer())
+  let i = 0
+  const varint = () => { let r = 0n, s = 0n; for (;;) { const x = b[i++]; r |= BigInt(x & 0x7f) << s; if (!(x & 0x80)) return r; s += 7n } }
+  const zz = (v) => (v >> 1n) ^ -(v & 1n)
+  const skip = (type) => {
+    switch (type) {
+      case 1: case 2: return
+      case 3: i++; return
+      case 4: case 5: case 6: varint(); return
+      case 7: i += 8; return
+      case 8: { const n = Number(varint()); i += n; return }
+      case 9: case 10: {
+        const h = b[i++]
+        const n = (h >> 4) === 15 ? Number(varint()) : h >> 4
+        const et = h & 15
+        for (let k = 0; k < n; k++) et === 1 || et === 2 ? i++ : skip(et)
+        return
+      }
+      case 11: {
+        const n = Number(varint())
+        if (n === 0) return
+        const kv = b[i++]
+        for (let k = 0; k < n; k++) { skip(kv >> 4); skip(kv & 15) }
+        return
+      }
+      case 12: { let last = 0; for (;;) { const h = b[i++]; if (h === 0) return; const d = h >> 4; last = d ? last + d : Number(zz(varint())); skip(h & 15) } }
+      default: throw new Error(`${key}: thrift type ${type}`)
+    }
+  }
+  let field = 0
+  for (;;) {
+    const h = b[i++]
+    if (h === 0) throw new Error(`${key}: no num_rows`)
+    const d = h >> 4
+    field = d ? field + d : Number(zz(varint()))
+    if (field === 3 && (h & 15) === 6) return Number(zz(varint()))
+    skip(h & 15)
+  }
+}
+
 async function sameSecret(a, b) {
   const [x, y] = await Promise.all([a, b].map((s) => crypto.subtle.digest('SHA-256', enc.encode(s))))
   return crypto.subtle.timingSafeEqual(x, y)
@@ -41,6 +92,48 @@ export default {
       if (!env.LEDGER) return json({ error: 'no LEDGER binding' }, 400)
       if (typeof op.tenant !== 'string' || op.tenant.length > 64) return json({ error: 'tenant' }, 400)
       const stub = env.LEDGER.get(env.LEDGER.idFromName(op.tenant))
+      // S19 fix pass (review of D90, M-3): time the flush's watermark read, `plan` over an empty
+      // range, `repeat` times one after another, for a range given as [minTs, maxTs].
+      if (op.timePlan) {
+        const { minTs, maxTs } = op.timePlan
+        const repeat = op.repeat ?? 50
+        if (!Number.isSafeInteger(minTs) || !Number.isSafeInteger(maxTs) || !Number.isSafeInteger(repeat) || repeat < 1 || repeat > 500) return json({ error: 'timePlan: {minTs, maxTs}; repeat 1 to 500' }, 400)
+        const ms = []
+        let files = 0
+        for (let i = 0; i < repeat; i++) {
+          const t = performance.now()
+          const p = await stub.plan({ table: 'metric_series', minTs, maxTs })
+          ms.push(performance.now() - t)
+          files = p.files.length
+        }
+        return json({ minTs, maxTs, repeat, files, ms })
+      }
+      // S19 fix pass (M-4): what the ledger lists of a table now, and, with `footers` and the stage's
+      // bucket bound (LAKE), the rows each live file's Parquet footer says it holds.
+      if (op.table) {
+        if (typeof op.table !== 'string' || op.table.length > 32) return json({ error: 'table' }, 400)
+        const p = await stub.plan({ table: op.table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
+        const out = { table: op.table, version: p.version, files: p.files.length, ledgerRows: p.files.reduce((a, f) => a + f.rows, 0), bytes: p.files.reduce((a, f) => a + f.bytes, 0), byLevel: {} }
+        for (const f of p.files) out.byLevel[f.level] = (out.byLevel[f.level] ?? 0) + 1
+        if (op.footers) {
+          if (!env.LAKE) return json({ error: 'no LAKE binding' }, 400)
+          let footerRows = 0
+          const mismatch = []
+          const missing = []
+          const queue = [...p.files]
+          // Five at a time: under the six connections a request may hold (AGENTS.md).
+          await Promise.all(Array.from({ length: 5 }, async () => {
+            for (let f = queue.shift(); f; f = queue.shift()) {
+              const n = await footerRows_(env.LAKE, f.key)
+              if (n === null) { missing.push(f.key); continue }
+              footerRows += n
+              if (n !== f.rows) mismatch.push({ key: f.key, ledger: f.rows, footer: n })
+            }
+          }))
+          Object.assign(out, { footerRows, missing: missing.length, mismatch: mismatch.slice(0, 20), mismatches: mismatch.length })
+        }
+        return json(out)
+      }
       return json({ outbox: await stub.outboxDepth(), status: await stub.logStatus() })
     }
     if (op.op === 'shards') {
@@ -61,7 +154,11 @@ export default {
           const cfg = await stub.configure(set)
           out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs, retainRecordedMs: cfg.retainRecordedMs }
         } else if (op.call === 'stats') out[name] = { stats: await stub.stats(), tenant: op.tenant ? await stub.describe(op.tenant) : undefined }
-        else return json({ error: 'call: configure or stats' }, 400)
+        // S19 fix pass: seal the tenant's open segment now, so it flushes without waiting for its age.
+        else if (op.call === 'seal' && typeof op.tenant === 'string') {
+          const seg = await stub.seal(op.tenant)
+          out[name] = seg ? { seqLo: seg.seqLo, seqHi: seg.seqHi } : null
+        } else return json({ error: 'call: configure, stats or seal' }, 400)
       }
       return json(out)
     }
