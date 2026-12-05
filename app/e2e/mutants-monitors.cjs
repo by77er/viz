@@ -48,6 +48,8 @@ const MUTANTS = [
   { name: 'silenced-someone-has-it', property: 'n-o1: silenced is not "someone has it"', file: 'src/monitors/MonitorPage.tsx', from: ') : monitor.silencedUntil && !monitor.acknowledged ? (', to: ') : false ? (', checks: ['e2e:silence'] },
   { name: 'nothing-changed-twice', property: 'n-o4: "nothing changed" said once', file: 'src/monitors/MonitorPage.tsx', from: "{failureAfter(failure.action, /nothing (was )?changed/i.test(failure.error.message))}", to: '{failureAfter(failure.action, false)}', checks: ['e2e:failure'] },
   { name: 'went-symbol', property: 'n-o5: the comparison in words in the history', file: 'src/monitors/model.ts', from: '${OP_WORDS[m.condition.op] ?? m.condition.op}', to: '${m.condition.op}', checks: ['e2e:monitor'] },
+  { name: 'warm-chart-left', property: 'M-B1: the chart drawn out of sight to warm the code is removed', file: 'src/charts/warm.ts', from: '      host.remove()\n', to: '', checks: ['e2e:list'] },
+  { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
   { name: 'not-served', property: '/monitors is a document', file: 'serve.json', from: '"/dashboards", "/monitors",', to: '"/dashboards",', checks: ['unit:src/shell/serve.test.ts'] },
 ]
 

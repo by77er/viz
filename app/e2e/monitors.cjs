@@ -107,6 +107,10 @@ async function main() {
       await page.reload()
       await page.waitForFunction(() => document.querySelectorAll('[data-testid=monitor-row]').length === 7)
       check('a reload keeps the filter', new URL(page.url()).searchParams.get('filter') === 'all')
+      // M-B1 (review round 4): the chart drawn out of sight once the list is idle (charts/warm.ts) leaves nothing behind.
+      await page.waitForTimeout(2500)
+      const warm = await page.evaluate(() => ({ el: document.querySelectorAll('.vz-chart').length, stored: Object.keys(sessionStorage).filter((k) => k.startsWith('vz-series8:')), focus: document.activeElement === document.body || !document.activeElement?.closest('.vz-chart') }))
+      check('[warm] the chart warmed up when the list is idle leaves no chart, no stored colour map and no focus in the page', warm.el === 0 && warm.stored.length === 0 && warm.focus, JSON.stringify(warm))
       check('no script error on the list', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }

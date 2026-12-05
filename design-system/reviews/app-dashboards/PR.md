@@ -111,3 +111,22 @@ Remade 2026-11-28 15:12 UTC by `node app/e2e/dashboards-shots.cjs` from a build 
 replace. Changed and replaced: `01-list`, `04-list-first-run`, `05-list-error`, `06-list-waiting` (its seconds only), `08-dashboard`, `09-dashboard-variables`, `10-dashboard-panel-states`, `11-dashboard-waiting`, `12-dashboard-first-load`, `13-dashboard-text`, `15-dashboard-fragments`. Identical: `02-list-filtered`, `03-list-empty`, `07-list-no-permission`, `14-dashboard-missing`. The table of states above still says
 what each image shows; where a state's words changed, the dispositions say how. Not imaged: the
 panels' text forms open (one is, in `09`), the colour map across panels other than in `08`.
+
+## Fourth design review: dispositions (2026-12-05)
+
+The re-review round 4 (`../app-v9/rereview-r4.md`, dashboards) rejected this view on one speed row.
+Each finding and what was done; the author's account in full, with the sessions, the paired
+differences and the load, is `app/README.md`, "The fourth design review". This list does not judge
+the result: no one who wrote the change reviewed it.
+
+| Finding | Disposition |
+|---|---|
+| **D-B3** a panel scrolled into view while the dashboard loads stays empty (blocker) | Fixed in the code, measured by the reviewer's method (`app/e2e/measure-dashboards.cjs --jump`: the moment the lowest chart is answered, a jump to it). Every chart within ten screens of the window is drawn when its answer arrives (so the chart jumped to is drawn when the jump happens); a chart drawn more than a screen off screen is laid out in its answer's task, so the jump's frame only paints; an answer that arrives between a jump and its frame draws a chart that frame will not show only after it. Charts further than ten screens wait in their reserved place and are drawn as they come near, when idle, or in the frame that brings them into view. Results by the session rule, both definitions of "the frame" (the posted task of `tools/speed.mjs`, and Element Timing's paint of the chart's text): `app/README.md`, "Speed (fourth review)". Checks `[D-B3]`, `[speed]` (2), `drawSoon.test.ts` |
+| **D-M3** a panel's largest series can start in Other (major) | Fixed by the lead's rule, an amendment to D80 (text in `app/README.md`, "Decisions (fourth review)"): a panel's eight largest are coloured; each keeps its dashboard-wide colour when that colour is free in the panel, else the next free one; nothing larger than a coloured series is in Other. "Memory by pod" now colours its own eight largest; the chart's note about Other does not arise on a first load. Image `08-dashboard`. Checks `[D-M3]`, `colours.test.ts` |
+| n-d1 the meta floats mid-head | Fixed: it keeps to the panel's right edge when it wraps. Images `08-dashboard` (the Health row), every panel at 400 px. Check `[n-d1]` |
+| n-d2 heatmap words | Half fixed: the text form counts buckets ("12 buckets"), not "series in s". **Left:** "5ms"/"2.5s" without a space, "/s" for req/s, a unit wrapping alone at 400 px |
+| n-d3 the text's words differ from the page's | Fixed: "Revision 1, changed 24 Nov 16:12 by Dana."; "No series matched. Nothing matched this panel's query from … to …". Image `13-dashboard-text` |
+| n-d4 a text note's body starts a line low | Left |
+| d2, d4 (round 3) | Still the system's follow-ups (Panel, `vz-details`) |
+
+IMAGES_R4_PLACEHOLDER

@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { answerLine, errorKind } from '../api/errors'
 import { listMonitors, READ_SCOPE, type Monitor, type MonitorFilter, type MonitorList } from '../api/monitors'
+import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
@@ -36,6 +37,11 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
     placeholderData: keepPreviousData,
     staleTime: 15_000,
   })
+  // Once the list is drawn: the chart's code is made ready for the monitor a person opens from it (charts/warm.ts, M-B1).
+  const listed = !!list.data
+  useEffect(() => {
+    if (listed) warmChartWhenIdle()
+  }, [listed])
 
   useCommands(
     'monitors',

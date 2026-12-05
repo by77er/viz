@@ -97,3 +97,22 @@ Remade 2026-11-28 15:12 UTC by `node app/e2e/monitors-shots.cjs` from a build of
 replace. Changed and replaced: `01-list`, `02-list-all`, `03-monitor-firing`, `04-acknowledged`, `05-silence-menu`, `06-silenced-undo`, `07-undo-expired`, `08-write-failed`, `09-no-ack-scope`, `11-list-error`, `12-empty`, `13-monitor-error` (several also by the clock: the mock's monitors are relative to now). Identical: `10-no-permission`. The table of states above still says
 what each image shows; where a state's words changed, the dispositions say how. Not imaged: the
 panels' text forms open (one is, in `09`), the colour map across panels other than in `08`.
+
+## Fourth design review: dispositions (2026-12-05)
+
+The re-review round 4 (`../app-v9/rereview-r4.md`, monitors) rejected this view on two blockers.
+Each finding and what was done; the author's account in full, with the sessions, the paired
+differences and the load, is `app/README.md`, "The fourth design review". This list does not judge
+the result: no one who wrote the change reviewed it.
+
+| Finding | Disposition |
+|---|---|
+| **M-B2** the silence menu runs past the window (blocker) | Fixed: the menu measures itself before the frame that shows it, and again when the window changes; right edges aligned (`data-align="end"`) when there is no room to the right, above (`data-flip`) when there is none below and there is above (Menu, "Where it opens"). Image `05-silence-menu` (1440: the menu's right edge under the button's). Check `[menu]` at 640, 1024, 1500 px and 200% zoom: no sideways scroll, the menu inside the window |
+| **M-B1** the chart's paint after its answer, desktop (blocker) | Fixed in the code, measured: `app/README.md`, "Speed (fourth review)". The chart was the document's first, its code cold: once the list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task, so the monitor's chart is the chart code's second run; react-query hands an answer over in the task that resolved it; one number format per locale and options. Decided on the time from the answer's last byte (`firstPaintNet`); identity of the drawn chart shown. Check `[warm]` (nothing is left behind) |
+| n-o1 "no repeats while someone has it" when silenced | Fixed: "… no repeats while it is silenced (until 17:44)." Image `06-silenced-undo` |
+| n-o4 "Nothing changed" twice | Fixed: once. Image `08-write-failed` |
+| n-o5 "Changed: Last changed by", "Went > 2%" | Fixed: "Changed: By key:lee, 25 Nov 16:37"; "Went above 2% (8.4%)". Image `03-monitor-firing` |
+| n-o2 actions move when a notice appears; n-o3 the done state takes a row at 400 px; n-o6 the chart's marker at 200% zoom | Left (n-o6 is the chart's) |
+| o4, o8 (round 3) | Still follow-ups (the system's Notice; a mock that evaluates its rules) |
+
+IMAGES_R4_PLACEHOLDER

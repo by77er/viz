@@ -9,6 +9,7 @@ interface FakeChart {
   inner: number
 }
 const charts = new Map<string, FakeChart>()
+const scrollHandlers: (() => void)[] = []
 function rect(top: number, height: number) {
   return { top, bottom: top + height, height, width: 600, left: 0, right: 600, x: 0, y: top, toJSON: () => ({}) }
 }
@@ -23,7 +24,10 @@ beforeAll(async () => {
     unobserve() {}
     disconnect() {}
   }
-  g.addEventListener = () => {}
+  g.scrollY = 0
+  g.addEventListener = (type: string, fn: () => void) => {
+    if (type === 'scroll') scrollHandlers.push(fn)
+  }
   g.removeEventListener = () => {}
   g.requestIdleCallback = () => 0
   g.document = {
@@ -69,5 +73,26 @@ describe('nearNow: within ten screens of the window a chart is drawn in its answ
     expect(drawSoon.nearNow(at(-10 * HEIGHT - 299))).toBe(true)
     expect(drawSoon.nearNow(at(-10 * HEIGHT - 301))).toBe(false)
     expect(drawSoon.nearNow(null)).toBe(true)
+  })
+})
+
+describe('drawNow: after a jump and before its frame, an answer whose chart that frame does not show waits for it (D-B3)', () => {
+  const at = (top: number) => ({ getBoundingClientRect: () => rect(top, 300) }) as unknown as Element
+  const g = globalThis as unknown as { scrollY: number }
+  it('draws a near chart now while no scroll is owed; after a jump, only one in view until the frame shows the jump', () => {
+    g.scrollY = 0
+    for (const h of scrollHandlers) h()
+    expect(drawSoon.scrollOwed()).toBe(false)
+    expect(drawSoon.drawNow(at(3 * HEIGHT))).toBe(true)
+    // A jump: the page's position changed in this task; the frame that shows it has not come.
+    g.scrollY = 4 * HEIGHT
+    expect(drawSoon.scrollOwed()).toBe(true)
+    expect(drawSoon.drawNow(at(3 * HEIGHT))).toBe(false) // near, not in view: after the frame
+    expect(drawSoon.drawNow(at(100))).toBe(true) // in view at the new position: drawn into that frame
+    expect(drawSoon.drawNow(at(20 * HEIGHT))).toBe(false) // far, as always
+    // The frame: its scroll event.
+    for (const h of scrollHandlers) h()
+    expect(drawSoon.scrollOwed()).toBe(false)
+    expect(drawSoon.drawNow(at(3 * HEIGHT))).toBe(true)
   })
 })

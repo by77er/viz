@@ -11,7 +11,7 @@ import { stepWords, type TimeSpec } from '../lib/time'
 import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
-import { drawSoon, layOutNow, nearNow } from './drawSoon'
+import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
 import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
@@ -240,8 +240,9 @@ function alignedOf(result: PanelResult, panel: ResolvedPanel): AlignedData {
 /** A chart drawn at once when its panel is on screen; else in its reserved place, at the height it draws, until `drawSoon` draws it. */
 function DeferredChart({ id, result, panel, colours, place }: { id: string; result: PanelResult; panel: ResolvedPanel; colours: DashboardColours; place: RefObject<Element | null> }) {
   // Where the panel is now, read in the render of its answer, not where an observer last said: a jump in this task (a key, a
-  // link) is not known to one yet. Near the window (`drawSoon.ts`): the chart is drawn in this render, in the answer's task.
-  const [show, setShow] = useState(() => nearNow(place.current))
+  // link) is not known to one yet. Near the window (`drawSoon.ts`): the chart is drawn in this render, in the answer's task, unless
+  // a scroll's frame is owed and the chart is not in its view (`drawNow`): then right after that frame.
+  const [show, setShow] = useState(() => drawNow(place.current))
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (show) return

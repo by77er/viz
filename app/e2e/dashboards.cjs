@@ -320,6 +320,10 @@ async function main() {
       const larger = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-kind=timeseries]')].filter((p) => /larger than a coloured series/.test(p.textContent)).map((p) => p.dataset.panel))
       check('[D-M3] no panel starts with a series in Other larger than a coloured one: the chart\'s note says it of none (Memory by pod included)', larger.length === 0 && Object.keys(slots.memory).length === 8, JSON.stringify({ larger, memory: slots.memory }))
 
+      // n-d1 (review round 4): a panel's meta keeps to the panel's right edge, also where it wraps under the title (each stat at 1440 px).
+      const metas = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel]')].map((p) => { const head = p.querySelector('.vz-panel-head'), meta = p.querySelector('.meta-hold > :not(.is-reserved)'); if (!head || !meta) return null; const h = head.getBoundingClientRect(), m = meta.getBoundingClientRect(), pad = parseFloat(getComputedStyle(head).paddingRight) || 0; return { id: p.dataset.panel, gap: Math.round(h.right - pad - m.right) } }).filter(Boolean))
+      check('[n-d1] every panel\'s "every 30 s · updated …" ends at its head\'s right edge, in the narrow stats too', metas.length === 12 && metas.every((m) => Math.abs(m.gap) <= 1), JSON.stringify(metas.filter((m) => Math.abs(m.gap) > 1)))
+
       // stats
       const stats = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=stat]')].map((p) => [p.dataset.panel, { value: p.querySelector('[data-testid=stat-value]').textContent, context: p.querySelector('[data-testid=stat-context]').textContent.replace(/\s+/g, ' ').trim(), state: p.querySelector('[data-testid=stat-state]')?.dataset.state ?? null }])))
       check('a stat is one figure with its unit, and a context line that starts with what the figure covers', /^\d+(\.\d+)?req\/s$/.test(stats.requests.value) && /^\d\.\d+%$/.test(stats.error_ratio.value) && stats.pods.value === '12' && stats.requests.context.startsWith('Last value of 18 Nov, 09:30 to 12:30.'), JSON.stringify(stats))

@@ -30,6 +30,9 @@
 //                 place, D-B2), anything else once it is answered.
 //   paintWorstOn  the same for the panels on screen when their answer arrived (in the viewport):
 //                 what a person can see. paintWorstOff: those off screen (context).
+//   firstPaintNet, paintWorstOnNet, rangePaintWorstOnNet  (review round 4) the same, timed from the answer's responseEnd (Resource
+//                 Timing: the browser has its last byte) instead of this harness's read of a copy of the body, which can resolve after
+//                 the page has drawn the panel in the task its own read ends. Printed beside the others.
 //   firstVisible  the press -> the first answered panel on screen (network included; context).
 //   rangeSend     the press on "1 h" -> the first request of the new range is sent. Budget row
 //                 "Runs a query: send the request and show the region's waiting state": 100 ms.
@@ -186,7 +189,7 @@ async function run(browser, APP) {
     await press(`[data-testid=open-${DASHBOARD}]`)
     await page.waitForFunction((n) => Object.values(window.__d.panels).filter((p) => p.t !== null).length >= n, PANELS, { timeout: 60000 })
     await page.waitForTimeout(1200)
-    const view = await page.evaluate(() => { const d = window.__d; return { press: d.press.t, marks: d.marks, panels: d.panels, sent: d.sent, arrived: d.arrived, shifts: d.shifts, events: d.events, now: performance.now(), coarse: matchMedia('(pointer: coarse)').matches, y: scrollY } })
+    const view = await page.evaluate(() => { const d = window.__d; return { press: d.press.t, marks: d.marks, panels: d.panels, sent: d.sent, arrived: d.arrived, shifts: d.shifts, events: d.events, now: performance.now(), coarse: matchMedia('(pointer: coarse)').matches, y: scrollY, res: performance.getEntriesByType('resource').filter((x) => /query_range$/.test(x.name)).map((x) => ({ start: x.fetchStart, end: x.responseEnd })) } })
     if (PHONE && !view.coarse) throw new Error('the pointer is no longer coarse: the run is void')
     r.viewChange = view.marks['view:shell'] - view.press
     r.panelsShown = view.marks['view:panels'] - view.press
@@ -197,6 +200,13 @@ async function run(browser, APP) {
       const last = Math.max(...p.queries.map((q) => Math.max(...mine.filter((a) => a.query === q).map((a) => a.t), -Infinity)))
       return { panel: k.split(':')[1], t: p.t, top: p.top, on: p.on, delay: p.t - last }
     }).filter((d) => Number.isFinite(d.delay)).sort((a, b) => a.t - b.t)
+    // The same delays from the moment the browser had each answer's last byte (Resource Timing's responseEnd), not from this harness's
+    // read of a copy of the body: that read is a task like the page's own and can resolve after the page has drawn (review round 4: a
+    // panel drawn in the task its body ends would read a few ms). Each sent query is matched to the resource whose fetch began with it.
+    const netOf = (sent, res) => { const used = new Set(); return sent.map((x) => { let best = -1; for (let i = 0; i < res.length; i++) if (!used.has(i) && (best < 0 || Math.abs(res[i].start - x.t) < Math.abs(res[best].start - x.t))) best = i; if (best < 0 || Math.abs(res[best].start - x.t) > 20 || !(res[best].end > 0)) return null; used.add(best); return { query: x.query, t: res[best].end } }).filter(Boolean) }
+    const vdNet = delays(view.panels, netOf(view.sent, view.res), 'view')
+    r.paintWorstOnNet = vdNet.some((d) => d.on) ? Math.max(...vdNet.filter((d) => d.on).map((d) => d.delay)) : null
+    r.firstPaintNet = vdNet[0]?.delay ?? null
     const vd = delays(view.panels, view.arrived, 'view')
     r.firstPaint = vd[0]?.delay ?? null
     r.firstPanel = vd[0]?.panel ?? null
@@ -217,7 +227,7 @@ async function run(browser, APP) {
     await press('[data-testid=preset-1h]')
     await page.waitForFunction((n) => Object.keys(window.__d.panels).filter((k) => k.startsWith('range:') && window.__d.panels[k].t !== null).length >= n, PANELS, { timeout: 60000 })
     await page.waitForTimeout(1200)
-    const range = await page.evaluate(() => { const d = window.__d; return { press: d.press.t, busyFrames: d.busyFrames ?? null, marks: d.marks, panels: d.panels, sent: d.sent, arrived: d.arrived, shifts: d.shifts, events: d.events, now: performance.now(), y: scrollY, coarse: matchMedia('(pointer: coarse)').matches } })
+    const range = await page.evaluate(() => { const d = window.__d; return { press: d.press.t, busyFrames: d.busyFrames ?? null, marks: d.marks, panels: d.panels, sent: d.sent, arrived: d.arrived, shifts: d.shifts, events: d.events, now: performance.now(), y: scrollY, coarse: matchMedia('(pointer: coarse)').matches, res: performance.getEntriesByType('resource').filter((x) => /query_range$/.test(x.name)).map((x) => ({ start: x.fetchStart, end: x.responseEnd })) } })
     r.rangeSend = range.sent.length ? range.sent[0].t - range.press : null
     // The frame that shows every panel waiting. When they were marked in the press's own task (before any frame began after it), it is
     // the press's next paint, as Event Timing reports it; otherwise the frame after the task that marked them (a task queued from
@@ -227,6 +237,8 @@ async function run(browser, APP) {
     r.rangeBusyInPress = range.busyFrames === 0
     r.rangeBusy = r.rangeBusyInPress && Number.isFinite(pressPaint) ? pressPaint - range.press : r.rangeBusyTask
     r.rangeInp = Math.max(0, ...range.events.filter((e) => e.t >= range.press - 200 && e.t <= range.press + 50).map((e) => e.duration))
+    const rdNet = delays(range.panels, netOf(range.sent, range.res), 'range')
+    r.rangePaintWorstOnNet = rdNet.some((d) => d.on) ? Math.max(...rdNet.filter((d) => d.on).map((d) => d.delay)) : null
     const rd = delays(range.panels, range.arrived, 'range')
     r.rangePaintWorst = Math.max(...rd.map((d) => d.delay))
     r.rangePaintWorstPanel = rd.find((d) => d.delay === r.rangePaintWorst)?.panel ?? null
@@ -317,7 +329,7 @@ async function main() {
     stopBefore()
     stop()
   }
-  const keys = JUMP ? ['jumpGap', 'jumpPaint', 'jumpGapWorst', 'jumpInView', 'jumpAnsweredAfterPress'] : ['viewChange', 'viewInp', 'panelsShown', 'firstPaint', 'paintMedian', 'paintWorstOn', 'paintWorst', 'paintWorstOff', 'firstVisible', 'allPainted', 'rangeSend', 'rangeBusy', 'rangeBusyTask', 'rangeInp', 'rangeFirstPaint', 'rangePaintMedian', 'rangePaintWorstOn', 'rangePaintWorst', 'rangeAllPainted']
+  const keys = JUMP ? ['jumpGap', 'jumpPaint', 'jumpGapWorst', 'jumpInView', 'jumpAnsweredAfterPress'] : ['viewChange', 'viewInp', 'panelsShown', 'firstPaint', 'firstPaintNet', 'paintMedian', 'paintWorstOn', 'paintWorstOnNet', 'paintWorst', 'paintWorstOff', 'firstVisible', 'allPainted', 'rangeSend', 'rangeBusy', 'rangeBusyTask', 'rangeInp', 'rangeFirstPaint', 'rangePaintMedian', 'rangePaintWorstOn', 'rangePaintWorstOnNet', 'rangePaintWorst', 'rangeAllPainted']
   if (BEFORE) {
     // Each build's figures, and the paired differences (after minus before, pair by pair).
     const f0 = (v) => (v == null || !Number.isFinite(v) ? 'n/a' : v.toFixed(0))

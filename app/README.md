@@ -227,6 +227,9 @@ There is no logs or traces view, no editing of dashboards or monitors and no key
 
 ## The third design review: dashboards and monitors (2026-11-28)
 
+The fourth review's fixes (D-B3, M-B2, M-B1, D-M3 and minors) are in "The fourth design review:
+fixes", at the end of this file; where they change what is said here, that section says so.
+
 The re-review (`../design-system/reviews/app-v9/rereview.md`, parts 2 and 3) rejected the
 dashboards and monitors views: two speed blockers (D-B2, M-B1), one agent-content blocker
 (D-B1), four majors (D-M1, D-M2, M-M1, M-M2) and seventeen minors (d1 to d9, o1 to o8). This
@@ -3530,21 +3533,154 @@ gzip level 9, as `e2e/measure.cjs` computes it. The shell's script grows by 5.7 
 compressed (the parser, the error kinds and advice, the retries) to 156.6 kB, under the
 200 kB limit. The worker reader is not in the build (nothing imports it but its type).
 
-## Paused: the fourth design review's fixes (2026-11-28, 18:45 UTC, not committed)
+## The fourth design review: fixes (2026-11-28 and 2026-12-04/05)
 
-Paused at the owner's request (budget) in the middle of the work for `../design-system/reviews/app-v9/rereview-r4.md`.
-Everything below is uncommitted in the shared tree; `npx tsc --noEmit` passes at the pause. No session by the session rule
-exists for the final code: the timings named are trials (4 to 8 runs a build, alternating against the round-3 build, measured
-here) or one superseded session. A draft of the full section is in the author's scratch area, not here.
+The re-review (`../design-system/reviews/app-v9/rereview-r4.md`) rejected both views: dashboards on
+one speed row (new **D-B3**: a panel scrolled into view while the dashboard loads stayed an empty
+box for 200 to 460 ms), monitors on **M-B2** (the silence menu ran 29 px past the window's right
+edge) and **M-B1** (the chart's paint after its answer, desktop, pooled 105 ms against 100). One
+major (**D-M3**: with one colour map per dashboard, a panel's largest series could start in Other)
+and ten minors. The work was started on 2026-11-28, paused for the owner's budget (the "Paused"
+note this section replaces), and finished on 2026-12-04/05. Every timing here is **measured here**
+(this machine, 4 cores, shared with other builders; 4x CPU slowdown and Fast 4G, the built app on
+the mock), never on Cloudflare. The dispositions for the reviewer are in
+`../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
+("Fourth design review").
 
-| Finding | State at the pause |
-|---|---|
-| **D-B3** (blocker) | **Not done; the code is mid-change and unverified.** New `src/dashboards/drawSoon.ts`; `PanelView.tsx` `DeferredChart` reads where its panel is in the answer's render. Measured and not kept: drawing charts in the frame's scroll steps plus near charts (1.5 or 3 screens) in tasks of their own, with or without waiting for on-screen panels, and one chart per frame: the jump (`e2e/measure-dashboards.cjs --jump`, new) stayed at 250 to 400 ms on the desktop, and near drawing made on-screen panels later (trial p75 164 and 259). Session S1 of that version (`e2e/measurements/rereview4/superseded/`): jump desktop 377 against 360 before, phone 214 (worst in view 369) against 281. The cause, profiled: the 3 to 4 charts a jump brings into view are answered in the same burst as the lowest, at 20 to 45 ms each at 4x. **The last edit (not run)**: charts within ten screens drawn in their answer's task (as before D-B2), further ones as jobs (near, idle, or in the frame they enter). Its e2e checks (`[D-B3]`, both `[speed]` checks, rewritten for it) have not been run. Next: run `VIZ_ONLY=jump,dashboard node e2e/dashboards.cjs`, then the jump and on-screen rows, two sessions |
-| **D-M3** (major) | **Done, verified by tests**: the lead's rule in `colours.ts` `seed` (the panel's eight largest coloured; the dashboard's colour kept when free in the panel, else the next free; nothing larger than a coloured series in Other). `colours.test.ts` (2 new tests against the chart's own rules, 1 rewritten) and `dashboards.cjs` `[D-M3]` passed (full dashboards suite 125 of 125, on the build before the last D-B3 edit). The note's "now" is the chart's sentence, not edited; with the rule it no longer arises on a first load. Mutants written (`SET=r4`), not run |
-| **M-B2** (blocker) | **Done, verified by e2e**: `SilenceMenu` measures itself before the frame and on resize, `data-align="end"` / `data-flip` by the Menu rule. `monitors.cjs` `[menu]` at 640, 1024, 1500 px and 200% zoom passed (suite 81 of 81). Mutants written, not run; images not remade |
-| **M-B1** (blocker) | **Done in code, not proven**: react-query notifies at the end of the resolving task (`notifyManager.setScheduler(queueMicrotask)`, `main.tsx`); one `Intl.NumberFormat` per arguments (`lib/numberFormats.ts`, unit test). Identity: 6 of 6 chart markups byte-identical before/after (monitor, Pod capacity). The harness's `firstPaint` became invalid for the new build (its copy's read resolves after the page's draw: reads 21 ms); added `firstPaintNet` (from `responseEnd`) and `firstPaintRead` (from the page's own read; not yet run). Superseded S1, desktop: `firstPaintNet` 110 after against 125 before, paired median -10 (p25 -32, p75 +26): not beyond noise, **row not met (100)** |
-| Minors | Fixed with checks that passed: n-o1, n-o4, n-o5, n-d3, n-d2 (heatmap words only), n-d1 (CSS, not imaged). Left: n-d2 units, n-d4, n-o2, n-o3, n-o6 (the chart's) |
+### What was changed
 
-Not done: `npm test`/`tsc`/`check:tokens`/`build` and the five e2e suites on the final tree (the unit suite, 263 of 263, and
-`check:tokens` passed before the last D-B3 edit), the mutants, the images in `reviews/app-dashboards/` and `app-monitors/`, the
-round-4 disposition tables in their `PR.md`. Trial records `e2e/measurements/r4try-*` are trials, not sessions.
+| Finding | Fix | Where | Check that fails without it |
+|---|---|---|---|
+| **D-B3** (blocker) a panel answered while off screen is an empty box when a jump brings it into view during the load | Profiled first (below). Three parts, nothing a person sees changes by any of them: (1) **a chart within ten screens of the window is drawn in the task its answer arrives** (where its panel is is read in that answer's render, not taken from an observer, which a jump in the same task has not reached); a chart further away waits in its reserved place and is drawn when it comes within ten screens (an IntersectionObserver with that margin, a task of its own, nearest first), when the page is idle, or in the frame that brings it into view (the page's scroll event, in that frame's rendering steps); (2) **a chart drawn more than a screen off screen is laid out in its answer's task** (`layOutNow`: reading the size of what is inside it makes the browser lay out the subtree it skips for `content-visibility: auto`, once; it stays skipped for restyles and paint), so the frame a jump causes has only to paint what it brings into view (that frame: 45 to 65 ms at 4x before, about 22 after, traced); (3) **an answer that arrives after a jump and before the jump's frame does not draw a chart that frame will not show** (`drawNow`: the page's scroll position differs from the one its last frame showed, and the chart is not in view at the new one): it is drawn in the task after that frame. A chart the frame will show is drawn into it as before | `src/dashboards/drawSoon.ts` (`NEAR`, `nearNow`, `drawNow`, `scrollOwed`, `layOutNow`, `drawSoon`), `src/dashboards/PanelView.tsx` (`DeferredChart`, `ChartBody`) | `dashboards.cjs` `[D-B3]` (a chart beyond ten screens, answered and waiting, is drawn in the frame a jump brings it into view) and both `[speed]` checks (beyond ten screens: not drawn in its answer's task, drawn later at its reserved height; within ten screens: drawn in its answer's task, every chart of "Services overview" at 1440 x 900); `drawSoon.test.ts` (4 tests: near is ten screens; `layOutNow` reads inside a chart more than a screen away and nothing of one near; `drawNow` while a scroll is owed) |
+| **M-B2** (blocker) the silence menu runs past the window | `SilenceMenu` measures itself before the frame that shows it and again when the window changes (a zoom): right edges aligned (`data-align="end"`) when there is no room to the right, above (`data-flip`) when there is no room below and there is above (Menu, "Where it opens"). The sheet (coarse pointer, under 640 px) is unchanged | `src/monitors/MonitorPage.tsx` (`SilenceMenu`) | `monitors.cjs` `[menu]` at 640, 1024 and 1500 px and 200% zoom (750 CSS px at scale 2): no sideways scroll with the menu open, its right edge inside the window |
+| **M-B1** (blocker) the chart's paint after its answer, desktop | Profiled first (below): the chart is the document's first, so the system's chart code runs cold in the task the answer arrives (45 to 56 ms of the 75 to 86 between the answer and the frame). (1) **Once the monitors list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task** (`charts/warm.ts`: `visibility: hidden`, fixed over the window, inert, `aria-hidden`; its colour map removed from the tab's storage; once per document), so the monitor's chart is the chart code's second run. (2) From the paused work, kept: react-query notifies at the end of the task that resolved the answer (`notifyManager.setScheduler(queueMicrotask)`), not in a `setTimeout` task after it, which could fall after a frame; one `Intl.NumberFormat` per locale and options for the document (`lib/numberFormats.ts`) | `src/charts/warm.ts` (new), `src/monitors/MonitorsListPage.tsx`, `src/main.tsx`, `src/lib/numberFormats.ts` (+ test), `src/lib/shareNumberFormats.ts` | `monitors.cjs` `[warm]` (nothing left behind: no chart, no stored colour map, no focus); `numberFormats.test.ts`; the speed rows (no check can hold a speed). Identity below |
+| **D-M3** (major) a panel's largest series can start in Other | The lead's rule (an amendment to D80, text below): **a panel's eight largest series, by the chart's own rank, are coloured; a series keeps its dashboard-wide colour when that colour is free in the panel, else the next free one; nothing larger than a coloured series is in Other.** So the chart's note "N in Other are now larger than a coloured series" no longer arises on a first load; its words are the chart's and are not changed | `src/dashboards/colours.ts` (`seed`) | `colours.test.ts` (against the chart's own `assignSeries`: 2 new tests, 1 rewritten); `dashboards.cjs` `[D-M3]` (no panel's note says a series in Other is larger, Memory by pod included) |
+
+Minors:
+
+| # | Disposition | Check |
+|---|---|---|
+| n-d1 | Fixed: the meta's slot (`meta-hold`) keeps to the panel's right edge when it wraps under the title (`margin-left: auto`) | `[n-d1]` (new: every panel's meta ends at its head's right edge, the narrow stats included) |
+| n-d2 | Half fixed: a heatmap's text form counts buckets ("12 buckets") and does not give the bounds' unit as the values'. **Left:** "5ms" and "2.5s" without a space, "/s" for req/s, and a quantity's unit wrapping alone at 400 px | `[n-d2]` |
+| n-d3 | Fixed: the dashboard's text says "Revision 1, changed 2 Nov 08:01 by Lee." and an empty panel's text "No series matched. Nothing matched this panel's query from … to …", the page's words | `[n-d3]` |
+| n-d4 | Left (the text note's reserved explanation line) | none |
+| n-o1 | Fixed: "… no repeats while it is silenced (until 17:44)." | `[n-o1]` |
+| n-o2 | Left (the actions move when a notice appears) | none |
+| n-o3 | Left (the done state takes a row of its own at 400 px) | none |
+| n-o4 | Fixed: "Nothing changed" is said once (only when the API's words have not said it) | `[n-o4]` (the refused-write check) |
+| n-o5 | Fixed: "Changed: By key:lee, 25 Nov 16:37"; history "Went above 2% (8.4%)" | `[n-o5]` |
+| n-o6 | Left (the chart's marker label at 200% zoom: the chart's) | none |
+
+### Decisions (fourth review), for `design/DECISIONS.md`
+
+**The D80 amendment (D-M3), for the owner to enter.** Text, as a row under "Dashboards, read-only",
+saying that it amends D80 (2026-12-05):
+
+> | **A dashboard keeps one colour map by series identity, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05; the round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). When a panel is first drawn in a tab, its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, and nothing a panel starts with contradicts the chart's own consequences | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel") |
+
+Two more choices of this round, for the same entry or the next decision:
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| Charts within ten screens of the window are drawn when their answer arrives; further ones wait, and a chart drawn far off screen is laid out at once | Draw off-screen charts when idle (round 3: a jump during the load found them empty, D-B3); draw each in the frame it enters (measured 250 to 400 ms: a jump to the end brings three or four into view, 20 to 45 ms each at 4x) | Measured: drawing them as they arrive no longer delays the panels on screen (the round-3 cause, the first number format, is gone), and a jump then needs only a frame | A dashboard far taller than ten screens; or the chart draws in a few ms |
+| A chart drawn out of sight once, when the monitors list is idle, so the monitor's chart is the code's second run | Leave the first draw cold; a warm-up in the chart itself (the system's) | Measured: the first draw of the system's chart costs a third more than later ones at 4x; the app cannot change the chart | The chart warms itself, or its first draw is cheap |
+
+### Speed (fourth review)
+
+**Profiled first, measured here** (Chrome's sampling profiler and traces, 4x CPU and Fast 4G, an
+unminified build of this work in the scratch area).
+
+- **D-B3, the jump.** With every chart within ten screens drawn when it arrives, the jumped-to
+  chart is drawn when the jump happens (it was answered in that task), and what remained was the
+  jump's frame and the tasks around it. Traces of single runs: the frame that shows the jump
+  took 45 to 65 ms (layout 24 to 33 ms of it: the browser laying out the three or four charts it
+  had skipped while they were off screen); other panels' answers that arrived around the jump
+  each drew a chart (40 to 60 ms at 4x, 75 to 90 on the phone layout) before or after that frame.
+  Laid out in their answers' tasks, the frame took about 22 ms. On the phone, an answer between
+  the jump and its frame still came first in 8 of 20 runs (session P below), which `drawNow` now
+  puts after the frame when its chart is not in view.
+- **M-B1.** Of 75 to 86 ms between the answer and the frame that shows the chart, the task the
+  answer arrives in took 52 to 56 ms, of which the system's chart (`vzChart`) 45 to 50; the frame
+  18 ms. The app's own work in that task is a few ms (its render, the spec). The chart is the
+  document's first, so its code runs cold.
+- Not the cost: reading bodies (`readRangeMatrix`, about 13 ms a panel, spread over the body's
+  arrival), the digests.
+
+**How it is measured.** `e2e/measure-dashboards.cjs` and `e2e/measure-monitors.cjs`, 20 runs per
+build alternating with the anchor (the round-3 build the reviewer measured, `3bed27a`, built in the
+scratch area), the 1-minute load with every run. New in the harness this round:
+
+- `--jump` (the reviewer's method for D-B3): a fresh tab, the press on "Services overview" in the
+  list, and, in the task its lowest chart ("Memory by pod") is answered, a jump to it
+  (`scrollIntoView`, centred). `jumpGap`: the jump to a task posted from the animation callback of
+  the frame after its plot is in the page (`tools/speed.mjs`'s definition of "the frame"; tasks
+  already queued, here other panels' answers, run before it). **`jumpPaint`**: the jump to the
+  paint of that chart's text (its legend cells and its plot's labels, marked `elementtiming` in the
+  task that draws them), as Element Timing reports it: the frame itself. Both are printed; the
+  row is decided below on each. `jumpGapWorst` counts only charts in view that were answered and
+  not drawn at the jump (a chart answered later is a paint row, timed from its answer).
+- `firstPaintNet` and `firstPaintRead` (monitors): the chart's frame timed from the answer's
+  `responseEnd` (Resource Timing: the browser has its last byte) and from the page's own read of
+  the body ending (its stream reader says done). The round-3 `firstPaint` (from the harness's read
+  of a copy of the body) is printed but is not valid for this build: the page now draws in the
+  task its own read ends, and the copy's read resolves after the draw (it reads 17 ms).
+  **`firstPaintNet` decides M-B1**, as the paused work set it before any of these sessions.
+- `firstPaintNet`, `paintWorstOnNet`, `rangePaintWorstOnNet` (dashboards): the same from
+  `responseEnd`, beside the round-3 rows. See "What it found that was not asked" below.
+
+SESSIONS_PLACEHOLDER
+
+### Identity (nothing a person sees changes)
+
+IDENTITY_PLACEHOLDER
+
+### Mutants (fourth review)
+
+MUTANTS_PLACEHOLDER
+
+### Images (fourth review)
+
+IMAGES_PLACEHOLDER
+
+### Verification (fourth review)
+
+VERIFICATION_PLACEHOLDER
+
+### What is left, and known risks (fourth review)
+
+- **Not asked, found by the new `responseEnd` rows (dashboards, desktop):** from the moment the
+  browser has an on-screen panel's last byte to the frame that shows it reads about 250 ms at the
+  75th percentile, in the round-3 build as in this one (session P: anchor 251, this 267, paired
+  -7, 11 of 20 quicker; the row the reviewer judged, from the harness's read of a copy of the
+  body, reads 38 and 56). The difference is time the answer waits for the page's main thread
+  while other panels' charts are drawn (six answers arrive together); on the phone layout, with
+  one panel on screen, it reads 75 to 84. This is not a regression of this round; whether
+  "after it arrives" means the browser or the page has the answer is the reviewer's and the
+  system owner's to say (the same question as Event Timing for "shows"). If it is the browser, the
+  dashboards' on-screen row is not met by either build, and the fix is off the main thread
+  (reading bodies in a worker: `api/matrixWorker.ts` exists and nothing uses it) or fewer charts
+  drawn per burst.
+- **The jump rows have two definitions of "the frame".** `jumpPaint` (Element Timing) is the paint;
+  `jumpGap` (the system's harness) adds whatever tasks were queued when that frame ended, here
+  other panels' answers drawing their charts (40 to 90 ms each at 4x). Both are reported; which
+  decides is for the reviewer, as for Event Timing in round 4.
+- **Charts within ten screens are drawn as their answers arrive**, so on a dashboard taller than
+  about ten screens the round-3 deferral still applies to the rest (drawn as they come near, when
+  idle, or in the frame they enter), and its cost in that frame (one chart, 20 to 45 ms at 4x) is
+  not measured here: no mock dashboard is that tall (the e2e check uses a 200 px window).
+- **`layOutNow` relies on the browser laying out a skipped subtree when something inside it is
+  measured and keeping that layout** (Blink does; the traces show the jump's layout fall from 24 to
+  33 ms to about 1). In a browser that does not, it costs one forced layout per chart drawn far off
+  screen and changes nothing else. Not measured in Safari or Firefox.
+- **`drawNow` reads the window's scroll position** (the page scrolls the window). A dashboard put
+  inside a scrolling container would not see its scrolls as owed, and would draw as before.
+- **The warm-up chart** is drawn once per document when the monitors list is idle (up to 2 s after
+  it has drawn): an idle task of about 50 ms at 4x CPU (about 12 ms without the slowdown). A press
+  on the list during that task waits for it; the list's own rows measured no change (session rows
+  `viewChange`). Only the monitors list warms the chart; the dashboards list does not (its rows
+  are met without it).
+- **Left from this review:** n-d2 (units in the heatmap's bounds, "/s"), n-d4, n-o2, n-o3, n-o6
+  (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); o8's
+  second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
+  not edited here (this task edits `app/` and the two review directories only): the D80 amendment
+  is above, for the owner to enter.

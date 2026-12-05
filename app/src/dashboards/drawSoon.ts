@@ -184,13 +184,39 @@ export function nearNow(el: Element | null): boolean {
 }
 
 /**
+ * The scroll position the last frame showed: the page's scroll event is dispatched in the frame that first shows a new position.
+ * A position the page has that differs from it is owed a frame (a jump, `scrollIntoView`, a key, in a task before that frame).
+ */
+let shownY = typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
+  window.addEventListener('scroll', () => (shownY = window.scrollY), { capture: true, passive: true })
+/** Whether the page has scrolled since the last frame and that frame is still to come. */
+export function scrollOwed(): boolean {
+  return typeof window !== 'undefined' && typeof window.scrollY === 'number' && window.scrollY !== shownY
+}
+
+/**
+ * Whether a chart whose answer has just arrived is drawn now, in that answer's task: when it is near the window (`nearNow`), unless
+ * the page has scrolled since the last frame and the chart is not in view at the new position. Then the frame that shows the new
+ * position (what a jump brought into view, drawn already) comes first, and this chart, which that frame does not show, is drawn in
+ * the task after it (`drawSoon`). Measured here at 4x CPU, phone layout: an answer arriving between a jump and its frame drew its
+ * chart (75 to 90 ms) before that frame in 8 of 20 runs.
+ */
+export function drawNow(el: Element | null): boolean {
+  if (!nearNow(el)) return false
+  if (el === null || !hasObserver() || !scrollOwed()) return true
+  return inView(el, window.innerHeight)
+}
+
+/**
  * A chart waits to be drawn. Returns the function that withdraws it (the panel went away), or
  * null when it must be drawn now, by the caller, in this task: it is near after all (it came near
  * between its render and this call), or the browser has no observer.
  */
 export function drawSoon(el: Element, draw: () => void): (() => void) | null {
-  if (nearNow(el)) return null
-  const job: DrawJob = { el, draw, near: false }
+  if (drawNow(el)) return null
+  const near = nearNow(el)
+  const job: DrawJob = { el, draw, near }
   observers()
   jobs.add(job)
   byElement.set(el, job)
@@ -198,6 +224,8 @@ export function drawSoon(el: Element, draw: () => void): (() => void) | null {
   nearby!.observe(el)
   listen()
   idle()
+  // Near, and waiting only for the frame a scroll is owed: drawn in the task after that frame (one per task, nearest first).
+  if (near) requestAnimationFrame(() => pump())
   return () => {
     if (!jobs.delete(job)) return
     viewport?.unobserve(el)
