@@ -61,6 +61,14 @@ function maintOptions(env: StackEnv): MaintOptions {
 }
 
 /** The numeric run options `FLUSH` sets; a value that is not a non-negative finite number is left at its default. */
+/** What `FLUSH` may set, and its inclusive range. */
+export const FLUSH_BOUNDS = [
+  ['logWaitMs', 0, 10_000],
+  ['logStallMs', 0, 10_000],
+  ['maxConcurrentRuns', 1, 6],
+  ['pipeline', 1, 4],
+] as const
+
 export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> {
   if (!env.FLUSH) return {}
   let v: unknown
@@ -73,9 +81,12 @@ export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions
   if (!v || typeof v !== 'object') return out
   const re = (v as Record<string, unknown>).recheckAdmitted
   if (typeof re === 'boolean') out.recheckAdmitted = re
-  for (const k of ['logWaitMs', 'logStallMs', 'maxConcurrentRuns', 'pipeline'] as const) {
+  // Each value within a range a measurement could want; anything else keeps the default (review of
+  // D90, m-4): more runs or a deeper pipeline lift the memory bound (about 4 MiB a segment held),
+  // and a wait near the invocation's length holds a run for all of it.
+  for (const [k, lo, hi] of FLUSH_BOUNDS) {
     const x = (v as Record<string, unknown>)[k]
-    if (typeof x === 'number' && Number.isFinite(x) && x >= 0) out[k] = x
+    if (typeof x === 'number' && Number.isInteger(x) && x >= lo && x <= hi) out[k] = x
   }
   return out
 }
@@ -87,7 +98,10 @@ export function flushLine(o: GroupOutcome, ms: number): string {
   const admitted = r ? r.segments.filter((s) => s.outcome === 'admitted').length : 0
   const files = r ? r.segments.flatMap((s) => s.files) : []
   const created = files.filter((f) => f.put === 'created').length
-  return `flush ${o.tenant} ${o.shard}: ${o.why ?? 'done'}, ${segs} segments (${admitted} admitted here), files ${created} created ${files.length - created} existing, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
+  // The class of an exception, never its message: engine and RPC errors can quote tenant label
+  // names, which have no place in Workers Logs (review of D90, m-3).
+  const why = o.why?.startsWith('exception:') ? `exception ${o.errorName ?? 'unknown'}` : (o.why ?? 'done')
+  return `flush ${o.tenant} ${o.shard}: ${why}, ${segs} segments (${admitted} admitted here), files ${created} created ${files.length - created} existing, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): Promise<void> {

@@ -272,6 +272,9 @@ export function durableObjectsOf(cfg) {
   return { classes, migrationTags: tags, migrationTag: tags.length ? tags[tags.length - 1] : null }
 }
 
+/** Vars a production config may not carry: the flush consumer's run options (stack/src/index.ts, S19). */
+export const STAGE_ONLY_VARS = ['FLUSH']
+
 /** Stage vars from VIZ_STAGE_VARS: `{ worker: { VAR: value } }`, string values only. */
 export function stageVars(raw, stage) {
   if (!raw) return {}
@@ -307,6 +310,9 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   if (worker.app !== undefined && app === null) throw new Error(`${where}: ${worker.name} declares "app" in deploy/workers.json, and no app build, --without-app or --ids-optional says what it serves`)
   // The switch of the oauth-public floor means "this config passed the gate": only configure sets it.
   if (gate && (Object.hasOwn(cfg.vars ?? {}, gate.publicVar) || Object.hasOwn(extraVars, gate.publicVar))) throw new Error(`${where}: ${gate.publicVar} is set by deploy/configure.mjs only (every production ${worker.name} that passes the rate-limit gate; a stage with --oauth-public), never by a component or VIZ_STAGE_VARS`)
+  // Measurement knobs a stage sets through VIZ_STAGE_VARS; a component's committed config could
+  // otherwise carry one into production (review of D90, m-4).
+  for (const k of STAGE_ONLY_VARS) if (!stage && Object.hasOwn(cfg.vars ?? {}, k)) throw new Error(`${where}: ${k} is for a stage only (VIZ_STAGE_VARS); production runs the component's defaults`)
   // Every class this Worker defines has its storage schema declared, or is declared to keep none.
   for (const cls of durableObjectsOf(cfg).classes) {
     const declared = Object.hasOwn(worker.schemas ?? {}, cls) || Object.hasOwn(worker.unversioned ?? {}, cls)

@@ -77,6 +77,8 @@ export interface GroupOutcome {
   action: 'done' | 'again'
   /** Why it is retried: a flush failure reason, `awaiting_log`, `remaining`, or `exception: …`. */
   why?: string
+  /** For `exception: …`: the error's class (`Error`, `TypeError`, …), which a log line may print where the message may not (it can quote tenant label names). */
+  errorName?: string
   result?: FlushResult
 }
 
@@ -173,6 +175,7 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
       if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1))) await conns.run(async () => onFlushed(result))
     } catch (e) {
       outcome.why = `exception: ${e instanceof Error ? e.message : String(e)}`
+      outcome.errorName = e instanceof Error ? e.name : typeof e
     }
     if (outcome.why !== undefined) outcome.action = 'again'
     // One message carries the retry; the rest of the group would only repeat it.
