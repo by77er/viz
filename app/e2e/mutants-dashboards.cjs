@@ -125,7 +125,11 @@ function checksOf(checks) {
   const ran = []
   if (checks.includes('unit')) {
     ran.push('unit')
-    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run'])
+    // A module cache of its own for every mutant's run: node_modules is a link to the source tree's, whose shared cache can
+    // load the unmutated file (AGENTS.md, "Shared machine").
+    const cache = fs.mkdtempSync(path.join(ROOT, '..', 'vitest-cache-'))
+    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', '--fsModuleCachePath', cache])
+    fs.rmSync(cache, { recursive: true, force: true })
     for (const l of (r.stdout + r.stderr).split('\n')) { const x = /^\s*(?:×|✗)\s+(.+?)(?:\s+\d+ms)?$/.exec(l); if (x) failed.push(`unit: ${x[1].trim().slice(0, 120)}`) }
     if (r.status !== 0 && failed.length === 0) failed.push('unit: the run failed (a type or import error)')
   }

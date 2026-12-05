@@ -75,7 +75,10 @@ function runChecks(checks) {
   for (const c of checks) {
     const [kind, what] = c.split(':')
     if (kind === 'unit') {
-      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', ...what.split(',')])
+      // A module cache of its own for every mutant's run (node_modules is a link to the source tree's; AGENTS.md, "Shared machine").
+      const cache = fs.mkdtempSync(path.join(DIR, 'vitest-cache-'))
+      const r = sh('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', cache, ...what.split(',')])
+      fs.rmSync(cache, { recursive: true, force: true })
       const failedTests = [...(r.stdout + r.stderr).matchAll(/(?:×|FAIL)\s+([^\n]+)/g)].map((m) => m[1].trim()).slice(0, 3)
       out.push({ check: c, failed: r.status !== 0, detail: failedTests.join(' | ') || (r.status !== 0 ? (r.stdout + r.stderr).slice(-300) : '') })
     } else if (kind === 'e2e') {
