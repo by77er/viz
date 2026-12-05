@@ -26,7 +26,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/publisher.test.ts` | 5 tests: the publisher wired into maintenance, against the real `Publisher` and against ones that hang or refuse |
 | `test/e2e.test.ts` | 6 end-to-end tests that drive flush by hand |
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
-| `test/retention-due.test.ts` | 2 tests (D89): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files; the cron enqueues it then and that run removes them |
+| `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
 | `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
@@ -71,12 +71,22 @@ object keeps an alarm when it has nothing to do. `test/triggers.test.ts` counts 
 a simulated week of hourly crons after the work has settled: 168 crons, 0 Durable Object
 calls, 0 messages; the cron at the first expiry date then enqueues exactly the tenants due.
 
-A retention policy changed through control is applied by a maintenance run about two minutes
-later (D89): viz-control's `Tenant` object sends `{ v: 1, tenant }` to this queue, delayed 120 s,
-after publishing the new `retention:<tenant>` (`contracts/maintenance.ts`). Measured on Cloudflare
-in S20 (`spikes/s20-retention/`). Before D89 an idle tenant's change waited for the expiry date
-computed with the old policy. A record written to KV by anything other than control is still
-applied only at the tenant's next run, whatever causes it.
+A retention policy changed through control is usually applied by a maintenance run about two
+minutes later (D89).
+- **The request.** After publishing the new `retention:<tenant>`, viz-control's `Tenant` object
+  sends `{ v: 1, tenant, retentionRevision }` to this queue, delayed 120 s
+  (`contracts/maintenance.ts`).
+- **A stale read.** A run that still reads an older copy of the record (a lower `revision`, or
+  none) does not run on it: `StaleRetentionError`, and the consumer retries every message of the
+  tenant (15, 30, 60, 120 s). From the 5th delivery, about 345 s after the change, it gives up: it
+  logs that, runs on what it reads, and is due again within the hour, so the change then waits for
+  the next hourly cron rather than the old due date.
+- **Measured.** The first version, without the revision check, was measured on Cloudflare in S20
+  (`spikes/s20-retention/`). Before D89 an idle tenant's change waited for the expiry date computed
+  with the old policy.
+- **Other writers.** A record written to KV by anything other than control is still applied only at
+  the tenant's next run, whatever causes it, and a flush's or the cron's run (which names no
+  revision) runs on whatever copy it reads, as before D89.
 
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush
@@ -198,16 +208,37 @@ shared") is killed by it (`compact/README.md`, "Mutants of D82").
 ## Retention due per signal, and the request from control (D89, 2026-12-05)
 
 `maintainTenant` takes the marker's retention time from every signal `expireTenant` reported: the
-oldest day of the signal's tables (one ledger `plan` per table) plus its `keepDays` and a day; a
-signal whose expiry the ledger refused, or whose files cannot be listed, is due again within the hour.
-The queue's message is `contracts/maintenance.ts`'s `MaintenanceRequest` (unchanged on the wire);
-viz-control sends one, delayed 120 s, after publishing a changed retention record.
+oldest day of the signal's tables plus its `keepDays` and a day. That is one ledger `plan` per table,
+all issued at once since the review (m-6). A signal whose expiry the ledger refused, or whose files
+cannot be listed, is due again within the hour. The queue's message is `contracts/maintenance.ts`'s
+`MaintenanceRequest`. viz-control sends one, delayed 120 s, after publishing a changed retention
+record. Since the review (M-2) it names the record's `revision`, and a run reading an older copy
+is retried, not run (above).
 
-**Verified** (local workerd, a fresh `--fsModuleCachePath`): `test/retention-due.test.ts` 2 of 2; the
-whole suite 13 files, 54 passed and 1 skipped; `tsc --noEmit` clean. On Cloudflare: S20
-(`spikes/s20-retention/`) ran the control request end to end (a confirmed shortening applied by the
-run it caused about two minutes later). The per-signal due time itself was not seen to fire on the
-stage: it needs an idle tenant to reach a midnight past its retention, which a few hours cannot show.
+**Cost of listing, not measured.** Each `plan` returns every file of its table to find one day.
+That is five `plan` calls on every run, a flush-triggered run included, and is cheap for the
+tenants measured so far. The ledger answering the oldest day per table itself is D89's "would
+change if".
+
+**Verified** (local workerd, a fresh `--fsModuleCachePath`).
+- **First version:** `test/retention-due.test.ts` 2 of 2; the whole suite 13 files, 54 passed and 1
+  skipped.
+- **After the review** (`design/reviews/d89-retention.md`): `test/retention-due.test.ts` 5 of 5; the
+  whole suite 13 files, 57 passed and 1 skipped; `tsc --noEmit` clean. The gateway suite was not
+  re-run (untouched). The three new tests cover:
+  - a signal whose expiry the ledger refuses, and one whose files cannot be listed, each due within
+    the hour (m-1);
+  - a request naming a newer record than the one read: nothing expired on the old copy, a record
+    without `revision` treated as older, the give-up path, and the record arriving (M-2);
+  - the consumer: every message retried on a stale record, the newest revision asked for, the
+    request kept on any failure, and the bound (M-2).
+
+  Test 1 also runs maintenance a millisecond before the due time and finds nothing expired (m-3).
+- **On Cloudflare:** S20 (`spikes/s20-retention/`) ran the first version's control request end to
+  end (a confirmed shortening applied by the run it caused 124 s later; the run is attributed to the
+  request by its timing). The revision check has run only here. The per-signal due time itself was
+  not seen to fire on the stage: it needs an idle tenant to reach a midnight past its retention,
+  which a few hours cannot show.
 
 **Mutants** (scratch copy of the tree, a fresh module cache per mutant, the source restored after each):
 
@@ -221,6 +252,26 @@ D89-c survives, and is equivalent as far as the contract goes: a `trace_index` f
 first span's start day (`contracts/TRACES.md`, "Object keys"), so that span lies in a `spans` file of the
 same day, entered and expired with it, and `trace_index`'s oldest day is never older than `spans`'.
 The code lists both tables anyway, so the due time does not depend on that rule holding.
+
+**Mutants after the review**, the same way, `test/retention-due.test.ts` (5 tests). The unmutated copy passed first:
+
+Each ran on a scratch copy of the tree outside git, with a fresh `--fsModuleCachePath`, at most 2
+workers, and the source restored and compared after each. The unmutated copy passed 5 of 5 first.
+11 of 11 killed.
+
+| Mutant | Change | Caught by |
+|---|---|---|
+| S1 (m-1) | A signal whose `expire` failed is not due within the hour | the "refused expiry or unlisted files" test |
+| S2 (m-1) | A signal whose files cannot be listed is not due within the hour | the same test |
+| S5 (m-3) | The janitor cuts at `keepDays - 1` (expires a day early) | the first test, its run at `due - 1` |
+| S6 | No revision check | the M-2 test |
+| S7 | A record without `revision` counts as fresh | the M-2 test |
+| S8 | Never gives up | the M-2 test |
+| S9 | After giving up, no run within the hour | the M-2 test |
+| S10 | On a stale record only the carrier and the requests are retried, not the tenant's other messages | the consumer test |
+| S11 | The give-up bound never reached | the consumer test |
+| S12 | A request not carried by the run is acknowledged on failure (lost) | the consumer test |
+| S13 | The oldest revision asked for is checked, not the newest | the consumer test |
 
 ## Not implemented
 
