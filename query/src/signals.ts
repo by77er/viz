@@ -90,8 +90,40 @@ const pruning = (): boolean => hooks.signalPruning !== false
 /** Whether trace by ID reads bloom filters (D81; a test turns them off to show that the answers do not change). */
 const blooms = (): boolean => hooks.signalBlooms !== false
 
-/** At most this many bloom filter range reads a table of a trace-by-ID lookup (ten leaf calls of six; review of D81 m-3). */
-export const MAX_BLOOM_READS = 60
+/**
+ * At most this many bloom filter range reads a table of a trace-by-ID lookup (twenty round trips
+ * of six; review of D81 m-3). Past it the closest filters are read together (`coalesceReads`);
+ * 60 left a compacted `spans` file of S17's volume unprobed, and trace by ID refused (S17, 04:31).
+ */
+export const MAX_BLOOM_READS = 120
+
+/**
+ * The reads joined across their smallest gaps (within a file) until there are at most `cap`
+ * range reads: the fewest extra bytes for that many reads. A whole-file read counts as one.
+ */
+export function coalesceReads(reads: Planned[], cap: number): Planned[] {
+  const count = (rs: Planned[]) => rs.reduce((a, r) => a + (Array.isArray(r.read) ? r.read.length : 1), 0)
+  const over = count(reads) - cap
+  if (over <= 0) return reads
+  const sorted = reads.map((r) => (Array.isArray(r.read) ? { ...r, read: [...r.read].sort((a, b) => a[0] - b[0]) } : r))
+  const gaps: { g: number; i: number; k: number }[] = []
+  sorted.forEach((r, i) => {
+    if (!Array.isArray(r.read)) return
+    for (let k = 0; k + 1 < r.read.length; k++) gaps.push({ g: r.read[k + 1]![0] - (r.read[k]![0] + r.read[k]![1]), i, k })
+  })
+  gaps.sort((a, b) => a.g - b.g || a.i - b.i || a.k - b.k)
+  const join = new Set(gaps.slice(0, over).map(({ i, k }) => `${i}:${k}`))
+  return sorted.map((r, i) => {
+    if (!Array.isArray(r.read)) return r
+    const out: [number, number][] = []
+    r.read.forEach(([off, len], k) => {
+      const last = out.at(-1)
+      if (k > 0 && join.has(`${i}:${k - 1}`) && last) last[1] = Math.max(last[0] + last[1], off + len) - last[0]
+      else out.push([off, len])
+    })
+    return { ...r, read: out }
+  })
+}
 
 /** Bytes already fetched for a query (its bloom filters), as a round of no files, for the caps. */
 const spent = (bytes: number): Round => ({ files: [], bytes, rows: 0, certain: 0, listed: 0 })
@@ -328,16 +360,20 @@ async function probed(
 ): Promise<{ plans: SignalFilePlan[]; bytes: number; files: number } | null> {
   const want = files.map((f, i) => ({ f, i, p: plans[i]! })).filter(({ p }) => p.read !== 'skip' && (p.bloom?.length ?? 0) > 0)
   if (want.length === 0) return { plans, bytes: 0, files: 0 }
-  const reads: Planned[] = want.map(({ f, p }) => ({ f, read: p.bloom! }))
   // Few, coalesced reads (review of D81 m-3): the engine joins a file's filters less than the gap
-  // apart (ABI 11); past `MAX_BLOOM_READS` range reads the table is not probed, and its row groups
-  // are read as planned (the filters only ever save reads; the byte cap still holds).
+  // apart (ABI 11); past `MAX_BLOOM_READS` range reads the closest are joined until there are that
+  // many. When they cannot be (more files than reads), or the joined reads do not fit the fetch
+  // cap, the table is not probed and its row groups are read as planned (the filters only ever
+  // save reads; the byte cap still holds for what is read instead).
+  const cap = hooks.maxBloomReads ?? MAX_BLOOM_READS
+  const reads = coalesceReads(want.map(({ f, p }) => ({ f, read: p.bloom! })), cap)
   const ranges = reads.reduce((a, r) => a + (Array.isArray(r.read) ? r.read.length : 1), 0)
-  if (ranges > (hooks.maxBloomReads ?? MAX_BLOOM_READS)) {
+  const bytes = reads.reduce((a, r) => a + plannedBytes(r), 0)
+  const joined = bytes - want.reduce((a, { f, p }) => a + plannedBytes({ f, read: p.bloom! }), 0)
+  if (ranges > cap || (joined > 0 && spent + bytes > c.limits.maxFetchBytes)) {
     c.cost.bloomUnprobed += want.length
     return { plans, bytes: 0, files: 0 }
   }
-  const bytes = reads.reduce((a, r) => a + plannedBytes(r), 0)
   if (want.length > c.limits.maxFiles) throw new ApiError('execution', `query exceeded limit max_files: ${want.length} bloom filters to read, the limit is ${c.limits.maxFiles}. ${help}`)
   if (spent + bytes > c.limits.maxFetchBytes) throw tooMuchSignal(c, `the ${table} bloom filters to read plus what the query read before them`, spent + bytes, help)
   let got: Uint8Array[]

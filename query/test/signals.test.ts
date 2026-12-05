@@ -16,10 +16,10 @@ import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { FileEntry, LiveFile } from '../../contracts/ledger'
 import { clearLimitsCache } from '../src/config'
-import { hooks, reserveBytes } from '../src/coordinator'
+import { type Planned, hooks, reserveBytes } from '../src/coordinator'
 import query, { engine } from '../src/index'
 import { shardSignalFilter, signalOfShard } from '../src/shards'
-import { openWaveSessions, readsInWaves, split } from '../src/signals'
+import { coalesceReads, openWaveSessions, readsInWaves, split } from '../src/signals'
 import { tailHooks } from '../src/tail'
 import seed1 from './fixtures/signals/seed-1.json'
 import seed2 from './fixtures/signals/seed-2.json'
@@ -265,6 +265,29 @@ describe('trace by ID over units this release wrote (D81: every row group names 
     expect([over.status, await over.text()]).toEqual([200, body])
     // Six filters a table: neither table is probed, every unit is read.
     expect([cost(over, 'Bloom-Unprobed'), cost(over, 'Bloom-Files'), cost(over, 'Files-Read')]).toEqual([12, 0, 12])
+  })
+
+  it('past the cap the closest filters of a file are read together: at most cap reads, every filter covered, the fewest extra bytes (S17)', () => {
+    const f = (key: string) => ({ key, bytes: 1 << 20 })
+    const reads: Planned[] = [
+      { f: f('a'), read: [[1000, 10], [100, 10], [300, 10], [120, 10]] },
+      { f: f('b'), read: [[0, 50], [5000, 50]] },
+      { f: f('c'), read: 'whole' },
+    ]
+    expect(coalesceReads(reads, 7)).toBe(reads)
+    // 7 reads, cap 5: the two smallest gaps (a: 110..120, then a: 130..300) are joined.
+    expect(coalesceReads(reads, 5).map((r) => r.read)).toEqual([[[100, 210], [1000, 10]], [[0, 50], [5000, 50]], 'whole'])
+    // Cap 3: every gap of a file joined, a whole read stays one; the cap cannot go under one a file.
+    expect(coalesceReads(reads, 3).map((r) => r.read)).toEqual([[[100, 910]], [[0, 5050]], 'whole'])
+    expect(coalesceReads(reads, 1).map((r) => r.read)).toEqual([[[100, 910]], [[0, 5050]], 'whole'])
+    for (let cap = 1; cap <= 8; cap++) {
+      const out = coalesceReads(reads, cap)
+      for (const [i, r] of reads.entries()) {
+        if (!Array.isArray(r.read)) continue
+        const got = out[i]!.read as [number, number][]
+        for (const [o, l] of r.read) expect(got.some(([a, n]) => a <= o && o + l <= a + n)).toBe(true)
+      }
+    }
   })
 
   it('max_fetch_bytes under the bloom filters themselves: refused before they are fetched', async () => {
