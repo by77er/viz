@@ -27,10 +27,10 @@
  */
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
-import { EngineLoadError, type Grid, QueryError, SessionLost, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
+import { EngineLoadError, type Grid, QueryError, SessionLost, SessionsFull, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
 import wasm from '../../engine/wasm-query/js/viz_query.wasm'
 import { ConfigError, type Env, UnservableLimits, checkServable, signalEnabled, tenantLimits } from './config'
-import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, addStats, cardinality, gather, gatherSeries, hooks, newCost, timedOut } from './coordinator'
+import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, Lease, addStats, cardinality, gather, gatherSeries, hooks, liveSessions, newCost, timedOut } from './coordinator'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
 import { wantsProtobuf } from './otlpproto'
@@ -434,7 +434,14 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
     const params = await readParams(req)
     const ms = timeoutParam(params, limits.timeoutMs)
     const why = `${ms / 1000} s (${ms < limits.timeoutMs ? 'the timeout parameter' : 'the tenant’s limit, timeoutMs'})`
-    const c: Context = { env, engine, tenant, limits, cost, deadline: Date.now() + ms, deadlineWhy: why, queryId: crypto.randomUUID() }
+    const deadline = Date.now() + ms
+    // The request's reservations and engine sessions end with it, however it ends: answered,
+    // timed out, or the client gone (review of D81 r2, N-1). A handler still waiting when the
+    // request ends never resumes, so its own clean-up cannot be relied on.
+    const lease = new Lease(deadline)
+    const abort = () => lease.end()
+    req.signal?.addEventListener('abort', abort)
+    const c: Context = { env, engine, tenant, limits, cost, deadline, deadlineWhy: why, queryId: crypto.randomUUID(), lease }
     const t = timeout(ms, why)
     let data: string
     try {
@@ -442,10 +449,13 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
       warnings = c.warnings ?? []
     } finally {
       t.cancel()
+      lease.end()
+      req.signal?.removeEventListener('abort', abort)
       headers = { ...corsHeaders, ...costHeaders(cost) }
-      // Never while another request's engine session (an extent or span session between waves,
-      // ABI 10 and 11) is open: a reset loses it (review of D81 M-1; the leaf waits the same way).
-      if (engine.openSessions() === 0 && engine.memoryBytes() > (hooks.resetWasmAbove ?? RESET_WASM_ABOVE)) engine.reset()
+      // Never while another live request's engine session (an extent or span session between
+      // waves, ABI 10 and 11) is open: a reset loses it (review of D81 M-1; the leaf waits the same
+      // way). Only live requests count: an ended one's sessions were freed with its lease (r2, N-1).
+      if (liveSessions() === 0 && engine.memoryBytes() > (hooks.resetWasmAbove ?? RESET_WASM_ABOVE)) engine.reset()
     }
     // An answer that differs by Accept says so (review of D81 n-1).
     if (r.protobuf) headers = { ...headers, Vary: `${headers.Vary ?? 'Origin, Accept-Encoding'}, Accept` }
@@ -470,6 +480,8 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
     // A session lost to an instance replaced between waves (a trap elsewhere): nothing was
     // answered, and the same query can be answered on retry (review of D81 M-1).
     if (e instanceof SessionLost) return fail('unavailable', e.message, { ...headers, 'Retry-After': '1' })
+    // The engine instance keeps as many sessions as it can; none is dropped to make room (r2, N-2).
+    if (e instanceof SessionsFull) return fail('unavailable', e.message, { ...headers, 'Retry-After': '1' })
     if (e instanceof QueryError) return fail(e.errorType, e.message, headers)
     // Limits no isolate can serve: retrying cannot help (review of D81 M-2).
     if (e instanceof UnservableLimits) return fail('execution', e.message, headers)

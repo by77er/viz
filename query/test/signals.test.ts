@@ -16,7 +16,7 @@ import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { FileEntry, LiveFile } from '../../contracts/ledger'
 import { clearLimitsCache } from '../src/config'
-import { type Planned, hooks, reserveBytes } from '../src/coordinator'
+import { Lease, type Planned, hooks, reserveBytes } from '../src/coordinator'
 import query, { engine } from '../src/index'
 import { shardSignalFilter, signalOfShard } from '../src/shards'
 import { coalesceReads, openWaveSessions, readsInWaves, split } from '../src/signals'
@@ -1046,12 +1046,13 @@ describe('the review of D81: sessions between waves (M-1) and the isolate budget
       const ok = await search(w.a.key)
       const okText = await ok.text()
       expect(ok.status).toBe(200)
-      const release = reserveBytes(16 << 20)
+      const other = new Lease(Date.now() + 60_000)
+      reserveBytes({ lease: other }, 16 << 20)
       let busy: Response
       try {
         busy = await search(w.a.key)
       } finally {
-        release()
+        other.end()
       }
       expect([busy.status, await busy.text()]).toEqual([200, okText])
       await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxDecodedBytes: 48 << 20 }))

@@ -26,7 +26,7 @@
  */
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
 import type { SignalFilePlan } from '../../contracts/engine'
-import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, plannedBytes, readTails, reserveBytes } from './coordinator'
+import { ApiError, type Context, MAX_REFUSALS, MAX_VERSION_RETRIES, MissingFile, type Planned, checkDeadline, fetchFiles, growingReservation, hooks, inPrecedenceOrder, isolateBudget, liveSessions, openSession, plannedBytes, readTails, reserveBytes } from './coordinator'
 import { signalByte, signalShards } from './shards'
 import type { SignalBudget } from '../../engine/wasm-query/js/index'
 import { MAX_NS, NS_PER_MS, msRange } from './sigparams'
@@ -280,7 +280,7 @@ export async function logQuery(c: Context, q: LogQuery): Promise<string> {
     const r = round(p.files, pruning() ? c.engine.lqFilePlan(p.files.map((f) => f.index), plan.selectors) : null)
     c.cost.pruning = pruning() ? 'fragments' : 'off'
     capsBeforeFetch(c, [r], c.limits.maxLogRows, 'max_log_rows', [r], HELP.logs)
-    const release = reserveBytes(r.bytes)
+    const release = reserveBytes(c, r.bytes)
     try {
       const [files, tails] = await Promise.all([fetchRound(c, r, have, rf.refused), readSignalTail(c, 'logs', p.watermarks, r.bytes, rf, { lo, hi })])
       if (!files || !tails) continue
@@ -496,7 +496,7 @@ async function traceRounds<T>(
     capsBeforeFetch(c, [r2, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)
     const total = r2.bytes + tailBytes + probeBytes
     if (total > c.limits.maxFetchBytes) throw tooMuchSignal(c, `the span files to read plus the unflushed span batches${probeBytes > 0 ? ' and the bloom filters read' : ''}`, total, help)
-    const release = reserveBytes(r2.bytes)
+    const release = reserveBytes(c, r2.bytes)
     try {
       const spanFiles = await fetchRound(c, r2, have, rf.refused)
       if (!spanFiles) continue
@@ -556,11 +556,11 @@ async function spansInWaves(
   const overBytes = (n: number) => new ApiError('execution', `query exceeded limit max_query_fetch_bytes: reading the span files in waves takes ${n} bytes, the limit is ${c.limits.maxQueryFetchBytes}. ${help}`)
   if (parts.length > c.limits.maxQueryFiles) throw overFiles(parts.length)
   if (bytes > c.limits.maxQueryFetchBytes) throw overBytes(bytes)
-  const held = growingReservation()
-  let h: number | null = null
-  sessionsOpen++
+  const held = growingReservation(c)
+  let session: { handle: number; release(): void } | null = null
   try {
-    h = engineCall(c, () => c.engine.tqSpansNew(op, budget(c, bound, ranges)))
+    session = openSession(c, () => engineCall(c, () => c.engine.tqSpansNew(op, budget(c, bound, ranges))), (h) => c.engine.tqSpansFree(h))
+    const h = session.handle
     const what = 'one row group of a spans file with its footer'
     let read = { bytes: 0, files: 0 }
     for (const wave of waves(parts, () => Math.min(cap - tailBytes, isolateBudget() - held.held()), filesPerWave, held.held, what)) {
@@ -570,12 +570,12 @@ async function spansInWaves(
       read = { bytes: read.bytes + wave.bytes, files: read.files + wave.files.length }
       if (read.files > c.limits.maxQueryFiles) throw overFiles(read.files)
       if (read.bytes > c.limits.maxQueryFetchBytes) throw overBytes(read.bytes)
-      const release = once(reserveBytes(wave.bytes))
+      const release = once(reserveBytes(c, wave.bytes))
       try {
         const got = await fetchRound(c, wave, new Map(), rf.refused)
         if (!got) return null
-        const handle = h
-        const o = engineCall(c, () => c.engine.tqSpansAdd(handle, got))
+        checkDeadline(c)
+        const o = engineCall(c, () => c.engine.tqSpansAdd(h, got))
         c.cost.spanWaves++
         release()
         held.to(o.peakBytes)
@@ -584,12 +584,10 @@ async function spansInWaves(
       }
     }
     checkDeadline(c)
-    const handle = h
-    h = null
-    return engineCall(c, () => c.engine.tqSpansEnd(handle, tails))
+    return engineCall(c, () => c.engine.tqSpansEnd(h, tails))
   } finally {
-    if (h !== null) c.engine.tqSpansFree(h)
-    sessionsOpen--
+    // After End the binding holds nothing for the handle, and the free does nothing.
+    session?.release()
     held.release()
   }
 }
@@ -655,12 +653,12 @@ async function extentInWaves(
   const tailBytes = tails.reduce((a, b) => a + b.byteLength, 0)
   // What the session holds, reserved as it grows (review of D81 M-2), and each wave's bytes while
   // they are held: together never more than the isolate's budget, so a query alone always fits.
-  const held = growingReservation()
-  let h: number | null = null
+  const held = growingReservation(c)
+  let session: { handle: number; release(): void } | null = null
   let read = { bytes: 0, files: 0 }
-  sessionsOpen++
   try {
-    h = engineCall(c, () => c.engine.tqExtentNew(tails, window.lo, window.hi, undefined, budget(c, bound)))
+    session = openSession(c, () => engineCall(c, () => c.engine.tqExtentNew(tails, window.lo, window.hi, undefined, budget(c, bound))), (h) => c.engine.tqExtentFree(h))
+    const h = session.handle
     let found = 0
     let after = 0
     for (const { pass, r } of passes) {
@@ -673,12 +671,12 @@ async function extentInWaves(
         read = { bytes: read.bytes + wave.bytes, files: read.files + wave.files.length }
         if (read.files > c.limits.maxQueryFiles) throw overFiles(read.files)
         if (read.bytes > c.limits.maxQueryFetchBytes) throw overBytes(read.bytes)
-        const release = once(reserveBytes(wave.bytes))
+        const release = once(reserveBytes(c, wave.bytes))
         try {
           const got = wave.files.length === 0 ? [] : await fetchRound(c, wave, new Map(), rf.refused)
           if (!got) return null
-          const handle = h
-          const o = engineCall(c, () => c.engine.tqExtentAdd(handle, pass, got))
+          checkDeadline(c)
+          const o = engineCall(c, () => c.engine.tqExtentAdd(h, pass, got))
           found = o.found
           after = o.after
           c.cost.indexWaves++
@@ -689,12 +687,10 @@ async function extentInWaves(
         }
       }
     }
-    const handle = h
-    h = null
-    return { ext: engineCall(c, () => c.engine.tqExtentEnd(handle)), tails }
+    checkDeadline(c)
+    return { ext: engineCall(c, () => c.engine.tqExtentEnd(h)), tails }
   } finally {
-    if (h !== null) c.engine.tqExtentFree(h)
-    sessionsOpen--
+    session?.release()
     held.release()
   }
 }
@@ -715,9 +711,8 @@ const once = (release: () => void): (() => void) => {
   }
 }
 
-/** Engine sessions this isolate's queries hold open between waves (for tests; the engine counts its own). */
-let sessionsOpen = 0
-export const openWaveSessions = (): number => sessionsOpen
+/** Engine sessions this isolate's live requests hold open between waves (for tests; `liveSessions` in the coordinator). */
+export const openWaveSessions = (): number => liveSessions()
 
 /** A wave that cannot fit beside what its own session holds in the isolate's budget: 422, retrying cannot help. */
 const sessionTooBig = (held: number, least: number, what: string): ApiError =>
@@ -873,7 +868,7 @@ async function spansIn<T>(c: Context, window: { lo: bigint; hi: bigint }, finish
     const r = round(p.files, pruning() ? c.engine.tqFilePlan('spans', p.files.map((f) => f.index), window.lo, window.hi) : null)
     c.cost.pruning = pruning() ? 'fragments' : 'off'
     capsBeforeFetch(c, [r], c.limits.maxSpans, 'max_spans', [r], HELP.spans)
-    const release = reserveBytes(r.bytes)
+    const release = reserveBytes(c, r.bytes)
     try {
       const [files, tails] = await Promise.all([fetchRound(c, r, have, rf.refused), readSignalTail(c, 'traces', p.watermarks, r.bytes, rf, window)])
       if (!files || !tails) continue
