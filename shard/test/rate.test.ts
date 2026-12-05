@@ -258,6 +258,40 @@ describe('ingest byte rate (D85)', () => {
     expect(w.sum).toBe(w.live * 10)
   })
 
+  it('Retry-After counts granted bytes: they leave only when the stored bytes after them have aged out (review m-1)', async () => {
+    const s = fresh()
+    // 500 bytes a second over 2 s: 1,000 in the window.
+    await s.configure({ rateWindowMs: 2_000 })
+    expect(await append(s, 'a', 'f1', 300, 500)).toMatchObject({ status: 'ok' })
+    await sleep(600)
+    expect(await append(s, 'a', 'f2', 600, 500)).toMatchObject({ status: 'ok' })
+    // 900 stored, below the allowance: a grant of 400 more.
+    expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g', bytes: 400 }], bytesPerSecond: 500 })).toMatchObject({ status: 'ok' })
+    const r = await append(s, 'a', 'f3', 1, 500)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // 1,300 counted: f1 leaving gives 1,000, still at the allowance; f2 must leave too, about 2 s
+    // from now (f1 alone would say about 1.4 s).
+    expect((r as { retryAfterMs: number }).retryAfterMs).toBeGreaterThan(1_700)
+  })
+
+  it('a rebuilt window is in time order: the oldest bytes age out first (review m-3)', async () => {
+    const s = fresh()
+    // 600 bytes a second over 1 s: 600 in the window.
+    await s.configure({ rateWindowMs: 1_000 })
+    const t0 = Date.now()
+    expect(await append(s, 'a', 'old', 500, 600)).toMatchObject({ status: 'ok' })
+    await sleep(500)
+    expect(await append(s, 'a', 'new', 100, 600)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    const r = await append(s, 'a', 'x', 1, 600)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // The older 500 leave first, about 1 s after t0; not when the newer 100 leave (1.5 s).
+    const wait = (r as { retryAfterMs: number }).retryAfterMs
+    expect(Date.now() + wait - t0).toBeLessThan(1_300)
+    await sleep(Math.max(0, t0 + 1_100 - Date.now()))
+    expect(await append(s, 'a', 'x', 1, 600)).toMatchObject({ status: 'ok' })
+  })
+
   it('refuses a bytesPerSecond that is not a positive safe integer, never guessing one', async () => {
     const s = fresh()
     for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 60]) {
