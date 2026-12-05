@@ -215,6 +215,14 @@ job, each with its own module cache; the unmutated files passed first (`keys.tes
 No workerd was left running. The suite on the merged head: **243 of 243** tests (26 files),
 `npx tsc --noEmit` clean.
 
+**After merging `origin/main` (D85 limits, `5bf8146`) into the keys branch** (`bab26b7`, 2026-12-05,
+measured here). The merge had one conflict, `design/DECISIONS.md`, kept as a union in number order;
+`tenant.ts` took D85's `parseLimitCeilings` beside the D88 and D89 drain without a conflict, and
+`openapi.json` regenerates unchanged. The suite: **249 of 249** tests (27 files, D85's
+`siglimits.test.ts` added), `npx tsc --noEmit` clean, under the machine lock with a fresh module cache.
+The D88 and D89 mutants were **not rerun** on this head; all 22 of their replacements were checked to
+still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mutated lines).
+
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
 are KV expirations on the record, so edge needs no new field. A rotation issues a new
