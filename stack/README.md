@@ -77,10 +77,13 @@ minutes later (D89).
   sends `{ v: 1, tenant, retentionRevision }` to this queue, delayed 120 s
   (`contracts/maintenance.ts`).
 - **A stale read.** A run that still reads an older copy of the record (a lower `revision`, or
-  none) does not run on it: `StaleRetentionError`, and the consumer retries every message of the
-  tenant (15, 30, 60, 120 s). From the 5th delivery, about 345 s after the change, it gives up: it
-  logs that, runs on what it reads, and is due again within the hour, so the change then waits for
-  the next hourly cron rather than the old due date.
+  none) expires nothing with it: `StaleRetentionError`, and the consumer retries every message of
+  the tenant (15, 30, 60, 120 s). The janitor reads the record once and checks the revision of that
+  record, the one expiry would use (`expireTenant`'s `revisionAtLeast`). From the 5th delivery,
+  about 345 s after the change, it stops waiting: it logs that, still expires nothing, runs the rest
+  of maintenance, and is due again within the hour, so the change then waits for the next hourly
+  cron rather than the old due date. (Before the re-check it expired with the copy it read at that
+  point, which with a stale shorter record deleted what the current policy keeps: r2-M1.)
 - **Measured.** The first version, without the revision check, was measured on Cloudflare in S20
   (`spikes/s20-retention/`). Before D89 an idle tenant's change waited for the expiry date computed
   with the old policy.
@@ -253,9 +256,7 @@ first span's start day (`contracts/TRACES.md`, "Object keys"), so that span lies
 same day, entered and expired with it, and `trace_index`'s oldest day is never older than `spans`'.
 The code lists both tables anyway, so the due time does not depend on that rule holding.
 
-**Mutants after the review**, the same way, `test/retention-due.test.ts` (5 tests). The unmutated copy passed first:
-
-Each ran on a scratch copy of the tree outside git, with a fresh `--fsModuleCachePath`, at most 2
+**Mutants after the review**, `test/retention-due.test.ts` (5 tests at the time). Each ran on a scratch copy of the tree outside git, with a fresh `--fsModuleCachePath`, at most 2
 workers, and the source restored and compared after each. The unmutated copy passed 5 of 5 first.
 11 of 11 killed.
 
@@ -272,6 +273,38 @@ workers, and the source restored and compared after each. The unmutated copy pas
 | S11 | The give-up bound never reached | the consumer test |
 | S12 | A request not carried by the run is acknowledged on failure (lost) | the consumer test |
 | S13 | The oldest revision asked for is checked, not the newest | the consumer test |
+
+**After the re-check** (`design/reviews/d89-retention-r2.md`, r2-M1, r2-m1). The revision is
+checked by `expireTenant` (`revisionAtLeast`) on the one record it reads, before the ledger is
+asked for anything, and a run given up on expires nothing. Verified: `test/retention-due.test.ts`
+6 of 6 (new: the reviewer's stale-shorter case, a 1-day record at revision 1 with revision 2 asked,
+with and without give-up, and the 30-day record arriving); the whole suite 14 files, 60 passed and
+1 skipped; janitor 34 of 34; control 232 of 232; `tsc --noEmit` clean in all three. Not deployed.
+
+Each ran on a scratch copy of the tree outside git (taken at the fix), with a fresh
+`--fsModuleCachePath`, at most 2 workers, and the source restored and compared after each. The
+unmutated copy passed first (stack `retention-due` 6 of 6, janitor `test/janitor.test.ts` 16 of
+16). 10 of 10 killed. T1 to T5 are the re-check's, re-made for the code as it now is (the check
+lives in the janitor's single read).
+
+| Mutant | Change | Caught by |
+|---|---|---|
+| T1 | Expire with whatever is read, then check the revision (the re-check's "check after `expireTenant`") | the stale-shorter test, the M-2 test (4 tests) |
+| T6 | At give-up, expire with the record read (the first fix's behaviour) | the stale-shorter test |
+| T2 | A record without `revision` counts as fresh (janitor) | the janitor's `revisionAtLeast` test |
+| T3 | Give up at the first delivery | the consumer test |
+| S8 | Never give up | the M-2 and stale-shorter tests |
+| T4 | No run within the hour after giving up | the M-2 and stale-shorter tests |
+| T5 | On a stale record, retry only the requests and acknowledge the other messages | the consumer test |
+| J1 | No revision check in the janitor | the janitor's `revisionAtLeast` test |
+| J3 | An unreadable record is not stale (it is refused instead) | the janitor's `revisionAtLeast` test |
+| J4 | `parseRetention` drops `revision` | the janitor's `revisionAtLeast` test and its golden readback |
+
+Not re-run: S1, S2, S5 and S10 to S13 (the code they mutate and the tests that killed them are
+unchanged), and control's R1 to R7 and C3 (control is unchanged by this pass). Not made: a mutant
+for r2-m1 (the check reading the record a second time). Local KV gives both reads the same value,
+so no test here can tell them apart; the fix is structural (one `get`, the policy and the revision
+from the same parse).
 
 **S19 (2026-12-05).** `FLUSH` (a JSON var, like `MAINTENANCE`) sets the flush consumer's run options on
 a stage: `logWaitMs` and `logStallMs` (integers 0–10,000), `maxConcurrentRuns` (1–6), `pipeline` (1–4)
@@ -1160,6 +1193,14 @@ had the adversarial review `AGENTS.md` asks for protocol changes.
   one of its tests asserts the old key order; see "What `query/` should change now".
 - **The cron is the only clock.** A tenant's time-driven work (a day closing, retention, a
   grace ending) happens at the first cron after it is due: up to an hour late.
+- **A retention request lost to the dead-letter queue** (re-check of D89, r2-m3). A request from
+  control whose run fails for a reason other than a stale record on all 6 deliveries (for example
+  `schema_too_new` during a deploy) is dead-lettered; the dead-letter queue is logged and written to
+  R2, but nothing re-sends from it, so an idle tenant's change waits for its old due date, as before
+  D89. As for any maintenance message. Not changed.
+- **A rollback of control with a request owed** (r2-m2): records the old release published carry
+  no `revision`, so a request still owed names an older revision than none, is taken for stale, and
+  waits about 345 s before giving up (and then expires nothing; due within the hour). A delay only.
 
 - **One script hides binding mistakes.** Everything shares one `env`; a production wiring
   error (a missing binding, the wrong bucket) cannot show up here.

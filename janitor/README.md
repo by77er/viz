@@ -19,7 +19,13 @@ publisher; in production viz-publisher's namespace, bound by viz-ingest).
 
 ## What is implemented
 
-### `expireTenant(env, tenant, now)`: retention
+### `expireTenant(env, tenant, now, opts)`: retention
+
+With `opts.revisionAtLeast` (D89: a maintenance request from control names the record's revision),
+the record read is the one checked: if its `revision` is lower, absent, or the record is absent or
+unreadable, nothing is expired and the result carries `stale: { asked, read }` (re-check of D89,
+r2-M1 and r2-m1: one read, compared before the ledger is asked for anything). `parseRetention`
+returns the record's `revision` when it has one.
 
 Reads `retention:<tenant>` from KV (format `kv.settings` v1, written by `control/`:
 `{"metric_samples_days": N, "trace_days": N, "log_days": N, …}`; `v` absent means 1; other
@@ -235,6 +241,12 @@ Not measured on Cloudflare; the experiment is a deployed purge of 10,000 keys
 
 ## How it was verified
 
+**Re-check of D89 (2026-12-05; `design/reviews/d89-retention-r2.md`, r2-M1, r2-m1).** `npx vitest
+run --maxWorkers=2` with a fresh `--fsModuleCachePath`: **34 passed** (5 files). New: a record read
+at an older revision, without one, unreadable or absent expires nothing and returns `stale`; one at
+the revision or newer expires. The golden readback now expects the record's `revision`. `tsc
+--noEmit` clean. Mutants J1, T2, J3, J4 killed (`stack/README.md`, D89 section).
+
 **Review m-1 of spans and logs (2026-11-19; `design/reviews/signals-end-to-end.md`).** `npx vitest
 run --maxWorkers=2`: **33 passed, 0 failed** (5 files; `test/signals.test.ts` 8, two of them new);
 `npx tsc --noEmit` clean; `stack/`, `query/` and `flush/`, which import these types, typecheck
@@ -376,7 +388,9 @@ from a copy of `stack/` (never in the checkout); results in `stack/README.md`.
   to it, and control's copy of `DEFAULT_SIGNAL_DAYS` is tied to this one only by a test in the
   same tree. Since D89 the next run comes about two minutes after the change, even for an idle
   tenant, which before waited for its old due date. A shortening reverted within about a minute
-  can still be applied by a run that reads a stale copy of it in KV (D89, "Undo"; review m-4).
+  can still be applied by a run that reads the shortened copy before the revert reaches it in KV: a
+  flush's or the cron's run, or the first change's own request (D89, "Undo"; review m-4). The
+  revert's request never expires with it (`revisionAtLeast`; re-check r2-M1).
 - **A partly unreadable record keeps one signal for ever** until it is fixed: refusing is the
   point (review m-1), and it is reported hourly, but nothing else escalates it.
 - **Leftover compaction outputs** stay until an input of theirs is purged (D30): storage, not

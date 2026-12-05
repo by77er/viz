@@ -232,9 +232,9 @@ same transaction that removes the row records a maintenance request as owed (`te
 - **The send.** After the drain, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
   the maintenance queue (`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with
   `delaySeconds` 120 (`RETENTION_APPLY_DELAY_S`). viz-ingest then runs the tenant's maintenance.
-- **On a stale copy.** If the run reads a record older than `retentionRevision`, it does not run on
-  it: it retries, and gives up after 5 deliveries (about 6 minutes after the change), runs on what it
-  reads, logs that, and looks again within the hour (`stack/README.md`).
+- **On a stale copy.** If the run reads a record older than `retentionRevision`, it expires nothing
+  with it and retries; after 5 deliveries (about 6 minutes after the change) it stops waiting, still
+  expires nothing, logs that, and looks again within the hour (`stack/README.md`; re-check r2-M1).
 - **What the request is independent of.** It is apart from the outbox: a queue that is down holds
   back only the request, which the one alarm retries every 30 s. A key's disable, a revocation or
   any other KV publication behind it is not held back (review of D89, M-1; before that fix the

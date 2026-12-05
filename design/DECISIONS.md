@@ -5476,7 +5476,9 @@ re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, po
 this was written; if another entry takes D89 first, this one is renumbered at merge. Revised the
 same day after the adversarial review `design/reviews/d89-retention.md`. The revised (2), the
 reason given for (e), "Undo" and "Cost of it" replace the first text. The first text sent the
-request inside the KV outbox's drain and did not let a run tell a stale record.)
+request inside the KV outbox's drain and did not let a run tell a stale record. Revised again after
+the re-check `design/reviews/d89-retention-r2.md`: a request given up on expires nothing, and the
+revision is checked on the one read the expiry uses; this replaces "runs on what it reads".)
 
 **What S20 found.** On a stage, an idle tenant's retention shortened through control (confirmed, 30
 days to 1 for every signal) left data three days old answered by PromQL, Tempo and Loki: control
@@ -5499,11 +5501,17 @@ is one of its producers.
   deletes the row records the request as owed (`tenant_meta`, the highest revision). The Tenant
   object then sends `{ v: 1, tenant, retentionRevision }` to `viz-maint` with `delaySeconds` 120
   (`RETENTION_APPLY_DELAY_S`). The send is apart from the drain, and the one alarm retries it.
-- **The consumer.** A run asked for a revision reads the record's revision before expiring
-  anything. If the copy it reads is older, or has none, it does not run on it, and the consumer
-  retries every message of the tenant. From the 5th delivery (`RETENTION_STALE_MAX_ATTEMPTS`, about
-  345 s after the change) it logs that it gives up, runs on what it reads, and makes the tenant due
-  within the hour.
+- **The consumer.** A run asked for a revision passes it to the janitor's `expireTenant`
+  (`revisionAtLeast`), which reads the record once and compares the revision of that record, the
+  one it would expire with, before asking the ledger for anything (re-check r2-m1). If the copy is
+  older, has none, is absent or cannot be read, nothing is expired, and the consumer retries every
+  message of the tenant. From the 5th delivery (`RETENTION_STALE_MAX_ATTEMPTS`, about 345 s after
+  the change) it stops waiting: it logs that, still expires nothing with that copy, runs the rest of
+  maintenance (compaction, the purge of keys already removed, the orphan sweep: none removes live
+  data), and makes the tenant due within the hour, when the cron's run reads the record afresh.
+  Expiring with the stale copy would gain nothing: a longer one expires less than the new policy,
+  and a shorter one (a reverted shortening, a lengthening read stale) deletes what the current
+  policy keeps. The first fix did that at give-up; the re-check reproduced it (r2-M1).
 
 **Alternatives.** (a) Control writes the tenant's maintenance marker (due now) in KV instead of a
 message. (b) Every tenant with data runs at least once a day (the marker never later than the next
@@ -5542,9 +5550,19 @@ minutes later. No delay rule ("applies N minutes after the change") is added.
     janitor to apply the longer until then: a format change and a second due time per change.
     That is for an undo nobody has asked for.
 - **What remains.** A shortening reverted within about a minute can still be applied by a run that
-  reads a stale copy of it: any run, and a request for the first change, which reads a revision
-  at least its own. The request for the revert does not run on the stale copy. `janitor/README.md`,
-  "Known risks", says so.
+  reads the shortened record before the revert reaches it: a flush's or the cron's run (they name
+  no revision), and the request for the first change, which reads a revision at least its own. The
+  request for the revert never expires with the stale shortened copy, not even when it gives up
+  waiting (since the re-check, r2-M1). `janitor/README.md`, "Known risks", says so.
+- **Known, from the re-check, not changed.**
+  - r2-m2: after a rollback of control and a re-upgrade with a request still owed, records the old
+    release published carry no revision; the owed request names the older revision n, the run
+    reads a record without one, takes it for stale and waits about 345 s before giving up (and
+    then expires nothing, due within the hour). A delay, never a deletion.
+  - r2-m3: a request whose run fails for another reason (for example `schema_too_new` during a
+    deploy) on every delivery goes to the dead-letter queue after 6, and nothing re-sends from it:
+    the idle tenant's marker keeps the old due date. As for any message; `stack/README.md`, "Known
+    risks".
 
 **Measured** (on Cloudflare, S20, 2026-12-05; `spikes/s20-retention/README.md`). Before (2): a
 confirmed shortening at 09:11:47 left three-day-old metrics, spans and logs answered at 09:11:49 and
