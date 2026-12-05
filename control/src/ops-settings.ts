@@ -149,6 +149,21 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
   return out
 }
 
+/**
+ * The limits a value may set, with the range of each. The signal limits (D85) are read by:
+ *
+ *   trace_ingest_bytes_per_second, log_ingest_bytes_per_second
+ *       edge, which passes each span or log shard its share; the shard refuses past it (429).
+ *       Absent: not limited (contracts/BATCH.md "Ingest byte rate").
+ *   trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes
+ *       query, for Tempo's and Loki's APIs: spans or log rows one query may hold, and bytes of
+ *       files and tail one query may read. They only lower the deployment's limits (query's
+ *       `QUERY_LIMITS`), never raise them: those are sized to the query isolate (D62, D81), and
+ *       an admin key of the tenant may set these (query/src/config.ts `forSignal`).
+ *
+ * `active_series` is read by edge and the shard; `samples_per_second` and the `query_*` fields
+ * have no reader yet (control/README.md, "Not implemented").
+ */
 const LIMIT_KEYS: Record<string, [number, number]> = {
   active_series: [1, 1_000_000_000],
   samples_per_second: [1, 100_000_000],
@@ -157,7 +172,19 @@ const LIMIT_KEYS: Record<string, [number, number]> = {
   query_timeout_seconds: [1, 600],
   query_max_range_days: [1, 3650],
   query_concurrency: [1, 1000],
+  trace_ingest_bytes_per_second: [1, 10_000_000_000],
+  log_ingest_bytes_per_second: [1, 10_000_000_000],
+  trace_query_max_spans: [1, 100_000_000],
+  trace_query_max_bytes: [1, 1_099_511_627_776],
+  log_query_max_rows: [1, 100_000_000],
+  log_query_max_bytes: [1, 1_099_511_627_776],
 }
+
+/**
+ * Limits whose absence means "not limited" (D85). With an operator ceiling (`LIMIT_CEILINGS`), a
+ * value that leaves one out is stored with the ceiling, so leaving it out cannot lift it.
+ */
+const UNLIMITED_WHEN_ABSENT = ['trace_ingest_bytes_per_second', 'log_ingest_bytes_per_second'] as const
 
 function validateLimits(t: Tenant, v: Record<string, unknown>): Record<string, number> {
   const out: Record<string, number> = {}
@@ -171,6 +198,10 @@ function validateLimits(t: Tenant, v: Record<string, unknown>): Record<string, n
     }
   }
   if (Object.keys(out).length === 0) throw invalid('At least one limit is required.', `Limits: ${Object.keys(LIMIT_KEYS).join(', ')}.`)
+  for (const k of UNLIMITED_WHEN_ABSENT) {
+    const ceiling = ceilings[k]
+    if (out[k] === undefined && typeof ceiling === 'number' && Number.isSafeInteger(ceiling) && ceiling >= 1) out[k] = ceiling
+  }
   return out
 }
 
