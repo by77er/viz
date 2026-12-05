@@ -3,21 +3,21 @@ import { useBackendInfo } from './AppShell'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
 
-/** The tenant's keys (src/keys/): a chunk of its own, loaded when Settings opens. */
-const loadKeys = () => import('../keys/KeysSection')
-const KeysSection = lazy(loadKeys)
+/** The tenant's keys (src/keys/): a chunk of its own, fetched when the section is first rendered. */
+const KeysSection = lazy(() => import('../keys/KeysSection'))
 
 /**
  * True once the page's first frame has been painted. The keys section is rendered only then: rendering the lazy
  * section in the same render as the page cost the phone's Settings shell about 10 ms at the 75th percentile against
- * main, which has no keys section (round 6, measured: `app/README.md`, "Speed (keys)"). Its chunk is fetched at once,
- * so the list is not asked for later than the chunk allows. A frame callback runs before that frame's paint, so the
- * flag is set from a task queued by it, which runs after the paint.
+ * main, which has no keys section (round 6, measured: `app/README.md`, "Speed (keys)"). A frame callback runs before
+ * that frame's paint, so the flag is set from a task queued by it, which runs after the paint. Nothing of the keys is
+ * started before then: fetching the section's chunk from this effect, which React runs before the paint after a press,
+ * cost the shell about as much again once main was merged (round 7, measured: a build that only fetched it was as slow
+ * as the branch, one that only rendered it was level with main).
  */
 function useAfterFirstPaint(): boolean {
   const [painted, setPainted] = useState(false)
   useEffect(() => {
-    void loadKeys()
     let timer: ReturnType<typeof setTimeout> | undefined
     const frame = requestAnimationFrame(() => {
       timer = setTimeout(() => setPainted(true), 0)
