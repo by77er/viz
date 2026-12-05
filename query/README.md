@@ -652,8 +652,13 @@ a few row groups at a time with its footer; a `spans` plan now names `groups` an
 last at the end; the answer is the at-once call's. Bounded before a fetch by `maxQueryFetchBytes` and
 `maxQueryFiles`; `maxSpans` and `maxDecodedBytes` bound what the session holds. `X-Viz-Span-Waves`
 counts the waves. Sessions between waves (both kinds) are protected: the coordinator resets its
-engine only when none is open, a lost session is 503 `Retry-After: 1`, and limits above the isolate's
-48 MiB are refused 422 when read (review of D81 M-1, M-2). Bloom reads are joined past 120 a table
+engine only when no live request holds one, a lost session is 503 `Retry-After: 1`, and limits above
+the isolate's 48 MiB are refused 422 on the span and log paths (review of D81 M-1, M-2, r2 N-3).
+Every reservation and session belongs to its request's lease (`Lease` in `coordinator.ts`), which
+ends with the request (answered, timed out, the client gone) and at the latest a second after its
+deadline, so a cancelled request leaves nothing held (r2 N-1). Past 64 open sessions a query is
+refused 503 "busy; retry"; the binding and the engine refuse a 65th of a kind (`SessionsFull`) and
+never drop a live one (r2 N-2). A wave part larger than the room left is cut again at it (r2 N-3). Bloom reads are joined past 120 a table
 (`coalesceReads`; `X-Viz-Bloom-Unprobed` counts tables left unprobed). Tempo tag names and unfiltered
 tag values hold a set id a span (ABI 12).
 
@@ -686,9 +691,9 @@ cache of its own (`--fsModuleCachePath`), at most two workers, one heavy job at 
 | Suite | Command | Result |
 |---|---|---|
 | query | `npx tsc --noEmit` | clean |
-| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 202 of 202, 21 files (2026-12-05 06:30, after the review's fixes, ABI 12 and the merge of main with D82; 189 of 189 at 02:10 before them) |
-| query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts`, `review-r2.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 62 of 62 (2026-12-05 05:04, every test of the branch head, the waves' and the review's included; 33 of 33 on 2026-12-04) |
-| engine/wasm-query | `cargo test -j 2 --release --lib` | 38 passed, 2 ignored (the two `d81_measure` runs), 2026-12-05 06:10 with ABI 12 |
+| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 211 of 211, 22 files (2026-12-05 08:28, after the round-2 review's fixes; 202 of 202 at 06:30 after the first review's fixes, ABI 12 and the merge of main with D82; 189 of 189 at 02:10 before them) |
+| query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts`, `review-r2.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 71 of 71 with `review-d81-r2.test.ts` (2026-12-05 07:40, after the round-2 fixes); 62 of 62 at 05:04 (every test of the branch head then, the waves' and the review's included); 33 of 33 on 2026-12-04 |
+| engine/wasm-query | `cargo test -j 2 --release --lib` | 40 passed, 2 ignored (the two `d81_measure` runs), 2026-12-05 07:25 after the round-2 fixes (38 at 06:10 with ABI 12); `r2_n4_…` peaks at 36,295,096 bytes against 41.9 MB |
 | engine/storage | `cargo test -j 2 --release --test otel --test sigmerge` | 19 and 10 passed (2026-11-28, unchanged since) |
 | engine/traceql, engine/logql | not rerun: unchanged against `main` (`git diff origin/main -- engine/traceql engine/logql engine/query engine/wasm` is empty) | as main's |
 
@@ -757,7 +762,30 @@ for that run alone, restored after:
 | X3 (Rust) tag sets: the first copy of a span wins | `latest_sets` | survived (the seeded worlds' names are the same either way); caught by `abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy`, written for it |
 | X4 (Rust) a span not let go as it is reduced | `latest_sets` | `abi12_tag_names_and_values_over_rich_spans_answer_where_the_spans_do_not_fit` |
 | X6 (Rust) a superseded copy's set counts | `latest_sets` | `abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy` |
-| **X5 (Rust) a distinct set not charged; X7 items kept while their set is still charged** | `latest_sets` | **survive**: they change only what is charged, not what is held; the tests' peaks (allocations measured against the budget plus 8 MiB slack) do not reach the slack with sets of tag names. The double hold the charges exist to bound (the first version cloned the sets) was caught by `r2_m2`'s peak checks |
+| **X5 (Rust) a distinct set not charged** | `latest_sets` | survived here; **not harmless** (round-2 review, N-4: the charge is the only bound on what distinct sets hold, 63.0 MB against 41.9 MB over 1,000 spans of 60 KB values); caught by `r2_n4_distinct_tag_value_sets_are_bounded_by_their_charge`, written for it (below) |
+| **X7 (Rust) items kept while their set is still charged** | `latest_sets` | **survives**: it only over-charges, so it refuses earlier and never holds more (the round-2 reviewer agrees). The double hold the charges exist to bound (the first version cloned the sets) was caught by `r2_m2`'s peak checks |
+
+**Review of D81, round 2: fixes (2026-12-05).** The same way: each mutant on a scratch copy of the
+tree, against every query suite (22 files, 210 or 211 tests) or the crate's lib tests, one at a
+time, a fresh module cache and the machine lock for that run alone, restored after.
+
+| Mutant | Where | Caught by |
+|---|---|---|
+| N1a the request's end does not end its lease | `api()` | R2-P6 inverted ("a search answered 503 by the timeout …") |
+| N1b ending a lease does not free its sessions | `Lease.end` | R2-P6, R2-P7, the lease test, R2-P3 at 65 |
+| N1c a lease never expires | `Lease.live` | the lease test, R2-P3 at 65 |
+| N1d no listener on the request's abort signal | `api()` | R2-P7 inverted (nothing held 0.2 s after the abort, at a 30 s timeout) and the lease test |
+| **N1e a handler goes on after its lease ended** | `checkDeadline` | **survives**: in workerd a handler whose request ended never resumes, and a lease that expires has passed its deadline, which `checkDeadline` already refuses; kept as a guard for a runtime that resumes one |
+| **N1f the reset gate counts the binding's sessions** | `api()` | **survives, equivalent**: ending a lease frees its sessions, so the binding's count and the live count agree |
+| N2a no coordinator cap on sessions | `openSession` | R2-P3 at 65 (the 65th is then refused by the binding, with another message) |
+| N2b `SessionsFull` answered 500 | `api()` | survived the first run (the coordinator's cap answers first); caught by "a query whose engine instance is full of sessions it did not open …", written for it |
+| N2c the binding does not refuse a 65th span session | `js/index.ts` | the binding test ("a 65th session of a kind in one instance is refused …") |
+| N3a unservable limits refused on every path | `api()` | R2-P5 inverted, and a split-execution test whose tenant raises `maxFetchBytes` |
+| N3b a part larger than the room is never cut again | `waves()` | the re-cut unit test |
+| N3c a part cut by `split` loses its groups | `split` | the re-cut unit test |
+| **N3d the span round's running total left out** | `spansInWaves` | **survives**: only a part cut again reads a footer the pre-fetch total did not count, and no test world holds enough between waves to cut one; the same gap as R11 (m-2) |
+| X5 (Rust) a distinct tag value set not charged | `latest_sets` | `r2_n4_distinct_tag_value_sets_are_bounded_by_their_charge` |
+| X8, X9 (Rust) a 65th extent or span session drops the oldest | `do_tq_extent_new`, `do_tq_spans_new` | `r2_n2_a_65th_session_is_refused_and_no_live_one_is_dropped` (and, for X8, the extent-session test) |
 
 **Measurements**: `cargo test --release d81_measure -- --ignored --nocapture` in
 `engine/wasm-query` (trace by ID over an hour, search extent in waves); results above.
@@ -2608,6 +2636,19 @@ New with split execution, each with its alternative:
   caps, a refusal above.
 
 ## Known risks
+
+- **A request's lease is ended by its end, its abort signal or its deadline** (review of D81 r2,
+  N-1). Shown in local workerd: a timeout and a client abort (with `enable_request_signal`) leave
+  nothing held. Not shown: whether a client that leaves the **gateway** aborts the query Worker's
+  request across the service binding; if it does not, that request's bytes and sessions are held
+  until its deadline plus one second (30 s at the default `timeoutMs`), not for the isolate's life.
+  The **leaf's** gathering sessions keep their own gate (`leaf.ts`, a count decremented in
+  `finally`) and were not probed for the same exposure; a Durable Object's handler is expected to
+  run on when its caller goes away (training knowledge), which would make it safe.
+- **A query in many waves can keep losing the reservation race** (r2 N-5's observation): a
+  reservation that does not fit beside others is refused at once with a retryable 503, which can
+  come after waves were fetched; the retry repeats the whole query. Under steady load of smaller
+  queries a long one may not get through (liveness, not a wrong answer). Not measured.
 
 - **Traces and logs are tested against fixtures from one generator** (edge's corpus, three
   seeds, a few hundred spans and about a thousand log rows each), the review's inputs and a

@@ -5048,16 +5048,38 @@ session (`tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`; ABI 10).)
    it would still need waves. Waves change nothing stored. **Would change if** waves at volume cost
    too much time (S17 below: 5.5–7.5 s for 88–97 MB read): then compaction by time as well, so
    fewer bytes are read, not only fewer at once.
-8. **Sessions between waves are safe in a shared isolate** (review of D81 M-1, M-2). The
-   coordinator never resets its engine while any request's session is open (`openSessions()`,
-   as the leaf already did); a session lost anyway (an instance replaced after an error) is a
-   retryable 503 with `Retry-After: 1` (`SessionLost`), not a 500. A session reserves from the
-   isolate's 48 MiB what it actually holds, growing with the `peakBytes` each wave reports, not
-   `maxDecodedBytes` up front, and each wave is cut to what is left (`min(maxFetchBytes - tail,
-   budget - held)`): a query alone always fits, and beside others it waits for room as before. A
-   part that cannot fit even alone is refused 422 (`max_fetch_bytes`). Limits that can never be
-   served (`maxFetchBytes` or `maxDecodedBytes` above the 48 MiB budget) are refused when the
-   tenant's limits are read, 422 naming the limit, never a 503 that retrying cannot fix.
+8. **Sessions between waves are safe in a shared isolate** (review of D81 M-1, M-2; rewritten
+   after the round-2 review, N-1 to N-5, replacing the earlier text of this item). Every
+   reservation and every engine session belongs to its request's **lease**, which ends when the
+   request ends (it answered, timed out, or the client went away: the request's abort signal, which
+   needs the compatibility flag `enable_request_signal`) and
+   at the latest one second after its deadline. Ending it lets the bytes go and frees the
+   sessions; a handler that resumes after that stops at its next check. Clean-up in the handler's
+   `finally` alone was not enough: a request that ends first leaves its handler's `await` pending,
+   and the `finally` never runs (r2 N-1: one cancelled search then blocked every engine reset and
+   kept its bytes for the isolate's life). The coordinator never resets its engine while a *live*
+   request's session is open (`liveSessions()`); a session lost anyway (an instance replaced after
+   an error) is a retryable 503 with `Retry-After: 1` (`SessionLost`), not a 500. At most 64
+   sessions are open in an isolate; a query past it is refused 503 "busy; retry" before it opens
+   one, and the engine and the binding refuse a 65th of a kind (`SessionsFull`, 503) instead of
+   dropping the oldest (r2 N-2). A session reserves from the isolate's 48 MiB what it actually
+   holds, growing with the `peakBytes` each wave reports, not `maxDecodedBytes` up front, and each
+   wave is cut to what is left (`min(maxFetchBytes - tail, budget - held)`); a part larger than
+   that room is cut again at it, a few row groups with the footer (r2 N-3). Beside other queries,
+   a reservation that does not fit is **refused at once** with a retryable 503 "the query service
+   is busy; retry" (it does not wait; r2 N-5), and the 503 can come after waves were fetched, so the
+   retry repeats the query. A query alone fits whenever `maxDecodedBytes + maxFetchBytes` is at
+   most the budget (the defaults, 32 + 16 MiB, are exactly that): the room is then never less than
+   `maxFetchBytes - tail`. With a larger sum it fits unless one row group with its footer does not
+   fit beside what its session holds; that is refused 422 "query exceeded the isolate's memory: the
+   engine holds … bytes for it between waves" (r2 N-3, N-5). The sum is not refused up front:
+   that would refuse the `maxDecodedBytes` 48 MiB tenant that M-2 showed answering in waves. Limits
+   that can never be served on the span and log paths (`maxFetchBytes` or `maxDecodedBytes` alone
+   above the 48 MiB budget) are refused there, 422 naming the limit, never a 503 that retrying
+   cannot fix; PromQL, which splits a larger read across leaves, is not refused for them (r2 N-3).
+   Would change if: a query in many waves keeps losing the reservation race to smaller ones
+   under steady load (then queue reservations, oldest first); or the leaf's gathering sessions,
+   which keep their own gate, are shown to outlive a cancelled request too (not probed).
 9. **Fewer, coalesced bloom reads, counted** (review of D81 m-3, m-4). The engine joins a file's
    filter ranges less than the gap apart (ABI 11); past 120 range reads a table (twenty round
    trips of six) the Worker joins the closest ranges until there are 120, and only if they cannot

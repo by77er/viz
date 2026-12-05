@@ -643,8 +643,11 @@ an hour (51.5 MB of `trace_index`), its extent is found in 5 waves holding 1.0 M
 round was not part of that measurement). The span round is read in waves the same way when the
 found traces' span files do not fit at once (D81 7., ABI 11: a span session keeps the spans as they
 come, in the at-once call's precedence). A session between waves never loses its instance to
-another request's reset, reserves what it holds as it grows, and limits that could never be served
-are refused 422 when read (D81 8.). Trace by ID answers
+another live request's reset, reserves what it holds as it grows, and belongs with its
+reservations to the request's lease, which ends with the request however it ends (answered, timed
+out, the client gone) and so never outlives it; past 64 sessions a query is refused 503, never by
+dropping another's. Limits that could never be served are refused 422 on the span and log paths
+(D81 8.). Trace by ID answers
 protobuf when asked (D81 6.), as Grafana's Tempo data source asks. **Measured on Cloudflare (S17,
 `spikes/s17-signals-volume/README.md`, 877,400 single-span traces in five minutes, compacted as they
 arrived)**: trace by ID 200 in 0.5–1.3 s from 1.9 MB (S10: refused); a 2 s or 10 s search read its
