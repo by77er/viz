@@ -3715,19 +3715,44 @@ and pixels (the images below). That the warm-up's hidden chart leaves nothing be
 
 ### Mutants (fourth review)
 
-**Not run.** Written and not run (queued behind session 2; the lock was not free):
+Run 2026-12-05 02:10 to 03:02 UTC on copies in the scratch area (never in place), one mutant per
+run, each under the machine lock, each unit run with a vitest module cache of its own
+(`--fsModuleCachePath`, a fresh directory per run: the copies link the tree's `node_modules`).
+Results: `e2e/measurements/mutants-dashboards-r4.txt` and `mutants-monitors-r4.txt`.
 
-- `e2e/mutants-dashboards.cjs` (SET=r4, 12 entries): the round-3 D-B3 revert (`useState(() =>
-  drawNow(place.current))` to `useState(false)`), NEAR=1, the `layOutNow` read removed, the near
-  skip removed, `drawNow` ignoring an owed scroll, `[n-d1]`'s `margin-left: auto` removed, and the
-  paused builder's six.
-- `e2e/mutants-monitors.cjs`: `warm-chart-left` (the host not removed) and `warm-map-kept` (the
-  sessionStorage key kept), both meant for `[warm]` in `e2e:list`, plus the paused builder's five.
-- By reading, `src/dashboards/drawSoon.test.ts` should catch NEAR=1, the `layOutNow` read removed,
-  and `drawNow` ignoring the scroll; that is not a result.
+**Dashboards (`e2e/mutants-dashboards.cjs`, SET=r4): 12 of 13 killed, 1 survived.**
 
-Run them on a scratch copy (`VIZ_MUTANT_DIR`, `VIZ_MUTANT_PORT`, a module cache of its own), never
-in place.
+| Mutant | Caught by |
+|---|---|
+| [D-B3] no draw in the frame's scroll steps (the scroll listener removed) | `[D-B3]` (after the fix below; **survived its first run**) |
+| [D-B3] a near chart not drawn in its answer's render (`useState(false)`, round 3) | **survived**: equivalent in effect (below) |
+| [D-B3] an answer between a jump and its frame draws a chart that frame does not show | `drawSoon.test.ts` |
+| [D-B3] "near" is one screen, not ten | `drawSoon.test.ts` (2), `[speed]` |
+| [D-B3] near but not in view is not drawn (only a chart in view drawn in its answer's task; new, d13) | `drawSoon.test.ts`, `[speed]` |
+| [D-B3] a chart far off screen is not laid out in its answer's task | `drawSoon.test.ts` |
+| [D-B3] every chart drawn is laid out at once | `drawSoon.test.ts` |
+| [D-M3] the round-3 colour order | `colours.test.ts` (several); the e2e run stopped on a timeout |
+| [D-M3] a series does not keep its dashboard colour | `colours.test.ts`, `[colour]`, `[D-M3]` |
+| [n-d1] the meta stays where its title ends | `[n-d1]` |
+| [n-d3] "changed by" without when | `[text]` |
+| [n-d3] an empty panel's text says "in" a range | `[n-d3]` |
+| [n-d2] a heatmap counts series in its bounds' unit | `[n-d2]` |
+
+- **The first survivor gave the check teeth.** With the scroll listener removed, `[D-B3]` still
+  passed: an idle period between the jump and its frame let `drawSoon`'s idle path draw the
+  chart first. `e2e/dashboards.cjs` now holds the page's idle callbacks until the jump's frame
+  has been read, so only the frame's scroll steps can draw it there; rerun, the mutant is killed,
+  and the unmutated tree passes the whole suite (127 of 127, 03:12).
+- **The second survivor is equivalent in effect and is reported, not removed.** With
+  `useState(false)` the layout effect's `drawSoon` asks `drawNow` too, and draws a near chart with
+  a synchronous second render in the same task, before the frame. What it was meant to test (a
+  near chart drawn in its answer's task) is held by the new d13, which changes `drawNow` itself.
+
+**Monitors (`e2e/mutants-monitors.cjs`, round 4): 7 of 7 killed.** `menu-never-end` and
+`menu-measured-wrong` by `[menu]` (640, 1024, 1500 px and 200% zoom); `silenced-someone-has-it` by
+`[n-o1]`; `nothing-changed-twice` by the refused-write check; `went-symbol` by `[n-o5]`;
+`warm-chart-left` (the hidden chart not removed) and `warm-map-kept` (its colour map kept) by
+`[warm]`.
 
 ### Images (fourth review)
 
