@@ -52,6 +52,9 @@ const MUTANTS = [
   { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
   // ---- the fifth design review: n-o8 (node e2e/mutants-monitors.cjs menu-into-hit-area, OUT=mutants-monitors-r5.txt)
   { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/dist/viz.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
+  // ---- PR #15 review: the message row is the ruler's rendering (node e2e/mutants-monitors.cjs message-client-rendered message-first-alert, OUT=mutants-monitors-message.txt)
+  { name: 'message-client-rendered', property: 'The message row shows the ruler\'s rendered text, not the app\'s filling under the ruler\'s name', file: 'src/monitors/model.ts', from: "if (live) return { kind: 'ruler', text: live.annotations.summary!, at: rendered!.lastEvaluationMs }", to: "if (live) return { kind: 'ruler', text: renderMessage(template, fired.value ?? null, labels) ?? '', at: rendered!.lastEvaluationMs }", checks: ['unit:src/monitors/model.test.ts', 'e2e:monitor'] },
+  { name: 'message-first-alert', property: 'The message row is the alert of the latest firing entry, by its labels', file: 'src/monitors/model.ts', from: "rendered?.alerts.find((a) => sameLabels(a.labels, labels) && typeof a.annotations.summary === 'string')", to: "rendered?.alerts.find((a) => typeof a.annotations.summary === 'string')", checks: ['unit:src/monitors/model.test.ts'] },
   { name: 'not-served', property: '/monitors is a document', file: 'serve.json', from: '"/dashboards", "/monitors",', to: '"/dashboards",', checks: ['unit:src/shell/serve.test.ts'] },
 ]
 

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { answerLine, errorKind } from '../api/errors'
-import { getMonitor, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList } from '../api/monitors'
+import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { windowOf } from '../dashboards/model'
@@ -14,7 +14,7 @@ import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { NoMonitorPermission } from './MonitorsListPage'
-import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, monitorText, monitorUnit, ReadGuard, receiverWords, renderMessage, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
+import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { Ago, Status, Words } from './Status'
 
 type Action = 'acknowledge' | 'unacknowledge' | 'silence' | 'undo'
@@ -38,6 +38,8 @@ function useMonitorDocument(id: string) {
   const guard = useRef(new ReadGuard()).current
   const [doc, setDoc] = useState<(MonitorDocument & { receivedAt: number }) | null>(null)
   const [error, setError] = useState<Error | null>(null)
+  // The ruler's own rendering of the message (getRenderedAlerts): undefined while asked for, null when it could not be read.
+  const [rendered, setRendered] = useState<RenderedAlerts | null | undefined>(undefined)
   const [reading, setReading] = useState(0)
   const live = useRef(true)
   useEffect(() => {
@@ -54,6 +56,13 @@ function useMonitorDocument(id: string) {
       if (!live.current || !guard.current(stamp)) return false
       setDoc({ ...d, receivedAt: Date.now() })
       setError(null)
+      // Asked only when there is a message to show: a template, and an alert that fired.
+      if (d.monitor.message.includes('{{') && d.history.entries.some((e) => e.kind === 'firing')) {
+        getRenderedAlerts(client, d.monitor.group, d.monitor.name).then(
+          (r) => live.current && guard.current(stamp) && setRendered(r),
+          () => live.current && guard.current(stamp) && setRendered(null),
+        )
+      }
       return true
     } catch (e) {
       if (live.current && guard.current(stamp)) setError(e as Error)
@@ -68,14 +77,14 @@ function useMonitorDocument(id: string) {
     const t = setInterval(() => void read(), 30_000)
     return () => clearInterval(t)
   }, [read])
-  return { doc, error, reading: reading > 0, read, guard }
+  return { doc, error, rendered, reading: reading > 0, read, guard }
 }
 
 export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { client, connectionId, session, signOut } = useSession()
-  const { doc, error, reading, read, guard } = useMonitorDocument(id)
+  const { doc, error, rendered, reading, read, guard } = useMonitorDocument(id)
   const identity = session.status === 'in' ? session.identity : null
   const me = identity?.subject ?? null
 
@@ -270,7 +279,8 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   // Undo pressed after the API's own window: one notice says it, and the line about the window is not said again under it.
   const lateUndo = failure?.action === 'undo' && failure.error instanceof RulerApiError && failure.error.status === 410 && closedUndo ? closedUndo : null
   const fired = doc ? [...doc.history.entries].reverse().find((e) => e.kind === 'firing') : undefined
-  const sent = monitor && monitor.message.includes('{{') && fired && !fired.noData ? renderMessage(monitor.message, fired.value ?? null, { ...(firing[0]?.labels ?? {}) }) : null
+  // The message as the ruler renders it for the alert of the latest firing entry, or filled in here and said so (messageRow).
+  const message = monitor && monitor.message.includes('{{') ? messageRow(monitor.message, fired, rendered, !!doc) : null
 
   return (
     <div className="vz-page" data-testid="monitor-page" data-monitor={id}>
@@ -508,8 +518,18 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 {monitor.message.includes('{{') ? (
                   // Both rows from the first frame (the history that fills the first arrives with the monitor's own answer), so nothing under them moves.
                   <>
-                    <dt>{sent && fired ? `Message, as sent at ${when(fired.at, now)}` : 'Message, as sent'}</dt>
-                    <dd data-testid="message-sent">{sent ?? (!doc ? 'Asking the API for the history.' : fired ? 'Not known: the template has parts this app cannot fill.' : 'Not sent: it has not fired.')}</dd>
+                    <dt data-testid="message-label">
+                      {message?.kind === 'ruler'
+                        ? message.at !== null
+                          ? `Message, as the ruler rendered it at ${when(message.at, now)}`
+                          : 'Message, as the ruler rendered it'
+                        : message?.kind === 'here'
+                          ? `Message, filled in here with the value at ${when(message.at, now)}`
+                          : 'Message'}
+                    </dt>
+                    <dd data-testid="message-sent" data-source={message?.kind}>
+                      {message?.text}
+                    </dd>
                     <dt>Message template</dt>
                     <dd data-testid="message-template">{monitor.message}</dd>
                   </>

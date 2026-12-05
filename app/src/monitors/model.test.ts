@@ -3,7 +3,7 @@ import { createMockApi } from '../../mock/handler'
 import { PromClient } from '../api/client'
 import { getMonitor, listMonitors, type Monitor } from '../api/monitors'
 import { fixedZone } from '../lib/timeInput'
-import { historyLines, isShare, listText, mayAct, monitorText, monitorUnit, parseMonitorsSearch, plain, ReadGuard, renderMessage, sentence, sortMonitors, stateWords, thresholdWords, undoOpen, unitValue, valueWords, when } from './model'
+import { historyLines, isShare, listText, mayAct, messageRow, monitorText, monitorUnit, parseMonitorsSearch, plain, ReadGuard, renderMessage, sameLabels, sentence, sortMonitors, stateWords, thresholdWords, undoOpen, unitValue, valueWords, when } from './model'
 
 const client = () => new PromClient({ fetch: createMockApi({ now: () => Date.UTC(2026, 10, 28, 9, 30) / 1000 }).fetch })
 const NOW = Date.UTC(2026, 10, 28, 9, 30)
@@ -111,7 +111,27 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(unitValue(0.0004, 'percentunit')).toBe('0.04%')
   })
 
-  it('a message template is shown as it was sent, or as the template it is (o2); the API\'s words read as a sentence (o5)', () => {
+  it('the message row is the ruler\'s own rendering for the alert of the latest firing entry, never the app\'s filling under the ruler\'s name', () => {
+    const template = 'Checkout is failing {{ $value | humanizePercentage }} of requests'
+    const a = { alertname: 'Checkout 5xx ratio', service: 'checkout' }
+    const b = { alertname: 'Checkout 5xx ratio', service: 'payments' }
+    // The latest firing entry is b's; a is listed first, as firing[0] was.
+    const fired = { at: NOW - 600_000, source: 'ruler' as const, kind: 'firing', labels: b, value: 0.0412, noData: false }
+    const rendered = { alerts: [{ labels: a, annotations: { summary: 'Checkout is failing 9.876% of requests' }, state: 'firing' }, { labels: b, annotations: { summary: 'Checkout is failing 4.123% of requests' }, state: 'firing' }], lastEvaluationMs: NOW - 30_000 }
+    expect(messageRow(template, fired, rendered, true)).toEqual({ kind: 'ruler', text: 'Checkout is failing 4.123% of requests', at: NOW - 30_000 })
+    // No rendered text for that alert (resolved, or the ruler could not be read): filled in here, with the entry's value and labels, and said so.
+    expect(messageRow(template, fired, { alerts: [rendered.alerts[0]!], lastEvaluationMs: NOW }, true)).toEqual({ kind: 'here', text: 'Checkout is failing 4.1% of requests', at: NOW - 600_000 })
+    expect(messageRow('{{ $labels.service }} is failing', fired, null, true)).toEqual({ kind: 'here', text: 'payments is failing', at: NOW - 600_000 })
+    expect(messageRow('{{ range $x }}', fired, null, true).kind).toBe('none')
+    expect(messageRow(template, fired, undefined, true)).toEqual({ kind: 'none', text: 'Asking the ruler for the message.' })
+    expect(messageRow(template, undefined, rendered, true)).toEqual({ kind: 'none', text: 'Not sent: it has not fired.' })
+    expect(messageRow(template, fired, rendered, false)).toEqual({ kind: 'none', text: 'Asking the API for the history.' })
+    expect(sameLabels(a, { ...a })).toBe(true)
+    expect(sameLabels(a, { ...a, pod: 'x' })).toBe(false)
+    expect(sameLabels({ ...a, pod: 'x' }, a)).toBe(false)
+  })
+
+  it('a message template filled in here, or the template it is (o2); the API\'s words read as a sentence (o5)', () => {
     expect(renderMessage('Checkout is failing {{ $value | humanizePercentage }} of requests', 0.0412, {})).toBe('Checkout is failing 4.1% of requests')
     expect(renderMessage('{{ $labels.service }} is slow: {{ $value | humanizeDuration }}', 0.4, { service: 'catalog' })).toBe('catalog is slow: 400 ms')
     expect(renderMessage('{{ range $x }}', 1, {})).toBeNull()
