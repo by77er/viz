@@ -83,6 +83,29 @@ describe('trace and log limits (D85)', () => {
     expect(await kvGet(`limits:${t.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 1024 })
   })
 
+  it('a GET shows what applies: each ingest rate capped by the deployment\'s ceiling, beside the stored value (re-check m-10)', async () => {
+    const t = await newTenant()
+    expect((await put(t.admin, { value: { trace_ingest_bytes_per_second: 1_000_000_000, log_ingest_bytes_per_second: 2_048 } })).status).toBe(200)
+    await runInDurableObject(stubOf(t.tenant), (i) => void Object.defineProperty(i, 'env', { value: { ...(i as unknown as { env: object }).env, LIMIT_CEILINGS: JSON.stringify({ trace_ingest_bytes_per_second: 1_000_000, log_ingest_bytes_per_second: 4_096 }) } }))
+    const g = await call(t.admin, 'GET', '/settings/limits')
+    expect(g.status).toBe(200)
+    expect(g.body.value).toEqual({ trace_ingest_bytes_per_second: 1_000_000_000, log_ingest_bytes_per_second: 2_048 })
+    expect(g.body.effective).toEqual({ trace_ingest_bytes_per_second: 1_000_000, log_ingest_bytes_per_second: 2_048 })
+  })
+
+  it('a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)', async () => {
+    for (const bad of ['5000000', '0', 'not json', JSON.stringify({ trace_ingest_bytes_per_second: '5000000' }), JSON.stringify({ trace_ingest_bytes_per_second: 1_000 }), JSON.stringify({ trace_ingest_byte_per_second: 5_000_000 })]) {
+      const t = await newTenant()
+      await runInDurableObject(stubOf(t.tenant), (i) => void Object.defineProperty(i, 'env', { value: { ...(i as unknown as { env: object }).env, LIMIT_CEILINGS: bad } }))
+      const r = await put(t.admin, { value: { trace_ingest_bytes_per_second: 1_000_000_000 } })
+      expect([r.status, r.text.includes('LIMIT_CEILINGS')], bad).toEqual([503, true])
+      expect(await kvGet(`limits:${t.tenant}`)).toBeNull()
+      // The GET still answers, saying why nothing is capped.
+      const g = await call(t.admin, 'GET', '/settings/limits')
+      expect([g.status, String(g.body.limitCeilingsError).includes('LIMIT_CEILINGS')]).toEqual([200, true])
+    }
+  })
+
   it('are the credential\'s tenant\'s: another tenant\'s record is untouched, a read key cannot set them, and a tenant named in the body is refused', async () => {
     const a = await newTenant()
     const b = await newTenant()
