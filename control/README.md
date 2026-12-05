@@ -76,18 +76,32 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 | `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
-The last usable admin key cannot be disabled or deleted, and cannot be rotated with an overlap
-under one hour (409 `last-admin-key`; D84). "Usable" means admin, enabled and not expired; another
-admin key counts only if it is enabled and does not expire within the next hour, so a key about to
-expire cannot stand in for the one being removed. A disabled or expired admin key is not guarded.
-Tests: `test/keys.test.ts`, "the last-admin rule covers rotation…" and "rotating an expired key…".
+A tenant keeps an enabled admin key with no expiry (a *standing* admin key; D84, rewritten after
+`design/reviews/d83-keys-r2.md`, N-1): its last standing admin key cannot be disabled or deleted, and
+cannot be rotated with an overlap under one hour, whatever admin keys that expire exist (409
+`last-admin-key`). A rotation keeps the key's expiry. A tenant with no standing admin key keeps the
+earlier rule as a floor: its last usable admin key (admin, enabled, not expired) is guarded the same
+way unless another enabled admin key lasts more than an hour. A disabled or expired admin key is not
+guarded. control cannot know whether anyone received a key's secret; the app does not count keys it
+knows were not received (D84). Tests: `test/keys.test.ts`, "the last admin key with no expiry is
+kept…" (the review's E2b with 2 hours, E2c with 1 year, and 90 days; a second standing key lets the
+owner key go; a disabled standing key and a standing key without admin do not count; the floor rule,
+with a brief admin key and a lasting reader that do not count), "the last-admin rule covers rotation…"
+and "rotating an expired key…".
+
 Mutants of D84, applied one at a time to a copy outside the work tree, each run alone under the
-machine lock (`keys.test.ts`): no rotation guard, no margin, rotation of an expired key allowed,
-the overlap minimum off by one, any overlap accepted, disabled keys counted, keys without admin
-counted, a disabled row guarded: **8 of 8 killed** (2026-12-05, measured here; the first run
-left "a disabled row guarded" alive, and the test of a second tenant with a disabled spare admin
-key was added for it). Each mutant ran `npx vitest run test/keys.test.ts --maxWorkers=1` in the
-copy with a module cache of its own. The suite: 229 of 229 tests, `npx tsc --noEmit` clean.
+machine lock (`keys.test.ts`, its own module cache): round 1's 8 (no rotation guard, no margin,
+rotation of an expired key allowed, the overlap minimum off by one, any overlap accepted, disabled
+keys counted, keys without admin counted, a disabled row guarded) and round 2's 6 (no standing rule,
+an expiring key counted as standing, a disabled key counted as standing, a key without admin counted
+as standing, a disabled row treated as standing, no floor rule): **14 of 14 killed** (2026-12-05,
+measured here). Four survived their first run on the new code: "no margin" and "keys without admin
+counted" (no test reached the floor rule with a brief key or a lasting reader), and "a disabled key
+counted as standing" and "a key without admin counted as standing" (the floor rule refused those
+cases too, so the standing rule went untested). The tests gained a floor-rule tenant with a
+30-minute admin key and a lasting reader, and a two-hour admin key beside the disabled standing key
+so that only the standing rule refuses; all four were killed on the rerun. Round 1's own first run
+had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc --noEmit` clean.
 
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap

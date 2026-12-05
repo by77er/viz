@@ -151,7 +151,7 @@ export const ADMIN_MARGIN_MS = 3_600_000
 /** The shortest overlap a rotation of the last usable admin key may have: time to put the new secret to use (D84). */
 export const LAST_ADMIN_MIN_OVERLAP_S = 3600
 
-/** Admin keys other than `row` that are enabled and usable for at least ADMIN_MARGIN_MS more. */
+/** Admin keys other than `row` that are enabled and usable for at least ADMIN_MARGIN_MS more (the rule for a tenant with no standing admin key). */
 function lastingAdmins(t: Tenant, row: KeyRow, now: number): number {
   return t
     .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)', t.tenant, row.id, now + ADMIN_MARGIN_MS)
@@ -161,23 +161,62 @@ function lastingAdmins(t: Tenant, row: KeyRow, now: number): number {
 /** Whether `row` is a usable admin key (admin, enabled, not expired): the only kind whose loss can lock a tenant out. */
 const usableAdmin = (row: KeyRow, now: number): boolean => (JSON.parse(row.scopes) as string[]).includes('admin') && row.disabled === 0 && (row.expires_at === null || row.expires_at > now)
 
-/**
- * A tenant must not lock itself out: its last usable admin key cannot be disabled or deleted, and
- * it cannot be rotated without an overlap of at least LAST_ADMIN_MIN_OVERLAP_S (D84). Bootstrap
- * refuses a tenant that has keys, so a tenant with no admin key has no way back.
- */
-function guardLastAdmin(t: Tenant, row: KeyRow, now: number, verb: string): void {
-  if (!usableAdmin(row, now) || lastingAdmins(t, row, now) > 0) return
-  throw new Problem(409, 'last-admin-key', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`, 'Create another admin key first, then retry.')
+/** Whether `row` is a standing admin key: admin, enabled, and with no expiry (D84). */
+const standingAdmin = (row: KeyRow): boolean => (JSON.parse(row.scopes) as string[]).includes('admin') && row.disabled === 0 && row.expires_at === null
+
+/** Standing admin keys other than `row`. */
+function otherStandingAdmins(t: Tenant, row: KeyRow): number {
+  return t
+    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND expires_at IS NULL', t.tenant, row.id)
+    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin')).length
 }
 
+/**
+ * Which last-admin rule, if any, `row` falls under (D84):
+ * - `standing`: it is the tenant's last standing admin key. Every other admin key will expire, and
+ *   when the last one has, nobody could manage the tenant (review d83-keys-r2, N-1).
+ * - `usable`: the tenant has no standing admin key left (a tenant from before D84's rule, or one
+ *   whose standing key is disabled), and `row` is its last usable admin key that lasts the hour.
+ * Bootstrap refuses a tenant that has keys, so a tenant with no admin key has no way back.
+ */
+function lastAdminRule(t: Tenant, row: KeyRow, now: number): 'standing' | 'usable' | null {
+  if (standingAdmin(row) && otherStandingAdmins(t, row) === 0) return 'standing'
+  if (usableAdmin(row, now) && lastingAdmins(t, row, now) === 0) return 'usable'
+  return null
+}
+
+const LAST_ADMIN_WHY = {
+  standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had.',
+  usable: 'it is the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.',
+} as const
+const LAST_ADMIN_FIX = {
+  standing: 'Create another admin key with no expiry first, then retry.',
+  usable: 'Create another admin key first, then retry.',
+} as const
+
+/**
+ * A tenant must not lock itself out: its last standing admin key, or failing one its last usable
+ * admin key, cannot be disabled or deleted (D84).
+ */
+function guardLastAdmin(t: Tenant, row: KeyRow, now: number, verb: string): void {
+  const rule = lastAdminRule(t, row, now)
+  if (!rule) return
+  throw new Problem(409, 'last-admin-key', `Cannot ${verb} the key "${row.name}": ${LAST_ADMIN_WHY[rule]}`, LAST_ADMIN_FIX[rule])
+}
+
+/**
+ * The same key cannot be rotated without an overlap of at least LAST_ADMIN_MIN_OVERLAP_S, so a lost
+ * new secret is not a lock-out. A rotation keeps the key's expiry, so a standing key stays standing.
+ */
 function guardLastAdminRotation(t: Tenant, row: KeyRow, now: number, overlap: number): void {
-  if (overlap >= LAST_ADMIN_MIN_OVERLAP_S || !usableAdmin(row, now) || lastingAdmins(t, row, now) > 0) return
+  if (overlap >= LAST_ADMIN_MIN_OVERLAP_S) return
+  const rule = lastAdminRule(t, row, now)
+  if (!rule) return
   throw new Problem(
     409,
     'last-admin-key',
-    `Cannot rotate the last enabled key with the admin scope with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`,
-    `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or create another admin key first.`,
+    `Cannot rotate the key "${row.name}" with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: ${LAST_ADMIN_WHY[rule]} If the new secret were lost, that would happen at once.`,
+    `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or ${LAST_ADMIN_FIX[rule].charAt(0).toLowerCase()}${LAST_ADMIN_FIX[rule].slice(1)}`,
     { field: 'overlapSeconds' },
   )
 }

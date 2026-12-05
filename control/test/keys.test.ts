@@ -291,11 +291,14 @@ describe('keys', () => {
     expect((await get(t.admin, '/whoami')).status).toBe(200)
     expect((await get(owner, '/whoami')).status).toBe(200)
 
-    // An admin key that lasts (no expiry, or more than an hour) is "another admin": then everything is allowed.
-    const lasting = await makeKey(owner, ['admin'], { name: 'lasting admin', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+    // A rotation keeps the key's expiry: the owner key still does not expire.
+    expect(r.body.key.expiresAt).toBeNull()
+
+    // An admin key with no expiry is "another admin": then everything is allowed.
+    const standing = await makeKey(owner, ['admin'], { name: 'standing admin' })
     expect((await post(owner, `/keys/${t.adminId}/rotate`, { overlapSeconds: 0 })).status).toBe(200)
     expect((await get(owner, '/whoami')).status).toBe(401)
-    expect((await get(lasting.key, '/whoami')).status).toBe(200)
+    expect((await get(standing.key, '/whoami')).status).toBe(200)
 
     // A disabled or expired admin key is no admin to lose: it may be deleted even when no other admin key lasts the hour.
     const t2 = await newTenant()
@@ -303,6 +306,74 @@ describe('keys', () => {
     expect((await post(t2.admin, `/keys/${spare.id}/disable`)).status).toBe(200)
     await runInDurableObject(stubOf(t2.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() + 20 * 60_000, t2.tenant, t2.adminId))
     expect((await call(t2.admin, 'DELETE', `/keys/${spare.id}`, { confirmName: 'spare admin' })).status).toBe(200)
+  })
+
+  it('the last admin key with no expiry is kept, whatever expiring admin keys exist (D84, review d83-keys-r2 N-1, E2b and E2c)', async () => {
+    for (const [label, ms] of [['2 hours', 2 * 3_600_000], ['90 days', 90 * 86_400_000], ['1 year', 365 * 86_400_000]] as const) {
+      const t = await newTenant()
+      const expiring = await makeKey(t.admin, ['admin'], { name: `admin for ${label}`, expiresAt: new Date(Date.now() + ms).toISOString() })
+      // Neither key may leave the owner key's place empty: disable, delete and a short rotation are refused, by either key.
+      for (const by of [t.admin, expiring.key]) {
+        const d = await post(by, `/keys/${t.adminId}/disable`)
+        expect(d.status, `${label} ${d.text}`).toBe(409)
+        expect(d.body.code).toBe('last-admin-key')
+        expect(d.body.detail).toContain('with no expiry, and a tenant must keep one')
+        expect(d.body.fix).toContain('no expiry')
+        expect((await call(by, 'DELETE', `/keys/${t.adminId}`, { confirmName: 'first admin key' })).body.code).toBe('last-admin-key')
+        for (const overlapSeconds of [0, 3599]) {
+          const r = await post(by, `/keys/${t.adminId}/rotate`, { overlapSeconds })
+          expect(r.body.code, `${label} ${overlapSeconds}`).toBe('last-admin-key')
+          expect(r.body.field).toBe('overlapSeconds')
+        }
+      }
+      expect((await get(t.admin, '/whoami')).status).toBe(200)
+      // The expiring key itself may go: the standing one remains.
+      expect((await post(t.admin, `/keys/${expiring.id}/disable`)).status).toBe(200)
+      expect((await call(t.admin, 'DELETE', `/keys/${expiring.id}`, { confirmName: `admin for ${label}` })).status).toBe(200)
+    }
+
+    // E2b as the review ran it: had the delete gone through, the tenant would be locked out once the 2-hour key expired.
+    // With a second standing admin key the owner key may go, and that key keeps the tenant.
+    const t = await newTenant()
+    const two = await makeKey(t.admin, ['admin'], { name: 'two hours', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+    expect((await call(two.key, 'DELETE', `/keys/${t.adminId}`, { confirmName: 'first admin key' })).body.code).toBe('last-admin-key')
+    const standing = await makeKey(two.key, ['admin'], { name: 'standing' })
+    expect((await call(two.key, 'DELETE', `/keys/${t.adminId}`, { confirmName: 'first admin key' })).status).toBe(200)
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1000, t.tenant, two.id))
+    clearAuthCache()
+    expect((await get(standing.key, '/whoami')).status).toBe(200)
+    // ...and the standing key is now the one kept.
+    expect((await post(standing.key, `/keys/${standing.id}/disable`)).body.code).toBe('last-admin-key')
+
+    // A disabled standing admin key is no standing admin: it does not let the other one go.
+    // (A two-hour admin key is there too, so the hour rule would allow each of these: only the standing rule refuses.)
+    const t3 = await newTenant()
+    const off = await makeKey(t3.admin, ['admin'], { name: 'off admin' })
+    expect((await post(t3.admin, `/keys/${off.id}/disable`)).status).toBe(200)
+    await makeKey(t3.admin, ['admin'], { name: 'two-hour admin', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+    const del3 = await call(t3.admin, 'DELETE', `/keys/${t3.adminId}`, { confirmName: 'first admin key' })
+    expect(del3.body.code).toBe('last-admin-key')
+    expect(del3.body.detail).toContain('with no expiry')
+    // A standing key without the admin scope does not count either.
+    await makeKey(t3.admin, ['read', 'dashboards:write'], { name: 'standing reader' })
+    const rot3 = await post(t3.admin, `/keys/${t3.adminId}/rotate`, { overlapSeconds: 0 })
+    expect(rot3.body.code).toBe('last-admin-key')
+    expect(rot3.body.detail).toContain('with no expiry')
+
+    // A tenant with no standing admin key (from before this rule) keeps the hour rule: an admin key that lasts the hour counts.
+    const t4 = await newTenant()
+    await runInDurableObject(stubOf(t4.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() + 2 * 86_400_000, t4.tenant, t4.adminId))
+    await makeKey(t4.admin, ['admin'], { name: 'half an hour', expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() })
+    // A key that lasts but has no admin scope does not count either.
+    await makeKey(t4.admin, ['read', 'dashboards:apply'], { name: 'lasting reader' })
+    const short = await post(t4.admin, `/keys/${t4.adminId}/disable`)
+    expect(short.body.code).toBe('last-admin-key')
+    expect(short.body.detail).toContain('within the hour')
+    const day = await makeKey(t4.admin, ['admin'], { name: 'a day', expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    expect((await post(day.key, `/keys/${t4.adminId}/disable`)).status).toBe(200)
+    const last = await post(day.key, `/keys/${day.id}/disable`)
+    expect(last.body.code).toBe('last-admin-key')
+    expect(last.body.detail).toContain('within the hour')
   })
 
   it('rotating an expired key is refused; a disabled key rotates (its secret works once enabled)', async () => {
