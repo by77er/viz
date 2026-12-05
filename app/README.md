@@ -3547,14 +3547,16 @@ the mock), never on Cloudflare. The dispositions for the reviewer are in
 `../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
 ("Fourth design review").
 
-**State at hand-off (2026-12-05 01:50 UTC): written, not verified, not ready for the re-review.**
-Every fix below is in the tree, and the checks are written. Not done, because the machine lock was
-held by another builder's queue from 00:37 until the time-box ran out: the second speed session
-(the session rule's), the identity run, the mutants, the remade images and the e2e suites. One
-speed session (P) was taken on the build before `drawNow` and the warm-up; in it **D-B3 was not met**
-(the jump over 100 ms in 4 of 20 desktop and 7 of 20 phone runs, three times quicker than round 3)
-and M-B1's row was met. "Check that fails without it" below says what each check is written to
-catch; no mutant has shown it yet.
+**State at hand-off (2026-12-05 02:10 UTC): written, partly verified, not ready for the re-review.**
+Every fix below is in the tree, and the checks are written. tsc, the unit tests and the token check
+pass. Not done, because the machine lock was held by another builder's queue from 00:37 to 01:54 and
+the time-box then ran out: the session rule's second session (except the jump rows), the identity
+run, the mutants, the remade images, the build check and the e2e suites. Full session P (the
+build before `drawNow` and the warm-up): D-B3 not met (the jump over 100 ms in 4 of 20 desktop and 7
+of 20 phone runs, three times quicker than round 3), M-B1's row met. Jump rows of the final build
+(S2): by the paint, p75 59 ms desktop and 52 phone (4 of 20 desktop runs over 100, none on the
+phone); by the harness's posted task, p75 104 and 106. "Check that fails without it" below says what
+each check is written to catch; no mutant has shown it yet.
 
 ### What was changed
 
@@ -3647,6 +3649,25 @@ session of the final build was queued from 00:37 and never started, because the 
 held throughout by another builder's queue; it was cancelled at 01:49 when the time-box ran out.
 No row below is decided.
 
+**Session S2, jump rows only, on the final build** (2026-12-05 02:00 to 02:07 UTC, tree `f95d06e`,
+`drawNow` included, 1-minute load 1.09 to 2.28, no sample above 4; `e2e/measurements/rereview4/S2-jump-*`).
+The lock came free at 01:54. There was time only for the D-B3 rows, not the other four layouts
+or a third session at least 30 minutes later:
+
+| Row | Anchor p75 (median) | Final p75 (median), worst | Runs over 100 | Paired (p25 to p75) |
+|---|---|---|---|---|
+| Jump, desktop: `jumpPaint` | 338 (309) | 59 (51), worst 148 | 4 of 20 (103, 118, 120, 148) | -264 (-280 to -232), 20 of 20 quicker |
+| Jump, desktop: `jumpGap` | 326 (288) | 104 (91), worst 169 | 6 of 20 | -213 (-253 to -180), 20 of 20 quicker |
+| Jump, phone: `jumpPaint` | 201 (185) | 52 (34), worst 96 | **0 of 20** | -149 (-167 to -135), 20 of 20 quicker |
+| Jump, phone: `jumpGap` | 221 (192) | 106 (100), worst 215 | 11 of 20 | -94 (-141 to -63), 19 of 20 quicker |
+| Jump: `jumpAnsweredAfterPress` (desktop / phone) | 990 / 978 | 1101 / 1046 | | +92 / +58 |
+
+Against P, `drawNow` removed the phone's slow mode for the paint (7 of 20 over 100 to 0 of 20).
+By the paint (Element Timing), D-B3's 75th percentile is met on both layouts in this one session,
+with 4 of 20 desktop runs over; by the system harness's frame (`jumpGap`, which adds the answer tasks
+queued behind the frame) it is not met at the 75th percentile on either layout. **D-B3 is not
+decided:** one session, not two, and which definition of "the frame" decides is the reviewer's.
+
 p75 (median), 20 runs per build, alternating with the anchor (`3bed27a`); paired = this minus the
 anchor, median of the 20 pairs.
 
@@ -3672,10 +3693,9 @@ Reading it: in P the jump was three times quicker than the anchor but still over
 desktop runs and 7 of 20 phone runs (`jumpPaint`). The phone's slow runs were the ones where another
 panel's answer arrived between the jump and its frame and drew its chart first (bimodal: about 30 ms,
 or 100 to 124 ms). `drawNow` (an off-view chart waits for the jump's frame) was written for exactly
-those runs; a 10-run trial of it was not taken, and **whether it brings D-B3 under 100 ms is not
-known.** M-B1 met its row in P with every pair but one on the quicker side; the warm-up was added
+those runs; in S2 (above) the phone's paint had no run over 100 ms. M-B1 met its row in P with every pair but one on the quicker side; the warm-up was added
 after P (a 10-pair trial against the P build, `r4t-*`: `firstPaintNet` paired -21 ms, p25 -36 to
-p75 -14, 10 of 10 quicker, measured here), and the final build was not measured.
+p75 -14, 10 of 10 quicker, measured here), and the final build's monitors rows were not measured.
 
 ### Identity (nothing a person sees changes)
 
@@ -3759,8 +3779,8 @@ component can be reported.**
 - **Drawing charts as their answers arrive delays the jumped-to chart's answer** by about 90 ms
   after the press (`jumpAnsweredAfterPress`, session P: +95 desktop, +85 phone): the main thread
   is busy drawing the charts answered before it. No budget names this row; it is reported.
-- **To do before the re-review, in order:** a 10-run trial of the final build's jump (does
-  `drawNow` take D-B3 under 100 ms?), and if it does, two sessions of all six rows at least 30
+- **To do before the re-review, in order:** a second session of the final build's jump rows at least 30
+  minutes after S2 (and a third if it disagrees), then two sessions of all six rows at least 30
   minutes apart; the identity run against `v10`; the 19 mutants (12 dashboards, 7 monitors) on a scratch copy; the e2e suites
   (`app`, `errors`, `prod`, `dashboards`, `monitors`) and `npm run build`; the images. If D-B3 is
   still over after `drawNow`, the next lever the traces point at is the answer tasks queued
