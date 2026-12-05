@@ -16,10 +16,18 @@ import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
 import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
 import { TENANT_SCHEMA } from './schema'
+import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
 import { randomId } from './util'
 
 export interface TenantEnv extends OAuthEnv {
   CONFIG: KVNamespace
+  /**
+   * The maintenance queue (viz-ingest consumes it; contracts/maintenance.ts). After publishing a
+   * changed `retention:<tenant>`, control asks for the tenant's maintenance run, so the change is
+   * applied within minutes even for a tenant that sends nothing (D89). Absent: a retention change
+   * is applied by the tenant's next run, whatever causes it (before D89, always so).
+   */
+  MAINT_QUEUE?: Queue<MaintenanceRequest>
   CONTROL_CAPS?: string
   LIMIT_CEILINGS?: string
   DEFAULT_POOL?: string
@@ -42,6 +50,8 @@ export type Row = Record<string, SqlStorageValue>
 const SYSTEM: Actor = { subject: 'system', kind: 'system', name: null }
 /** How soon the alarm retries a KV publication that failed. */
 const OUTBOX_RETRY_MS = 30_000
+/** `tenant_meta` key: a maintenance request is owed for the retention record of this revision (D89; 0: none named). */
+const MAINT_OWED = 'maint.owed'
 
 /** Thrown inside the transaction to undo it and still return what would have happened. */
 class Rollback extends Error {
@@ -91,6 +101,8 @@ const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unk
 export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc, TenantOAuthRpc {
   /** Replaceable in tests to make KV fail. Never state. */
   kv: KVNamespace
+  /** Replaceable in tests to watch or fail the maintenance requests (D89). Never state. */
+  maint: Queue<MaintenanceRequest> | undefined
   caps: Caps
   /** The tenant this object belongs to, from SQLite; '' until it is provisioned. */
   tenant = ''
@@ -110,6 +122,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
   constructor(ctx: DurableObjectState, env: TenantEnv) {
     super(ctx, env)
     this.kv = env.CONFIG
+    this.maint = env.MAINT_QUEUE
     this.caps = capsFrom(env.CONTROL_CAPS)
     // Versioned storage: migrate, or refuse storage a newer release wrote (contracts/COMPATIBILITY.md §2).
     // Local SQLite only, so holding off other events for it is allowed (AGENTS.md).
@@ -242,17 +255,19 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     const d = this.one<{ m: number | null }>('SELECT MIN(purge_at) AS m FROM dashboards WHERE tenant = ? AND deleted_at IS NOT NULL', t)!.m
     if (d !== null) deadlines.push(d)
     const o = this.one<{ m: number | null }>('SELECT MIN(created_at) AS m FROM outbox WHERE tenant = ?', t)!.m
-    if (o !== null) deadlines.push(Date.now() + OUTBOX_RETRY_MS)
+    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + OUTBOX_RETRY_MS)
     deadlines.push(...oauthDeadlines(this, Date.now()))
     return deadlines.length ? this.ctx.storage.setAlarm(Math.min(...deadlines)) : this.ctx.storage.deleteAlarm()
   }
 
   /** Publish the outbox to KV in order. One drain at a time, so an older value never lands after a newer one. */
   private drain(): Promise<boolean> {
-    const next = this.draining.then(
-      () => this.drainOnce(),
-      () => this.drainOnce(),
-    )
+    const once = async () => {
+      const ok = await this.drainOnce()
+      await this.sendOwed() // whatever the drain did: a request owed earlier is not held back by KV either
+      return ok
+    }
+    const next = this.draining.then(once, once)
     this.draining = next
     return next
   }
@@ -272,8 +287,49 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       } catch {
         return false // the row stays; the alarm retries
       }
-      this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
+      // D89: a published retention record is owed a maintenance request, recorded in the same
+      // transaction that removes the row; `sendOwed` sends it on its own (review of D89, M-1).
+      this.ctx.storage.transactionSync(() => {
+        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)
+        this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
+      })
     }
+  }
+
+  /**
+   * D89: after a changed `retention:<tenant>` is in KV, the tenant's maintenance run is asked for, so
+   * the change is applied within minutes and not at the due date computed with the old policy.
+   * The request is owed in `tenant_meta` (`MAINT_OWED`: the highest record revision published) and
+   * sent apart from the outbox: a queue that is down holds back only itself, never a key's
+   * disable or revocation behind it in the drain (review of D89, M-1). The one alarm retries it.
+   */
+  private oweMaintenance(value: string | null): void {
+    let revision = 0
+    try {
+      const r = (JSON.parse(value ?? 'null') as { revision?: unknown } | null)?.revision
+      if (typeof r === 'number' && Number.isSafeInteger(r) && r > 0) revision = r
+    } catch {
+      // a record without a readable revision still asks for a run; it names none
+    }
+    const owed = this.one<{ v: string }>('SELECT v FROM tenant_meta WHERE tenant = ? AND k = ?', this.tenant, MAINT_OWED)
+    const before = owed ? Number(owed.v) || 0 : 0
+    this.run('INSERT INTO tenant_meta (tenant, k, v) VALUES (?, ?, ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v', this.tenant, MAINT_OWED, String(Math.max(before, revision)))
+  }
+
+  /** Send the owed maintenance request, if any; never throws (the alarm retries). Without the binding, nothing is owed for long: it is dropped, as before D89. */
+  private async sendOwed(): Promise<void> {
+    const owed = this.one<{ v: string }>('SELECT v FROM tenant_meta WHERE tenant = ? AND k = ?', this.tenant, MAINT_OWED)
+    if (!owed) return
+    if (this.maint) {
+      const revision = Number(owed.v) || 0
+      try {
+        await this.maint.send({ v: MAINTENANCE_REQUEST_VERSION, tenant: this.tenant, ...(revision > 0 ? { retentionRevision: revision } : {}) }, { delaySeconds: RETENTION_APPLY_DELAY_S })
+      } catch {
+        return
+      }
+    }
+    // Only what was sent: a revision owed meanwhile (a later change) stays owed.
+    this.run('DELETE FROM tenant_meta WHERE tenant = ? AND k = ? AND v = ?', this.tenant, MAINT_OWED, owed.v)
   }
 
   /** Idempotent and safe to run at any time: expire proposals, purge old deleted dashboards, republish. */

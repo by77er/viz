@@ -1596,7 +1596,14 @@ load 7–8; at 300,000 the capped runs, the range over two or three runs, load 5
   (by the delete grace, 1 h). Wired in `stack/` since 2026-11-19 and run on Cloudflare in
   Trial 3 (`deploy/README.md`): every maintenance run nudged (`notify` and `safeToDelete` the
   only calls the publisher saw), and its alarm committed both tables 2 minutes after the first
-  nudges, and again after each later round, with nobody calling `publish`.
+  nudges, and again after each later round, with nobody calling `publish`. S20
+  (`spikes/s20-retention/`, 2026-12-05, `snapshotWindowMs` 4 min, `deleteGraceMs` and
+  `orphanGraceMs` 3 min set through `configure`) ran the deletion gate to its end on Cloudflare for
+  all five tables: `safeToDelete` withheld expired files while a retained snapshot named them, and
+  released them once a later commit had expired that snapshot and the grace had passed; the janitor
+  then deleted them, and PyIceberg found every file a retained snapshot named still in R2 at each
+  step. A metadata object written on purpose under the logs table's metadata prefix was gone at the
+  next listing about 7 minutes later (the sweep's own log line was not captured).
 - **A stuck tenant costs a wake a minute.** A hole, a corrupt or unsupported segment, or an
   inconsistent change keeps the tenant pending and the alarm retrying every `retryMs`, not
   backed off: about 1,440 wakes and a few thousand R2 operations a day for as long as it lasts
