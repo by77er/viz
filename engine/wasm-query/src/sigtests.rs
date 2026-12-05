@@ -1337,11 +1337,13 @@ fn d81_an_extent_session_refuses_a_pass_left_out_or_taken_back_and_ends_on_an_er
     assert_eq!(add(s, 1, &t3), Err("limit max_decoded_bytes".into()));
     assert!(end(s).is_err_and(|m| m.contains("no extent session")));
     assert_eq!(traces::extent_sessions(), 0);
-    // At most 64 live: the oldest goes first.
-    let hs: Vec<u32> = (0..70).map(|_| new()).collect();
+    // At most 64 live: a 65th is refused, and none is dropped (review of D81 r2, N-2; it was the
+    // oldest that went first).
+    let hs: Vec<u32> = (0..64).map(|_| new()).collect();
+    assert!(run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(BOUND.0).i64(BOUND.1).u64(BIG).files(&[])).is_err_and(|m| m.contains("64 extent sessions are open")));
     assert_eq!(traces::extent_sessions(), 64);
-    assert!(add(hs[0], 1, &[]).is_err_and(|m| m.contains("no extent session")));
-    assert!(add(hs[69], 1, &[]).is_ok());
+    assert!(add(hs[0], 1, &[]).is_ok());
+    assert!(add(hs[63], 1, &[]).is_ok());
     for h in hs {
         run(traces::do_tq_extent_free, W::default().u32(h)).unwrap();
     }
@@ -1744,4 +1746,38 @@ fn abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy() {
     let values = |tag: &[u8]| String::from_utf8(run(traces::do_tq_tag_values, W::default().u8(2).item(tag).item(b"").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&[]).files(&tails)).unwrap()).unwrap();
     assert!(!values(b"span.only.first").contains("\"a\""), "{}", values(b"span.only.first"));
     assert!(values(b"span.only.second").contains("\"b\""));
+}
+
+/// Review of D81 r2, N-2: past 64 sessions of a kind a new one is refused, and no live one is
+/// dropped to make room (the dropped one's query failed 500 as a binding bug).
+#[test]
+fn r2_n2_a_65th_session_is_refused_and_no_live_one_is_dropped() {
+    let window = (T0 - 5 * MIN, T0 + 10 * MIN);
+    let extent = || run(traces::do_tq_extent_new, W::default().i64(window.0).i64(window.1).u8(0).i64(BOUND.0).i64(BOUND.1).u64(BIG).files(&[])).map(|b| u32::from_le_bytes(b[..4].try_into().unwrap()));
+    let hs: Vec<u32> = (0..64).map(|_| extent().unwrap()).collect();
+    assert!(extent().is_err_and(|m| m.contains("64 extent sessions are open")));
+    // Every one of the 64 still answers, the oldest included.
+    for &h in &hs {
+        run(traces::do_tq_extent_add, W::default().u32(h).u8(1).files(&[])).unwrap();
+    }
+    run(traces::do_tq_extent_free, W::default().u32(hs[0])).unwrap();
+    let h = extent().unwrap();
+    for h in hs[1..].iter().copied().chain([h]) {
+        run(traces::do_tq_extent_free, W::default().u32(h)).unwrap();
+    }
+    // Span sessions alike.
+    let spans = || {
+        let mut w = W::default().u8(1);
+        w.0.extend_from_slice(&span_head(1, BOUND, &[], 50, BUDGET, window, "{ } | rate()").0);
+        run(traces::do_tq_spans_new, w).map(|b| u32::from_le_bytes(b[..4].try_into().unwrap()))
+    };
+    let hs: Vec<u32> = (0..64).map(|_| spans().unwrap()).collect();
+    assert!(spans().is_err_and(|m| m.contains("64 span sessions are open")));
+    for &h in &hs {
+        run(traces::do_tq_spans_add, W::default().u32(h).files(&[])).unwrap();
+    }
+    for h in hs {
+        run(traces::do_tq_spans_free, W::default().u32(h)).unwrap();
+    }
+    assert_eq!(traces::span_sessions(), 0);
 }

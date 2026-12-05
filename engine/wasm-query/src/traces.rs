@@ -960,10 +960,15 @@ thread_local! {
     static EXTENTS: std::cell::RefCell<(u32, HashMap<u32, Extent>)> = std::cell::RefCell::new((0, HashMap::new()));
 }
 
-/// At most this many extent sessions live at once in an instance: past it, the oldest
-/// (lowest handle) is dropped, so a caller that never ends or frees its sessions cannot grow the
-/// module without bound (its session's next call is then refused as unknown).
+/// At most this many sessions of each kind (extent, span) live at once in an instance, so a caller
+/// that never ends or frees its sessions cannot grow the module without bound. A new one past it is
+/// refused, never made by dropping a live one (review of D81 r2, N-2: the dropped session's query
+/// failed as a binding bug); the binding refuses it first, retryably (`SessionsFull`).
 const MAX_EXTENTS: usize = 64;
+
+fn sessions_full(kind: &str) -> Fail {
+    Fail::Malformed(format!("{MAX_EXTENTS} {kind} sessions are open; end or free one first"))
+}
 
 /// `viz_q_tq_extent_new` (ABI 10): as `viz_q_tq_extent` without the `trace_index` files; the tail
 /// is read and run through pass 1. Returns `u32 handle`.
@@ -974,14 +979,12 @@ pub(crate) fn do_tq_extent_new(mut r: Req<'_>) -> Res<Vec<u8>> {
     let max = r.u64("max_bytes")?;
     let tails = r.files("tail batch")?;
     r.end()?;
+    if EXTENTS.with(|s| s.borrow().1.len()) >= MAX_EXTENTS {
+        return Err(sessions_full("extent"));
+    }
     let e = Extent::new(lo, hi, id, (blo, bhi), max, &tails)?;
     Ok(EXTENTS.with(|s| {
         let mut s = s.borrow_mut();
-        if s.1.len() >= MAX_EXTENTS {
-            if let Some(&oldest) = s.1.keys().min() {
-                s.1.remove(&oldest);
-            }
-        }
         s.0 = s.0.wrapping_add(1).max(1);
         let h = s.0;
         s.1.insert(h, e);
@@ -1070,14 +1073,12 @@ pub(crate) fn do_tq_spans_new(mut r: Req<'_>) -> Res<Vec<u8>> {
     };
     r.end()?;
     let sess = SpanSession { budget, op, by: Latest::new() };
+    if SPANS.with(|s| s.borrow().1.len()) >= MAX_EXTENTS {
+        return Err(sessions_full("span"));
+    }
     Ok(SPANS
         .with(|s| {
             let mut s = s.borrow_mut();
-            if s.1.len() >= MAX_EXTENTS {
-                if let Some(&oldest) = s.1.keys().min() {
-                    s.1.remove(&oldest);
-                }
-            }
             s.0 = s.0.wrapping_add(1).max(1);
             let h = s.0;
             s.1.insert(h, sess);

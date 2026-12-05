@@ -79,6 +79,21 @@ export class SessionLost extends QueryError {
   }
 }
 
+/**
+ * An engine session (ABI 10 extent, ABI 11 spans) was not opened: the instance already keeps
+ * `MAX_ENGINE_SESSIONS` of that kind, and none is dropped to make room (review of D81 r2, N-2).
+ * Nothing was answered; the query may be retried as it is (the caller answers 503).
+ */
+export class SessionsFull extends QueryError {
+  override name = 'SessionsFull'
+  constructor(what: string) {
+    super('internal', `engine: ${MAX_ENGINE_SESSIONS} ${what} sessions are open in this instance; retry the query`)
+  }
+}
+
+/** Sessions of each kind an engine instance keeps at once (`traces.rs` `MAX_EXTENTS`). */
+export const MAX_ENGINE_SESSIONS = 64
+
 /** The message prefix of `EngineLoadError` (it survives an RPC boundary as text). */
 export const ENGINE_LOAD_PREFIX = 'engine: the WebAssembly module did not load'
 
@@ -720,6 +735,12 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     }
     return s
   }
+  /** Sessions of a kind that live in the current instance (those of a replaced one are gone). */
+  const live = (m: Map<number, { w: Module; h: number }>): number => {
+    let n = 0
+    for (const s of m.values()) if (s.w === x) n++
+    return n
+  }
   /** Span sessions (ABI 11), as `extents`. */
   const spanSessions = new Map<number, { w: Module; h: number }>()
   let spanCount = 0
@@ -750,6 +771,7 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     // gone, and a new instance's session of the same engine number is another query's.
     tqExtentNew: (tailBatches, lo, hi, id, budget) => {
       const req = maxBytes(bound(traceId(new Request().i64(nanos('lo', lo)).i64(nanos('hi', hi)), id), budget), budget).files(tailBatches)
+      if (live(extents) >= MAX_ENGINE_SESSIONS) throw new SessionsFull('extent')
       const h = call('viz_q_tq_extent_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
       const handle = ++extentCount
       extents.set(handle, { w: x!, h })
@@ -790,6 +812,7 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
         spanBudget(req.u8(1), q.maxSpans, budget).u64(limit('maxSeries', q.maxSeries)).u64(limit('maxPoints', q.maxPoints)).u8(q.instant ? 1 : 0)
           .i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).i64(nanos('step', q.stepNs)).str(q.query)
       }
+      if (live(spanSessions) >= MAX_ENGINE_SESSIONS) throw new SessionsFull('span')
       const h = call('viz_q_tq_spans_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
       const handle = ++spanCount
       spanSessions.set(handle, { w: x!, h })
