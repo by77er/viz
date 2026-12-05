@@ -3865,7 +3865,7 @@ Dispositions for the reviewer: `../design-system/reviews/app-dashboards/PR.md` a
 | Finding | Change | Where | Checks |
 |---|---|---|---|
 | **D-M4** (major) the colour map depends on answer order | **The dashboard gives colours in page order** (option (b) of the review, "re-seed what nobody has seen"). The page tells the map its timeseries panels in page order (`setOrder`); a panel's slots are worked out only from the panels above it. A panel that answers before every timeseries panel above it has answered (or failed, or matched nothing) is drawn at once, under a provisional view name (`<view>~p`) with provisional colours, so its first paint waits for nothing. When the panels above have all answered, it is coloured again in page order, in a task of its own: not drawn yet, it takes the final map; drawn but never on screen (an IntersectionObserver marks a provisional chart once it has been in view), its chart is drawn again under its own view name with the final map (one chart per task, never between a scroll and the frame that shows it); seen, it keeps what it showed. Slots are now given when a panel's answer arrives (its render), not when its chart is first drawn, so a far panel's slots are known before it draws. In the normal order nothing is drawn twice; in the reversed order one hidden chart is drawn twice | `src/dashboards/colours.ts` (`setOrder`, `ready`, `seed`, `finish`, `provisionalName`), `PanelView.tsx` (`viewName`, the seed in `PanelView`, `ChartBody` follows `nameOf`), `DashboardsPage.tsx` (the order) | `colours.test.ts` (4 new: the same colours whichever of two panels answers first; a drawn, unseen panel drawn again under its own view and its listener told once; a seen panel keeps its colours; a failed panel above holds nothing); `dashboards.cjs` **`[D-M4]`**: two fresh tabs, the second with "CPU by pod"'s answer held 2.5 s (so "Memory by pod" below it answers first, checked), every timeseries panel's legend slots identical |
-| n-d5 a hue names different series in different panels | **The panel says so under its legend**: "2 colours here name other series elsewhere on this dashboard." (or "One colour here names …"), counted when the panel's colours are given (a coloured series whose slot the dashboard gave another identity, or whose identity has another slot there); recounted when a provisional panel is kept; kept in the tab with the map. Uses the system's `.vz-legend-note` | `colours.ts` (`othersOf`), `PanelView.tsx` | `dashboards.cjs` **`[n-d5]`** (Memory by pod says 2, matching the legend slots of CPU and Memory; CPU and the service panels say nothing); `colours.test.ts` (the count, and on a later load) |
+| n-d5 a hue names different series in different panels | **The panel says so under its legend**: "2 colours here name other series elsewhere on this dashboard." (or "One colour here names …"), counted when the panel's colours are given (a coloured series whose slot the dashboard gave another identity, or whose identity has another slot there); recounted when a provisional panel is kept; kept in the tab with the map. Uses the system's `.vz-legend-note`. The note is in the panel's place before its chart is drawn too (reserved, deferred), so a waiting chart keeps the place it will take (the `[speed]` check caught a 26 px growth before this, `8336a32`) | `colours.ts` (`othersOf`), `PanelView.tsx` (`ColourNote`) | `dashboards.cjs` **`[n-d5]`** (Memory by pod says 2, matching the legend slots of CPU and Memory; CPU and the service panels say nothing); `colours.test.ts` (the count, and on a later load) |
 | n-o8 the open menu lies 2 px into the hit areas beside it (coarse pointer) | **The system's Menu opens past a coarse control's hit area**: with a coarse pointer, `top` (or `bottom` when flipped) is the larger of 100% + space-1 and 50% + control-touch / 2, so the menu starts where the opener's 44 px reach ends (6 px below a 32 px button). The sheet below 640 px is unchanged | `design-system/src/components.css` (Menu placement) | `monitors.cjs` `[menu]` at 700, 1024 and 1500 px with touch: the menu overlaps neither Acknowledge's nor Silence…'s 44 px area; the token check (`check.mjs`: no literal values; 873 of 873 contrast and structure checks; the rendered audit, 0 failures) |
 | n-o7 a press landing in the warm-up task is untimed | **Timed, and recorded** (below): it is over the press row when it collides | `e2e/measure-monitors.cjs --warm-press` | |
 | The ruling's condition (a) | **The harness keeps the check**: each run marks the chart's plot labels apart from its legend cells and records the first, last and plot-only Element Timing entries and how many came before the jump; `jumpOneFrame` holds when all share one time, the plot's included, and none precedes the jump; the summary counts it per build, and a run that breaks it is printed `NOT ONE FRAME` | `e2e/measure-dashboards.cjs` (from the reviewer's `measure-rv5.cjs`) | 20 of 20 runs per build per layout, both sessions (below) |
@@ -3902,7 +3902,25 @@ paint), 20 alternating pairs each: the anchor (`3bed27a`, the round-3 build, as 
 frozen copy of this tree's build (the D-M4 build, with n-d5 and n-o8; built 05:52 UTC). Results:
 `e2e/measurements/rereview5/{T1,T2}-*`. p75 ms, the anchor's in brackets.
 
-T2_TABLE_HERE
+| Row (budget) | T1 (05:59 to 06:27) | T2 (06:57 to 07:17) | Paired, this minus anchor (T1 / T2) | Read by the session rule |
+|---|---|---|---|---|
+| jump desktop `jumpPaint` (100; decides D-B3) | **80** (288) | **58** (293) | -214 / -216 | met: both sessions agree |
+| jump phone `jumpPaint` (100) | **32** (200) | **46** (190) | -140 / -132 | met |
+| jump `jumpOneFrame` (the ruling's condition) | 20 of 20 per layout, both builds | 20 of 20 per layout, both builds | | holds in every run |
+| jump desktop / phone `jumpGap` (reported only) | 108 (271) / 104 (216) | 109 (278) / 108 (192) | -160 / -164; -85 / -85 | not the row (ruling) |
+| jump `jumpAnsweredAfterPress` desktop / phone (no budget) | 1060 (902) / 1022 (975) | 1019 (913) / 1015 (972) | +140 / +84; +32 / +29 | reported |
+| dashboards desktop `firstPaint` / `firstPaintNet` | 34 (36) / 74 (81) | 31 (35) / 70 (82) | -2 / -4; -6 / -6 | met |
+| dashboards desktop `paintWorstOn` (100) | 65 (43) | 51 (61) | +16 / +4: noise | met |
+| dashboards desktop `viewChange` / `rangeBusy` / `rangePaintWorstOn` | 70 / 48 / 47 | 63 / 48 / 46 | +4 / -2; 0 / 0; +4 / -1 | met |
+| dashboards desktop `paintWorstOnNet` (from `responseEnd`) | 257 (259) | 245 (245) | -5 / -12 | as in round 4: the open owner question |
+| dashboards phone `firstPaint` / `firstPaintNet` | 33 (34) / 80 (72) | 34 (37) / 74 (79) | -3 / -3; -5 / -6 | met |
+| dashboards phone `viewChange` / `rangeBusy` / `rangePaintWorstOn` | 76 / 56 / 26 | 79 / 56 / 24 | -1 / 0; -8 / -8; +3 / +4 | met |
+
+Load 0.72 to 2.01 over both sessions, never above the core count. **The rows D-M4 touches stay within
+budget under the session rule**, and `jumpPaint` is met in both layouts by two sessions that agree.
+T1 and T2 measured the build frozen at 05:52; the one change after it (the colour note's place kept
+while a chart waits, `8336a32`, after the `[speed]` check caught a 26 px growth) only adds the note's
+line to a waiting chart's reserved place, and was not measured in a session.
 
 ### Mutants (fifth review)
 
@@ -3914,13 +3932,25 @@ module cache of its own. Results: `e2e/measurements/mutants-dashboards-r5.txt`,
 |---|---|
 | [D-M4] every panel final when it answers (the order the answers arrive, round 4) | `colours.test.ts` (4), `[D-M4]` |
 | [D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours | `colours.test.ts` (2), `[D-M4]` |
-| [n-d5] the note never shown | `[n-d5]` |
+| [n-d5] the note never shown (first run, 06:1x, on `{others > 0 && (`; run again at 07:25 on the final code, `if (others <= 0) return null`, after the note moved into `ColourNote`: killed by the same check) | `[n-d5]` |
 | [n-d5] a seen provisional panel keeps the count it had before the panels above answered | `colours.test.ts` |
 | [n-o8] the Menu at 100% + space-1 with a coarse pointer (in the built `dist/viz.css` of the copy; the mutant runner now copies the design system's `dist` instead of linking it) | `[menu]` at 700 and 1024 px |
 
 ### Verification (fifth review)
 
-SUITES_HERE
+All measured here, each job under the machine lock, Cloudflare credentials removed, vitest with a
+module cache of its own per run.
+
+| What | When (UTC) | Result |
+|---|---|---|
+| `npx tsc --noEmit`, `npm test`, `npm run check:tokens` | 06:31, and 06:54 at `8336a32` | exit 0; 30 files, 271 tests; 0 literal values in 92 files |
+| `npm run build` | 06:35, and 06:52 at `8336a32` | built |
+| `e2e/app.cjs` | 06:35 | 156 of 156 |
+| `e2e/errors.cjs` | 06:37 | 14 of 14 |
+| `e2e/prod.cjs` | 06:43 | 23 of 23 |
+| `e2e/dashboards.cjs` | 06:45, then 06:50 at `8336a32` | 128 of 129, then **129 of 129**: the `[speed]` check caught the colour note growing a waiting chart's place (fixed in `8336a32`) |
+| `e2e/monitors.cjs` | 06:48 and 07:00, then 07:34 | 84 of 85 twice, then **85 of 85** (and 85 of 85 at 07:29 on the release branch, the same code): the failure was "the two markers … and the firing span" (`Firing since hh:mm`), with the span's label cut to "Firing": the mock fires its checkout incident at minute 40 of every third hour, and at 06:48 the span was six minutes wide, too narrow for its words. A check that depends on the time of day; no code of this round touches it |
+| `design-system/tools/check.mjs` on `components.css` | 05:30 | 0 literal values; 873 of 873 contrast and structure checks; the rendered audit, 0 failures |
 
 ### What is left, and known risks (fifth review)
 
@@ -3931,6 +3961,12 @@ SUITES_HERE
   below the fold, so in the reversed order it is drawn unseen and drawn again; at 400 px a person
   who scrolls to the pods within the first second can see "Memory by pod" before "CPU by pod" has
   answered. The note (n-d5) then counts the colours that differ.
+- **The monitors e2e check of the chart's markers depends on the time of day.** The mock fires its
+  checkout incident at minute 40 of every third hour UTC (00:40, 03:40, 06:40 …) and the alert fires
+  7 minutes later; for roughly the next half hour the firing span on the 3 h chart is too narrow for
+  "Firing since hh:mm" and the chart keeps "Firing", so the check fails (06:48 and 07:00 here) and
+  passes later in the window (85 of 85 at 07:29 and 07:34, the span then 42 and 47 minutes wide). Not this round's code; the check should take the
+  span's width into account or the mock's clock should be fixed.
 - **A panel waits for every timeseries panel above it, of any label group** (the review asked only
   for the same group). Stricter than needed: a pods panel below a slow services panel is drawn
   provisionally and coloured again, which the services' answer cannot change. Its cost is a redraw
@@ -3938,7 +3974,7 @@ SUITES_HERE
 - **The note counts at the panel's first colouring.** After "Colour the eight largest" in that
   panel, the note can be stale until the tab is closed.
 - **`jumpAnsweredAfterPress`** (no budget): the jumped-to chart's answer reaches the page 140 ms
-  (desktop) and 32 ms (phone) later than the anchor's, paired, in T1 (round 4: +64 to +109): the
+  (desktop) and 32 ms (phone) later than the anchor's, paired, in T1, and 84 and 29 ms in T2 (round 4: +64 to +109): the
   main thread draws the charts answered before it. Reported.
 - Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half, C1,
   C7; the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
