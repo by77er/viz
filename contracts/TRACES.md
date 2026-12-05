@@ -3,7 +3,7 @@
 Status (2026-11-19): **the file layout is settled and written; the write side is built
 (stage 2), and so is compaction of both tables (section "Compaction", below), and both tables
 are published as Iceberg tables (section "Iceberg publication", built 2026-11-19); the query
-path reads them behind `QUERY_SIGNALS`, which stays off (below).** `engine/storage`
+path reads them behind `QUERY_SIGNALS`, on in production from #21 (D91).** `engine/storage`
 (`src/spans.rs`) writes `spans` and `trace_index` files from span batches (`contracts/BATCH.md`,
 signal 2) exactly as below; `edge` decodes OTLP traces into those batches (behind
 `INGEST_SIGNALS`), the shards of `{pool}/traces` hold them, flush encodes each sealed segment
@@ -68,7 +68,7 @@ rules in `TABLES.md` apply unless this file says otherwise.
   across files the file of higher precedence wins (`contracts/BATCH.md`, signal 2, "Row key").
   Readers de-duplicate on it, as compaction does (section "Compaction", D68): the query path's
   engine lets the later of two rows with one key win (`contracts/engine.ts` `SignalEngine`; D62,
-  behind `QUERY_SIGNALS`, which stays off: see the status above).
+  behind `QUERY_SIGNALS`, on in production from #21, D91).
 
 ## `spans`
 
@@ -349,7 +349,7 @@ must be identical with pruning on and off; the engine's property tests check thi
 in-memory source, and any storage reader must be tested the same way. The query path's reader
 does not meet this yet: a trace whose fragments lie partly outside a search's window is answered
 from part of its spans with pruning on (design/reviews/signals-end-to-end.md M-1), and
-`QUERY_SIGNALS` stays off until it does.
+`QUERY_SIGNALS` stayed off until D81 answered trace by ID by membership; it is on in production from #21 (D91).
 
 ## Ingest batch
 

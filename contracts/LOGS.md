@@ -4,7 +4,7 @@
 written; flushing, the ledger, retention and compaction are built (stage 2), and compaction
 writes the token filter (§6: its place in the file settled 2026-11-19, its reader built in
 `engine/storage`); publishing as an Iceberg table is built (§9, 2026-11-19); the query path
-reads the table behind `QUERY_SIGNALS`, which stays off (below); using the filter in query is
+reads the table behind `QUERY_SIGNALS`, on in production from #21 (D91); using the filter in query is
 proposed.**
 `engine/storage` (`src/logs.rs`) writes `logs` files from log-record batches
 (`contracts/BATCH.md`, signal 3) exactly as below and reads them back; `edge` decodes OTLP
@@ -270,8 +270,7 @@ property tests check that pruning on and off gives byte-identical results.
 - The use of the token filter by a query (*proposed*). Flush, compaction (with the token
   filter's builder and reader), the ledger's `logs` table, retention by day and Iceberg
   publication (§9) are built; the query reader and its pruning by stream and time are built
-  behind `QUERY_SIGNALS` (D62), which stays off until the review's M-1 and M-2 are fixed (see the
-  status above).
+  behind `QUERY_SIGNALS` (D62), on in production from #21 (D91).
 - Retention and deletion by line filter (Loki's delete API) are not designed.
 - Promoted metadata columns (`l_…`) for frequently filtered keys, a per-tenant choice of
   OTLP stream labels (the list above is the default), Loki's service-name discovery (viz
