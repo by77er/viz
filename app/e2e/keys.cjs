@@ -120,7 +120,7 @@ async function main() {
       const names = await page.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
       check('the list: the mock\'s two keys and eight seeded, oldest first, this tab\'s key marked', names.length === 10 && names[0] === 'owner (this tab)' && names[1] === 'read key', names.join(' | '))
       const caption = await text(page, '[data-testid=keys-caption]')
-      check('the caption: how many, in what order, and where last use comes from (once; not in the lead)', /^10 keys in viz-mock, oldest first\. Last data use is what the data path reports, by the hour; use of this page and the rest of the control API is not reported\.$/.test(caption) && !/10/.test(await text(page, '[data-testid=keys-lead]')), caption)
+      check('the caption: how many, in what order, and where last use comes from (once; not in the lead)', /^10 keys in viz-mock, oldest first\. Last data use is what the data path reports, which it does hourly, so it can be up to an hour behind; use of this page and the rest of the control API is not reported\.$/.test(caption) && !/10/.test(await text(page, '[data-testid=keys-lead]')), caption)
       const owner = await rowOf(page, 'owner').textContent()
       check('each row: what it can do in words, the public part of the key, who made it and when, last data use, state', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
       const used = await page.$$eval('[data-testid=key-used]', (c) => c.map((x) => x.textContent.trim()))
@@ -131,7 +131,7 @@ async function main() {
       await menu(page, 'owner')
       const items = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
       const note = await text(page, '[data-testid=key-menu][data-open] [data-testid=key-last-admin]')
-      check('[last admin] its menu offers neither Disable nor Delete, and says why before any press', items.join(',') === 'Rotate…' && /this is the last admin key.*Make another admin key first/.test(note ?? ''), `${items.join(',')} / ${note}`)
+      check('[last admin] its menu offers neither Disable nor Delete, and says why before any press: the last admin key with no expiry (review d83-keys-r2, N-1)', items.join(',') === 'Rotate…' && /this is the last admin key with no expiry, and the tenant must keep one.*Make another admin key with no expiry first\./.test(note ?? ''), `${items.join(',')} / ${note}`)
       await page.keyboard.press('Escape')
       await menu(page, 'read key')
       const others = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
@@ -316,10 +316,25 @@ async function main() {
       // Discard: a key made and not wanted is deleted, and says so.
       const dw = watch(page)
       await make(page, 'not-wanted', ['read'])
+      // At the start of the action row, away from Done, and quiet: a slip never reaches it (design review r2, R2-M1).
+      const place = await page.evaluate(() => {
+        const ask = document.querySelector('[data-testid=secret-discard-ask]')
+        const done = document.querySelector('[data-testid=secret-done]')
+        return { first: ask?.parentElement?.firstElementChild === ask, tone: ask?.getAttribute('data-tone') ?? null, askRight: ask?.getBoundingClientRect().right ?? 0, doneLeft: done?.getBoundingClientRect().left ?? 0 }
+      })
+      check('[secret] "Delete this key…" is first in the action row, quiet, and well left of Done (design review r2, R2-M1)', place.first && place.tone === null && place.doneLeft - place.askRight > 100, JSON.stringify(place))
+      await page.click('[data-testid=secret-discard-ask]')
+      await page.waitForSelector('[data-testid=secret-discard-confirm]')
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'secret-discard-keep', null, { timeout: 2000 }).catch(() => {})
+      check('[secret] one press deletes nothing: it asks in place, "Delete “not-wanted”?", with Keep it focused', keyWrites(dw).every((r) => r.method !== 'DELETE') && /Delete “not-wanted”\?/.test(await text(page, '[data-testid=secret-discard-confirm]')) && (await focused(page)).testid === 'secret-discard-keep', JSON.stringify(await focused(page)))
+      await page.keyboard.press('Enter')
+      await page.waitForSelector('[data-testid=secret-discard-ask]')
+      check('[secret] Keep it goes back, nothing sent, the dialog still open', keyWrites(dw).every((r) => r.method !== 'DELETE') && (await page.isVisible('[data-testid=secret-dialog][open]')))
+      await page.click('[data-testid=secret-discard-ask]')
       await page.click('[data-testid=secret-discard]')
       await page.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
       const del = keyWrites(dw).find((r) => r.method === 'DELETE')
-      check('"Delete this key" deletes it (with its name as confirmation), it leaves the list, and the page says so', !!del && JSON.parse(del.body).confirmName === 'not-wanted' && (await rowOf(page, 'not-wanted').count()) === 0 && /^Deleted “not-wanted”/.test(await text(page, '[data-testid=keys-notice]')))
+      check('then Delete deletes it (with its name as confirmation), it leaves the list, and the page says so', !!del && JSON.parse(del.body).confirmName === 'not-wanted' && (await rowOf(page, 'not-wanted').count()) === 0 && /^Deleted “not-wanted”/.test(await text(page, '[data-testid=keys-notice]')))
       check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -372,7 +387,7 @@ async function main() {
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
       await noteOf(page, g2).waitFor()
       const notice = (await noteOf(page, g2).textContent()).trim()
-      check('[failed] a disable whose answer is lost: read again, the note under its row says it is still enabled, and nothing else changes', /^The answer was lost: The keys service did not answer\. The list read again shows “grafana 02” still enabled: nothing was changed\./.test(notice) && JSON.stringify(await rows(page)) === JSON.stringify(before), notice)
+      check('[failed] a disable whose answer is lost: read again, the note under its row says it is still enabled, and nothing else changes', /^The keys service did not answer\. The list read again at \d\d:\d\d shows “grafana 02” still enabled\./.test(notice) && JSON.stringify(await rows(page)) === JSON.stringify(before), notice)
       check('[focus] …and focus is on its Try again', (await focused(page)).text === 'Try again', JSON.stringify(await focused(page)))
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('grafana 02') && r.dataset.state === 'disabled'))
@@ -406,7 +421,7 @@ async function main() {
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
       await noteOf(page, g2).waitFor()
       const n1 = (await noteOf(page, g2).textContent()).trim()
-      check('[lost] a disable done but unanswered: never "nothing was changed"; the list read again shows it done', /^The answer was lost: .* The list read again shows it done\. Disabled by this tab/.test(n1) && !/Nothing was changed/i.test(n1) && (await rowOf(page, 'grafana 02').getAttribute('data-state')) === 'disabled', n1)
+      check('[lost] a disable done but unanswered: never "nothing was changed"; the list read again shows it done', /^(The answer was lost: [a-z].*|The keys service did not answer\.) The list read again at \d\d:\d\d shows it done\. Disabled by this tab/.test(n1) && !/: The /.test(n1) && !/Nothing was changed/i.test(n1) && (await rowOf(page, 'grafana 02').getAttribute('data-state')) === 'disabled', n1)
       // A create whose answer is lost: the key exists, its secret never arrived; its row says so.
       await hook('fail=lost&op=write&count=1')
       await page.click('[data-testid=new-key]')
@@ -418,6 +433,22 @@ async function main() {
       const lm = await idOf(page, 'lost-made')
       const n2 = (await noteOf(page, lm).textContent()).trim()
       check('[lost] a create done but unanswered: its row exists, and its note says the secret never arrived and what to do', /“lost-made” was made, but its secret never reached this page\. Rotate it to get a secret, or delete it\./.test(n2) && /Its secret was not confirmed saved/.test(await rowOf(page, 'lost-made').locator('[data-testid=key-state]').textContent()), n2)
+      // An admin key made with its answer lost does not stand in for this tab's admin key (review d83-keys-r2, N-4).
+      await menu(page, 'owner')
+      const freeBefore = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
+      await page.keyboard.press('Escape')
+      await hook('fail=lost&op=write&count=1')
+      await page.click('[data-testid=new-key]')
+      await page.fill('[data-testid=create-name]', 'lost-admin')
+      await page.check('[data-scope="admin"]')
+      await page.click('[data-testid=create-submit]')
+      await page.waitForSelector('[data-testid=create-dialog]', { state: 'detached' })
+      await rowOf(page, 'lost-admin').waitFor()
+      await menu(page, 'owner')
+      const guarded = await page.$$eval('[data-testid=key-menu][data-open] [role=menuitem]', (b) => b.map((x) => x.textContent))
+      const why = await text(page, '[data-testid=key-menu][data-open] [data-testid=key-last-admin]')
+      check('[lost] an admin key whose secret never reached the page is not counted: this tab\'s admin key keeps Rotate… only, and the menu says why (review d83-keys-r2, N-4)', freeBefore.join(',') === 'Rotate…' && guarded.join(',') === 'Rotate…' && /“lost-admin” does not count either: this page knows its secret never reached it/.test(why ?? ''), `${freeBefore.join(',')} → ${guarded.join(',')} / ${why}`)
+      await page.keyboard.press('Escape')
       // A delete whose answer is lost: it is gone; the page says it was deleted.
       await hook('fail=lost&op=write&count=1')
       await menu(page, 'lost-made')
@@ -433,7 +464,7 @@ async function main() {
       await page.fill('[data-testid=delete-confirm]', 'collector 01')
       await page.click('[data-testid=delete-submit]')
       await page.waitForSelector('[data-testid=delete-refused]')
-      check('[lost] a delete not done: the dialog says the list read again still has it', /The list read again still has “collector 01”: nothing was changed\./.test(await text(page, '[data-testid=delete-refused]')), await text(page, '[data-testid=delete-refused]'))
+      check('[lost] a delete not done: the dialog says the list read again still has it', /The list read again at \d\d:\d\d still has “collector 01”\.( |$)/.test(await text(page, '[data-testid=delete-refused]')), await text(page, '[data-testid=delete-refused]'))
       await ctx.close()
     }
 
@@ -499,6 +530,33 @@ async function main() {
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Actions for collector 01', null, { timeout: 3000 }).catch(() => {})
       check('[focus] the row is gone, the page says so, and focus is on the row before it (it was the last) (design review B2)', (await rowOf(page, 'grafana 02').count()) === 0 && /^Deleted “grafana 02” at \d\d:\d\d\.$/.test(await text(page, '[data-testid=keys-notice]')) && (await focused(page)).label === 'Actions for collector 01', JSON.stringify(await focused(page)))
       await ctx.close()
+      // A middle row and the first row that can be deleted, by mouse and by Enter: focus stays on the next row's "Actions…",
+      // sampled up to a second later (design review r2, B2: unkeyed row pairs were rebuilt, and focus fell to the navigation).
+      await hook('reset=1&seed=8')
+      {
+        const { ctx, page } = await open()
+        await ready(page)
+        const names = () => page.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.replace(/ \((this tab|an agent)\)$/, '').trim()))
+        for (const [name, how] of [['grafana 02', 'mouse'], ['read key', 'enter'], ['on-call phone 03', 'enter']]) {
+          const before = await names()
+          const i = before.indexOf(name)
+          const next = before[i + 1]
+          await menu(page, name)
+          await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
+          await page.waitForSelector('[data-testid=delete-dialog][open]')
+          await page.fill('[data-testid=delete-confirm]', name)
+          if (how === 'enter') await page.press('[data-testid=delete-confirm]', 'Enter')
+          else await page.click('[data-testid=delete-submit]')
+          await page.waitForSelector('[data-testid=delete-dialog]', { state: 'detached' })
+          const seen = []
+          for (const ms of [150, 250, 600]) {
+            await page.waitForTimeout(ms)
+            seen.push((await focused(page)).label)
+          }
+          check(`[focus] deleting row ${i + 1} of ${before.length} ("${name}", by ${how}): focus on the next row's Actions…, and stays there (design review r2, B2)`, i > 0 && i < before.length - 1 && seen.every((l) => l === `Actions for ${next}`), `${seen.join(' / ')} (want Actions for ${next})`)
+        }
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ a refused write in control's words: the last admin key
@@ -519,7 +577,8 @@ async function main() {
       await page.click('[data-testid=disable-own-submit]')
       await page.waitForSelector('[data-testid=disable-own-refused]')
       const words = await text(page, '[data-testid=disable-own-refused]')
-      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count. Create another admin key first, then retry. Nothing was changed.', words)
+      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the key "owner": it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had. Create another admin key with no expiry first, then retry. Nothing was changed.', words)
+      check('[failed] a retry would be refused the same way, so the dialog offers Cancel alone (design review r2, m-r2-3)', (await page.locator('[data-testid=disable-own-submit]').count()) === 0)
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('second admin') && r.dataset.state === 'disabled'), null, { timeout: 3000 }).catch(() => {})
       check('[failed] after the refusal the list is read again: behind the dialog "second admin" is shown disabled, as the refusal implies (design review M7)', (await rowOf(page, 'second admin').getAttribute('data-state')) === 'disabled' && JSON.stringify(await rows(page)) !== JSON.stringify(before))
       await page.keyboard.press('Escape')

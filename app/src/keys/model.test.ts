@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiKey } from '../api/keys'
 import { fixedZone } from '../lib/timeInput'
-import { ago, briefAdmins, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, listText, masked, mayManage, mayRotate, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
+import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
 
 const NOW = Date.UTC(2026, 11, 4, 14, 10)
 const UTC = fixedZone(0)
@@ -36,14 +36,32 @@ describe('the last admin key (control guardLastAdmin, D84)', () => {
     const a = key()
     expect(isLastAdmin(a, [a, key({ id: 'k_b', disabled: true })], NOW)).toBe(true)
     expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW - 1 })], NOW)).toBe(true)
-    // Within the hour it does not count (review d83-keys, m-3); after it, it does.
-    const brief = key({ id: 'k_b', expiresAt: NOW + 6 * 60_000 })
-    expect(isLastAdmin(a, [a, brief], NOW)).toBe(true)
-    expect(briefAdmins(a, [a, brief], NOW).map((k) => k.id)).toEqual(['k_b'])
-    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 3_600_001 })], NOW)).toBe(false)
-    expect(isLastAdmin(a, [a, key({ id: 'k_b', expiresAt: NOW + 3_600_000 })], NOW)).toBe(true)
+    // An admin key that expires never stands in for the last one with no expiry, however long it lasts (review d83-keys-r2, N-1).
+    for (const ms of [6 * 60_000, 2 * 3_600_000, 90 * 86_400_000, 365 * 86_400_000]) {
+      const b = key({ id: 'k_b', name: 'expiring admin', expiresAt: NOW + ms })
+      expect(lastAdminRule(a, [a, b], NOW), String(ms)).toBe('standing')
+      // ...and the expiring key itself may go.
+      expect(isLastAdmin(b, [a, b], NOW)).toBe(false)
+    }
+    expect(lastAdminWords(a, [a, key({ id: 'k_b', name: 'expiring admin', expiresAt: NOW + 3 * 3_600_000 })], NOW)).toMatch(/last admin key with no expiry.*“expiring admin” expires \(\d\d:\d\d\), so it does not count\./)
+    // A tenant with no standing admin key keeps the hour rule: within the hour it does not count (d83-keys, m-3); after it, it does.
+    const a2 = key({ expiresAt: NOW + 86_400_000 })
+    const brief = key({ id: 'k_b', name: 'brief', expiresAt: NOW + 6 * 60_000 })
+    expect(lastAdminRule(a2, [a2, brief], NOW)).toBe('usable')
+    expect(lastAdminWords(a2, [a2, brief], NOW)).toContain('“brief” expires within the hour, so it does not count.')
+    expect(isLastAdmin(a2, [a2, key({ id: 'k_b', expiresAt: NOW + 3_600_001 })], NOW)).toBe(false)
+    expect(isLastAdmin(a2, [a2, key({ id: 'k_b', expiresAt: NOW + 3_600_000 })], NOW)).toBe(true)
     expect(isLastAdmin(key({ disabled: true }), [key({ disabled: true })], NOW)).toBe(false)
     expect(isLastAdmin(key({ expiresAt: NOW - 1, expired: true }), [key({ expiresAt: NOW - 1, expired: true })], NOW)).toBe(false)
+  })
+  it('an admin key whose secret this page knows it never received does not count (review d83-keys-r2, N-4)', () => {
+    const a = key()
+    const lost = key({ id: 'k_lost', name: 'made, answer lost' })
+    expect(isLastAdmin(a, [a, lost], NOW)).toBe(false)
+    expect(isLastAdmin(a, [a, lost], NOW, ['k_lost'])).toBe(true)
+    expect(lastAdminWords(a, [a, lost], NOW, ['k_lost'])).toContain('“made, answer lost” does not count either: this page knows its secret never reached it or was not confirmed saved.')
+    // The unsaved key itself is still guarded by the other: the mark only stops it standing in for another.
+    expect(isLastAdmin(lost, [a, lost], NOW, ['k_lost'])).toBe(false)
   })
   it('rotation: a day by default; never "end it now" for a guarded key; not offered for an expired key', () => {
     expect(DEFAULT_OVERLAP).toBe('24h')

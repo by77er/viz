@@ -1,13 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker, useNavigate } from '@tanstack/react-router'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ControlApiError, PromApiError } from '../api/client'
 import { createKey, deleteKey, fieldOf, listKeys, refusedForSure, rotateKey, setKeyDisabled, type ApiKey, type Issued, type KeyList } from '../api/keys'
 import type { Identity } from '../api/types'
 import { useWaiting, WAIT } from '../explore/waiting'
 import { useSession } from '../shell/session'
 import './keys.css'
-import { briefAdmins, byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, listText, masked, mayManage, mayRotate, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
+import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, listText, masked, mayManage, mayRotate, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
 
 /**
  * Settings, Keys: the tenant's API keys, for a key with the admin scope (control's key routes).
@@ -111,6 +111,13 @@ interface RowNote {
 /** An error in the reader's words, with control's fix when it gave one. */
 const said = (e: Error) => `${e.message}${e instanceof ControlApiError && e.fix ? ` ${e.fix}` : ''}`
 const ensure = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`)
+/** A lost answer, said once: "The keys service did not answer." alone, or "The answer was lost: <what the client saw>." (design review r2, m-r2-7). */
+const lost = (e: Error) => {
+  const m = ensure(e.message)
+  return /did not answer/.test(m) ? m : `The answer was lost: ${m.charAt(0).toLowerCase()}${m.slice(1)}`
+}
+/** The time a list was read again: what it shows is true as of then, since a write whose answer was lost may still land (review d83-keys-r2, N-5). */
+const at = () => when(Date.now(), Date.now())
 
 function KeysManager({ identity }: { identity: Identity }) {
   const { client, connectionId, keyLabel, signIn, signOut: forget } = useSession()
@@ -250,7 +257,7 @@ function KeysManager({ identity }: { identity: Identity }) {
       tone: 'done',
       mark: disabled ? 'silenced' : 'ok',
       text: `${lead} ${disabled ? 'Disabled' : 'Enabled'} by this tab at ${when(Date.now(), Date.now())}.${disabled ? ' Anything using it is refused (a sender may get through for up to a minute while caches expire).' : ''}`,
-      action: isLastAdmin(k, keys, Date.now()) && !disabled ? undefined : { label: disabled ? 'Enable' : 'Disable', run: () => toggle({ ...k, disabled }, !disabled) },
+      action: isLastAdmin(k, keys, Date.now(), unsaved) && !disabled ? undefined : { label: disabled ? 'Enable' : 'Disable', run: () => toggle({ ...k, disabled }, !disabled) },
     })
     setKeyDisabled(client, k.id, disabled)
       .then(() => {
@@ -270,11 +277,11 @@ function KeysManager({ identity }: { identity: Identity }) {
         if (refusedForSure(e)) {
           setNote({ keyId: k.id, tone: 'failed', text: `Could not ${verb} “${k.name}”: ${ensure(said(e))} Nothing was changed.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         } else if (after && after.disabled === disabled) {
-          setNote(doneNote(`The answer was lost: ${ensure(e.message)} The list read again shows it done.`))
+          setNote(doneNote(`${lost(e)} The list read again at ${at()} shows it done.`))
         } else if (after) {
-          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} The list read again shows “${k.name}” still ${disabled ? 'enabled' : 'disabled'}: nothing was changed.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
+          setNote({ keyId: k.id, tone: 'unknown', text: `${lost(e)} The list read again at ${at()} shows “${k.name}” still ${disabled ? 'enabled' : 'disabled'}.`, action: { label: 'Try again', run: () => toggle(k, disabled) } })
         } else {
-          setNote({ keyId: k.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Ask again', run: () => toggle(k, disabled) } })
+          setNote({ keyId: k.id, tone: 'unknown', text: `${lost(e)} The list could not be read again, so whether “${k.name}” was ${verb}d is not known.`, action: { label: 'Ask again', run: () => toggle(k, disabled) } })
         }
         focusWhenDrawn('[data-testid=key-note-action]')
       })
@@ -372,7 +379,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                 </>
               )}{' '}
               {usage
-                ? `Last data use is what the data path reports, by the ${usage.resolution === '1h' ? 'hour' : usage.resolution || 'report'}; use of this page and the rest of the control API is not reported.`
+                ? `Last data use is what the data path reports${usage.resolution === '1h' ? ', which it does hourly, so it can be up to an hour behind' : ''}; use of this page and the rest of the control API is not reported.`
                 : 'The API does not say where last use comes from, so none is shown.'}
             </p>
             <div className="vz-table-wrap">
@@ -405,12 +412,15 @@ function KeysManager({ identity }: { identity: Identity }) {
                 <tbody>
                   {rows.map((k) => {
                     const st = stateWords(k, now)
-                    const last = isLastAdmin(k, keys, now)
+                    const last = isLastAdmin(k, keys, now, unsaved)
                     const own = thisTab(k)
                     const notSaved = unsaved.includes(k.id)
                     const rowNote = note?.keyId === k.id ? note : null
-                    return [
-                      <tr role="row" key={k.id} data-testid="key-row" data-key-id={k.id} data-state={st.state}>
+                    // One keyed fragment per key: unkeyed [row, note] pairs were matched by position, so deleting a
+                    // middle row rebuilt every row after it and dropped the focus just given to the next "Actions…" (design review r2, B2).
+                    return (
+                      <Fragment key={k.id}>
+                      <tr role="row" data-testid="key-row" data-key-id={k.id} data-state={st.state}>
                         <td role="cell" data-key="">
                           {/* One run of text: a folded row lays the key's cell out as a box, which would drop the space. */}
                           <span>
@@ -441,7 +451,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                             <span>
                               {st.words}
                               {last ? '. The last admin key' : ''}
-                              {notSaved ? '. Its secret was not confirmed saved' : ''}
+                              {notSaved ? '. Its secret was not confirmed saved: rotate it to get a new one' : ''}
                             </span>
                           </span>
                         </td>
@@ -449,7 +459,7 @@ function KeysManager({ identity }: { identity: Identity }) {
                           <RowMenu
                             k={k}
                             last={last}
-                            brief={last ? briefAdmins(k, keys, now) : []}
+                            why={last ? lastAdminWords(k, keys, now, unsaved) : ''}
                             rotatable={mayRotate(k, now)}
                             busy={busy === k.id}
                             onToggle={() => (own && !k.disabled ? open({ kind: 'disable-own', key: k }, actionsOf(k.id)) : toggle(k, !k.disabled))}
@@ -457,15 +467,16 @@ function KeysManager({ identity }: { identity: Identity }) {
                             onDelete={() => open({ kind: 'delete', key: k }, actionsOf(k.id))}
                           />
                         </td>
-                      </tr>,
-                      rowNote ? (
-                        <tr role="row" key={`${k.id}-note`} className="key-note-row" data-testid="key-note-row" data-key-id={k.id}>
+                      </tr>
+                      {rowNote ? (
+                        <tr role="row" className="key-note-row" data-testid="key-note-row" data-key-id={k.id}>
                           <td role="cell" colSpan={7} className="cell-wrap">
                             <RowNoteView note={rowNote} />
                           </td>
                         </tr>
-                      ) : null,
-                    ]
+                      ) : null}
+                      </Fragment>
+                    )
                   })}
                 </tbody>
               </table>
@@ -510,11 +521,11 @@ function KeysManager({ identity }: { identity: Identity }) {
             if (after) {
               // Made, but its secret never reached this page: say so on its row.
               markUnsaved(after.id, true)
-              setNote({ keyId: after.id, tone: 'unknown', text: `The answer was lost: ${ensure(e.message)} “${name}” was made, but its secret never reached this page. Rotate it to get a secret, or delete it.` })
+              setNote({ keyId: after.id, tone: 'unknown', text: `${lost(e)} “${name}” was made, but its secret never reached this page. Rotate it to get a secret, or delete it.` })
               close(actionsOf(after.id))
               return null
             }
-            return `The answer was lost: ${ensure(e.message)} The list read again has no key named “${name}”: nothing was made.`
+            return `${lost(e)} The list read again at ${at()} has no key named “${name}”.`
           }}
         />
       )}
@@ -527,11 +538,20 @@ function KeysManager({ identity }: { identity: Identity }) {
           offerSignIn={dialog.origin === 'create' && dialog.issued.key.scopes.includes('read') && !dialog.issued.key.scopes.includes('admin')}
           onDone={async (useInTab) => {
             const k = dialog.issued.key
+            if (dialog.own || useInTab) {
+              // Sign-in reads edge's record of the key, which can lag a new secret by a few seconds (review d83-keys-r2, N-6):
+              // a refusal is asked again for up to 10 s before it is said.
+              let r = await signIn(dialog.issued.secret)
+              for (let i = 0; !r.ok && r.status === 401 && i < 4; i++) {
+                await new Promise((res) => setTimeout(res, 2500))
+                r = await signIn(dialog.issued.secret)
+              }
+              if (!r.ok && r.status === 401) return `This tab could not switch to the new key yet: the API has not accepted it for 10 s, which can happen while a new key reaches every location. ${dialog.own ? 'The tab keeps the old secret, which works for the overlap. ' : ''}Keep the key saved, wait a minute and press Done again.`
+              if (!r.ok) return `This tab could not switch to the new key: ${ensure(r.message)}${dialog.own ? ' It keeps the old secret, which works for the overlap.' : ''}`
+            }
+            // Only now is the secret known to be in use or saved: the row's mark goes after the switch, not before it.
             markUnsaved(k.id, false)
             if (dialog.own || useInTab) {
-              // This tab now holds the new secret: whoami asks control, which knows it at once.
-              const r = await signIn(dialog.issued.secret)
-              if (!r.ok) return `This tab could not switch to the new key: ${ensure(r.message)}${dialog.own ? ' It keeps the old secret, which works for the overlap.' : ''}`
               if (useInTab) {
                 setDialog(null)
                 return null
@@ -562,7 +582,7 @@ function KeysManager({ identity }: { identity: Identity }) {
         <RotateDialog
           k={dialog.key}
           own={thisTab(dialog.key)}
-          last={isLastAdmin(dialog.key, keys, now)}
+          last={isLastAdmin(dialog.key, keys, now, unsaved)}
           now={now}
           onCancel={() => close()}
           onRotated={(issued) => {
@@ -578,12 +598,12 @@ function KeysManager({ identity }: { identity: Identity }) {
               setNote({
                 keyId: after.id,
                 tone: 'unknown',
-                text: `The answer was lost: ${ensure(e.message)} “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
+                text: `${lost(e)} “${after.name}” was rotated, but its new secret never reached this page. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'} Rotate it again to get a secret.`,
               })
               close()
               return null
             }
-            return after ? `The answer was lost: ${ensure(e.message)} The list read again shows the key not rotated: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was rotated is not known.`
+            return after ? `${lost(e)} The list read again at ${at()} shows the key not rotated.` : `${lost(e)} The list could not be read again, so whether the key was rotated is not known.`
           }}
           onRefused={() => reread()}
         />
@@ -609,7 +629,7 @@ function KeysManager({ identity }: { identity: Identity }) {
           onLost={async (e) => {
             const l = await fresh()
             if (l && !l.items.some((x) => x.id === dialog.key.id)) return 'gone'
-            return l ? `The answer was lost: ${ensure(e.message)} The list read again still has “${dialog.key.name}”: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was deleted is not known.`
+            return l ? `${lost(e)} The list read again at ${at()} still has “${dialog.key.name}”.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.`
           }}
           onRefused={() => reread()}
         />
@@ -626,7 +646,7 @@ function KeysManager({ identity }: { identity: Identity }) {
             const l = await fresh()
             const after = l?.items.find((x) => x.id === dialog.key.id)
             if (l && (!after || after.disabled)) return 'done'
-            return l ? `The answer was lost: ${ensure(e.message)} The list read again shows the key still enabled: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again with this tab's key, so whether it was disabled is not known. If the next request is refused, it was.`
+            return l ? `${lost(e)} The list read again at ${at()} shows the key still enabled.` : `${lost(e)} The list could not be read again with this tab's key, so whether it was disabled is not known. If the next request is refused, it was.`
           }}
           onRefused={() => reread()}
         />
@@ -720,7 +740,7 @@ function Modal({ labelledBy, locked, onDismiss, children, testid }: { labelledBy
  * right edge on the control's, flipped above when there is no room below; with a coarse pointer
  * on a narrow screen, the system's sheet.
  */
-function RowMenu({ k, last, brief, rotatable, busy, onToggle, onRotate, onDelete }: { k: ApiKey; last: boolean; brief: ApiKey[]; rotatable: boolean; busy: boolean; onToggle: () => void; onRotate: () => void; onDelete: () => void }) {
+function RowMenu({ k, last, why, rotatable, busy, onToggle, onRotate, onDelete }: { k: ApiKey; last: boolean; why: string; rotatable: boolean; busy: boolean; onToggle: () => void; onRotate: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLDivElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
@@ -831,8 +851,7 @@ function RowMenu({ k, last, brief, rotatable, busy, onToggle, onRotate, onDelete
           )}
           {last && (
             <p className="vz-menu-note" id={noteId} data-testid="key-last-admin">
-              Disable and Delete are not offered: this is the last admin key, and without it nobody could manage this tenant. Make another admin key first.
-              {brief.length ? ` ${brief.map((b) => `“${b.name}”`).join(' and ')} ${brief.length === 1 ? 'expires' : 'expire'} within the hour, so ${brief.length === 1 ? 'it does' : 'they do'} not count.` : ''}
+              {why}
             </p>
           )}
           {!rotatable && (
@@ -856,6 +875,8 @@ function Refusal({ text, testid }: { text: string; testid: string }) {
   )
 }
 const refusalText = (e: Error) => `${ensure(said(e))} Nothing was changed.`
+/** A refusal that a retry would only repeat until something else changes: the dialog then offers Cancel alone (design review r2, m-r2-3). */
+const lastingRefusal = (e: Error) => e instanceof PromApiError && e.errorType === 'last-admin-key'
 
 /** One line under a dialog's title: what the key can do, its last data use, and whether this tab holds it (design review M4). */
 function KeyFacts({ k, own, now }: { k: ApiKey; own: boolean; now: number }) {
@@ -1043,7 +1064,8 @@ function SecretDialog({
   const [saved, setSaved] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [doneError, setDoneError] = useState<string | null>(null)
-  const [discard, setDiscard] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null })
+  const [discard, setDiscard] = useState<{ busy: boolean; error: string | null; confirming: boolean }>({ busy: false, error: null, confirming: false })
+  const keepRef = useRef<HTMLButtonElement>(null)
   const id = useId()
   const valueRef = useRef<HTMLOutputElement>(null)
   const savedRef = useRef<HTMLInputElement>(null)
@@ -1136,28 +1158,47 @@ function SecretDialog({
       {discard.error && <Refusal text={discard.error} testid="secret-discard-refused" />}
       {doneError && <Refusal text={doneError} testid="secret-done-refused" />}
       <div className="vz-dialog-actions">
-        {origin === 'create' && (
-          <button
-            className="vz-button"
-            data-tone="red"
-            aria-busy={discard.busy || undefined}
-            onClick={() => {
-              if (discard.busy) return
-              setDiscard({ busy: true, error: null })
-              deleteKey(client, k.id, k.name)
-                .then(() => onDiscarded(k.id))
-                .catch(async (e: Error) => {
-                  if (refusedForSure(e)) return setDiscard({ busy: false, error: refusalText(e) })
-                  const l = await fresh()
-                  if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
-                  setDiscard({ busy: false, error: l ? `The answer was lost: ${ensure(e.message)} The key is still listed: nothing was changed.` : `The answer was lost: ${ensure(e.message)} The list could not be read again, so whether the key was deleted is not known.` })
-                })
-            }}
-            data-testid="secret-discard"
-          >
-            Delete this key
-          </button>
-        )}
+        {origin === 'create' &&
+          (discard.confirming ? (
+            // Confirmed in place, at the start of the row, away from Done: a slip never deletes (design review r2, R2-M1).
+            <div className="key-discard" role="group" aria-label={`Delete ${k.name}?`} data-testid="secret-discard-confirm">
+              <span className="vz-text">Delete “{k.name}”?</span>
+              <button ref={keepRef} className="vz-button" onClick={() => setDiscard({ busy: false, error: null, confirming: false })} data-testid="secret-discard-keep">
+                Keep it
+              </button>
+              <button
+                className="vz-button"
+                data-tone="red"
+                aria-busy={discard.busy || undefined}
+                onClick={() => {
+                  if (discard.busy) return
+                  setDiscard({ busy: true, error: null, confirming: true })
+                  deleteKey(client, k.id, k.name)
+                    .then(() => onDiscarded(k.id))
+                    .catch(async (e: Error) => {
+                      if (refusedForSure(e)) return setDiscard({ busy: false, error: refusalText(e), confirming: false })
+                      const l = await fresh()
+                      if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
+                      setDiscard({ busy: false, confirming: false, error: l ? `${lost(e)} The list read again at ${at()} still has it.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.` })
+                    })
+                }}
+                data-testid="secret-discard"
+              >
+                Delete
+              </button>
+            </div>
+          ) : (
+            <button
+              className="vz-button key-discard"
+              onClick={() => {
+                setDiscard({ busy: false, error: null, confirming: true })
+                requestAnimationFrame(() => keepRef.current?.focus())
+              }}
+              data-testid="secret-discard-ask"
+            >
+              Delete this key…
+            </button>
+          ))}
         {offerSignIn && (
           <button className="vz-button" disabled={!saved || finishing} onClick={() => finish(true)} data-testid="secret-use">
             Done, and use it in this tab
@@ -1254,6 +1295,7 @@ function DeleteDialog({ k, own, now, onCancel, onDeleted, onLost, onRefused }: {
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [final, setFinal] = useState(false)
   const id = useId()
   const matches = typed === k.name
   const submit = () => {
@@ -1267,6 +1309,7 @@ function DeleteDialog({ k, own, now, onCancel, onDeleted, onLost, onRefused }: {
         if (refusedForSure(e)) {
           onRefused()
           setError(refusalText(e))
+          setFinal(lastingRefusal(e))
         } else {
           const text = await onLost(e)
           if (text === 'gone') return onDeleted()
@@ -1307,9 +1350,11 @@ function DeleteDialog({ k, own, now, onCancel, onDeleted, onLost, onRefused }: {
         <button className="vz-button" data-quiet="" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
-        <button className="vz-button" data-tone="red" type="submit" form={`${id}-f`} disabled={!matches} aria-busy={busy || undefined} data-testid="delete-submit">
-          Delete key
-        </button>
+        {!final && (
+          <button className="vz-button" data-tone="red" type="submit" form={`${id}-f`} disabled={!matches} aria-busy={busy || undefined} data-testid="delete-submit">
+            Delete key
+          </button>
+        )}
       </div>
     </Modal>
   )
@@ -1319,6 +1364,7 @@ function DisableOwnDialog({ k, onCancel, onDisabled, onLost, onRefused }: { k: A
   const { client } = useSession()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [final, setFinal] = useState(false)
   const id = useId()
   return (
     <Modal labelledBy={`${id}-t`} locked={busy} onDismiss={onCancel} testid="disable-own-dialog">
@@ -1333,6 +1379,7 @@ function DisableOwnDialog({ k, onCancel, onDisabled, onLost, onRefused }: { k: A
         <button className="vz-button" data-quiet="" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
+        {!final && (
         <button
           className="vz-button"
           data-tone="red"
@@ -1346,6 +1393,7 @@ function DisableOwnDialog({ k, onCancel, onDisabled, onLost, onRefused }: { k: A
                 if (refusedForSure(e)) {
                   onRefused()
                   setError(refusalText(e))
+                  setFinal(lastingRefusal(e))
                 } else {
                   const text = await onLost(e)
                   if (text === 'done') return onDisabled()
@@ -1358,6 +1406,7 @@ function DisableOwnDialog({ k, onCancel, onDisabled, onLost, onRefused }: { k: A
         >
           Disable key
         </button>
+        )}
       </div>
     </Modal>
   )

@@ -30,3 +30,9 @@
 
 /* A dialog's actions stay in view while its form scrolls (design review m10). */
 .vz-dialog > .key-dialog-actions { position: sticky; bottom: calc(-1 * var(--space-6)); margin-bottom: calc(-1 * var(--space-6)); padding-block: var(--space-3) var(--space-6); background: var(--raised); }
+
+/* The secret dialog's delete: at the start of the action row, away from Done, and confirmed in place (design review r2, R2-M1). */
+.vz-dialog-actions > .key-discard { margin-inline-end: auto; }
+.key-discard[role="group"] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* A note under a row is not a row of its own to point at: it never takes the row hover (design review r2, m-r2-5). */
+.key-table tbody tr.key-note-row:hover td, .key-table[data-fold] tbody tr.key-note-row:hover { background: transparent; }

@@ -260,10 +260,12 @@ navigation, the palette and Help do not name them ("Released in this version").
 Settings manages the tenant's API keys for a key with the `admin` scope, on control's key routes
 (`../control/README.md`, "Keys (screen 8)"). It is a chunk of its own (`src/keys/`), loaded when
 Settings opens; `serve.json` is unchanged (no new document path), so the serving fingerprint the stage
-vouched for holds (below). Design review: **rejected on 2026-12-04**
-(`../design-system/reviews/app-keys/review.md`), fixed and re-imaged since (its "Dispositions");
-**re-review not yet done**. The security review of D83 (`../design/reviews/d83-keys.md`) rejected it
-too; its dispositions are at its end. The images and what they show are in
+vouched for holds (below). Design review: rejected on 2026-12-04
+(`../design-system/reviews/app-keys/review.md`), and rejected narrowly in round 2
+(`review-r2.md`: B2 still open for a middle row, and the new R2-M1). Both are fixed in round 3 and
+re-imaged (its "Dispositions"); **the round-3 re-review is not yet done**. The security review of D83
+rejected it twice (`../design/reviews/d83-keys.md`, `d83-keys-r2.md`: N-1 and N-2); each has its
+dispositions at its end. The images and what they show are in
 `../design-system/reviews/app-keys/PR.md`.
 
 The person: whoever administers a tenant, often the person who just deployed it (D83: the key
@@ -310,7 +312,9 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
   - masked as `viz_••••` and its last four characters; Reveal / Hide; Copy key ("Copied"; if the
     browser refuses, "Reveal and select it");
   - the warning, and "I have saved the key"; Done stays disabled until it is ticked;
-  - "Delete this key" (red) for a key just made.
+  - "Delete this key…" for a key just made: quiet, first in the action row, away from Done, and
+    confirmed in place ("Delete “ingest-eu”?", Keep it focused, a red Delete); one press sends
+    nothing (design review r2, R2-M1).
 
   The dialog cannot be lost by accident (review d83-keys M-1, design review M2):
   - Escape is refused at the key. Any close the browser makes without a key (a back gesture) is
@@ -329,18 +333,21 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 - **What a failed write says** (review d83-keys m-1, design review M5 and M7). After any failure the
   list is read again, and the note under the row says what is true:
   - **Refused** (4xx): control's words, "Nothing was changed.", Try again.
-  - **Answer lost** (a network error, a timeout, the gateway's 502 or any 5xx): "The answer was
-    lost", then what the reread shows. Either it was done, or it is still as it was, or (with no
-    list) not known, with "Ask again". "Nothing was changed" is never said of a write that may have
-    committed.
+  - **Answer lost** (a network error, a timeout, the gateway's 502 or any 5xx): "The keys service
+    did not answer." or "The answer was lost: …", then what the reread shows *and when it was read*
+    ("The list read again at 15:00 shows …"): done, still as it was, or (with no list) not known, with
+    "Ask again". "Nothing was changed" is never said of a write that may have committed, since it may
+    still land after the reread (review d83-keys-r2, N-5).
   - **Key gone**: if the key has disappeared, that is said above the list.
 - **Rotate…**: how long to keep the old secret working (1 h, 24 h, 7 days, or "No: end it now"),
   defaulting to 24 h, with until when both secrets work. That time is capped at the key's own expiry,
   and a minute's cache is mentioned.
   - **No "end it now" for the last admin key or this tab's key** (D84). Where it is offered and
     chosen, the button reads "Rotate and end the old secret", in red.
-  - **This tab's own key**: Done switches the tab to the new secret; if that fails, it says so, and
-    the old secret keeps working for the overlap.
+  - **This tab's own key**: Done switches the tab to the new secret, asking again on a refusal for up
+    to 10 s (a new secret can take a moment to reach every location; N-6), and only then clears the
+    key's unsaved mark; if it still fails, it says so as a delay, and the old secret keeps working
+    for the overlap.
   - **A disabled key**: the dialog says its new secret works once it is enabled.
   - Done says the rotation under the row.
 - **Delete…**: what the key can do and its last data use, then a field labelled with the key's name
@@ -348,11 +355,14 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
   does nothing until then; what is sent as `confirmName` is what was typed. Deleting this tab's key
   signs the tab out. Afterwards the deletion is said above the list, and focus goes to the next row's
   "Actions…".
-- **The last admin key** (D84: enabled, unexpired, and no other admin key that is enabled and lasts
-  another hour):
+- **The last admin key** (D84, as control's rule: the tenant's last enabled admin key with no expiry;
+  in a tenant without one, its last usable admin key unless another lasts the hour):
   - its state says "The last admin key", and its menu offers Rotate… only, with why Disable and
     Delete are not offered, before any press;
-  - an admin key that ends within the hour is named there as not counting;
+  - the admin keys that do not count are named there: those that expire (with when), and those this
+    tab knows never delivered their secret or were not confirmed saved (review d83-keys-r2, N-4: the
+    page is stricter than control here);
+  - after a `last-admin-key` refusal the dialog offers Cancel alone (design review r2, m-r2-3);
   - if control refuses (409 `last-admin-key`, the page's list out of date), the dialog says so in
     control's words, and the list is read again behind it.
 - **Waiting**: nothing under 400 ms. Then "Asking the API for this tenant's keys." and the measured
@@ -380,6 +390,18 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
+Round 3, after both second reviews (2026-12-05 UTC, same machine and rules):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, own module cache) | 28 files, **269** tests pass |
+| `npx tsc --noEmit` | passes |
+| `node ../design-system/tools/check.mjs app/src/keys` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 5 file(s)` |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **114 of 114** (new: deleting rows 4, 2 and 3 with focus sampled for a second; the secret dialog's delete confirmed in place; an unsaved admin key not counted; Cancel alone after a lasting refusal; the texts as of a time) |
+| `node e2e/monitors.cjs`, from a scratch copy with the dated check widened to any month (this branch does not have the dev branch's fix; its `monitors.cjs` has diverged too far to run here) | **69 of 70**. The date check passes. The failure is "the two markers … and the firing span": the chart dropped "since 06:42" from "Firing" where it met the "Above" marker, which depends on the hour of the run. Monitors are untouched here. |
+| `app.cjs`, `errors.cjs`, `dashboards.cjs`, `prod.cjs`, `contract.cjs`, `real.cjs` | **not rerun in round 3**: nothing they cover changed except the mock's key ids in fixed mode, which only the images use; round 2's results stand below |
+
 Round 2, after both reviews, all on 2026-12-05 UTC, on this branch, in this shared machine's scratch
 worktree (4 cores). Every suite, the contract and real-stack runs, the mutants and the speed runs ran
 under the machine lock, one job at a time, each vitest run with a module cache of its own.
@@ -404,6 +426,27 @@ The real stack read the engines' WebAssembly built in the main checkout on 2026-
 `VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
 outside the tree. It takes the lock for each build and each check and releases it between them, and
 gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
+
+Round 3 (2026-12-05, after the second reviews): **13 of 13 killed**, on fresh copies, each check
+under the machine lock. These are the 7 new mutants for this round's fixes, and the 6 whose pattern
+or checked words changed. The other 21 of round 2's mutants were not rerun: the code they break did
+not change, and the checks that killed them only gained checks.
+
+| Mutant | Property | Result |
+|---|---|---|
+| `refused-said-done` | A refused write is said refused, not done | **killed** by e2e:failed |
+| `lost-said-unchanged` | "Nothing was changed" never said when the write may have committed | **killed** by unit:src/api/keys.test.ts, e2e:lost |
+| `no-reread-after-failure` | A failed write reads the list again, so the row and the note agree | **killed** by e2e:failed,refused |
+| `refusal-not-in-control-words` | A refused write said in control's words | **killed** by e2e:refused |
+| `last-admin-offered` | The last admin key cannot be removed, said before the press | **killed** by unit:src/keys/model.test.ts, e2e:list |
+| `focus-lost-after-delete` | Focus moves to a neighbouring row after a delete | **killed** by e2e:delete,keyboard |
+| `unkeyed-row-pairs` | Focus survives deleting a middle row (rows keyed per key, design r2 B2) | **killed** by e2e:delete |
+| `secret-delete-one-press` | "Delete this key" in the secret dialog is confirmed in place (design r2 R2-M1) | **killed** by e2e:create |
+| `expiring-admin-counts` | An admin key that expires never stands in for the last one with no expiry (N-1) | **killed** by unit:src/keys/model.test.ts |
+| `unsaved-admin-counts` | An admin key whose secret never reached the page does not count (N-4) | **killed** by unit:src/keys/model.test.ts, e2e:lost |
+| `unsaved-not-passed` | The page passes its unsaved keys to the rule (N-4) | **killed** by e2e:lost |
+| `refusal-retry-offered` | A refusal a retry would repeat offers Cancel alone (design r2 m-r2-3) | **killed** by e2e:refused |
+| `reread-said-certain` | A list read again is said as of its time, not as certain (N-5) | **killed** by e2e:failed |
 
 Round 2 (2026-12-05): **27 of 27 killed**, each on the current code. Before the round-2 test fixes, the first runs left two alive (`refused-said-done`, `no-reread-after-failure`), as described below.
 
@@ -532,6 +575,12 @@ control since D75, which failed twelve dashboards cases); both fixed in the mock
   page cannot clear a clipboard.
 - Revocation reaches edge within about a minute (control/README.md, "How long a revoked key keeps
   working"); the delete dialog says "up to a minute".
+- The unsaved marks that keep an admin key from counting as another admin (N-4) live in one tab. Another
+  tab, another person, or this tab after it closes counts that key as control does.
+- Two rotations of one key within the first one's overlap shorten the first new secret to the second's
+  overlap (review d83-keys-r2, N-7, not changed); the row's note names only this tab's rotation.
+- Switching the tab to its own rotated key asks again for 10 s on a refusal; a longer lag is said as a
+  delay, and is not measured (the mock has no KV lag).
 
 ## The second design review: fixes (2026-11-27)
 

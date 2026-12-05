@@ -72,12 +72,18 @@ export interface MockKey {
 }
 
 const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-/** A fixed sequence of bytes (the `fixed` hook): sha256 of a counter. */
-function sequence(): (n: number) => Buffer {
+/**
+ * Fixed bytes (the `fixed` hook): sha256 of what is being minted (a key's name and how many times it
+ * was minted) and a counter, so a key made or rotated in one image has the same public part in every
+ * image, and two different keys never share one (design review r2, m-r2-4).
+ */
+function sequence(): (n: number, label?: string) => Buffer {
   let i = 0
-  return (n) => {
+  const per = new Map<string, number>()
+  return (n, label) => {
     const out: Buffer[] = []
-    for (let got = 0; got < n; got += 32) out.push(createHash('sha256').update(`viz-mock-keys-${i++}`).digest())
+    const base = label === undefined ? `viz-mock-keys-${i++}` : `viz-mock-keys-${label}-${per.set(label, (per.get(label) ?? 0) + 1).get(label)}`
+    for (let got = 0, j = 0; got < n; got += 32, j++) out.push(createHash('sha256').update(`${base}-${j}`).digest())
     return Buffer.concat(out).subarray(0, n)
   }
 }
@@ -109,9 +115,9 @@ export interface SeedKey {
 export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: SeedKey[]; now?: () => number }) {
   const keys = new Map<string, MockKey>()
   let fixedAt: number | null = null
-  let bytes: ((n: number) => Buffer) | null = null
+  let bytes: ((n: number, label?: string) => Buffer) | null = null
   const now = () => fixedAt ?? clock()
-  const randomId = (n: number): string => [...(bytes ? bytes(n) : randomBytes(n))].map((b) => B62[b % 62]).join('')
+  const randomId = (n: number, label?: string): string => [...(bytes ? bytes(n, label) : randomBytes(n))].map((b) => B62[b % 62]).join('')
   let failure: { kind: string; op: string; left: number } = { kind: '', op: '', left: 0 }
   let delayMs = 0
   const FIRST: Actor = { subject: 'key:k_mockfirstadminkey000000', kind: 'key', name: 'first admin key' }
@@ -177,22 +183,36 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     return body as Record<string, unknown>
   }
 
-  /** D84: a usable admin key (admin, enabled, not expired), and whether another admin key lasts another hour. */
+  /** D84, as control/src/ops-keys.ts lastAdminRule: the last standing admin key (no expiry), or, failing one, the last usable admin key that lasts the hour. */
   const usableAdmin = (k: MockKey) => k.scopes.includes('admin') && !k.disabled && (k.expiresAt === null || k.expiresAt > now())
+  const standingAdmin = (k: MockKey) => k.scopes.includes('admin') && !k.disabled && k.expiresAt === null
   const lasting = (k: MockKey) => [...keys.values()].some((o) => o.id !== k.id && !o.disabled && (o.expiresAt === null || o.expiresAt > now() + ADMIN_MARGIN_MS) && o.scopes.includes('admin'))
+  const rule = (k: MockKey): 'standing' | 'usable' | null => {
+    if (standingAdmin(k) && ![...keys.values()].some((o) => o.id !== k.id && standingAdmin(o))) return 'standing'
+    if (usableAdmin(k) && !lasting(k)) return 'usable'
+    return null
+  }
+  const WHY = {
+    standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had.',
+    usable: 'it is the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.',
+  } as const
+  const FIX = { standing: 'Create another admin key with no expiry first, then retry.', usable: 'Create another admin key first, then retry.' } as const
   function guardLastAdmin(k: MockKey, verb: string): void {
-    if (!usableAdmin(k) || lasting(k)) return
-    throw new Refusal(problem(409, 'last-admin-key', 'Conflict', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`, 'Create another admin key first, then retry.'))
+    const r = rule(k)
+    if (!r) return
+    throw new Refusal(problem(409, 'last-admin-key', 'Conflict', `Cannot ${verb} the key "${k.name}": ${WHY[r]}`, FIX[r]))
   }
   function guardLastAdminRotation(k: MockKey, overlap: number): void {
-    if (overlap >= LAST_ADMIN_MIN_OVERLAP_S || !usableAdmin(k) || lasting(k)) return
+    if (overlap >= LAST_ADMIN_MIN_OVERLAP_S) return
+    const r = rule(k)
+    if (!r) return
     throw new Refusal(
       problem(
         409,
         'last-admin-key',
         'Conflict',
-        `Cannot rotate the last enabled key with the admin scope with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`,
-        `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or create another admin key first.`,
+        `Cannot rotate the key "${k.name}" with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: ${WHY[r]} If the new secret were lost, that would happen at once.`,
+        `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or ${FIX[r].charAt(0).toLowerCase()}${FIX[r].slice(1)}`,
         { field: 'overlapSeconds' },
       ),
     )
@@ -248,9 +268,9 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     }
     if ([...keys.values()].some((k) => k.name === name)) throw new Refusal(problem(409, 'name-taken', 'Conflict', `A key named "${name}" already exists.`, 'Choose another name, or delete the existing key first.'))
     if (keys.size >= MAX_KEYS) throw new Refusal(problem(409, 'too-many-keys', 'Conflict', `This tenant already has ${MAX_KEYS} keys, the most it may have.`, 'Delete keys that are no longer used.'))
-    const keyId = randomId(16)
-    const token = `viz_${keyId}_${randomId(40)}`
-    const k: MockKey = { id: `k_${randomId(22)}`, name, kind, scopes, keyId, secrets: [{ keyId, token, validUntil: null }], createdAt: now(), createdBy: actor, expiresAt, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null }
+    const keyId = randomId(16, `${name}/key`)
+    const token = `viz_${keyId}_${randomId(40, `${name}/secret`)}`
+    const k: MockKey = { id: `k_${randomId(22, `${name}/id`)}`, name, kind, scopes, keyId, secrets: [{ keyId, token, validUntil: null }], createdAt: now(), createdBy: actor, expiresAt, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null }
     const dryRun = b.dryRun === true
     if (!dryRun) keys.set(k.id, k)
     return ok(201, { key: view(k), secret: dryRun ? null : token, shownOnce: true, ...(dryRun ? { dryRun: true } : { kv: 'published' }) })
@@ -286,8 +306,8 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     }
     guardLastAdminRotation(k, overlap)
     const t = now()
-    const keyId = randomId(16)
-    const token = `viz_${keyId}_${randomId(40)}`
+    const keyId = randomId(16, `${k.name}/key`)
+    const token = `viz_${keyId}_${randomId(40, `${k.name}/secret`)}`
     if (b.dryRun === true) return ok(200, { key: view(k), secret: null, shownOnce: true, overlapSeconds: overlap, dryRun: true })
     const kept = k.secrets.filter((s) => s.validUntil === null || s.validUntil > t)
     k.secrets = overlap === 0 ? [] : kept.map((s) => (s.validUntil === null ? { ...s, validUntil: t + overlap * 1000 } : s))

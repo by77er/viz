@@ -33,29 +33,60 @@ export function isThisTab(k: ApiKey, keyLabel: string, identity: Identity | null
   return !!identity && identity.subject === `key:${k.id}`
 }
 
-/** How long another admin key must last to count as "an admin remains" (control's ADMIN_MARGIN_MS, D84). */
+/** How long another admin key must last to count as "an admin remains" when the tenant has no standing admin key (control's ADMIN_MARGIN_MS, D84). */
 export const ADMIN_MARGIN_MS = 3_600_000
-/** The shortest overlap control allows when rotating the last usable admin key (LAST_ADMIN_MIN_OVERLAP_S, D84). */
+/** The shortest overlap control allows when rotating the key the last-admin rule protects (LAST_ADMIN_MIN_OVERLAP_S, D84). */
 export const LAST_ADMIN_MIN_OVERLAP_S = 3600
 
 /** A usable admin key: admin, enabled, not expired. Only its loss can lock the tenant out. */
 const usableAdmin = (k: ApiKey, nowMs: number) => k.scopes.includes(ADMIN) && !k.disabled && !k.expired && (k.expiresAt === null || k.expiresAt > nowMs)
-/** Another admin key counts only when it is enabled and lasts at least another hour (D84). */
+/** A standing admin key: admin, enabled, with no expiry. The tenant keeps one (D84; review d83-keys-r2, N-1). */
+const standingAdmin = (k: ApiKey) => k.scopes.includes(ADMIN) && !k.disabled && !k.expired && k.expiresAt === null
+/** When the tenant has no standing admin key: another admin key counts only when it is enabled and lasts at least another hour. */
 const lastingAdmin = (k: ApiKey, nowMs: number) => k.scopes.includes(ADMIN) && !k.disabled && (k.expiresAt === null || k.expiresAt > nowMs + ADMIN_MARGIN_MS)
 
 /**
- * The key control guards as the last usable admin key (D84): it is a usable admin key, and no other
- * enabled admin key lasts another hour. control refuses to disable or delete it, and to rotate it
- * with an overlap under an hour.
+ * Which last-admin rule guards `k`, as control's lastAdminRule (D84):
+ * - `standing`: the tenant's last standing admin key. Every other admin key expires.
+ * - `usable`: the tenant has no standing admin key, and `k` is its last usable admin key that another
+ *   lasting one does not back.
+ * Admin keys in `unsaved` are not counted: this page knows their secret never reached it, or was never
+ * confirmed saved (review d83-keys-r2, N-4). control cannot know that, so here the page is stricter than control.
  */
-export function isLastAdmin(k: ApiKey, all: readonly ApiKey[], nowMs: number): boolean {
-  if (!usableAdmin(k, nowMs)) return false
-  return !all.some((o) => o.id !== k.id && lastingAdmin(o, nowMs))
+export function lastAdminRule(k: ApiKey, all: readonly ApiKey[], nowMs: number, unsaved: readonly string[] = []): 'standing' | 'usable' | null {
+  const others = all.filter((o) => o.id !== k.id && !unsaved.includes(o.id))
+  if (standingAdmin(k) && !others.some(standingAdmin)) return 'standing'
+  if (usableAdmin(k, nowMs) && !others.some((o) => lastingAdmin(o, nowMs))) return 'usable'
+  return null
 }
 
-/** The other admin keys that keep this one from being the last, all of which expire within the hour: worth saying (review d83-keys, m-3). */
-export function briefAdmins(k: ApiKey, all: readonly ApiKey[], nowMs: number): ApiKey[] {
-  return all.filter((o) => o.id !== k.id && usableAdmin(o, nowMs) && !lastingAdmin(o, nowMs))
+/** Whether `k` is guarded: Disable and Delete are not offered, and Rotate… has no "end it now". */
+export function isLastAdmin(k: ApiKey, all: readonly ApiKey[], nowMs: number, unsaved: readonly string[] = []): boolean {
+  return lastAdminRule(k, all, nowMs, unsaved) !== null
+}
+
+/**
+ * Why `k` is guarded, in words, for its menu: said before any press (review d83-keys-r2, N-1, N-4).
+ * Names the admin keys that do not count and why.
+ */
+export function lastAdminWords(k: ApiKey, all: readonly ApiKey[], nowMs: number, unsaved: readonly string[] = [], zone: Zone = LOCAL): string {
+  const rule = lastAdminRule(k, all, nowMs, unsaved)
+  if (!rule) return ''
+  const quote = (ks: readonly ApiKey[]) => ks.map((o) => `“${o.name}”`).join(' and ')
+  const parts: string[] = []
+  const others = all.filter((o) => o.id !== k.id && usableAdmin(o, nowMs))
+  if (rule === 'standing') {
+    parts.push('Disable and Delete are not offered: this is the last admin key with no expiry, and the tenant must keep one: admin keys that expire would leave nobody able to manage it once they had. Make another admin key with no expiry first.')
+    const expiring = others.filter((o) => o.expiresAt !== null && !unsaved.includes(o.id))
+    if (expiring.length) parts.push(`${quote(expiring)} ${expiring.length === 1 ? 'expires' : 'expire'} (${expiring.map((o) => when(o.expiresAt!, nowMs, zone)).join(', ')}), so ${expiring.length === 1 ? 'it does' : 'they do'} not count.`)
+  } else {
+    parts.push('Disable and Delete are not offered: this is the last admin key, and without it nobody could manage this tenant. Make another admin key first.')
+    const brief = others.filter((o) => !lastingAdmin(o, nowMs) && !unsaved.includes(o.id))
+    if (brief.length) parts.push(`${quote(brief)} ${brief.length === 1 ? 'expires' : 'expire'} within the hour, so ${brief.length === 1 ? 'it does' : 'they do'} not count.`)
+  }
+  const lost = others.filter((o) => unsaved.includes(o.id))
+  if (lost.length) parts.push(`${quote(lost)} ${lost.length === 1 ? 'does' : 'do'} not count either: this page knows ${lost.length === 1 ? 'its secret' : 'their secrets'} never reached it or ${lost.length === 1 ? 'was' : 'were'} not confirmed saved.`)
+  return parts.join(' ')
 }
 
 /** Whether Rotate… is offered: not for an expired key, whose new secret would be refused (control: key-expired). */
@@ -161,7 +192,8 @@ export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number,
   for (const k of keys) {
     const st = stateWords(k, nowMs, zone).words
     const can = k.scopes.map((x) => `${scopeWords(x).toLowerCase()} (${x})`).join(', ')
-    const last = isLastAdmin(k, keys, nowMs) ? ' It is the last admin key, so it cannot be disabled or deleted, and rotates only with an overlap of an hour or more.' : ''
+    const rule = lastAdminRule(k, keys, nowMs)
+    const last = rule ? ` It is the last admin key${rule === 'standing' ? ' with no expiry' : ''}, so it cannot be disabled or deleted, and rotates only with an overlap of an hour or more.` : ''
     lines.push(
       `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}. Last data use: ${usedWords(k, nowMs, zone).toLowerCase()}.${last}`,
     )

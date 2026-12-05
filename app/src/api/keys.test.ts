@@ -49,7 +49,7 @@ describe('control\'s key routes, through the app\'s client', () => {
     const owner = (await listKeys(client)).items.find((k) => k.name === 'owner')!
     const last = await setKeyDisabled(client, owner.id, true).catch((x) => x)
     expect(last).toMatchObject({ status: 409, errorType: 'last-admin-key' })
-    expect((last as ControlApiError).fix).toBe('Create another admin key first, then retry.')
+    expect((last as ControlApiError).fix).toBe('Create another admin key with no expiry first, then retry.')
     const reader = (await listKeys(client)).items.find((k) => k.name === 'read key')!
     const wrong = await deleteKey(client, reader.id, 'read ke').catch((x) => x)
     expect(fieldOf(wrong)).toBe('confirmName')
