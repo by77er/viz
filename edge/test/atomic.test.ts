@@ -327,3 +327,41 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     }
   })
 })
+
+describe('D77 with D82: a shard that gives up recorded payloads for a request still stores nothing of it on a 429', () => {
+  it('one shard has room only once its recorded payloads are given up, the other is full: 429, no batch and no grant left on either; with room, stored once', async () => {
+    const t = await tenant(2)
+    const spans = signalPool(t.map, 'traces')
+    const s0 = shardStub(spans, 0)
+    const s1 = shardStub(spans, 1)
+    await s0.configure({ retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    // Shard 0 holds a recorded segment of an earlier request, kept for queries: all its room.
+    expect((await postSignal('/v1/traces', t.key, traces(servicesOn(spans, t.tenant, 0, 3), 20), 'application/x-protobuf')).status).toBe(200)
+    const seg = (await s0.seal(t.tenant))!
+    expect(await s0.recorded(t.tenant, seg.incarnation, seg.seqHi)).toMatchObject({ status: 'ok' })
+    const d = (await s0.describe(t.tenant))!
+    expect(d.retainedBytes).toBe(d.bufferedBytes)
+    await s0.configure({ tenantMaxBytes: d.bufferedBytes })
+    await s1.configure({ tenantMaxBytes: 1 })
+    // Smaller than what shard 0 retains, so it fits there once that is given up, and only then.
+    const body = traces([...servicesOn(spans, t.tenant, 0, 3), ...servicesOn(spans, t.tenant, 1, 3)], 10, 200, 1)
+    const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
+    expect(res.status).toBe(429)
+    for (const s of [s0, s1]) expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0 })
+    expect((await s0.describe(t.tenant))!.nextSeq).toBe(d.nextSeq)
+    expect((await s1.describe(t.tenant))?.nextSeq ?? 1).toBe(1)
+    // Once shard 1 has room, the request is stored whole, once; shard 0 gave up the recorded segment for it.
+    await s1.configure({ tenantMaxBytes: 64 << 20 })
+    clearCaches()
+    expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(200)
+    expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(200)
+    expect(await s0.stats()).toMatchObject({ reclaimedBytes: d.bufferedBytes })
+    const after = (await s0.describe(t.tenant))!
+    expect(after.discardedThrough).toBe(seg.seqHi)
+    const tail = await s0.tailRead(t.tenant, after.incarnation, after.discardedThrough)
+    expect(tail.status).toBe('ok')
+    expect((tail as { batches: unknown[] }).batches.length).toBe(after.nextSeq - d.nextSeq)
+    expect(after.nextSeq).toBeGreaterThan(d.nextSeq)
+    expect((await s1.describe(t.tenant))!.nextSeq).toBe(2)
+  })
+})

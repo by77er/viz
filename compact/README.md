@@ -12,6 +12,7 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
+| `test/budget.test.ts` | 8 tests: the CPU price (bytes and rows), inputs chosen under it, budgets of a step and a run, a conflict charged (D82 and its review) |
 
 Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for tests.
 
@@ -117,7 +118,11 @@ the metric behaviour only: the span and log tables are left as they are.
 
 - **`spans` never cross an hour.** A spans unit carries its hour partition (`Unit.hour`, from the
   key's `hour=HH/`). An open hour's bucket is that hour; a closed day's candidates are grouped by
-  hour, so a closed day's spans become one level-2 file per hour. The output key is
+  hour, so a closed day's spans go to level 2 per hour. At the rows price (D82 as reviewed) two
+  level-1 spans files rarely fit one 8 s step, so a closed day mostly lifts one file per step and
+  an hour keeps several level-2 files: a lift re-encodes a file to change its level, measured at
+  about half its price, and consolidates nothing (whether it is worth its CPU and writes is open:
+  the re-check of D82, N-4). The output key is
   `…/day=D/hour=HH/L{1|2}-hHH-{inputs16}-{hash8}.parquet` (`compactedKey` takes the hour for
   `spans` at both levels and refuses a spans key without it).
 - **`trace_index` and `logs`** merge per day as metrics do (`L1-hHH` for an open hour's bucket,
@@ -130,6 +135,56 @@ the metric behaviour only: the span and log tables are left as they are.
   table and day, a metric output's under the two metric tables of its day, each directly (no
   deeper `/`). A janitor of the release before reads such an output as `unknown_inputs` and keeps
   it (never deletes it): safe, and why no version changed.
+
+## Merges priced in CPU before they start (D82, 2026-11-28)
+
+S10 measured on Cloudflare maintenance runs of 8 merges at 21.0 and 28.4 s of CPU, and a closed-day
+run killed at the 30 s limit (`spikes/s10-signals-trial/README.md`). A Worker cannot read its own CPU
+(its clock stands still while code runs), so a merge is priced before it starts, as the ruler prices
+a warm-up (D51):
+
+- `modelledCpuMs(kind, bytes)` = `STEP_CPU_MS` (100) + MiB of input × `CPU_MS_PER_MIB[kind]`: metric
+  200, spans 700, trace_index 350, logs 700 (MODELLED for Cloudflare: the larger of 2.5 × this
+  machine's WASM merge in workerd, measured by `flush/test/profile.prof.ts`: spans 204–264,
+  trace_index 100–112, logs 62–83 ms per MiB, and S10's worst merge, at least 640 ms per MiB).
+- Since the review of D82 (M-3, 2026-12-05): the price is the larger of that and thousands of input
+  rows × `CPU_MS_PER_KROW[kind]`: spans 65, trace_index 12, metric and logs 0 (not priced by rows: not
+  measured). MODELLED from S18's second stage run, measured on Cloudflare per invocation: open-day
+  spans merges 46–61 ms per thousand rows (up to 1.22 times the bytes price: spans hold about 14,200
+  rows a MiB), closed-day 28–32; trace_index up to 11.6. A unit's rows are its first file's (a metric
+  pair's samples file).
+- `CompactPolicy.maxStepCpuMs` (8,000): `grow` adds an input only while the group's price fits, as
+  well as `maxInputBytes`; a file that alone is over it is left as it is (so a level-1 spans file
+  written at the bytes price above about 120,000 rows is not lifted to level 2 on a closed day; only
+  stages hold such files). For spans and logs the cap binds first: logs, by bytes, about 11 MiB a
+  step instead of 16; spans, by rows, about 121,000 rows a step ((8,000 − 100) / 65), about 8.6 MiB
+  at S18's 14,200 rows a MiB.
+- `StepOptions.cpuBudgetMs`: a step whose chosen merge costs more answers `budget` (nothing read or
+  written). `compactTenant` passes what is left of its `cpuBudgetMs` to each step and stops with
+  `more` at the first `budget`; `CompactRun.modelledCpuMs` is what its merges were priced at, a
+  conflict's or an error's included. `JobSummary.modelledCpuMs` is every merge's price.
+  `StepOptions.charge` is called with a merge's price as it starts (after the budget check, before
+  any read), so a caller's budget is spent even if the run then throws (the review's m-1).
+- The `Compact` RPC (`src/index.ts`) starts at most `RPC_CPU_BUDGET_MS` (15,000) a call (the
+  review's n-2; not bound in production; no test calls the RPC, `tsc` only).
+- Without a budget (the Workflow, direct callers) nothing changes. The stack shares
+  `MAINT_CPU_BUDGET_MS` (15,000) among the tenants of one maintenance batch (`stack/README.md`).
+
+**On Cloudflare** (S18, `spikes/s18-signals-write/README.md`, the bytes price): first run (2026-11-28),
+136 maintenance invocations sampled, none killed; CPU p50 6.1 s, max 15.7 s; actual over modelled
+0.45–0.59 for most merging invocations, up to 1.05 for a few. Second run (2026-12-05, a closed day):
+60 merging invocations sampled, analytics 129 queue invocations with 0 errors; open day max 14.3 s,
+actual over modelled up to 1.22 (what the rows term now covers); the closed day's level-2 merges max
+7.4 s, at most 0.68 of the price. The rows price has not run on Cloudflare: the measured single
+merges come to 0.43–0.93 of it.
+
+**Verified** (local workerd): `test/budget.test.ts`, 8 tests: the price by table, and by rows where
+rows cost more (inputs grown under the larger price); a merge that ends `conflict` after its work is
+charged, to the run and through `charge` (X4); inputs chosen to fit
+the cap by the table's price (and the byte budget binding first for metrics), directly and through a
+log step; a file over the cap left alone; a step over its budget reads and writes nothing; a run merges while the next merge fits, stops
+with `more`, and the next run finishes with the same result; no budget, as before. Mutants: "Mutants of
+D82", below.
 
 ## The index fragment of an output (2026-11-19)
 
@@ -202,13 +257,15 @@ settles it is a merge run in a deployed Worker (`design/VERIFICATION.md` §4).
   that is the engine's encoding; not done here.
 - **Rewriting the inputs record of an adopted object.** An object written before D30 has
   none; a step that adopts it does not add one (it would need an unconditional overwrite).
-- Not run on Cloudflare.
+- Measuring a merge's CPU (impossible in a Worker): it is modelled (D82).
+- Run on Cloudflare since: S10 (both levels), S18 (open-hour merges under the D82 budget, and a closed
+  day in its second run, both at the bytes price). The rows price has not run on Cloudflare.
 
 ## How it was verified
 
 ```
 (cd ../engine/wasm && ./build.sh)
-npm ci && npx vitest run --maxWorkers=2    # 35 tests in workerd, 4 files
+npm ci && npx vitest run --maxWorkers=2    # 43 tests in workerd, 5 files (2026-12-05)
 npx tsc --noEmit                           # clean
 ```
 
@@ -285,6 +342,42 @@ the old one).
 The engine's mutants (rows lost, the earlier input winning, a token filter missing tokens, …) are
 in `engine/storage/README.md`.
 
+## Mutants of the re-check of D82
+
+(2026-12-05, `swrite-mutants2.py` on a copy of the tree in the scratch area, never in the checkout;
+each mutant against the test files named, with a module cache of its own, made fresh for the run; the
+unmutated files passed first): **1 of 1 killed**, the re-checker's survivor Y8 (with it a metric merge never calls
+`charge`, so a maintenance batch would deduct nothing for metric merges: S10's kill).
+
+| Mutant | Killed by |
+|---|---|
+| Y8 a metric merge never calls `charge` (against `test/budget.test.ts` and `test/compact.test.ts`) | `test/compact.test.ts` "a metric merge is charged through `charge` as it starts, the price the run reports" |
+
+## Mutants of the review of D82
+
+(2026-12-05, `swrite-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each
+mutant against the test file named, with a module cache of its own, made fresh for the run; the
+unmutated file passed first): **3 of 3 killed** against `test/budget.test.ts` (8 tests). X4 is the review's
+(m-7), which survived there.
+
+| Mutant | Killed by (`test/budget.test.ts`) |
+|---|---|
+| X4 a run charges only merges that ended `merged` | "X4 (review of D82): a merge that ends `conflict` after doing its work is charged…" |
+| P1 merges priced by bytes only (rows ignored) | "prices spans and trace_index by rows where rows cost more than bytes (review of D82, M-3)" |
+| P2 a group grows by bytes only (rows ignored in `grow`) | the same (two 3 MiB files of 50,000 rows fit a step, three do not) |
+
+## Mutants of D82
+
+(2026-12-04, `d82-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each mutant against the test files named, with a module cache of its own; the unmutated files passed first): **5 of 5 killed**, after one test was added for a survivor.
+
+| Mutant | Killed by |
+|---|---|
+| C1 a merge's inputs ignore the CPU cap | `test/budget.test.ts` "chooses a merge's inputs to fit the step's CPU cap…", "a log step chooses its inputs by the logs price…" |
+| C2 the signal step ignores the budget | "a step whose merge costs more than the budget reads and writes nothing…", "a run merges while the next merge fits…" |
+| C3 a run does not subtract what it spent | "a run merges while the next merge fits…" |
+| C4 a signal step's inputs priced as metric | **survived** the first run (`budget.test.ts` and `signals.test.ts`, 15 tests: the price test called `chooseJob` directly, never through the step). Killed by the test added for it, "a log step chooses its inputs by the logs price, not the metric one" (a cap under any four log files at the logs price, over eight at the metric price) |
+| M1 (stack) a maintenance batch's budget not shared | `stack/test/budget.test.ts` "gives each run what the runs before it left…" |
+
 ## Contract issues
 
 None open. The signal merge's interface, which D68's change declared next to the binding, is
@@ -302,6 +395,13 @@ an independent reader. A reader refuses a record whose `v` it does not know by k
 object (§3.2).
 
 ## Known risks
+
+- **Logs merges are priced by bytes only and unmeasured since D82** (700 ms/MiB; S10's worst logs
+  merge, 10.2 s, was at least 640 ms/MiB). S18's closed day had no logs. A logs closed day should run
+  on a stage before logs are enabled in production (the re-check of D82, N-3).
+- **The spans rows price has thin margins**: 65 ms per thousand rows against a measured 61 (trace_index
+  12 against 11.6), from one stage, one generator, 43 invocations. The 15 s batch budget against the
+  30 s limit is the headroom.
 
 - **Memory of a span or log step at the budget** is close to an isolate's: the WASM peak is 62 MB
   (spans) and 81 MB (logs whose lines carry unique ids, 16 MB in, 22 MB out), and the JS side

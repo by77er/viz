@@ -157,6 +157,38 @@ more under a concurrent retention, 25 crashed steps, 1,368 files expired, 4,964 
 76 orphans deleted, 105 evictions, 74 ledger-log outages, 72 old-plan readers verified, 0 dead
 letters.
 
+## The write side at realistic ingest (D82, 2026-11-28)
+
+The stack takes D82 as its components ship it (`shard/README.md`, `flush/README.md`,
+`compact/README.md`, same heading): the flush consumer's defaults (three streams at once, one R2
+limit of six, a pipeline of two, a 3 s wait for the ledger's log) and one CPU budget for each
+maintenance batch: `consumeMaintBatch` gives each tenant's run what the runs before it left of
+`MAINT_CPU_BUDGET_MS` (15 s modelled, `MaintOptions.cpuBudgetMs`); a run that finds it spent still
+expires, deletes and sweeps, and its merges go to the follow-up message (`more`). A `budget` step does
+not make the orphan sweep due (it wrote nothing). The run's log line now says what its merges were
+priced at and how many bytes they read (`merged n (modelled CPU m ms, input b bytes)`), which is how
+S18 compared the model with Cloudflare's CPU (`spikes/s18-signals-write/README.md`).
+
+**Since the review of D82 (2026-12-05, m-1).** A merge is charged to the batch's budget as it starts
+(`MaintOptions.charge`, passed to compact's `StepOptions.charge`), and the batch deducts what was
+charged in a `finally`: a run that throws after merging (a PUT or the ledger's swap failing, the
+purge, the sweep, the marker) spent that CPU, and the next tenant of the batch is given only what is
+left (before, it was given the whole budget again: reproduction R4). The log line now reads
+`merged n (modelled CPU m ms, input b bytes, r rows, k steps run, levels …)`, counting every merge
+that did its work (a `conflict` or an `error` too, whose bytes S18's first line left out: that is why
+some S18 invocations seemed to cost 2,000 ms per MiB; their CPU over their price was at most 1.05).
+`test/budget.test.ts` has R4 (a run that throws after charging 14 s leaves the next 1 s). Mutant
+R4m (the batch deducts only what a returned report says: the code before the review), on a copy of
+the tree in the scratch area with a fresh module cache (2026-12-05): **killed** by R4.
+
+**Verified** (local workerd): `test/budget.test.ts` (1 test, the budget shared over a batch of three
+tenants); the whole suite, 11 files, 50 passed and 1 skipped (2026-11-28, `--fsModuleCachePath` of this
+tree's own), with the flush consumer's new defaults in every queue test. Again on 2026-12-04 at the
+branch's head: 12 files, 51 passed and 1 skipped, and the gateway suite (`vitest.gateway.config.ts`,
+not re-run on 2026-11-28) 4 of 4. After the review's fixes (2026-12-05, a fresh module cache): 12
+files, 52 passed and 1 skipped, the gateway suite 4 of 4, `tsc --noEmit` clean. Mutant M1 ("budget not
+shared") is killed by it (`compact/README.md`, "Mutants of D82").
+
 ## Not implemented
 
 - **A query Worker.** The read path here is test code; viz-query (`query/`) serves queries. Only

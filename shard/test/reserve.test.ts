@@ -311,20 +311,24 @@ describe('reserve', () => {
     })
 
     it('m-3: a grant lives reservationTtlMs from its last use, not from reserve', async () => {
+      // Margins of 600 ms on a 1.5 s TTL (review of D82, m-6): with 300 ms and waits of 200 the
+      // test failed once in four runs on a loaded machine, a timer and an RPC taking over 100 ms.
+      // The waits can only run long, so "after reserve" is always over the TTL; each use must come
+      // within 1.5 s of the one before, which leaves 600 ms for the RPC.
       const s = fresh()
-      await s.configure({ tenantMaxBytes: 1000, reservationTtlMs: 300 })
+      await s.configure({ tenantMaxBytes: 1000, reservationTtlMs: 1500 })
       const batches = [{ fingerprint: 'f1', bytes: 300 }, { fingerprint: 'f2', bytes: 300 }, { fingerprint: 'f3', bytes: 300 }]
       const t = tokenOf(await s.reserve({ tenant: 'a', epoch: 1, batches }))
       await s.configure({ tenantMaxBytes: 100 }) // without the grant, none of these fits
       expect(await append(s, 'a', 'f1', 300, t)).toMatchObject({ status: 'ok' })
-      await new Promise((r) => setTimeout(r, 200))
+      await new Promise((r) => setTimeout(r, 900))
       expect(await append(s, 'a', 'f2', 300, t)).toMatchObject({ status: 'ok' })
-      await new Promise((r) => setTimeout(r, 200)) // 400 ms after reserve, 200 after the last use
+      await new Promise((r) => setTimeout(r, 900)) // over 1.8 s after reserve, 0.9 s after the last use
       expect(await append(s, 'a', 'f3', 300, t)).toMatchObject({ status: 'ok' })
       expect(await rows(s, 'a')).toBe(3)
       // And unused, it still expires.
       const u = tokenOf(await s.reserve({ tenant: 'b', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 50 }, { fingerprint: 'g2', bytes: 50 }] }))
-      await new Promise((r) => setTimeout(r, 400))
+      await new Promise((r) => setTimeout(r, 1600))
       expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0 })
       await s.configure({ tenantMaxBytes: 10 })
       expect(await append(s, 'b', 'g1', 50, u)).toMatchObject({ status: 'backpressure', scope: 'tenant' })

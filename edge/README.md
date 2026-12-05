@@ -438,6 +438,13 @@ nothing; another body of the refused tenant and the same bytes from another tena
 Remote Write's retries are refused before decoding too. Measurements and mutants: "Verification",
 "A 429 stores nothing (D77)".
 
+**With D82** (2026-12-04): a shard now gives up recorded payloads before it refuses for room
+(`shard/README.md`, "Recorded payloads give way to appends"). A 14th test, "D77 with D82", checks that
+this keeps the rule: one span shard has room for the request only once its recorded segment is given
+up, the other is full; the request is answered 429 with no batch and no grant left on either shard,
+and once the full one has room it is stored whole, once, with the recorded segment given up for it.
+Edge's code is unchanged.
+
 **Review of D77** (`design/reviews/d77-ingest-reservations.md`, dispositions there): M-1 (a grant
 counted a request's whole one-shard total against the in-flight limits, so requests of more than 64
 batches or 16 MiB to one shard were refused 503 for ever) is fixed in the shard; M-2 at both ends;

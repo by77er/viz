@@ -284,6 +284,154 @@ and one batch of bytes for as long as it lives, and a second while one of its ba
 group, so up to `maxInFlight` concurrent multi-batch requests share a shard's 64 slots: a small
 request can be refused `overload` while many large ones are in their sequences.
 
+## Recorded payloads give way to appends (D82, 2026-11-28)
+
+S10 measured on Cloudflare a tenant's span shards refusing every append for about 33 s after a burst
+(`spikes/s10-signals-trial/README.md`, "Ingest"). The cause was here: a recorded segment's payloads
+are kept `retainRecordedMs` (30 s) so in-flight queries can still read them, and they counted against
+the tenant's 64 MiB like unflushed rows, so a tenant could sustain at most about 64 MiB / 30 s per
+shard however fast flush was (`design/DECISIONS.md` D82).
+
+**Implemented** (as amended 2026-12-05 by the review of D82, `design/reviews/d82-signals-write.md`
+M-1, M-2, n-1). `Stream.retainedBytes`: payload bytes of recorded batches not yet discarded, kept by
+`recorded()`, the alarm's discard and the reclaim, and rebuilt from SQLite in `load()`. An append or a
+`reserve` that `roomCheck` would refuse prices a reclaim before discarding anything (`roomRefusal`):
+
+1. From memory: if giving up every retained byte of every tenant, whatever its age, would not admit
+   the request, it is refused and nothing is given up (`roomCheck` with a `freed` map; it only gets
+   more permissive as bytes are freed).
+2. Segment by segment (`reclaimable`, read from SQLite only on this path: at most
+   `tenantMaxBytes / sealBytes` rows a tenant): the requester's own recorded segments first, then
+   other tenants', oldest recorded first, each stream's in sequence order (a discard moves its fence
+   through a prefix), skipping every segment recorded less than `reclaimMinAgeMs` (5 s) ago. It stops
+   at the first prefix that admits the request and discards exactly that (`discardThrough`, the
+   alarm's statements: the fence first, in the same synchronous block); if none admits it, nothing.
+3. A probe (`reserve` with `hold: false`, edge's check before decoding) answers with the priced
+   result and never discards; the `reserve` or append that follows makes the reclaim.
+4. A `reserve` whose reclaim discarded re-arms the alarm before it answers (an append's commit does
+   anyway).
+5. Since the re-check of D82 (N-2): `roomPlan` prices and returns the prefix to give up, and `admit`
+   gives it up only after its later refusals (the `n_series` header check, an unreadable series
+   window, the series limit) have passed, so an append refused there gives up nothing. A `reserve`
+   cannot know series: it may reclaim for a request whose appends are then refused `series_limit`
+   under the grant (inherent, D82). A refusal for the tenant's own cap no longer reads other
+   tenants' segments, which cannot lift it (n-1).
+
+No await between the check, the pricing and the discard. A reader that planned before a discard gets
+`stale_watermark` and re-plans. Unrecorded rows count in full; what was given up is counted in
+`stats().reclaimedBytes`. `describe()` shows `retainedBytes`.
+
+**With D77.** A reclaim discards only what the ledger already logged and stores nothing, so a 429
+still stores nothing of the request: a `reserve` refused after its reclaim holds no grant and none of
+its batches is stored or known (a resend is stored as new); the room a reclaim frees for a grant is
+the grant's until it is appended or released (a plain append of the same tenant is refused, and
+nothing more is given up for it); a live grant still counts as load (`overloaded`), and a refusal for
+load gives up nothing, because the load check comes before the room check in `reserve` and `admit`.
+
+**Verified** (local workerd): `test/reclaim.test.ts`, 23 tests. D82's own: a tenant whose cap is held
+by recorded payloads is admitted and a stale reader re-plans; sealed-but-unrecorded rows still
+refuse, and a request refused even with every retained byte given up gives up nothing; another
+tenant's payloads are never given up for a tenant's own cap; for the shard's budget any tenant's are;
+a tenant refused for its cap and then for the shard's budget gives up other tenants' too; `reserve` is
+judged the same way; the count survives `evictDurableObject`; the alarm's discard keeps it right; with
+D77, a refused reserve stores and holds nothing, and a grant keeps the room a reclaim freed for it and
+counts as load. The re-check's (2026-12-05): its Z1 and Z1b inverted (an append refused `series_limit` or `invalid`
+after the room check gives up nothing), Z2 (priced and floored from storage after evictions), Z3 (250
+random steps over three tenants with evictions: no refusal gives anything up, memory equals SQLite,
+the caps hold), Y1 (the floor holds for other tenants' segments). The review's (2026-12-05): **R1** a tenant over its fair share, refused three times,
+leaves another tenant's recorded payloads and its reader alone; **R2** a probe gives up nothing,
+whether refused or priced as admitted, and the reserve after it reclaims; **R3** oldest first and only
+as far as needed: a reader planned one segment back is answered after a reclaim that needs one
+segment; the requester's own segments go first, then the oldest other tenant's, and no more; the
+floor at its default; **X1** after an eviction the fence a reclaim moved is still there and a reader
+of what was given up is refused; a reserve's reclaim re-arms the alarm. End to end through edge:
+`edge/test/atomic.test.ts`, "D77 with D82". On Cloudflare (S18, `spikes/s18-signals-write/README.md`):
+one tenant 28,800 spans/s for 68 s with 5 of 245 attempts 429, with the reclaim as it was before the
+review (no floor, everything at once, at `b34ca10`). The amended reclaim, with its floor at 5 s and
+at 0 alternately on one stage (S18's third run, 2026-12-05): 4 × 40 sustained 21,200–25,800 spans/s
+with 26–29 % of attempts 429 at 5 s, 24,300–27,300 with 0–16 % at 0; every shard refusal a `reserve`
+on the one shard of two that took 63 % of the bytes (D82, "The floor, measured").
+
+**Suites after the review's fixes** (2026-12-05, a fresh module cache, 2 workers): the whole shard
+suite **156 of 156** (15 files), `tsc --noEmit` clean.
+
+**Risks.** A query attempt longer than 5 s (plan to last tail read) at a shard under write pressure
+can be refused once per segment recorded while it runs, and a query is a 503 after four refusals of one
+shard; how often was not measured (S18 ran no query; the review's M-1 names the experiment). With the
+floor, recorded payloads younger than 5 s still count: a tenant writing more than its cap per 5 s
+(64 MiB / 5 s, about 13 MiB/s a shard) is refused until they age, by design. Fair share between
+tenants when one reclaims another's was tested here, not measured on Cloudflare.
+
+### Mutants of the re-check of D82
+
+(2026-12-05, `swrite-mutants2.py` on a copy of the tree in the scratch area, never in the checkout;
+each mutant against the test files named, with a module cache of its own, made fresh for the run; the
+unmutated files passed first): **7 of 7 killed** against `test/reclaim.test.ts` (23 tests). Y1 is the
+re-checker's survivor; the others are the round-1 mutants that touch code the N-2 fix moved, re-applied
+to it (marked ′).
+
+| Mutant | Killed by (`test/reclaim.test.ts`) |
+|---|---|
+| Y1 other tenants' segments not floored | "Y1: the floor holds for other tenants' segments too…" |
+| N2a an append discards for its room before the series checks (the code before the re-check) | "N-2 (the re-check's Z1)…", "N-2 (the re-check's Z1b)…" |
+| N2b the reclaim after admit's last refusal dropped | 12 tests, first "a tenant whose cap is held by recorded payloads is admitted…" |
+| M2b′ a probe discards | "R2: a probe … gives up nothing…" |
+| M1a′ a reclaim gives up all of a tenant's recorded segments at once | "R3: oldest first and only as far as needed…" |
+| M1d′ other tenants' newest first | "across tenants, the requester's own segments go first…" |
+| X13′ the reclaim does not lower `totalBytes` | 3 tests, first "for the shard's budget, gives up any tenant's recorded payloads before refusing" |
+
+Not run as a mutant: the re-check's n-1 change (a refusal for the tenant's own cap no longer reads
+other tenants' segments) only saves reads; removing it changes no answer (an equivalent mutant).
+
+### Mutants of the review of D82
+
+(2026-12-05, `swrite-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each
+mutant against the test file named, with a module cache of its own, made fresh for the run; the
+unmutated file passed first): **11 of 11 killed** against `test/reclaim.test.ts` (18 tests), X13 after
+one assertion added for it (`bf7ba4a`). X1, X2 and X13 are the review's (m-7): X1 survived the whole
+suite there, X2 and X13 were "not settled" because their runs reused another mutant's module cache.
+
+| Mutant | Killed by (`test/reclaim.test.ts`) |
+|---|---|
+| X1 the reclaim's fence not written to SQLite | "X1: the fence a reclaim moves is in storage: after an eviction a reader of what was given up is still refused…" |
+| X2 the reclaim may give up sealed but unrecorded segments | "unrecorded rows still count in full…" |
+| X13 the reclaim does not lower `totalBytes` | **survived** its first run here (since M-2's fix the reclaim admits on its price and does not judge again after discarding, so a total left too high shows only later). Killed by the assertion added to "for the shard's budget, gives up any tenant's recorded payloads before refusing" (the shard's total after the reclaim) |
+| M2a a refused request still gives up what it priced (the code before the review) | 7 tests, first "unrecorded rows still count in full…" |
+| M2b a probe (`hold: false`) discards | "R2: a probe … gives up nothing…" |
+| M1a a reclaim gives up all of a tenant's recorded segments at once | "R3: oldest first and only as far as needed…" |
+| M1b no floor (`reclaimMinAgeMs` ignored) | "the floor: a segment recorded less than reclaimMinAgeMs ago is kept…" |
+| M1c other tenants' segments before the requester's own | "across tenants, the requester's own segments go first…", "the room a reclaim frees for a grant is the grant's…" |
+| M1d other tenants' newest first | "across tenants, the requester's own segments go first…" |
+| N1 a reserve whose reclaim discarded does not re-arm the alarm | "a reserve whose reclaim gave up what set the alarm re-arms it…" |
+
+**m-6, the flaky test.** "m-3: a grant lives reservationTtlMs from its last use" (`test/reserve.test.ts`)
+used a 300 ms TTL and 200 ms waits, leaving 100 ms for a timer and an RPC; the review saw it fail
+once in four runs (`ok` expected, `backpressure` received). It now uses a 1.5 s TTL and 0.9 s waits
+(`e730e93`). Identified from the failure and the test's timing, not reproduced here before the fix.
+Since the fix, `test/reserve.test.ts` passed 18 of 18 in five runs on the shared machine while other
+builds held it (alone four times, once in the whole suite), each with a fresh module cache: no
+failure, which bounds nothing tightly (the review saw 1 in 4).
+
+### Mutants of D82
+
+(2026-12-04, `d82-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each mutant against the test files named, with a module cache of its own; the unmutated files passed first): **13 of 13 killed** against `test/reclaim.test.ts` (11 tests).
+
+| Mutant | Killed by |
+|---|---|
+| S1 no reclaim before refusing | 9 tests, first "a tenant whose cap is held by recorded payloads is admitted…" |
+| S2 a tenant's cap gives up every tenant's | "never gives up another tenant's payloads for a tenant's own cap", and one more |
+| S3 `retainedBytes` not rebuilt in `load()` | "the retained count is rebuilt from storage after an eviction…" |
+| S4 `recorded()` does not count retained bytes | 10 tests |
+| S5 the reclaim discards unrecorded rows | 9 tests, first "a tenant whose cap is held by recorded payloads…" |
+| S6 the shard-wide reclaim admits without judging again | "for the shard's budget, what is left after giving up every tenant's recorded payloads is judged again" |
+| S7 a tenant's reclaim stops at a shard refusal (the code before 2026-12-04) | "a tenant refused for its cap, then for the shard's budget once its own are given up, gives up other tenants' too" |
+| S8 a tenant's reclaim admits without judging again | 3 tests, first "unrecorded rows still count in full…" |
+| S9 `discardThrough` leaves `retainedBytes` as it was | 9 tests |
+| D1 a `reserve` refused for room still takes a grant (D77) | "a reserve refused after its reclaim stores nothing of the request and holds no room" |
+| D2 room ignores what is granted (D77) | "the room a reclaim frees for a grant is the grant's…" |
+| D3 a live grant is not load (D77) | "the room a reclaim frees for a grant is the grant's…" (the `overload` refusal) |
+| D4 the reclaim runs before the load check | 7 tests, among them "the room a reclaim frees for a grant is the grant's…" (a refusal for load gave up b's payloads) |
+
 ## Rollout (D61)
 
 Shard, ledger, flush, janitor and edge are one Worker, viz-ingest (`deploy/workers.json`), so
