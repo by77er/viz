@@ -5123,59 +5123,79 @@ Settings warns such a tenant (above).
 can mint one (then the invariant could relax to the floor rule); people sign in as users rather than
 with keys; or a tenant may hold no admin key on purpose (a read-only deployment).
 
-## D88. A key expires within 3650 days; a KV write that KV refuses outright is set aside, not retried for ever
+## D88. A key expires within 3650 days and before 2038; a KV write that breaks KV's limits is set aside, anything KV throws is retried
 
 Entered 2026-12-05, from the third review of the keys change (`design/reviews/d83-keys-r3.md`,
-N3-1). The fault predates D83 and D84; it is reachable through the keys API.
+N3-1); rewritten the same day after the fourth (`design/reviews/d83-keys-r4.md`, N4-1 to N4-3 and
+the hanging mutant). This entry replaces the earlier D88, which set a write aside when KV *threw* a
+TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
+reachable through the keys API.
 
 **The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
 `drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
 expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
 seconds: a key expiring after 2038-01-19T03:14:07Z made every `put` of its record throw (measured
-here, local workerd: "Value out of range"). One admin call with `"expiresAt": "2099-01-01"` stopped
-every later KV write of the tenant for good. Deletes and disables then answered `kv: "pending"`
-while the deleted key's record stayed in KV, enabled, and edge kept accepting it (the review's W2).
+here, local workerd: a TypeError, "Value out of range"). One admin call with
+`"expiresAt": "2099-01-01"` stopped every later KV write of the tenant for good. Deletes and
+disables then answered `kv: "pending"` while the deleted key's record stayed in KV, enabled, and
+edge kept accepting it (the review's W2).
+
+**Why the earlier version was replaced.** Classifying by what KV throws cannot tell a refusal from
+a failure: the binding raises a TypeError for its own argument check *and* for a lost connection
+(N4-1). With the earlier rule a transient failure on the only admin key's new secret set that write
+aside for good, and the tenant locked out when the overlap ended (reproduced with an injected fault).
 
 **Decision.**
-- *A cap* (contract first, `control/openapi.json`): `expiresAt` on `POST /keys` must be at most
-  3650 days from now (`MAX_EXPIRY_DAYS`), or the call is refused with 422 `field: expiresAt`. The
-  app offers at most a year already. A key made before the cap with a later expiry is published
-  with its record ending at KV's limit (`KV_MAX_EXPIRATION_S`), earlier than the key: it fails
-  closed in 2038 rather than blocking the outbox now.
-- *A refused write is set aside* (`drainOnce`, `setAside`). When KV refuses a `put` outright
-  (`kvRefusedOutright`: a TypeError or RangeError from the binding's own argument check, or an API
-  answer of 400, 413 or 414), the row is taken off the head and the drain goes on with the rows
-  behind it. A key's record (`key:…`) is not dropped: the row becomes a delete of that record, so
-  the key stops working on the data path instead of keeping whatever record KV held (fail closed).
-  Any other write is removed from the outbox. Either way an audit entry records it: action
-  `kv.refused`, by `system`, target `outbox` <seq>, with the KV key, the expiration, the error and
-  what was done (never the value). The call whose own write was refused answers `kv: "refused"`
-  (a new value of `KvState`).
-- *Everything else is retried, as before*: 429, 5xx, a lost connection, and any failed delete. A
-  delete is never set aside, whatever it throws: a revocation must land.
+- *A cap* (contract first, `control/openapi.json`): `expiresAt` on `POST /keys` must be no later
+  than `maxExpiryMs(now)`, the earlier of now + 3650 days (`MAX_EXPIRY_DAYS`) and 2^31 − 1 s less
+  7 days (the longest rotation overlap), or the call is refused with 422 `field: expiresAt` (N4-2:
+  3650 days alone passes 2^31 s from 2028-01-22). The app offers at most a year already. A key made
+  before the cap with a later expiry is published with its record ending at KV's limit
+  (`KV_MAX_EXPIRATION_S`), earlier than the key: it fails closed in 2038 rather than blocking the
+  outbox now.
+- *KV's limits are checked before the write* (`kvLimitBroken`, `KV_LIMITS`): a key over 512 bytes,
+  a value over 25 MiB, or a `put` with an expiration past 2^31 − 1 s. Only a row that breaks one,
+  which no retry can change, is set aside (`setAside`): taken off the head, and the drain goes on
+  with the rows behind it. A key's record (`key:…`) is not dropped: the row becomes a delete of that
+  record, so the key stops working on the data path instead of keeping whatever record KV held
+  (fail closed); a key name KV cannot hold has no record to delete, and the row goes. Any other
+  write is removed. Either way an audit entry records it: action `kv.refused`, by `system`, target
+  `outbox` <seq>, with the KV key, the expiration, the limit broken and what was done (never the
+  value). The call whose own write was set aside answers `kv: "refused"` (a value of `KvState`),
+  and the app says so (the secret dialog and the enable note; `app/README.md`).
+- *Whatever KV throws is retried*, a TypeError included: the row stays at the head, the call
+  answers `kv: "pending"`, and the alarm retries it.
+- *The revocation generation is never set aside* (N4-3): `revocation:` rows return to the head and
+  are retried, whatever they hold.
+- *The drain is bounded*: a row is set aside at most once in a drain, and a row met again in the
+  same drain ends it (the alarm retries). No edit to `setAside` can make the drain loop; the
+  round-4 "hanging mutant" now fails a test whose fake KV rejects after a 1 ms timer under a 5 s
+  timeout, and the mutation harness counts a run past its time limit as "killed (timeout)".
 - *Other fields checked* for the same fault: a key's record and a setting are small (a Durable
   Object row is at most 2 MB; KV takes 25 MiB), and every KV key control writes is `key:` plus a
   16-character id, or a section name plus a tenant id of at most 64 characters (KV takes 512
   bytes). A rotation's overlap is at most 7 days and a grant's key lasts the grant. Only the expiry
-  could reach KV's limits.
+  could reach KV's limits; the pre-check covers the rest in case that changes.
 
 **Alternatives.**
-- *Only the cap.* It closes the one known way in, but any other write KV refuses (a limit not known
-  today, or one production enforces and local workerd does not) would stop the tenant's
-  revocations again, silently. Setting aside costs one audit row.
+- *Only the cap.* It closes the one known way in, but a write that broke another limit would stop
+  the tenant's revocations again, silently. The pre-check costs a byte count per row.
+- *Classify by the error KV throws* (the earlier D88). Replaced: a TypeError is both a refusal and
+  a lost connection (N4-1).
 - *Drop a refused key record instead of deleting it.* KV would keep the last record it took, which
   for a disable or rotation is the enabled, older one: fail open.
-- *Give up on any row after N attempts.* A long KV outage would then drop revocations. Only a
-  refusal that a retry cannot change is set aside.
+- *Give up on any row after N attempts.* A long KV outage would then drop revocations.
 - *A dead-letter table.* A schema change for rows the audit log already records; the value it would
   keep is a secret's hash, which the audit log deliberately never holds.
 
 **Why.** A revocation is the write that matters most, and the outbox's order exists so that an
-older value never lands after a newer one, not so that one bad row can stop the rest.
+older value never lands after a newer one, not so that one bad row can stop the rest. Only what
+can be proven permanent before the write is set aside, so a transient failure never loses a write.
 
-**What remains.** Which errors production KV raises for a refused write is training knowledge, not
-measured; a refusal that does not match is retried as before (the old behaviour). The cap and the
-clamp are measured here against local workerd only.
+**What remains.** KV's limits (512-byte keys, 25 MiB values, 32-bit expirations) are from
+Cloudflare's documentation and measured here against local workerd only (the expiration). A limit
+production enforces that the pre-check does not know would be retried for ever and block the
+outbox, as before D88; the audit log would not show it, but `kv: "pending"` would persist.
 
-**Would change if** KV takes 64-bit expirations, or a refused write is found that this does not
-recognise; or the outbox gets a per-row status that the API exposes.
+**Would change if** KV takes 64-bit expirations or changes a limit; a write is found that KV
+refuses and the pre-check does not catch; or the outbox gets a per-row status that the API exposes.
