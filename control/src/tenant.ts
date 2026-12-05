@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { TENANT_ID } from '../../contracts/ledger'
 import { openSchema, refusalOf, type SchemaState, type SchemaTooNew, SchemaTooNewError } from '../../contracts/schema'
 import { type Caps, capsFrom } from './caps'
@@ -196,13 +197,15 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     return n
   }
 
-  get limitCeilings(): Record<string, unknown> {
-    try {
-      const v: unknown = this.env.LIMIT_CEILINGS ? JSON.parse(this.env.LIMIT_CEILINGS) : {}
-      return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {}
-    } catch {
-      return {}
-    }
+  /**
+   * The operator's ceilings (`LIMIT_CEILINGS`), by the parser edge and deploy share
+   * (contracts/limits.mjs). A value it refuses is a 503 naming the variable, never "no ceilings"
+   * (D85 re-check M-6: before, a parse error here read as none, while edge refused the writes).
+   */
+  get limitCeilings(): Record<string, number> {
+    const p = parseLimitCeilings(this.env.LIMIT_CEILINGS)
+    if (!p.ok) throw new Problem(503, 'limit-ceilings-unusable', `This deployment's LIMIT_CEILINGS cannot be used: ${p.error}.`, 'The operator fixes LIMIT_CEILINGS in deploy/workers.json (deploy/configure.mjs refuses a release with such a value).', {}, { 'Retry-After': '30' })
+    return p.ceilings
   }
 
   /** The shared pool's map as edge has it (`DEFAULT_POOL`), or {} when there is none. */

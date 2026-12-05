@@ -77,6 +77,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { MIN_INGEST_RATE, parseLimitCeilings } from '../contracts/limits.mjs'
 import { APP_FILES_VAR, APP_VAR, appSummary, appWorker, assetsConfig, stagedDir, stampProblems } from './lib/app.mjs'
 import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, checkStage, log, parseArgs, readJson, readJsonc, releaseId, stagedName, targetName } from './lib/common.mjs'
 import { FLOORS_VAR, floorRules, floorsVar, stampedFloors } from './lib/floors.mjs'
@@ -432,6 +433,13 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   }
   for (const k of [...ORIGIN_VARS, 'VIZ_HOST_ALIASES']) if (Object.hasOwn(extraVars, k)) throw new Error(`VIZ_STAGE_VARS.${worker.name}.${k}: set by deploy/configure.mjs only (the deployment's public origin and hosts, D75)`)
   for (const [k, v] of Object.entries(extraVars)) vars[k] = v
+  // LIMIT_CEILINGS (D85 re-check M-6): while it cannot be used, edge refuses every tenant's traces and
+  // logs and control every PUT of limits. Checked here with the parser both use, so a release with
+  // such a value is refused before it deploys.
+  if (Object.hasOwn(vars, 'LIMIT_CEILINGS')) {
+    const p = parseLimitCeilings(vars.LIMIT_CEILINGS)
+    if (!p.ok) throw new Error(`${worker.name}: ${p.error}. Set LIMIT_CEILINGS (deploy/workers.json shared_vars, or VIZ_STAGE_VARS) to a JSON object of limit fields and positive integers, each ingest rate at least ${MIN_INGEST_RATE}, or "{}" for no ceilings`)
+  }
   // The web app (D74): the staged directory as this version's static assets, and what the Worker serves documents from.
   if (app?.stamp) {
     out.assets = assetsConfig(relative(outDir, app.dir))
