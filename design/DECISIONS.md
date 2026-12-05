@@ -5198,6 +5198,19 @@ unchanged. Shown by tests: the query suites
 pass on fixtures written before D81 (no filter is read; every answer the same) and on fixtures
 written now (filters read and ruling out units; every answer the same with them on and off).
 
+**Searched while the tenant is written (S19, 2026-12-05, measured on Cloudflare,
+`spikes/s19-signals-on/README.md`, question 4).** Two query clients searched the newest seconds (2 s
+ending 1 s ago, 5 s ending 15 s ago) of a tenant written at 22,500–30,800 spans/s: of 2,409 searches,
+1,626 on the tenant with more history were refused `max_query_fetch_bytes` (942 MB to 1.0 GB of
+`trace_index` over the passes for the window ± 2 h, about 15.7 M spans: about 60 bytes a span over
+the passes), and 767 on the other `max_fetch_bytes` (its unflushed span batches overlapping the
+window over 16 MiB: a batch's range starts up to a minute before it is sent, so every recent batch
+overlaps a recent window, and the tail is not read in waves). 11 answered 200, 4 ran out of the 30 s
+re-planning. So D81's search ceiling, stated above for single-span volume over 4 h of history, is
+in practice about 9 M spans in the 4 h around the window (modelled from that measurement), and a
+search of the newest seconds also needs the tenant's unflushed tail under 16 MiB. Accepted as
+stated ceilings for production (D89); nothing here changes the design.
+
 **Would change if.** Searches in waves take too long at volume (5–10 s on S17 for 88–100 MB: then
 compaction cuts `spans` row groups by time too, 7.); Cloudflare shows the waves' re-reads cost too much (a window in the past
 reads its margin before the window twice: then cache a wave's bytes across passes where the isolate
@@ -5216,7 +5229,8 @@ span many units (the probe then keeps many groups; ranges per trace).
 answers, the flush message, the ledger's RPCs and every file are as before. Amended 2026-12-05 after
 its adversarial review, `design/reviews/d82-signals-write.md`: items 1 and 4 below replace the earlier
 text, which reclaimed every recorded payload at once, even for a request still refused, and priced
-merges by bytes only; "Since the review" says what else changed.)
+merges by bytes only; "Since the review" says what else changed. Amended again after S19: "Since
+S19", item 4's logs rows price, and the floor's lead and "Would change if".)
 
 **The profile first** (`flush/test/profile.prof.ts`, `npm run profile` in `flush/`; "here" is local
 workerd, "modelled" is the same code with S10's measured Cloudflare latencies put in front of each
@@ -5263,7 +5277,8 @@ killed at 32 s.
    invocation).
 4. **Compaction.** A merge is priced before it starts (`modelledCpuMs`: the larger of
    `CPU_MS_PER_MIB` × input MiB, metric 200, spans 700, trace_index 350, logs 700, and, since the
-   review, `CPU_MS_PER_KROW` × thousands of input rows, spans 65, trace_index 12, plus 100 ms a step);
+   review, `CPU_MS_PER_KROW` × thousands of input rows, spans 65, trace_index 12, logs 25 since S19,
+   plus 100 ms a step);
    a merge is charged to the budget as it starts, whatever it then answers; its inputs are chosen to fit
    `maxStepCpuMs` (8 s) as well as the byte budget; `compactTenant` never starts a merge whose price
    is more than what is left of `cpuBudgetMs` (status `budget`, `more`: the follow-up message does
@@ -5367,8 +5382,8 @@ accepted after 8 attempts on either side. So the floor costs about 11–14 % of 
 spans/s and 1.25–2.5 times the 429s; 2 s (one round per shape) was not measurably better than 5 s.
 Every refusal was on the one of the two shards that took 63 % of the bytes; even with no floor,
 8 × 30 had 42–47 % of attempts 429 where the first run had 2 %, so not all of the difference since
-that run is the floor (the reclaim that gives up only what it needs is the lead). The read side of the
-trade was not run: how often a query is refused at 0 or 5 s is unmeasured.
+that run is the floor (the lead named here, the reclaim that gives up only what it needs, was
+disproved by S19: below). The read side of the trade was not run here; S19 ran it (below).
 
 **The floor's length (decided 2026-12-05, from that run; replaces the review's choice of 5 s from a
 model).** Keep `reclaimMinAgeMs` at **5 s**. Alternatives: **0** (the most write throughput, about
@@ -5382,14 +5397,150 @@ giving up readers (modelled: a third slot is about half as much room again). Wou
 shorten it), or a tenant's spans/s at its cap matters more than readers' (then a reader's watermark
 that holds its segments, not a shorter floor).
 
+**Since S19 (2026-12-05, `spikes/s19-signals-on/README.md`, measured on Cloudflare).** (i) *The
+429s at 8 × 30.* A counterfactual on one commit, floor 0, with recorded payloads kept 30 s against
+given up as soon as recorded (`retainRecordedMs` 0, which frees at least what any reclaim could):
+28.8–50.4 % of attempts 429 without retention, 31.6–53.7 % with it. The room is held by the hot
+shard's **unrecorded** bytes (p50 55–58 MiB of 64), which no reclaim can give up, so the lead above
+is disproved. The tenant takes what it took in S18's first run (24,400–36,000 spans/s over eight
+rounds at floor 0, mean 27,600, against 28,800); acknowledgements now take 0.8–1.0 s p50 where they
+took 1.6 s, so the same eight closed-loop clients offer twice the attempts, and the excess is refused
+at once. Not a fault; nothing lost. (ii) *What bounds it* is one stream's flush on the hotter shard
+(about 5.6 MiB/s through it); the duplicate flush runs S19 found are fixed (D88) without changing
+the ceiling. (iii) *The split.* A tenant whose ten senders split 5 : 5 took 15–37 % more spans/s at
+the floor of 5 s than one split 4 : 6 (26,600–30,800 against 22,500–23,100). (iv) *Readers under
+write pressure* (the M-1 experiment, two query clients per round searching the tenant being written,
+2,409 queries): no query was refused for the ledger not catching up; of the 21 that planned, 13
+re-planned (2–11 plan attempts) and 4 ran out of their 30 s re-planning; but almost every search of
+the newest seconds was refused by size before planning (`max_fetch_bytes`, the unflushed tail over
+16 MiB, or `max_query_fetch_bytes`, `trace_index` over the window ± 2 h over 512 MiB). The floor
+could not be judged from the readers' side at these rates (too few planned queries); it stays at 5 s.
+(v) *Logs merges* on an open day (52 invocations) and a closed day (4, level 2): at most 0.40 of the
+bytes price, at most 21.3 ms per thousand rows; none killed. Logs are now priced by rows as well,
+25 ms per thousand rows (item 4), which changes nothing at S19's density and prices only logs denser
+than about 28,000 rows a MiB above their bytes. Spans merges over the same run (1,934 invocations
+sampled): at most 0.82 of their price.
+
 **Would change if.** The read side stops needing the recorded tail for in-flight queries (then discard
-at `recorded`); queries are refused under write pressure more than rarely (the experiment: S18's
-paced shape with a query client per tenant, counting `stale_watermark` re-plans and 503s; then a
-longer floor, or a reader's watermark that holds its segments); a tenant needs more than about 25,000 spans/s on two span shards (measured with the floor; 29,000 was
+at `recorded`); queries are refused for the ledger not catching up more than rarely (S19: none of
+2,409, but only 21 planned at its write rates: then a longer floor, or a reader's watermark that
+holds its segments); a tenant needs more than about 25,000 spans/s on two span shards (measured with the floor; 29,000 was
 before it) (then more span slots per tenant, or
 16 MiB seals once the read side reads by row group, (d)); merges are measured above their price on
 Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own; logs
-are priced by bytes only and unmeasured since D82: the experiment is a closed day with logs on a
-stage, before logs are enabled in production); a Container takes merges (j);
+measured on an open and a closed day in S19, at most 0.40 of their price); a Container takes merges (j);
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
+
+## D88. A flush run reads the ledger's watermark again before each segment, and passes over what a concurrent run of the stream admitted meanwhile
+
+(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`, question 1. No format, contract or
+protocol change: the same RPCs, one more ledger call (`committedWatermark`) a segment.)
+
+**What was found** (measured on Cloudflare). Under load the flush queue delivered several messages for
+one stream close together and ran three or four invocations of it at once. Each listed every pending
+segment and read the ledger's watermark once, so each read, encoded and wrote the same segments, and
+the ledger answered each replay `ok` (D30's idempotence). At the shard's floor 0, 1,613 of the 1,802
+flush files of the hot span shard in one round already existed, and runs listed 12–14 segments.
+
+**Decision.** Before each segment after the first, a run reads the committed watermark again and
+passes over a segment `isAdmitted` (same incarnation, at or below the watermark). Nothing else
+changes: a segment not passed over is written and replayed through `report`, which still decides
+contiguity, incarnations and the ledger going back. `FlushOptions.recheckAdmitted: false` keeps the
+order before, for counterfactuals; the stack's `FLUSH` var sets it (and the other run options) on a
+stage, and the consumer logs one line per flush group.
+
+**Alternatives.** (a) Take the watermark `addUnit` answers instead of a read: it carries only what
+that unit's own run did when the run admitted it first (a mutant showed the read alone decides). (b)
+A per-stream lease (the ledger, or the shard's `flushing` mark) so only one run flushes a stream:
+removes the duplicate listing and reads too, but a lease needs expiry and takeover rules and a
+contract change, and the duplicates were not the limit (below). (c) Deduplicate in the queue
+consumer: only within one batch, and the duplicates came from different invocations.
+
+**Why.** One Durable Object call (about 30 ms) a segment against about 600 ms of read, encode and two
+PUTs; no new state. Measured on one commit, alternated: at floor 0 the hot shard's existing files fell
+from 90 % to 56 % and the segments listed from 1,137 to 465; the 429 rate and the spans/s did not
+change measurably (49 % / 28,700 old, 51 % / 27,000 new; the rounds' spread is larger). So it saves
+R2 writes and CPU and is kept for that; it is not what bounds a tenant's ingest (D82, "Since S19").
+
+**Would change if.** The duplicate invocations themselves cost enough (CPU, the queue's
+invocations, the shard's `pendingSegments` calls) to matter: then (b).
+
+## D89. Traces and logs go on in production for `main` in the release after the one that carries S19's fixes, both switches at once, with the ceilings S19 measured stated for the owner to accept
+
+(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`. The pull request that carries this
+entry does **not** set either switch; it carries the fixes S19 found (D88, the logs rows price) and
+this plan. The switch is the next pull request, below.)
+
+**What stood between them and production** (DESIGN §6.4, D82 "Would change if"): the 429 rate at load
+(S18's third run), the hot span shard, the `clientDisconnected` alarms, how often a reader is refused
+under write pressure (M-1), logs compaction on a closed day, and the owner's acceptance of the
+ceilings. S19 answered each on Cloudflare: the 429 rate is a closed-loop client meeting the same
+capacity (about 27,600 spans/s a tenant on two span shards at floor 0, 22,500–30,800 at 5 s) with
+twice the attempt rate, nothing lost; one shard of two is hotter whenever few senders dominate, and
+sets the tenant's ceiling; a `clientDisconnected` alarm is one the object moved or deleted in the
+last tens of milliseconds before it was due, and loses nothing; no reader was refused for the ledger
+not catching up, but at those write rates a search of the newest seconds is refused by size before it
+plans; logs merges used at most 0.40 of their price, open day and closed, none killed.
+
+**Decision.** Two releases.
+1. This pull request (fixes, no switch) merges and deploys as any release; it must serve before the
+   next one. That is what the rollback floors require (D64, D69: a release that sets `INGEST_SIGNALS`
+   is refused, exit 3, nothing uploaded, unless viz-publisher, viz-query and viz-ingest are at their
+   floors **as they serve** and in the release). Production was not read here, so whether it already
+   serves a release at the floors is not known; after this release it does.
+2. The switch: one pull request that adds `"INGEST_SIGNALS": "traces,logs"` to `stack/wrangler.jsonc`
+   `vars` (viz-ingest: edge, flush, the ledger, compaction) and `"QUERY_SIGNALS": "traces,logs"` to
+   `query/wrangler.jsonc` `vars`, both at once; merging it deploys them. Setting the first in the
+   repository's config makes five deploy tests fail as they stand (`deploy/test/configure.test.mjs`
+   70, `domains.test.mjs` 91 and 95, `upgrade-production.test.mjs` 197 and 198, tried here): one
+   compares `stack/wrangler.test.jsonc` with production's config, and four model a release over an
+   older production (2026-11-19, `fb77292`) and are now, correctly, refused by the floor. That pull
+   request updates them (the test config's allowed differences; those scenarios' serving versions at
+   the floors, or the switch stripped in them), which is why it is not folded in here.
+3. Tenant `main` through control's settings, before or right after (2): retention `trace_days` 7 and
+   `log_days` 30 (proposed; both default to 30); the pool stays the default `shared/c1` with `spread`
+   2 (span and log shards 0 and 4, computed from the routing code; `spread` 4 would be 0, 2, 4 and 7,
+   a raised spread being the safe change, D82 (d)); no per-tenant signal ingest limit (none exists
+   before D85; the shard's 64 MiB a tenant and edge's limits bound it). The query limits stay at their
+   defaults (`maxFetchBytes` 16 MiB, `maxQueryFetchBytes` 512 MiB, `maxSpans` 18,000, `maxLogRows`
+   30,000, 30 s).
+
+**Alternatives.** (a) The switch in this pull request: refused at deploy if production does not
+serve a release at the floors, and breaks the five deploy tests above; tried and taken out. (b) Ingest
+first, queries in a later release: data would arrive with no reader; `QUERY_SIGNALS` only reads, and
+turning it off again is a plain revert with no floor. (c) A per-tenant switch in control instead of a
+deploy var: not built; production's tenants are the owner's. (d) Wait for a faster flush of one
+stream or a third span slot: the ceiling is backpressure (429 with `Retry-After`), not loss, and is
+far above what one owner's services are likely to send (not measured: production was not read). (e)
+`trace_days` 30: hintless trace by ID reads every `trace_index` file the tenant holds (D81), so a
+shorter span retention bounds it; logs are read by window and stream and keep 30.
+
+**Why.** Every limit found refuses explicitly and retryably (429 with `Retry-After` at ingest; 422
+naming the limit, or 503, at query), nothing acknowledged was lost (end state: every sealed segment
+recorded, every ledger's outbox empty), the write path no longer writes segments several times
+(D88), and compaction's price is above what it used for every table measured (spans up to 0.82, logs
+0.40).
+
+**The ceilings to accept** (measured on Cloudflare in S19 unless marked): ingest of one tenant on two
+span shards, 22,500–30,800 spans/s at the floor of 5 s, set by the hotter shard; beyond it, 429s. A
+trace search of the newest seconds while the tenant writes near that rate is refused 422
+(`max_fetch_bytes`: its unflushed span batches overlapping the window are over 16 MiB); once the
+tenant has written about 9 M spans in the 4 h around a window, any search of that window is refused
+422 (`max_query_fetch_bytes`, modelled from 942 MB of `trace_index` for about 15.7 M spans); D81's and
+D62's ceilings for trace by ID, searches far in the past, span-local `rate()` and logs stand.
+
+**How to watch it, and roll back.** After the switch's deploy: the gateway answers `/v1/traces`,
+`/v1/logs`, Loki push and the Tempo and Loki read paths for `main` (404 before); the workflow's smoke
+and release record (its `floors` entry says what each floor Worker served); Workers analytics for
+viz-ingest's queue invocations (errors 0; maintenance CPU under 15 s), the flush queue's lag, the
+flush log line (`flush <tenant> <shard>: …`, `awaiting_log` rare), the Durable Object alarms
+(`clientDisconnected` expected, `scriptThrewException` not, except at a deploy). Roll back with a
+pull request that removes the two vars: viz-query answers 404 at once; edge answers 404 to the
+signal paths and the data stays, flushed, compacted, published and readable again when the switch
+returns (the floors keep every Worker that reads it; a rollback below them is refused).
+
+**Would change if.** The owner does not accept a ceiling (then that switch stays off and this entry
+is rewritten); production's span rate approaches a third of the measured ceiling (then `spread` 4
+for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
+cut by time, or split execution).
