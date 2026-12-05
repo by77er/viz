@@ -61,7 +61,8 @@ development mock); none on a device or on Cloudflare. 75th percentiles; budget 1
 | Explore, phone, Chart → Table, 36 series (B1, never waived) | 101, 86, 107 ms in three sessions; **pooled 101.1 ms** (17 of 60 runs over 100) | `chart-speed/PR.md`, "Phone, chart to table: the third session" | **Not met.** Not caused by the chart change; needs a fix in the table's markup or CSS, or a waiver of its own after that is tried (`third-review.md`, C5) |
 | Explore, phone, Chart → Table, 200 series (B1, never waived) | 91, 127, 115 ms in three sessions; **pooled 103.1 ms** (18 of 60 over 100) | as above | **Not met**, as above |
 | Dashboards | round 3's misses (slowest panel 144 to 197 ms after its answer; range change 127 to 165 ms) are met since round 4 (`paintWorstOn` 57 to 65, `rangeBusy` 48); a panel jumped to during the load painted by `jumpPaint` 59 to 110 ms desktop, 31 to 69 phone, met by the session rule (round 5's ruling); from the browser's last byte (`paintWorstOnNet`, desktop) about 250 to 260 ms in this build and the round-3 one alike | `rereview-r4.md`, `rereview-r5.md`; "The fourth design review", "The fifth design review" below | Met, but for the `responseEnd` reading, which no reviewer has ruled on (an open owner decision: whether "after it arrives" means the browser's last byte) |
-| Settings, phone, the press to the title (on `main`, before keys) | `main` (`c404c13`) pooled over two jobs a session: 103.0, 88.2 and 86.6 ms in three sessions; **93.9** over all 120 runs, 25 over 100 | "Speed (keys)", round 6, the counterfactual | Met pooled, but one session in three misses; a finding for the design system's speed work. Keys in Settings now adds nothing measurable to it |
+| Settings, phone, the press to the title (on `main`, before keys) | `main` (`c404c13`) pooled over two jobs a session: 103.0, 88.2 and 86.6 ms in three sessions (round 6). `main` (`861bd22`): 111.0, 97.2, 104.0 in three more (round 7, M1 to M3; **102.0** pooled over 120 runs, 33 over 100), then 96.0, 92.4, 100.8 (F1 to F3; 96.5 pooled) | "Speed (keys)", rounds 6 and 7, the counterfactuals | Missed in four of this author's nine sessions (not in the reviewer's two r6 sessions, 86.4 and 79.6); a finding for the design system's speed work |
+| Settings, phone, the press to the title, with keys (the full keys job, final build `53de647` / `bab26b7`) | This author: **107.0**, **106.4**, 91.1 (F1 to F3; 104.2 pooled). The reviewer (r6): 82.5, 86.6. All five pooled: 95.3. Shell-only jobs of the same build beside `main`: 90.1 against 96.5 pooled (F1 to F3) and 87.4 against 83.5 (the reviewer's S1, S2) | "Speed (keys)", round 7 | **Not settled.** The author's F1 and F2 agree on a miss; the reviewer's two sessions agree on met; the reviewer approved on theirs. Why the full job read higher than the shell-only jobs in F1 and F2 is not explained (G3, crossing the served copy and the mode, did not reproduce it) |
 | Monitors | round 3's misses are met since round 4 (`viewChange` 56 to 72 desktop, pooled 82 phone; `firstPaintNet` 66 and 57); **a press on the list that lands in the chart warm-up** (once per document, about 40 ms at 4x, within 2 s of the list drawing) waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay | `rereview-r5.md`, n-o7; "The fifth design review" below | **Not met when a press lands in the warm-up**; recorded, the choice is the owner's |
 
 The design rule (AGENTS.md, "Design changes", 5 and 7) is that a change merges on an approve
@@ -335,12 +336,23 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
   was not confirmed saved counts in neither, and the warning and "the last admin key" read the same
   in both.
 - **A key control could not publish for the data path** (`kv: "refused"`, D88): said truthfully,
-  never as done or as "wait". After a create or a rotation the secret dialog says, as an alert, that
-  the key (or the new secret) does not work, why (the audit log has it as `kv.refused`), and what to
-  do: delete it and make another, or rotate again before the old secret ends; the own-key "after
-  Done it uses the new secret" is not said, the tab keeps its old secret, and no sign-in with the
-  new key is offered. An enable whose record was refused is said under the row as a failure, with
-  Disable offered. A `kv: "pending"` is unchanged: the row works once KV takes it.
+  never as done or as "wait", in the person's terms (design review r5, m-r5-2): the key "was made,
+  but it cannot be used: viz could not pass it on to the services that check keys", what to do, and
+  whom to tell if it happens again (whoever runs viz for them: its operator, or their administrator,
+  with the time); the audit log's name for it, `kv.refused`, comes last, for the person told.
+  - **After a create** (design review r5, M5-1) the dialog asks nothing about saving the key: no
+    key, Reveal, Copy, "only time shown" or tick. Its title says the key cannot be used; **Delete
+    “name”** (red, last) is its main action and deletes at one press, since the key cannot be used;
+    **Close**, or Escape, needs no tick. However it is closed, the row then says, as a failure,
+    "Made by this tab at …" and the same words, with **Delete…** (focused), which opens the delete
+    dialog. Its secret keeps the "not confirmed saved" mark, so the key does not count as another
+    admin, and a reload still says something on the row. Navigation is not blocked: there is no
+    secret to lose.
+  - **After a rotation** the secret dialog says, as an alert, that the new secret cannot be used and
+    to rotate again before the old secret ends; the own-key "after Done it uses the new secret" is
+    not said and the tab keeps its old secret. After Done the row says it as a failure.
+  - **An enable** whose record was refused is said under the row as a failure, with Disable offered.
+  A `kv: "pending"` is unchanged: the row works once KV takes it.
 
   The dialog cannot be lost by accident (review d83-keys M-1, design review M2):
   - Escape is refused at the key. Any close the browser makes without a key (a back gesture) is
@@ -416,6 +428,21 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
+Round 7, after merging `origin/main` (`861bd22`), design review r5, the Settings load-path fix
+(`53de647`) and merging `origin/main` again (`5bf8146`, D85, into `bab26b7`) (2026-12-05 UTC, same
+machine and rules, each job under the machine lock with a fresh module cache):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, own module cache) | on the merged head `c2bb5c0`: 33 files, **297** tests pass (main's tests with the keys'); after the r5 fixes: **297** pass (the kv-refused words test now also requires the person's terms and whom to tell); after `53de647`: 297; on `bab26b7`: 297 |
+| `npx tsc --noEmit` | passes, on the merged head, after the r5 fixes, after `53de647` and on `bab26b7` |
+| `node ../design-system/tools/check.mjs` on `KeysSection.tsx`, `model.ts`, `keys.css` (and `SettingsPage.tsx` after `53de647`) | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 4 file(s)`; after `53de647`, 0 in 5 |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **135 of 135** (the section `kvrefused` rewritten for M5-1: nothing asks to save a key that cannot be used; Delete is the last, red action; Close is enabled with no tick; after Close and after Escape the row says it cannot be used, with Delete… focused, which opens the delete dialog; Delete removes the key at one press; the words name no internal part and say whom to tell) |
+| `node e2e/keys-shots.cjs`, `VIZ_ONLY=28-kv-refused,28b-kv-refused-row` | 8 images: `28-kv-refused` re-taken, `28b-kv-refused-row` new; encoded with `encode-review-images.py --flat` |
+| `node e2e/app.cjs` | **159 of 159** after `53de647` (Settings changed) |
+| other e2e suites | **not rerun in round 7**: the changes are inside the secret dialog, a row note of Keys and the Settings page's load of the keys chunk; `bab26b7`'s merge of `5bf8146` changed nothing in `app/` |
+
 Round 6, after the round-5 speed misses and review d83-keys-r5 (2026-12-05 UTC, same machine and rules;
 the final build, `308a65d`):
 
@@ -489,6 +516,27 @@ The real stack read the engines' WebAssembly built in the main checkout on 2026-
 `VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
 outside the tree. It takes the lock for each build and each check and releases it between them, and
 gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
+
+Round 7 (2026-12-05, design review r5): **9 of 9 killed**, on a fresh copy of the tree with the r5
+fixes, each build and check under the machine lock, each unit run with its own module cache. Two
+are new; four had patterns that no longer matched the code and were re-anchored. Two of those four,
+`own-rotation-keeps-old` and `focus-lost-after-toggle`, had stopped matching in round 5 (the
+`kv: "refused"` changes rewrote their lines). Neither was in round 5's or round 6's runs, so no
+result was recorded for them on the code they no longer matched; they are killed again here.
+
+| Mutant | Property | Result |
+|---|---|---|
+| `kv-refused-create-asks-save`, new | A create whose record was refused asks nothing about saving; Delete is its main action; Close needs no tick (r5, M5-1) | **killed** by e2e:kvrefused |
+| `kv-refused-create-row-silent`, new | However that dialog is closed, the row says the key cannot be used, with Delete… (r5, M5-1) | **killed** by e2e:kvrefused |
+| `kv-refused-unsaid`, re-anchored on the new dialog's words | The refused create is said not to work (N4-1) | **killed** by e2e:kvrefused |
+| `kv-refused-enable-said-done` | A refused enable is not said done (N4-1) | **killed** by e2e:kvrefused |
+| `secret-in-url`, re-anchored on the normal Done | The secret never in a URL | **killed** by e2e:create |
+| `back-not-blocked`, re-anchored on `holdsSecret` | Back and reload do not lose a secret | **killed** by e2e:leave |
+| `own-rotation-keeps-old`, re-anchored | Rotating this tab's key switches the tab to the new secret | **killed** by e2e:own |
+| `focus-lost-after-toggle`, re-anchored | Focus moves to the outcome of Disable or Enable | **killed** by e2e:keyboard |
+| `secret-delete-one-press` | The normal dialog's "Delete this key…" is still confirmed in place (its delete code is now shared with the refused dialog's one-press Delete) | **killed** by e2e:create |
+
+Every other mutant's pattern was checked to apply exactly once to the new code (45 of 45).
 
 Round 6 (2026-12-05): **5 of 5 killed**, on a fresh copy of the final build, each build and check under the machine
 lock, each unit run with its own module cache: the 2 new mutants for the first frame's count, and 3
@@ -590,6 +638,140 @@ removes the keydown refusal alone. Both are killed by "Escape twice". Runs: 2026
 batches on fresh copies outside the tree, each check under the machine lock with its own vitest cache.
 
 ### Speed (keys)
+
+**Round 7** (2026-12-05, 14:06 to 16:33 UTC, measured here, on this shared 4-core machine; 4x CPU,
+Fast 4G, 20 runs a job, each job alone under the machine lock). After merging `origin/main` (`861bd22`)
+into this branch, the phone's Settings shell was compared, `main` against the merged head, by the same
+method as round 6. Each side was built from a scratch `git archive` the same way and measured by the
+same harness (`measure-keys.cjs --phone --shell-only`). The jobs alternated, and neither side was tuned.
+
+**The round-6 figure (95.8 against 93.9) was taken on the branch's pre-merge base and no longer
+stands.**
+
+The table gives pooled p75, median and runs over 100 ms per session, 40 runs a side. The diagnostic
+builds are the merged head changed in `SettingsPage.tsx` only.
+
+| Session | `main` | merged head (`c2bb5c0`) | keys section removed | keys chunk fetched, section not rendered | section rendered after the paint, chunk not fetched before | final (`53de647`) |
+|---|---|---|---|---|---|---|
+| M1, 14:06 to 14:08 | 111.0, 90.7, 13 | 106.3, 90.3, 13 | – | – | – | – |
+| M2, 14:40 to 14:42 | 97.2, 82.0, 9 | **117.8, 103.1, 22** | – | – | – | – |
+| M3, 15:12 to 15:14 | 104.0, 87.5, 11 | **115.5, 97.0, 18** | 104.3, 89.5, 12 | – | – | – |
+| Diagnosis, 15:15 to 15:18 | 93.4, 79.0, 6 | 103.0, 89.3, 13 | – | **113.9, 89.6, 13** | 85.9, 76.1, 6 | – |
+| F1, 15:21 to 15:22 | 96.0, 85.1, 9 | – | – | – | – | 80.7, 75.2, 2 |
+| F2, 15:55 to 15:56 | 92.4, 79.7, 7 | – | – | – | – | 96.4, 82.5, 9 |
+| F3, 16:29 to 16:30 | 100.8, 80.2, 11 | – | – | – | – | 89.9, 79.4, 7 |
+| F1 to F3 pooled (120 runs a side) | 96.5, 81.2, 27 | – | – | – | – | **90.1, 78.9, 18** |
+
+- **On the merged head the branch was slower than `main` again.**
+  - Pooled over M1 to M3: 114.6 against 102.0 at p75; 95.2 against 85.4 at the median; 53 and 33 of
+    120 runs over 100.
+  - By job pair, the branch's median ranged from 1.4 ms quicker to 25.7 ms slower. M1 alone had the
+    two sides level.
+  - Both sides missed the budget in M1 and M3.
+- **The cause was the keys, specifically the chunk fetch.**
+  - The build with the keys section removed was level with `main` (M3), so the cost was still the
+    keys.
+  - The diagnosis split what the branch adds. Fetching the chunk from the page's effect, without
+    rendering the section, was as slow as the branch. Rendering the section after the paint, with
+    nothing fetched before, was level with `main` or quicker.
+  - After a press, React runs that effect before the paint, so the fetch cost the shell's frame.
+    Round 6's fix had kept it.
+- **The fix** (`53de647`) leaves the fetch to the lazy section, which renders after the first paint.
+  - After the fix the final branch is level with `main` or quicker: 90.1 against 96.5, pooled over F1
+    to F3.
+  - By job pair, the final branch's median was 11.8 ms quicker to 7.6 ms slower (F1 −7.8 and −11.8;
+    F2 +1.3 and +7.6; F3 +4.5 and −9.2).
+  - The reviewer's two sessions on `bab26b7` (same app) agree: 87.4 against 83.5 pooled, +4.1 ms at
+    the paired median. See "The reviewer's sessions" below.
+- `main` itself missed in M1, M3 and F3 (111.0, 104.0, 100.8). The phone's Settings shell is near
+  100 ms on `main`, as round 6 found. That is a finding for the design system's speed work.
+
+**Every row, final build (`53de647`; `bab26b7` has the same app)**, p75 (median, worst) in ms, by the
+harness's own percentiles:
+
+| Row | Budget | F1 (15:18 to 15:21) | F2 (15:53 to 15:55) | F3 (16:27 to 16:29) | By SR, F1 to F3 |
+|---|---|---|---|---|---|
+| Desktop `settingsShell` | 100 | 63.7 (56.6, 93.9) | 83.9 (61.1, 99.9) | 66.9 (60.2, 99.7) | met |
+| Desktop `firstPaint` (5 rows first) | 100 | 58.3 (48.6, 113.9) | 67.3 (56.9, 99.5) | 64.5 (56.1, 86.1) | met, but reads low (below) |
+| Desktop `createBusy` / `secretPaint` / `inp` | 100 / 100 / 200 | 35.1 / 7.0 / 144 | 37.8 / 7.4 / 144 | 39.5 / 6.7 / 128 | met (`secretPaint` reads low, below) |
+| Phone `settingsShell`, the full job | 100 | **107.0** (88.2, 131.9) | **106.4** (87.4, 148.4) | 91.1 (84.3, 114.6) | **not met** in this author's sessions (F1 and F2 agree); met in the reviewer's two; not settled (below) |
+| Phone `settingsShell`, the session's three final-build jobs (60 runs) | 100 | 89.1 (78.5), 11 over 100 | **103.9** (84.4), 17 over | 90.1 (79.8), 8 over | 94.3 pooled over 180 runs (context) |
+| Phone `firstPaint` (1 row first) | 100 | 65.0 (53.6, 107.1) | 64.8 (45.5, 104.8) | 67.2 (48.6, 95.9) | met, but reads low (below) |
+| Phone `createBusy` / `secretPaint` | 100 / 100 | 47.7 / 10.5 | 44.3 / 9.4 | 48.1 (worst 565.6) / 8.6 | met |
+| Phone `inp` | 200 | 184 | 176 | **216** (152, 568) | met by F1 and F2; F3's miss reported |
+
+**Session conditions.** Calibration was 369 and 464 ms in F1, 374 and 382 ms in F2, and 510 and
+357 ms in F3, desktop then phone. Loads were 1.06 to 1.67 in F1, 0.12 to 0.86 in F2 and 0.02 to 1.06
+in F3. Load and calibration are context only.
+
+**Three of these readings are open, and none is hidden.**
+
+- **The phone's Settings shell is not called met.** The two readings, and the two measurers, disagree:
+  - **The full job.** F1 and F2, 35 minutes apart, both missed (107.0 and 106.4). By the session rule
+    that decides it as not met in this author's sessions. F3 met it (91.1). Pooled over F1 to F3 it is
+    104.2, with 18 of 60 runs over 100.
+  - **The reviewer's full jobs.** They met it in both of the reviewer's sessions (82.5 and 86.6).
+  - **All five full jobs pooled.** Over 100 runs it is 95.3.
+  - **Pooling each session's three final-build jobs** (the full job and both shell-only jobs), it
+    reads 89.1, 103.9 and 90.1, and 94.3 over 180 runs.
+  - The reviewer approved on their sessions. This README records both readings and does not settle
+    the row.
+- **The full job read higher than the same session's shell-only jobs of the same build in F1 and F2,
+  by 26 and 10 ms at p75 against their pooled figure. This is not explained.**
+  - The two modes are identical up to the shell mark. Each loads `/help`, applies the throttles,
+    taps Settings and stamps the frame that shows the title. They differ only after the mark.
+  - They also differed in which copy was served: the tree's `app/` for the full job, a scratch copy
+    for the shell-only jobs. The two copies hold the same `dist/` byte for byte (`diff -r`), the same
+    config and the same `node_modules`.
+  - They differed in position too: the phone full job always ran right after the desktop job.
+  - **G3** (16:30 to 16:33) crossed the copy and the mode, alternated:
+
+    | G3 job | p75 | median |
+    |---|---|---|
+    | Full job on the scratch copy | 94.0 and 92.6 | 79.8 pooled |
+    | Shell-only job on the tree | 87.7 and 80.8 | 79.1 pooled |
+
+    The modes differ by 6 ms at p75 and 1 ms at the median, much less than F1's or F2's gap. F3
+    likewise had its full job at 91.1 against shell-only jobs of 92.9 and 84.0.
+  - So in this measurement neither the copy nor the mode accounts for F1's and F2's 107. What is left
+    is the job's position after the desktop job, or chance; neither was tested further.
+  - `main` cannot run the full job: it has no keys list for the run to wait for. So the gap cannot be
+    compared with a `main` full-to-shell gap.
+- **Phone `inp` missed in F3 (216).** F1 and F2 met it (184 and 176), as did both of the reviewer's
+  sessions (176 and 152). Pooled over F1 to F3 it is 184, and over all five sessions 176. In F3,
+  6 of 20 runs were over 200, one of them a 568 ms stall in which `createBusy` also took 565.6 ms.
+- **`secretPaint` and `firstPaint` read low: the reference point shifted, which is not a gain**
+  (agreed with the reviewer, design review r6, m-r6-3).
+  - The harness stamps a keys answer as arrived when its own `res.clone().text()` resolves.
+  - After the merge of `main` that stamp comes later than before. Against the browser's
+    `responseEnd` it comes 20 to 27 ms later for the list and 42 to 55 ms later for the create, where
+    `09cf542` gave 6 to 11 ms. The likely cause is `main`'s query scheduler (`queueMicrotask`), which
+    the reviewer inferred but did not profile.
+  - The reviewer measured from `responseEnd`. On `bab26b7`, `secretPaint` is 62.1 and 57.7 (desktop)
+    and 52.0 and 57.8 (phone), against 57.5, 52.2, 55.4 and 57.7 on `09cf542`. That is unchanged
+    within the spread.
+  - `firstPaint` from `responseEnd` is 73.1 and 88.0 (desktop) and 67.7 and 82.8 (phone): met, and
+    these are the figures to quote. The harness's 58 to 67 above are 15 to 20 ms low.
+  - `createShown` (the press on Create key to the secret on screen) is unchanged: 260.0 to 287.8 at p75 in F1 to F3,
+    and 257 to 264 in the reviewer's sessions.
+  - The harness should take arrival from Resource Timing before the next speed claim (m-r6-3, open).
+- A side note on the logs: the round-7 session scripts printed `exit $?` after a `$(date)`, so their
+  "exit 0" reports the date's status, not the job's. Every result file from M1 to F3 was checked to
+  hold its 20 runs, and G3's script records the job's own status.
+
+**The reviewer's sessions** (design review r6, measured here by the reviewer on `bab26b7`, with their
+own `git archive` builds of `bab26b7` and `main` `5bf8146`; S1 15:30 to 15:34, S2 16:03 to 16:07 UTC).
+Every row was met in both:
+
+| Row | S1 | S2 |
+|---|---|---|
+| Desktop `settingsShell` / `firstPaint` / `inp` | 63.6 / 53.4 / 136 | 71.5 / 65.8 / 144 |
+| Phone `settingsShell` (full job) / `firstPaint` / `inp` | 82.5 / 58.6 / 176 | 86.6 / 47.1 / 152 |
+| Phone shell-only, `main` against `bab26b7` (40 runs a side) | 86.4 against 85.0 | 79.6 against 88.0 |
+
+`createBusy` was 31.5 to 47.5 ms in both sessions, and `secretPaint` and `firstPaint` read low, as
+above. The raw files are in the reviewer's scratch copy, `keys-rev-r6-1796484605/`, and are not
+committed.
 
 **Round 6** (2026-12-05, 11:19 to 12:59 UTC). Two changes to the build, then three sessions on the final
 build (the third for the phone, as the session rule asks when two disagree) (`308a65d`, the same bundle hash before each job), every row, each job under the machine lock
@@ -805,6 +987,44 @@ control since D75, which failed twelve dashboards cases); both fixed in the mock
 
 ### Known risks (keys)
 
+- **The phone's Settings shell has a thin margin** (design review r5, m-r5-3; measured here).
+  - On `09cf542` the reviewer's two sessions met it pooled (89.6 and 95.5), with the branch 6.9 and
+    9.0 ms above `main` at the median in alternated jobs.
+  - After the first merge of `main`, round 7 found the branch slower again (114.6 against 102.0
+    pooled) and removed the cause, the chunk fetched before the paint (`53de647`).
+  - After the fix the shell-only jobs are level with `main` or quicker: 90.1 against 96.5 pooled over
+    F1 to F3. The reviewer's r6 sessions on `bab26b7` read 87.4 against 83.5 (+4.1 ms at the paired
+    median).
+  - But the full keys job missed in two of this author's three sessions (107.0, 106.4, then 91.1).
+    The reviewer's full jobs met in both of theirs (82.5, 86.6). The row is not settled; see "Speed
+    (keys)", round 7.
+  - `main` itself is near 100 ms and misses in some sessions (four of this author's nine since round 6).
+  - Any change on the Settings path should be measured against `main` the same way.
+- **Open: the column heads shift sideways by a few pixels when the rest of the rows arrive** (design
+  review r5, m-r5-1; kept open by review r6). The first frame holds only the rows the window shows,
+  and the table's columns are fit to its content, so they re-fit when the other rows are drawn: a
+  layout-shift entry of 0.0025 after a navigation (input excludes it) and 0.0016 per reload at
+  1440 px. **The fix is to give the columns fixed widths and add the length tokens they need** to
+  `tokens.json`, in the same pull request as the change (AGENTS.md, "Design changes", rule 8). Round 7
+  recorded this as blocked on the tokens; review r6 did not accept that, since a needed token is
+  added, not avoided. Not fixed in this pull request; it does not block the merge.
+- **Open follow-ups from design review r6** (none blocks the merge; the UI is not changed for them in
+  this pull request):
+  - **m-r6-1** (words). On a key whose create KV refused, the row's state says "Enabled … Its secret
+    was not confirmed saved: rotate it to get a new one", while the failure note under it says the key
+    "cannot be used … Delete it and make another". Rotate is the wrong advice for a key whose secret
+    was never shown. Fix: while the tab knows the key is refused, drop the "not confirmed saved" clause
+    from that row's state and point to the note. The note also says "made" twice ("Made by this tab
+    at hh:mm. “name” was made, but …").
+  - **m-r6-2** (detail). At 400 px that note wraps to about nine lines and its mark is centred on
+    them, about 81 px below the first line. The dialog's notice and the floor banner put the mark on
+    the first line (m-r4-1); the note should match.
+  - **m-r6-3** (the harness). `measure-keys.cjs` stamps a keys answer as arrived when its own
+    `res.clone().text()` resolves. Since the merge of `main` (`5bf8146`'s query scheduler, inferred, not
+    profiled) that stamp comes 20 to 55 ms after the browser's `responseEnd`, so `firstPaint` and
+    `secretPaint` read low. Fix: take arrival from Resource Timing `responseEnd` (or CDP
+    `Network.loadingFinished`) before the next speed claim. "Speed (keys)", round 7, gives the
+    reviewer's `responseEnd` figures.
 - An admin key lives in a browser tab (`sessionStorage`, the tab's life, D79). The owner key (D83)
   can read metrics and manage keys. The daily-key offer makes a narrower key and switches the tab to
   it, so the owner key can then be kept offline; nothing makes anyone do so.
