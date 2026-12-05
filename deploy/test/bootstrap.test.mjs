@@ -4,11 +4,11 @@
 // holds a key.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootstrap } from '../bootstrap.mjs'
-import { closeKeyFd, openNewKeyFile, replaceKeyFile, writeKeyFd, writeNewKeyFile } from '../lib/keyfile.mjs'
+import { closeKeyFd, namesFd, openNewKeyFile, replaceKeyFile, writeKeyFd, writeNewKeyFile } from '../lib/keyfile.mjs'
 import { OWNER_SCOPES } from '../lib/owner.mjs'
 
 const FIRST = 'viz_FIRSTxxxxxxxxxxx_firstsecret'
@@ -213,7 +213,7 @@ test('a key file is never written through a link or over a file, and a replaceme
 
 // Review d83-keys-r2, N-2: a key file that cannot be created stops the run before a key exists, and a
 // write that fails after a key exists prints that key and says why. The secret goes whatever happens.
-const REAL_FILES = { open: openNewKeyFile, write: writeKeyFd, replace: replaceKeyFile, close: closeKeyFd }
+const REAL_FILES = { open: openNewKeyFile, write: writeKeyFd, replace: replaceKeyFile, close: closeKeyFd, names: namesFd }
 const failing = (code) => () => {
   throw Object.assign(new Error(`${code}: simulated`), { code })
 }
@@ -304,5 +304,92 @@ test('a run that provisions nothing leaves no empty key file behind', async () =
   const w = fakeWorld({ boot: [409] })
   await assert.rejects(bootstrap({ tenant: 't1', keyFile, smokeKeyFile }, w.deps), /already has keys/)
   assert.ok(!existsSync(keyFile) && !existsSync(smokeKeyFile))
+  rmSync(d, { recursive: true })
+})
+
+// Review d83-keys-r3, N3-3: the path is checked again after the write; a key is never said to be "in"
+// a path that no longer names the file it went to.
+test('N3-3 (R4): a --key-file moved while bootstrap runs: the first key and the owner key are printed, and no log names the path as holding a key', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const moved = join(d, 'moved.key')
+  const w = fakeWorld({ keyFile })
+  let n = 0
+  const write = (fd, text) => {
+    if (n++ === 0) renameSync(keyFile, moved) // someone moves it after the open, before the write
+    writeKeyFd(fd, text)
+  }
+  const r = await bootstrap({ tenant: 't1', keyFile }, { ...w.deps, keyFiles: { ...REAL_FILES, write } })
+  assert.equal(r.owner, true)
+  assert.deepEqual(w.printed, [FIRST, OWNER])
+  assert.ok(w.logs.some((l) => /owner\.key was moved, removed or replaced while bootstrap ran, so the first key is printed below instead/.test(l)), w.logs.join('\n'))
+  assert.ok(w.logs.some((l) => /the key to keep is the owner key for t1, printed above/.test(l)), w.logs.join('\n'))
+  assert.ok(!w.logs.some((l) => /in .*owner\.key/.test(l)), w.logs.join('\n'))
+  assert.ok(!existsSync(keyFile), 'nothing is made at the old path')
+  // printed before the owner key is asked for
+  assert.ok(w.events.findIndex((e) => e.what === 'print') < w.events.findIndex((e) => e.what === 'POST /api/v1/control/keys'))
+  noKeysIn(w.logs)
+  rmSync(d, { recursive: true })
+})
+
+test('N3-3 (R3b): a --key-file removed and made again by someone else: both keys printed, and that file is left as it is', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const w = fakeWorld({ keyFile })
+  let n = 0
+  const write = (fd, text) => {
+    if (n++ === 0) {
+      unlinkSync(keyFile)
+      writeFileSync(keyFile, 'someone else\n')
+    }
+    writeKeyFd(fd, text)
+  }
+  await bootstrap({ tenant: 't1', keyFile }, { ...w.deps, keyFiles: { ...REAL_FILES, write } })
+  assert.deepEqual(w.printed, [FIRST, OWNER])
+  assert.equal(readFileSync(keyFile, 'utf8'), 'someone else\n')
+  noKeysIn(w.logs)
+  rmSync(d, { recursive: true })
+})
+
+// Review d83-keys-r3, N3-4: the two keyfile.mjs safety lines no test covered.
+test('N3-4: a write that fails part-way leaves no part of the key in the file', () => {
+  const d = dir()
+  const p = join(d, 'k.key')
+  const fd = openNewKeyFile(p)
+  writeKeyFd(fd, 'an earlier key, longer than the next\n')
+  let calls = 0
+  const partial = (f, buf, off, len, pos) => {
+    if (calls++ === 0) return writeSync(f, buf, off, Math.min(5, len), pos) // five bytes land...
+    throw Object.assign(new Error('ENOSPC: simulated'), { code: 'ENOSPC' }) // ...then the disk is full
+  }
+  assert.throws(() => writeKeyFd(fd, FIRST + '\n', partial), /ENOSPC/)
+  assert.equal(fstatSync(fd).size, 0)
+  assert.equal(readFileSync(p, 'utf8'), '')
+  closeSync(fd)
+  rmSync(d, { recursive: true })
+})
+
+test('N3-4: an empty key file is removed only while its path still names it; a file someone else put there is left', () => {
+  const d = dir()
+  const p = join(d, 'k.key')
+  // Still the same file: removed.
+  const fd1 = openNewKeyFile(p)
+  assert.equal(namesFd(fd1, p), true)
+  closeKeyFd(fd1, p)
+  assert.ok(!existsSync(p))
+  // Moved away, and another (empty) file made at the path: that one stays, and so does the moved one.
+  const fd2 = openNewKeyFile(p)
+  renameSync(p, join(d, 'moved.key'))
+  writeFileSync(p, '')
+  assert.equal(namesFd(fd2, p), false)
+  closeKeyFd(fd2, p)
+  assert.ok(existsSync(p), "someone else's file is left")
+  assert.ok(existsSync(join(d, 'moved.key')))
+  // Removed: nothing to compare, nothing removed, no error.
+  const q = join(d, 'q.key')
+  const fd3 = openNewKeyFile(q)
+  unlinkSync(q)
+  assert.equal(namesFd(fd3, q), false)
+  closeKeyFd(fd3, q)
   rmSync(d, { recursive: true })
 })

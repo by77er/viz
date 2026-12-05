@@ -1349,7 +1349,23 @@ through the file already open. If a write fails after a key exists (a full disk,
 key is printed instead, with a log line saying that this is why; if replacing the first key with
 the owner key fails, the owner key is printed and the log says the file still holds the first key
 (N-8). The one-time secret is removed in a `finally`, whatever happened before. A file no key was
-written to is removed at the end.
+written to is removed at the end, only while its path still names it. After each write, bootstrap
+checks that the path still names the file it wrote (`namesFd`: inode and device); if the file was
+moved, removed or replaced meanwhile, the key is printed instead and the log says why, so no log line
+says a key is in a path that does not hold it (review d83-keys-r3, N3-3). A write that fails part-way
+truncates the file again, so no part of a key is left.
+
+**Verification, round 4 (after the third review, 2026-12-05, measured here).**
+`node --test test/owner.test.mjs test/bootstrap.test.mjs`: 32 of 32. New: N3-3 (R4, the file moved
+during the run: both keys printed, no log names the path; R3b, removed and made again by someone
+else: both printed, that file left alone) and N3-4 (a write that fails after five bytes leaves the
+file empty; an empty file is removed only while its path names it, and someone else's file at the
+path is left). Mutants (`scripts/mutants-bootstrap.mjs`, on a copy): **36 of 36 killed**: the 4 new
+ones (a key said to be in a path that no longer names its file; a partial key left after a failed
+write; the empty-file removal ignoring the inode check, both of which survived the reviewer's run;
+`namesFd` comparing nothing), and 2 of round 2's restated because their code moved ("a key whose
+write failed is not printed", "an empty key file is left behind"). The whole of `deploy/`: gateway
+`vitest` 374 of 374, `node --test test/*.test.mjs` 235 of 235, `tsc --noEmit` clean.
 
 **Verification (D83, after its second review, 2026-12-05, measured here).**
 `node --test test/owner.test.mjs test/bootstrap.test.mjs`: 28 of 28 pass. Round 2 added 7 to

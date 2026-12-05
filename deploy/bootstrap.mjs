@@ -30,7 +30,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { deleteSecret, listSecrets } from './lib/cf.mjs'
 import { checkStage, log, parseArgs } from './lib/common.mjs'
-import { assertAbsent, closeKeyFd, openNewKeyFile, replaceKeyFile, writeKeyFd } from './lib/keyfile.mjs'
+import { assertAbsent, closeKeyFd, namesFd, openNewKeyFile, replaceKeyFile, writeKeyFd } from './lib/keyfile.mjs'
 import { wrangler } from './lib/wrangler.mjs'
 import { makeOwnerKey, REQUEST_TIMEOUT_MS, SIGN_IN_SCOPE } from './lib/owner.mjs'
 import { loadManifest } from './release.mjs'
@@ -54,7 +54,7 @@ export const DEFAULTS = {
   now: () => Date.now(),
   randomBytes,
   timeoutMs: REQUEST_TIMEOUT_MS,
-  keyFiles: { open: openNewKeyFile, write: writeKeyFd, replace: replaceKeyFile, close: closeKeyFd },
+  keyFiles: { open: openNewKeyFile, write: writeKeyFd, replace: replaceKeyFile, close: closeKeyFd, names: namesFd },
 }
 
 async function post(d, url, token) {
@@ -118,8 +118,8 @@ export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }, d
 }
 
 /**
- * Writes `key` to the open file `out`, or prints it when there is no file or the write fails.
- * Returns true when the key is in the file.
+ * Writes `key` to the open file `out`, or prints it when there is no file, the write fails, or
+ * `out.path` no longer names the file written. Returns true when the key is in the file at that path.
  */
 function deliver(d, out, key, what) {
   if (!out) {
@@ -128,12 +128,19 @@ function deliver(d, out, key, what) {
   }
   try {
     d.keyFiles.write(out.fd, key + '\n')
-    return true
   } catch (e) {
     d.log(`bootstrap: writing ${what} to ${out.path} failed (${e.code ?? e.message}), so it is printed below instead. Store it now; it cannot be shown again.`)
     d.print(key)
     return false
   }
+  // The file was opened before provisioning; something may have moved or replaced it since. Never
+  // say a key is in a path that no longer names the file it went to (review d83-keys-r3, N3-3).
+  if (!d.keyFiles.names(out.fd, out.path)) {
+    d.log(`bootstrap: ${out.path} was moved, removed or replaced while bootstrap ran, so ${what} is printed below instead. Store it now; it cannot be shown again.`)
+    d.print(key)
+    return false
+  }
+  return true
 }
 
 async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }) {

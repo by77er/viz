@@ -39,13 +39,16 @@ export function openNewKeyFile(path) {
   return fd
 }
 
-/** Writes `text` as the whole content of the file open at `fd`, and flushes it to disk. */
-export function writeKeyFd(fd, text) {
+/**
+ * Writes `text` as the whole content of the file open at `fd`, and flushes it to disk. `write` is
+ * fs.writeSync; a test passes one that fails part-way.
+ */
+export function writeKeyFd(fd, text, write = writeSync) {
   try {
     ftruncateSync(fd, 0)
     const buf = Buffer.from(text)
     let done = 0
-    while (done < buf.length) done += writeSync(fd, buf, done, buf.length - done, done)
+    while (done < buf.length) done += write(fd, buf, done, buf.length - done, done)
     fsyncSync(fd)
   } catch (e) {
     // Never leave part of a key behind: the caller prints the whole key instead.
@@ -56,14 +59,24 @@ export function writeKeyFd(fd, text) {
   }
 }
 
+/**
+ * Whether `path` still names the file open at `fd`: not moved, removed or replaced since it was
+ * opened. Before saying a key is "in <path>", bootstrap asks this (review d83-keys-r3, N3-3).
+ */
+export function namesFd(fd, path) {
+  try {
+    const open = fstatSync(fd)
+    const now = lstatSync(path)
+    return now.ino === open.ino && now.dev === open.dev
+  } catch {
+    return false
+  }
+}
+
 /** Closes `fd`; if nothing was written to it and `path` is still that file, removes it (a run that made no key leaves no empty file). */
 export function closeKeyFd(fd, path) {
   try {
-    const st = fstatSync(fd)
-    if (st.size === 0) {
-      const now = lstatSync(path)
-      if (now.ino === st.ino && now.dev === st.dev) unlinkSync(path)
-    }
+    if (fstatSync(fd).size === 0 && namesFd(fd, path)) unlinkSync(path)
   } catch {
     // Leaving an empty file is harmless; it is never worth an error.
   } finally {

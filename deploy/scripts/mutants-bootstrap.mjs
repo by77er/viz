@@ -37,6 +37,11 @@ const MUTANTS = [
   ['scopes printed as asked when whoami did not answer (m-5)', 'bootstrap.mjs', "owner.scopes === null ? 'scopes not confirmed'", "owner.scopes === null ? 'scopes admin, read, dashboards:read, monitors:read, monitors:ack'"],
   ['the first key printed instead of the owner key', 'bootstrap.mjs', 'it cannot be shown again):`)\n    d.print(key)\n', 'it cannot be shown again):`)\n    d.print(result.body.key)\n'],
   ['the owner key logged', 'bootstrap.mjs', "shown once (store it now; it cannot be shown again):`)", "shown once (store it now; it cannot be shown again): ${key}`)"],
+  // d83-keys-r3: N3-3 (the path checked again after the write) and N3-4 (the reviewer's two survivors)
+  ['a key said to be in a path that no longer names its file (N3-3)', 'bootstrap.mjs', '  if (!d.keyFiles.names(out.fd, out.path)) {', '  if (false) {'],
+  ['partial key left after a failed write (N3-4)', 'lib/keyfile.mjs', '    try {\n      ftruncateSync(fd, 0)\n    } catch {}\n    throw e', '    throw e'],
+  ['empty-file removal ignores the inode check (N3-4)', 'lib/keyfile.mjs', "    if (fstatSync(fd).size === 0 && namesFd(fd, path)) unlinkSync(path)", "    if (fstatSync(fd).size === 0) unlinkSync(path)"],
+  ['namesFd compares nothing (N3-3, N3-4)', 'lib/keyfile.mjs', '    return now.ino === open.ino && now.dev === open.dev', '    return now.isFile() || open.isFile()'],
   ['no timeout on the bootstrap request', 'bootstrap.mjs', ", signal: AbortSignal.timeout(d.timeoutMs) })\n    let body = null", " })\n    let body = null"],
   // m-2: the key files
   ['an existing --key-file is written over', 'bootstrap.mjs', "  if (keyFile) assertAbsent(keyFile, '--key-file')\n", ''],
@@ -46,9 +51,9 @@ const MUTANTS = [
   // d83-keys-r2, N-2 and N-8: files opened before provisioning; a failed write prints the key
   ['--key-file not created before provisioning (R1, R3)', 'bootstrap.mjs', "  const keyOut = keyFile ? open(keyFile, '--key-file') : null", "  const keyOut = keyFile ? { path: keyFile, fd: -1 } : null"],
   ['--smoke-key-file not created before provisioning', 'bootstrap.mjs', "  const smokeOut = smokeKeyFile ? open(smokeKeyFile, '--smoke-key-file') : null", "  const smokeOut = smokeKeyFile ? { path: smokeKeyFile, fd: -1 } : null"],
-  ['a key whose write failed is not printed', 'bootstrap.mjs', 'it cannot be shown again.`)\n    d.print(key)\n    return false', 'it cannot be shown again.`)\n    return false'],
+  ['a key whose write failed is not printed', 'bootstrap.mjs', 'failed (${e.code ?? e.message}), so it is printed below instead. Store it now; it cannot be shown again.`)\n    d.print(key)\n    return false', 'failed (${e.code ?? e.message}), so it is printed below instead. Store it now; it cannot be shown again.`)\n    return false'],
   ['a failed owner-key replacement escapes as a raw error (N-8)', 'bootstrap.mjs', '      } catch (e) {\n        // N-8', '      } catch (e) {\n        throw e\n        // N-8'],
-  ['an empty key file is left behind', 'lib/keyfile.mjs', '    if (st.size === 0) {', '    if (false) {'],
+  ['an empty key file is left behind', 'lib/keyfile.mjs', '    if (fstatSync(fd).size === 0 && namesFd(fd, path)) unlinkSync(path)', '    if (false) unlinkSync(path)'],
   ['assertAbsent ignores a dangling link', 'lib/keyfile.mjs', '    st = lstatSync(path)', '    st = lstatSync(path); if (st.isSymbolicLink()) return'],
 ]
 
