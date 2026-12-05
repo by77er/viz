@@ -1,4 +1,7 @@
-// Reviewer's tests for D90 (in the scratch COPY only, never the checkout). Each targets one of R1-R3.
+// D90's re-read pinned (design/reviews/d90-flush-recheck.md, M-1 and M-3). The first three tests are
+// the adversarial reviewer's, adopted as written; each kills one of their mutants R1-R3 in
+// scripts/mutants.mjs. The fourth pins what the re-read costs the ledger.
+import { runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { type FlushOptions, type FlushResult, engine, flushTenant } from '../src/index'
@@ -16,7 +19,7 @@ async function sixSegments() {
   return { ...s, sent }
 }
 
-describe('reviewer: D90', () => {
+describe('D90: the watermark re-read', () => {
   // R2: what a run passes over on the re-read must not be told to the shard as recorded until the
   // ledger has LOGGED it; a ledger that then loses its storage must lose no rows.
   it('a segment passed over on the re-read is not recorded before the ledger logs it', async () => {
@@ -85,5 +88,44 @@ describe('reviewer: D90', () => {
     expect(r.segments.map((x) => x.outcome)).toEqual(['admitted', 'admitted', 'admitted'])
     const w = (await s.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 })).watermarks.find((x) => x.shard === s.shardName)!
     expect(w.seq).toBe(r.segments.at(-1)!.seqHi)
+  })
+
+  // M-3: the re-read asks the ledger for an empty time range only to learn the watermarks. The
+  // range must match no file through the index, not walk every metric_series row: a tenant with
+  // many live series files would otherwise pay one row read per file for every segment flushed.
+  it('the re-read reads no file rows from the ledger, however many series files the tenant has', async () => {
+    const s = await sixSegments()
+    expect((await flush(s.tenant, s.shardName)).status).toBe('ok')
+    const series = (await s.ledger.plan({ table: 'metric_series', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.length
+    expect(series).toBe(6)
+    for (let k = 6; k < 12; k++) {
+      await append(s.shard, s.tenant, someSamples(s.tenant, T0 + k * 300_000, 20, k + 1), s.sent)
+      await s.shard.seal(s.tenant)
+    }
+    // Count what each plan's file query reads, inside the ledger, while a run flushes six more.
+    const reads: { query: string; cursor: { rowsRead: number } }[] = []
+    await runInDurableObject(s.ledger, (_i, state) => {
+      const sql = state.storage.sql
+      const exec = sql.exec.bind(sql)
+      sql.exec = ((query: string, ...b: unknown[]) => {
+        const cursor = exec(query, ...(b as never[]))
+        if (query.startsWith('SELECT * FROM file WHERE tbl = ?')) reads.push({ query, cursor })
+        return cursor
+      }) as typeof sql.exec
+    })
+    const r = await flush(s.tenant, s.shardName)
+    // The shard still holds the first six (nothing is logged yet): the run passes over them.
+    expect(r.segments.map((x) => x.outcome)).toEqual([...Array(6).fill('already_admitted'), ...Array(6).fill('admitted')])
+    // At least one plan per attempt and one per segment after the first.
+    expect(reads.length).toBeGreaterThanOrEqual(6)
+    // SQLite counts the index probe (2 here, whatever the file count), never a row per file.
+    expect(Math.max(...reads.map((x) => x.cursor.rowsRead))).toBeLessThanOrEqual(2)
+    // The same query over the range the code used before D90's fix reads every series file.
+    const before = await runInDurableObject(s.ledger, (_i, state) => {
+      const c = state.storage.sql.exec(`SELECT * FROM file WHERE tbl = ? AND max_ts >= ? AND min_ts <= ? ORDER BY prec, key`, 'metric_series', 1, 0)
+      c.toArray()
+      return c.rowsRead
+    })
+    expect(before).toBeGreaterThanOrEqual(12)
   })
 })

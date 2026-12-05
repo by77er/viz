@@ -397,8 +397,11 @@ async function report(c: Ctx, seg: Segment, unit: FlushUnit): Promise<{ outcome:
 
 /** The ledger's committed watermark for this stream, or null if the ledger has not seen the shard. */
 async function committedWatermark(c: Ctx): Promise<{ incarnation: number; seq: number } | null> {
-  // An empty time range: no files come back, only versions and watermarks.
-  const plan = await c.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 })
+  // An empty time range: no files come back, only versions and watermarks. The range starts past
+  // every timestamp (contracts/ledger.ts: Unix milliseconds for every table), so the ledger's
+  // index on (tbl, max_ts) finds no row to read; [1, 0] matched none either but read every live
+  // metric_series row to learn it, once per segment since D90 (design/reviews/d90-flush-recheck.md, M-3).
+  const plan = await c.ledger.plan({ table: 'metric_series', minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })
   const w = plan.watermarks.find((x) => x.shard === c.shardName)
   return w ? { incarnation: w.incarnation, seq: w.seq } : null
 }
