@@ -1,5 +1,5 @@
 {
- "when": "2026-11-28T15:13:35.121Z",
+ "when": "2026-12-05T04:11:10.844Z",
  "range": [
   "2026-11-18T09:30:00.000Z",
   "2026-11-18T12:30:00.000Z"
@@ -128,7 +128,7 @@
   {
    "file": "06-list-waiting-dark-1440.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 47034,
+   "bytes": 47016,
    "height": 900
   },
   {
@@ -146,7 +146,7 @@
   {
    "file": "06-list-waiting-light-400.png",
    "what": "Loading: the list 0.9 s into a slow answer (nothing is shown before 0.4 s)",
-   "bytes": 29365,
+   "bytes": 29373,
    "height": 800
   },
   {
@@ -176,146 +176,146 @@
   {
    "file": "08-dashboard-dark-1440.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 735727,
-   "height": 3508
+   "bytes": 727225,
+   "height": 3483
   },
   {
    "file": "08-dashboard-dark-400.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 642255,
-   "height": 8832
+   "bytes": 637050,
+   "height": 8787
   },
   {
    "file": "08-dashboard-light-1440.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 736484,
-   "height": 3508
+   "bytes": 727648,
+   "height": 3483
   },
   {
    "file": "08-dashboard-light-400.png",
    "what": "A full dashboard: twelve panels (four stats, six charts, two tables), 18 Nov 09:30 to 12:30",
-   "bytes": 642375,
-   "height": 8832
+   "bytes": 637171,
+   "height": 8787
   },
   {
    "file": "09-dashboard-variables-dark-1440.png",
    "what": "A dashboard with variables: Service (from a query) set to orders, Status (an enum) to 500; one panel's text form open",
-   "bytes": 342909,
+   "bytes": 342899,
    "height": 2001
   },
   {
    "file": "09-dashboard-variables-dark-400.png",
    "what": "A dashboard with variables: Service (from a query) set to orders, Status (an enum) to 500; one panel's text form open",
-   "bytes": 295577,
+   "bytes": 295629,
    "height": 4189
   },
   {
    "file": "09-dashboard-variables-light-1440.png",
    "what": "A dashboard with variables: Service (from a query) set to orders, Status (an enum) to 500; one panel's text form open",
-   "bytes": 344324,
+   "bytes": 344314,
    "height": 2001
   },
   {
    "file": "09-dashboard-variables-light-400.png",
    "what": "A dashboard with variables: Service (from a query) set to orders, Status (an enum) to 500; one panel's text form open",
-   "bytes": 296537,
+   "bytes": 296322,
    "height": 4189
   },
   {
    "file": "10-dashboard-panel-states-dark-1440.png",
    "what": "Panel states on one dashboard: a kind not drawn (heatmap; text note), a query the API refuses (error), a query that matches nothing (empty), beside a chart and a stat",
-   "bytes": 359631,
+   "bytes": 359538,
    "height": 1941
   },
   {
    "file": "10-dashboard-panel-states-dark-400.png",
    "what": "Panel states on one dashboard: a kind not drawn (heatmap; text note), a query the API refuses (error), a query that matches nothing (empty), beside a chart and a stat",
-   "bytes": 293058,
+   "bytes": 293072,
    "height": 3933
   },
   {
    "file": "10-dashboard-panel-states-light-1440.png",
    "what": "Panel states on one dashboard: a kind not drawn (heatmap; text note), a query the API refuses (error), a query that matches nothing (empty), beside a chart and a stat",
-   "bytes": 361106,
+   "bytes": 361062,
    "height": 1941
   },
   {
    "file": "10-dashboard-panel-states-light-400.png",
    "what": "Panel states on one dashboard: a kind not drawn (heatmap; text note), a query the API refuses (error), a query that matches nothing (empty), beside a chart and a stat",
-   "bytes": 294426,
+   "bytes": 294378,
    "height": 3933
   },
   {
    "file": "11-dashboard-waiting-dark-1440.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 223403,
+   "bytes": 223814,
    "height": 1497
   },
   {
    "file": "11-dashboard-waiting-dark-400.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 204528,
+   "bytes": 204923,
    "height": 3292
   },
   {
    "file": "11-dashboard-waiting-light-1440.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 223332,
+   "bytes": 223707,
    "height": 1497
   },
   {
    "file": "11-dashboard-waiting-light-400.png",
    "what": "Waiting: the range was changed to the last 6 h and the API is slow; 2.6 s in, every panel keeps its previous answer and says so",
-   "bytes": 203886,
+   "bytes": 204329,
    "height": 3292
   },
   {
    "file": "12-dashboard-first-load-dark-1440.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 253683,
-   "height": 2753
+   "bytes": 254407,
+   "height": 2771
   },
   {
    "file": "12-dashboard-first-load-dark-400.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 266514,
-   "height": 6735
+   "bytes": 266091,
+   "height": 6705
   },
   {
    "file": "12-dashboard-first-load-light-1440.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 254963,
-   "height": 2753
+   "bytes": 255720,
+   "height": 2771
   },
   {
    "file": "12-dashboard-first-load-light-400.png",
    "what": "Waiting: a dashboard opened on a slow API, 1 s in: the panels' places are reserved, each says what it waits for",
-   "bytes": 268043,
-   "height": 6735
+   "bytes": 268525,
+   "height": 6765
   },
   {
    "file": "13-dashboard-text-dark-1440.png",
    "what": "The whole dashboard as text: every panel's text form as sentences, in page order (D-M1 of the third review)",
-   "bytes": 399005,
+   "bytes": 403024,
    "height": 2156
   },
   {
    "file": "13-dashboard-text-dark-400.png",
    "what": "The whole dashboard as text: every panel's text form as sentences, in page order (D-M1 of the third review)",
-   "bytes": 329572,
-   "height": 2686
+   "bytes": 333925,
+   "height": 2706
   },
   {
    "file": "13-dashboard-text-light-1440.png",
    "what": "The whole dashboard as text: every panel's text form as sentences, in page order (D-M1 of the third review)",
-   "bytes": 401159,
+   "bytes": 405087,
    "height": 2156
   },
   {
    "file": "13-dashboard-text-light-400.png",
    "what": "The whole dashboard as text: every panel's text form as sentences, in page order (D-M1 of the third review)",
-   "bytes": 330993,
-   "height": 2686
+   "bytes": 335582,
+   "height": 2706
   },
   {
    "file": "14-dashboard-missing-dark-1440.png",
@@ -350,7 +350,7 @@
   {
    "file": "15-dashboard-fragments-dark-400.png",
    "what": "A dashboard made of one fragment used twice",
-   "bytes": 187525,
+   "bytes": 187459,
    "height": 3292
   },
   {
@@ -362,7 +362,7 @@
   {
    "file": "15-dashboard-fragments-light-400.png",
    "what": "A dashboard made of one fragment used twice",
-   "bytes": 187010,
+   "bytes": 186904,
    "height": 3292
   }
  ]

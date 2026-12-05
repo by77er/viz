@@ -1,185 +1,185 @@
 {
- "when": "2026-11-28T15:14:10.909Z",
+ "when": "2026-12-05T04:20:35.273Z",
  "images": [
   {
    "file": "01-list-light-1440.png",
    "what": "The list on \"Needs attention\" (the default): five of seven, firing first; the one someone has after the one nobody has",
-   "bytes": 109907
+   "bytes": 110093
   },
   {
    "file": "01-list-light-400.png",
    "what": "The list on \"Needs attention\" (the default): five of seven, firing first; the one someone has after the one nobody has",
-   "bytes": 111106
+   "bytes": 111325
   },
   {
    "file": "01-list-dark-1440.png",
    "what": "The list on \"Needs attention\" (the default): five of seven, firing first; the one someone has after the one nobody has",
-   "bytes": 109688
+   "bytes": 109860
   },
   {
    "file": "01-list-dark-400.png",
    "what": "The list on \"Needs attention\" (the default): five of seven, firing first; the one someone has after the one nobody has",
-   "bytes": 110594
+   "bytes": 110836
   },
   {
    "file": "02-list-all-light-1440.png",
    "what": "The list on \"All\": seven monitors, attention first, the quiet last",
-   "bytes": 124520
+   "bytes": 124380
   },
   {
    "file": "02-list-all-light-400.png",
    "what": "The list on \"All\": seven monitors, attention first, the quiet last",
-   "bytes": 135664
+   "bytes": 135875
   },
   {
    "file": "02-list-all-dark-1440.png",
    "what": "The list on \"All\": seven monitors, attention first, the quiet last",
-   "bytes": 124147
+   "bytes": 124283
   },
   {
    "file": "02-list-all-dark-400.png",
    "what": "The list on \"All\": seven monitors, attention first, the quiet last",
-   "bytes": 134983
+   "bytes": 135391
   },
   {
    "file": "03-monitor-firing-light-1440.png",
    "what": "A firing monitor nobody has acknowledged: state line, who was told, actions, the query with its threshold and markers over the last 3 h, its alert, its history",
-   "bytes": 245314
+   "bytes": 248931
   },
   {
    "file": "03-monitor-firing-light-400.png",
    "what": "A firing monitor nobody has acknowledged: state line, who was told, actions, the query with its threshold and markers over the last 3 h, its alert, its history",
-   "bytes": 209945
+   "bytes": 208657
   },
   {
    "file": "03-monitor-firing-dark-1440.png",
    "what": "A firing monitor nobody has acknowledged: state line, who was told, actions, the query with its threshold and markers over the last 3 h, its alert, its history",
-   "bytes": 244736
+   "bytes": 248664
   },
   {
    "file": "03-monitor-firing-dark-400.png",
    "what": "A firing monitor nobody has acknowledged: state line, who was told, actions, the query with its threshold and markers over the last 3 h, its alert, its history",
-   "bytes": 209289
+   "bytes": 208782
   },
   {
    "file": "04-acknowledged-light-1440.png",
    "what": "After Acknowledge: the button replaced in place by \"Acknowledged by you at …\" with Unacknowledge; the state line keeps its words and takes the acknowledged mark",
-   "bytes": 253251
+   "bytes": 257065
   },
   {
    "file": "04-acknowledged-light-400.png",
    "what": "After Acknowledge: the button replaced in place by \"Acknowledged by you at …\" with Unacknowledge; the state line keeps its words and takes the acknowledged mark",
-   "bytes": 218097
+   "bytes": 217037
   },
   {
    "file": "04-acknowledged-dark-1440.png",
    "what": "After Acknowledge: the button replaced in place by \"Acknowledged by you at …\" with Unacknowledge; the state line keeps its words and takes the acknowledged mark",
-   "bytes": 252631
+   "bytes": 256739
   },
   {
    "file": "04-acknowledged-dark-400.png",
    "what": "After Acknowledge: the button replaced in place by \"Acknowledged by you at …\" with Unacknowledge; the state line keeps its words and takes the acknowledged mark",
-   "bytes": 217566
+   "bytes": 217404
   },
   {
    "file": "05-silence-menu-light-1440.png",
    "what": "Silence…: the durations, what will happen, and the yellow button that carries the choice",
-   "bytes": 171944
+   "bytes": 167075
   },
   {
    "file": "05-silence-menu-light-400.png",
    "what": "Silence…: the durations, what will happen, and the yellow button that carries the choice",
-   "bytes": 62854
+   "bytes": 63031
   },
   {
    "file": "05-silence-menu-dark-1440.png",
    "what": "Silence…: the durations, what will happen, and the yellow button that carries the choice",
-   "bytes": 171628
+   "bytes": 166564
   },
   {
    "file": "05-silence-menu-dark-400.png",
    "what": "Silence…: the durations, what will happen, and the yellow button that carries the choice",
-   "bytes": 62337
+   "bytes": 62421
   },
   {
    "file": "06-silenced-undo-light-1440.png",
    "what": "After Silence for 1 h: \"Silenced by you until …\" with Undo, and how long the undo stays open",
-   "bytes": 257885
+   "bytes": 262833
   },
   {
    "file": "06-silenced-undo-light-400.png",
    "what": "After Silence for 1 h: \"Silenced by you until …\" with Undo, and how long the undo stays open",
-   "bytes": 222842
+   "bytes": 223150
   },
   {
    "file": "06-silenced-undo-dark-1440.png",
    "what": "After Silence for 1 h: \"Silenced by you until …\" with Undo, and how long the undo stays open",
-   "bytes": 257185
+   "bytes": 262593
   },
   {
    "file": "06-silenced-undo-dark-400.png",
    "what": "After Silence for 1 h: \"Silenced by you until …\" with Undo, and how long the undo stays open",
-   "bytes": 222056
+   "bytes": 222728
   },
   {
    "file": "07-undo-expired-light-1440.png",
    "what": "Undo pressed after the API's 60 s window: said once in the app's words and times (M-M1), the silence kept, Undo gone",
-   "bytes": 267602
+   "bytes": 272477
   },
   {
    "file": "07-undo-expired-light-400.png",
    "what": "Undo pressed after the API's 60 s window: said once in the app's words and times (M-M1), the silence kept, Undo gone",
-   "bytes": 233523
+   "bytes": 233943
   },
   {
    "file": "07-undo-expired-dark-1440.png",
    "what": "Undo pressed after the API's 60 s window: said once in the app's words and times (M-M1), the silence kept, Undo gone",
-   "bytes": 266982
+   "bytes": 272234
   },
   {
    "file": "07-undo-expired-dark-400.png",
    "what": "Undo pressed after the API's 60 s window: said once in the app's words and times (M-M1), the silence kept, Undo gone",
-   "bytes": 232888
+   "bytes": 233727
   },
   {
    "file": "08-write-failed-light-1440.png",
    "what": "Acknowledge refused (the API answered 503): the notice under the button in the API's words; nothing else changed",
-   "bytes": 261004
+   "bytes": 264113
   },
   {
    "file": "08-write-failed-light-400.png",
    "what": "Acknowledge refused (the API answered 503): the notice under the button in the API's words; nothing else changed",
-   "bytes": 228828
+   "bytes": 225789
   },
   {
    "file": "08-write-failed-dark-1440.png",
    "what": "Acknowledge refused (the API answered 503): the notice under the button in the API's words; nothing else changed",
-   "bytes": 260498
+   "bytes": 263899
   },
   {
    "file": "08-write-failed-dark-400.png",
    "what": "Acknowledge refused (the API answered 503): the notice under the button in the API's words; nothing else changed",
-   "bytes": 228243
+   "bytes": 225946
   },
   {
    "file": "09-no-ack-scope-light-1440.png",
    "what": "A key that may read monitors and not act (no monitors:ack): the actions say why before any press",
-   "bytes": 251805
+   "bytes": 255409
   },
   {
    "file": "09-no-ack-scope-light-400.png",
    "what": "A key that may read monitors and not act (no monitors:ack): the actions say why before any press",
-   "bytes": 218509
+   "bytes": 217375
   },
   {
    "file": "09-no-ack-scope-dark-1440.png",
    "what": "A key that may read monitors and not act (no monitors:ack): the actions say why before any press",
-   "bytes": 251154
+   "bytes": 255174
   },
   {
    "file": "09-no-ack-scope-dark-400.png",
    "what": "A key that may read monitors and not act (no monitors:ack): the actions say why before any press",
-   "bytes": 217511
+   "bytes": 217151
   },
   {
    "file": "10-no-permission-light-1440.png",
@@ -244,22 +244,22 @@
   {
    "file": "13-monitor-error-light-1440.png",
    "what": "A monitor that cannot be evaluated: the ruler's last error, the query's refusal in the chart's place, nothing to act on",
-   "bytes": 158264
+   "bytes": 157511
   },
   {
    "file": "13-monitor-error-light-400.png",
    "what": "A monitor that cannot be evaluated: the ruler's last error, the query's refusal in the chart's place, nothing to act on",
-   "bytes": 141385
+   "bytes": 140625
   },
   {
    "file": "13-monitor-error-dark-1440.png",
    "what": "A monitor that cannot be evaluated: the ruler's last error, the query's refusal in the chart's place, nothing to act on",
-   "bytes": 157533
+   "bytes": 156809
   },
   {
    "file": "13-monitor-error-dark-400.png",
    "what": "A monitor that cannot be evaluated: the ruler's last error, the query's refusal in the chart's place, nothing to act on",
-   "bytes": 141042
+   "bytes": 140276
   }
  ]
 }
