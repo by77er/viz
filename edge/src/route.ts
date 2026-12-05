@@ -22,6 +22,12 @@ export interface RouteEnv {
   SHARD: DurableObjectNamespace<Shard>
   CONFIG: KVNamespace
   DEFAULT_POOL?: string
+  /**
+   * The operator's ceilings on tenant limits (JSON object; one deployment-wide value, also
+   * control's: deploy/workers.json `shared_vars`). Edge reads the two ingest rates from it (D85
+   * review M-3; contracts/BATCH.md "Ingest byte rate").
+   */
+  LIMIT_CEILINGS?: string
 }
 
 /**
@@ -209,16 +215,47 @@ export async function activeSeriesLimit(env: RouteEnv, tenant: string): Promise<
   return (await ingestLimits(env, tenant)).activeSeries
 }
 
+let ceilingsSeen: { text: string | undefined; rates: IngestLimits['rates'] } | null = null
+
+/** The deployment's ceilings on the two ingest rates (`LIMIT_CEILINGS`), parsed once per value. */
+function rateCeilings(env: RouteEnv): IngestLimits['rates'] {
+  const text = env.LIMIT_CEILINGS
+  if (ceilingsSeen && ceilingsSeen.text === text) return ceilingsSeen.rates
+  let rates: IngestLimits['rates'] = { traces: null, logs: null }
+  if (text !== undefined && text.trim() !== '') {
+    let v: unknown
+    try {
+      v = JSON.parse(text)
+    } catch {
+      v = null
+    }
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const c = v as Record<string, unknown>
+      rates = { traces: rateOf(c, RATE_FIELD.traces), logs: rateOf(c, RATE_FIELD.logs) }
+    } else {
+      rates = { traces: { invalid: 'LIMIT_CEILINGS is not a JSON object' }, logs: { invalid: 'LIMIT_CEILINGS is not a JSON object' } }
+    }
+  }
+  ceilingsSeen = { text, rates }
+  return rates
+}
+
 /**
  * The tenant's ingest byte rate for spans or logs (D85; contracts/BATCH.md "Ingest byte rate"):
- * `limits:<tenant>`'s `trace_ingest_bytes_per_second` or `log_ingest_bytes_per_second`, null when
- * it sets none. A value this code cannot use refuses the signal's writes (503, retryable once the
- * record is fixed): falling back to no limit would loosen it.
+ * `limits:<tenant>`'s `trace_ingest_bytes_per_second` or `log_ingest_bytes_per_second`, capped by
+ * the deployment's ceiling for it (`LIMIT_CEILINGS`); the ceiling when the record sets none, so a
+ * ceiling holds for a tenant that never wrote its limits and for a value written before the
+ * ceiling was lowered (review M-3); null only when neither sets one. A value this code cannot use,
+ * in the record or the ceiling, refuses the signal's writes (503, retryable once it is fixed):
+ * falling back to no limit would loosen it.
  */
 export async function ingestRate(env: RouteEnv, tenant: string, signal: 'traces' | 'logs'): Promise<number | null> {
+  const c = rateCeilings(env)[signal]
+  if (c !== null && typeof c === 'object') throw new HttpError(503, `the deployment's LIMIT_CEILINGS cannot be used: ${c.invalid}`, { 'Retry-After': '30' })
   const r = (await ingestLimits(env, tenant)).rates[signal]
   if (r !== null && typeof r === 'object') throw new HttpError(503, `the tenant's limits record cannot be used: ${r.invalid}`, { 'Retry-After': '30' })
-  return r
+  if (r === null) return c
+  return c === null ? r : Math.min(r, c)
 }
 
 /**

@@ -41,6 +41,9 @@
   "vars": {
     "CELL": "cell-0",
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":2,\"spread\":2,\"epoch\":1}",
+    // The operator's ceilings on tenant limits (deploy/workers.json shared_vars, as control's):
+    // edge caps the trace and log ingest rates with it (D85). "{}": none.
+    "LIMIT_CEILINGS": "{}",
     // The ledger's state cap, pinned at 16 MiB although the ledger (D47) and the publisher's
     // re-base (D55) handle 300 MiB here (review of D47/D48/D55, P-2 and P-3): a rollback to the
     // release before D47 cannot hold or checkpoint a larger state, and a rebuild and a first

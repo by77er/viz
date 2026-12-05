@@ -62,7 +62,7 @@ const proto = 'application/x-protobuf'
 
 describe('ingest byte rate of spans (D85)', () => {
   it('a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored', async () => {
-    // 1 byte a second: the first request is admitted into an empty window, the next is over.
+    // 1 byte a second: the first request is admitted below the allowance (an overdraft), the next is over.
     const t = await tenant({ trace_ingest_bytes_per_second: 1 })
     const spans = signalPool(t.map, 'traces')
     const svc = servicesOn(spans, t.tenant, 0, 1)
@@ -181,5 +181,41 @@ describe('the limits record', () => {
     expect(await ingestRate(env, a.tenant, 'traces')).toBe(123)
     expect(await ingestRate(env, a.tenant, 'logs')).toBe(456)
     for (const t of [b, c]) for (const s of ['traces', 'logs'] as const) expect(await ingestRate(env, t.tenant, s)).toBeNull()
+  })
+  it('the deployment\'s ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)', async () => {
+    const none = await tenant(null)
+    const high = await tenant({ trace_ingest_bytes_per_second: 10_000_000, log_ingest_bytes_per_second: 10_000_000 })
+    const low = await tenant({ trace_ingest_bytes_per_second: 50, active_series: 10 })
+    const e = { ...env, LIMIT_CEILINGS: JSON.stringify({ trace_ingest_bytes_per_second: 1_000_000, active_series: 5 }) }
+    expect(await ingestRate(e, none.tenant, 'traces')).toBe(1_000_000)
+    expect(await ingestRate(e, high.tenant, 'traces')).toBe(1_000_000)
+    expect(await ingestRate(e, low.tenant, 'traces')).toBe(50)
+    // No ceiling for logs: the record's, or none.
+    expect(await ingestRate(e, high.tenant, 'logs')).toBe(10_000_000)
+    expect(await ingestRate(e, none.tenant, 'logs')).toBeNull()
+    // "{}" and an empty value: no ceilings.
+    for (const v of ['{}', '', undefined]) expect(await ingestRate({ ...env, LIMIT_CEILINGS: v }, none.tenant, 'traces')).toBeNull()
+    // A ceiling edge cannot use refuses the signal (503), never no limit; the other signal goes on when its own is usable.
+    for (const v of ['[1]', 'not json', JSON.stringify({ trace_ingest_bytes_per_second: 0 }), JSON.stringify({ trace_ingest_bytes_per_second: '5' })]) {
+      const err = await ingestRate({ ...env, LIMIT_CEILINGS: v }, none.tenant, 'traces').then(() => null, (x: unknown) => x as { status?: number })
+      expect(err?.status, v).toBe(503)
+    }
+    expect(await ingestRate({ ...env, LIMIT_CEILINGS: JSON.stringify({ trace_ingest_bytes_per_second: 0 }) }, none.tenant, 'logs')).toBeNull()
+  })
+
+  it('a ceiling reaches the shards: a tenant without a record is refused 429 at it', async () => {
+    const t = await tenant(null, 1)
+    const e = { ...env, LIMIT_CEILINGS: JSON.stringify({ trace_ingest_bytes_per_second: 1 }) }
+    expect(await ingestRate(e, t.tenant, 'traces')).toBe(1)
+    // 1 byte a second on one slot: 10 bytes a window; the first request gets in (an overdraft), the next is refused.
+    const spans = signalPool(t.map, 'traces')
+    const svc = servicesOn(spans, t.tenant, 0, 1)
+    const env2 = { LIMIT_CEILINGS: e.LIMIT_CEILINGS }
+    expect((await postSignal('/v1/traces', t.key, traces(svc), proto, { env: env2 })).status).toBe(200)
+    const res = await postSignal('/v1/traces', t.key, traces(svc), proto, { env: env2 })
+    expect(res.status).toBe(429)
+    expect(new TextDecoder().decode(await res.arrayBuffer())).toContain('trace_ingest_bytes_per_second')
+    // Without the ceiling the same tenant is not limited.
+    expect((await postSignal('/v1/traces', t.key, traces(svc), proto)).status).toBe(200)
   })
 })
