@@ -357,6 +357,13 @@ export interface StepOptions {
   now?: number
   /** D82: the modelled CPU this step may spend; a merge that costs more is not started (`budget`). Default: no limit. */
   cpuBudgetMs?: number
+  /**
+   * Called with a merge's price (`JobSummary.modelledCpuMs`) once it is within the budget and
+   * before any of its work starts, so that a caller sharing one CPU limit among runs counts it
+   * whatever comes of the merge: `merged`, `conflict`, `error`, or a throw after the work (review
+   * of D82, m-1).
+   */
+  charge?(modelledCpuMs: number): void
   /** Fault-injection points. A hook that throws stands for a crash there. */
   hooks?: {
     afterPlan?(job: Job<Unit>): void | Promise<void>
@@ -506,6 +513,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     modelledCpuMs: modelledCpuMs('metric', job.inputs.reduce((a, p) => a + p.bytes, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
+  opts.charge?.(summary.modelledCpuMs)
   // The outputs must carry their inputs (R2 metadata); a merge too wide for that is refused
   // before any work, never written without them (the sweep could then never judge it).
   const record = encodeCompactionInputs(summary.inputs)
@@ -602,6 +610,7 @@ async function signalStep(
     modelledCpuMs: modelledCpuMs(table, ordered.reduce((a, f) => a + f.bytes, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
+  opts.charge?.(summary.modelledCpuMs)
   const record = encodeCompactionInputs(summary.inputs)
   if (new TextEncoder().encode(record).byteLength > COMPACTION_INPUTS_MAX_BYTES) {
     return { status: 'error', job: summary, reason: 'too_many_inputs', detail: `the names of ${summary.inputs.length} inputs do not fit in ${COMPACTION_INPUTS_MAX_BYTES} bytes of object metadata; lower maxInputPairs` }

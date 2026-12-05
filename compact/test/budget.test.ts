@@ -114,6 +114,29 @@ describe('a run spends at most its CPU budget (D82)', () => {
     expect(r.job.modelledCpuMs).toBeLessThanOrEqual(cap)
   })
 
+  it('X4 (review of D82): a merge that ends `conflict` after doing its work is charged, to the run and through `charge` as it starts', async () => {
+    const t = await logUnits(4)
+    let puts = 0
+    const charged: number[] = []
+    const r = await compactTenant(env, engine, t.tenant, {
+      now: QUIET,
+      cpuBudgetMs: 100 * STEP_CPU_MS,
+      charge: (ms) => charged.push(ms),
+      hooks: {
+        // The second merge's twin (a duplicate run) swaps first: this one then conflicts, its work done.
+        afterPut: async () => {
+          if (++puts === 2) expect((await compactStep(env, engine, t.tenant, { now: QUIET })).status).toBe('merged')
+        },
+      },
+    })
+    const ran = r.steps.filter((s) => s.status !== 'idle' && s.status !== 'budget')
+    expect(ran.map((s) => s.status)).toEqual(['merged', 'conflict'])
+    const prices = ran.map((s) => (s.status === 'merged' || s.status === 'conflict' ? s.job.modelledCpuMs : -1))
+    expect(prices.every((p) => p > STEP_CPU_MS)).toBe(true)
+    expect(r.modelledCpuMs).toBe(prices[0]! + prices[1]!)
+    expect(charged).toEqual(prices)
+  })
+
   it('without a budget it runs as before D82 (the Workflow and direct callers)', async () => {
     const t = await logUnits(4)
     const r = await compactTenant(env, engine, t.tenant, { now: QUIET })
