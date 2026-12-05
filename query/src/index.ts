@@ -445,6 +445,8 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
       // ABI 10 and 11) is open: a reset loses it (review of D81 M-1; the leaf waits the same way).
       if (engine.openSessions() === 0 && engine.memoryBytes() > (hooks.resetWasmAbove ?? RESET_WASM_ABOVE)) engine.reset()
     }
+    // An answer that differs by Accept says so (review of D81 n-1).
+    if (r.protobuf) headers = { ...headers, Vary: `${headers.Vary ?? 'Origin, Accept-Encoding'}, Accept` }
     if (r.protobuf && wantsProtobuf(req.headers.get('Accept'))) {
       const p = r.protobuf(data)
       return new Response(p.body as Uint8Array<ArrayBuffer>, { status: 200, headers: { 'Content-Type': p.contentType, ...headers } })

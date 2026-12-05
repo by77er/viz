@@ -201,4 +201,9 @@ export function traceProto(json: string, version: 1 | 2): Uint8Array {
 }
 
 /** Whether a request asks for protobuf (Tempo: `Accept: application/protobuf`). */
-export const wantsProtobuf = (accept: string | null): boolean => (accept ?? '').split(',').some((t) => t.trim().split(';')[0]!.toLowerCase() === 'application/protobuf')
+export const wantsProtobuf = (accept: string | null): boolean =>
+  (accept ?? '').split(',').some((t) => {
+    const [type, ...params] = t.split(';').map((x) => x.trim())
+    // `q=0` means "not acceptable" (RFC 9110 §12.4.2; review of D81 n-1).
+    return type!.toLowerCase() === 'application/protobuf' && !params.some((p) => /^q\s*=\s*0(\.0{0,3})?$/i.test(p))
+  })

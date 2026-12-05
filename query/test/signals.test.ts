@@ -526,11 +526,12 @@ describe('trace by ID as protobuf (Accept: application/protobuf; S17: Grafana 12
     const w = await world()
     await load(w, w.a, fx)
     const c = pick(fx, 'trace/')
-    for (const accept of [undefined, 'application/json', '*/*']) {
+    for (const accept of [undefined, 'application/json', '*/*', 'application/protobuf;q=0, application/json', 'application/protobuf; q=0.000']) {
       const res = await call(w.a.key, c, accept ? { Accept: accept } : {})
-      expect([accept, res.headers.get('Content-Type')]).toEqual([accept, 'application/json'])
+      expect([accept, res.headers.get('Content-Type'), res.headers.get('Vary')]).toEqual([accept, 'application/json', 'Origin, Accept-Encoding, Accept'])
       expect(await check(res, c)).toBeNull()
     }
+    expect((await call(w.a.key, c, { Accept: 'application/protobuf;q=0.5' })).headers.get('Content-Type')).toBe('application/protobuf')
     const missing: Case = { ...c, path: c.path.replace(/traces\/[0-9a-f]+/, `traces/${'7'.repeat(32)}`) }
     expect((await call(w.a.key, missing, { Accept: 'application/protobuf' })).status).toBe(404)
   })
