@@ -158,6 +158,18 @@ export interface FlushOptions {
   logStallMs?: number
   /** At most this many R2 requests in flight, shared with whoever else holds it (the consumer's other runs). Default: a limit of six of this run's own. */
   r2?: Limiter
+  /**
+   * Before reading and writing each segment after the first, re-read the ledger's committed
+   * watermark, so a segment a concurrent run of the same stream admitted meanwhile is passed over
+   * instead of read, encoded and written again (S19: under
+   * load the flush queue runs several invocations of one stream at once, each listing every pending
+   * segment, and each segment was written by three or four of them). Default **false**, the order
+   * before S19 (the watermark read once per attempt): at the production floor the re-read lowered a
+   * tenant's ingest ceiling by 3-18 % in each of three alternated pairs of rounds on Cloudflare (D90,
+   * as rewritten after its review), to save R2 writes. It stays an option, for a conditional
+   * re-read later.
+   */
+  recheckAdmitted?: boolean
 }
 
 /** See `FlushOptions.pipeline`. */
@@ -388,8 +400,11 @@ async function report(c: Ctx, seg: Segment, unit: FlushUnit): Promise<{ outcome:
 
 /** The ledger's committed watermark for this stream, or null if the ledger has not seen the shard. */
 async function committedWatermark(c: Ctx): Promise<{ incarnation: number; seq: number } | null> {
-  // An empty time range: no files come back, only versions and watermarks.
-  const plan = await c.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 })
+  // An empty time range: no files come back, only versions and watermarks. The range starts past
+  // every timestamp (contracts/ledger.ts: Unix milliseconds for every table), so the ledger's
+  // index on (tbl, max_ts) finds no row to read; [1, 0] matched none either but read every live
+  // metric_series row to learn it, once per segment since D90 (design/reviews/d90-flush-recheck.md, M-3).
+  const plan = await c.ledger.plan({ table: 'metric_series', minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })
   const w = plan.watermarks.find((x) => x.shard === c.shardName)
   return w ? { incarnation: w.incarnation, seq: w.seq } : null
 }
@@ -449,7 +464,7 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
           throw new Stop('shard_incarnation_changed', `stream ${shardName} changed incarnation during the run`)
         }
         incarnation = pending[0]!.incarnation
-        const committed = await committedWatermark(c)
+        let committed = await committedWatermark(c)
 
         // The first segment the ledger does not have must start right after its watermark.
         // (A ledger that knows an older incarnation, or none, starts this one at 1.)
@@ -462,6 +477,13 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         const todo = pending.slice(0, maxSegments)
         if (pending.length > maxSegments) out.remaining = pending.length - maxSegments
         const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq
+        // S19, when `recheckAdmitted` (off by default, D90): before each segment after the first,
+        // the watermark is read again, so a run behind a
+        // concurrent one passes over what that run admitted meanwhile. This only saves work: a
+        // segment is passed over only if `isAdmitted` (same incarnation, at or below the
+        // watermark); anything else is still written and replayed through `report`, which meets a
+        // ledger that went back (rebuilt from its log) with not_contiguous, as before.
+        const recheck = opts.recheckAdmitted ?? false
         // D82: up to `depth` segments are read, encoded and written at once; each is admitted
         // only after every one before it, as before. A segment's PUTs overlap the next one's read
         // and encode. Whatever is still in flight when this attempt ends is awaited (settled)
@@ -476,6 +498,8 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         }
         try {
           for (const [i, seg] of todo.entries()) {
+            // One ledger call a segment (about 30 ms; a segment takes about 600 ms to write).
+            if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)
             for (let j = i; j < i + depth; j++) startWrite(j)
             let entry: FlushedSegment
             if (isAdmitted(seg)) {

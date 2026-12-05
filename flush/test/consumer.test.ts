@@ -90,7 +90,7 @@ describe('flush queue consumer', () => {
     const crash = { afterPut: () => { throw new Error('injected crash after PUT') } }
     const batch = batchOf([a.msg, a.msg, a.msg], [1, 3, 2])
     const first = await deliver(batch, { flush: (t, s) => flushTenant(env, engine, t, s, { hooks: crash }) })
-    expect(first.outcomes[0]).toMatchObject({ action: 'again', why: 'exception: injected crash after PUT' })
+    expect(first.outcomes[0]).toMatchObject({ action: 'again', why: 'exception: injected crash after PUT', errorName: 'Error' })
     expect(first.acked).toHaveLength(2)
     // The carrier is the message with the fewest attempts, delayed by the backoff for that attempt.
     expect(first.retried).toEqual([{ msgId: batch.messages[0]!.id, delaySeconds: 5 }])

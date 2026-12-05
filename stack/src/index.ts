@@ -20,7 +20,7 @@
  * maintenance jobs and their marker): it puts the components behind one set of bindings.
  */
 import edge from '../../edge/src/index'
-import { type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
+import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
 import type { FlushMessage } from '../../shard/src/shard'
 import { type DueResult, type MaintEnv, type MaintMessage, type MaintOptions, consumeMaintBatch, enqueueDue, noteFlushed } from './maintain'
 
@@ -40,6 +40,12 @@ export interface StackEnv extends MaintEnv {
   INGEST_LIMITS?: string
   /** JSON overriding `MaintOptions` (graces, compaction policy). Tests and small deployments. */
   MAINTENANCE?: string
+  /**
+   * JSON overriding the flush consumer's run options (`logWaitMs`, `logStallMs`,
+   * `maxConcurrentRuns`, `pipeline`: numbers; `recheckAdmitted`: a boolean; anything else ignored). Stage experiments
+   * (S19); production leaves it unset.
+   */
+  FLUSH?: string
 }
 
 export const FLUSH_QUEUE_NAME = 'viz-flush'
@@ -54,8 +60,57 @@ function maintOptions(env: StackEnv): MaintOptions {
   }
 }
 
+/** The numeric run options `FLUSH` sets; a value that is not a non-negative finite number is left at its default. */
+/** What `FLUSH` may set, and its inclusive range. */
+export const FLUSH_BOUNDS = [
+  ['logWaitMs', 0, 10_000],
+  ['logStallMs', 0, 10_000],
+  ['maxConcurrentRuns', 1, 6],
+  ['pipeline', 1, 4],
+] as const
+
+export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> {
+  if (!env.FLUSH) return {}
+  let v: unknown
+  try {
+    v = JSON.parse(env.FLUSH)
+  } catch {
+    return {}
+  }
+  const out: Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> = {}
+  if (!v || typeof v !== 'object') return out
+  const re = (v as Record<string, unknown>).recheckAdmitted
+  if (typeof re === 'boolean') out.recheckAdmitted = re
+  // Each value within a range a measurement could want; anything else keeps the default (review of
+  // D90, m-4): more runs or a deeper pipeline lift the memory bound (about 4 MiB a segment held),
+  // and a wait near the invocation's length holds a run for all of it.
+  for (const [k, lo, hi] of FLUSH_BOUNDS) {
+    const x = (v as Record<string, unknown>)[k]
+    if (typeof x === 'number' && Number.isInteger(x) && x >= lo && x <= hi) out[k] = x
+  }
+  return out
+}
+
+/** One line per flush group: what the run did and why it is retried, for the tail (S19). */
+export function flushLine(o: GroupOutcome, ms: number): string {
+  const r = o.result
+  const segs = r ? r.segments.length : 0
+  const admitted = r ? r.segments.filter((s) => s.outcome === 'admitted').length : 0
+  const files = r ? r.segments.flatMap((s) => s.files) : []
+  const created = files.filter((f) => f.put === 'created').length
+  // The class of an exception, never its message: engine and RPC errors can quote tenant label
+  // names, which have no place in Workers Logs (review of D90, m-3).
+  const why = o.why?.startsWith('exception:') ? `exception ${o.errorName ?? 'unknown'}` : (o.why ?? 'done')
+  return `flush ${o.tenant} ${o.shard}: ${why}, ${segs} segments (${admitted} admitted here), files ${created} created ${files.length - created} existing, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
+}
+
 export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): Promise<void> {
-  if (batch.queue === FLUSH_QUEUE_NAME) await consumeFlushBatch(batch, env, engine, { onFlushed: (r) => noteFlushed(env, r) })
+  if (batch.queue === FLUSH_QUEUE_NAME) {
+    const t0 = Date.now()
+    const outcomes = await consumeFlushBatch(batch, env, engine, { ...flushOptions(env), onFlushed: (r) => noteFlushed(env, r) })
+    const ms = Date.now() - t0
+    for (const o of outcomes) console.log(flushLine(o, ms))
+  }
   else if (batch.queue === MAINT_QUEUE_NAME) {
     await consumeMaintBatch(batch, env, engine, {
       ...maintOptions(env),

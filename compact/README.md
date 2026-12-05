@@ -148,8 +148,16 @@ a warm-up (D51):
   machine's WASM merge in workerd, measured by `flush/test/profile.prof.ts`: spans 204–264,
   trace_index 100–112, logs 62–83 ms per MiB, and S10's worst merge, at least 640 ms per MiB).
 - Since the review of D82 (M-3, 2026-12-05): the price is the larger of that and thousands of input
-  rows × `CPU_MS_PER_KROW[kind]`: spans 65, trace_index 12, metric and logs 0 (not priced by rows: not
-  measured). MODELLED from S18's second stage run, measured on Cloudflare per invocation: open-day
+  rows × `CPU_MS_PER_KROW[kind]`: spans 65, trace_index 12, logs 25 (since S19), metric 0 (not priced
+  by rows: not measured). Logs (S19, 2026-12-05, measured on Cloudflare per maintenance invocation, 56
+  invocations, none killed): open-day level-1 merges 0.21 (p50) to 0.36 of the bytes price, up to 255
+  ms per MiB and 16.6 ms per thousand rows; closed-day level-2 merges up to 0.40, 287 ms per MiB and
+  21.3 ms per thousand rows, at 13,500–15,300 rows a MiB: the bytes price holds with a margin of 2.4;
+  25 per thousand rows prices only logs denser than about 28,000 rows a MiB above their bytes.
+  Verified: `test/budget.test.ts` prices 10 MiB of logs at 15,000 rows a MiB by bytes and at 40,000 by
+  rows; the mutant `logs: 0` (on a copy of the tree in the scratch area, a module cache of its own) fails
+  "prices spans and trace_index by rows where rows cost more than bytes". Suite 44 of 44, `tsc` clean.
+  MODELLED from S18's second stage run, measured on Cloudflare per invocation: open-day
   spans merges 46–61 ms per thousand rows (up to 1.22 times the bytes price: spans hold about 14,200
   rows a MiB), closed-day 28–32; trace_index up to 11.6. A unit's rows are its first file's (a metric
   pair's samples file).
