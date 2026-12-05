@@ -502,9 +502,17 @@ export interface SignalEngine {
    * read counted); `spans` is every span decoded, other traces' included.
    */
   tqTrace(spanFiles: Uint8Array[], tailBatches: Uint8Array[], traceId: Uint8Array, version: 1 | 2, maxSpans: number, budget?: SignalBudget): { json: string | null; spans: number }
-  /** Tag names of the spans that start in `[lo, hi]`; `maxSpans` bounds those spans held (ABI 8). */
+  /**
+   * Tag names of the spans that start in `[lo, hi]`; `maxSpans` bounds those spans counted (ABI 8).
+   * ABI 12: each span is reduced to its set of names as it is read, so the budget holds a set id a
+   * span and each distinct set once, not the spans.
+   */
   tqTags(spanFiles: Uint8Array[], tailBatches: Uint8Array[], version: 1 | 2, scope: string, lo: bigint, hi: bigint, limit: number, maxSpans: number, budget?: SignalBudget): string
-  /** Values of `tag` on the spans that start in `[lo, hi]`; the set of values is charged as it grows (ABI 8). */
+  /**
+   * Values of `tag` on the spans that start in `[lo, hi]`; the set of values is charged as it grows
+   * (ABI 8). ABI 12: without `q`, as tag names (a set id a span); with `q`, the spans are held, to
+   * match the filter against whole traces.
+   */
   tqTagValues(spanFiles: Uint8Array[], tailBatches: Uint8Array[], version: 1 | 2, tag: string, q: string, lo: bigint, hi: bigint, limit: number, maxSpans: number, budget?: SignalBudget): string
   lqPlan(kind: 'range' | 'instant', query: string, startNs: bigint, endNs: bigint, stepNs: bigint): LogReadPlan
   lqFilePlan(indexes: string[], selectors: LogReadPlan['selectors']): SignalFilePlan[]
