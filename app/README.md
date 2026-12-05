@@ -3699,12 +3699,19 @@ p75 -14, 10 of 10 quicker, measured here), and the final build's monitors rows w
 
 ### Identity (nothing a person sees changes)
 
-**Not proven for the final build.** The identity run (every view's pixels and text, this build
-against the paused 10-screen build `v10`, `tools/identity.cjs` in the scratch area) was queued behind
-session 2 and did not run. What the changes do to rendering, by reading: `layOutNow` reads a size
-(no write); `drawNow` changes *when* an off-view chart is drawn, not what; the warm-up draws into a
-hidden, inert, fixed host that it removes, and deletes the one `sessionStorage` key the chart writes
-for it (the `[warm]` check in `e2e/monitors.cjs` asserts that; it has not run either).
+**Shown for the drawn charts** (2026-12-05 02:08 UTC, measured here; `tools/identity.cjs` in the
+scratch area, under the machine lock). The final build (`f95d06e`'s source, built at 02:00) and the
+paused 10-screen build (`v10`, before `layOutNow`, `drawNow` and the warm-up) served side by side on
+one mock; the markup (`outerHTML`) of every `.vz-chart` once every panel had drawn, for the three
+mock dashboards ("Services overview" 12 panels, "Pod capacity", "Service RED") and the first
+monitor, at 1440 x 900 and 400 x 800 (touch), light theme:
+
+    charts identical: 28, different: 0   (desktop 6 + 3 + 4 + 1, phone the same)
+
+What this covers: what is drawn, after the load. What it does not: the order and timing of drawing
+(which the changes alter on purpose, and the speed rows measure), the dark theme (not compared),
+and pixels (the images below). That the warm-up's hidden chart leaves nothing behind is checked by
+`[warm]` in `e2e/monitors.cjs`.
 
 ### Mutants (fourth review)
 
