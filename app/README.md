@@ -289,7 +289,7 @@ Minors:
 | d8 | Fixed: "Show 4 more" / "Show the first 8" under a table the spec cuts; the caption counts what is shown; 44 px with a finger | `[d8]`, the 400 and 1500 px touch checks |
 | d9 | Fixed: no placeholder | `[d9]` |
 | o1 | Fixed: "> 2% for 5 min" (list, text form); on the page "> 2%" beside "For 5 min" | the list and page checks |
-| o2 | Fixed: "Message, as sent at 09:47" (the template filled with the value it fired at, `renderMessage`) and "Message template" (the template); a template the app cannot fill is labelled a template | the page check, `model.test.ts` |
+| o2 | Fixed: "Message, as sent at 09:47" (the template filled with the value it fired at, `renderMessage`) and "Message template" (the template); a template the app cannot fill is labelled a template. **Replaced after pull request #15's review**: the app's filling was not what the ruler sent; the row is now the ruler's own rendering ("Pull request #15 review: the message row", at the end) | the page check, `model.test.ts` |
 | o3 | Fixed: "Cannot be evaluated" has the unknown dash (Status), not the critical square | `[o3]` |
 | o4 | **Follow-up, the system's (Notice):** the mark centred on a long notice, and "Dismiss" beside or under the text by its length | none |
 | o5 | Fixed: "Last changed by key:lee at 25 Nov 10:25", "Created by …", alerts "Nobody yet"; the API's words as a sentence (a capital, a full stop) where they stand alone | the page and list-error checks |
@@ -3986,3 +3986,77 @@ module cache of its own per run.
 - Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half, C1,
   C7; the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
   arrives" means the browser's `responseEnd`).
+
+## Pull request #15 review: the message row (2026-12-05)
+
+The automated review of pull request #15 failed correctness on the monitor page: the row "Message,
+as sent at HH:MM" was the template filled in by this app (`renderMessage`, with the app's own number
+formats: "4.1%" where the ruler writes "4.12%", "400 ms" for "400ms", "90 s" for "1m 30s"), and its
+labels were the first firing alert's, not those of the history entry its value came from.
+
+### What is implemented
+
+- **The ruler's own text.** The monitors API serves only the templates (`MonitorView.annotations`);
+  the rendered annotations are on the ruler's Prometheus reads. The page asks
+  `GET /api/v1/rules?type=alert&rule_group[]=<group>&rule_name[]=<name>` (`monitors:read`, an
+  existing route, served through the gateway as the monitors API is; `getRenderedAlerts` in
+  `src/api/monitors.ts`; `Monitor.group` is now read) once the monitor's history has a firing entry
+  and its message is a template, and again with every refresh.
+- **The row** (`messageRow` in `src/monitors/model.ts`) shows the `summary` annotation of the live
+  alert whose labels are those of the latest firing entry, labelled **"Message, as the ruler
+  rendered it at HH:MM"** (the rule's last evaluation). The ruler renders annotations again at
+  every evaluation, as Prometheus does, so the text is what a notification sent now carries; it is
+  not called "as sent", because nothing records the text of the first notification.
+- **Without it** (the alert has resolved and is no longer listed, or the read failed), the template
+  is filled in here with the entry's own value and labels and labelled **"Message, filled in here
+  with the value at HH:MM"**; a template the app cannot fill says the message is not known. While
+  the ruler is asked the row says "Asking the ruler for the message."; the row is there from the
+  first frame, as before.
+- **The mock** answers `GET /api/v1/rules` (`mock/monitors.ts` `rules`) in Prometheus' shape, with
+  annotations expanded by the ruler's own template code (`../ruler/src/template.ts`, imported by the
+  mock only; nothing of it ships in the app) from each alert's labels and its value at the last
+  evaluation, as the ruler's state machine does.
+- **Two of the review's minor notes**: `figure()` no longer slices the unit off a formatted string
+  (`formatFor` returns the bare figure too). The render-time `seed` / `settle` in `PanelView` and a
+  possible double load at a step boundary are left, with reasons, in
+  `../design-system/reviews/app-dashboards/PR.md`.
+
+### Not implemented
+
+- **The message as sent.** Neither the ruler's history nor the notifier's log keeps the text a
+  notification carried; showing it would need them to store it (a contract change), which this fix
+  does not make.
+- A firing alert whose labels changed between the history entry and now (a rule edit) has no match
+  and is filled in here.
+
+### Contract issues
+
+- `ruler/openapi.json` documents the monitors API's `Error` body for a 401 or 403 on
+  `/api/v1/rules`, while `ruler/src/http.ts` `errorResponse` answers its Prometheus routes in
+  Prometheus' envelope (`{status: "error", errorType, error}`). The mock follows the code;
+  `mock/monitors.test.ts` checks its 401 by the code, not against the file.
+
+### Verification
+
+Measured here, on the release branch's tree with this fix, each job under the machine lock with
+Cloudflare credentials removed, vitest with a module cache of its own:
+
+| What | When (UTC) | Result |
+|---|---|---|
+| `npx tsc --noEmit` | 07:58 to 08:11, in that order | exit 0 |
+| `npm test` | | 31 files, 276 tests (new: the row in `model.test.ts`, the read in `api/monitors.test.ts`, the mock's rules read in `mock/monitors.test.ts`) |
+| `npm run check:tokens`; `npm run build` | | 0 literal values in 94 files; built |
+| `e2e/monitors.cjs` | 08:11 | **88 of 88** (three new `[message]` checks: the row is the mock ruler's rendered summary for the fired entry's labels, word for word; the page asks only that rule; with the read refused, "filled in here") |
+| `e2e/app.cjs`, `e2e/errors.cjs` | 08:14, 08:19 | 159 of 159; 14 of 14 |
+| `e2e/prod.cjs`, `e2e/dashboards.cjs` | 08:34, 08:36 (prod's first run, at 08:26, was stopped by a time limit before it reported, and run again) | 23 of 23; 129 of 129 |
+
+Mutants, on a copy in the scratch area (`e2e/measurements/mutants-monitors-message.txt`), **2 of 2
+killed**: `message-client-rendered` (the row as the app's filling under the ruler's label) by
+`model.test.ts` and e2e `[message]`; `message-first-alert` (the first alert with a summary, not the
+fired entry's) by `model.test.ts`.
+
+Images: the monitors set remade (`../design-system/reviews/app-monitors/`, 08:19 to 08:28 UTC), both
+themes, 1440 and 400 px; the definition's first row reads "Message, as the ruler rendered it at
+HH:MM". In the mock the checkout alert stays firing after its incident's 12 minutes, so the ruler's
+rendering at the last evaluation can read a value under the threshold (0.4135% in `03`): that is
+what the ruler would send now, which is the row's claim.

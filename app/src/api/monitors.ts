@@ -43,6 +43,8 @@ export interface MonitorAlert {
 export interface Monitor {
   id: string
   name: string
+  /** The rule group the monitor's alerting rule is in (for the ruler's Prometheus reads). */
+  group: string
   state: MonitorState
   firingSince: number | null
   activeAt: number | null
@@ -94,6 +96,17 @@ export interface TimelineEntry {
   failed?: string | null
   until?: number
   silenceIds?: string[]
+}
+/** One live alert of a rule as the ruler serves it in Prometheus' shape: its annotations are the ruler's own rendering. */
+export interface RenderedAlert {
+  labels: Record<string, string>
+  annotations: Record<string, string>
+  state: string
+}
+export interface RenderedAlerts {
+  alerts: RenderedAlert[]
+  /** When the ruler last evaluated the rule, and so last rendered its annotations; null if never. */
+  lastEvaluationMs: number | null
 }
 export interface MonitorDocument {
   monitor: Monitor
@@ -177,6 +190,7 @@ export function readMonitor(v: unknown): Monitor | null {
     firingSince: num(v.firingSince),
     activeAt: num(v.activeAt),
     value: num(v.value),
+    group: str(v.group),
     thresholdText: typeof v.thresholdText === 'string' ? v.thresholdText : null,
     expr: v.expr,
     query: typeof v.query === 'string' ? v.query : null,
@@ -281,4 +295,40 @@ export async function silenceMonitor(client: PromClient, id: string, duration: s
 export async function undoSilence(client: PromClient, undoToken: string, opts?: RequestOptions): Promise<string[]> {
   const v = (await call(client, 'POST', `${PATH}/silences/undo`, { undoToken }, opts)) as Record<string, unknown>
   return Array.isArray(v.removed) ? v.removed.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** Prometheus' zero time, which the ruler writes for "never". */
+const ZERO_TIME = '0001-01-01T00:00:00Z'
+const time = (v: unknown): number | null => {
+  if (typeof v !== 'string' || v === ZERO_TIME) return null
+  const t = Date.parse(v)
+  return Number.isFinite(t) ? t : null
+}
+
+/**
+ * `GET /api/v1/rules?type=alert&rule_group[]=…&rule_name[]=…` (monitors:read; Prometheus' shape,
+ * ruler/src/http.ts `promRules`): the monitor's live alerts with their annotations as the ruler
+ * rendered them at its last evaluation, which is the text a notification sent now carries. The
+ * monitors API itself serves only the templates.
+ */
+export async function getRenderedAlerts(client: PromClient, group: string, name: string, opts?: RequestOptions): Promise<RenderedAlerts> {
+  const q = new URLSearchParams([['type', 'alert'], ['rule_group[]', group], ['rule_name[]', name]])
+  const r = await client.json('GET', `/api/v1/rules?${q}`, undefined, opts)
+  const v = r.body
+  if (r.status < 200 || r.status >= 300) throw new PromApiError('http', `HTTP ${r.status} ${r.statusText}`.trim(), r.status, r.retryAfterMs)
+  if (!isObject(v) || v.status !== 'success' || !isObject(v.data) || !Array.isArray(v.data.groups)) throw bad('a list of rules', r.status)
+  const alerts: RenderedAlert[] = []
+  let lastEvaluationMs: number | null = null
+  for (const g of v.data.groups) {
+    if (!isObject(g) || g.name !== group || !Array.isArray(g.rules)) continue
+    for (const rule of g.rules) {
+      if (!isObject(rule) || rule.name !== name) continue
+      lastEvaluationMs = time(rule.lastEvaluation)
+      for (const a of Array.isArray(rule.alerts) ? rule.alerts : []) {
+        if (!isObject(a)) continue
+        alerts.push({ labels: readLabels(a.labels), annotations: readLabels(a.annotations), state: str(a.state) })
+      }
+    }
+  }
+  return { alerts, lastEvaluationMs }
 }

@@ -135,3 +135,23 @@ the result.
 
 **Images**: `05-silence-menu` at 1440 px is unchanged (a fine pointer); the coarse-pointer menu at
 1500 px is in `../list-views/compare/`. This list does not judge the result.
+
+## Pull request #15 review: the message row (2026-12-05)
+
+The automated review of pull request #15 failed correctness on the monitor page's message row. The
+row read "Message, as sent at HH:MM", but the app filled the template itself (`renderMessage`, with
+its own number formats: "4.1%" where the ruler writes "4.12%", "400 ms" for "400ms", "90 s" for
+"1m 30s"), with the labels of the first firing alert rather than those of the history entry the
+value came from.
+
+| Finding | Disposition |
+|---|---|
+| The row shows text the ruler never sent, under a label that says it was sent | **Fixed.** The row is now the ruler's own rendering: the page reads the monitor's rule from the ruler's `GET /api/v1/rules` (Prometheus' shape, `type=alert`, its group and name; `monitors:read`, an existing route), whose alerts carry their annotations as the ruler rendered them, and shows the `summary` of the alert whose labels are the latest firing entry's. Labelled **"Message, as the ruler rendered it at HH:MM"** (the rule's last evaluation): the ruler renders annotations again at every evaluation, as Prometheus does, so this is the text a notification sent now carries, not necessarily the first one's; nothing records what was sent at the time |
+| Value and labels from different alerts | **Fixed.** The row matches the alert by the labels of the history entry its value comes from (`sameLabels`, `messageRow` in `monitors/model.ts`) |
+| No rendered text (the alert is no longer listed, the entry is older, or the ruler could not be read) | **Said so.** The template is filled in here, with the entry's own value and labels, and labelled **"Message, filled in here with the value at HH:MM"**; a template the app cannot fill says it is not known. While the ruler is asked, the row says "Asking the ruler for the message." |
+| Checks | `model.test.ts` (the ruler's text word for word for the entry's alert, not the first alert's; the fallback and its label); `api/monitors.test.ts` (the read); `mock/monitors.test.ts` (the mock's rules read against `ruler/openapi.json`, its annotations expanded by the ruler's own `ruler/src/template.ts`); e2e `[message]` (the row equals the mock ruler's rendered summary for the fired entry's labels; with the read refused, "filled in here"). Mutants `message-client-rendered` and `message-first-alert` |
+| Not done | Storing the message as sent in the history (the ruler and notifier would have to keep it): not needed for this fix, and a contract change, so not made |
+
+**Images**: the monitor page's states remade (`03` to `13`), both themes, 1440 and 400 px: the
+definition's first row now reads "Message, as the ruler rendered it at HH:MM". This list does not
+judge the result.

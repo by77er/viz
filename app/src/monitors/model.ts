@@ -4,7 +4,7 @@
  * actions follow (who may act, when an undo is still open, which answer may be painted).
  * Pure: the views and the tests use the same functions.
  */
-import { ACK_SCOPE, type Monitor, type MonitorDocument, type MonitorFilter, type MonitorState, type TimelineEntry } from '../api/monitors'
+import { ACK_SCOPE, type Monitor, type MonitorDocument, type MonitorFilter, type MonitorState, type RenderedAlerts, type TimelineEntry } from '../api/monitors'
 import { LOCAL, spanWords, type Zone } from '../lib/timeInput'
 import { inferUnit, type UnitId } from '../lib/units'
 
@@ -126,10 +126,44 @@ export function sentence(text: string): string {
   return t[0]!.toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
 }
 
+/** Two label sets are the same alert's: the same names with the same values. */
+export function sameLabels(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ka = Object.keys(a)
+  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k])
+}
+
 /**
- * A message template as it was sent (o2): Prometheus's `{{ $value }}` (with `humanizePercentage`,
- * `humanizeDuration`, `humanize1024` or `humanize`) and `{{ $labels.<name> }}` filled in; null
- * when it holds anything else, which is then shown as the template it is.
+ * The monitor page's message row, for the monitor's latest firing entry (`fired`).
+ * - `ruler`: the ruler's own rendering of the `summary` annotation, for the live alert with the
+ *   entry's labels (`rendered`, from `getRenderedAlerts`). The ruler renders annotations again at
+ *   every evaluation, as Prometheus does, so this is the text as of `at`, which is what a
+ *   notification sent now carries. It is never called "as sent": history keeps no message.
+ * - `here`: no such text (the alert is no longer listed, or the ruler could not be read), so the
+ *   template is filled in by this app, with the entry's own value and labels, and labelled so.
+ * - otherwise the row says why there is no message.
+ * `rendered` is undefined while it is being asked for, null when it could not be read.
+ */
+export type MessageRow =
+  | { kind: 'ruler'; text: string; at: number | null }
+  | { kind: 'here'; text: string; at: number }
+  | { kind: 'none'; text: string }
+export function messageRow(template: string, fired: TimelineEntry | undefined, rendered: RenderedAlerts | null | undefined, hasDoc: boolean): MessageRow {
+  if (!hasDoc) return { kind: 'none', text: 'Asking the API for the history.' }
+  if (!fired) return { kind: 'none', text: 'Not sent: it has not fired.' }
+  if (rendered === undefined) return { kind: 'none', text: 'Asking the ruler for the message.' }
+  const labels = fired.labels ?? {}
+  const live = rendered?.alerts.find((a) => sameLabels(a.labels, labels) && typeof a.annotations.summary === 'string')
+  if (live) return { kind: 'ruler', text: live.annotations.summary!, at: rendered!.lastEvaluationMs }
+  const filled = fired.noData ? null : renderMessage(template, fired.value ?? null, labels)
+  if (filled !== null) return { kind: 'here', text: filled, at: fired.at }
+  return { kind: 'none', text: 'Not known: the ruler has no message for this alert now, and the template has parts this app cannot fill.' }
+}
+
+/**
+ * A message template filled in by this app (o2), when the ruler's own rendering is not there: Prometheus's `{{ $value }}` (with `humanizePercentage`,
+ * `humanizeDuration`, `humanize1024` or `humanize`) and `{{ $labels.<name> }}` filled in with this
+ * app's own number formats, which are not the ruler's (4.1% where the ruler writes 4.12%); null when
+ * it holds anything else, which is then shown as the template it is.
  */
 export function renderMessage(template: string, value: number | null, labels: Record<string, string>): string | null {
   let unread = false
