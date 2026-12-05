@@ -225,3 +225,16 @@ within the hour. Alternatively, note it under Known risks.
   the copy's root, because the `S*` case was missing. Those results were discarded and the three
   were re-run in `stack/`.
 - **Cleanup.** The copy and its caches are deleted.
+
+## Dispositions (by the author, 2026-12-05)
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| r2-M1 (a stale shorter record untested; give-up expires with a record it knows is stale) | **Fixed**, contract first (`baad1c0`, then `532980b`). `expireTenant` takes `revisionAtLeast`; on a lower, absent or unreadable revision it expires nothing and returns `stale`. `maintainTenant` throws `StaleRetentionError` on that, and at give-up logs, still expires nothing, runs compaction, the purge of keys already removed and the orphan sweep (none removes live data), and is due within the hour. D89 "Undo", DESIGN §5.2, and the stack, control and janitor READMEs no longer say "runs on what it reads" | `stack/test/retention-due.test.ts`: the reviewer's test (1 day at revision 1, revision 2 asked: `StaleRetentionError`, nothing removed; with give-up nothing removed, due within the hour; then the 30-day record removes nothing). Mutants T1 (expire, then check) and T6 (give-up expires) killed, with T2–T5, S8, J1, J3, J4: 10 of 10 |
+| r2-m1 (two KV reads) | **Fixed** in the same change: one `get`; the revision compared is that of the record the policy comes from, before the ledger is asked for anything | Structural; no mutant made, since local KV gives both reads the same value (`stack/README.md`) |
+| r2-m2 (R7 and a rollback) | **Recorded** as known: D89 ("Known, from the re-check") and `stack/README.md` "Known risks". A delay, never a deletion | — |
+| r2-m3 (a request dead-lettered after a non-stale failure) | **Recorded** as known, not changed: D89 and `stack/README.md` "Known risks" | — |
+
+Suites after the fix (local workerd, a fresh module cache per run, at most 2 workers): stack 14
+files, 60 passed and 1 skipped; janitor 34 of 34; control 26 files, 232 of 232; `tsc --noEmit`
+clean in all three. Not deployed.
