@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlignedData } from '../lib/series'
 import { chartKey, DashboardColours, identityOf, provisionalName, setPostTask } from './colours'
 
@@ -170,6 +170,34 @@ describe('D-M4: the dashboard gives colours in page order, not in the order the 
     expect(told).toBe(1)
     expect(c.nameOf(order[1]!)).toBe(order[1])
     expect(drawn(order[1]!, mem)).toEqual(inOrder.mem)
+  })
+  it('a panel seen with its provisional colours keeps them, and says (n-d5) how many name other series once the panel above answers', () => {
+    store.clear()
+    const c = new DashboardColours('d')
+    c.setOrder(order)
+    c.seed(order[1]!, mem, 'q')
+    expect(c.othersOf(order[1]!)).toBe(0) // alone on the dashboard so far
+    const shown = drawn(order[1]!, mem)
+    let told = 0
+    c.subscribe(order[1]!, () => told++)
+    // On screen when drawn: the observer reports it at once.
+    class Seen { constructor(private cb: (e: { isIntersecting: boolean; target: unknown }[]) => void) {} observe(t: unknown) { this.cb([{ isIntersecting: true, target: t }]) } unobserve() {} }
+    vi.stubGlobal('IntersectionObserver', Seen)
+    try {
+      c.drawn(order[1]!, { dataset: {} } as unknown as Element)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    c.seed(order[0]!, cpu, 'q')
+    run()
+    expect(c.nameOf(order[1]!)).toBe(provisionalName(order[1]!)) // frozen: not drawn again
+    expect(drawn(order[1]!, mem)).toEqual(shown)
+    // CPU, above, coloured a to h 1 to 8; the memory panel shows e to l as 1 to 8 (its own order), so every one of its colours
+    // names another pod in CPU, or its pod has another colour there.
+    expect(c.othersOf(order[1]!)).toBe(8)
+    expect(told).toBe(1)
+    // A later load in this tab keeps the chart's own map, and the note with it.
+    expect(new DashboardColours('d').othersOf(order[1]!)).toBe(8)
   })
   it('a panel below that failed or had no series does not hold the panels under it', () => {
     store.clear()

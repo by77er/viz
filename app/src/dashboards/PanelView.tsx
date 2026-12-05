@@ -286,10 +286,13 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   const base = viewName(result.resolved, id)
   // The name the chart draws under: the view's own, or a provisional one while a panel above it has not answered (D-M4). When the
   // dashboard colours it again in page order before anyone has seen it, the name changes and the chart is drawn anew under it.
-  const view = useSyncExternalStore(
+  // With it, the count of its colours that name other series on the dashboard (n-d5), which can change when the panels above answer.
+  const state = useSyncExternalStore(
     (fn) => colours.subscribe(base, () => flushSync(fn)),
-    () => colours.nameOf(base),
+    () => `${colours.nameOf(base)}\n${colours.othersOf(base)}`,
   )
+  const view = state.slice(0, state.lastIndexOf('\n'))
+  const others = Number(state.slice(state.lastIndexOf('\n') + 1))
   const drawn = useMemo(() => {
     const shiftMs = zoneShiftMs(LOCAL, result.window.end * 1000)
     let max = 0
@@ -305,7 +308,6 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   }, [drawn, view, base, colours])
   // Eight hues for more than eight series: a colour here may name another series in another panel (n-d5, fifth review). Said
   // where the legend is, so nobody matches lines across panels by a colour that does not match.
-  const others = colours.othersOf(base)
   return (
     <>
       <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />

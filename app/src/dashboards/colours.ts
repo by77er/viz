@@ -64,6 +64,8 @@ interface Stored {
   groups: Groups
   /** The views whose chart map this dashboard has handed over in this tab. */
   seeded: string[]
+  /** For each of those views, how many of its colours name other series on the dashboard (n-d5): its note, on every load in this tab. */
+  others?: Record<string, number>
 }
 
 function read(dashboard: string): Stored {
@@ -244,7 +246,7 @@ export class DashboardColours {
 
   /** How many colours of the panel's chart name other series elsewhere on the dashboard (n-d5). */
   othersOf(view: string): number {
-    return this.panels.get(view)?.others ?? 0
+    return this.panels.get(view)?.others ?? this.kept.others?.[view] ?? 0
   }
 
   /** The view name the panel's chart is drawn under now. */
@@ -286,9 +288,14 @@ export class DashboardColours {
 
   private persist(): void {
     const seeded = [...this.kept.seeded]
-    for (const [v, p] of this.panels) if ((p.status === 'final' || p.status === 'frozen') && !seeded.includes(v)) seeded.push(v)
+    const others = { ...this.kept.others }
+    for (const [v, p] of this.panels) {
+      if (p.status !== 'final' && p.status !== 'frozen') continue
+      if (!seeded.includes(v)) seeded.push(v)
+      others[v] = p.others
+    }
     try {
-      sessionStorage.setItem(STORE + this.dashboard, JSON.stringify({ v: 1, groups: this.fold(null), seeded }))
+      sessionStorage.setItem(STORE + this.dashboard, JSON.stringify({ v: 1, groups: this.fold(null), seeded, others }))
     } catch {
       // Not kept: the next load in this tab colours from nothing.
     }
@@ -383,9 +390,18 @@ export class DashboardColours {
         p.name = view
         writeChartMap(view, final)
       } else if (shown || sameSlots(final, p.slots!)) {
-        // What it showed (or would show) stays: its map is kept under the view's own name for the next load in this tab.
+        // What it showed (or would show) stays: its map is kept under the view's own name for the next load in this tab. Its
+        // note (n-d5) is counted again against the panels above it, which have all answered now; the chart is told if it changed.
         p.status = shown && !sameSlots(final, p.slots!) ? 'frozen' : 'final'
         copyKept(p.name, view)
+        const kept = this.fold(view)
+        replay(kept, p.ranked!, p.slots!)
+        const now = othersOf(kept, p.ranked!, p.slots!)
+        if (now !== p.others) {
+          p.others = now
+          this.persist()
+          for (const fn of this.listeners.get(view) ?? []) fn()
+        }
       } else {
         if (scrollOwed()) {
           // A frame is owed to a scroll: it comes first, then this.
