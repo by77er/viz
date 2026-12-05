@@ -361,6 +361,14 @@ export interface AppendRequest {
    * without a token. A release before D77 ignores the field.
    */
   reservation?: string
+  /**
+   * This shard's share of the tenant's ingest byte rate for the shard's signal (added 2026-12-05,
+   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second, averaged over the shard's
+   * rate window. A positive safe integer; absent: not limited. A batch that would take the bytes the
+   * tenant stored here in the window past `bytesPerSecond` x the window is refused, `backpressure`
+   * with scope `rate`, nothing stored. A release before D85 ignores the field.
+   */
+  bytesPerSecond?: number
 }
 
 /** One batch a caller is about to append: its fingerprint and payload size. */
@@ -378,7 +386,12 @@ export interface ReserveRequest {
   batches: ReservedBatch[]
   /** False: answer as for a grant but hold nothing (a probe). Default true. */
   hold?: boolean
+  /** As `AppendRequest.bytesPerSecond` (D85): the batches together are checked against it, and a grant counts against it until used. */
+  bytesPerSecond?: number
 }
+
+/** Why a `backpressure` refusal was made (see `AppendResult`). `rate` since D85. */
+export type BackpressureScope = 'tenant' | 'shard' | 'overload' | 'registering' | 'rate'
 
 export type ReserveResult =
   /**
@@ -392,7 +405,7 @@ export type ReserveResult =
    */
   | { status: 'ok'; token: string | null; expiresInMs: number }
   /** As `AppendResult`: nothing is held; `release` is not needed. */
-  | { status: 'backpressure'; scope: 'tenant' | 'shard' | 'overload' | 'registering'; retryAfterMs: number }
+  | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }
   | { status: 'too_large'; maxBytes: number }
 
@@ -412,8 +425,12 @@ export type AppendResult =
    * 429 (Remote Write senders must retry 5xx and may drop 429: review M-2). A shard sends it
    * only in registration mode `logged`, which a deployment turns on only once every edge that
    * may run maps it (shard/README.md, "Rollout").
+   * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
+   * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
+   * tenant over a limit, like `tenant`: edge answers it 429. A caller before D85 never sends
+   * `bytesPerSecond`, so never receives it (and would treat it as `tenant`).
    */
-  | { status: 'backpressure'; scope: 'tenant' | 'shard' | 'overload' | 'registering'; retryAfterMs: number }
+  | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }
   /** The payload is over the batch size cap. Nothing was stored; a retry of the same bytes cannot succeed. */
   | { status: 'too_large'; maxBytes: number }

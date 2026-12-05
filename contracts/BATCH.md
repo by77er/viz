@@ -476,3 +476,53 @@ As for metrics, by sender: the routing key is `job=<job>\u0000instance=<instance
 - **Responses** follow "Responses when a request spans shards": a request succeeds only if
   every batch is appended; `partial_success` (OTLP) and 400 (Loki push) are used only for
   items refused by validation.
+- **Ingest byte rate** (added 2026-12-05, D85): see below.
+
+## Ingest byte rate (signals 2 and 3; added 2026-12-05, D85)
+
+A tenant's spans and log records are bounded per tenant by bytes a second, one limit per signal,
+from KV `limits:<tenant>` (written by control's limits settings):
+
+| Field | Shards it applies to |
+|---|---|
+| `trace_ingest_bytes_per_second` | the tenant's `{pool}/traces` shards |
+| `log_ingest_bytes_per_second` | the tenant's `{pool}/logs` shards (OTLP logs and Loki push) |
+
+A positive integer; absent: not limited. A value that is not a positive safe integer is not
+guessed at: `edge` refuses that signal's writes for the tenant with 503 and `Retry-After` until
+the record is fixed (a guess could loosen the limit). What is counted is the **payload bytes of
+the `VZB1` batches** the shards store (the canonical form `edge` builds, uncompressed), not the
+request's bytes on the wire.
+
+`edge` divides the limit evenly over the tenant's slots of the signal's pool, rounded up, and
+passes the share with every `Shard.reserve` and `Shard.append` of that signal
+(`bytesPerSecond`). As with active series, a tenant whose senders are unevenly spread reaches one
+shard's share before the whole limit, and the sum over its shards never exceeds the limit by more
+than one byte a second per slot.
+
+The shard counts, per tenant, the payload bytes it **newly stored** in the last **rate window**
+(10 s by default, `ShardConfig.rateWindowMs`), plus the bytes of the tenant's appends waiting in
+the open group and the bytes `reserve` has granted it and not yet seen appended. A duplicate (a
+batch the stream holds or has waiting) is not counted and not refused. A batch, or at `reserve`
+the batches of a request together, is refused when that count is above zero and the count plus
+the new bytes is above `bytesPerSecond` x the window:
+
+```
+{ status: 'backpressure', scope: 'rate', retryAfterMs }
+```
+
+Nothing is stored or counted. `retryAfterMs` is when enough of the window's stored bytes age out
+for the refused bytes to fit (at least 1 ms; when the bytes alone are more than the window's
+allowance, when the window empties). Bytes larger than the allowance are admitted into an empty
+window, so a share smaller than one batch still admits one batch a window rather than nothing.
+An append under a grant (D77) is not refused for rate: the grant was checked when it was made.
+
+The count is rebuilt from storage: a stored batch's row keeps its time (`at`) and size for
+`fingerprintTtlMs` (15 minutes) whatever happens to its payload, so a shard that restarts or is
+evicted counts the same bytes. (A shard configured with a `fingerprintTtlMs` shorter than its
+rate window may forget bytes that were flushed and reclaimed within the window.)
+
+`edge` answers a request refused for rate **429** with `Retry-After`, naming the limit, the
+signal and the share: OTLP and Loki senders retry 429. As for every 429, nothing of the request
+was stored (D77, "What a refusal stored"). Metric batches are never sent a `bytesPerSecond`.
+
