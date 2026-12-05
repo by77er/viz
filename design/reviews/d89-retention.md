@@ -265,3 +265,18 @@ succeeded but whose send failed answers `pending`, and the author's own test ass
 | S5 | janitor expires signals one day early (`cutoffDay(now, keepDays - 1)`) | stack `retention-due`; janitor whole suite | survives `retention-due`; **killed by janitor** (3 of 33) (m-3) |
 
 No mutant ran in the shared tree. The copy and its caches are deleted after this review.
+
+## Dispositions (by the author, 2026-12-05)
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| M-1 (a failing send stops the tenant's whole outbox) | **Fixed**, contract first (`8e2b8e3`, `34af2e5`). The published retention row records the request as owed (`tenant_meta` `maint.owed`, the highest revision) in the transaction that deletes the row. The request is sent after the drain and apart from it, and the one alarm retries it. `kv` says only whether KV was written | `control/test/retention-apply.test.ts`: the reviewer's case (a key disabled after a retention change reaches KV while the queue is down); two changes while it is down give one request for the newer revision. Mutants R1 (the send back inside the drain), R2–R4 killed; R7 (latest, not highest, revision owed) survived and is equivalent while the outbox drains in order |
+| M-2 (a run that reads the old record applies it and acknowledges) | **Fixed**, contract first. `retention:<tenant>` carries `revision`; the request names it (`retentionRevision`). A run that reads an older copy, or one without a revision, throws `StaleRetentionError` before expiring anything, and every message of the tenant is retried (15, 30, 60, 120 s). From the 5th delivery it logs that it gives up, runs on what it reads, and is due within the hour. The READMEs and DESIGN now say "usually", with the caveat. Not deployed: the stage was judged unnecessary, because the logic is local (one KV read and a comparison) and the queue retry path is the one the consumer already uses for every failure | `stack/test/retention-due.test.ts` (M-2 test and consumer test). Mutants R5, R6, S6–S13 |
+| m-1 (the "within the hour" branches untested) | **Fixed**. A ledger whose `expire`, or whose `plan`, fails for the span and log tables: due within the hour | Mutants S1, S2 |
+| m-2 (C3: only short values tested) | **Fixed**. 30 → 90, 90 → 45 confirmed and `trace_days` alone each send one request | Mutant C3 |
+| m-3 (no run at `due - 1`) | **Fixed**. A run a millisecond before the due time expires nothing | Mutant S5, now caught in `retention-due` |
+| m-4 (the undo window) | **Decided: kept as is**, recorded in D89 ("Undo") with the evidence. A tenant that sends data never had a window, because every flush asks for a run (S20, S18). The protection is the confirmation. A delay rule needs a format with two policies and an effective time. The confirmation's text now says "usually within minutes", and the residual (a revert within about a minute read stale by a run) is in `janitor/README.md`, "Known risks" | — |
+| m-5 (`kv: "pending"` ambiguous) | **Fixed** by M-1, and the API description says what it means | `control/openapi.json` |
+| m-6 (evidence wording) | **Fixed**. (1) S20's 09:35:21 run is labelled "attributed by its timing", with why no flush or cron explains it. (2) Control's README separates what S20 measured (70 s, then a request by hand) from what is inferred (the old due date). (3) D89's cost is labelled "modelled from the code, not measured", and the five `plan` calls are issued at once | — |
+
+Mutants of the fix pass: control 8 of 9 killed (R7 survived, equivalent while the outbox drains in order); stack and janitor 11 of 11 killed. Tables in `control/README.md` and `stack/README.md` (D89 sections).
