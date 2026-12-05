@@ -1411,7 +1411,10 @@ does. Refusals are the existing ones (422 `max_spans`, `max_rows`, `max_fetch_by
 
 **Not implemented.** Raising a tenant's limits through control (D85 (e): raising stays
 `QUERY_LIMITS`, or a camelCase field written by hand, which control's next PUT of the limits
-section replaces); a per-signal timeout; query rate or concurrency; the longest query range; a
+section replaces); an operator-only limit a tenant cannot undo: a lower camelCase field an operator
+writes by hand for one tenant is erased by that tenant's next PUT of its limits, which raises it
+back to the deployment's (review m-5; this predates D85, and the fix, a record or field only the
+operator writes, is a contract change of its own); a per-signal timeout; query rate or concurrency; the longest query range; a
 refusal message that names the control field rather than the query limit it lowered. Control's
 metric fields (`query_max_series`, `query_max_samples`, `query_timeout_seconds`,
 `query_max_range_days`, `query_concurrency`) still have no reader here.

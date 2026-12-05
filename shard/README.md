@@ -531,75 +531,99 @@ at its limit); the filter is sized when a bucket is promoted and not resized if 
 changes, and stops being useful beyond about 800,000 ids per bucket; the limit is enforced
 per shard on an even share, so an unevenly spread tenant is refused before its whole limit.
 
-## Ingest byte rate of spans and logs (D85, 2026-12-05)
+## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review the same day)
 
 **Implemented.** `reserve` and `append` take `bytesPerSecond`, this shard's share of the tenant's
 trace or log ingest rate (edge sends it to span and log shards only; contracts/BATCH.md "Ingest
 byte rate"). The shard counts the payload bytes it newly stored for the tenant in the last
 `rateWindowMs` (10 s), plus the tenant's appends waiting in the open group and the bytes `reserve`
-granted it, and refuses a batch, or at `reserve` a request's batches together, that would take
-that past `bytesPerSecond` x the window: `{ status: 'backpressure', scope: 'rate', retryAfterMs }`,
-nothing stored or counted, `retryAfterMs` when enough of the window's bytes age out (when the
-window empties, if the bytes alone are over the allowance). Checked after the duplicate, size and
-registration checks and before room, so a rate refusal reclaims nothing (D82). An append under a
-grant is not checked again; a duplicate is never refused. Bytes over the allowance by themselves
-are admitted into an empty window. `bytesPerSecond` that is not a positive safe integer: `append`
-answers `invalid`, `reserve` throws. `stats().refusedRate` counts refusals.
+granted it. Once that count is at or above the allowance, `bytesPerSecond` x the window, a batch
+(or at `reserve` a request's batches together) is refused `{ status: 'backpressure', scope:
+'rate', retryAfterMs }`, nothing stored or counted. Below the allowance a batch of any size is
+admitted: an **overdraft** that ages out like the rest, so a shard stores at most the allowance
+plus one request a window, and a request larger than the allowance is not starved by the tenant's
+other traffic (review M-2). `retryAfterMs` is when the count falls below the allowance: stored
+bytes leave as they age out, waiting and granted bytes are taken as stored now, so when they alone
+reach the allowance it is one window (review m-1). Checked after the duplicate, size and
+registration checks and before room, so a rate refusal gives up no recorded payload (D82 N-2, now
+tested: review M-4). An append under a grant is not checked again; a duplicate is never refused.
+`bytesPerSecond` that is not a positive safe integer: `append` answers `invalid`, `reserve` throws.
+`stats().refusedRate` counts refusals.
 
 The count (`rates`, per tenant) is a cache of the tenant's `batch` rows (`at`, `bytes`): built
-from them with one statement that names the tenant the first time it is needed after `load`, kept
-by `commitGroup` after its transaction, and dropped by `load` (also after a rolled-back commit).
-The alarm's housekeeping is unchanged: a row keeps `at` and `bytes` for `fingerprintTtlMs`
-(15 minutes) after its payload is given up, so the rebuild after an eviction is exact while
-`fingerprintTtlMs` is at least `rateWindowMs` (the defaults). No new table, column or write.
+from them the first time it is needed after `load`, reading the tenant's rows newest first and
+stopping at the first one outside the window (review m-3), kept by `commitGroup` after its
+transaction, which also ages it (`ageOut`), and dropped by `load` (also after a rolled-back
+commit). A batch or reserve **without** `bytesPerSecond` drops the tenant's count, so a lifted
+limit, or an older edge during a gradual deployment, leaves no memory behind (review M-1: before,
+the window of such a tenant grew by an entry per batch until eviction). The alarm's housekeeping is
+unchanged: a row keeps `at` and `bytes` for `fingerprintTtlMs` (15 minutes) after its payload is
+given up, so the rebuild after an eviction is exact while `fingerprintTtlMs` is at least
+`rateWindowMs` (the defaults). No new table, column or write.
 
 **Not implemented.** A daily byte budget or a stored-bytes quota (D85 (a)); a separate span or log
 count; metering active log streams. The rate is per shard on an even share: a tenant whose senders
-sit on one slot reaches that slot's share first (as active series do, D21).
+sit on one slot reaches that slot's share first (as active series do, D21). A count of rebuilds in
+`stats()` (it would let a test see a rebuild on every check, the reviewer's suggestion for S4).
 
 **How it was verified** (local workerd, `@cloudflare/vitest-plugin`, 2 workers, a fresh
-`--fsModuleCachePath` per run): `npx vitest run` 16 files, 170 tests passed (161 before, plus
-`test/rate.test.ts`'s 9); `npx tsc --noEmit` clean. `test/rate.test.ts`: the limit and the
-`Retry-After` (between 9 and 10 s for a 10 s window), nothing stored when refused, duplicates
-answered as such; per tenant (another tenant, a tenant differing by case, and a window already in
-memory that must not take another tenant's bytes); bytes ageing out of a 300 ms window; a large
-batch into an empty window only; the count after `evictDurableObject` (twice); the alarm
-(`runDurableObjectAlarm`) and an eviction keeping the size of a row whose payload is gone (default
-`fingerprintTtlMs`); `reserve` (a request's batches together, a grant counting until appended,
-appends under it admitted, a probe answering the same and holding nothing); the open group; bad
-values. Changed test: `bounds.recheck.test.ts` lists the new configuration field. (A first
-version kept rows at least the window whatever `fingerprintTtlMs`; it changed when an idle shard's
-alarm goes away and failed two `stack/` tests, an idle deployment and the publisher, so it was
-reverted.)
+`--fsModuleCachePath` per run): `npx vitest run` 16 files, 177 tests passed (161 before D85, plus `test/rate.test.ts`'s 16); `npx tsc --noEmit` clean.
+The engine-dependent files (`bounds`, `bounds.edge`, `signals`, `tail`) load
+`engine/wasm/js/viz_engine.wasm`, which is build output: the one used here is `engine/wasm/build.sh`'s
+build of `engine/` at `46a61e6` (the branch's; D85 changes nothing in `engine/`), sha256
+`69e9ff30…58dc38`, copied from a sibling worktree on the same commit. Without a matching build those
+15 tests fail with `module ABI 2, binding expects 4`, as in the reviewer's run; the other 12 files
+do not need it. `test/rate.test.ts` (16 tests): the limit and the `Retry-After` (between 9 and 10 s
+for a 10 s window; counting granted bytes, which leave only after the stored bytes before them), nothing stored when refused, duplicates answered as such; per tenant (another
+tenant, a tenant differing by case, a window already in memory, and another tenant's bytes waiting
+in the open group or held by a grant: the reviewer's two tests); bytes ageing out of a 300 ms
+window; the overdraft (any size below the allowance, then a wait of the whole window); the
+reviewer's R4 (a 400-byte request against a 300-byte allowance, retried while the tenant writes at
+60 % of its rate, gets in); the count after `evictDurableObject` (twice), rebuilt in time order so the oldest bytes age out first; the alarm and an eviction
+keeping the size of a row whose payload is gone (default `fingerprintTtlMs`); `reserve` (a
+request's batches together, a grant counting until appended, appends under it admitted, a probe
+answering the same and holding nothing); the open group; a rate refusal giving up no recorded
+payload (append and reserve); no count kept for a tenant sent no rate after 300 unlimited appends,
+and a window aged by the commit under a grant of 40 appends (fewer than 20 live entries); bad
+values. Changed test: `bounds.recheck.test.ts` lists the new configuration field.
 
-**Mutants** (each applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache; 14 mutants, 13 killed, 1 survived). S1 to S13 ran before the per-tenant test gained its last four appends, S4 and S4b after; all of S1 to S13 and S4b ran again after the housekeeping revert (S8 redefined for it), with the results below. **S4 survived and is equivalent**: it reads the window under a key nothing writes, so every check rebuilds the count from the tenant's own rows, which gives the same answers (only slower). S4b is the scoping break S4 meant: a stored batch counted in every tenant's window; caught.
+**Mutants** (each applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh
+module cache). After the review: 18 mutants run on the revised code, 18 killed. F1 to F5 break the fix pass (F4 and F5 survived the first run and were killed after two tests were added: "Retry-After counts granted bytes…" and "a rebuilt window is in time order…"); K2, K3 and K6 are the reviewer's survivors, killed by the tests adopted for M-4; S1 to S13 are D85's first mutants rerun (S10 is gone with the rule it broke, F3 replaces it). **S4** (the window read under a key nothing writes) was not rerun: it is equivalent in answers and memory, as the review agrees, and only a count of rebuilds in `stats()` would kill it. The early stop of the rebuild (reading every row instead) is equivalent in answers the same way and was not mutated.
 
 | Mutant | Caught by |
 |---|---|
-| S1: rate not checked at append | 8 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
-| S2: rate not checked at reserve | 1 failed; first: `test/rate.test.ts` "reserve checks a request's batches together, a grant counts until appended, and an append under it is not refused" |
+| F1: count kept for a tenant sent no rate (M-1) | 1 failed; first: `test/rate.test.ts` "holds no count for a tenant sent no rate, and keeps only the window of one that is (review M-1)" |
+| F2: commit does not age the window (M-1) | 1 failed; first: `test/rate.test.ts` "holds no count for a tenant sent no rate, and keeps only the window of one that is (review M-1)" |
+| F3: admitted only into an empty window (M-2) | 8 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| F4: Retry-After walk ignores waiting and granted bytes (m-1) | 1 failed; first: `test/rate.test.ts` "Retry-After counts granted bytes: they leave only when the stored bytes after them have aged out (review m-1)" |
+| F5: rebuild keeps rows newest first (m-3) | 1 failed; first: `test/rate.test.ts` "a rebuilt window is in time order: the oldest bytes age out first (review m-3)" |
+| K2: open-group bytes of every tenant counted | 1 failed; first: `test/rate.test.ts` "another tenant waiting in the open group does not count (review M-4, K2)" |
+| K3: grants of every tenant counted | 1 failed; first: `test/rate.test.ts` "another tenant's grant does not count (review M-4, K3)" |
+| K6: append: rate checked after the room plan, which reclaims first | 1 failed; first: `test/rate.test.ts` "a rate refusal gives up no recorded payload (D82 N-2; review M-4, K6)" |
+| S1: rate not checked at append | 10 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| S2: rate not checked at reserve | 3 failed; first: `test/rate.test.ts` "reserve checks a request's batches together, a grant counts until appended, and an append under it is not refused" |
 | S3: rebuild reads every tenant's rows | 2 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
-| S4: one window for all tenants | **survived** |
-| S5: open group not counted | 1 failed; first: `test/rate.test.ts` "counts appends waiting in the open group" |
-| S6: grants not counted | 1 failed; first: `test/rate.test.ts` "reserve checks a request's batches together, a grant counts until appended, and an append under it is not refused" |
-| S7: window not rebuilt from rows | 2 failed; first: `test/rate.test.ts` "survives an eviction: the count is rebuilt from the batch rows" (and the payload-gone test) |
-| S8: alarm drops payload-gone rows at once (their sizes lost from the window) | 1 failed; first: `test/rate.test.ts` "counts a batch whose payload is gone: its row keeps its size through the alarm and an eviction (default fingerprintTtlMs)" |
-| S9: commit does not count stored bytes | 5 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
-| S10: empty window refuses a large batch | 2 failed; first: `test/rate.test.ts` "a batch larger than the allowance is admitted into an empty window only" |
-| S11: bytes never age out | 1 failed; first: `test/rate.test.ts` "bytes age out of the window" |
-| S12: a rate of 0 accepted | 1 failed; first: `test/rate.test.ts` "refuses a bytesPerSecond that is not a positive safe integer, never guessing one" |
-| S13: rate refusal not retryable (invalid) | 8 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
 | S4b: stored bytes counted in every tenant's window | 1 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
+| S7: window not rebuilt from rows | 3 failed; first: `test/rate.test.ts` "survives an eviction: the count is rebuilt from the batch rows" |
+| S8: alarm drops payload-gone rows at once | 1 failed; first: `test/rate.test.ts` "counts a batch whose payload is gone: its row keeps its size through the alarm and an eviction (default fingerprintTtlMs)" |
+| S9: commit does not count stored bytes | 7 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| S11: bytes never age out | 2 failed; first: `test/rate.test.ts` "bytes age out of the window" |
+| S12: a rate of 0 accepted | 1 failed; first: `test/rate.test.ts` "refuses a bytesPerSecond that is not a positive safe integer, never guessing one" |
+| S13: rate refusal not retryable (invalid) | 9 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
 
 **Known risks.** A deployment that sets `fingerprintTtlMs` below `rateWindowMs` (a test
 configuration; the shard accepts it) loses the sizes of given-up rows younger than the window at
 the alarm, so after an eviction the count is low and the shard admits more than the rate for up to
-one window; it never refuses more. The rebuild reads every batch row of the tenant still kept (up to
-`fingerprintTtlMs`, 15 minutes, of them) once per instance; not measured on Cloudflare. `at` is the
-append's clock, so a clock step moves bytes in or out of the window early. A window holds an entry
-per batch stored in it (at 1 MiB a batch and a 10 s window, tens to hundreds per tenant).
-Conflict risk with the unmerged branches: none in `shard/` (the signals-on branch changes flush,
-compaction, stack and design; the keys branch control and the app).
+one window; it never refuses more. The rebuild's early stop assumes `at` grows with `seq` (both
+follow the shard's commits); after a backward clock step it stops early and under-counts, never
+over-counts. The rebuild after an eviction reads the window's rows once per tenant; not measured on
+Cloudflare. A window holds an entry per batch stored in the last `rateWindowMs` (modelled: at up to
+1 MiB a batch and a share of a few MB a second, tens to hundreds per tenant), and an entry is
+dropped by the next commit or check after it ages out. A tenant with a rate that stops writing keeps
+its (aged) window until eviction: one small object per such tenant. `at` is the append's clock, so a
+clock step moves bytes in or out of the window early. Conflict risk with the unmerged branches: none
+in `shard/` (the signals-on branch changes flush, compaction, stack and design; the keys branch
+control and the app).
 
 ## How it was verified
 

@@ -241,38 +241,59 @@ own map, streams and epoch (D38). Tenants `traces` and `logs` can be created (te
 unchanged) and use the shared pool, but cannot have the dedicated pool `tenant/<id>`. A shared pool
 (`DEFAULT_POOL`) that breaks the rule is refused for every tenant, with a fix for the operator.
 
-### Trace and log limits (D85, 2026-12-05)
+### Trace and log limits (D85, 2026-12-05; revised after its review the same day)
 
 **Implemented.** The `limits` section takes six more fields: `trace_ingest_bytes_per_second` and
-`log_ingest_bytes_per_second` (1 to 10^10; read by edge, which sends each span or log shard its
+`log_ingest_bytes_per_second` (1,024 to 10^10; read by edge, which sends each span or log shard its
 share; the shard refuses past it with 429, contracts/BATCH.md "Ingest byte rate"), and
 `trace_query_max_spans`, `log_query_max_rows` (1 to 10^8), `trace_query_max_bytes`,
 `log_query_max_bytes` (1 to 2^40; read by query for Tempo's and Loki's APIs, where they only lower
 query's own limits). Each is an integer in range and at most its `LIMIT_CEILINGS` entry, if any. A
 value that leaves out an ingest rate is stored with that rate's ceiling when the deployment has
-one, so an admin key cannot lift a ceilinged rate by leaving it out (without a ceiling, left out
-means not limited). Published, as before, as the whole value in `limits:<tenant>`. The openapi
-description lists them (`openapi.json` regenerated).
+one, so the record says what is enforced (without a ceiling, left out means not limited). Published,
+as before, as the whole value in `limits:<tenant>`. The openapi description lists them
+(`openapi.json` regenerated).
+
+*The ceilings reach every tenant (review M-3).* A ceiling checked only on a PUT caps neither a
+tenant that never wrote its limits nor a value stored before the ceiling was lowered. So
+`LIMIT_CEILINGS` is now declared in `wrangler.jsonc` (`"{}"`, none) and set once for the deployment
+in `deploy/workers.json` `shared_vars`, which gives the same value to the ingest Worker; edge caps
+the two ingest rates with it where it reads them (edge/README.md). Chosen over republishing every
+tenant's record when the ceilings change: that needs a pass over every tenant's object and a KV
+write each at a deploy, and still leaves tenants without a record uncapped until each is written.
+A ceiling on a query field only stops a higher value being written: query's own limits
+(`QUERY_LIMITS`) are the operator's cap there, since the signal fields only lower them.
+
+*The lowest ingest rate is 1,024 bytes a second (review m-4).* The shard admits a request while its
+share of the window is not used up (the overdraft), so no rate stops a tenant, but a few bytes a
+second, a typo for kilobytes, would hold it to about one request a shard each 10 s. At 1 KiB/s a
+tenant on one slot may store 10 KiB a window, about one small export; lower is not a limit anyone
+means. Edge enforces whatever the record holds; this checks what control writes.
 
 **Not implemented.** Readers for `samples_per_second` and the metric `query_*` fields (found while
-doing this; they were stored and never read before D85 too); a default for the rates; the web
-app's Settings does not show the new fields.
+doing this; they were stored and never read before D85 too); a default for the rates (the
+ceiling acts as one); the web app's Settings does not show the new fields. Operator query limits
+written by hand into `limits:<tenant>` (query's camelCase fields) are erased by the tenant's next
+PUT of the section, which replaces the whole record (review m-5; this predates D85): the fix is an
+operator-only record or field, a contract change of its own, not made here.
 
 **How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
-vitest run` 26 files, 231 tests passed (227 before, plus `test/siglimits.test.ts`'s 4); `npx tsc
---noEmit` clean. The test reads what control published with the readers that enforce it: edge's
+vitest run` 26 files, 231 tests passed (227 before, plus `test/siglimits.test.ts`'s 4, one of
+them extended in the fix pass); `npx tsc --noEmit` clean. The test reads what control published with the readers that enforce it: edge's
 `ingestRate` and query's `tenantLimits`; bad values (0, negative, fractional, a string, null, a
-boolean, 2^53, over range) are 422 and publish nothing; ceilings refuse and fill a left-out rate;
+boolean, 2^53, over range) are 422 and publish nothing; 1,023 and 1 for a rate are 422; ceilings refuse and fill a left-out rate, and edge, given the
+same ceilings, holds a stored value above a lowered ceiling and a tenant with no record at it;
 another tenant's record is untouched, a `tenant` field is refused, and a `read` key gets 403.
 
-**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; 3 mutants, all killed; the tenant's own record is published by code D85 did not change, and its scoping is covered by `isolation.test.ts`):
+**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; C1 to C3 on the first version, C1 again and C4 on the revision: 2 mutants, both killed; the tenant's own record is published by code D85 did not change, and its scoping is covered by `isolation.test.ts`):
 
 | Mutant | Caught by |
 |---|---|
 | C1: ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
 | C2: a rate of 0 accepted | 1 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
 | C3: ceilings not applied to the new keys | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
-
+| C1 (rerun on the revision): ingest rate left out lifts the ceiling | 1 failed; first: `test/siglimits.test.ts` "the operator's ceilings hold, and a value that leaves an ingest rate out is stored with its ceiling, never as "not limited"" |
+| C4: no lowest rate | 1 failed; first: `test/siglimits.test.ts` "refuse what their readers could not use: not positive integers, out of range" |
 **Conflict risk.** The keys branch also changes `src/openapi.ts` (a hunk a few lines below the
 settings description changed here) and `openapi.json` (generated: regenerate after merging both).
 Nothing here touches key handling or the app.

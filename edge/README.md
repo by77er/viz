@@ -455,7 +455,7 @@ R1b, R1c, R2 and the "after every outcome" test failed there).
 503 where a 429 used to be when a grant is lost (Remote Write senders retry 5xx, which is the safer
 direction, M-2); remembered bodies cost up to about 4 MiB of isolate memory.
 
-## Ingest byte rate of spans and logs (D85, 2026-12-05)
+## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review the same day)
 
 **Implemented.** `limits:<tenant>` may set `trace_ingest_bytes_per_second` and
 `log_ingest_bytes_per_second` (control's limits settings write them; contracts/BATCH.md "Ingest
@@ -473,17 +473,24 @@ shard's `Retry-After` and
 (OTLP: in a `google.rpc.Status` of the request's encoding; Loki push: plain text). As for every
 429 nothing of the request was stored (D77): a request of several batches reserved room on every
 shard first, so one shard over its share stores nothing on the others. A body refused for rate is
-remembered and probed with the rate like any refused body (`refuseKnown`). A rate that is absent is
-no limit; one that is not a positive safe integer, or a record that is not a JSON object, refuses
-that signal's writes with **503** and `Retry-After: 30` (never "no limit"), while metrics and the
-other signal go on.
+remembered and probed with the rate like any refused body (`refuseKnown`). The operator's ceilings
+apply where the rate is read (review M-3): `LIMIT_CEILINGS`, one deployment-wide JSON value that the
+ingest Worker (`stack/wrangler.jsonc`) and control both declare and `deploy/workers.json`
+`shared_vars` sets for both, may hold either rate's ceiling, and `ingestRate` returns
+`min(record, ceiling)`, the ceiling when the record or its field is absent, and no limit only when
+both are absent. So a ceiling caps a tenant that never wrote its limits and a value stored before
+the ceiling was lowered, with nothing republished. A rate, in the record or the ceiling, that is not
+a positive safe integer, a record that is not a JSON object, or a `LIMIT_CEILINGS` that is not one,
+refuses that signal's writes with **503** and `Retry-After: 30` (never "no limit"), while metrics
+and (when its own values are usable) the other signal go on.
 
-**Not implemented.** A default rate for tenants without one (D85 (g)); a daily byte budget; a
+**Not implemented.** A default rate set by viz (D85 (g): the operator's ceiling is the deployment's
+default); a daily byte budget; a
 rate for metrics (`samples_per_second` still has no reader); weighting a tenant's share by where
 its senders are.
 
 **How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
-vitest run` 16 files, 170 tests passed (163 before, plus `test/rate.test.ts`'s 7); `npx tsc
+vitest run` 16 files, 172 tests passed (163 before, plus `test/rate.test.ts`'s 9); `npx tsc
 --noEmit` clean. `test/rate.test.ts` posts OTLP traces, OTLP logs and Loki push through the Worker
 to real shards: 429, `Retry-After` and the message, nothing stored by the refused request and its
 retry; a request over two span shards, one over its share, storing nothing on either; the share
@@ -491,9 +498,12 @@ each shard is sent (1,000,001 over 4 slots: 250,001; 7: 2) and none for a tenant
 for metrics; the log rate not applying to spans nor the trace rate to logs; two tenants on the same
 shard objects, each under its own limit, with `X-Scope-OrgID` naming the other ignored; unusable
 values (0, negative, fractional, a string, null, a non-object record) answered 503 with metrics and
-the other signal unaffected.
+the other signal unaffected; the ceilings (a tenant without a record and one above the ceiling held
+at it, one below kept, `{}`, empty and unset meaning none, four unusable values answered 503 for
+that signal only), and through the Worker a tenant with no record refused 429 at a ceiling of
+1 byte a second and not limited without it.
 
-**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache; 10 mutants, all killed):
+**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache). E1 to E10 ran on the first version (all killed); G1 to G4 on the revision: 4 mutants, all killed.
 
 | Mutant | Caught by |
 |---|---|
@@ -507,11 +517,20 @@ the other signal unaffected.
 | E8: trace field read for logs | 4 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
 | E9: metrics sent the trace rate | 2 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
 | E10: rate refusal message not naming the limit | 2 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
-
+| G1: ceiling not applied to a tenant without a rate | 2 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
+| G2: ceiling not applied over a higher rate | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
+| G3: unusable ceiling read as none | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
+| G4: ceiling cache not keyed by value | 2 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 **Known risks.** The even share refuses a tenant whose senders sit on few slots before its whole
 limit (as for active series). The limit is cached 30 s per isolate, so a change takes up to 30 s
 to apply. The message counts bytes of stored batches, which a sender cannot compute from its
-request; it can only lower its rate. Conflict risk with the unmerged branches: none in `edge/`.
+request; it can only lower its rate. A `limits:<tenant>` record that is not a JSON object now
+refuses that tenant's traces and logs (503) even for a signal with no rate; before D85 it affected
+only metrics, which fall back to the default (review m-7: control cannot write one, so only a hand
+edit can). A `LIMIT_CEILINGS` edge cannot use refuses every tenant's traces and logs (503) until it
+is fixed, where control ignores such a value (control's behaviour before D85, unchanged): a typo in
+the deployment's ceilings is an outage of those two signals, by the rule "refuse rather than guess".
+Conflict risk with the unmerged branches: none in `edge/`.
 
 ## Not implemented
 

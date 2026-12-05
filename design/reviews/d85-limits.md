@@ -182,3 +182,29 @@ The shard mutants ran the 12 shard test files that do not need the engine (133 t
 ## Cleanup
 
 The worktree `rv-d85`, the copy `cp/`, every mutant copy and every module cache directory were deleted after the runs. I committed nothing and deployed nothing.
+
+## Dispositions
+
+By the author, 2026-12-05, in the fix pass on `claude/cloudflare-observability-platform-ibaqya-limits`
+(contracts first: the overdraft rule and the ceilings where read). Not reviewed again.
+
+| Finding | Disposition |
+|---|---|
+| **M-1** a tenant's rate window grows without bound once edge stops sending `bytesPerSecond` | **Fixed.** A check without `bytesPerSecond` deletes the tenant's window, and `commitGroup` ages the window it pushes into (`ageOut`). Test: "holds no count for a tenant sent no rate, and keeps only the window of one that is" (window gone after 300 unlimited appends; under 20 live entries after 40 appends under one grant over 300+ ms with a 100 ms window). Mutants F1, F2. |
+| **M-2** a request larger than the allowance is starved while the tenant keeps writing | **Fixed, contract first** (`contracts/BATCH.md`, own commit): refused only at or above the allowance, admitted below it whatever its size; a shard stores at most the allowance plus one request a window. Retry-After by the same rule. The reviewer's R4 is a test (a 400-byte request against a 300-byte allowance, background at 60 %): admitted. Mutant F3. |
+| **M-3** `LIMIT_CEILINGS` does not cap a tenant without a record, nor a value stored before a lower ceiling | **Fixed by applying the ceiling where the rate is read.** One deployment-wide value in `shared_vars`, declared by control and `stack/` (the ingest Worker); edge's `ingestRate` returns `min(record, ceiling)`, the ceiling when either is absent. Chosen over republishing on a ceiling change: that needs a pass over every tenant's control object and a KV write each at a deploy, and leaves tenants without a record uncapped until written; this needs neither and holds from the moment the Worker runs with the value. D85 (g) says exactly this. Tests: edge (unit and through the Worker), control (edge's reader given the same value). Mutants G1 to G4. |
+| **M-4** K2, K3, K6 survive | **Fixed.** The reviewer's two tests adopted (K2's with the other tenant's append sent 10 ms first, so it is waiting in the group), plus a test that a rate refusal (append and reserve) gives up no recorded payload. K2, K3 and K6 in the mutant list: all three killed. |
+| m-1 Retry-After ignores waiting and granted bytes | **Fixed.** Waiting and granted bytes are taken as stored now: if they alone reach the allowance, one window; otherwise the walk over stored bytes starts from the count including them. Mutant F4. |
+| m-2 detached doc comments | **Fixed.** `validRate` above `storedConfig`'s comment; `rateWindow`, `ageOut`, `rateRefusal` above `roomRefusal`'s D82 comment. |
+| m-3 the rebuild reads 15 minutes of rows | **Fixed.** `ORDER BY seq DESC`, stopping at the first row outside the window. Mutant F5 (rows left newest first). After a backward clock step it can stop early and under-count (README, Known risks). |
+| m-4 a rate of 1 B/s is accepted | **Fixed: the lowest rate is 1,024 B/s** (control). With the overdraft no rate is a full stop, but a few bytes a second, a typo for kilobytes, would hold a tenant to about one request a shard each 10 s; at 1 KiB/s a tenant on one slot may store 10 KiB a window, about one small export. Edge enforces whatever the record holds. Mutant C4. |
+| m-5 a tenant's PUT erases operator query limits written by hand | **Not fixed; recorded** in control's and query's READMEs and D85's "Not done". It predates D85; control publishes from its own store and never sees a hand edit, so the fix is an operator-only record or field, a contract change of its own. |
+| m-6 S19 evidence label | **Fixed.** D85's table: "measured on Cloudflare, stage `s19`, 2026-12-05 08:54–11:44 UTC", with the range (24,400–36,000 spans/s over eight rounds). The README's "tens to hundreds of entries" is marked modelled. |
+| m-7 an unreadable record now refuses traces and logs | **No change** (as the review says); stated in edge's Known risks, with the matching case of an unusable `LIMIT_CEILINGS`. |
+| Testing: shard baseline had 15 engine failures | The engine-dependent tests load `engine/wasm/js/viz_engine.wasm` (build output). Here it is `engine/wasm/build.sh`'s build of `engine/` at `46a61e6`, the branch's (D85 changes nothing there), sha256 `69e9ff30…58dc38`; stated in the shard README. |
+
+Mutants after the fix pass (each on a copy of the tree outside git, with a fresh module cache): 24
+run, 24 killed: the shard's 18 (F1 to F5 for the fix pass, the reviewer's K2, K3 and K6, and D85's
+S1 to S13 rerun; F4 and F5 survived the first run and were killed after a test was added for each),
+edge's G1 to G4, control's C1 (rerun) and C4. S4 was not rerun (equivalent, as above). The lists are
+in the shard, edge and control READMEs.
