@@ -188,6 +188,25 @@ export const DEFAULT_LIMITS: TenantLimits = {
 /** A configuration that cannot be trusted: the query is refused (503), never run on a guess. */
 export class ConfigError extends Error {}
 
+/**
+ * Limits that a query isolate can never serve (review of D81 M-2): a query's span or log files
+ * (`maxFetchBytes`) or what its engine holds decoded (`maxDecodedBytes`) above the isolate's budget
+ * for data in flight (`ISOLATE_BUDGET_BYTES`, 48 MiB of a 128 MB isolate). Refused when the limits
+ * are read, with a status that names them (422), not a retry hint: retrying cannot help.
+ */
+export class UnservableLimits extends Error {}
+
+/** The isolate's budget for data in flight, as the coordinator's (kept here to avoid a cycle). */
+export const LIMITS_BUDGET_BYTES = 48 << 20
+
+export function checkServable(limits: TenantLimits, budget = LIMITS_BUDGET_BYTES): void {
+  for (const k of ['maxFetchBytes', 'maxDecodedBytes'] as const) {
+    if (limits[k] > budget) {
+      throw new UnservableLimits(`the tenant's query limits cannot be served: ${k} is ${limits[k]} bytes, more than the ${budget} bytes a query isolate keeps for data in flight; the operator must lower it (limits:<tenant> or QUERY_LIMITS)`)
+    }
+  }
+}
+
 const TTL_MS = 30_000
 const MAX_CACHE = 10_000
 const cache = new Map<string, { limits: TenantLimits; expires: number }>()
@@ -221,6 +240,7 @@ export async function tenantLimits(env: Env, tenant: string, now = Date.now()): 
   let limits = env.QUERY_LIMITS ? overlay(DEFAULT_LIMITS, env.QUERY_LIMITS, 'QUERY_LIMITS') : DEFAULT_LIMITS
   const stored = await env.CONFIG.get(`limits:${tenant}`)
   if (stored !== null) limits = overlay(limits, stored, 'the tenant\'s query limits')
+  checkServable(limits)
   if (cache.size >= MAX_CACHE) cache.clear()
   cache.set(tenant, { limits, expires: now + TTL_MS })
   return limits

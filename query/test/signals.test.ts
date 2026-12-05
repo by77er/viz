@@ -16,10 +16,10 @@ import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { FileEntry, LiveFile } from '../../contracts/ledger'
 import { clearLimitsCache } from '../src/config'
-import { hooks } from '../src/coordinator'
-import query from '../src/index'
+import { hooks, reserveBytes } from '../src/coordinator'
+import query, { engine } from '../src/index'
 import { shardSignalFilter, signalOfShard } from '../src/shards'
-import { readsInWaves, split } from '../src/signals'
+import { openWaveSessions, readsInWaves, split } from '../src/signals'
 import { tailHooks } from '../src/tail'
 import seed1 from './fixtures/signals/seed-1.json'
 import seed2 from './fixtures/signals/seed-2.json'
@@ -83,6 +83,10 @@ afterEach(() => {
   delete hooks.signalPruning
   delete hooks.signalBlooms
   delete hooks.signalWaveFiles
+  delete hooks.signalSpanWaveFiles
+  delete hooks.beforeLeafCall
+  delete hooks.resetWasmAbove
+  delete hooks.maxBloomReads
   delete hooks.afterPlan
   delete hooks.alterTail
   delete hooks.tailCap
@@ -249,6 +253,18 @@ describe('trace by ID over units this release wrote (D81: every row group names 
     // Filters on: one trace_index file and one spans file (each table's filters ruled out the other
     // five units); off: every unit of the bound in both tables.
     expect([cost(on, 'Files-Read'), cost(on, 'Bloom-Files') >= 12, cost(on, 'Bloom-Skipped') >= 10, cost(off, 'Files-Read'), cost(off, 'Bloom-Files')]).toEqual([2, true, true, 12, 0])
+  })
+
+  it('past the cap on bloom range reads a table is not probed: its row groups are read as planned, the same answer (review of D81 m-3)', async () => {
+    const { t, c } = await written()
+    const on = await call(t.key, c)
+    const body = await on.text()
+    expect(cost(on, 'Bloom-Unprobed')).toBe(0)
+    hooks.maxBloomReads = 5
+    const over = await call(t.key, c)
+    expect([over.status, await over.text()]).toEqual([200, body])
+    // Six filters a table: neither table is probed, every unit is read.
+    expect([cost(over, 'Bloom-Unprobed'), cost(over, 'Bloom-Files'), cost(over, 'Files-Read')]).toEqual([12, 0, 12])
   })
 
   it('max_fetch_bytes under the bloom filters themselves: refused before they are fetched', async () => {
@@ -521,12 +537,14 @@ describe('caps: refused before anything is fetched, or by the engine as it decod
     }
   })
 
-  it('max_files', async () => {
+  it('max_files: a log query is refused; a search reads its files a wave at a time (review of D81: ABI 11 reads span files in waves too)', async () => {
     const { w, fx } = await capped({ maxFiles: 1 })
-    for (const prefix of ['search/0/', 'loki/0/']) {
-      const res = await call(w.a.key, pick(fx, prefix))
-      expect([res.status, /max_files/.test(await res.text())]).toEqual([422, true])
-    }
+    const logs = await call(w.a.key, pick(fx, 'loki/0/'))
+    expect([logs.status, /max_files/.test(await logs.text())]).toEqual([422, true])
+    const c = pick(fx, 'search/0/')
+    const search = await call(w.a.key, c)
+    expect([cost(search, 'Index-Waves') > 0, cost(search, 'Span-Waves') > 0]).toEqual([true, true])
+    expect(await check(search, c)).toBeNull()
   })
 
   it('max_spans and max_log_rows: from the fragments before any fetch when rows certain to be held pass the cap, else by the engine (D81)', async () => {
@@ -811,4 +829,209 @@ describe('span and log tails under one byte budget over the signal\'s shards (re
       for (const s of shards) await shardOf(s).configure({ tailScanMaxBytes: 32 << 20 })
     }
   }, 120_000)
+})
+
+describe('the span round in waves (ABI 11; review of D81: short searches at volume)', () => {
+  const traceCases = (fx: Fixture): Case[] => fx.cases.filter((c) => c.id.startsWith('search/') || c.id.startsWith('metrics'))
+
+  it('one span file a wave, and both rounds in waves: every search and metrics answer as read at once', async () => {
+    for (const fx of SEEDS) {
+      const w = await world()
+      await load(w, w.a, fx)
+      let waved = 0
+      for (const both of [false, true]) {
+        hooks.signalSpanWaveFiles = 1
+        if (both) hooks.signalWaveFiles = 1
+        for (const c of traceCases(fx)) {
+          const res = await call(w.a.key, c)
+          if (c.status === 200 && c.id.startsWith('search/')) waved += cost(res, 'Span-Waves') > 0 ? 1 : 0
+          expect(await check(res, c)).toBeNull()
+        }
+        delete hooks.signalWaveFiles
+      }
+      expect(waved).toBeGreaterThan(20)
+      expect(openWaveSessions()).toBe(0)
+    }
+  })
+
+  /** Units of single-span traces a second apart, each its own flush (no tail): span files of their own, a few found by a short search. */
+  async function busy(units: number, per: number): Promise<{ w: World; c: Case; spanBytes: number[] }> {
+    const w = await world()
+    const t = w.a
+    const T = 1_795_000_000_000 // ms
+    const ns = (ms: number) => String(BigInt(ms) * 1_000_000n)
+    const hex = (n: number, len: number) => n.toString(16).padStart(len, '0')
+    for (let u = 0; u < units; u++) {
+      // Every unit holds spans inside the window and around it.
+      const spans = Array.from({ length: per }, (_, k) => {
+        const tr = 0x1000 + u * per + k
+        const at = T - 30_000 + k * Math.floor(90_000 / per)
+        return { traceId: hex(tr, 32), spanId: hex(tr, 16), name: `op-${k % 7}`, kind: 2, startTimeUnixNano: ns(at), endTimeUnixNano: ns(at + 500) }
+      })
+      const body = JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: `svc-${u}` } }] }, scopeSpans: [{ scope: { name: 't' }, spans }] }] })
+      const res = await exports.default.fetch('https://viz.test/v1/traces', { method: 'POST', headers: { Authorization: `Bearer ${t.key}`, 'Content-Type': 'application/json' }, body })
+      expect(res.status).toBe(200)
+      await flushSignals(w, t)
+    }
+    const c: Case = { id: 'busy', path: '/api/search', params: [['q', '{ }'], ['start', String(T / 1000)], ['end', String(T / 1000 + 10)], ['limit', '20'], ['spss', '3']], status: 200, body: null, compare: 'status' }
+    const spanBytes = (await ledgerOf(t).plan({ table: 'spans', minTs: T - 3 * 3_600_000, maxTs: T + 3 * 3_600_000 })).files.map((f) => f.bytes)
+    return { w, c, spanBytes }
+  }
+
+  it('span files over max_fetch_bytes together: answered in waves, as read at once under a larger cap; refused only when one file with the tail does not fit', async () => {
+    const { w, c, spanBytes } = await busy(6, 40)
+    const t = w.a
+    const atOnce = await call(t.key, c)
+    const body = await atOnce.text()
+    expect([atOnce.status, cost(atOnce, 'Span-Waves')]).toEqual([200, 0])
+    expect(JSON.parse(body).traces.length).toBe(20)
+    const total = spanBytes.reduce((a, n) => a + n, 0)
+    const largest = Math.max(...spanBytes)
+    expect([spanBytes.length, total > 2 * largest]).toEqual([6, true])
+    // A cap the span files pass together (before ABI 11: refused, as S17's 2 s and 10 s searches
+    // were), above the largest file: in waves, the same answer.
+    await env.CONFIG.put(`limits:${t.name}`, JSON.stringify({ maxFetchBytes: largest + 1 }))
+    clearLimitsCache()
+    const waved = await call(t.key, c)
+    expect([waved.status, await waved.text()]).toEqual([200, body])
+    expect(cost(waved, 'Span-Waves')).toBeGreaterThan(1)
+    // max_query_fetch_bytes bounds the waves before any span file is fetched.
+    await env.CONFIG.put(`limits:${t.name}`, JSON.stringify({ maxFetchBytes: largest + 1, maxQueryFetchBytes: total - 1 }))
+    clearLimitsCache()
+    const capped = await call(t.key, c)
+    expect([capped.status, /max_query_fetch_bytes: reading the span files in waves/.test(await capped.text())]).toEqual([422, true])
+    expect(openWaveSessions()).toBe(0)
+  })
+
+  it('max_spans across waves: refused as read at once', async () => {
+    const { w, c, spanBytes } = await busy(6, 40)
+    const t = w.a
+    await env.CONFIG.put(`limits:${t.name}`, JSON.stringify({ maxSpans: 10 }))
+    clearLimitsCache()
+    const atOnce = await call(t.key, c)
+    const text = await atOnce.text()
+    expect([atOnce.status, /max_spans/.test(text)]).toEqual([422, true])
+    await env.CONFIG.put(`limits:${t.name}`, JSON.stringify({ maxSpans: 10, maxFetchBytes: Math.max(...spanBytes) + 1 }))
+    clearLimitsCache()
+    const waved = await call(t.key, c)
+    expect([waved.status, /max_spans/.test(await waved.text())]).toEqual([422, true])
+    expect(openWaveSessions()).toBe(0)
+  })
+})
+
+describe('the review of D81: sessions between waves (M-1) and the isolate budget (M-2)', () => {
+  const T = 1_795_000_000_000 // ms
+  const ns = (ms: number) => String(BigInt(ms) * 1_000_000n)
+  const hex = (n: number, len: number) => n.toString(16).padStart(len, '0')
+  async function unit(w: World, list: [number, number, number][]): Promise<void> {
+    const body = JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'svc' } }] }, scopeSpans: [{ scope: { name: 't' }, spans: list.map(([tr, sp, at]) => ({ traceId: hex(tr, 32), spanId: hex(sp, 16), name: `op-${sp}`, kind: 2, startTimeUnixNano: ns(at), endTimeUnixNano: ns(at + 1000) })) }] }] })
+    const res = await exports.default.fetch('https://viz.test/v1/traces', { method: 'POST', headers: { Authorization: `Bearer ${w.a.key}`, 'Content-Type': 'application/json' }, body })
+    expect(res.status).toBe(200)
+    await flushSignals(w, w.a)
+  }
+  const search = (key: string) => api(key, '/api/search', [['q', '{ }'], ['start', String(T / 1000)], ['end', String(T / 1000 + 60)], ['limit', '20'], ['spss', '10']])
+  async function four(): Promise<World> {
+    const w = await world()
+    for (const m of [0, 10, 20, 30]) await unit(w, [[0x100 + m, 0x100 + m, T + m * 1000]])
+    return w
+  }
+
+  for (const round of ['trace_index', 'spans'] as const) {
+    it(`another request ending with its WASM memory over the reset line while a search waits between ${round} waves: no reset, the same answer (M-1)`, async () => {
+      const w = await four()
+      const waves = () => (round === 'trace_index' ? (hooks.signalWaveFiles = 1) : (hooks.signalSpanWaveFiles = 1))
+      waves()
+      const ok = await search(w.a.key)
+      const okText = await ok.text()
+      expect(ok.status).toBe(200)
+      // Every request's end now finds the engine "over the line" (as at volume: S17 saw 56 to 83 MB).
+      hooks.resetWasmAbove = 0
+      let other: Response | null = null
+      hooks.beforeLeafCall = async (_leaf, items) => {
+        if (other === null && items.some((i) => i.key.includes(`/${round}/`) || i.key.includes(round))) {
+          other = await api(w.a.key, '/api/search/tags', [])
+          await other.text()
+        }
+      }
+      const before = engine.instances()
+      const res = await search(w.a.key)
+      expect([res.status, await res.text()]).toEqual([200, okText])
+      expect(other).not.toBeNull()
+      expect(other!.status).toBe(200)
+      // No instance was made during the search: the other request's end did not reset the engine.
+      expect(engine.instances()).toBe(before)
+      // With no session open, a request's end resets as before: the next call makes an instance.
+      delete hooks.beforeLeafCall
+      await (await api(w.a.key, '/api/search/tags', [])).text()
+      expect(engine.instances()).toBe(before + 1)
+    })
+
+    it(`a session lost all the same (the instance replaced between ${round} waves) is a retryable 503, not a 500 (M-1)`, async () => {
+      const w = await four()
+      if (round === 'trace_index') hooks.signalWaveFiles = 1
+      else hooks.signalSpanWaveFiles = 1
+      let done = false
+      hooks.beforeLeafCall = async (_leaf, items) => {
+        if (!done && items.some((i) => i.key.includes(round))) {
+          done = true
+          engine.reset()
+        }
+      }
+      const res = await search(w.a.key)
+      const text = await res.text()
+      expect([done, res.status, res.headers.get('Retry-After'), /session was lost/.test(text)]).toEqual([true, 503, '1', true])
+      expect(openWaveSessions()).toBe(0)
+    })
+  }
+
+  it('the reviewer\'s reproductions: beside another query\'s 16 MiB in flight, and for a tenant with maxDecodedBytes 48 MiB, a search in waves answers (M-2)', async () => {
+    const w = await four()
+    for (const set of [() => (hooks.signalWaveFiles = 1), () => (hooks.signalSpanWaveFiles = 1)]) {
+      delete hooks.signalWaveFiles
+      delete hooks.signalSpanWaveFiles
+      await env.CONFIG.delete(`limits:${w.a.name}`)
+      clearLimitsCache()
+      set()
+      const ok = await search(w.a.key)
+      const okText = await ok.text()
+      expect(ok.status).toBe(200)
+      const release = reserveBytes(16 << 20)
+      let busy: Response
+      try {
+        busy = await search(w.a.key)
+      } finally {
+        release()
+      }
+      expect([busy.status, await busy.text()]).toEqual([200, okText])
+      await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ maxDecodedBytes: 48 << 20 }))
+      clearLimitsCache()
+      const raised = await search(w.a.key)
+      expect([raised.status, await raised.text()]).toEqual([200, okText])
+    }
+  })
+
+  it('limits no isolate can serve are refused when they are read, 422 naming the limit, not a retry hint (M-2)', async () => {
+    const w = await four()
+    for (const k of ['maxDecodedBytes', 'maxFetchBytes']) {
+      await env.CONFIG.put(`limits:${w.a.name}`, JSON.stringify({ [k]: (48 << 20) + 1 }))
+      clearLimitsCache()
+      const res = await search(w.a.key)
+      const text = await res.text()
+      expect([k, res.status, res.headers.get('Retry-After'), text.includes(`${k} is ${(48 << 20) + 1} bytes`)]).toEqual([k, 422, null, true])
+    }
+  })
+
+  it('a wave that cannot fit beside what its own session holds in the isolate budget is a 422, not a 503 that retrying cannot help (M-2)', async () => {
+    const w = await four()
+    hooks.signalSpanWaveFiles = 1
+    hooks.isolateBudgetBytes = 64
+    try {
+      const res = await search(w.a.key)
+      const text = await res.text()
+      expect([res.status, /the isolate's memory/.test(text)]).toEqual([422, true])
+    } finally {
+      delete hooks.isolateBudgetBytes
+    }
+    expect(openWaveSessions()).toBe(0)
+  })
 })

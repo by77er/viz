@@ -23,7 +23,7 @@ import { poolMap } from '../../edge/src/route'
 import { checkSignal, signalOfShard, withSignal } from './shards'
 import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
 import { hash32, shardName, tenantSlots } from '../../shard/src/pool'
-import { type Env, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
+import { type Env, LIMITS_BUDGET_BYTES, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
 import { type EvaluateAnswer, type EvaluateRequest, type EvaluateStats, type FileRef, MAX_BYTES_PER_CALL, MAX_READS_PER_CALL, type CardinalityRequest, type MetaAnswer, type MetaRequest, type ReadItem, type ReadResult, type TailRefusal } from './leaf'
 import { byCodePoint, byLabels } from './meta'
 import { type PageOutcome, type TailBudget, type TailFilter, type TailPart, type TailRead, cutByKey, readPages, readShared, tailEstimate, tailFilter } from './tail'
@@ -132,13 +132,17 @@ export interface Cost {
    * every pass (0: read at once, as before; README "Traces and logs", "Searches in waves").
    */
   indexWaves: number
+  /** Search and whole-trace metrics (review of D81): waves the span files were read in (0: at once). */
+  spanWaves: number
+  /** Trace by ID (review of D81 m-3): files not probed because their filters took more than `MAX_BLOOM_READS` reads. */
+  bloomUnprobed: number
 }
 
 export const newCost = (): Cost => ({
   ledgerVersion: 0, planAttempts: 0, filesListed: 0, filesSkipped: 0, filesRead: 0, scanSamples: 0, seriesEstimate: 0, bytesRead: 0, cacheHits: 0, r2Gets: 0, leafCalls: 0,
   leavesUsed: 0, leafRounds: 0, shardsAsked: 0, shardCalls: 0, tailBatches: 0, tailBytes: 0, seriesLoaded: 0, samplesLoaded: 0, engineMs: 0, wasmMemoryBytes: 0,
   execution: '', splitReason: '', splitLeaves: 0, readerCalls: 0, rpcBytes: 0, leafPeakWasmBytes: 0, leafMaxSamples: 0, leafReruns: 0, pruning: '', tailMode: '', seriesReads: '',
-  scanRows: 0, rowsDecoded: 0, bloomFiles: 0, bloomBytes: 0, bloomSkipped: 0, indexWaves: 0,
+  scanRows: 0, rowsDecoded: 0, bloomFiles: 0, bloomBytes: 0, bloomSkipped: 0, indexWaves: 0, spanWaves: 0, bloomUnprobed: 0,
 })
 
 /** The plan-only answer's fields that come from what was recorded so far. */
@@ -184,6 +188,12 @@ export const hooks: {
   signalBlooms?: boolean
   /** Search and whole-trace metrics: read `trace_index` in waves of at most this many files, whatever fits at once (D81: to show that waves change no answer). */
   signalWaveFiles?: number
+  /** Search and whole-trace metrics: read the span files in waves of at most this many files, whatever fits at once (review of D81). */
+  signalSpanWaveFiles?: number
+  /** Overrides `MAX_BLOOM_READS` (signals.ts; review of D81 m-3). */
+  maxBloomReads?: number
+  /** Overrides the WASM memory above which a request's end resets the shared engine (index.ts; review of D81 M-1). */
+  resetWasmAbove?: number
   /** Answer a split read by id range even when a part saw a foreign series (to show that the rerun is needed: review m-4). */
   ignoreForeign?: boolean
 } = {}
@@ -671,7 +681,7 @@ export function checkDeadline(c: Context): void {
  * for all of them.
  */
 let inFlightBytes = 0
-export const ISOLATE_BUDGET_BYTES = 48 << 20
+export const ISOLATE_BUDGET_BYTES = LIMITS_BUDGET_BYTES
 
 /**
  * Reserve `bytes` of the isolate's budget for a query (refused with a retryable 503 when
@@ -683,6 +693,35 @@ export function reserveBytes(bytes: number): () => void {
   inFlightBytes += held
   return () => {
     inFlightBytes -= held
+  }
+}
+
+/** The isolate's budget for data in flight (a test may lower it). */
+export const isolateBudget = (): number => hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES
+
+/**
+ * A reservation that grows with what an engine session holds between waves (review of D81 M-2):
+ * `to(bytes)` reserves up to `bytes` (refused with a retryable 503 only when other queries hold
+ * the rest of the budget, as `reserveBytes`), `held` is what it holds, `release` lets it all go.
+ * Reserving the session's `maxDecodedBytes` up front instead filled the budget with bytes no
+ * session held, so a search in waves was refused beside any other query, and always for a tenant
+ * whose limits add up past the budget.
+ */
+export function growingReservation(): { to(bytes: number): void; held(): number; release(): void } {
+  let held = 0
+  return {
+    to(bytes: number) {
+      if (bytes <= held) return
+      const more = bytes - held
+      if (inFlightBytes > held && inFlightBytes + more > isolateBudget()) throw new ApiError('unavailable', 'the query service is busy; retry')
+      inFlightBytes += more
+      held = bytes
+    },
+    held: () => held,
+    release() {
+      inFlightBytes -= held
+      held = 0
+    },
   }
 }
 

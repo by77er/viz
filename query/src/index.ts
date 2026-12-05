@@ -27,10 +27,10 @@
  */
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
-import { EngineLoadError, type Grid, QueryError, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
+import { EngineLoadError, type Grid, QueryError, SessionLost, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
 import wasm from '../../engine/wasm-query/js/viz_query.wasm'
-import { ConfigError, type Env, signalEnabled, tenantLimits } from './config'
-import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, addStats, cardinality, gather, gatherSeries, newCost, timedOut } from './coordinator'
+import { ConfigError, type Env, UnservableLimits, signalEnabled, tenantLimits } from './config'
+import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, addStats, cardinality, gather, gatherSeries, hooks, newCost, timedOut } from './coordinator'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
 import { wantsProtobuf } from './otlpproto'
@@ -99,6 +99,8 @@ const COST_HEADERS: [string, keyof Cost][] = [
   ['X-Viz-Bloom-Bytes', 'bloomBytes'],
   ['X-Viz-Bloom-Skipped', 'bloomSkipped'],
   ['X-Viz-Index-Waves', 'indexWaves'],
+  ['X-Viz-Span-Waves', 'spanWaves'],
+  ['X-Viz-Bloom-Unprobed', 'bloomUnprobed'],
 ]
 
 const allowedOrigins = (env: Env): string[] => (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '' && s !== '*')
@@ -439,7 +441,9 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
     } finally {
       t.cancel()
       headers = { ...corsHeaders, ...costHeaders(cost) }
-      if (engine.memoryBytes() > RESET_WASM_ABOVE) engine.reset()
+      // Never while another request's engine session (an extent or span session between waves,
+      // ABI 10 and 11) is open: a reset loses it (review of D81 M-1; the leaf waits the same way).
+      if (engine.openSessions() === 0 && engine.memoryBytes() > (hooks.resetWasmAbove ?? RESET_WASM_ABOVE)) engine.reset()
     }
     if (r.protobuf && wantsProtobuf(req.headers.get('Accept'))) {
       const p = r.protobuf(data)
@@ -459,7 +463,12 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
     if (e instanceof WrongSignal) return fail('unavailable', e.message, { ...headers, 'Retry-After': '1' })
     if (e instanceof ApiError && e.errorType === 'unavailable') return fail(e.errorType, e.message, { ...headers, 'Retry-After': '1' })
     if (e instanceof ApiError) return fail(e.errorType, e.message, headers)
+    // A session lost to an instance replaced between waves (a trap elsewhere): nothing was
+    // answered, and the same query can be answered on retry (review of D81 M-1).
+    if (e instanceof SessionLost) return fail('unavailable', e.message, { ...headers, 'Retry-After': '1' })
     if (e instanceof QueryError) return fail(e.errorType, e.message, headers)
+    // Limits no isolate can serve: retrying cannot help (review of D81 M-2).
+    if (e instanceof UnservableLimits) return fail('execution', e.message, headers)
     if (e instanceof ConfigError) return fail('unavailable', e.message, { ...headers, 'Retry-After': '30' })
     if (e instanceof HttpError) {
       // From edge's key check (401, 403) and pool-map lookup (503).
