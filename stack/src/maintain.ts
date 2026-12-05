@@ -1,5 +1,5 @@
 import type { Engine } from '../../contracts/engine'
-import { TENANT_ID } from '../../contracts/ledger'
+import { type LedgerTable, METRIC_TABLES, TENANT_ID } from '../../contracts/ledger'
 import { type CompactPolicy, type CompactRun, compactTenant } from '../../compact/src/compact'
 import type { FlushResult } from '../../flush/src/flush'
 import { DEFAULT_DELETE_GRACE_MS, DEFAULT_ORPHAN_GRACE_MS, type ExpireResult, type JanitorEnv, type OrphanResult, type PublisherGate, type PurgeResult, expireTenant, purgeTenant, sweepOrphans } from '../../janitor/src/janitor'
@@ -257,9 +257,13 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
 
   // When could time alone make work again?
   const ledger = env.LEDGER.get(env.LEDGER.idFromName(tenant))
-  const samples = await ledger.plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const series = await ledger.plan({ table: 'metric_series', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const days = [...samples.files, ...series.files].map((f) => f.day).sort()
+  const oldestDay = async (tables: readonly LedgerTable[]): Promise<string | undefined> => {
+    let oldest: string | undefined
+    for (const table of tables) {
+      for (const f of (await ledger.plan({ table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files) if (oldest === undefined || f.day < oldest) oldest = f.day
+    }
+    return oldest
+  }
   const due: number[] = []
   const more = compaction.more
   const failed = compaction.steps.at(-1)?.status === 'error'
@@ -270,7 +274,28 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // which it is more than `keepDays` days old (janitor's `retentionCutoffDay`), not before.
   // A policy changed in KV is applied by the tenant's next run, whatever causes it; for an
   // idle tenant that is this date, computed with the old policy (stack/README.md, "Idle").
-  if (days.length > 0 && expired.keepDays !== null) due.push(Date.parse(`${days[0]}T00:00:00Z`) + (expired.keepDays + 1) * DAY_MS)
+  // Each signal by its own days (D89): spans with their trace_index files by `trace_days`, logs by
+  // `log_days`, as `expireTenant` removes them. Before D89 only the metric tables were looked at,
+  // so a tenant that stopped sending kept its spans and logs past their retention until its
+  // metrics expired, and for ever when it had no metric file (its marker was deleted).
+  const expiresAt = (day: string | undefined, keepDays: number) => (day === undefined ? null : Date.parse(`${day}T00:00:00Z`) + (keepDays + 1) * DAY_MS)
+  if (expired.keepDays !== null) {
+    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)
+    if (at !== null) due.push(at)
+  }
+  for (const s of expired.signals ?? []) {
+    // The ledger refused or failed this signal's expiry: try again within the hour, idle or not.
+    if (s.error !== undefined) {
+      due.push(Date.now() + HOUR_MS)
+      continue
+    }
+    try {
+      const at = expiresAt(await oldestDay(s.tables), s.keepDays)
+      if (at !== null) due.push(at)
+    } catch {
+      due.push(Date.now() + HOUR_MS)
+    }
+  }
   // A retention record that cannot be read: nothing was expired. Look again every hour (so a
   // fix is applied within the hour), and say why in the marker, which the cron logs.
   if (expired.refused !== undefined) due.push(Date.now() + HOUR_MS)
