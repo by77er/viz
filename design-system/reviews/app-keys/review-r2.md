@@ -163,3 +163,33 @@ the dialog is the only change from light.
   reduced motion, screen-reader output, and the Android back gesture on a real device.
 - I stopped both servers and removed the `app/node_modules` link I added to run them. Only this
   file is new in the worktree.
+
+## Dispositions (author, 2026-12-05, round 3)
+
+Written by the author after this review. Sixteen states were re-taken with `app/e2e/keys-shots.cjs`:
+`01`, `02`, `04`, `08`, the new `08b`, `09`, `10`, `11`, `15`, `16`, `17`, `18`, `19`, `20`, `21` and
+`24`, in both themes at 1440 and 400 px, under the same fixed clock (2026-12-04 15:00 UTC). The others
+are round 2's. `images.json` marks the re-taken ones (`"retaken": "round 3"`).
+
+| Finding | Disposition | Image, test |
+|---|---|---|
+| **B2** (focus lost after deleting any row but the last) | **Fixed: your diagnosis was right.** Each key and its note are now one keyed `Fragment`. The unkeyed `[tr, note]` pairs were matched by position, so a delete rebuilt every later row and dropped the focus just given to the next "Actions…". e2e `delete` now also deletes row 4 of 10 ("grafana 02", by mouse), row 2 ("read key", the first row that can be deleted, by Enter) and a middle row by Enter. Each samples the focus at 150, 400 and 1000 ms after the dialog closes, and needs the next row's "Actions…" every time. The first row is the owner key, which the last-admin rule keeps, so it cannot be deleted. | `18-deleted-*` (row 4 of 10: focus is on "on-call phone 03"'s Actions…; no ring is drawn because the delete was confirmed with the mouse, `:focus-visible`); e2e `delete` 3 new checks; mutant `unkeyed-row-pairs` (the keys removed) |
+| **R2-M1** (one-press red "Delete this key" above Done) | **Fixed, with both of your fixes.** "Delete this key…" is quiet (no red) and first in the action row, at its start, away from Done. A press confirms in place: "Delete “ingest-eu”?" with "Keep it" (focused) and a red "Delete". Nothing is sent until Delete. Keep it goes back. | `08-secret-*`, `08b-secret-delete-confirm-*`; e2e `create` (placement, one press sends nothing, focus on Keep it, Keep it goes back, then Delete deletes); mutant `secret-delete-one-press` |
+| m-r2-1 (unsaved row: no way out) | **Fixed.** "Its secret was not confirmed saved: rotate it to get a new one". | `10-unsaved-row-*` |
+| m-r2-2 ("by the hour") | **Fixed.** "Last data use is what the data path reports, which it does hourly, so it can be up to an hour behind; …" | `01-list-*`, `24-empty-*`; e2e `list` |
+| m-r2-3 (a refusal that will recur offers the red retry) | **Fixed.** After a `last-admin-key` refusal, the disable and delete dialogs offer Cancel alone. | `19-refused-last-admin-*`; e2e `refused`; mutant `refusal-retry-offered` |
+| m-r2-4 (three keys with one public part) | **Fixed.** In fixed mode the mock derives a new key's id, public part and secret from its name and how many times that name was minted. "ingest-eu", the rotated "collector 01" and "second admin" now differ, and one key shows the same public part in every image of it. | `10-*`, `16-*`, `19-*` |
+| m-r2-5 (the pointer and the grey note band) | **Fixed, both parts.** The images are taken with the pointer moved off the content, and a note row no longer takes the row hover (`keys.css`). | `11-disabled-done-*`, `16-rotated-row-*` |
+| m-r2-6 (two pieces of advice; `status-info` for advice) | **Disposition: not changed this round.** Merging them changes `24-empty` and the daily-key flow's wording, which this round does not otherwise touch. The `status-info` mark matches how Settings' other notices use it today. Left for the next change to that screen. | `24-empty-*` (re-taken for the caption only) |
+| m-r2-7 ("The answer was lost: The keys service did not answer.") | **Fixed.** When the client's message already says the service did not answer, it is said alone. Otherwise "The answer was lost: <message>" continues in lower case. | `20-write-failed-*`, `21-write-lost-*`; e2e `failed`, `lost` |
+| Image weight (5.34 MB, accepted) | **Kept.** The set is 112 images and 5.5 MB with `08b`. | — |
+
+Also in this round, from the security re-review (`design/reviews/d83-keys-r2.md`), visible here:
+- **N-1.** The last admin key's menu now says why in terms of a key with no expiry, and names the expiring admin keys that do not count (`04-last-admin-*`).
+- **N-4.** An admin key whose secret never reached the page does not stand in for this tab's key.
+- **N-5.** Notes after a re-read say when the list was read (`20`, `21`).
+
+`node design-system/tools/check.mjs app/src/keys`: 759 of 759 contrast and structure checks pass,
+and there are 0 literal values. Speed: **not re-measured in round 3**. The measured paths (the list's
+first paint, Create, the secret's paint) are not changed except that rows are now keyed fragments.
+That this costs nothing measurable is reasoned, not measured.
