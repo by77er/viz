@@ -33,6 +33,7 @@ import { ConfigError, type Env, signalEnabled, tenantLimits } from './config'
 import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, addStats, cardinality, gather, gatherSeries, newCost, timedOut } from './coordinator'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
+import { wantsProtobuf } from './otlpproto'
 import { lokiRoute, tempoRoute } from './sigroutes'
 
 export { Leaf } from './leaf'
@@ -251,6 +252,8 @@ export interface Route {
   dialect?: Dialect
   /** Tempo's bare answers only: the body's type (default JSON). */
   contentType?: string
+  /** Tempo's trace by ID: the answer as protobuf, for a request with `Accept: application/protobuf`. */
+  protobuf?: (json: string) => { body: Uint8Array; contentType: string }
 }
 
 const instant: Handler = async (c, params) => {
@@ -437,6 +440,10 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
       t.cancel()
       headers = { ...corsHeaders, ...costHeaders(cost) }
       if (engine.memoryBytes() > RESET_WASM_ABOVE) engine.reset()
+    }
+    if (r.protobuf && wantsProtobuf(req.headers.get('Accept'))) {
+      const p = r.protobuf(data)
+      return new Response(p.body as Uint8Array<ArrayBuffer>, { status: 200, headers: { 'Content-Type': p.contentType, ...headers } })
     }
     return r.dialect === 'tempo' ? new Response(data, { status: 200, headers: { ...(r.contentType ? { 'Content-Type': r.contentType } : JSON_TYPE), ...headers } }) : success(data, headers, warnings)
   } catch (e) {

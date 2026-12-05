@@ -303,6 +303,60 @@ describe('searches read trace_index in waves (D81)', () => {
   })
 })
 
+describe('trace by ID as protobuf (Accept: application/protobuf; S17: Grafana 12.3 asks for it)', () => {
+  /** A length-delimited field 1's contents (v2 wraps v1's message in it). */
+  const field1 = (b: Uint8Array): Uint8Array => {
+    expect(b[0]).toBe(0x0a)
+    let n = 0
+    let shift = 0
+    let at = 1
+    for (;;) {
+      const x = b[at++]!
+      n += (x & 0x7f) * 2 ** shift
+      shift += 7
+      if (x < 0x80) break
+    }
+    expect(at + n).toBe(b.length)
+    return b.subarray(at)
+  }
+
+  it('v1 and v2: read back by edge\'s OTLP decoder (another reader) as an export request, the trace answers again as the same JSON', async () => {
+    for (const fx of SEEDS) {
+      const w = await world()
+      await load(w, w.a, fx)
+      let checked = 0
+      for (const c of fx.cases.filter((x) => x.id.startsWith('trace/') && x.status === 200)) {
+        const asJson = await (await call(w.a.key, c)).text()
+        const res = await call(w.a.key, c, { Accept: 'application/protobuf' })
+        expect([c.id, res.status, res.headers.get('Content-Type')]).toEqual([c.id, 200, 'application/protobuf'])
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        const body = c.path.startsWith('/api/v2/') ? field1(bytes) : bytes
+        // Tenant b: a tenant of its own, so its answer holds only what this body carried.
+        const t = (await world()).a
+        const sent = await exports.default.fetch('https://viz.test/v1/traces', { method: 'POST', headers: { Authorization: `Bearer ${t.key}`, 'Content-Type': 'application/x-protobuf' }, body: body as Uint8Array<ArrayBuffer> })
+        expect([c.id, sent.status, (await sent.arrayBuffer()).byteLength]).toEqual([c.id, 200, 0])
+        expect([c.id, await (await call(t.key, c)).text()]).toEqual([c.id, asJson])
+        checked++
+      }
+      expect(checked).toBeGreaterThan(5)
+    }
+  })
+
+  it('JSON without the header, and with another Accept; a trace not found is 404 either way', async () => {
+    const fx = SEEDS[1]!
+    const w = await world()
+    await load(w, w.a, fx)
+    const c = pick(fx, 'trace/')
+    for (const accept of [undefined, 'application/json', '*/*']) {
+      const res = await call(w.a.key, c, accept ? { Accept: accept } : {})
+      expect([accept, res.headers.get('Content-Type')]).toEqual([accept, 'application/json'])
+      expect(await check(res, c)).toBeNull()
+    }
+    const missing: Case = { ...c, path: c.path.replace(/traces\/[0-9a-f]+/, `traces/${'7'.repeat(32)}`) }
+    expect((await call(w.a.key, missing, { Accept: 'application/protobuf' })).status).toBe(404)
+  })
+})
+
 describe('caps: refused before anything is fetched, or by the engine as it decodes', () => {
   async function capped(limits: Record<string, number>): Promise<{ w: World; fx: Fixture }> {
     const fx = SEEDS[0]!
