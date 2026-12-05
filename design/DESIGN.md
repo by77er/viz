@@ -864,7 +864,7 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   32-bit expirations); control publishes keys to KV in order. A write that breaks one of KV's
   limits, checked before it is sent, is set aside and recorded in the audit log (`kv.refused`), a
   key's record being removed instead, so that it never holds back the revocations behind it;
-  anything KV throws is retried, and the revocation generation is never set aside (D88). Last use is shown only as the data path reports it; control API use is not counted.
+  anything KV throws is retried (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
   plane as authorization server and grants that a person with an admin key approves (D44);

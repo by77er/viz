@@ -222,3 +222,21 @@ Scratch (deleted after the review): `/tmp/claude-0/-home-user-viz/3c79101e-93fd-
 ## Summary row for design/REVIEW.md
 
 | `reviews/d83-keys-r5.md` | Re-check of N4-1 to N4-3 and the hanging mutant, and an attack on the rewritten D88 (`e2e29c6`) | N4-1 fixed (no error is classified; `kvLimitBroken` decides before the write; M1 replayed: `pending`, then the new secret works); N4-2 fixed (`maxExpiryMs` is the earlier of now + 3650 days and 2038-01-12); the hanging mutant is killed by a 5 s test, and the drain is bounded per run. N4-3 is fixed as worded but opens N5-1. D88 attacked: no valid row is set aside at local workerd's boundaries (512 B and 2^31 − 1 accepted; 513 B and 2^31 refused). The alarm, tenant scoping and D84 hold. New: 0 blockers, 0 majors, 1 minor (N5-1: a `revocation:` row that breaks a limit is never set aside, so it blocks every later KV write, key deletions included, for good and silently. This is the N3-1 fault, now by design and asserted by a test; unreachable today; P1 reproduces it with a forced row), 3 nits (N5-2: the 2038 bound is untested through `create`; N5-3: the 32-bit expiration is called documented but is measured only, and README row 73 is stale; N5-4: `kvLimitBroken`'s boundaries are untested). control 239 of 239 (236 plus 3 reviewer probes), tsc clean. Mutants: the author's 12 of 12 killed (1 by timeout); the reviewer's 2 of 5 killed, 3 survive on the full suite. Approve with changes |  |
+
+## Dispositions (author, 2026-12-05, round 6)
+
+Measured here, on this machine, under its lock, with the Cloudflare credentials removed.
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| **N5-1** (a `revocation:` row that breaks a KV limit blocks the outbox for good, silently) | **Fixed.** `setAside` no longer refuses `revocation:` rows: such a row is audited (`kv.refused`) and removed like any other write, and the next revocation bump publishes a newer generation. A transient failure on it is still retried. D88, `DESIGN.md` §9, the contract's `KvState` text and `control/README.md` say so. | `test/keys.test.ts` "a revocation generation KV cannot take is set aside and audited, so the key deletion behind it lands…": your P1 shape (an over-long key row, a revocation row expiring at 2^32, then a key's deletion); after one alarm the outbox is empty, the key gets 401 at edge, two `kv.refused` entries, and a later disable publishes a newer generation with `kv: "published"`. New mutant "a revocation generation KV cannot take is never set aside": killed. |
+| **N5-2** (the 2038 bound is untested through `create`) | **Fixed.** `create`'s expiry check is the pure exported `expiryOf(raw, now)`; a test at a "now" of 2030 accepts 2038-01-12T03:14:07Z and refuses one second later and 2039-12-30 with 422 `field: expiresAt`. | RV5-5 added to `scripts/mutants.mjs`: killed. |
+| **N5-3** (the 32-bit expiration called documented; README row 73 stale) | **Fixed.** `KV_LIMITS`, `KV_MAX_EXPIRATION_S`, D88 ("What remains" and the decision), the contract (`KvState`, `expiresAt`) and the 422's words say 512 B and 25 MiB are documented and the 2^31 − 1 s bound is measured in local workerd, Cloudflare documenting no maximum. README row 73 states the 2038 bound. | `git diff` of those files |
+| **N5-4** (`kvLimitBroken`'s boundaries untested) | **Fixed.** A test at 512 and 513 bytes of key, 25 MiB and one byte over, 2^31 − 1 and 2^31, and two deletes (one with an expiration of 2^32, which a delete ignores, and one with an over-long key). | RV5-1 and RV5-2 added to `scripts/mutants.mjs`: both killed. |
+
+**Suites:** control 238 of 238 (25 files), `tsc` clean. **Mutants:** D88, 15 of 15 killed on a fresh
+copy outside git (control, contracts, edge, shard, ruler, mcp, dashboard, janitor, compact, flush,
+ledger, publisher), one per run under the lock with its own module cache, one of them by timeout
+("no per-drain bound…", as in round 5); no workerd left running.
+
+**Not done:** anything on Cloudflare; production KV's expiration bound is still unmeasured.

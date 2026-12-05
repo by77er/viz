@@ -5127,7 +5127,8 @@ with keys; or a tenant may hold no admin key on purpose (a read-only deployment)
 
 Entered 2026-12-05, from the third review of the keys change (`design/reviews/d83-keys-r3.md`,
 N3-1); rewritten the same day after the fourth (`design/reviews/d83-keys-r4.md`, N4-1 to N4-3 and
-the hanging mutant). This entry replaces the earlier D88, which set a write aside when KV *threw* a
+the hanging mutant), and amended after the fifth (`design/reviews/d83-keys-r5.md`, N5-1 to N5-4: a
+revocation row that breaks a limit is now set aside too). This entry replaces the earlier D88, which set a write aside when KV *threw* a
 TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
 reachable through the keys API.
 
@@ -5154,7 +5155,8 @@ aside for good, and the tenant locked out when the overlap ended (reproduced wit
   (`KV_MAX_EXPIRATION_S`), earlier than the key: it fails closed in 2038 rather than blocking the
   outbox now.
 - *KV's limits are checked before the write* (`kvLimitBroken`, `KV_LIMITS`): a key over 512 bytes,
-  a value over 25 MiB, or a `put` with an expiration past 2^31 − 1 s. Only a row that breaks one,
+  a value over 25 MiB (both documented by Cloudflare), or a `put` with an expiration past 2^31 − 1 s
+  (measured in local workerd; Cloudflare documents no maximum expiration, N5-3). Only a row that breaks one,
   which no retry can change, is set aside (`setAside`): taken off the head, and the drain goes on
   with the rows behind it. A key's record (`key:…`) is not dropped: the row becomes a delete of that
   record, so the key stops working on the data path instead of keeping whatever record KV held
@@ -5165,8 +5167,10 @@ aside for good, and the tenant locked out when the overlap ended (reproduced wit
   and the app says so (the secret dialog and the enable note; `app/README.md`).
 - *Whatever KV throws is retried*, a TypeError included: the row stays at the head, the call
   answers `kv: "pending"`, and the alarm retries it.
-- *The revocation generation is never set aside* (N4-3): `revocation:` rows return to the head and
-  are retried, whatever they hold.
+- *A revocation generation that breaks a limit is set aside like any other write* (N5-1), with its
+  `kv.refused` audit row; the next revocation bump publishes a newer generation. (Round 4's N4-3 had
+  it never set aside, which let one such row block every later write, key deletions included, for
+  good and silently: the N3-1 fault again. A transient failure on it is retried, as on any row.)
 - *The drain is bounded*: a row is set aside at most once in a drain, and a row met again in the
   same drain ends it (the alarm retries). No edit to `setAside` can make the drain loop; the
   round-4 "hanging mutant" now fails a test whose fake KV rejects after a 1 ms timer under a 5 s
@@ -5192,8 +5196,9 @@ aside for good, and the tenant locked out when the overlap ended (reproduced wit
 older value never lands after a newer one, not so that one bad row can stop the rest. Only what
 can be proven permanent before the write is set aside, so a transient failure never loses a write.
 
-**What remains.** KV's limits (512-byte keys, 25 MiB values, 32-bit expirations) are from
-Cloudflare's documentation and measured here against local workerd only (the expiration). A limit
+**What remains.** 512-byte keys and 25 MiB values are Cloudflare's documented limits; the 32-bit
+expiration is not documented (Cloudflare gives no maximum) and is measured in local workerd only,
+where 512 bytes and 2^31 − 1 are taken and 513 bytes and 2^31 refused (review d83-keys-r5). A limit
 production enforces that the pre-check does not know would be retried for ever and block the
 outbox, as before D88; the audit log would not show it, but `kv: "pending"` would persist.
 
