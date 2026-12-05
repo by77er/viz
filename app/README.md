@@ -3785,6 +3785,7 @@ All measured here, under the machine lock (one job per hold), Cloudflare credent
 | `npx tsc --noEmit` | 01:54 | exit 0 |
 | `npm test` | 01:54 | 30 files, 267 tests passed |
 | `npm run check:tokens` | 01:54 | exit 0 |
+| `npx tsc --noEmit`, `npm test`, `npm run check:tokens` again | 04:24, at `5281759` (clean tree) | exit 0; 30 files, 267 tests; exit 0 |
 | `npm run build` | 03:02 | built |
 | `e2e/app.cjs` | 03:05 | 156 of 156 |
 | `e2e/errors.cjs` | 03:07 | 14 of 14 |
