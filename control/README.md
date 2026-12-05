@@ -103,33 +103,70 @@ cases too, so the standing rule went untested). The tests gained a floor-rule te
 so that only the standing rule refuses; all four were killed on the rerun. Round 1's own first run
 had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc --noEmit` clean.
 
-**A write KV refuses outright does not hold up the rest** (D88, from `design/reviews/d83-keys-r3.md`,
-N3-1). KV takes a record's `expiration` as 32-bit seconds, so a key expiring after
-2038-01-19T03:14:07Z made its record's `put` throw, and the in-order outbox stopped there for good:
-later deletes and disables answered `kv: "pending"` and never reached edge. Now `expiresAt` is
-refused beyond 3650 days (422), a key made before that publishes with its record ending at KV's
-limit, and `drainOnce` sets aside a `put` that KV refuses outright (`kvRefusedOutright`: a TypeError
-or RangeError from the binding, or 400, 413 or 414 in the error): a key's record becomes a delete
-of that record (fail closed), any other write is removed, and an audit entry `kv.refused` (by
-`system`, target `outbox` <seq>) records it. The call that queued it answers `kv: "refused"`. A
-429, a 5xx, a lost connection and any failed delete are retried as before. No other field reaches
-KV's limits: every KV key is `key:` plus 16 characters or a section plus a tenant id of at most 64
-characters (KV takes 512 bytes), and every value is a small record or a setting (KV takes 25 MiB).
+**A write that breaks KV's limits does not hold up the rest; anything KV throws is retried** (D88,
+from `design/reviews/d83-keys-r3.md` N3-1, rewritten after `design/reviews/d83-keys-r4.md`). KV
+takes a record's `expiration` as 32-bit seconds, so a key expiring after 2038-01-19T03:14:07Z made
+its record's `put` throw, and the in-order outbox stopped there for good: later deletes and disables
+answered `kv: "pending"` and never reached edge.
+
+- **The cap.** `expiresAt` is refused (422) past `maxExpiryMs(now)`: the earlier of now + 3650 days
+  and 2^31 − 1 s less 7 days (the longest overlap), so the cap never passes 2038 (N4-2: 3650 days
+  alone would from 2028-01-22). A key made before the cap publishes with its record ending at KV's
+  limit.
+- **Set aside only what is proven permanent, before the write** (N4-1). `kvLimitBroken` checks KV's
+  limits (`KV_LIMITS`: a key over 512 bytes, a value over 25 MiB, a `put` with an expiration past
+  2^31 − 1). A row that breaks one is set aside: a key's record becomes a delete of that record (fail
+  closed), a key name KV cannot hold and any other write are removed, and an audit entry `kv.refused`
+  (by `system`, target `outbox` <seq>, with the limit broken) records it. The call that queued it
+  answers `kv: "refused"`. **Whatever KV throws is retried**, a TypeError included (the binding
+  raises one for a lost connection too): the row stays, the call answers `kv: "pending"`, the alarm
+  retries it. Round 4 set aside on a TypeError, and a transient failure on the only admin key's new
+  secret then locked the tenant out when the overlap ended.
+- **The revocation generation is never set aside** (N4-3): a `revocation:` row stays at the head.
+- **The drain is bounded.** A row is set aside at most once in a drain; met again, the drain ends
+  and the alarm retries. No edit to `setAside` can loop it.
+
+No other field reaches KV's limits: every KV key is `key:` plus 16 characters or a section plus a
+tenant id of at most 64 characters, and every value is a small record or a setting.
+
 Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
-3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`),
-"W2: a write KV refuses outright is set aside…" (the review's W2: a refused key record and a refused
-setting at the head of the outbox; a later delete publishes, the leaked key gets 401 at edge, the
-refused key's record is gone and that key gets 401 too, two `kv.refused` entries, a key made
-afterwards works), and "a write KV refuses in the call itself…" (`kv: "refused"`; a 503, a 429 and a
-lost connection stay queued as "pending" and publish on the alarm; a failed delete is never set
-aside). Mutants, on a copy, each alone under the lock with its own module cache (2026-12-05, measured here):
-**8 of 9 killed, and the ninth hangs the suite**. Killed: no cap, no clamp, a refused row retried for
-ever, a passing failure (a 503) set aside, a TypeError not counted as a refusal (so workerd's error
-is a TypeError), a refused key record dropped instead of deleted, no audit row, and `kv` not saying
-"refused". The ninth, "a refused delete set aside", turns a delete that throws into an endless drain
-loop (the row is rewritten as the same delete), which never yields to vitest's timers: no result
-within 600 s and then 120 s, where the file otherwise takes 3 s. It is detected, but not as a clean
-failure. The suite: 233 of 233 tests, `npx tsc --noEmit` clean.
+3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`);
+"W2: …" (a refused key record and a refused setting at the head of the outbox; a later delete
+publishes, the leaked key gets 401 at edge, the refused key's record is gone, two `kv.refused`
+entries naming the limit); "a write that breaks a KV limit, queued by the call itself, answers kv
+"refused"; whatever KV throws is retried, a TypeError included" (a fake KV that rejects after a 1 ms
+timer with a TypeError for a lost connection, a RangeError, and errors carrying 400, 503 and 429: each
+rotation answers "pending", nothing is audited, and after the alarm the new secret works at edge;
+then a create whose record is forced past 2^31 s answers "refused", its key gets 401, one audit
+entry); "a KV that keeps failing ends the drain at once…" (`{ timeout: 5000 }`, the fake KV rejecting
+after a 1 ms timer: a delete answers "pending" and lands on the alarm); "the revocation generation
+is never set aside; a key name KV cannot hold is; each row at most once a drain"; and "the expiry
+cap is 3650 days, and never past 2^31 s less the longest overlap" (`maxExpiryMs` at 2026, 2028,
+2030 and 2037).
+
+Mutants, round 5 (2026-12-05, measured here), `MUTANT_TESTS=test/keys.test.ts MUTANT_TIMEOUT_S=120
+node scripts/mutants.mjs "<name>"` on a scratch copy, one mutant per invocation under the machine
+lock, each with its own module cache; the unmutated file passed 18 of 18 there first. **12 of 12
+killed, one of them by timeout**, which `scripts/mutants.mjs` now counts as a kill (see "Mutation
+checks"):
+
+| Mutant (`D88 r5: …`) | Result |
+|---|---|
+| no expiry cap on create | killed (1 test) |
+| the cap ignores 2038 (3650 days only) | killed (1) |
+| no clamp of a record expiration to KV's limit | killed (1) |
+| no limit check before the put (a refusal is only a retry) | killed (3) |
+| a write KV threw on is set aside (a transient failure loses the write) | killed (2) |
+| the revocation generation can be set aside | killed (1) |
+| a key record set aside is dropped, not deleted | killed (2) |
+| a set-aside is not audited | killed (3) |
+| kv state hides a refusal | killed (1) |
+| a failed delete is retried at once, for ever (round 4's hanging mutant) | killed (1): the 5 s test timeout fails it cleanly |
+| a set-aside leaves the row in place | killed (3): the per-drain bound ends the drain |
+| no per-drain bound, and a set-aside leaves the row in place | **killed (timeout)**: a synchronous loop in the object, which no vitest timer can interrupt; no result within 120 s, the process group ended by `timeout` |
+
+The last mutant needs two edits, the bound and the set-aside, so the bound is what keeps a faulty
+set-aside from hanging the object. The suite: 236 of 236 tests (25 files), `npx tsc --noEmit` clean.
 
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
@@ -152,9 +189,9 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 
 A deleted key is the same: edge's cached hit lives 60 s. If KV itself is down when a key
 is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
-key keeps working at edge until it lands. A write KV refuses outright is not retried: it is
-set aside (a key's record deleted instead), recorded as `kv.refused` in the audit log, and the
-response says `"kv": "refused"` (D88).
+key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
+limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
+instead), recorded as `kv.refused` in the audit log, and the response says `"kv": "refused"` (D88).
 
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
@@ -773,8 +810,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. A row KV refuses outright is
-  set aside with its `kv.refused` audit row in one transaction, so the rows behind it go on (D88). (The Worker, outside any object,
+  afterwards, from the outbox, in order, by one drain at a time. A row that breaks one of KV's
+  limits is set aside with its `kv.refused` audit row in one transaction, so the rows behind it go
+  on; a `revocation:` row never is (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge
@@ -1595,10 +1633,14 @@ The review's reproductions, bundled with esbuild from copies of the tree before 
 
 `scripts/mutants.mjs` applies each change on its own, runs the suite and restores the
 files; the last column names the test files that failed and, in brackets, how many tests.
-It runs vitest with at most 2 workers, counts a mutant as killed only when a test ran and
-failed (a suite that crashed or hung is reported as `NO RESULT` and counts as not killed),
-and refuses to run inside a git work tree: run it from `control/` in a copy of the
-repository (its header lists what the copy needs).
+It runs vitest with at most 2 workers and a module cache of its own for each mutant, and counts a
+mutant as killed when a test ran and failed. **Since 2026-12-05 a run that outlives its time limit
+(`MUTANT_TIMEOUT_S`, default 900 s) also counts as killed, reported as `killed (timeout)`**: the
+mutant made the suite hang, as mutation tools count it (`design/reviews/d83-keys-r4.md`). The limit
+is enforced by coreutils `timeout`, which signals the whole process group, workerd included. A suite
+that crashes without a result is still `NO RESULT` and counts as not killed. `MUTANT_TESTS` limits
+the run to some test files. It refuses to run inside a git work tree: run it from `control/` in a
+copy of the repository (its header lists what the copy needs).
 
 **66–93** (OAuth, D44) were run on 2026-11-19 in a copy in a scratch directory outside git, in
 two batches, each taken from the shared tree after its unmutated suite passed there (129 of 129,

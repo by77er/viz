@@ -2,6 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
 import { auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
+import { maxExpiryMs } from '../src/ops-keys'
 
 const edgeReq = (key: string) => new Request('https://viz.bitcru.sh/api/v1/write', { headers: { Authorization: `Bearer ${key}` } })
 /** Edge's own verifier, against the same KV, with its cache emptied first unless told otherwise. */
@@ -431,60 +432,108 @@ describe('keys', () => {
       ['system', 'outbox', `key:${far.keyId}`, 'record removed instead'],
       ['system', 'outbox', `retention:${t.tenant}`, 'set aside'],
     ])
-    expect(refused[0].after.error).toMatch(/out of range/i)
+    expect(refused[0].after.error).toMatch(/^expiration \d+, past KV's 2147483647$/)
     // Later writes publish as usual.
     const after = await makeKey(t.admin, ['write'], { name: 'made afterwards' })
     expect(await edgeAccepts(after.key)).toBe(t.tenant)
   })
 
-  it('a write KV refuses in the call itself answers kv "refused"; a failure that may pass, and any failed delete, stay queued and are retried (D88)', async () => {
+  it('a write that breaks a KV limit, queued by the call itself, answers kv "refused"; whatever KV throws is retried, a TypeError included (D88, review d83-keys-r4 N4-1)', async () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write'], { name: 'victim' })
-    const swap = (fail: { put?: () => Error; del?: () => Error } | null) =>
+    type Fake = { put?: () => Error; del?: () => Error; afterMs?: number }
+    const swap = (fail: Fake | null) =>
       runInDurableObject(stubOf(t.tenant), (instance) => {
         const o = instance as unknown as { kv: KVNamespace }
         if (!fail) {
           o.kv = env.CONFIG
           return
         }
+        // As a binding fails: after I/O (a timer), not at once (review d83-keys-r4, the hanging mutant).
+        const later = (e: Error) => new Promise<never>((_r, reject) => setTimeout(() => reject(e), fail.afterMs ?? 1))
         o.kv = {
-          put: (...a: Parameters<KVNamespace['put']>) => (fail.put && a[0].startsWith('key:') ? Promise.reject(fail.put()) : env.CONFIG.put(...a)), // only a key's record fails
-          delete: (key: string) => (fail.del ? Promise.reject(fail.del()) : env.CONFIG.delete(key)),
+          put: (...a: Parameters<KVNamespace['put']>) => (fail.put && a[0].startsWith('key:') ? later(fail.put()) : env.CONFIG.put(...a)),
+          delete: (key: string) => (fail.del ? later(fail.del()) : env.CONFIG.delete(key)),
         } as unknown as KVNamespace
       })
     const outbox = () => runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM outbox').one().n)
+    const refusals = async () => (await auditOf(t.admin, '&action=kv.refused')).length
 
-    // Refused outright, in this call: the record is removed instead, and the answer says so.
-    await swap({ put: () => new TypeError('Value out of range. Must be between -2147483648 and 2147483647') })
-    const d = await post(t.admin, `/keys/${k.id}/disable`)
-    expect(d.status, d.text).toBe(200)
-    expect(d.body.kv).toBe('refused')
-    expect(await kvGet(`key:${k.keyId}`)).toBeNull()
-    expect(await outbox()).toBe(0)
-    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(1)
-
-    // A failure that may pass (a 503, a 429): the row stays at the head, "pending", nothing set aside.
-    for (const msg of ['KV PUT failed: 503 Service Unavailable', 'KV PUT failed: 429 Too Many Requests', 'Network connection lost.']) {
-      await swap({ put: () => new Error(msg) })
-      const e = await post(t.admin, `/keys/${k.id}/enable`)
-      expect(e.body.kv, msg).toBe('pending')
-      expect(await outbox(), msg).toBeGreaterThan(0)
+    // Any throw, the binding's TypeError for a lost connection included (the review's M1), is retried: "pending", nothing set aside.
+    for (const err of [new TypeError('Network connection lost.'), new RangeError('anything'), new Error('KV PUT failed: 400 Bad Request'), new Error('KV PUT failed: 503 Service Unavailable'), new Error('KV PUT failed: 429 Too Many Requests')]) {
+      await swap({ put: () => err })
+      const r = await post(t.admin, `/keys/${k.id}/rotate`, { overlapSeconds: 3600 })
+      expect(r.status, r.text).toBe(200)
+      expect(r.body.kv, err.message).toBe('pending')
+      expect(await outbox(), err.message).toBeGreaterThan(0)
       await swap(null)
       await runDurableObjectAlarm(stubOf(t.tenant))
-      expect(await outbox(), msg).toBe(0)
-      expect((await kvGet(`key:${k.keyId}`)).disabled, msg).toBe(false)
-      await post(t.admin, `/keys/${k.id}/disable`)
+      expect(await outbox(), err.message).toBe(0)
+      expect(await edgeAccepts(r.body.secret), err.message).toBe(t.tenant)
+      expect(await refusals()).toBe(0)
     }
-    // A delete is never set aside, whatever it throws: a revocation must land.
-    await swap({ del: () => new TypeError('refused') })
-    const gone = await call(t.admin, 'DELETE', `/keys/${k.id}`, { confirmName: 'victim' })
-    expect(gone.body.kv).toBe('pending')
-    expect(await outbox()).toBeGreaterThan(0)
-    await swap(null)
-    await runDurableObjectAlarm(stubOf(t.tenant))
+
+    // A write that breaks a limit, queued by this call: forced here by making publish ask for an expiration past 2^31 - 1 s.
+    await runInDurableObject(stubOf(t.tenant), (instance) => {
+      const o = instance as unknown as { publish: (k: string, v: unknown, now: number, exp?: number | null) => void }
+      const orig = o.publish.bind(instance)
+      o.publish = (kk, v, now, exp = null) => orig(kk, v, now, kk.startsWith('key:') && v !== null ? 2 ** 32 : exp)
+    })
+    const made = await post(t.admin, '/keys', { name: 'over the limit', scopes: ['read'] })
+    expect(made.status, made.text).toBe(201)
+    expect(made.body.kv).toBe('refused')
+    expect(await edgeAccepts(made.body.secret, 'read')).toBe(401)
     expect(await outbox()).toBe(0)
+    const a = await auditOf(t.admin, '&action=kv.refused')
+    expect(a.length).toBe(1)
+    expect(a[0].after.error).toMatch(/^expiration 4294967296, past KV's 2147483647$/)
+    expect(a[0].after.outcome).toBe('record removed instead')
+  })
+
+  it('a KV that keeps failing ends the drain at once: the call answers within the test timeout, and the delete lands later (review d83-keys-r4, the hanging mutant)', { timeout: 5000 }, async () => {
+    const t = await newTenant()
+    const k = await makeKey(t.admin, ['write'], { name: 'to delete' })
+    await runInDurableObject(stubOf(t.tenant), (instance) => {
+      const later = () => new Promise<never>((_r, reject) => setTimeout(() => reject(new TypeError('Network connection lost.')), 1))
+      ;(instance as unknown as { kv: KVNamespace }).kv = { put: later, delete: later } as unknown as KVNamespace
+    })
+    const gone = await call(t.admin, 'DELETE', `/keys/${k.id}`, { confirmName: 'to delete' })
+    expect(gone.status, gone.text).toBe(200)
+    expect(gone.body.kv).toBe('pending')
+    expect(await kvGet(`key:${k.keyId}`)).not.toBeNull()
+    await runInDurableObject(stubOf(t.tenant), (instance) => {
+      ;(instance as unknown as { kv: KVNamespace }).kv = env.CONFIG
+    })
+    await runDurableObjectAlarm(stubOf(t.tenant))
     expect(await kvGet(`key:${k.keyId}`)).toBeNull()
+    expect(await edgeAccepts(k.key)).toBe(401)
+    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(0)
+  })
+
+  it('the revocation generation is never set aside; a key name KV cannot hold is; each row at most once a drain (D88, review d83-keys-r4 N4-3)', async () => {
+    const t = await newTenant()
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => {
+      const sql = state.storage.sql
+      sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `key:${'x'.repeat(600)}`, '{}', null, Date.now())
+      sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `revocation:${t.tenant}`, '{"generation":99,"revokedBefore":0}', 2 ** 32, Date.now())
+      return state.storage.setAlarm(Date.now())
+    })
+    expect(await runDurableObjectAlarm(stubOf(t.tenant))).toBe(true)
+    const rows = await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT kv_key FROM outbox ORDER BY seq').toArray().map((r) => String(r.kv_key)))
+    expect(rows).toEqual([`revocation:${t.tenant}`]) // the over-long key went; the revocation stays at the head
+    const a = await auditOf(t.admin, '&action=kv.refused')
+    expect(a.map((x) => [x.after.outcome, x.after.error.replace(/\d+/g, 'N')])).toEqual([['set aside', "key of N bytes, over KV's N"]])
+    // A second alarm: the revocation still stays, and nothing more is recorded.
+    expect(await runDurableObjectAlarm(stubOf(t.tenant))).toBe(true)
     expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(1)
+  })
+
+  it('the expiry cap is 3650 days, and never past 2^31 s less the longest overlap (review d83-keys-r4, N4-2)', () => {
+    const DAY = 86_400_000
+    const now = Date.parse('2026-12-05T00:00:00Z')
+    expect(maxExpiryMs(now)).toBe(now + 3650 * DAY)
+    for (const at of ['2028-01-22T03:14:08Z', '2030-01-01T00:00:00Z', '2037-12-31T00:00:00Z']) expect(maxExpiryMs(Date.parse(at)), at).toBe((2 ** 31 - 1 - 7 * 86_400) * 1000)
+    expect(maxExpiryMs(Date.parse('2028-01-01T00:00:00Z'))).toBe(Date.parse('2028-01-01T00:00:00Z') + 3650 * DAY)
   })
 
   it('rotating an expired key is refused; a disabled key rotates (its secret works once enabled)', async () => {

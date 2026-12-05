@@ -43,17 +43,21 @@ const SYSTEM: Actor = { subject: 'system', kind: 'system', name: null }
 /** How soon the alarm retries a KV publication that failed. */
 const OUTBOX_RETRY_MS = 30_000
 
+/** KV's documented limits on a write: a key of at most 512 bytes, a value of at most 25 MiB, an expiration that fits 32 bits. */
+export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirationS: 2_147_483_647 } as const
+
 /**
- * KV refused the write itself, as one it will never take, rather than failing to make it (D88).
- * The binding checks its arguments before any I/O and throws a TypeError or RangeError (workerd:
- * "Value out of range" for an `expiration` past 2^31 - 1 s, measured here). An API refusal says
- * 400 (bad request), 413 (value too large) or 414 (key too long) in its message (training
- * knowledge, not measured). Anything else, 429 and 5xx included, may pass, and is retried.
+ * Why KV can never take this write, checked before it is sent; null when it can (D88, after review
+ * d83-keys-r4, N4-1). Only a write that breaks a known limit is set aside: what KV throws is never
+ * read as permanent, since a transient failure may arrive as any error class, so every throw is retried.
+ * An expiration under 60 s away is not a refusal: the drain removes such a record instead.
  */
-export function kvRefusedOutright(e: unknown): boolean {
-  if (e instanceof TypeError || e instanceof RangeError) return true
-  const m = e instanceof Error ? e.message : String(e)
-  return /\b(400|413|414)\b/.test(m)
+export function kvLimitBroken(row: { kv_key: string; value: string | null; expiration: number | null }): string | null {
+  const bytes = (x: string) => new TextEncoder().encode(x).length
+  if (bytes(row.kv_key) > KV_LIMITS.keyBytes) return `key of ${bytes(row.kv_key)} bytes, over KV's ${KV_LIMITS.keyBytes}`
+  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`
+  if (row.value !== null && row.expiration !== null && row.expiration > KV_LIMITS.expirationS) return `expiration ${row.expiration}, past KV's ${KV_LIMITS.expirationS}`
+  return null
 }
 
 /** Thrown inside the transaction to undo it and still return what would have happened. */
@@ -272,49 +276,59 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
   }
 
   private async drainOnce(): Promise<boolean> {
+    const asideThisDrain = new Set<number>()
     for (;;) {
       const row = this.one<{ seq: number; kv_key: string; value: string | null; expiration: number | null }>(
         'SELECT seq, kv_key, value, expiration FROM outbox WHERE tenant = ? ORDER BY seq LIMIT 1',
         this.tenant,
       )
       if (!row) return true
+      // A write KV can never take must not hold up the ones behind it, key deletions among them, for good
+      // (review d83-keys-r3, N3-1). It is found by KV's limits, before the write (r4, N4-1), and each row is
+      // set aside at most once in a drain, so no row can loop it (r4, the hanging mutant).
+      const broken = kvLimitBroken(row)
+      if (broken !== null) {
+        if (asideThisDrain.has(row.seq) || !this.setAside(row, broken)) return false // the row stays; the alarm retries
+        asideThisDrain.add(row.seq)
+        continue
+      }
       try {
         // KV refuses an expiration less than 60 s away; a record that close to its end is removed instead.
         const expired = row.expiration !== null && row.expiration - Date.now() / 1000 < 61
         if (row.value === null || expired) await this.kv.delete(row.kv_key)
         else await this.kv.put(row.kv_key, row.value, row.expiration !== null ? { expiration: row.expiration } : undefined)
-      } catch (e) {
-        // A write KV will never take must not hold up the ones behind it, revocations among
-        // them, for good (review d83-keys-r3, N3-1). Anything else is retried by the alarm.
-        if (row.value === null || !kvRefusedOutright(e)) return false // the row stays; the alarm retries
-        this.setAside(row, e)
-        continue
+      } catch {
+        return false // whatever KV threw, the row stays at the head and the alarm retries it
       }
       this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
     }
   }
 
   /**
-   * Take a write KV refused outright off the head of the outbox, and say so in the audit log
-   * (`kv.refused`, target `outbox` <seq>) (D88). A key's record is not dropped: the row becomes a
-   * delete of that record, which the drain then makes like any other, so the key stops working on
-   * the data path instead of keeping whatever record KV held before (fail closed). Any other write
-   * is set aside. A delete is never set aside: it is always retried.
+   * Take a write that breaks KV's limits off the head of the outbox, and say so in the audit log
+   * (`kv.refused`, target `outbox` <seq>, with the limit broken) (D88). A key's record is not
+   * dropped: the row becomes a delete of that record, which the drain then makes like any other, so
+   * the key stops working on the data path instead of keeping whatever record KV held before (fail
+   * closed); a key name KV cannot hold has no record to delete, and the row goes. The revocation
+   * generation (`revocation:`) is never set aside (r4, N4-3): false, and the row stays. Any other
+   * write is removed.
    */
-  private setAside(row: { seq: number; kv_key: string; expiration: number | null }, e: unknown): void {
+  private setAside(row: { seq: number; kv_key: string; value: string | null; expiration: number | null }, broken: string): boolean {
+    if (row.kv_key.startsWith('revocation:')) return false
     const now = Date.now()
-    const isKey = row.kv_key.startsWith('key:')
-    const error = (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300)
+    const keyFits = new TextEncoder().encode(row.kv_key).length <= KV_LIMITS.keyBytes
+    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits
     this.ctx.storage.transactionSync(() => {
       this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {
-        kvKey: row.kv_key,
+        kvKey: row.kv_key.slice(0, 600),
         expiration: row.expiration,
-        error,
-        outcome: isKey ? 'record removed instead' : 'set aside',
+        error: broken,
+        outcome: toDelete ? 'record removed instead' : 'set aside',
       })
-      if (isKey) this.run('UPDATE outbox SET value = NULL, expiration = NULL WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
+      if (toDelete) this.run('UPDATE outbox SET value = NULL, expiration = NULL WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
       else this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
     })
+    return true
   }
 
   /** How many of these outbox rows KV refused outright (from the audit log, so it survives eviction). */

@@ -41,15 +41,16 @@ interface KeyRow {
 
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
-/**
- * The furthest expiry a key may be given (D88). KV takes an expiration as a 32-bit count of
- * seconds, so it refuses anything after 2038-01-19T03:14:07Z; 3650 days keeps well inside that
- * for the life of this code (review d83-keys-r3, N3-1).
- */
-export const MAX_EXPIRY_DAYS = 3650
-const MAX_EXPIRY_MS = MAX_EXPIRY_DAYS * 86_400_000
 /** The latest KV `expiration` the binding takes (seconds; 2^31 - 1). */
 export const KV_MAX_EXPIRATION_S = 2_147_483_647
+/**
+ * The furthest expiry a key may be given (D88): 3650 days, and never later than KV can say less the
+ * longest rotation overlap. KV takes an expiration as a 32-bit count of seconds, so it refuses anything
+ * after 2038-01-19T03:14:07Z, and 3650 days from now passes that from 2028-01-22 (review d83-keys-r3,
+ * N3-1; r4, N4-2).
+ */
+export const MAX_EXPIRY_DAYS = 3650
+export const maxExpiryMs = (now: number): number => Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)
 
 /** What a list or a response shows of a key. There is no secret in the row to leak. */
 export function keyView(t: Tenant, row: KeyRow, now: number): Record<string, unknown> {
@@ -277,8 +278,12 @@ const create: Op = (t, c) => {
     if (!Number.isFinite(expiresAt) || expiresAt < c.now + MIN_EXPIRY_MS) {
       throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
     }
-    if (expiresAt > c.now + MAX_EXPIRY_MS) {
-      throw invalid(`"expiresAt" must be at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now.`, 'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.', { field: 'expiresAt' })
+    if (expiresAt > maxExpiryMs(c.now)) {
+      throw invalid(
+        `"expiresAt" must be no later than ${iso(maxExpiryMs(c.now))}: at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now, and a week before 2038-01-19T03:14:07Z, the last time KV can give a record.`,
+        'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.',
+        { field: 'expiresAt' },
+      )
     }
   }
   if (t.one('SELECT id FROM keys WHERE tenant = ? AND name = ?', t.tenant, name)) {
