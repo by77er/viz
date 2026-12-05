@@ -228,8 +228,10 @@ files held the same 14,200 rows a MiB.
 **Phase B, the day closed** (redeployed at about 02:26 without `MAINTENANCE`, 84 s; 4 more requests to
 hour 20 at 02:27:35, all accepted): 17 merging invocations 02:27:47–02:30:14, every merge level 2
 (mostly one level-1 file lifted per step, some two or three), **all `ok`, none killed, CPU p50 4.6 s,
-max 7.4 s**, actual over the price **0.51–0.68**, spans 28–32 ms per thousand rows. This is the run
-S10 lost at the 30 s limit; here it used a quarter of the limit.
+max 7.4 s**, actual over the price **0.51–0.68**, spans 28–32 ms per thousand rows. This is a closed
+day of **spans and trace_index only**: S10's killed run also merged logs (its worst single merge was a
+logs merge, 10.2 s), with up to 8 unpriced merges. No logs were written here, so logs (priced by bytes
+only) have not been compacted on Cloudflare, open or closed day, since D82: unmeasured.
 
 **The rows price** (`compact/src/compact.ts` `CPU_MS_PER_KROW`, set after this run: spans 65,
 trace_index 12): the single-step invocations above come to 0.73–0.93 of it on the open day and
@@ -284,7 +286,9 @@ and after, deleted with `driver.mjs load-down` and `resources.mjs destroy --stag
 
 **Worst-case cost, modelled** (list prices, allowances ignored): about 1,480 trace requests of 8,200
 spans with their retries, about 2.5 times the first run's 600, whose stated worst case was US$1.10 and
-measured cost US$0.068: **under US$3.00**.
+measured cost US$0.068: **under US$3.00**. Amended at 05:07 UTC, before four more rounds (a second
+8 × 30 pair, and a floor of 2 s at 8 × 30 and 4 × 40: about 880 requests more, 2,360 in all): **under
+US$4.50**.
 
 ## Files
 
