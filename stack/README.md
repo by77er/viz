@@ -189,6 +189,15 @@ not re-run on 2026-11-28) 4 of 4. After the review's fixes (2026-12-05, a fresh 
 files, 52 passed and 1 skipped, the gateway suite 4 of 4, `tsc --noEmit` clean. Mutant M1 ("budget not
 shared") is killed by it (`compact/README.md`, "Mutants of D82").
 
+**S19 (2026-12-05).** `FLUSH` (a JSON var, like `MAINTENANCE`) sets the flush consumer's run options on
+a stage: `logWaitMs`, `logStallMs`, `maxConcurrentRuns`, `pipeline` (non-negative numbers) and
+`recheckAdmitted` (a boolean; D88); anything else is ignored, and production leaves it unset. Each flush
+group's outcome is one log line, `flush <tenant> <shard>: <why|done>, N segments (A admitted here),
+files C created E existing, recorded R, logged L, batch M ms`, which is how S19 found the duplicate
+flush runs on Cloudflare (`spikes/s19-signals-on/README.md`). `test/flushopts.test.ts` (2 tests). The
+whole suite after S19's flush change: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh
+module cache, 2026-12-05).
+
 ## Not implemented
 
 - **A query Worker.** The read path here is test code; viz-query (`query/`) serves queries. Only
