@@ -12,7 +12,7 @@
  */
 import { syntheticStorage } from './data'
 import { dashboardsApi, DASHBOARDS_PATH } from './dashboards'
-import { createMonitors, MONITORS_MOCK_PATH, MONITORS_PATH } from './monitors'
+import { createMonitors, MONITORS_MOCK_PATH, MONITORS_PATH, RULES_PATH } from './monitors'
 import { durationSeconds, matchLabels, parseSelector, PromQLError, queryInstant, queryRange, type Matcher } from './promql'
 import type { Labels, SeriesSource, Storage } from './storage'
 
@@ -300,6 +300,10 @@ export function createMockApi(opts: MockOptions = {}) {
     if (path === MONITORS_PATH || path.startsWith(`${MONITORS_PATH}/`)) {
       const key = keyOf(headers)
       return monitors.handle(method, u, body, key ? { id: key.name, scopes: key.scopes } : null, !!headers.authorization)
+    }
+    if (path === RULES_PATH) {
+      const key = keyOf(headers)
+      return monitors.rules(method, u, key ? { id: key.name, scopes: key.scopes } : null, !!headers.authorization)
     }
     if (path === MONITORS_MOCK_PATH) return monitors.control(u)
     // control's dashboard read routes (mock/dashboards.ts): the key first, as control identifies before it routes a known path.

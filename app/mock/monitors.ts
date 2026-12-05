@@ -21,11 +21,14 @@
  * of one route, `delay=<ms>[&route=<route>][&count=<n>]` delays them, `empty=1` makes the tenant have no
  * monitors, `reset=1` starts again.
  */
+import { expandTemplate, goFloat, parseTemplate } from '../../ruler/src/template'
 import { queryInstant } from './promql'
 import type { Storage } from './storage'
 
 export const MONITORS_PATH = '/api/v1/monitors'
 export const MONITORS_MOCK_PATH = '/__mock/monitors'
+/** The ruler's Prometheus-compatible rules read (ruler/src/http.ts `promRules`), which carries each alert's rendered annotations. */
+export const RULES_PATH = '/api/v1/rules'
 const UNDO_WINDOW_MS = 60_000
 const MAX_SILENCE_MS = 30 * 86_400_000
 
@@ -448,7 +451,9 @@ export function createMonitors(opts: MonitorsOptions) {
           activeAt: a.activeAt,
           firingSince: a.state === 'firing' ? a.firedAt : null,
           firesAt: a.state === 'pending' ? a.activeAt + (a.noData ? f.noDataForMs : f.forMs) : null,
-          value: a.value,
+          // The value at the last evaluation, from the mock's own series, as the chart of the same query reads it (o8 of the third design review);
+          // what it was when the alert fired stays in the history. The state is still fixed when the mock starts (README, "The mock and the real ruler").
+          value: a.noData ? null : f.query && !a.noData ? (valueAt(f.query, evaluatedAt(t)) ?? a.value) : a.value,
           noData: a.noData,
           acknowledged: a.ack,
           silencedUntil: until,
@@ -680,6 +685,66 @@ export function createMonitors(opts: MonitorsOptions) {
     return { ...routeHandler(def.name, u, params, body, `key:${key.id}`), delayMs }
   }
 
+  /**
+   * `GET /api/v1/rules` as the ruler answers it (ruler/src/http.ts `promRules`, Prometheus' shape),
+   * for the monitors only: `type`, `rule_group[]` and `rule_name[]` filter; each alert's
+   * annotations are the rule's templates expanded by the ruler's own template code
+   * (ruler/src/template.ts) with the alert's labels and its value at the last evaluation, as the
+   * ruler's state machine does at every evaluation. A failure set with `fail=rules` answers 503.
+   */
+  function rules(method: string, u: URL, key: { id: string; scopes: string[] } | null, hasKey: boolean): MonitorsReply {
+    const err = (status: number, errorType: string, error: string) => json(status, { status: 'error', errorType, error })
+    if (method !== 'GET' && method !== 'POST') return err(405, 'bad_data', `${method} is not supported on this path`)
+    if (!key) return err(401, 'unauthorized', hasKey ? 'invalid API key' : 'missing API key')
+    if (!key.scopes.includes('monitors:read')) return err(403, 'forbidden', 'API key lacks the monitors:read scope')
+    const fail = failures.get('rules')
+    if (fail && fail.left > 0) {
+      fail.left--
+      return err(fail.status, 'unavailable', 'the ruler did not answer in time')
+    }
+    const q = u.searchParams
+    const type = q.get('type') ?? ''
+    const names = new Set(q.getAll('rule_name[]'))
+    const groupNames = new Set(q.getAll('rule_group[]'))
+    const t = now()
+    const goTime = (ms: number) => new Date(ms).toISOString()
+    const groups = new Map<string, Record<string, unknown>[]>()
+    if (type !== 'record') {
+      for (const f of all()) {
+        if ((groupNames.size > 0 && !groupNames.has(f.group)) || (names.size > 0 && !names.has(f.name))) continue
+        const v = view(f, t)
+        const templates = v.annotations as Record<string, string>
+        const alerts = v.alerts.map((a) => {
+          const value = a.value ?? NaN
+          const annotations: Record<string, string> = {}
+          for (const [name, text] of Object.entries(templates)) {
+            const parsed = parseTemplate(text)
+            annotations[name] = parsed.ok ? expandTemplate(parsed.template, { labels: a.labels, externalLabels: {}, value }) : text
+          }
+          return { labels: a.labels, annotations, state: a.state, activeAt: goTime(a.activeAt), value: goFloat(value) }
+        })
+        const states = alerts.map((a) => a.state)
+        const rule = {
+          state: states.includes('firing') ? 'firing' : states.includes('pending') ? 'pending' : 'inactive',
+          name: f.name,
+          query: v.expr,
+          duration: f.forMs / 1000,
+          keepFiringFor: f.keepFiringForMs / 1000,
+          labels: f.labels,
+          annotations: templates,
+          alerts,
+          health: f.health,
+          evaluationTime: 0.002,
+          lastEvaluation: goTime(evaluatedAt(t)),
+          type: 'alerting',
+        }
+        groups.set(f.group, [...(groups.get(f.group) ?? []), rule])
+      }
+    }
+    const out = [...groups].map(([name, rs]) => ({ name, file: 'shard-0', rules: rs, interval: 60, limit: 0, evaluationTime: 0.002, lastEvaluation: goTime(evaluatedAt(t)) }))
+    return json(200, { status: 'success', data: { groups: out } })
+  }
+
   /** The test hooks (`/__mock/monitors`). */
   function control(u: URL): MonitorsReply {
     const q = u.searchParams
@@ -697,5 +762,5 @@ export function createMonitors(opts: MonitorsOptions) {
     return json(200, { nowMs: now(), offsetMs: offset, empty, failures: Object.fromEntries(failures), delays: Object.fromEntries(delays) })
   }
 
-  return { handle, control, ids: () => fixtures.map((f) => f.id) }
+  return { handle, rules, control, ids: () => fixtures.map((f) => f.id) }
 }

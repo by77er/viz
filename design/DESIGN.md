@@ -34,10 +34,12 @@ with `namespace_id`, as the deploy reads them (review of D69, round 2, M2-2, set
 The interface (`app/`, `design-system/`, §8) is on `main` and served by viz-gateway at
 `https://viz.bitcru.sh/` from the release that carries D74 (on `vis.bitcru.sh` its pages are a 308
 to viz, D75). That release lists **Explore, Help and Settings**, with sign-in by API key.
-**Dashboards (read-only) and monitors (the on-call slice) are built and served, but unlisted**: they
-open at `/dashboards` and `/monitors`, and the navigation, the command palette and Help do not name
-them (`app/src/shell/released.ts`), until the fixes for their design re-review pass; a second pull
-request lists them. The owner decided this on 2026-11-28: ship Explore now, with its speed misses
+**Dashboards (read-only) and monitors (the on-call slice) were built and served, but unlisted**
+(`app/src/shell/released.ts`) until the fixes for their design re-review passed. The fifth
+re-review (`design-system/reviews/app-v9/rereview-r5.md`, 2026-12-05) approved monitors and approved
+dashboards with changes on one major (D-M4, a dashboard's colours depending on the order its
+answers arrive), which is fixed (D80, amended); the pull request that carries that fix lists both
+views (D78, rewritten). The owner decided on 2026-11-28 to ship Explore first, with its speed misses
 recorded as known issues (`app/README.md`, "Released in this version"). So the app merged on the
 owner's decision, not on an approving design review: the round 3 re-review
 (`design-system/reviews/app-v9/rereview.md`) found everything a person sees in Explore, Help and
@@ -839,6 +841,17 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   require a unit and a description; dashboards require an intent. Edits are JSON Patch
   against a base revision, dry-run against real data before saving. Revisions record who or
   what made them. Grafana and Perses importers.
+- **Dashboards and monitors in the web app** (`app/`, D78 to D80, D86, D87). A dashboard is drawn
+  from its spec, read-only, every panel over one window and step, at most six requests in flight.
+  One colour map per dashboard, by series identity, **given in the panels' page order, not in the
+  order their answers arrive**: a panel that answers before the panels above it is drawn at once
+  with provisional colours and coloured again in page order once they have answered, unless a
+  person has already seen it (D80, amended after the fifth re-review's D-M4). A panel colours its
+  own eight largest series; where a colour names another series elsewhere on the dashboard, the
+  panel says so under its legend. Charts within ten screens of the window are drawn as their
+  answers arrive, the rest as they come near (D86). Monitors: the list, one monitor with its
+  chart, acknowledge and silence with undo, gated by the key's scopes; the list warms the chart's
+  code once when idle (D87), which a press landing in that task pays for (measured, recorded).
 - **One model, three readers.** Every view has a visual form, a text digest and a structured
   form, generated from the same spec and data. Agents read digests (value, range, trend,
   outliers, threshold state per panel) instead of raw series or screenshots; the digest is

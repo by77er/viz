@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { MOD, useCommandsContext } from './commands'
+import { MOD, useCommandsControl } from './commands'
 import { isReleased } from './released'
 
 const SHORTCUTS: [string[], string][] = [
@@ -16,7 +16,7 @@ const SHORTCUTS: [string[], string][] = [
 ]
 
 export function HelpPage() {
-  const { setPaletteOpen } = useCommandsContext()
+  const { setPaletteOpen } = useCommandsControl()
   useEffect(() => {
     document.title = 'Help · viz'
   }, [])

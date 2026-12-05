@@ -70,9 +70,47 @@ const LIST = [
   ['[isolated] a failure is recorded on every panel', ['unit', 'panels'], 'src/dashboards/store.ts', "      this.set(id, { waiting: false, since: 0, result: old.result, stale: old.result !== null, error: halted ? null : outcome.error, halted })", "      for (const other of this.states.keys()) this.set(other, { waiting: false, since: 0, result: null, stale: false, error: halted ? null : outcome.error, halted })"],
   // ---- [kind]
   ['[kind] every kind counts as drawn: a heatmap gets an empty body and no word about it', ['unit', 'panels'], 'src/dashboards/model.ts', 'export const isDrawn = (kind: string): kind is DrawnKind => (DRAWN_KINDS as readonly string[]).includes(kind)', 'export const isDrawn = (kind: string): kind is DrawnKind => kind !== undefined'],
-  ['[kind] a heatmap is drawn as a line chart', ['panels'], 'src/dashboards/PanelView.tsx', "else if (!drawn) body = <NotDrawn kind={panel.kind} text={text ?? ''} />", "else if (panel.kind === 'heatmap') body = <ChartBody id={id} result={result} panel={panel} />\n  else if (!drawn) body = <NotDrawn kind={panel.kind} text={text ?? ''} />"],
+  ['[kind] a heatmap is drawn as a line chart', ['panels'], 'src/dashboards/PanelView.tsx', "else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />", "else if (panel.kind === 'heatmap') body = <ChartBody id={id} result={result} panel={panel} colours={colours} />\n  else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />"],
   ['[kind] a spec is drawn without the model\'s validation', ['unit', 'dashboard'], 'src/dashboards/model.ts', 'return v.ok ? { ok: true, spec: raw as Dashboard } : { ok: false, errors: v.errors }', 'return v.ok || raw ? { ok: true, spec: raw as Dashboard } : { ok: false, errors: v.errors }'],
-  ['[kind] a panel that is not drawn does not say so', ['panels'], 'src/dashboards/PanelView.tsx', "This panel is a {KIND_WORDS[kind] ?? kind}, a kind this app does not draw yet. This is its text form.", 'Text form.'],
+  ['[kind] a panel that is not drawn does not say so', ['panels'], 'src/dashboards/PanelView.tsx', "This panel is a {kind}, a kind this app does not draw yet. ", ''],
+  // ---- the third design review (SET=rereview): D-B1, D-M1, D-M2, D-B2 and the minors
+  ['[agent] the dashboard\'s provenance line is not shown', ['variables'], 'src/dashboards/DashboardsPage.tsx', '{agent && <AgentBy name={agent} what="dashboard" />}', '{false && <AgentBy name={agent} what="dashboard" />}', 'rereview'],
+  ['[agent] the head of an agent\'s dashboard has no rule', ['variables'], 'src/dashboards/DashboardsPage.tsx', "<div className={agent ? 'vz-agent' : undefined} data-testid=\"dashboard-words\">", '<div data-testid="dashboard-words">', 'rereview'],
+  ['[agent] a panel\'s explanation an agent wrote reads as a person\'s', ['variables'], 'src/dashboards/PanelView.tsx', '<p className="vz-panel-desc vz-agent" data-testid="panel-desc">\n            Agent: {panel.description} Not verified.', '<p className="vz-panel-desc" data-testid="panel-desc">\n            {panel.description}', 'rereview'],
+  ['[agent] a panel title an agent wrote has no rule', ['variables'], 'src/dashboards/PanelView.tsx', "className={agent ? 'vz-panel-title vz-agent' : 'vz-panel-title'}", 'className="vz-panel-title"', 'rereview'],
+  ['[agent] the thresholds behind a status are not said to be the agent\'s', ['variables'], 'src/dashboards/PanelView.tsx', "{agent ? `Agent's thresholds: ${limits}. Not verified.` : `Thresholds: ${limits}.`}", '{`Thresholds: ${limits}.`}', 'rereview'],
+  ['[agent] the list\'s Intent cell shows an agent\'s intent unmarked', ['list'], 'src/dashboards/DashboardsListPage.tsx', '{agent ? (\n          <div className="vz-agent">', '{false ? (\n          <div className="vz-agent">', 'rereview'],
+  ['[agent] a person\'s dashboard is marked as an agent\'s', ['dashboard'], 'src/dashboards/DashboardsListPage.tsx', "return by.kind === 'agent' ? (by.name ?? by.subject) : null", 'return by.name ?? by.subject', 'rereview'],
+  ['[text] a panel\'s text form leaves series out (the model\'s top five)', ['dashboard'], 'src/dashboards/textForm.ts', 'const all = [...digest.series].sort(', 'const all = [...digest.series].slice(0, 5).sort(', 'rereview'],
+  ['[text] the text form\'s figures lose their unit', ['dashboard'], 'src/dashboards/textForm.ts', 'last ${f.value(s.last)}, lowest ${f.value(s.min)}, highest ${f.value(s.max)}${trendWords(s)}', 'last ${s.last}, lowest ${s.min}, highest ${s.max}${trendWords(s)}', 'rereview'],
+  ['[text] the dashboard\'s text form is a well that scrolls sideways', ['dashboard', 'narrow'], 'src/dashboards/DashboardsPage.tsx', '<div className="vz-text-form" data-testid="dashboard-sentences">', '<div className="vz-query code-scroll" style={{ whiteSpace: \'pre\' }} data-testid="dashboard-sentences">', 'rereview'],
+  ['[text] a heatmap is shown as a list of series, not its buckets', ['panels'], 'src/dashboards/PanelView.tsx', 'const buckets = digest ? bucketsOf(digest, panel, result.resolved) : null', 'const buckets = null as ReturnType<typeof bucketsOf>', 'rereview'],
+  ['[text] a note\'s strong words are printed with their asterisks', ['panels'], 'src/dashboards/Note.tsx', '<b key={i}>{p.text}</b>', '<span key={i}>**{p.text}**</span>', 'rereview'],
+  ['[colour] the dashboard\'s map is not handed to the chart', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '      sessionStorage.setItem(CHART_STORE + view, JSON.stringify(map))\n', '', 'rereview'],
+  ['[colour] a series\' identity keeps its metric name (CPU and memory of one pod are two)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', "const own = Object.fromEntries(Object.entries(labels).filter(([k]) => k !== '__name__'))", 'const own = { ...labels }', 'rereview'],
+  ['[speed] a chart off screen is drawn in the task its answer arrives', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => inViewNow(place.current))', 'const [show, setShow] = useState(() => true || inViewNow(place.current))', 'rereview'],
+  ['[speed] the press on a range leaves the panels as they were until the address changes', ['requests'], 'src/dashboards/DashboardsPage.tsx', '      store.expect()\n      afterFrame(() => {\n        askFor(f, t, variables)', '      afterFrame(() => {\n        askFor(f, t, variables)', 'rereview'],
+  ['[d1] a stat\'s thresholds are not named', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const limits = useMemo(() => thresholdWords(panel), [panel])', 'const limits = null as string | null', 'rereview'],
+  ['[d3] the stale head says "the previous range" without which', ['requests'], 'src/dashboards/PanelView.tsx', 'Showing {rangeWords(result.window.start, result.window.end, now)}, the previous range\n', 'Showing the previous range\n', 'rereview'],
+  ['[d8] a table\'s cut rows have no "Show more"', ['dashboard'], 'src/dashboards/PanelView.tsx', '{more > 0 && (', '{false && more > 0 && (', 'rereview'],
+  // ---- the fourth design review (SET=r4): D-B3, D-M3 and the minors
+  ['[D-B3] a chart coming into view waits for the viewport\'s observer (no draw in the frame\'s scroll steps)', ['jump'], 'src/dashboards/drawSoon.ts', "  addEventListener('scroll', onScroll, { capture: true, passive: true })\n", '', 'r4'],
+  ['[D-B3] a chart within ten screens is not drawn in its answer\'s render (it waits for the observers, as in round 3)', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => drawNow(place.current))', 'const [show, setShow] = useState(false)', 'r4'],
+  ['[D-B3] an answer arriving between a jump and its frame draws a chart that frame does not show before it', ['unit'], 'src/dashboards/drawSoon.ts', '  if (el === null || !hasObserver() || !scrollOwed()) return true\n  return inView(el, window.innerHeight)', '  return true', 'r4'],
+  ['[D-B3] an answer whose chart is near but not in view does not draw it (only a chart in view is drawn in its answer\'s task)', ['unit', 'dashboard'], 'src/dashboards/drawSoon.ts', '  if (!nearNow(el)) return false', '  if (el !== null && hasObserver() && !inView(el, window.innerHeight)) return false', 'r4'],
+  ['[D-B3] "near" is one screen, not ten (a jump to the end finds the charts it brings into view undrawn)', ['unit', 'dashboard'], 'src/dashboards/drawSoon.ts', 'export const NEAR = 10', 'export const NEAR = 1', 'r4'],
+  ['[D-B3] a chart drawn far off screen is not laid out in its answer\'s task (the frame that brings it into view does it)', ['unit'], 'src/dashboards/drawSoon.ts', '  laidOut++\n  el.lastElementChild?.getBoundingClientRect()', '  laidOut++', 'r4'],
+  ['[D-B3] every chart drawn is laid out at once, a chart on screen included (a forced layout in every answer\'s task)', ['unit'], 'src/dashboards/drawSoon.ts', '  if (r.bottom > -h && r.top < 2 * h) return\n', '', 'r4'],
+  ['[D-M4] the dashboard colours in the order the answers arrive (every panel final when it answers, as in round 4)', ['unit', 'order'], 'src/dashboards/colours.ts', '  private ready(view: string): boolean {\n    if (!this.order) return true', '  private ready(view: string): boolean {\n    return true', 'r5'],
+  ['[D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours', ['unit', 'order'], 'src/dashboards/colours.ts', '} else if (shown || sameSlots(final, p.slots!)) {', '} else if (true) {', 'r5'],
+  ['[n-d5] nothing says that a colour names other series elsewhere on the dashboard', ['dashboard'], 'src/dashboards/PanelView.tsx', '  if (others <= 0) return null', '  if (others <= 99) return null', 'r5'],
+  ['[n-d5] a panel seen with its provisional colours keeps the note it had before the panels above it answered', ['unit'], 'src/dashboards/colours.ts', '        if (now !== p.others) {', '        if (false) {', 'r5'],
+  ['[D-M3] the series the dashboard already coloured are coloured first, the panel\'s largest after them (the round-3 rule)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', 'const top = ranked.slice(0, SLOTS)', 'const top = [...ranked].sort((a, b) => Number(group(b.group).owner.includes(b.id)) - Number(group(a.group).owner.includes(a.id))).slice(0, SLOTS)', 'r4'],
+  ['[D-M3] a series does not keep the colour the dashboard gave its identity', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '      if (d > 0 && !taken.has(d)) {', '      if (d < 0 && !taken.has(d)) {', 'r4'],
+  ['[n-d1] a panel\'s meta stays where its title ends when it wraps (not at the panel\'s right edge)', ['dashboard'], 'src/app.css', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; margin-left: auto; }', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; }', 'r4'],
+  ['[n-d3] the dashboard\'s text says "changed by" without when', ['dashboard'], 'src/dashboards/DashboardsPage.tsx', '`Revision ${doc.data.number}, changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ', '`Revision ${doc.data.number}, changed by ', 'r4'],
+  ['[n-d3] an empty panel\'s text form says "in" a range', ['panels'], 'src/dashboards/textForm.ts', "out.push(`No series matched. Nothing matched this panel's query from ${range}.`)", 'out.push(`No series matched in ${range}.`)', 'r4'],
+  ['[n-d2] a heatmap\'s text form counts series in its bounds\' unit', ['panels'], 'src/dashboards/textForm.ts', "panel.kind === 'heatmap' && digest.series.length > 0", "panel.kind === 'never' && digest.series.length > 0", 'r4'],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/help", "/settings"]', '"documents": ["/", "/explore", "/help", "/settings"]'],
 ]
@@ -80,7 +118,9 @@ const LIST = [
 const only = process.env.ONLY
 const part = process.env.PART
 // PART=unit: only the mutants a unit test is asked to catch.
-const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit'))
+// SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's.
+const set = process.env.SET
+const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit')).filter((m) => !set || m[5] === set)
 const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })
 const BASE = Number(process.env.VIZ_MUTANT_PORT || 18860)
 const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE + 1), VIZ_PROD_PORT: String(BASE + 40) }
@@ -90,7 +130,11 @@ function checksOf(checks) {
   const ran = []
   if (checks.includes('unit')) {
     ran.push('unit')
-    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run'])
+    // A module cache of its own for every mutant's run: node_modules is a link to the source tree's, whose shared cache can
+    // load the unmutated file (AGENTS.md, "Shared machine").
+    const cache = fs.mkdtempSync(path.join(ROOT, '..', 'vitest-cache-'))
+    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', '--fsModuleCachePath', cache])
+    fs.rmSync(cache, { recursive: true, force: true })
     for (const l of (r.stdout + r.stderr).split('\n')) { const x = /^\s*(?:×|✗)\s+(.+?)(?:\s+\d+ms)?$/.exec(l); if (x) failed.push(`unit: ${x[1].trim().slice(0, 120)}`) }
     if (r.status !== 0 && failed.length === 0) failed.push('unit: the run failed (a type or import error)')
   }
@@ -138,5 +182,5 @@ for (const [name, checks, file, from, to] of list) {
 }
 const summary = `${lines.filter((l) => l.startsWith('KILLED')).length} of ${list.length} killed, ${survived} survived, ${lines.filter((l) => l.startsWith('NOT APPLIED')).length} not applied`
 console.log('\n' + summary)
-if (!only) fs.writeFileSync(path.join(SOURCE, 'e2e', 'measurements', `mutants-dashboards${part ? `-${part}` : ''}.txt`), `Mutants of the dashboards views (e2e/mutants-dashboards.cjs), applied to a copy in the session's scratch area.\n${new Date().toISOString()}\n\n${lines.join('\n')}\n\n${summary}\n`)
+if (!only) fs.writeFileSync(path.join(SOURCE, 'e2e', 'measurements', `mutants-dashboards${set ? `-${set}` : ''}${part ? `-${part}` : ''}.txt`), `Mutants of the dashboards views (e2e/mutants-dashboards.cjs), applied to a copy in the session's scratch area.\n${new Date().toISOString()}\n\n${lines.join('\n')}\n\n${summary}\n`)
 process.exit(survived ? 1 : 0)
