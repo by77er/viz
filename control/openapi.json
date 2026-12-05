@@ -246,7 +246,8 @@
                   },
                   "expiresAt": {
                     "type": "string",
-                    "format": "date-time"
+                    "format": "date-time",
+                    "description": "When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record (a bound measured in local workerd; Cloudflare documents no maximum expiration). Leave it out for a key that does not expire. A later time is refused (422) (D88)."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -430,7 +431,7 @@
       "delete": {
         "operationId": "DELETE_keys_key",
         "summary": "Delete a key",
-        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=.",
+        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=. Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84), as disable is.",
         "security": [
           {
             "apiKey": [
@@ -584,7 +585,7 @@
       "post": {
         "operationId": "POST_keys_key_disable",
         "summary": "Disable a key",
-        "description": "Takes effect on this API at once; on the data path within the bound stated in the README (edge cache plus KV propagation).",
+        "description": "Takes effect on this API at once; on the data path within the bound stated in the README (edge cache plus KV propagation). Refused (409 last-admin-key) for the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84).",
         "security": [
           {
             "apiKey": [
@@ -819,7 +820,7 @@
       "post": {
         "operationId": "POST_keys_key_rotate",
         "summary": "Rotate a key's secret",
-        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now).",
+        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now). Refused (409 key-expired) for an expired key. For the tenant's last standing admin key (enabled, admin, no expiry), or, when it has none, its last usable admin key (another enabled admin key must last at least another hour) (D84), the overlap must be at least 3600 (409 last-admin-key, with field overlapSeconds). A rotation keeps the key's expiry.",
         "security": [
           {
             "apiKey": [
@@ -849,7 +850,7 @@
                 "properties": {
                   "overlapSeconds": {
                     "type": "integer",
-                    "description": "0, or 60 to 604800."
+                    "description": "0, or 60 to 604800; at least 3600 for the key the last-admin rule protects (D84)."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -903,6 +904,16 @@
           },
           "404": {
             "description": "No such resource in the caller's tenant",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3674,7 +3685,7 @@
       "get": {
         "operationId": "GET_audit",
         "summary": "Query the audit log",
-        "description": "Every mutation, once: who, when, what, before and after. Append-only; there is no route that changes it.",
+        "description": "Every mutation, once: who, when, what, before and after. Also each KV write set aside because it breaks a KV limit (action kv.refused, by system, target outbox <seq>, with the limit; D88). Append-only; there is no route that changes it.",
         "security": [
           {
             "apiKey": [
@@ -3699,7 +3710,7 @@
             "name": "targetType",
             "in": "query",
             "required": false,
-            "description": "key, dashboard, proposal, setting or tenant.",
+            "description": "key, dashboard, proposal, setting, tenant or outbox.",
             "schema": {
               "type": "string"
             }
@@ -4736,9 +4747,10 @@
       "KvState": {
         "enum": [
           "published",
-          "pending"
+          "pending",
+          "refused"
         ],
-        "description": "Whether the change has been written to KV for the data path. \"pending\": not yet (KV refused or failed), retried within 30 s; it says nothing else. A retention change also asks for the tenant's maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it."
+        "description": "Whether the change has been written to KV for the data path. \"pending\": KV failed or did not answer, and the write is retried within 30 s, whatever the error. \"refused\": a write this call queued breaks one of KV's limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s; the first two are documented by Cloudflare, the third is measured in local workerd and not documented), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key's record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. A revocation generation set aside is replaced by the next one published. Each such write is in the audit log as \"kv.refused\" (D88). A retention change also asks for the tenant's maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it."
       },
       "Dashboard": {
         "type": "object",

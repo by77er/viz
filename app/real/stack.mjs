@@ -17,7 +17,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP = path.resolve(HERE, '..')
@@ -107,7 +107,12 @@ async function start() {
   const boot = await post(`${BASE}/api/v1/bootstrap`, token)
   fs.rmSync(ENVFILE, { force: true })
   if (boot.status !== 201) throw new Error(`bootstrap: HTTP ${boot.status} ${JSON.stringify(boot.json)}`)
-  const admin = boot.json.key
+  // What deploy/bootstrap.mjs does next (D83): with the first key (admin only), make the owner key
+  // (admin, read, dashboards:read, monitors:read, monitors:ack) and delete the first key. The same code.
+  const { makeOwnerKey } = await import(pathToFileURL(path.resolve(APP, '../deploy/lib/owner.mjs')).href)
+  const owner = await makeOwnerKey({ base: BASE, firstKey: boot.json.key, firstKeyId: boot.json.keyId })
+  if (owner.notes.length || !owner.removedFirst) throw new Error(`owner key: ${owner.notes.join('; ') || 'the first key was not removed'}`)
+  const admin = owner.key
   const keys = { tenant: TENANT, admin }
   // A key per use: the app reads, the seed writes, and one of each kind lacks the other scope.
   // `dash` is what a person's key is: it reads metrics and dashboards. `read` reads metrics only (a dashboard is refused it).
@@ -117,7 +122,7 @@ async function start() {
     keys[name] = r.json.secret
   }
   fs.writeFileSync(KEYS, JSON.stringify(keys, null, 2), { mode: 0o600 })
-  console.log(`stack: tenant ${TENANT} provisioned; keys admin, read, write, dash written to ${path.relative(APP, KEYS)} (not printed)`)
+  console.log(`stack: tenant ${TENANT} provisioned; keys admin (the owner key, D83: ${(owner.scopes ?? []).join(', ')}), read, write, dash written to ${path.relative(APP, KEYS)} (not printed)`)
 }
 
 function stop() {

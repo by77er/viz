@@ -1,7 +1,34 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useBackendInfo } from './AppShell'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
+
+/** The tenant's keys (src/keys/): a chunk of its own, fetched when the section is first rendered. */
+const KeysSection = lazy(() => import('../keys/KeysSection'))
+
+/**
+ * True once the page's first frame has been painted. The keys section is rendered only then: rendering the lazy
+ * section in the same render as the page cost the phone's Settings shell about 10 ms at the 75th percentile against
+ * main, which has no keys section (round 6, measured: `app/README.md`, "Speed (keys)"). A frame callback runs before
+ * that frame's paint, so the flag is set from a task queued by it, which runs after the paint. Nothing of the keys is
+ * started before then: fetching the section's chunk from this effect, which React runs before the paint after a press,
+ * cost the shell about as much again once main was merged (round 7, measured: a build that only fetched it was as slow
+ * as the branch, one that only rendered it was level with main).
+ */
+function useAfterFirstPaint(): boolean {
+  const [painted, setPainted] = useState(false)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => setPainted(true), 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [])
+  return painted
+}
 
 const THEMES: [ThemePref, string][] = [
   ['system', 'System'],
@@ -9,11 +36,12 @@ const THEMES: [ThemePref, string][] = [
   ['dark', 'Dark'],
 ]
 
-/** What this browser holds for viz: the key it is signed in with, and the theme. Edited in place; nothing here is a dialog. */
+/** What this browser holds for viz: the key it is signed in with, and the theme; and, for a key with the admin scope, the tenant's keys (their dialogs are the page's only ones). */
 export function SettingsPage() {
   const { session, keyLabel, signOut } = useSession()
   const { pref, setPref } = useTheme()
   const info = useBackendInfo()
+  const keysNow = useAfterFirstPaint()
   useEffect(() => {
     document.title = 'Settings · viz'
   }, [])
@@ -28,7 +56,7 @@ export function SettingsPage() {
       <div className="vz-sections">
         <section className="vz-section" aria-labelledby="set-key" data-testid="settings-key">
           <h2 className="vz-section-title" id="set-key">
-            API key
+            This tab&apos;s key
           </h2>
           {session.status === 'in' && identity ? (
             <>
@@ -108,6 +136,12 @@ export function SettingsPage() {
             </dd>
           </dl>
         </section>
+        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. */}
+        {session.status === 'in' && keysNow && (
+          <Suspense fallback={null}>
+            <KeysSection />
+          </Suspense>
+        )}
       </div>
     </div>
   )

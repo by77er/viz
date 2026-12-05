@@ -54,6 +54,27 @@ const OUTBOX_RETRY_MS = 30_000
 /** `tenant_meta` key: a maintenance request is owed for the retention record of this revision (D89; 0: none named). */
 const MAINT_OWED = 'maint.owed'
 
+/**
+ * KV's limits on a write. Documented by Cloudflare: a key of at most 512 bytes, a value of at most 25 MiB. The
+ * expiration that fits 32 bits (at most 2^31 - 1 s) is measured in local workerd, not documented by Cloudflare,
+ * which gives no maximum expiration (review d83-keys-r5, N5-3).
+ */
+export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirationS: 2_147_483_647 } as const
+
+/**
+ * Why KV can never take this write, checked before it is sent; null when it can (D88, after review
+ * d83-keys-r4, N4-1). Only a write that breaks a known limit is set aside: what KV throws is never
+ * read as permanent, since a transient failure may arrive as any error class, so every throw is retried.
+ * An expiration under 60 s away is not a refusal: the drain removes such a record instead.
+ */
+export function kvLimitBroken(row: { kv_key: string; value: string | null; expiration: number | null }): string | null {
+  const bytes = (x: string) => new TextEncoder().encode(x).length
+  if (bytes(row.kv_key) > KV_LIMITS.keyBytes) return `key of ${bytes(row.kv_key)} bytes, over KV's ${KV_LIMITS.keyBytes}`
+  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`
+  if (row.value !== null && row.expiration !== null && row.expiration > KV_LIMITS.expirationS) return `expiration ${row.expiration}, past KV's ${KV_LIMITS.expirationS}`
+  return null
+}
+
 /** Thrown inside the transaction to undo it and still return what would have happened. */
 class Rollback extends Error {
   constructor(readonly result: OpResult) {
@@ -224,16 +245,17 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
    * together or not at all. A dry run executes the same code and then rolls back, so what
    * it reports is exactly what the real call would do.
    */
-  private mutate(c: Ctx, op: Op): { result: OpResult; committed: boolean; queued: boolean } {
-    let queued = false
+  private mutate(c: Ctx, op: Op): { result: OpResult; committed: boolean; queued: number[] } {
+    let queued: number[] = []
     try {
       const result = this.ctx.storage.transactionSync(() => {
         const audits = this.count('audit')
-        const outbox = this.count('outbox')
+        // AUTOINCREMENT: every row this op queues has a seq above any row there now.
+        const before = this.one<{ m: number | null }>('SELECT MAX(seq) AS m FROM outbox WHERE tenant = ?', this.tenant)!.m ?? 0
         const r = op(this, c)
         const written = this.count('audit') - audits
         if (written !== 1) throw new Error(`${written} audit rows for one mutation`)
-        queued = this.count('outbox') > outbox
+        queued = this.all<{ seq: number }>('SELECT seq FROM outbox WHERE tenant = ? AND seq > ? ORDER BY seq', this.tenant, before).map((q) => q.seq)
         if (c.dryRun) throw new Rollback(r)
         return r
       })
@@ -241,7 +263,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     } catch (e) {
       if (e instanceof Rollback) {
         const body = e.result.body
-        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false, queued: false }
+        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false, queued: [] }
       }
       throw e
     }
@@ -276,19 +298,29 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
   }
 
   private async drainOnce(): Promise<boolean> {
+    const asideThisDrain = new Set<number>()
     for (;;) {
       const row = this.one<{ seq: number; kv_key: string; value: string | null; expiration: number | null }>(
         'SELECT seq, kv_key, value, expiration FROM outbox WHERE tenant = ? ORDER BY seq LIMIT 1',
         this.tenant,
       )
       if (!row) return true
+      // A write KV can never take must not hold up the ones behind it, key deletions among them, for good
+      // (review d83-keys-r3, N3-1). It is found by KV's limits, before the write (r4, N4-1), and each row is
+      // set aside at most once in a drain, so no row can loop it (r4, the hanging mutant).
+      const broken = kvLimitBroken(row)
+      if (broken !== null) {
+        if (asideThisDrain.has(row.seq) || !this.setAside(row, broken)) return false // the row stays; the alarm retries
+        asideThisDrain.add(row.seq)
+        continue
+      }
       try {
         // KV refuses an expiration less than 60 s away; a record that close to its end is removed instead.
         const expired = row.expiration !== null && row.expiration - Date.now() / 1000 < 61
         if (row.value === null || expired) await this.kv.delete(row.kv_key)
         else await this.kv.put(row.kv_key, row.value, row.expiration !== null ? { expiration: row.expiration } : undefined)
       } catch {
-        return false // the row stays; the alarm retries
+        return false // whatever KV threw, the row stays at the head and the alarm retries it
       }
       // D89: a published retention record is owed a maintenance request, recorded in the same
       // transaction that removes the row; `sendOwed` sends it on its own (review of D89, M-1).
@@ -297,6 +329,42 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
         this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
       })
     }
+  }
+
+  /**
+   * Take a write that breaks KV's limits off the head of the outbox, and say so in the audit log
+   * (`kv.refused`, target `outbox` <seq>, with the limit broken) (D88). A key's record is not
+   * dropped: the row becomes a delete of that record, which the drain then makes like any other, so
+   * the key stops working on the data path instead of keeping whatever record KV held before (fail
+   * closed); a key name KV cannot hold has no record to delete, and the row goes. Any other write,
+   * the revocation generation (`revocation:`) included, is removed: a revocation row KV cannot take
+   * would otherwise block every later write, key deletions included (review d83-keys-r5, N5-1), and
+   * the next revocation bump publishes a newer generation. Returns true; the drain bounds itself.
+   */
+  private setAside(row: { seq: number; kv_key: string; value: string | null; expiration: number | null }, broken: string): boolean {
+    const now = Date.now()
+    const keyFits = new TextEncoder().encode(row.kv_key).length <= KV_LIMITS.keyBytes
+    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits
+    this.ctx.storage.transactionSync(() => {
+      this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {
+        kvKey: row.kv_key.slice(0, 600),
+        expiration: row.expiration,
+        error: broken,
+        outcome: toDelete ? 'record removed instead' : 'set aside',
+      })
+      if (toDelete) this.run('UPDATE outbox SET value = NULL, expiration = NULL WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
+      else this.run('DELETE FROM outbox WHERE tenant = ? AND seq = ?', this.tenant, row.seq)
+    })
+    return true
+  }
+
+  /** How many of these outbox rows KV refused outright (from the audit log, so it survives eviction). */
+  private refusedOf(seqs: number[]): number {
+    if (seqs.length === 0) return 0
+    return this.one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM audit WHERE tenant = ? AND action = 'kv.refused' AND target_type = 'outbox' AND target_id IN (${seqs.map(() => '?').join(', ')})`,
+      this.tenant, ...seqs.map(String),
+    )!.n
   }
 
   /**
@@ -552,10 +620,12 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       if (!committed) return result
       const scheduled = this.schedule() // same turn as the commit: the alarm is durable with it
       let published = true
-      if (queued) published = await this.drain()
+      if (queued.length) published = await this.drain()
       await scheduled
-      if (queued) await this.schedule()
-      return queued && typeof result.body === 'object' && result.body !== null ? { ...result, body: { ...result.body, kv: published ? 'published' : 'pending' } } : result
+      if (queued.length) await this.schedule()
+      if (!queued.length || typeof result.body !== 'object' || result.body === null) return result
+      const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'
+      return { ...result, body: { ...result.body, kv } }
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, body: e.body(), headers: { ...e.headers, 'Content-Type': 'application/problem+json' } }
       throw e

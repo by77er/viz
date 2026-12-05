@@ -1,5 +1,10 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
 //   node scripts/mutants.mjs [substring of a mutant's name]
+//   MUTANT_TESTS='test/keys.test.ts' MUTANT_TIMEOUT_S=120 node scripts/mutants.mjs D88
+// Each mutant runs with a module cache of its own (AGENTS.md: a shared cache can serve the previous
+// mutant's code). A run that outlives MUTANT_TIMEOUT_S (default 900) is "killed (timeout)": the
+// mutant made the suite hang, as mutation tools count it (review d83-keys-r4). A suite that crashes
+// without a result is still "NO RESULT" and counts as not killed.
 // A mutant is [name, [[file, from, to], ...]]; every replacement must apply or the mutant counts as not killed.
 //
 // It edits the sources in place (here and in ../contracts), so run it from control/ in a COPY
@@ -9,7 +14,9 @@
 // flush/src (test/settings.test.ts reads retention with the janitor's own parser). It refuses to
 // run in a work tree.
 import { execSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 try {
   execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
@@ -257,6 +264,37 @@ const mutants = [
   ["rate limit (D70) R3 m-1: the list is read after the tenant fuse (a listed credential spends its tenant's fuse)", [["src/ratelimit.ts", "    if (i === 0 && listed !== undefined && (await listed())) return 'listed'\n    if (verdict === 'unchecked') return null\n  }\n  return null", "    if (verdict === 'unchecked') return null\n    if (i === checks.length - 1 && listed !== undefined && (await listed())) return 'listed'\n  }\n  return null"]]],
   ["rate limit (D70) R3 m-1: the list is not consulted while the narrow limiter is down", [["src/ratelimit.ts", "    if (i === 0 && listed !== undefined && (await listed())) return 'listed'\n    if (verdict === 'unchecked') return null\n", "    if (verdict === 'unchecked') return null\n    if (i === 0 && listed !== undefined && (await listed())) return 'listed'\n"]]],
   ["rate limit (D70) R3 m-2: one slow KV read switches the list off for the whole isolate again", [["src/deadlist.ts", "      remember(notListed, key, now + NOT_LISTED_MS)\n      logOnce('slow',", "      skipReadsUntil = Date.now() + SKIP_READS_AFTER_FAILURE_MS\n      logOnce('slow',"]]],
+  // ---- D88, round 5 (design/reviews/d83-keys-r4.md): run with MUTANT_TESTS=test/keys.test.ts ----
+  ['D88 r5: no expiry cap on create', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (false) {']]],
+  ['D88 r5: the cap ignores 2038 (3650 days only)', [['src/ops-keys.ts', 'Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)', 'now + MAX_EXPIRY_DAYS * 86_400_000']]],
+  ['D88 r5: no clamp of a record expiration to KV\'s limit', [['src/ops-keys.ts', 'Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S)', 'Math.ceil(end / 1000)']]],
+  ['D88 r5: no limit check before the put (a refusal is only a retry)', [['src/tenant.ts', '      const broken = kvLimitBroken(row)\n', '      const broken = null as string | null\n']]],
+  ['D88 r5: a write KV threw on is set aside (a transient failure loses the write)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch (e) {\n        if (this.setAside(row, String(e))) continue\n        return false // whatever KV threw']]],
+  ['D88 r6: a revocation generation KV cannot take is never set aside (it blocks the outbox; review d83-keys-r5 N5-1)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', "    if (row.kv_key.startsWith('revocation:')) return false\n    const now = Date.now()\n    const keyFits"]]],
+  ['D88 r5: a key record set aside is dropped, not deleted (the old record stays live)', [['src/tenant.ts', "    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits\n", '    const toDelete = false && keyFits\n']]],
+  ['D88 r5: a set-aside is not audited', [['src/tenant.ts', "      this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {", "      void (SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {"]]],
+  ['D88 r5: kv state hides a refusal', [['src/tenant.ts', "      const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'", "      const kv = published ? 'published' : 'pending'"]]],
+  ['D88 r5: a failed delete is retried at once, for ever (the hanging mutant of round 4)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch {\n        if (row.value === null) continue\n        return false // whatever KV threw']]],
+  ['D88 r5: a set-aside leaves the row in place (the per-drain bound stops it)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits']]],
+  ['D88 r5: no per-drain bound, and a set-aside leaves the row in place (expected: killed (timeout))', [
+    ['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits'],
+    ['src/tenant.ts', 'if (asideThisDrain.has(row.seq) || !this.setAside(row, broken))', 'if (!this.setAside(row, broken))'],
+  ]],
+  // ---- the round-5 review's survivors (design/reviews/d83-keys-r5.md, N5-2 and N5-4) ----
+  ['D88 RV5-1: a key of exactly 512 bytes counts as over the limit', [['src/tenant.ts', 'if (bytes(row.kv_key) > KV_LIMITS.keyBytes)', 'if (bytes(row.kv_key) >= KV_LIMITS.keyBytes)']]],
+  ['D88 RV5-2: no value-size check', [['src/tenant.ts', "  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`\n", '']]],
+  ['D88 RV5-5: create checks now + 3650 days, not the 2038 bound', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (expiresAt > now + MAX_EXPIRY_DAYS * 86_400_000) {']]],
+  // ---- D89 (design/reviews/d89-retention*.md), R1 to R7 as control/README.md lists them, written down here when
+  // the keys branch merged D89 (they had been applied by hand): run with MUTANT_TESTS='test/retention-apply.test.ts test/settings.test.ts' ----
+  ['D89 R1: the send back inside the drain, after the KV write (a failing queue holds the outbox)', [
+    ['src/tenant.ts', "      this.ctx.storage.transactionSync(() => {\n        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", "      if (row.kv_key === `retention:${this.tenant}` && this.maint) {\n        try {\n          await this.maint.send({ v: MAINTENANCE_REQUEST_VERSION, tenant: this.tenant }, { delaySeconds: RETENTION_APPLY_DELAY_S })\n        } catch {\n          return false\n        }\n      }\n      this.ctx.storage.transactionSync(() => {\n"],
+  ]],
+  ['D89 R2: the published retention row owes nothing', [['src/tenant.ts', "        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", '']]],
+  ['D89 R3: a failed send deletes the owed row', [['src/tenant.ts', "      } catch {\n        return\n      }\n    }\n    // Only what was sent", "      } catch {\n        // ignored\n      }\n    }\n    // Only what was sent"]]],
+  ['D89 R4: the alarm ignores an owed request', [['src/tenant.ts', "    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines", '    if (o !== null) deadlines']]],
+  ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
+  ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
+  ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
 ]
 
 const only = process.argv[2]
@@ -277,24 +315,34 @@ for (const [name, edits] of mutants) {
   }
   let failed = false
   let noResult = false
+  let timedOut = false
   let detail = ''
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      execSync('npx vitest run --maxWorkers=2', { stdio: 'pipe', timeout: 900_000, env: { ...process.env, NO_COLOR: '1' } })
+      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     } catch (e) {
+      if (e.status === 124 || e.status === 137) timedOut = true
       const out = String(e.stdout ?? '') + String(e.stderr ?? '')
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
-      // Only a test that ran and failed kills a mutant. A suite that crashed, hung or was
-      // killed gave no result: reported as such and counted as not killed (rerun it).
-      if (tests) {
+      // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
+      // suite that crashed or was killed otherwise gave no result: reported as such and counted as
+      // not killed (rerun it).
+      if (timedOut) {
+        failed = true
+        detail = `no result within ${process.env.MUTANT_TIMEOUT_S ?? 900} s: the mutant hangs the suite`
+      } else if (tests) {
         failed = true
         detail = `${tests[1]} failed: ${files.join(', ')}`
       } else noResult = true
     }
   }
+  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {
@@ -303,7 +351,8 @@ for (const [name, edits] of mutants) {
   } else if (noResult) {
     console.log(`NO RESULT    ${name}  (the suite did not finish; rerun)`)
     survived++
-  } else if (failed) console.log(`killed       ${name}  [${detail}]`)
+  } else if (timedOut) console.log(`killed (timeout) ${name}  [${detail}]`)
+  else if (failed) console.log(`killed       ${name}  [${detail}]`)
   else {
     console.log(`SURVIVED     ${name}`)
     survived++

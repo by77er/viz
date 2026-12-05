@@ -17,6 +17,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey: st
     return props.resetKey === state.key ? null : { error: null, key: props.resetKey }
   }
 
+  // The console gets the error and the component stack, never props. Keep it so: a render error inside
+  // the keys' secret dialog must not quote the secret it was given (review d83-keys, n-5).
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('viz: the page stopped', error, info.componentStack)
   }

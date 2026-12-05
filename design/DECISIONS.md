@@ -5446,6 +5446,172 @@ measured on an open and a closed day in S19, at most 0.40 of their price); a Con
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
 
+## D83. The key bootstrap hands over is an owner key that signs in to the web app: made with the first key, which is then removed
+
+Entered 2026-12-04, from spike S16's finding S16-1 (`spikes/s16-app-stage/README.md`): the key
+`deploy/bootstrap.mjs` printed had the `admin` scope only, and the web app signs in only with a key
+that has `read` (the query API checks it literally; `admin` is not `read`), so the person who had
+just deployed viz could not open it without first making a second key through the API.
+
+**Decision.** After the gateway's one-time bootstrap route has made the tenant's first key
+(`Tenant.provision`: `admin`, named "first admin key", unchanged), `bootstrap.mjs` hands that key
+over at once (written to `--key-file`, mode 0600, or printed), because until the owner key exists
+it is the tenant's only key. It then uses it to create the key the operator keeps, **"owner"**,
+with `admin`, `read`, `dashboards:read`, `monitors:read` and `monitors:ack`, and hands the owner key
+over the moment control returns it (`--key-file` is replaced by renaming a new 0600 file over it,
+or it is printed), before anything else is asked. Only then does it delete the first key with the
+owner key (`confirmName`, as control requires; the last-admin rule holds because the owner key is
+an admin key) and ask `whoami` with the owner key. It prints the scopes `whoami` reports; when
+`whoami` does not answer it says "scopes not confirmed" and does not claim the key signs in.
+The first key authenticates one call (the owner key's creation) and stays live in control until
+the delete; if the delete fails or gets no clear answer, it stays live, and the operator is told
+to delete it in Settings. If the owner key cannot be made, the first key is the one to keep and the
+operator is told it cannot sign in, and, when the answer was lost rather than refused, that an
+"owner" key may exist whose secret nobody received.
+
+Every request has a timeout (15 s). A `--key-file` or `--smoke-key-file` that names anything that
+exists, a link included, is refused before anything is created, and key files are created with
+`O_CREAT|O_EXCL|O_NOFOLLOW` and set to 0600. A rerun after an interrupted run answers 409 and says
+what may exist: that this run created nothing, or that an earlier unanswered attempt may have
+provisioned the tenant; where an interrupted run's key would be; and that a tenant whose admin
+keys nobody holds has no way back in viz (`deploy/README.md`, "Known risks"). Code:
+`deploy/lib/owner.mjs`, `deploy/lib/keyfile.mjs`, `deploy/bootstrap.mjs`; tests:
+`deploy/gateway/test/owner.test.ts` (against control's real `Tenant` and HTTP surface),
+`deploy/test/owner.test.mjs` and `deploy/test/bootstrap.test.mjs` (bootstrap itself, with
+wrangler, the secret API and the network replaced); mutants: `deploy/scripts/mutants-bootstrap.mjs`.
+Existing tenants are unaffected: nothing is migrated, and bootstrap still refuses a tenant that has
+keys (409).
+
+This entry was corrected on 2026-12-05 after its review (`design/reviews/d83-keys.md`, M-2, m-2,
+m-5, m-8): the first version held both keys in the process until the end, printed the owner key
+last, printed the scopes it asked for when `whoami` did not answer, and said the first key existed
+"for those three calls".
+
+**Alternatives.**
+- *`Tenant.provision` makes the owner key itself* (its scopes default to the five). One place, one
+  audit entry, no delete. Not taken now, for two reasons: the gateway's bootstrap route reports
+  `scopes: ["admin"]` as a constant, and the gateway's code is part of the serving fingerprint
+  the stage vouched for (`deploy/records/app-stage-evidence.json`, `90565874…`), so correcting that
+  answer would invalidate the evidence; and `provision` is the first key of every test tenant in
+  control, mcp and ruler, whose tests use it as the admin-only key.
+- *Bootstrap also makes a separate `web` key* (read, dashboards:read, monitors:read, monitors:ack)
+  and keeps the admin-only key. Two secrets to hand over, and the one that signs in cannot manage
+  keys, so the new Keys section of Settings would be unreachable from the app for the person who
+  deployed it.
+- *The app accepts `admin` as a sign-in.* The app could get in, but every query would be refused:
+  the query API checks `read` literally.
+- *Only document the extra step* (S16's third option). Leaves the first-run path broken.
+
+**Why.** The person who deploys viz is its first administrator and its first reader; one key that
+both signs in and manages keys gets them from bootstrap to the app to Settings, where narrower
+keys are made. The cost is an admin key held in a browser tab (`sessionStorage`, the tab's life,
+D79): Settings' Keys section is where a daily key without `admin` is made, and the owner key can
+then be kept offline.
+
+**Would change if** the gateway is next released with new stage evidence (then `provision` makes
+the owner key and the gateway reports its scopes, and `owner.mjs` goes); people sign in as users
+(`kind: 'user'`), not with keys; or the owner's scopes should include writing data (`write`) or
+changing monitors (`monitors:write`), which the app does not do today.
+
+## D84. A tenant always keeps an enabled admin key with no expiry; the last-admin rule covers rotation; the app never ends the last admin key's secret at once
+
+Entered 2026-12-05, from the review of D83 (`design/reviews/d83-keys.md`, B-1, m-3, m-4) and the
+design review of keys in Settings (`design-system/reviews/app-keys/review.md`, M2, M3). **Rewritten
+the same day after the second review** (`design/reviews/d83-keys-r2.md`, N-1, N-4): this entry
+replaces the earlier D84, which kept the tenant's last *usable* admin key and counted any admin key
+lasting more than an hour as another admin. That earlier rule let a careful administrator lock the
+tenant out one expiry later (E2b, E2c in the review): make a 90-day admin key, delete the owner key
+(allowed, since the 90-day key "lasts"), and when the 90-day key expires nobody can manage the
+tenant, and bootstrap refuses a tenant that has keys.
+
+D83 makes every new tenant start with one admin key, the owner key, with no expiry, held in a
+browser tab. Before D84, control refused to disable or delete the last enabled admin key but rotated
+it with no overlap (the app's default), ending its old secret at once; a lost new secret then meant
+no admin key and no way back.
+
+**Decision.**
+- *The invariant* (control, `control/src/ops-keys.ts` `lastAdminRule`): a tenant that holds an
+  enabled admin key with no expiry (a *standing* admin key) keeps one. Its last standing admin key
+  cannot be disabled or deleted, and cannot be rotated with an overlap under one hour
+  (`LAST_ADMIN_MIN_OVERLAP_S`), whatever admin keys that expire exist (409 `last-admin-key`; on
+  rotate with `field: overlapSeconds`). A rotation keeps a key's expiry, so the rotated key is
+  standing still. Admin keys that expire are allowed and work as before; they never count toward
+  the invariant. A disabled admin key is not standing: enabling it again makes it count.
+- *A tenant with no standing admin key* (one from before this rule, or whose standing key was
+  disabled before it): the earlier rule still holds as a floor. Its last usable admin key (admin,
+  enabled, not expired) is guarded the same way unless another enabled admin key lasts more than
+  an hour (`ADMIN_MARGIN_MS`). Creating an admin key with no expiry brings the tenant under the
+  invariant.
+- *Rotating an expired key* is refused (409 `key-expired`): its new secret would be refused
+  everywhere. A disabled key still rotates; its new secret works once it is enabled.
+- *What control cannot know* (N-4): whether anyone received a key's secret. A key made or rotated
+  whose answer was lost, or whose secret dialog was left by an accepted reload, is an ordinary key
+  to control. The page knows: its rows are marked (ids only, in the tab's `sessionStorage`), and
+  the app's rule (`app/src/keys/model.ts` `lastAdminRule`) does not count those keys as another
+  admin, so Settings does not offer Disable or Delete on the key they would stand in for, and its
+  menu names them and says why. Another client, or this page after the tab is closed, does not
+  have that knowledge; control's guard still holds the invariant.
+- *The app* (Settings, Keys): the guarded key's menu offers Rotate… only and says why before any
+  press, naming the expiring admin keys and the unsaved ones that do not count. The rotate dialog
+  preselects 24 h of overlap and does not offer "end it now" for the guarded key or for this tab's
+  own key; "end it now" for another key makes the button a red "Rotate and end the old secret".
+  Rotate is not offered for an expired key. After rotating this tab's own key, Done switches the tab
+  to the new secret, asking again for up to 10 s if the new secret is refused at first (edge reads a
+  key's KV record, which can lag a new secret; N-6), and clears the key's unsaved mark only once the
+  switch succeeded; until then the tab keeps the old secret, which works for the overlap. The secret
+  dialog cannot be dismissed by Escape (pressed once or twice: when the browser closes it anyway it
+  is opened again), the router blocks a navigation away while it is open, and the page asks before
+  it is unloaded.
+
+**Alternatives.**
+- *Recovery through the bootstrap secret* (the review's option 2): let the gateway's one-time
+  bootstrap secret, an operator-only, 10-minute, hash-bound credential, also provision a new admin
+  key for a tenant with no usable admin key. It would also cover a lost new secret and the unsaved
+  keys of N-4. Not chosen: it turns the bootstrap path, which today can only create a tenant's
+  first key, into a standing way to mint an admin key for a tenant that has data and keys, for
+  anyone who can set a Worker secret on the gateway. That is a deploy credential, held more widely
+  and audited less than a tenant's admin key. The invariant needs no new power and keeps
+  bootstrap's "never for a tenant that has keys".
+- *Keep the hour rule with a longer margin* (up to the longest overlap, 7 days). The earlier D84
+  said seven days "would refuse to delete a key whose only partner expires next week, which is not
+  a lock-out". That was wrong: a partner that expires next week is a lock-out next week. Any finite
+  margin only moves the cliff.
+- *Refuse any rotation of the last admin key.* Then the owner key could never get a new secret
+  without first making a second admin key, which the person may not want to hold.
+- *Refuse only `overlapSeconds: 0`.* A 60 s overlap is almost the same lock-out; one hour is the
+  app's shortest choice and long enough to put a saved secret to use.
+- *Treat a closed secret dialog as Done.* The secret would be gone from the page with nobody having
+  confirmed it was saved; reopening keeps the one copy on screen until the person says it is saved
+  or deletes the key.
+
+**Why.** A tenant must not be able to lock itself out by an ordinary action: rotating the only
+admin key, or replacing a non-expiring admin key with one that expires, as an expiry policy would
+have it. Only a key with no expiry can stand in for the last one indefinitely. The guard belongs in
+control, the authority whatever client calls it; the app follows it, and is stricter where it knows
+more, so that the refusal is rarely seen.
+
+**The floor, after the third review** (`design/reviews/d83-keys-r3.md`, N3-2; added the same day).
+The hour floor stays as it is, and Settings now warns: when no enabled admin key without an expiry
+exists, the page says so above the list, names the admin key that lasts longest and when it
+expires, and says to make an admin key with no expiry (`app/src/keys/model.ts`
+`noStandingAdminWords`; the text form says it too). No post-D84 sequence of calls reaches the
+floor, so it concerns only tenants from before the rule. The alternative the review offered, guarding
+the admin key with the latest expiry, was not taken: it changes control's behaviour for exactly the
+tenants that cannot be counted without reading production, it still ends in a lock-out at that
+key's expiry, and the one action that fixes the state for good (an admin key with no expiry) is
+what the warning asks for. *Would change if* a production tenant is found on the floor and does not
+act on the warning; then control guards the latest-expiring admin key there too.
+
+**What remains.** A lost new secret during a rotation with overlap still leaves the old secret
+working for the overlap only; the row says so, and Rotate… is offered again. A tenant can still
+lose every admin key by disabling its last standing key before this rule shipped, or by holding
+only expiring admin keys from before it; the floor rule covers the next hour, not the expiry, and
+Settings warns such a tenant (above).
+
+**Would change if** viz gains a recovery path for a tenant with no admin key that does not widen who
+can mint one (then the invariant could relax to the floor rule); people sign in as users rather than
+with keys; or a tenant may hold no admin key on purpose (a read-only deployment).
+
 ## D85. A tenant's spans and logs have limits of their own, set through control: an ingest byte rate per signal, enforced in the span and log shards (429, nothing stored), and trace and log query limits that only lower query's own
 
 (Written 2026-12-05. The number was reserved for this; `spikes/s19-signals-on/README.md` and D91, on
@@ -5662,6 +5828,88 @@ re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, po
 | Decision | Alternatives | Why | Would change if |
 |---|---|---|---|
 | Once per document, when the monitors list has drawn and the page is idle (at most 2 s later), one chart is drawn out of sight (`visibility: hidden`, inert, hidden from assistive technology) and removed in the same task, with the colour map it kept | Leave the first draw cold; a warm-up in the chart itself (the system's); a smaller warm-up chart (tried: the task fell from about 43 to about 39 ms, the cost being the code's first run) | Measured here: the system chart's first draw in a document costs about a third more than later ones at 4x CPU; with the warm-up, M-B1's row was met (66 and 57 ms against 103 and 80) | The chart warms itself, or its first draw is cheap; or a press that lands in the warm-up matters more than the chart's first paint: **measured in the fifth review (n-o7)**, such a press waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay, over the press row's 50 ms. Kept for now; starting the warm-up on the first pointer movement (no help to a finger) or dropping it are the owner's choice |
+
+## D88. A key expires within 3650 days and before 2038; a KV write that breaks KV's limits is set aside, anything KV throws is retried
+
+Entered 2026-12-05, from the third review of the keys change (`design/reviews/d83-keys-r3.md`,
+N3-1); rewritten the same day after the fourth (`design/reviews/d83-keys-r4.md`, N4-1 to N4-3 and
+the hanging mutant), and amended after the fifth (`design/reviews/d83-keys-r5.md`, N5-1 to N5-4: a
+revocation row that breaks a limit is now set aside too). This entry replaces the earlier D88, which set a write aside when KV *threw* a
+TypeError, a RangeError, or an API answer of 400, 413 or 414. The fault predates D83 and D84; it is
+reachable through the keys API.
+
+**The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
+`drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
+expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
+seconds: a key expiring after 2038-01-19T03:14:07Z made every `put` of its record throw (measured
+here, local workerd: a TypeError, "Value out of range"). One admin call with
+`"expiresAt": "2099-01-01"` stopped every later KV write of the tenant for good. Deletes and
+disables then answered `kv: "pending"` while the deleted key's record stayed in KV, enabled, and
+edge kept accepting it (the review's W2).
+
+**Why the earlier version was replaced.** Classifying by what KV throws cannot tell a refusal from
+a failure: the binding raises a TypeError for its own argument check *and* for a lost connection
+(N4-1). With the earlier rule a transient failure on the only admin key's new secret set that write
+aside for good, and the tenant locked out when the overlap ended (reproduced with an injected fault).
+
+**Decision.**
+- *A cap* (contract first, `control/openapi.json`): `expiresAt` on `POST /keys` must be no later
+  than `maxExpiryMs(now)`, the earlier of now + 3650 days (`MAX_EXPIRY_DAYS`) and 2^31 − 1 s less
+  7 days (the longest rotation overlap), or the call is refused with 422 `field: expiresAt` (N4-2:
+  3650 days alone passes 2^31 s from 2028-01-22). The app offers at most a year already. A key made
+  before the cap with a later expiry is published with its record ending at KV's limit
+  (`KV_MAX_EXPIRATION_S`), earlier than the key: it fails closed in 2038 rather than blocking the
+  outbox now.
+- *KV's limits are checked before the write* (`kvLimitBroken`, `KV_LIMITS`): a key over 512 bytes,
+  a value over 25 MiB (both documented by Cloudflare), or a `put` with an expiration past 2^31 − 1 s
+  (measured in local workerd; Cloudflare documents no maximum expiration, N5-3). Only a row that breaks one,
+  which no retry can change, is set aside (`setAside`): taken off the head, and the drain goes on
+  with the rows behind it. A key's record (`key:…`) is not dropped: the row becomes a delete of that
+  record, so the key stops working on the data path instead of keeping whatever record KV held
+  (fail closed); a key name KV cannot hold has no record to delete, and the row goes. Any other
+  write is removed. Either way an audit entry records it: action `kv.refused`, by `system`, target
+  `outbox` <seq>, with the KV key, the expiration, the limit broken and what was done (never the
+  value). The call whose own write was set aside answers `kv: "refused"` (a value of `KvState`),
+  and the app says so (the secret dialog and the enable note; `app/README.md`).
+- *Whatever KV throws is retried*, a TypeError included: the row stays at the head, the call
+  answers `kv: "pending"`, and the alarm retries it.
+- *A revocation generation that breaks a limit is set aside like any other write* (N5-1), with its
+  `kv.refused` audit row; the next revocation bump publishes a newer generation. (Round 4's N4-3 had
+  it never set aside, which let one such row block every later write, key deletions included, for
+  good and silently: the N3-1 fault again. A transient failure on it is retried, as on any row.)
+- *The drain is bounded*: a row is set aside at most once in a drain, and a row met again in the
+  same drain ends it (the alarm retries). No edit to `setAside` can make the drain loop; the
+  round-4 "hanging mutant" now fails a test whose fake KV rejects after a 1 ms timer under a 5 s
+  timeout, and the mutation harness counts a run past its time limit as "killed (timeout)".
+- *Other fields checked* for the same fault: a key's record and a setting are small (a Durable
+  Object row is at most 2 MB; KV takes 25 MiB), and every KV key control writes is `key:` plus a
+  16-character id, or a section name plus a tenant id of at most 64 characters (KV takes 512
+  bytes). A rotation's overlap is at most 7 days and a grant's key lasts the grant. Only the expiry
+  could reach KV's limits; the pre-check covers the rest in case that changes.
+
+**Alternatives.**
+- *Only the cap.* It closes the one known way in, but a write that broke another limit would stop
+  the tenant's revocations again, silently. The pre-check costs a byte count per row.
+- *Classify by the error KV throws* (the earlier D88). Replaced: a TypeError is both a refusal and
+  a lost connection (N4-1).
+- *Drop a refused key record instead of deleting it.* KV would keep the last record it took, which
+  for a disable or rotation is the enabled, older one: fail open.
+- *Give up on any row after N attempts.* A long KV outage would then drop revocations.
+- *A dead-letter table.* A schema change for rows the audit log already records; the value it would
+  keep is a secret's hash, which the audit log deliberately never holds.
+
+**Why.** A revocation is the write that matters most, and the outbox's order exists so that an
+older value never lands after a newer one, not so that one bad row can stop the rest. Only what
+can be proven permanent before the write is set aside, so a transient failure never loses a write.
+
+**What remains.** 512-byte keys and 25 MiB values are Cloudflare's documented limits; the 32-bit
+expiration is not documented (Cloudflare gives no maximum) and is measured in local workerd only,
+where 512 bytes and 2^31 − 1 are taken and 513 bytes and 2^31 refused (review d83-keys-r5). A limit
+production enforces that the pre-check does not know would be retried for ever and block the
+outbox, as before D88; the audit log would not show it, but `kv: "pending"` would persist.
+
+**Would change if** KV takes 64-bit expirations or changes a limit; a write is found that KV
+refuses and the pre-check does not catch; or the outbox gets a per-row status that the API exposes.
 
 ## D89. Retention reaches an idle tenant: its maintenance marker comes due by each signal's own retention, and control asks for the tenant's maintenance run after a retention change
 
