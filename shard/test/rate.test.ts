@@ -430,10 +430,20 @@ describe('ingest byte rate (D85)', () => {
   it('a grant lives less than the window: a configuration that breaks it is refused whole, and a stored one falls back to the defaults (third re-check m-13)', async () => {
     const s = fresh()
     // The default grant lives 5 s: a 0.3 s window alone breaks it.
-    await expect(s.configure({ rateWindowMs: 300 })).rejects.toThrow(/reservationTtlMs \(5000\) must be less than rateWindowMs \(300\)/)
-    await expect(s.configure({ reservationTtlMs: 10_000 })).rejects.toThrow(/must be less than rateWindowMs/)
+    // Caught with try/await, as bounds.recheck.test.ts does: `expect(stub.configure(..)).rejects` over RPC
+    // also leaves the rejection unhandled, which vitest counts as an error.
+    const refusal = async (cfg: Record<string, number>): Promise<string> => {
+      try {
+        await s.configure(cfg)
+        return 'accepted'
+      } catch (e) {
+        return String(e)
+      }
+    }
+    expect(await refusal({ rateWindowMs: 300 })).toMatch(/reservationTtlMs \(5000\) must be less than rateWindowMs \(300\)/)
+    expect(await refusal({ reservationTtlMs: 10_000 })).toMatch(/must be less than rateWindowMs/)
     expect(await s.configure({ rateWindowMs: 300, reservationTtlMs: 200 })).toMatchObject({ rateWindowMs: 300, reservationTtlMs: 200 })
-    await expect(s.configure({ reservationTtlMs: 300 })).rejects.toThrow(/nothing was changed/)
+    expect(await refusal({ reservationTtlMs: 300 })).toMatch(/nothing was changed/)
     // A stored pair that breaks it (written by a release before the rule) is read as the defaults.
     await runInDurableObject(s, (_i, state) => {
       state.storage.sql.exec(`UPDATE config SET v = json_set(v, '$.reservationTtlMs', 9000) WHERE k = 'cfg'`)
