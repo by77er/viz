@@ -90,7 +90,7 @@ async function loadUp(expires) {
     workers_dev: true,
     preview_urls: false,
     services: [{ binding: 'GATEWAY', service: GATEWAY }],
-    durable_objects: { bindings: [{ name: 'CLIENT', class_name: 'Client' }, ...(process.env.SPIKE_SHARD_BINDING === '1' ? [{ name: 'SHARD', class_name: 'Shard', script_name: `viz-${STAGE}-ingest` }] : [])] },
+    durable_objects: { bindings: [{ name: 'CLIENT', class_name: 'Client' }, ...(process.env.SPIKE_SHARD_BINDING === '1' ? [{ name: 'SHARD', class_name: 'Shard', script_name: `viz-${STAGE}-ingest` }, { name: 'LEDGER', class_name: 'Ledger', script_name: `viz-${STAGE}-ingest` }] : [])] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['Client'] }],
     vars: { DEADLINE: expires },
     alias: { snappyjs: join(TREE, 'edge', 'node_modules', 'snappyjs', 'index.js') },

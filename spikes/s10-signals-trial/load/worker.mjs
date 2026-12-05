@@ -35,7 +35,14 @@ export default {
     }
     // S18's floor counterfactual (re-check of D82, N-1): read or configure the stage's own shards
     // through a binding to its ingest Worker's Shard class (`SHARD`, only when the driver deployed
-    // with SPIKE_SHARD_BINDING=1). `configure` takes only `reclaimMinAgeMs`.
+    // with SPIKE_SHARD_BINDING=1). `configure` takes `reclaimMinAgeMs` and `retainRecordedMs`.
+    // S19: the tenant's ledger's log status (`LEDGER`, deployed with the same flag).
+    if (op.op === 'ledger') {
+      if (!env.LEDGER) return json({ error: 'no LEDGER binding' }, 400)
+      if (typeof op.tenant !== 'string' || op.tenant.length > 64) return json({ error: 'tenant' }, 400)
+      const stub = env.LEDGER.get(env.LEDGER.idFromName(op.tenant))
+      return json({ outbox: await stub.outboxDepth(), status: await stub.logStatus() })
+    }
     if (op.op === 'shards') {
       if (!env.SHARD) return json({ error: 'no SHARD binding' }, 400)
       if (!Array.isArray(op.names) || op.names.length > 16 || !op.names.every((n) => typeof n === 'string' && n.length < 200)) return json({ error: 'names: up to 16 shard names' }, 400)
@@ -43,10 +50,16 @@ export default {
       for (const name of op.names) {
         const stub = env.SHARD.get(env.SHARD.idFromName(name))
         if (op.call === 'configure') {
-          const v = op.reclaimMinAgeMs
-          if (!Number.isSafeInteger(v) || v < 0 || v > 60_000) return json({ error: 'reclaimMinAgeMs: 0 to 60000' }, 400)
-          const cfg = await stub.configure({ reclaimMinAgeMs: v })
-          out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs }
+          // S19 also sets `retainRecordedMs` (0 to 60,000): its counterfactual of the reclaim.
+          const set = {}
+          for (const k of ['reclaimMinAgeMs', 'retainRecordedMs']) {
+            if (op[k] === undefined) continue
+            if (!Number.isSafeInteger(op[k]) || op[k] < 0 || op[k] > 60_000) return json({ error: `${k}: 0 to 60000` }, 400)
+            set[k] = op[k]
+          }
+          if (Object.keys(set).length === 0) return json({ error: 'reclaimMinAgeMs or retainRecordedMs' }, 400)
+          const cfg = await stub.configure(set)
+          out[name] = { reclaimMinAgeMs: cfg.reclaimMinAgeMs, retainRecordedMs: cfg.retainRecordedMs }
         } else if (op.call === 'stats') out[name] = { stats: await stub.stats(), tenant: op.tenant ? await stub.describe(op.tenant) : undefined }
         else return json({ error: 'call: configure or stats' }, 400)
       }
@@ -160,7 +173,8 @@ export class Client extends DurableObject {
       }
       case 'logs':
       case 'logsJson': {
-        const l = B.realisticLogs(rng(seed), nowNs)
+        // `params.t0Ms` (S19's logs compaction): request i's records lie in the minute before t0 + i seconds.
+        const l = B.realisticLogs(rng(seed), p.t0Ms !== undefined ? t0Ns + BigInt(i) * 1_000_000_000n : nowNs)
         const json = op.gen === 'logsJson'
         const { body, ce } = await gz(json ? B.logsJson(l) : B.logsProto(l))
         return { path: '/v1/logs', headers: { 'Content-Type': json ? 'application/json' : 'application/x-protobuf', 'Content-Encoding': ce }, body, items: 8200 }
@@ -289,9 +303,18 @@ export class Client extends DurableObject {
   /** GET (or POST) `path` `repeat` times; status, time, the X-Viz-* headers, the start of the body. */
   async query(op, deadline) {
     const out = []
+    const started = Date.now()
     for (let r = 0; r < (op.repeat ?? 1); r++) {
-      if (Date.now() > deadline) break
-      const x = await this.send(op.tenant, op.method ?? 'GET', op.path, op.headers ?? {}, op.body)
+      if (Date.now() > deadline || Date.now() - started > (op.maxMs ?? 600_000)) break
+      // S19: `{startS}`/`{endS}` (seconds) and `{startNs}`/`{endNs}` in the path are the window
+      // `op.window` = [fromMs, toMs] relative to now (e.g. [-3000, -1000]), filled in per request.
+      let path = op.path
+      if (Array.isArray(op.window)) {
+        const now = Date.now()
+        const [a, b] = op.window.map((d) => now + d)
+        path = path.replaceAll('{startS}', String(Math.floor(a / 1000))).replaceAll('{endS}', String(Math.ceil(b / 1000))).replaceAll('{startNs}', `${a}000000`).replaceAll('{endNs}', `${b}000000`)
+      }
+      const x = await this.send(op.tenant, op.method ?? 'GET', path, op.headers ?? {}, op.body)
       out.push({ status: x.status, ms: x.ms, at: x.at, headers: x.headers, bodyBytes: x.bytes.length, body: dec.decode(x.bytes.subarray(0, op.keep ?? 400)) })
       if (op.pauseMs) await sleep(op.pauseMs)
     }
