@@ -115,7 +115,11 @@ export interface ShardConfig {
   maxRegistrations: number
   /** A stream that has waited this long for its registration to be logged is reported (error log, `stats`; review m-1). */
   registerAlertMs: number
-  /** A grant of `reserve` that has not been used up is dropped after this long (D77). */
+  /**
+   * A grant of `reserve` that has not been used up is dropped after this long (D77). Less than
+   * `rateWindowMs` (`configure` refuses otherwise): the rate level's rebuild assumes a grant's bytes
+   * commit within one window (D85, third re-check m-13).
+   */
   reservationTtlMs: number
   /**
    * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level,
@@ -213,6 +217,11 @@ export function configFault(key: string, value: unknown): string | null {
   return Number.isSafeInteger(value) && (value as number) >= least ? null : `${key} must be an integer of at least ${least}, not ${shown}`
 }
 
+/** Why the fields of `cfg` may not go together, or null (D85, third re-check m-13). */
+export function pairFault(cfg: ShardConfig): string | null {
+  return cfg.reservationTtlMs < cfg.rateWindowMs ? null : `reservationTtlMs (${cfg.reservationTtlMs}) must be less than rateWindowMs (${cfg.rateWindowMs})`
+}
+
 /** A `bytesPerSecond` the shard enforces (D85): a positive safe integer. */
 const validRate = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1
 
@@ -225,6 +234,10 @@ const validRate = (n: unknown): n is number => typeof n === 'number' && Number.i
 function storedConfig(stored: unknown): ShardConfig {
   const cfg: Record<string, unknown> = { ...DEFAULT_CONFIG, ...(typeof stored === 'object' && stored !== null && !Array.isArray(stored) ? stored : {}) }
   for (const k of Object.keys(CONFIG_RULES) as (keyof ShardConfig)[]) if (configFault(k, cfg[k]) !== null) cfg[k] = DEFAULT_CONFIG[k]
+  if (pairFault(cfg as unknown as ShardConfig) !== null) {
+    cfg.reservationTtlMs = DEFAULT_CONFIG.reservationTtlMs
+    cfg.rateWindowMs = DEFAULT_CONFIG.rateWindowMs
+  }
   return cfg as unknown as ShardConfig
 }
 
@@ -883,7 +896,7 @@ export class Shard extends DurableObject<ShardEnv> {
   /**
    * Changes the given fields of the configuration and stores it. Refused whole, with nothing changed
    * or stored, when a field is unknown or its value breaks its rule (`CONFIG_RULES`; `undefined`
-   * breaks every rule): a limit is never left holding something the code would have to guess at
+   * breaks every rule), or when the result breaks `pairFault`: a limit is never left holding something the code would have to guess at
    * (re-check of D72, r2-m-3).
    */
   async configure(cfg: Partial<ShardConfig>): Promise<ShardConfig> {
@@ -893,6 +906,8 @@ export class Shard extends DurableObject<ShardEnv> {
       const fault = configFault(k, v)
       if (fault !== null) throw new Error(`shard: configure: ${fault}; nothing was changed`)
     }
+    const pair = pairFault({ ...this.cfg, ...cfg })
+    if (pair !== null) throw new Error(`shard: configure: ${pair}; nothing was changed`)
     this.cfg = { ...this.cfg, ...cfg }
     this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO config (k, v) VALUES ('cfg', ?)`, JSON.stringify(this.cfg))
     return this.cfg

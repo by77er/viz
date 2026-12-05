@@ -82,7 +82,7 @@ describe('ingest byte rate (D85)', () => {
   it('the level drains at the rate', async () => {
     const s = fresh()
     // 1,000 bytes a second over 0.3 s: 300 bytes.
-    await s.configure({ rateWindowMs: 300 })
+    await s.configure({ rateWindowMs: 300, reservationTtlMs: 200 })
     expect(await append(s, 'a', 'f1', 400, 1000)).toMatchObject({ status: 'ok' })
     const r = await append(s, 'a', 'f2', 100, 1000)
     expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
@@ -117,7 +117,7 @@ describe('ingest byte rate (D85)', () => {
     // The reviewer's probe: 1,024 bytes a second (control's lowest), a 0.5 s window (512 bytes), each
     // request four batches of 200,000 bytes reserved together and appended under the grant, retried
     // after every Retry-After, for 3 s. Before: about 1,500 times the rate.
-    await s.configure({ rateWindowMs: 500 })
+    await s.configure({ rateWindowMs: 500, reservationTtlMs: 400 })
     const rate = 1024
     const t0 = Date.now()
     let req = 0
@@ -146,7 +146,7 @@ describe('ingest byte rate (D85)', () => {
   it('a request larger than the allowance gets in while the tenant keeps writing under its rate (review M-2, R4)', async () => {
     const s = fresh()
     // 1,000 bytes a second over 0.3 s: 300 bytes. Background at 60 % of the rate: 30 bytes every 50 ms.
-    await s.configure({ rateWindowMs: 300 })
+    await s.configure({ rateWindowMs: 300, reservationTtlMs: 200 })
     let stop = false
     let bg = 0
     let bgOk = 0
@@ -193,7 +193,7 @@ describe('ingest byte rate (D85)', () => {
   it('rebuilds the level as it was: rows replayed in time order, drained between them, back past the window while a debt drains (re-check M-5, m-3)', async () => {
     const s = fresh()
     // 1,000 bytes a second over 0.3 s: 300.
-    await s.configure({ rateWindowMs: 300 })
+    await s.configure({ rateWindowMs: 300, reservationTtlMs: 200 })
     expect(await append(s, 'a', 'old', 1000, 1000)).toMatchObject({ status: 'ok' })
     await sleep(1_500)
     // The 1,000 drained away after 1 s; 500 now.
@@ -207,7 +207,7 @@ describe('ingest byte rate (D85)', () => {
     expect(retry(r)).toBeLessThan(260)
     // A debt older than the window is still owed after an eviction: 3,000 bytes take 3 s to drain.
     const s2 = fresh()
-    await s2.configure({ rateWindowMs: 300 })
+    await s2.configure({ rateWindowMs: 300, reservationTtlMs: 200 })
     expect(await append(s2, 'a', 'big', 3000, 1000)).toMatchObject({ status: 'ok' })
     await sleep(1_000)
     await evictDurableObject(s2)
@@ -415,7 +415,7 @@ describe('ingest byte rate (D85)', () => {
   it('Retry-After counts granted and waiting bytes as stored now (review m-1)', async () => {
     const s = fresh()
     // 500 bytes a second over 2 s: 1,000.
-    await s.configure({ rateWindowMs: 2_000 })
+    await s.configure({ rateWindowMs: 2_000, reservationTtlMs: 1_000 })
     expect(await append(s, 'a', 'f1', 300, 500)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'a', 'f2', 600, 500)).toMatchObject({ status: 'ok' })
     // About 900 counted, below the allowance: a grant of 400 more.
@@ -425,6 +425,21 @@ describe('ingest byte rate (D85)', () => {
     // About 1,300 against 1,000: 300 bytes at 500 a second, 0.6 s (without the grant, 1 ms).
     expect(retry(r)).toBeGreaterThan(500)
     expect(retry(r)).toBeLessThanOrEqual(601)
+  })
+
+  it('a grant lives less than the window: a configuration that breaks it is refused whole, and a stored one falls back to the defaults (third re-check m-13)', async () => {
+    const s = fresh()
+    // The default grant lives 5 s: a 0.3 s window alone breaks it.
+    await expect(s.configure({ rateWindowMs: 300 })).rejects.toThrow(/reservationTtlMs \(5000\) must be less than rateWindowMs \(300\)/)
+    await expect(s.configure({ reservationTtlMs: 10_000 })).rejects.toThrow(/must be less than rateWindowMs/)
+    expect(await s.configure({ rateWindowMs: 300, reservationTtlMs: 200 })).toMatchObject({ rateWindowMs: 300, reservationTtlMs: 200 })
+    await expect(s.configure({ reservationTtlMs: 300 })).rejects.toThrow(/nothing was changed/)
+    // A stored pair that breaks it (written by a release before the rule) is read as the defaults.
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE config SET v = json_set(v, '$.reservationTtlMs', 9000) WHERE k = 'cfg'`)
+    })
+    await evictDurableObject(s)
+    expect(await s.configure({})).toMatchObject({ rateWindowMs: 10_000, reservationTtlMs: 5_000 })
   })
 
   it('refuses a bytesPerSecond that is not a positive safe integer, never guessing one', async () => {
