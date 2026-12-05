@@ -428,7 +428,8 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
   try {
     // The ONLY source of the tenant.
     const { tenant } = await authenticate(req, env.CONFIG, 'read')
-    const limits = await tenantLimits(env, tenant)
+    // A trace or log query's limits are lowered by the tenant's signal limits, if it has any (D85).
+    const limits = await tenantLimits(env, tenant, r.dialect === 'tempo' ? 'traces' : r.dialect === 'loki' ? 'logs' : null)
     // Only the span and log paths hold a whole query's files and decoded rows in this isolate (r2, N-3).
     if (r.dialect === 'tempo' || r.dialect === 'loki') checkServable(limits)
     const params = await readParams(req)
