@@ -256,6 +256,36 @@ generated stage config deleted; the tail and the analytics reads are kept in the
 after a reclaim; one tenant again, no query client); the rows price on Cloudflare; logs merges (no
 logs were written in this run).
 
+## Third run: the floor's counterfactual (re-check of D82, N-1; planned 2026-12-05, before deploying)
+
+The re-check (`design/reviews/d82-signals-write-r2.md`, N-1) read the second run's client files:
+59 of 359 attempts 429 at about 23,000 spans/s, where the first run, before the 5 s floor
+(`reclaimMinAgeMs`), had 0 of 160 at 23,600/s. The runs differ in more than the floor (commit, a cold
+stage, back-dated spans). This run compares the floor with no floor on one stage and one commit.
+
+**Method.** The branch's head deployed as stage `s18` (`INGEST_SIGNALS=traces,logs`, no `MAINTENANCE`
+override). The load Worker is deployed with `SPIKE_SHARD_BINDING=1`: a binding to viz-s18-ingest's
+`Shard` class and an op that reads `stats()`/`describe()` of named shards and sets only
+`reclaimMinAgeMs` (0 to 60,000) with `configure`. Spans are not back-dated (start = now). One warm-up
+round (4 clients × 10 requests, floor 5 s, discarded), then the sustained shape (4 clients × 40 requests
+of 8,200 spans, retries after `Retry-After` up to 8 attempts) six times in the order 5 s, 0, 0, 5 s, 5 s,
+0, the floor set on the tenant's two span shards before each run, and a pause of at least 60 s (until
+both shards hold no unrecorded payloads) between runs. Then each side tuned separately with a wider
+shape, 8 clients × 30, once each (0, then 5 s), the side's best shape reported. Read per run: requests
+accepted, attempts 429 and their scope (the answer's text), spans/s over the run (first send to last
+acknowledgement), ack p50 and p99, and the shards' `reclaimedBytes` and refusal counters before and
+after. Not paired with queries (the M-1 experiment): not in this run.
+
+**Names, secrets, delete.** As before: only `viz-s18-*` (another builder may be running `viz-s17-*` at
+the same time; nothing of it is touched, and the inventory difference is read for `viz-s18-` names),
+workers.dev only, tenant `s18-load`, keys generated into 0600 files and set on stdin, inventory before
+and after, deleted with `driver.mjs load-down` and `resources.mjs destroy --stage s18`.
+**Expiry:** `--expires` and the load Worker's deadline at most 2.5 hours after the deploy.
+
+**Worst-case cost, modelled** (list prices, allowances ignored): about 1,480 trace requests of 8,200
+spans with their retries, about 2.5 times the first run's 600, whose stated worst case was US$1.10 and
+measured cost US$0.068: **under US$3.00**.
+
 ## Files
 
 | File | What it is |
