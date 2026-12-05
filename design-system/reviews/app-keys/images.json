@@ -653,28 +653,29 @@
   {
    "file": "28-kv-refused-dark-1440.png",
    "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 47310,
-   "retaken": "round 5 (new)"
+   "bytes": 47312,
+   "retaken": "round 6 (the mark beside the first line)"
   },
   {
    "file": "28-kv-refused-dark-400.png",
    "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 24840,
-   "retaken": "round 5 (new)"
+   "bytes": 24846,
+   "retaken": "round 6 (the mark beside the first line)"
   },
   {
    "file": "28-kv-refused-light-1440.png",
    "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 49154,
-   "retaken": "round 5 (new)"
+   "bytes": 49153,
+   "retaken": "round 6 (the mark beside the first line)"
   },
   {
    "file": "28-kv-refused-light-400.png",
    "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
-   "bytes": 25751,
-   "retaken": "round 5 (new)"
+   "bytes": 25754,
+   "retaken": "round 6 (the mark beside the first line)"
   }
  ],
  "round3": "2026-12-05: 16 states re-taken after the second reviews (marked retaken); the rest are round 2",
- "round5": "2026-12-05 10:02 UTC: 04-last-admin re-taken (the mock now says \"once they expired\"); 27-floor (the standing warning, design review r4 m-r4-1) and 28-kv-refused (D88 kv \"refused\") added; same fixed clock, same build as both speed sessions"
+ "round5": "2026-12-05 10:02 UTC: 04-last-admin re-taken (the mock now says \"once they expired\"); 27-floor (the standing warning, design review r4 m-r4-1) and 28-kv-refused (D88 kv \"refused\") added; same fixed clock, same build as both speed sessions",
+ "round6": "2026-12-05 11:30 UTC: 28-kv-refused re-taken (its mark now beside the first line, as the floor banner). The first-frame change draws fewer rows in the list's first frame only; the final rendering, which every image shows, is unchanged, so no other image was re-taken"
 }
