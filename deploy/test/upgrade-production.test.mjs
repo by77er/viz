@@ -21,8 +21,8 @@ process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
 process.env.VIZ_RESOURCES_FILE = join(tmp, 'resources.json')
 writeFileSync(process.env.VIZ_RESOURCES_FILE, JSON.stringify({ kv_namespaces: { 'viz-config': 'c'.repeat(32) }, ratelimit_namespaces: {} }))
 mkdirSync(process.env.VIZ_GENERATED_DIR, { recursive: true })
-const { DEPLOY_DIR } = await import('../lib/common.mjs')
-const { appBuilt, callsLike, captured, cmd, installFakeAccount, serving } = await import('./fake-account.mjs')
+const { DEPLOY_DIR, REPO_ROOT, readJsonc } = await import('../lib/common.mjs')
+const { appBuilt, callsLike, captured, cmd, installFakeAccount, releaseBeforeSwitch, serving } = await import('./fake-account.mjs')
 const { configure } = await import('../configure.mjs')
 const { deploy, planOnly, rollback } = await import('../release.mjs')
 const { allocateRateLimitIds, ensureRateLimitIds, wantedRateLimits } = await import('../resources.mjs')
@@ -101,7 +101,7 @@ const FIRST = { appStageEvidence: NO_EVIDENCE, appStageOverride: 'test: the owne
 /** VIZ_TEST_SHOW=1 prints what each step logged (deploy/README.md quotes it). */
 const show = (label, r) => process.env.VIZ_TEST_SHOW && process.stderr.write(`\n===== ${label}\n${r.log}\n`)
 
-test('the first release over the 2026-11-19 production (fb77292): ids allocated clear of other scripts, gate passed, forward-only, key kept, OAUTH_PUBLIC raises the floor; the way back refused; the next release is ordinary', async () => {
+test('the first release over the 2026-11-19 production (fb77292): the signals switch refused by the floors; the release before it: ids allocated clear of other scripts, gate passed, forward-only, key kept, OAUTH_PUBLIC raises the floor; the way back refused; the next release, the switch, goes on', async () => {
   // The id viz would take first in an empty account, so that the scripts that are not viz's sit on it.
   const wanted = wantedRateLimits(undefined)
   const natural = allocateRateLimitIds({ wanted, range: JSON.parse(readFileSync(join(DEPLOY_DIR, 'workers.json'), 'utf8')).resources.ratelimit_ids, inUse: { used: new Map(), byScript: new Map() } }).ids
@@ -130,6 +130,26 @@ test('the first release over the 2026-11-19 production (fb77292): ids allocated 
   assert.ok(control.floors.includes('oauth-public'))
   // No Durable Object migration since fb77292: nothing to acknowledge.
   for (const w of FB.workers) assert.equal(m.workers.find((x) => x.name === w.name).migrationTag, w.migrationTag, w.name)
+
+  // 2a. This checkout sets D91's switch (INGEST_SIGNALS on viz-ingest). Over fb77292 that is refused,
+  // by the rollback floors and by nothing else once the web app's stage is vouched for: fb77292's
+  // publisher, query and ingest are below the floor of signal-data (D64, D69). Nothing is uploaded.
+  assert.equal(readJsonc(join(REPO_ROOT, m.workers.find((w) => w.name === 'viz-ingest').config)).vars.INGEST_SIGNALS, 'traces,logs')
+  const FLOOR = (w) => new RegExp(`viz-ingest: this release sets INGEST_SIGNALS=traces,logs, and the ${w} serving now is below its floor`)
+  const FLOORS = ['viz-publisher', 'viz-query', 'viz-ingest']
+  const swPlan = await captured(() => planOnly({ stage: undefined, ackText: ACK, ...FIRST }))
+  show('the switch over fb77292: plan', swPlan)
+  assert.equal(swPlan.result?.exit, 3, swPlan.log)
+  assert.equal(swPlan.result.problems.length, 3, swPlan.result.problems.join('\n'))
+  for (const [i, w] of FLOORS.entries()) assert.match(swPlan.result.problems[i], FLOOR(w))
+  const swDeploy = await captured(() => deploy({ stage: undefined, ackText: ACK, ...FIRST }))
+  show('the switch over fb77292: deploy', swDeploy)
+  assert.equal(swDeploy.result?.exit, 3, swDeploy.log)
+  for (const w of FLOORS) assert.match(swDeploy.log, FLOOR(w))
+  assert.equal(readState().calls.length, 0, 'the switch over fb77292: refused before anything is uploaded')
+  // So the first release over fb77292 was the one before the switch (main at #19): the same configs
+  // without INGEST_SIGNALS and QUERY_SIGNALS. Steps 3 to 5 are that release; step 6 is the switch.
+  assert.deepEqual(releaseBeforeSwitch(m).sort(), ['viz-ingest', 'viz-query'])
 
   // 3a. It is also the first production release with the web app (fb77292's gateway serves none), in a
   // release that is forward-only: refused, by that one problem, until a stage is recorded to have gone
@@ -189,7 +209,8 @@ test('the first release over the 2026-11-19 production (fb77292): ids allocated 
   }
   assert.deepEqual(callsLike(readState(), 'versions deploy').filter((c) => c.argv.includes('--name')), [], 'nothing restored')
 
-  // 6. The next release: the same ids (kept, bound by viz-control), not forward-only, exit 0.
+  // 6. The next release is D91's switch: the same ids (kept, bound by viz-control), exit 0, now that
+  // the release before it serves publisher, query and ingest at the floor of signal-data.
   const again = await captured(() => ensureRateLimitIds(undefined, cfApi))
   assert.deepEqual(again.result.ids, got)
   assert.ok(again.result.notes.every((x) => / kept \(bound by viz-control\)/.test(x)), again.result.notes.join('\n'))
@@ -202,11 +223,25 @@ test('the first release over the 2026-11-19 production (fb77292): ids allocated 
   assert.equal(next.result?.exit, 0, next.log)
   assert.equal(next.result.record.forwardOnly, false, next.log)
   assert.deepEqual(next.result.record.floors.find((f) => f.name === 'oauth-public').workers, [{ worker: 'viz-control', atFloor: true, servingAtFloor: true }])
+  // The switch is on, and the record says each floor Worker was at its floor, serving and in the release.
+  const signal = next.result.record.floors.find((f) => f.name === 'signal-data')
+  assert.equal(signal.on, true)
+  assert.equal(signal.value, 'traces,logs')
+  assert.deepEqual(signal.workers.map((w) => [w.worker, w.atFloor, w.servingAtFloor]).sort(), [['viz-ingest', true, true], ['viz-publisher', true, true], ['viz-query', true, true]])
+  assert.equal(serving(readState(), 'viz-ingest').vars.INGEST_SIGNALS, 'traces,logs')
+  assert.equal(serving(readState(), 'viz-query').vars.QUERY_SIGNALS, 'traces,logs')
   assert.equal(serving(readState(), 'viz-control').secrets[KEY], OLD_KEY)
-  // ... and a rollback from it to the first release (both at the floor) is allowed.
+  // ... and a rollback from it to the release before the switch (both at the floors) is allowed: the
+  // switch goes off (D91's rollback), and the Workers that read signal data stay at their floors.
   const toA = await captured(() => rollback({ stage: undefined, record: rec, reason: 'test' }))
   assert.equal(toA.result?.exit, 0, toA.log)
   assert.equal(serving(readState(), 'viz-control').vars.VIZ_RELEASE, 'rel-a')
+  assert.equal(serving(readState(), 'viz-ingest').vars.INGEST_SIGNALS, undefined)
+  assert.equal(serving(readState(), 'viz-query').vars.QUERY_SIGNALS, undefined)
+  // Back below the floors is refused now that a kept viz-ingest version set the switch (D69).
+  const toFb = await captured(() => rollback({ stage: undefined, record: fb, reason: 'test' }))
+  assert.equal(toFb.result?.exit, 3, toFb.log)
+  assert.match(toFb.log, /set INGEST_SIGNALS=traces,logs/)
   void cmd
 })
 
@@ -219,7 +254,8 @@ async function firstRelease() {
   const fb = fb77292Record(readState())
   await ensureRateLimitIds(undefined, cfApi)
   appBuilt({ release: 'rel-a' }) // the web app's build, staged as deploy/app.mjs stages it (D74; the fixture build)
-  configure({ release: 'rel-a', quiet: true })
+  // The first release over fb77292 is the one before D91's switch (see the test above).
+  releaseBeforeSwitch(configure({ release: 'rel-a', quiet: true }))
   const r = await captured(() => deploy({ stage: undefined, ackText: ACK, ...FIRST }))
   assert.equal(r.result?.exit, 0, r.log)
   return { fb, r }

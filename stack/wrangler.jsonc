@@ -47,6 +47,11 @@
     // publication above 16 MiB have not been measured within a Durable Object's CPU limit on
     // Cloudflare. Lift it only in a release whose rollback floor has D47 and D55, after those
     // measurements. Keep this line equal in wrangler.jsonc and wrangler.test.jsonc.
-    "LEDGER_STATE_MAX_BYTES": "16777216"
+    "LEDGER_STATE_MAX_BYTES": "16777216",
+    // Traces and logs on for every tenant (D91, switched in #<n>): edge takes OTLP traces and logs and
+    // Loki push; flush, the ledger and compaction handle their segments. A release that sets this is
+    // refused unless viz-publisher, viz-query and viz-ingest serve at their rollback floors (D64,
+    // D69). Roll back by removing it (and QUERY_SIGNALS in query/wrangler.jsonc): the data stays.
+    "INGEST_SIGNALS": "traces,logs"
   }
 }

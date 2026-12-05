@@ -4,7 +4,8 @@
 // refused before anything is uploaded. Nothing reaches Cloudflare. Production serves the web app (D74):
 // each release here is configured with the fixture build staged as deploy/app.mjs stages it, and is the
 // first with the app over fb77292, so it carries a stage-evidence entry for this checkout's serving code
-// (D74 point 6); the last test holds the two gates apart (D75 with D74).
+// (D74 point 6); the last test holds the two gates apart (D75 with D74). Being the first over fb77292,
+// each is the release before D91's signals switch (`releaseBeforeSwitch`).
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,7 +17,7 @@ process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
 process.env.VIZ_RESOURCES_FILE = join(tmp, 'resources.json')
 mkdirSync(process.env.VIZ_GENERATED_DIR, { recursive: true })
 const { DEPLOY_DIR, REPO_ROOT, readJsonc } = await import('../lib/common.mjs')
-const { appBuilt, callsLike, captured, installFakeAccount, serving } = await import('./fake-account.mjs')
+const { appBuilt, callsLike, captured, installFakeAccount, releaseBeforeSwitch, serving } = await import('./fake-account.mjs')
 const { configure: configureOnly } = await import('../configure.mjs')
 const { APP_STAGE_BY_HAND, deploy: deployOnly, planOnly: planOnlyOnly } = await import('../release.mjs')
 const { customDomainProblems, customDomainsOf, domainsNow } = await import('../lib/domains.mjs')
@@ -55,7 +56,15 @@ const entry = () => ({ serving: fingerprint(), stage: 'pretrial', release: 'a'.r
 const EVIDENCE = join(tmp, 'app-stage-evidence.json')
 writeFileSync(EVIDENCE, JSON.stringify({ v: 1, evidence: [entry()] }))
 const NO_EVIDENCE = join(tmp, 'no-app-stage-evidence.json')
-const configure = (opts) => (appBuilt({ stage: opts.stage ?? null, release: opts.release }), configureOnly(opts))
+// Each production release here is the first over fb77292, so it is the release before D91's switch
+// (the switch over fb77292 is refused by the rollback floors: test/upgrade-production.test.mjs). The
+// hostnames do not depend on the switch.
+const configure = (opts) => {
+  appBuilt({ stage: opts.stage ?? null, release: opts.release })
+  const m = configureOnly(opts)
+  if (!opts.stage) assert.deepEqual(releaseBeforeSwitch(m).sort(), ['viz-ingest', 'viz-query'])
+  return m
+}
 const deploy = (opts) => deployOnly({ appStageEvidence: EVIDENCE, ...opts })
 const planOnly = (opts) => planOnlyOnly({ appStageEvidence: EVIDENCE, ...opts })
 

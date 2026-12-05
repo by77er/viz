@@ -6,7 +6,33 @@
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { APP_FILES_VAR, APP_VAR, appSummary, appWorker, assetsConfig, hashSources, listSources, stagedDir, stampBuild } from '../lib/app.mjs'
-import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, targetName } from '../lib/common.mjs'
+import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJsonc, targetName } from '../lib/common.mjs'
+
+/** The switches D91 sets in the component configs: viz-ingest's INGEST_SIGNALS and viz-query's QUERY_SIGNALS. */
+export const SIGNAL_SWITCHES = Object.freeze({ 'viz-ingest': 'INGEST_SIGNALS', 'viz-query': 'QUERY_SIGNALS' })
+
+/**
+ * Makes a configured release the release before D91's switch: removes INGEST_SIGNALS and QUERY_SIGNALS
+ * from the generated configs of `manifest` (what configure.mjs returned), which leaves the release this
+ * checkout made before the switch (main at #19, 45f25dd). For the tests that model the first release
+ * over the 2026-11-19 production (fb77292): that release carried no switch, and the switch over fb77292
+ * is refused by the rollback floors (test/upgrade-production.test.mjs checks it with the real configs).
+ * Returns the names of the Workers whose config carried a switch.
+ */
+export function releaseBeforeSwitch(manifest) {
+  const changed = []
+  for (const w of manifest.workers) {
+    const name = SIGNAL_SWITCHES[w.canonical ?? w.name]
+    if (!name) continue
+    const file = join(REPO_ROOT, w.config)
+    const cfg = readJsonc(file)
+    if (!cfg.vars || !Object.hasOwn(cfg.vars, name)) continue
+    delete cfg.vars[name]
+    writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n')
+    changed.push(w.canonical ?? w.name)
+  }
+  return changed
+}
 
 /**
  * Installs the fake: writes the wrangler wrapper under `tmp`, points the deploy at it and at the
