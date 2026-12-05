@@ -1,10 +1,15 @@
 /**
- * The ingest byte rate of spans and logs (D85; contracts/BATCH.md "Ingest byte rate"): once a
- * tenant has stored `bytesPerSecond` x the window (the allowance) in the last `rateWindowMs`, a
- * batch is refused `backpressure`/`rate` with nothing stored; below it any batch is admitted (an
- * overdraft, review M-2). The count is the tenant's own, survives an eviction (rebuilt from the
- * batch rows), counts grants and the open group, never refuses a duplicate or an append under a
- * grant, gives up nothing on a refusal, and holds no memory for a tenant sent no rate (M-1).
+ * The ingest byte rate of spans and logs (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's
+ * level is a leaky bucket in bytes that drains at `bytesPerSecond` (re-check M-5). While the level,
+ * with the tenant's waiting and granted bytes, is at or above the allowance (`bytesPerSecond` x the
+ * window) a batch is refused `backpressure`/`rate` with nothing stored; below it any batch is
+ * admitted (an overdraft, review M-2), whose bytes then hold the tenant off for as long as they take
+ * at its rate. The level is the tenant's own, survives an eviction (rebuilt from the batch rows),
+ * counts grants and the open group, never refuses a duplicate or an append under a grant, gives up
+ * nothing on a refusal, and counts only batches sent with a rate (re-check m-8).
+ *
+ * The level drains continuously, so the tests keep clear of the allowance's edge: a few
+ * milliseconds between calls drain a few bytes at most.
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
@@ -20,27 +25,31 @@ const payload = (size: number, tag = 0) => {
 }
 const rows = (s: DurableObjectStub<Shard>, tenant: string) =>
   runInDurableObject(s, (_i, state) => state.storage.sql.exec(`SELECT COUNT(*) AS n FROM batch WHERE tenant = ?`, tenant).one().n as number)
+const storedBytes = (s: DurableObjectStub<Shard>, tenant: string) =>
+  runInDurableObject(s, (_i, state) => state.storage.sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b FROM batch WHERE tenant = ?`, tenant).one().b as number)
 const append = (s: DurableObjectStub<Shard>, tenant: string, fp: string, size: number, bytesPerSecond?: number, reservation?: string) =>
   s.append({ tenant, epoch: 1, fingerprint: fp, payload: payload(size), rows: 1, ...(bytesPerSecond !== undefined ? { bytesPerSecond } : {}), ...(reservation ? { reservation } : {}) })
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const retry = (r: unknown) => (r as { retryAfterMs: number }).retryAfterMs
+type Levels = Record<string, { level: number; t: number; rate: number }>
+const levels = (s: DurableObjectStub<Shard>) => runInDurableObject(s, (i: Shard) => Object.fromEntries((i as unknown as { rates: Map<string, Levels[string]> }).rates))
 
 describe('ingest byte rate (D85)', () => {
-  it('admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry', async () => {
+  it('admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it', async () => {
     const s = fresh()
-    // 100 bytes a second over 10 s: 1,000 bytes in the window.
+    // 100 bytes a second, a 10 s window: an allowance of 1,000 bytes.
     await s.configure({ rateWindowMs: 10_000 })
     expect(await append(s, 'a', 'f1', 600, 100)).toMatchObject({ status: 'ok', duplicate: false })
-    expect(await append(s, 'a', 'f2', 400, 100)).toMatchObject({ status: 'ok', duplicate: false })
+    expect(await append(s, 'a', 'f2', 600, 100)).toMatchObject({ status: 'ok', duplicate: false })
     const r = await append(s, 'a', 'f3', 1, 100)
     expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    // The first 600 bytes must age out: at most the window, and more than nine tenths of it now.
-    const wait = (r as { retryAfterMs: number }).retryAfterMs
-    expect(wait).toBeGreaterThan(9_000)
-    expect(wait).toBeLessThanOrEqual(10_000)
+    // 1,200 against 1,000: 200 bytes at 100 a second, about 2 s.
+    expect(retry(r)).toBeGreaterThan(1_800)
+    expect(retry(r)).toBeLessThanOrEqual(2_001)
     expect(await rows(s, 'a')).toBe(2)
     expect(await s.stats()).toMatchObject({ refusedRate: 1 })
     // A retry of a stored batch is a duplicate, not a refusal, and stores nothing.
-    expect(await append(s, 'a', 'f2', 400, 100)).toMatchObject({ status: 'ok', duplicate: true })
+    expect(await append(s, 'a', 'f2', 600, 100)).toMatchObject({ status: 'ok', duplicate: true })
     // Without a rate the same shard does not limit (the caller did not ask: a metric shard, or no limit set).
     expect(await append(s, 'a', 'f4', 500)).toMatchObject({ status: 'ok', duplicate: false })
   })
@@ -48,53 +57,88 @@ describe('ingest byte rate (D85)', () => {
   it('is per tenant: another tenant on the same shard is not refused for the first one\'s bytes', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000 })
-    expect(await append(s, 'a', 'f1', 1000, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'f1', 1100, 100)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'a', 'f2', 10, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    expect(await append(s, 'b', 'f2', 1000, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'b', 'f2', 1100, 100)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'b', 'f3', 10, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
     // A tenant whose id differs from a's by case only is its own tenant too.
-    expect(await append(s, 'A', 'f2', 1000, 100)).toMatchObject({ status: 'ok' })
-    // A window already in memory never takes another tenant's bytes: b's, built before a appends.
+    expect(await append(s, 'A', 'f2', 1100, 100)).toMatchObject({ status: 'ok' })
+    // A level already in memory never takes another tenant's bytes: b's, built before a appends.
     const u = fresh()
     await u.configure({ rateWindowMs: 10_000 })
     expect(await append(u, 'b', 'x', 100, 100)).toMatchObject({ status: 'ok' })
-    expect(await append(u, 'a', 'y', 1000, 100)).toMatchObject({ status: 'ok' })
-    expect(await append(u, 'b', 'z', 900, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(u, 'a', 'y', 1100, 100)).toMatchObject({ status: 'ok' })
+    expect(await append(u, 'b', 'z', 950, 100)).toMatchObject({ status: 'ok' })
     expect(await append(u, 'b', 'w', 1, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
   })
 
-  it('bytes age out of the window', async () => {
+  it('the level drains at the rate', async () => {
     const s = fresh()
-    await s.configure({ rateWindowMs: 300 })
     // 1,000 bytes a second over 0.3 s: 300 bytes.
-    expect(await append(s, 'a', 'f1', 300, 1000)).toMatchObject({ status: 'ok' })
+    await s.configure({ rateWindowMs: 300 })
+    expect(await append(s, 'a', 'f1', 400, 1000)).toMatchObject({ status: 'ok' })
     const r = await append(s, 'a', 'f2', 100, 1000)
     expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    await sleep((r as { retryAfterMs: number }).retryAfterMs + 50)
+    // 100 bytes over the allowance at 1,000 a second: about 0.1 s.
+    expect(retry(r)).toBeLessThanOrEqual(101)
+    await sleep(retry(r) + 50)
     expect(await append(s, 'a', 'f2', 100, 1000)).toMatchObject({ status: 'ok', duplicate: false })
   })
 
-  it('below the allowance a batch of any size is admitted (an overdraft), and the tenant then waits until it has aged out', async () => {
+  it('an overdraft is admitted below the allowance, and holds the tenant off for its bytes at the rate, not for one window (re-check M-5)', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000 })
-    // 10 bytes a second: 100 in the window; one batch of 5,000 gets in when nothing else is there.
+    // 10 bytes a second: an allowance of 100; one batch of 5,000 gets in when nothing else is there.
     expect(await append(s, 'a', 'big', 5000, 10)).toMatchObject({ status: 'ok' })
     const r = await append(s, 'a', 'small', 1, 10)
     expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    // And with bytes already in the window, as long as they are below the allowance.
+    // 4,900 bytes over the allowance at 10 a second: 490 s, not the 10 s window.
+    expect(retry(r)).toBeGreaterThan(489_000)
+    expect(retry(r)).toBeLessThanOrEqual(490_001)
+    // And with bytes already counted, as long as they are below the allowance.
     const s2 = fresh()
     await s2.configure({ rateWindowMs: 10_000 })
     expect(await append(s2, 'a', 'small', 99, 10)).toMatchObject({ status: 'ok' })
     expect(await append(s2, 'a', 'big', 5000, 10)).toMatchObject({ status: 'ok' })
     const r2 = await append(s2, 'a', 'next', 1, 10)
     expect(r2).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    // Both stored batches must age out: the whole window from the second.
-    expect((r2 as { retryAfterMs: number }).retryAfterMs).toBeGreaterThan(9_000)
+    expect(retry(r2)).toBeGreaterThan(499_000)
+  })
+
+  it('large requests do not get past the rate: over an interval the shard stores at most the rate x the interval, the allowance and one request (re-check M-5, R5)', async () => {
+    const s = fresh()
+    // The reviewer's probe: 1,024 bytes a second (control's lowest), a 0.5 s window (512 bytes), each
+    // request four batches of 200,000 bytes reserved together and appended under the grant, retried
+    // after every Retry-After, for 3 s. Before: about 1,500 times the rate.
+    await s.configure({ rateWindowMs: 500 })
+    const rate = 1024
+    const t0 = Date.now()
+    let req = 0
+    let admitted = 0
+    while (Date.now() - t0 < 3_000) {
+      const fps = [0, 1, 2, 3].map((i) => `r${req}-${i}`)
+      req++
+      const g = await s.reserve({ tenant: 'a', epoch: 1, batches: fps.map((fingerprint) => ({ fingerprint, bytes: 200_000 })), bytesPerSecond: rate })
+      if (g.status === 'ok' && g.token !== null) {
+        for (const f of fps) expect(await append(s, 'a', f, 200_000, rate, g.token)).toMatchObject({ status: 'ok' })
+        admitted++
+        continue
+      }
+      expect(g).toMatchObject({ status: 'backpressure', scope: 'rate' })
+      await sleep(Math.min(retry(g), 3_000 - (Date.now() - t0), 200))
+    }
+    const elapsed = (Date.now() - t0) / 1000
+    const stored = await storedBytes(s, 'a')
+    expect(admitted).toBe(1)
+    expect(stored).toBeLessThanOrEqual(rate * elapsed + 512 + 800_000)
+    // The one request holds it off for about 800,000 / 1,024 s, some 13 minutes.
+    const r = await append(s, 'a', 'next', 1, rate)
+    expect(retry(r)).toBeGreaterThan(770_000)
   })
 
   it('a request larger than the allowance gets in while the tenant keeps writing under its rate (review M-2, R4)', async () => {
     const s = fresh()
-    // 1,000 bytes a second over 0.3 s: 300 bytes. Background at 60 % of it: 30 bytes every 50 ms.
+    // 1,000 bytes a second over 0.3 s: 300 bytes. Background at 60 % of the rate: 30 bytes every 50 ms.
     await s.configure({ rateWindowMs: 300 })
     let stop = false
     let bg = 0
@@ -112,7 +156,7 @@ describe('ingest byte rate (D85)', () => {
       tries++
       const r = await append(s, 'a', 'big', 400, 1000)
       if (r.status === 'ok') admitted = true
-      else await sleep(Math.min((r as { retryAfterMs: number }).retryAfterMs, 400))
+      else await sleep(Math.min(retry(r), 400))
     }
     stop = true
     await background
@@ -120,25 +164,57 @@ describe('ingest byte rate (D85)', () => {
     expect(bgOk).toBeGreaterThan(0)
   })
 
-  it('survives an eviction: the count is rebuilt from the batch rows', async () => {
+  it('survives an eviction: the level is rebuilt from the batch rows', async () => {
     const s = fresh()
+    // 20 bytes a second over 60 s: 1,200.
     await s.configure({ rateWindowMs: 60_000 })
-    // 20 x 60 = 1,200 in the window.
     expect(await append(s, 'a', 'f1', 700, 20)).toMatchObject({ status: 'ok' })
     await evictDurableObject(s)
-    // 700 rebuilt: below the allowance, admitted; 1,200 now.
-    expect(await append(s, 'a', 'f2', 500, 20)).toMatchObject({ status: 'ok' })
+    // 700 rebuilt: below the allowance, admitted; about 1,300 now.
+    expect(await append(s, 'a', 'f2', 600, 20)).toMatchObject({ status: 'ok' })
     expect(await append(s, 'a', 'f3', 1, 20)).toMatchObject({ status: 'backpressure', scope: 'rate' })
     await evictDurableObject(s)
-    expect(await append(s, 'a', 'f4', 1, 20)).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    const r = await append(s, 'a', 'f4', 1, 20)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // About 100 bytes over at 20 a second: 5 s, as before the eviction.
+    expect(retry(r)).toBeGreaterThan(4_000)
+    expect(retry(r)).toBeLessThanOrEqual(5_001)
     // The other tenant's rows are not counted for it after the rebuild either.
-    expect(await append(s, 'b', 'f4', 1200, 20)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'b', 'f4', 1300, 20)).toMatchObject({ status: 'ok' })
+  })
+
+  it('rebuilds the level as it was: rows replayed in time order, drained between them, back past the window while a debt drains (re-check M-5, m-3)', async () => {
+    const s = fresh()
+    // 1,000 bytes a second over 0.3 s: 300.
+    await s.configure({ rateWindowMs: 300 })
+    expect(await append(s, 'a', 'old', 1000, 1000)).toMatchObject({ status: 'ok' })
+    await sleep(1_500)
+    // The 1,000 drained away after 1 s; 500 now.
+    expect(await append(s, 'a', 'new', 500, 1000)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    const r = await append(s, 'a', 'x', 1, 1000)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // About 200 over at 1,000 a second: not about 0 (summed, drained once at the end), nor about
+    // 1,200 (newest first).
+    expect(retry(r)).toBeGreaterThan(100)
+    expect(retry(r)).toBeLessThan(260)
+    // A debt older than the window is still owed after an eviction: 3,000 bytes take 3 s to drain.
+    const s2 = fresh()
+    await s2.configure({ rateWindowMs: 300 })
+    expect(await append(s2, 'a', 'big', 3000, 1000)).toMatchObject({ status: 'ok' })
+    await sleep(1_000)
+    await evictDurableObject(s2)
+    const r2 = await append(s2, 'a', 'x', 1, 1000)
+    expect(r2).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // About 2,000 left, 1,700 over the allowance.
+    expect(retry(r2)).toBeGreaterThan(1_500)
+    expect(retry(r2)).toBeLessThanOrEqual(1_701)
   })
 
   it('counts a batch whose payload is gone: its row keeps its size through the alarm and an eviction (default fingerprintTtlMs)', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 60_000 })
-    expect(await append(s, 'a', 'f1', 1200, 20)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'f1', 1300, 20)).toMatchObject({ status: 'ok' })
     // As if flushed, recorded and its payload given up: the row keeps `at` and `bytes`.
     await runInDurableObject(s, (_i, state) => {
       state.storage.sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = 'a'`)
@@ -153,17 +229,16 @@ describe('ingest byte rate (D85)', () => {
   it('reserve checks a request\'s batches together, a grant counts until appended, and an append under it is not refused', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000 })
-    // 1,000 bytes in the window.
+    // 1,000 bytes allowed: the first grant is below it (an overdraft: 1,200 > 1,000 alone), and now it counts.
     expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'f1', bytes: 600 }, { fingerprint: 'f2', bytes: 600 }], bytesPerSecond: 100 }))
       .toEqual({ status: 'ok', token: expect.any(String), expiresInMs: expect.any(Number) })
-    // The first grant was below the allowance (an overdraft: 1,200 > 1,000 alone): admitted, and now it counts.
     const g = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 10 }], bytesPerSecond: 100 })
     expect(g).toMatchObject({ status: 'backpressure', scope: 'rate' })
     expect(await append(s, 'a', 'g1', 10, 100)).toMatchObject({ status: 'backpressure', scope: 'rate' })
     const s1 = fresh()
     await s1.configure({ rateWindowMs: 10_000 })
-    expect(await append(s1, 'a', 'x', 1000, 100)).toMatchObject({ status: 'ok' })
-    // 1,000 stored: at the allowance, refused, nothing held.
+    expect(await append(s1, 'a', 'x', 1100, 100)).toMatchObject({ status: 'ok' })
+    // Above the allowance: refused, nothing held.
     expect(await s1.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'f1', bytes: 300 }, { fingerprint: 'f2', bytes: 300 }], bytesPerSecond: 100 })).toMatchObject({ status: 'backpressure', scope: 'rate' })
     expect(await s1.stats()).toMatchObject({ reservations: 0, refusedReserve: 1 })
     // A probe answers the same and holds nothing.
@@ -171,9 +246,9 @@ describe('ingest byte rate (D85)', () => {
     expect(await s1.stats()).toMatchObject({ reservations: 0 })
     const s2 = fresh()
     await s2.configure({ rateWindowMs: 10_000 })
-    expect(await append(s2, 'a', 'x', 500, 100)).toMatchObject({ status: 'ok' })
-    // 500 + 250 + 250: granted; the appends under it are admitted even though, counted with the
-    // grant itself, the window is full.
+    expect(await append(s2, 'a', 'x', 600, 100)).toMatchObject({ status: 'ok' })
+    // 600 + 250 + 250: granted; the appends under it are admitted even though, counted with the
+    // grant itself, the level is over the allowance.
     const ok = await s2.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'f1', bytes: 250 }, { fingerprint: 'f2', bytes: 250 }], bytesPerSecond: 100 })
     if (ok.status !== 'ok' || ok.token === null) throw new Error(JSON.stringify(ok))
     expect(await append(s2, 'a', 'f1', 250, 100, ok.token)).toMatchObject({ status: 'ok', duplicate: false })
@@ -185,7 +260,7 @@ describe('ingest byte rate (D85)', () => {
   it('counts appends waiting in the open group', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000, groupWindowMs: 50 })
-    const first = append(s, 'a', 'f1', 1000, 100)
+    const first = append(s, 'a', 'f1', 1100, 100)
     const second = append(s, 'a', 'f2', 1, 100)
     const [a, b] = await Promise.all([first, second])
     expect(a).toMatchObject({ status: 'ok' })
@@ -217,79 +292,46 @@ describe('ingest byte rate (D85)', () => {
   it('a rate refusal gives up no recorded payload (D82 N-2; review M-4, K6)', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000, tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
-    // 900 bytes stored, sealed and recorded: reclaimable, and in the rate window.
-    for (let i = 0; i < 3; i++) expect(await append(s, 'a', `r${i}`, 300)).toMatchObject({ status: 'ok' })
+    // 960 bytes stored, sealed and recorded: reclaimable, and counted when the level is built.
+    for (let i = 0; i < 3; i++) expect(await append(s, 'a', `r${i}`, 320, 90)).toMatchObject({ status: 'ok' })
     const seg = (await s.seal('a'))!
     expect(await s.recorded('a', seg.incarnation, seg.seqHi)).toMatchObject({ status: 'ok' })
-    // 90 a second: 900 in the window, at the allowance. Room alone would reclaim the 900 for 300 more.
+    // 90 a second: an allowance of 900, which 960 is above. Room alone would reclaim the 960 for 300 more.
     expect(await append(s, 'a', 'x', 300, 90)).toMatchObject({ status: 'backpressure', scope: 'rate' })
     expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'y', bytes: 300 }], bytesPerSecond: 90 })).toMatchObject({ status: 'backpressure', scope: 'rate' })
     expect(await s.stats()).toMatchObject({ reclaimedBytes: 0 })
-    expect(await s.describe('a')).toMatchObject({ retainedBytes: 900, discardedThrough: 0 })
+    expect(await s.describe('a')).toMatchObject({ retainedBytes: 960, discardedThrough: 0 })
     expect(await s.tailRead('a', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
   })
 
-  it('holds no count for a tenant sent no rate, and keeps only the window of one that is (review M-1)', async () => {
-    type Rates = Map<string, { at: number[]; head: number; sum: number }>
-    const rates = (s: DurableObjectStub<Shard>) => runInDurableObject(s, (i: Shard) => {
-      const m = (i as unknown as { rates: Rates }).rates
-      return Object.fromEntries([...m].map(([k, w]) => [k, { live: w.at.length - w.head, sum: w.sum }]))
-    })
+  it('keeps a few numbers per tenant, and counts only batches sent with a rate: a lifted limit is not owed when it returns (re-check m-8)', async () => {
     const s = fresh()
-    await s.configure({ rateWindowMs: 100 })
-    expect(await append(s, 'a', 'l0', 10, 1_000_000)).toMatchObject({ status: 'ok' })
-    expect(await rates(s)).toEqual({ a: { live: 1, sum: 10 } })
-    // The limit is lifted (or an older edge sends the batch): the count goes, and stays gone.
-    for (let i = 0; i < 300; i++) expect(await append(s, 'a', `u${i}`, 10)).toMatchObject({ status: 'ok' })
-    expect(await rates(s)).toEqual({})
-    // Appends under one grant are not checked one by one: the commit still ages the window.
-    const fps = Array.from({ length: 40 }, (_, i) => `g${i}`)
-    const g = await s.reserve({ tenant: 'a', epoch: 1, batches: fps.map((fingerprint) => ({ fingerprint, bytes: 10 })), bytesPerSecond: 1_000_000 })
-    if (g.status !== 'ok' || g.token === null) throw new Error(JSON.stringify(g))
-    const t0 = Date.now()
-    for (const f of fps) {
-      expect(await append(s, 'a', f, 10, 1_000_000, g.token)).toMatchObject({ status: 'ok' })
-      await sleep(10)
-    }
-    expect(Date.now() - t0).toBeGreaterThan(250)
-    const w = (await rates(s)).a!
-    // At most the last 100 ms of the 40 appends (one every 10 ms or more), never all of them.
-    expect(w.live).toBeLessThan(20)
-    expect(w.sum).toBe(w.live * 10)
+    await s.configure({ rateWindowMs: 10_000 })
+    expect(await append(s, 'a', 'l0', 10, 1024)).toMatchObject({ status: 'ok' })
+    const before = (await levels(s)).a!
+    expect(Object.keys(before).sort()).toEqual(['level', 'rate', 't'])
+    expect(before.level).toBeLessThanOrEqual(10)
+    // The limit is lifted (or an older edge sends the batches): 300 batches, 3 MB, not counted.
+    for (let i = 0; i < 300; i++) expect(await append(s, 'a', `u${i}`, 10_000)).toMatchObject({ status: 'ok' })
+    expect((await levels(s)).a!.level).toBeLessThanOrEqual(10)
+    // The limit returns: admitted, not held off for the 3 MB sent without it.
+    expect(await append(s, 'a', 'l1', 10, 1024)).toMatchObject({ status: 'ok' })
+    expect(Object.keys(await levels(s))).toEqual(['a'])
   })
 
-  it('Retry-After counts granted bytes: they leave only when the stored bytes after them have aged out (review m-1)', async () => {
+  it('Retry-After counts granted and waiting bytes as stored now (review m-1)', async () => {
     const s = fresh()
-    // 500 bytes a second over 2 s: 1,000 in the window.
+    // 500 bytes a second over 2 s: 1,000.
     await s.configure({ rateWindowMs: 2_000 })
     expect(await append(s, 'a', 'f1', 300, 500)).toMatchObject({ status: 'ok' })
-    await sleep(600)
     expect(await append(s, 'a', 'f2', 600, 500)).toMatchObject({ status: 'ok' })
-    // 900 stored, below the allowance: a grant of 400 more.
+    // About 900 counted, below the allowance: a grant of 400 more.
     expect(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g', bytes: 400 }], bytesPerSecond: 500 })).toMatchObject({ status: 'ok' })
     const r = await append(s, 'a', 'f3', 1, 500)
     expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    // 1,300 counted: f1 leaving gives 1,000, still at the allowance; f2 must leave too, about 2 s
-    // from now (f1 alone would say about 1.4 s).
-    expect((r as { retryAfterMs: number }).retryAfterMs).toBeGreaterThan(1_700)
-  })
-
-  it('a rebuilt window is in time order: the oldest bytes age out first (review m-3)', async () => {
-    const s = fresh()
-    // 600 bytes a second over 1 s: 600 in the window.
-    await s.configure({ rateWindowMs: 1_000 })
-    const t0 = Date.now()
-    expect(await append(s, 'a', 'old', 500, 600)).toMatchObject({ status: 'ok' })
-    await sleep(500)
-    expect(await append(s, 'a', 'new', 100, 600)).toMatchObject({ status: 'ok' })
-    await evictDurableObject(s)
-    const r = await append(s, 'a', 'x', 1, 600)
-    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
-    // The older 500 leave first, about 1 s after t0; not when the newer 100 leave (1.5 s).
-    const wait = (r as { retryAfterMs: number }).retryAfterMs
-    expect(Date.now() + wait - t0).toBeLessThan(1_300)
-    await sleep(Math.max(0, t0 + 1_100 - Date.now()))
-    expect(await append(s, 'a', 'x', 1, 600)).toMatchObject({ status: 'ok' })
+    // About 1,300 against 1,000: 300 bytes at 500 a second, 0.6 s (without the grant, 1 ms).
+    expect(retry(r)).toBeGreaterThan(500)
+    expect(retry(r)).toBeLessThanOrEqual(601)
   })
 
   it('refuses a bytesPerSecond that is not a positive safe integer, never guessing one', async () => {
