@@ -346,7 +346,11 @@ function scale(v: number, prefixes: string[], step: number, down: boolean): [num
 const SI_UP = ['k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y']
 const SI_DOWN = ['m', 'u', 'n', 'p', 'f', 'a', 'z', 'y']
 
-/** The `humanize` family, transcribed from prometheus/template/template.go. */
+/**
+ * The `humanize` family, transcribed from prometheus/template/template.go (Apache-2.0,
+ * Copyright The Prometheus Authors) into TypeScript and changed to work on JavaScript numbers.
+ * Licence and NOTICE: ruler/third_party/prometheus/; THIRD_PARTY.md.
+ */
 export const humanize = {
   humanize(v: number): string {
     if (v === 0 || !Number.isFinite(v)) return fmtG(v, 4)

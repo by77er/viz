@@ -5,6 +5,8 @@
   "name": "viz-query-test",
   "main": "stack.ts",
   "compatibility_date": "2026-10-01",
+  // As the query Worker's (wrangler.jsonc): a client that goes away aborts the request's signal.
+  "compatibility_flags": ["enable_request_signal"],
   "durable_objects": {
     "bindings": [
       { "name": "SHARD", "class_name": "Shard" },

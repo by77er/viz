@@ -1,0 +1,22 @@
+Mutants of the dashboards views (e2e/mutants-dashboards.cjs, SET=r5: the fifth design review's D-M4 and n-d5), applied one per run to a copy in the session's scratch area, each under the machine lock, each unit run with a vitest module cache of its own.
+2026-12-05 05:59 to 06:27 UTC
+
+KILLED    [D-M4] the dashboard colours in the order the answers arrive (every panel final when it answers, as in round 4)
+            checks run: unit; e2e/dashboards.cjs (order); caught by 4 (unit and e2e), e.g. unit: the same colours whichever of two panels of one group answers first (a panel not yet drawn takes the page-order map) | unit: a panel drawn off screen and never seen is drawn again under its own view, with the page-order map | e2e: [D-M4] the same series have the same colours in every panel whichever order the answers come in ("CPU by pod" held 2.5 s, so "Memo
+            unit: caught it; e2e/dashboards.cjs (order): caught it
+KILLED    [D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours
+            checks run: unit; e2e/dashboards.cjs (order); caught by 2 (unit and e2e), e.g. unit: a panel drawn off screen and never seen is drawn again under its own view, with the page-order map | e2e: [D-M4] the same series have the same colours in every panel whichever order the answers come in ("CPU by pod" held 2.5 s, so "Memo
+            unit: caught it; e2e/dashboards.cjs (order): caught it
+KILLED    [n-d5] nothing says that a colour names other series elsewhere on the dashboard
+            checks run: e2e/dashboards.cjs (dashboard); caught by 1 (e2e), e.g. e2e: [n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend ("Memory by pod" after "
+
+KILLED    [n-d5] a panel seen with its provisional colours keeps the note it had before the panels above it answered
+            checks run: unit; caught by 1 (unit), e.g. unit: a panel seen with its provisional colours keeps them, and says (n-d5) how many name other series once the panel above an
+
+4 of 4 killed
+
+Run again, 2026-12-05 07:25 to 07:28 UTC, on the final code (8336a32), after the note moved into
+ColourNote and the first run's from-string ({others > 0 && () no longer existed: the mutant is now
+"  if (others <= 0) return null" -> "  if (others <= 99) return null"):
+KILLED    [n-d5] nothing says that a colour names other series elsewhere on the dashboard
+            checks run: e2e/dashboards.cjs (dashboard); caught by 1 (e2e), e.g. e2e: [n-d5] a panel whose colours name other series elsewhere on the dashboard says how many, under its legend

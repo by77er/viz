@@ -726,6 +726,17 @@ the second checker (F4, F5, F7 by TLC only); F10–F15 are new; F16 is against D
   no attempt is ever refused (TLC `fixed_timing_no_restart`, exhaustive). **Fix:** state
   *plan-to-last-tail-read deadline < `retainRecordedMs`* and enforce it; today both are 30 s by
   default, by coincidence (`query/src/config.ts`, `shard.ts`).
+- **Since D82 (2026-11-28, amended 2026-12-05 by its review, M-1):** a recorded segment's payloads
+  are also given up before `retainRecordedMs` when an append needs the room (the reclaim), but never
+  sooner than `reclaimMinAgeMs` (5 s) after the segment was recorded. Both are a `discard` of a
+  recorded prefix in the model, so the model and its runs are unchanged; what changes is the
+  constant in the assumption. The bound that now holds is *a query attempt is never refused if its
+  plan-to-last-tail-read is shorter than `reclaimMinAgeMs` (5 s) at a shard under write pressure,
+  or than `retainRecordedMs` (30 s) at one that is not*. Longer attempts at a shard whose tenants
+  are at their cap can be refused once per segment recorded during the attempt; the coordinator
+  re-plans, and the fourth refusal of one shard is a 503 (C3). How often that happens was not
+  measured (design/reviews/d82-signals-write.md M-1 names the experiment). `fixed_timing_no_restart`
+  was not re-run: its `discard` action and its `retain` predicate do not name the constant.
 
 ### F7 (unstated assumption) — "Logged" must mean the contiguous prefix of versions
 
@@ -1145,7 +1156,7 @@ choice for every row marked *modelled*.
 | S5 | Incarnation = `Date.now() × 1024 + random(1024)`. | A counter that never repeats. | The ledger and `flush.ts` rely on "larger is newer" (refuse lower, register higher). A clock step back across a storage loss gives a lower number: the ledger refuses it for ever (fails closed, not modelled). |
 | S6 | Fingerprints are deleted `fingerprintTtlMs` (15 min) after the batch's first append, only once its payload is discarded; a retry does not refresh the timer. | `fingerprintsExpire` moves the forgotten prefix to the discard mark; `fpHorizon` = no retry after that. | Matches; the retry horizon must be counted from the first send. (e) is what happens otherwise. |
 | S7 | `append` seals in the same call at `sealBytes`; `alarm` discards through the highest eligible boundary. | `seal` and `discard` separate and nondeterministic. | Code behaviours are a subset of the model's. |
-| S8 | Discard waits `retainRecordedMs` = 30 s from `recorded_at`; the coordinator's query timeout is also 30 s (`query/src/config.ts`). | `retain` timing assumption (F5). | F5's inequality holds today by coincidence of two defaults; nothing ties them. |
+| S8 | Discard waits `retainRecordedMs` = 30 s from `recorded_at`; the coordinator's query timeout is also 30 s (`query/src/config.ts`). Since D82 (as amended 2026-12-05) an append that needs the room may discard a recorded segment `reclaimMinAgeMs` = 5 s after `recorded_at`, oldest first and only as far as it needs. | `retain` timing assumption (F5). | F5's inequality holds at a shard under write pressure only for attempts under 5 s; nothing ties either constant to the coordinator's timeout. |
 | S9 | Epoch: refuse `epoch < stream.epoch`, adopt a higher one; no "closed for epoch", no draining, no fingerprint hand-over. | Not modelled. | Unchecked on both sides. |
 | S10 | Fence: `aboveSeq < discardedThrough` → `stale_watermark`; payloads NULLed and the mark moved in one synchronous block. | `tailRead`, `discard`. | Matches. |
 
@@ -1213,7 +1224,8 @@ choice for every row marked *modelled*.
   against the configuration of the code as built (`results/REPLAY.md`).
 - **Assumed, not fixed.** The amended protocol *assumes* no client retry across a shard
   storage loss (F3), retry horizon < fingerprint TTL, grace period > query lifetime, and (for
-  the liveness proxy L2 only) query attempt < `retainRecordedMs`. (e), (g) and F5 show each is
+  the liveness proxy L2 only) query attempt < `retainRecordedMs`, which since D82 is query attempt
+  < `reclaimMinAgeMs` (5 s) at a shard under write pressure (F5). (e), (g) and F5 show each is
   load-bearing.
 - **Time is abstract.** Every timing rule is either nondeterministic or an assumption. F13's
   precondition (an output abandoned ≥ 24 h earlier with the same inputs) is a real but slow

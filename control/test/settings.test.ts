@@ -52,7 +52,7 @@ describe('settings', () => {
     const r1 = await put(t.admin, 'retention', { value: { metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 }, confirmShorter: true })
     expect(r1.status, r1.text).toBe(200)
     expect(r1.body).toMatchObject({ outcome: 'applied', version: 1, kv: 'published', publishedTo: 'retention:<tenant>' })
-    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7 })
+    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 45, metric_5m_days: 180, metric_1h_days: 730, log_days: 14, trace_days: 7, revision: 1 })
 
     for (const value of [{}, { metric_samples_days: 0 }, { metric_samples_days: 1.5 }, { metric_samples_days: '30' }, { metric_samples_days: 30, metrics_days: 3 }, { metric_samples_days: 90, metric_5m_days: 30 }, { metric_samples_days: 30, metric_5m_days: 400, metric_1h_days: 300 }, { metric_samples_days: 4000 }]) {
       const res = await put(t.admin, 'retention', { value, confirmShorter: true })
@@ -97,7 +97,7 @@ describe('settings', () => {
       expect(res.body.detail).toContain('trace_days: 365 → 30 (left out: the default)')
       expect(res.body.fix).toContain('replaces the whole value')
     }
-    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 30, trace_days: 365, log_days: 400 })
+    expect(await kvGet(`retention:${t.tenant}`)).toEqual({ metric_samples_days: 30, trace_days: 365, log_days: 400, revision: 1 })
     expect(await janitorKeeps(t.tenant)).toEqual({ metric_samples_days: 30, trace_days: 365, log_days: 400 })
     expect((await get(t.admin, '/settings/retention')).body.version).toBe(1)
 

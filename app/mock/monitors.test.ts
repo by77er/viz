@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { createMockApi } from './handler'
+import { fmtG } from './render'
 
 /**
  * The mock's monitors API against the ruler's own description of it (ruler/openapi.json): every
  * answer the mock gives in these tests is validated against the operation's response schema for
- * its status, by a small validator of the JSON Schema the file uses (type, enum, required,
+ * its status, by a small validator of the JSON Schema the file uses (type, const, enum, required,
  * properties, items, additionalProperties, oneOf, $ref). The real ruler is not run here; this
  * is the contract the mock is held to instead (README, "Monitors": the real ruler was not
  * compared).
@@ -35,6 +36,7 @@ export function validateSchema(schema: Schema, v: unknown, path = '$'): string[]
     const t = typeOf(v)
     if (!types.includes(t) && !(t === 'integer' && types.includes('number'))) return [`${path}: ${t} is not ${types.join('|')}`]
   }
+  if ('const' in s && s.const !== v) out.push(`${path}: ${JSON.stringify(v)} is not ${JSON.stringify(s.const)}`)
   if (Array.isArray(s.enum) && !(s.enum as unknown[]).includes(v)) out.push(`${path}: ${JSON.stringify(v)} is not one of ${JSON.stringify(s.enum)}`)
   if (typeOf(v) === 'object') {
     const o = v as Record<string, unknown>
@@ -204,5 +206,28 @@ describe('the mock\'s monitors API, against ruler/openapi.json', () => {
     expect(validateSchema(schema, noState)).toEqual(['$: state is required'])
     expect(validateSchema(schema, { ...mon, state: 'broken' })).toHaveLength(1)
     expect(validateSchema(schema, { ...mon, firingSince: 'soon' })).toHaveLength(1)
+  })
+})
+
+describe('the mock\'s Prometheus rules read (GET /api/v1/rules), as the ruler serves it', () => {
+  it('conforms to ruler/openapi.json, filters by group and name, and carries each alert\'s annotations rendered with the ruler\'s template functions', () => {
+    const m = mock()
+    const mon = m.call('GET', '/api/v1/monitors?filter=all').body.monitors.find((x: { name: string }) => x.name === 'Checkout 5xx ratio')
+    const q = new URLSearchParams([['type', 'alert'], ['rule_group[]', mon.group], ['rule_name[]', mon.name]])
+    const r = m.call('GET', `/api/v1/rules?${q}`)
+    expect(r.status).toBe(200)
+    const rules = r.body.data.groups.flatMap((g: { rules: unknown[] }) => g.rules)
+    expect(rules.map((x: { name: string }) => x.name)).toEqual(['Checkout 5xx ratio'])
+    const alert = rules[0].alerts[0]
+    expect(alert.labels).toEqual(mon.alerts[0].labels)
+    // The ruler's humanizePercentage is Go's %.4g of the value times 100 ("4.123%"), not the app's figure ("4.1%").
+    expect(alert.annotations.summary).toBe(`Checkout is failing ${fmtG(Number(alert.value) * 100, 4)}% of requests`)
+    expect(alert.annotations.summary).toMatch(/^Checkout is failing \d+(\.\d+)?% of requests$/)
+    expect(alert.annotations.description).toBe(mon.description)
+    expect(m.call('GET', '/api/v1/rules?type=record').body.data.groups).toEqual([])
+    // Without a key: 401 in Prometheus' error envelope, as ruler/src/http.ts errorResponse answers its Prometheus routes.
+    // (ruler/openapi.json documents the monitors API's Error body for this 401: the ruler's code and its description differ; not checked against the file.)
+    const anon = m.api.handle('GET', '/api/v1/rules', '', {})
+    expect([anon.status, (anon.body as { status?: string }).status, (anon.body as { errorType?: string }).errorType]).toEqual([401, 'error', 'unauthorized'])
   })
 })

@@ -3164,7 +3164,8 @@ merges, closed-day level-2 merges, 8 inputs and 16 MB a step, the step deadline)
 keys (`L{level}-{span}-{inputs16}-{hash8}`), D30's inputs record, one `replace`, and nothing ever
 deleted by a step. A unit of the policy is one file; nothing pairs the trace tables (a fragment
 names hours, never files). `spans` files stay hour-pure: an open hour's bucket is the file's hour,
-a closed day's spans become one level-2 file per hour, and an output's key is under its hour and
+a closed day's spans become level-2 files of their hour (written as "one level-2 file per hour";
+since D82's rows price, mostly one level-1 file lifted per step, several per hour), and an output's key is under its hour and
 named after it at both levels (`hour=HH/L2-hHH-…`). The engine merges them (`engine/storage`
 `merge_signal_files`, engine/wasm ABI 4 `mergeSignalFiles`): `spans` rows equal on
 `(trace_id, span_id)` and `logs` rows equal on their row key keep the later input's, `trace_index`
@@ -4861,7 +4862,16 @@ with different bytes (then (3) buys nothing and a per-shard room hint would be n
 coordinator with durable decisions appears on the write path for another reason (then real atomic
 commit across shards).
 
-## D78. The web app's first release lists Explore, Help and Settings; dashboards and monitors are built, served and unlisted until their re-review passes
+## D78. The web app's first release lists Explore, Help and Settings; dashboards and monitors are built, served and unlisted until their re-review passes (listed 2026-12-05)
+
+**Rewritten 2026-12-05, as its "would change if" asked: dashboards and monitors are listed.** The
+fifth design re-review (`design-system/reviews/app-v9/rereview-r5.md`) approved monitors and
+approved dashboards with changes on one major, D-M4 ("listed in the navigation once its fix is
+agreed and made, no further review needed"); D-M4 is fixed (D80's amended colour-map row). The pull
+request that lists them adds `'dashboards', 'monitors'` to `RELEASED_VIEWS`, and nothing in the
+gateway, `serve.json`, `_headers` or the document's headers changes, so the serving fingerprint the
+stage vouched for holds (recomputed on that branch: `90565874…`). The rest of this entry is the
+decision as it was made on 2026-11-28.
 
 **Decision** (2026-11-28, the owner's: "Merge the UI with Explore, Help and Settings live at
 viz.bitcru.sh today, the speed misses recorded as known issues; dashboards and monitors stay hidden
@@ -4933,7 +4943,11 @@ between real alternatives; the text is theirs, unchanged in substance.
 ## D80. The dashboards and monitors views' choices (built and unlisted, D78)
 
 Entered 2026-11-28 from `app/README.md`, as D79. They hold for the views as served unlisted, and are
-re-examined in their re-review.
+re-examined in their re-review. **Amended 2026-12-05** by the row on the dashboard's colour map
+(the last row of "Dashboards, read-only"), after the fourth and fifth design re-reviews
+(`design-system/reviews/app-v9/rereview-r4.md`, D-M3; `rereview-r5.md`, D-M4); D86 and D87 are the
+two other choices of those rounds. With the fifth re-review (dashboards approved with changes,
+monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 
 **Dashboards, read-only.**
 
@@ -4946,6 +4960,7 @@ re-examined in their re-review.
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -4956,6 +4971,480 @@ re-examined in their re-review.
 | The controls follow `whoami`'s scopes; the API's 403 also disables them | Always enabled, the API refuses | The task: say why before the press; never send a write the key cannot make | Scopes can change under a session often |
 | The undo is offered by the API's `undoUntil` on an estimated API clock | A local 60 s timer | The window is the API's; a constant would drift from it | The API answers with the time left |
 | No optimistic change: the write's answer is shown, then the monitor is re-read; older reads are dropped | Optimistic update; TanStack Query's cache | A write someone else will see is said only when the API has said it; one mechanism for superseded reads that the tests can break | Writes become slow enough to need an optimistic state |
+
+## D81. Trace by ID reads by membership: every `spans` and `trace_index` row group's `trace_id` bloom filter is named in its fragment (`bf`) and fetched alone before the group; span calls hold only the spans inside the found traces' pieces; the row caps are checked before a fetch on the rows certain to be held; a search's `trace_index` that does not fit at once is read in waves
+
+(2026-11-28. Answers spike S10's findings, `spikes/s10-signals-trial/README.md` "The margin", "Where
+the read path stops" and "What it means" (D62), measured on Cloudflare: at about 690,000 spans in
+an hour every trace query was refused, trace by ID included, and logs sent together but far apart
+in time refused each other's queries. It builds items 1 and 4 of D62's "Follow-up design" and part
+of item 3; item 2, searches paging `trace_index` in waves, was added on 2026-12-04 (5., ABI 10).
+The contract changed first, in its own commits: `contracts/TRACES.md` "Index fragments" (`bf`) and
+the `trace_index` bloom filter, `contracts/engine.ts` (`tqProbe`, `SignalFilePlan.bloom`,
+`.skipped`, `.certain`, `SignalBudget.ranges`; ABI 9 of `engine/wasm-query`), then the extent
+session (`tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`; ABI 10).)
+
+**Decision.**
+
+1. **Every `spans` and `trace_index` row group names its `trace_id` bloom filter in the index
+   fragment**: `"bf":[offset,length]`, added within version 1 (readers ignore unknown fields,
+   COMPATIBILITY.md §3.2). `spans` already wrote a Parquet split-block bloom filter on `trace_id`
+   per row group (1%, folded to the group's distinct ids) and nothing read it; `trace_index` now
+   writes one too. The writer places a group's filter right after its column chunks (Parquet's
+   default), so the fragment's `off`, `len` and `foot` keep their meaning and an older reader
+   never needs the bytes. Flush and compaction write it with the same writers
+   (`engine/storage` `SpansFileWriter`, `IndexFileWriter`), so a compaction output has it as
+   soon as its engine module is of this release; no ordering changes, nothing for `compact/` to do.
+2. **Trace by ID reads by membership.** For each table: the fragments choose the row groups by
+   time (and, for `trace_index`, by the id's range), as before; the chosen groups' filters are
+   fetched, one range each, through the leaf pool; the engine (`tqProbe`) drops the groups whose
+   filter says the id is not there; only the rest are fetched with the footer. A group whose
+   fragment names no filter (every file written before D81), whose filter was not handed over or
+   does not parse, is kept: a filter only saves reads. The filters' bytes count against
+   `maxFetchBytes` and their files against `maxFiles`, and are refused before they are fetched.
+3. **Search and whole-trace metrics hold only the spans inside the found traces' pieces.** The
+   `ranges` `tqExtent` gives (D62, ABI 8: every span of a found trace that starts inside the bound
+   starts inside one of them) are handed to the span call too (`SignalBudget.ranges`): a span that
+   starts outside every range is passed over before it is decoded, as a span outside the bound is.
+   No found trace loses a span, and a trace that was not found cannot be made found by losing some
+   (its extent only shrinks), so the answer is the same; what changes is that the other traces'
+   spans in the same flush row groups are no longer held and counted against `maxSpans`.
+4. **The row caps are checked before a fetch on the rows certain to be held**, not on every row of
+   the row groups chosen (`SignalFilePlan.certain`): for spans, the rows of the groups whose span
+   starts lie wholly inside the call's range (and inside one range); for logs, the rows of the
+   groups wholly inside a selector's range whose every stream (from the fragment's stream list)
+   that selector admits. Both are lower bounds of what the engine counts (it counts every copy it
+   holds, before de-duplication), so the pre-check refuses only what the engine would refuse; the
+   engine counts the rest exactly. The fetch stays bounded by `maxFetchBytes` and the memory by
+   `maxDecodedBytes`.
+5. **A search's (or whole-trace metrics query's) `trace_index` is read in waves when it does not
+   fit at once** (added 2026-12-04; D62 follow-up 2). The extent passes (D62 r2: 1, the window's
+   traces and the ids after it; 2, the traces that straddle the window; 3, the found traces' hull,
+   hours and ranges) are set operations over pieces, so the engine keeps them as a session between
+   calls (`tqExtentNew`, `tqExtentAdd(pass, files)`, `tqExtentEnd`; ABI 10) and the query Worker
+   hands each pass the row groups its own time range needs, planned from the fragments (pass 1 the
+   pieces that end at or after the window's start, pass 2 those that end before it and only when
+   an id waits after the window, pass 3 the bound's and only when a trace was found), in waves of
+   at most `maxFetchBytes` with the tail and `maxFiles`, each fetched, handed over and let go
+   before the next. The `trace_index` files are no longer held while the spans are fetched (read
+   at once too), so the span round is bounded by `maxFetchBytes` with the tail alone. Bounded
+   before anything is fetched: every pass's bytes and files together against `maxQueryFetchBytes`
+   (512 MiB) and `maxQueryFiles` (20,000), as a split query's are; one file's chosen row groups
+   must fit a wave on their own (else 422 `max_fetch_bytes`). The session holds what the passes
+   hold (ids, ranges) under `maxDecodedBytes`, reserved from the isolate's budget for its life.
+   The answer is `tqExtent`'s over every file at once, whatever the order or the cut into waves
+   (the engine's tests compare them over generated data; the query tests over every search and
+   metrics case of the fixtures, a file a wave). Trace by ID is not read in waves. A file larger
+   than a wave is handed over a few row groups at a time, each with its footer: a `trace_index`
+   plan names its chosen groups' and its footer's byte ranges (`SignalFilePlan.groups`, `.foot`),
+   because a compacted `trace_index` file is sorted by trace id, so every group of it overlaps any
+   window and the whole file is chosen (S17: 16.7 MB files beside a 16 MiB budget).
+6. **Trace by ID answers protobuf when asked** (`Accept: application/protobuf`; added 2026-12-04
+   after S17's Grafana run): Grafana 12.3's Tempo data source asks `/api/v2/traces/<id>`, then
+   `/api/traces/<id>`, this way and cannot read JSON there. The engine's OTLP JSON is encoded by
+   the query Worker: v1 a message whose field 1 repeats OTLP `ResourceSpans` (the bytes of OTLP's
+   `TracesData`), v2 that message in field 1 (clean-room, `query/CLEANROOM.md`; read back by edge's
+   OTLP decoder in the tests, rendered by Grafana on S17).
+
+7. **The span round is read in waves too** (added 2026-12-05, answering S17 and the review of
+   D81; ABI 11). When the span files of the found traces' pieces do not fit `maxFetchBytes` with
+   the tail (or `maxFiles`) at once, the engine keeps a span session (`tqSpansNew` with the search
+   or metrics request, `tqSpansAdd(files)` a wave at a time, `tqSpansEnd(tails)`): it holds the
+   spans that are part of the data, de-duplicated as they come in the at-once call's precedence
+   (files in order, the tail last), so the answer is the at-once call's whatever the cut; a `spans`
+   plan now names its row groups and footer (`groups`, `foot`) so a compacted file goes over a few
+   groups at a time. The session's spans stay under `maxSpans` and `maxDecodedBytes`; every wave
+   together is bounded by `maxQueryFetchBytes` and `maxQueryFiles` before anything is fetched.
+   Chosen over **compaction cutting `spans` row groups by time** (the alternative the coordinator
+   named): that would make the found traces' pieces prune most of a compacted file, but it changes
+   the write side (D68's merge order and its row groups, owned by the D82 work), it does not help
+   flush units or a window whose traces' pieces still span many groups, and a file written before
+   it would still need waves. Waves change nothing stored. **Would change if** waves at volume cost
+   too much time (S17 below: 5.5–7.5 s for 88–97 MB read): then compaction by time as well, so
+   fewer bytes are read, not only fewer at once.
+8. **Sessions between waves are safe in a shared isolate** (review of D81 M-1, M-2; rewritten
+   after the round-2 review, N-1 to N-5, replacing the earlier text of this item). Every
+   reservation and every engine session belongs to its request's **lease**, which ends when the
+   request ends (it answered, timed out, or the client went away: the request's abort signal, which
+   needs the compatibility flag `enable_request_signal`) and
+   at the latest one second after its deadline. Ending it lets the bytes go and frees the
+   sessions; a handler that resumes after that stops at its next check. Clean-up in the handler's
+   `finally` alone was not enough: a request that ends first leaves its handler's `await` pending,
+   and the `finally` never runs (r2 N-1: one cancelled search then blocked every engine reset and
+   kept its bytes for the isolate's life). The coordinator never resets its engine while a *live*
+   request's session is open (`liveSessions()`); a session lost anyway (an instance replaced after
+   an error) is a retryable 503 with `Retry-After: 1` (`SessionLost`), not a 500. At most 64
+   sessions are open in an isolate; a query past it is refused 503 "busy; retry" before it opens
+   one, and the engine and the binding refuse a 65th of a kind (`SessionsFull`, 503) instead of
+   dropping the oldest (r2 N-2). A session reserves from the isolate's 48 MiB what it actually
+   holds, growing with the `peakBytes` each wave reports, not `maxDecodedBytes` up front, and each
+   wave is cut to what is left (`min(maxFetchBytes - tail, budget - held)`); a part larger than
+   that room is cut again at it, a few row groups with the footer (r2 N-3). Beside other queries,
+   a reservation that does not fit is **refused at once** with a retryable 503 "the query service
+   is busy; retry" (it does not wait; r2 N-5), and the 503 can come after waves were fetched, so the
+   retry repeats the query. A query alone fits whenever `maxDecodedBytes + maxFetchBytes` is at
+   most the budget (the defaults, 32 + 16 MiB, are exactly that): the room is then never less than
+   `maxFetchBytes - tail`. With a larger sum it fits unless one row group with its footer does not
+   fit beside what its session holds; that is refused 422 "query exceeded the isolate's memory: the
+   engine holds … bytes for it between waves" (r2 N-3, N-5). The sum is not refused up front:
+   that would refuse the `maxDecodedBytes` 48 MiB tenant that M-2 showed answering in waves. Limits
+   that can never be served on the span and log paths (`maxFetchBytes` or `maxDecodedBytes` alone
+   above the 48 MiB budget) are refused there, 422 naming the limit, never a 503 that retrying
+   cannot fix; PromQL, which splits a larger read across leaves, is not refused for them (r2 N-3).
+   Would change if: a query in many waves keeps losing the reservation race to smaller ones
+   under steady load (then queue reservations, oldest first); or the leaf's gathering sessions,
+   which keep their own gate, are shown to outlive a cancelled request too (not probed).
+9. **Fewer, coalesced bloom reads, counted** (review of D81 m-3, m-4). The engine joins a file's
+   filter ranges less than the gap apart (ABI 11); past 120 range reads a table (twenty round
+   trips of six) the Worker joins the closest ranges until there are 120, and only if they cannot
+   be joined (more files than reads) or the joined bytes do not fit is the table left unprobed and
+   its groups read as planned (`X-Viz-Bloom-Unprobed`). (A cap of 60 without joining left one
+   compacted `spans` file of S17's volume unprobed and refused trace by ID; measured 2026-12-05.)
+   The waves' pre-fetch total counts every hand-over's footer again (a split file re-reads it), and
+   the running total is checked as waves go. The filter `trace_index` now carries costs every
+   search that reads a flush unit's `trace_index` about 6 % more bytes (16 KiB on about 283 KB at
+   S10's bytes, once a pass): accepted, the price of trace by ID by membership.
+10. **Tag names, and tag values without a filter, hold a set id a span, not the span** (ABI 12;
+   S17 found them refused at `max_decoded_bytes` over 17,280 rich spans since ABI 8 charged the
+   records they held). Each span is reduced to its set of names (or its values of the tag) as it is
+   read, each distinct set kept once; the latest copy of a span still decides (a key and a set id
+   a span). Same answers (tested against the spans kept and against a filter that keeps every
+   span). Tag values with a filter still hold the spans: the filter is matched against whole
+   traces (structure, trace intrinsics), so lifting it would need the span waves' session with a
+   per-trace reduction; not built, recorded.
+
+**Alternatives considered (numbers: S10's 69 bytes of `spans` and 27 of `trace_index` per span,
+flush units of about 10,500 spans, about 66 an hour at 700,000 spans an hour; "measured here" is
+`engine/wasm-query` `d81_measure_trace_by_id_over_an_hour_of_units`, native release build, 66 such
+units of synthetic single-span traces at 24 B of `spans` and 36 B of `trace_index` per span).**
+
+| Alternative | What it costs | Why not (now) |
+|---|---|---|
+| A membership filter per file **in the fragment** (in the ledger) | 16 KiB of bitset per unit (base64 about 22 KB) per table: about 1.4 MB of fragment per hour per table in every ledger plan answer at 700,000 spans an hour, 35 MB a day | The ledger's plan answers and partition index objects would carry tens of MB per query; a range read of 16 KiB from R2 costs one round trip (AGENTS.md) |
+| Read each candidate file's **footer** (it locates the filters) and then its filters | One more round of range reads (footers of 3 to 30 KB per file) | `bf` locates the filter without the footer; the footer is fetched only with a group that may hold the id |
+| **`spans` sorted (or clustered) by trace id** | A file-format change of `spans` (sort order and row groups) in flush and compaction | Search prunes by service, name and time (research 04 §6.2: measured far better for search); the filters give trace by ID what clustering would, at 1.5 bytes a span |
+| A **per-trace offset index** in `trace_index` (the row group of each piece) | A new column, kept true through compaction of both tables, which are compacted independently (D68) | Fragments name hours, logical references that survive compaction; an offset would not |
+| **Smaller `trace_index` row groups** so that `min_tid`/`max_tid` prune | Every file read still costs its footer (3 to 30 KB), and a compacted day file would have hundreds of groups in its footer | Pruning per file by a 16 KiB filter, without the footer, is cheaper for flush units; small groups help compacted files and stay open (would change if) |
+| **Split search over leaves** (`maxFetchBytes` per leaf) | Leaf protocol, partial extents by trace-id range | A flush unit's `trace_index` row group spans the whole id range, so every leaf would read every file of the bound; waves read each once a pass in one place. Built later if waves do not suffice (would change if); it does not help trace by ID |
+| Waves **without** the engine keeping a session: the passes' sets (found ids, ids after the window) carried through the Worker between calls | No ABI for state, but 16 bytes an id copied in and out of WASM per wave, up to 520,000 ids after a past window | The session keeps them where they are already charged; a handle is tied to its instance, and an error or `tqExtentFree` ends it |
+| One pass over the bound in waves, holding every trace's extent | One read of each byte | The extents of every trace of the window plus 4 h were what refused one-minute searches before (D62 r2 R2-M3a); the passes hold ids only |
+| Raise `maxFetchBytes` | An isolate holds the files it fetched (128 MB) | Moves the ceiling by the factor raised; the filters move it by about 12 (measured here) |
+
+**Why.** Measured here (alternated three times, without and with the filters, the same ids):
+trace by ID over one hour of 66 units (693,000 spans) fetched **41.7 MB without the filters**
+(every `trace_index` file whole, every `spans` file of the hour) and **2.8 to 3.4 MB with them**
+(2.16 MB of filters, 16,401 bytes per unit and table, then one or two units' row groups); the
+engine's own time 3.6 to 3.9 s without, 55 to 106 ms with (native, not WASM). Every answer was the
+same. At S10's bytes the filters are about 1.5 bytes per trace per table (16 KiB for 10,500 ids),
+so `maxFetchBytes` (16 MiB) bounds, modelled:
+- **trace by ID with a hint**: the filters of `trace_index` over the hint and both margins (4 h
+  and the hint) plus those of `spans` in the trace's hours, plus its groups: about 1.1 MB per hour
+  of `trace_index` units at 700,000 single-span traces an hour, so about **12 to 14 hours of units,
+  i.e. a hinted lookup at up to about 2 M spans an hour** (S10 refused at 690,000 in five minutes);
+  a trace of 12 spans divides the `trace_index` part by 12;
+- **trace by ID without a hint**: every `trace_index` file the tenant holds, by one filter each
+  (flush units) or by the one row group whose id range holds the id (compacted, sorted files,
+  whose 2 MiB groups have filters of about 64 to 128 KiB): about **14 hours of uncompacted units
+  at 700,000 spans an hour**, more once compaction merges them. Newest-first waves are not built.
+- **search** (5., measured here: `engine/wasm-query` `d81_measure_search_extent_in_waves`, native
+  release build, 267 units of single-span traces at 700,000 an hour, 4 h, 36.3 bytes of
+  `trace_index` a span; bytes exact, the same in WASM): a one-minute search whose window **ends
+  now** has 51.5 MB of `trace_index` in its bound (refused at once, over 16 MiB); in waves it reads
+  0.76 MB for pass 1 (one wave), runs no pass 2 and 51.5 MB for pass 3 (4 waves), finds 11,684
+  traces, holds at most 1.0 MB in the session, and takes 0.7 s of engine time (1.1 s at once,
+  where it would have been refused). A window **30 minutes ago** reads 13.3 MB, 51.1 MB and 64.1 MB
+  in passes 1, 2 and 3 (9 waves, 128 MB in all) and holds 23.2 MB, mostly the 350,194 ids after
+  the window, in 1.5 s; one **2 hours ago** is refused by `maxDecodedBytes` (434,778 ids after the
+  window when it stopped, 28.6 MB), as it is at once. So at single-span volume a search is
+  answered for windows that end within about 40 minutes of the newest data (D62 r3-m3: 32 MiB of
+  ids at 64 bytes, about 520,000 traces after the window), up to 512 MiB of `trace_index` over its
+  passes (about 14 hours of bound at 700,000 an hour when the window ends now); `maxSpans`
+  (18,000) then bounds the window itself to about **90 seconds of single-span traffic** at
+  700,000 spans an hour, or the traces whose spans total 18,000 at 12 a trace. Its spans are held
+  only inside the found traces' pieces (3.), so a short window over busy hours is not refused by
+  `maxSpans` for its row groups' other traces. These are the extent's ceilings; the span files the found traces'
+  pieces lie in must then fit `maxFetchBytes` with the tail, and on Cloudflare, with compacted
+  `spans` files, they did not (S17, below).
+- **logs**: blocks of one stream sent together and far apart in time no longer refuse each
+  other's queries before a fetch; a query whose window holds more than `maxLogRows` rows is still
+  refused, by the engine.
+
+**Measured on Cloudflare (S17, `spikes/s17-signals-volume/README.md`, 2026-12-04, 877,400
+single-span traces sent in five minutes, compacted as they arrived).** Trace by ID, with and without
+a hint: 200 in 0.54–1.3 s, 431,538 bytes of filters ruling out 89 row groups, 1.89 MB read (S10:
+refused at 18 MB). A 2 s or 10 s search: the bound's `trace_index` read in 5 waves (62.2 MB over the
+passes; a compacted file is read whole each pass), then **refused by the span round**: the found
+traces' pieces touch 22.5 to 29.7 MB of compacted `spans` files (row groups cut by service, so few
+prune by time); with `maxFetchBytes` raised to 32 MiB for the stage tenant both answered (6.6–9.8 s,
+WASM 75 MB). Logs: block C answered beside block D (S10: refused before a fetch). Grafana 12.3: trace
+by ID (after 6.), search, metrics and Loki render as the gateway answers.
+
+**Rerun on Cloudflare at the default limits (S17's second run, 2026-12-05 04:22–04:59, 828,200
+single-span traces in five minutes; after 7. to 10.).** The 2 s and 10 s searches answer **200** in
+5.2–9.5 s: `trace_index` in 6 waves and the span files in 2 waves (88–100 MB read, 50.8–69.9 MiB of
+WASM), the same 20 traces and the same counts as read at once under a raised `maxFetchBytes` (the
+review's m-2, compared on Cloudflare). Trace by ID 200 in 0.34–1.3 s (71 row groups ruled out, 1.83 MB
+read) once bloom reads were joined past the cap (9.; with a bare cap of 60 it was refused). Tempo tags
+and tag values over block A: 200 (10.). Still refused: the last hour (`max_decoded_bytes`, the window's
+traces) and span-local `rate()` over 10 s (17.7 MB of span files at once). US$0.017 for the window.
+
+**What is not built, and is next.** (e) ~~The span round in waves~~: built (7.). Span-local
+TraceQL metrics (`rate()` without a whole-trace plan) are still read at once: `rate()` over 10 s at
+S17's volume is refused by `max_fetch_bytes` (17.5 MB of span files; measured on Cloudflare
+2026-12-05); the same session would serve them. (f) Tag values with a filter over rich spans (10.). (a) Searches over a window far in the past at single-span
+volume: the ids after the window bind (above); a pass 1 that keeps only the after-window ids that
+also have a piece before the window (read pass 2's range first) would hold the straddlers only.
+(b) Newest-first waves for hintless trace by ID (stop at the newest day holding the trace, then
+read its margin). (c) Smaller row groups at flush, so a hit costs a small group. (d) A search
+whose window holds more than `maxSpans` spans is refused: answering it needs split execution or
+an engine that stops at `limit` traces. None of them changes answers.
+
+**Compatibility.** Additive within version 1 of the fragment and of the Parquet files: a reader of
+the previous release ignores `bf` and the new filter (it reads the same row groups and footer as
+before); this release reads files written before D81 as before (no `bf`: nothing is probed).
+So reader and writer may ship in one release, and a rollback across it is safe in both directions
+(UPGRADES.md). The engine ABI is 12 (9: `tqProbe`, a span call's budget carries `ranges`; 10: the
+extent session, a `trace_index` plan's `groups` and `foot`; 11: the span session, a `spans` plan's
+`groups` and `foot`, bloom ranges joined by the gap; 12: tag calls hold sets, not spans): the query
+Worker and its leaves load one module, so they cannot disagree. Waves (5., 7.) change no file and no
+stored state: a session lives in one engine instance for one query and is gone with it. Protobuf for trace by ID (6.) is answered only when asked; JSON is
+unchanged. Shown by tests: the query suites
+pass on fixtures written before D81 (no filter is read; every answer the same) and on fixtures
+written now (filters read and ruling out units; every answer the same with them on and off).
+
+**Searched while the tenant is written (S19, 2026-12-05, measured on Cloudflare,
+`spikes/s19-signals-on/README.md`, question 4).** Two query clients searched the newest seconds (2 s
+ending 1 s ago, 5 s ending 15 s ago) of a tenant written at 22,500–30,800 spans/s: of 2,409 searches,
+1,626 on the tenant with more history were refused `max_query_fetch_bytes` (942 MB to 1.0 GB of
+`trace_index` over the passes for the window ± 2 h, about 15.7 M spans: about 60 bytes a span over
+the passes), and 767 on the other `max_fetch_bytes` (its unflushed span batches overlapping the
+window over 16 MiB: a batch's range starts up to a minute before it is sent, so every recent batch
+overlaps a recent window, and the tail is not read in waves). 11 answered 200, 4 ran out of the 30 s
+re-planning. So D81's search ceiling, stated above for single-span volume over 4 h of history, is
+in practice about 9 M spans in the 4 h around the window (modelled from that measurement), and a
+search of the newest seconds also needs the tenant's unflushed tail under 16 MiB. Accepted as
+stated ceilings for production (D91); nothing here changes the design.
+
+**Would change if.** Searches in waves take too long at volume (5–10 s on S17 for 88–100 MB: then
+compaction cuts `spans` row groups by time too, 7.); Cloudflare shows the waves' re-reads cost too much (a window in the past
+reads its margin before the window twice: then cache a wave's bytes across passes where the isolate
+has room, or plan pass 2 first), or that searches over windows far in the past at single-span
+volume matter (then (a) above, then split execution); Cloudflare shows the filter reads cost too much (a range read each: then
+coalesce a file's filters into one read, or move them into the footer region); hintless lookups
+over long retention are common (newest-first waves, then compacted `trace_index` cut in smaller
+groups); searches at single-span volume matter (waves, then split execution); a tenant's traces
+span many units (the probe then keeps many groups; ranges per trace).
+
+## D82. The write side keeps up with realistic trace ingest: recorded payloads never hold a tenant's room, flush pipelines a stream's segments, waits for the ledger's log and runs a batch's streams at once under one R2 limit, and compaction is priced in CPU before it starts
+
+(Written 2026-11-28, from S10's findings on D63 and D68: `spikes/s10-signals-trial/README.md`, "Ingest",
+"Flush, ledger, compaction, publication", "What it means". Verified on Cloudflare in S18,
+`spikes/s18-signals-write/README.md`. No format, contract or protocol changes: the shard's wire
+answers, the flush message, the ledger's RPCs and every file are as before. Amended 2026-12-05 after
+its adversarial review, `design/reviews/d82-signals-write.md`: items 1 and 4 below replace the earlier
+text, which reclaimed every recorded payload at once, even for a request still refused, and priced
+merges by bytes only; "Since the review" says what else changed. Amended again after S19: "Since
+S19", item 4's logs rows price, and the floor's lead and "Would change if".)
+
+**The profile first** (`flush/test/profile.prof.ts`, `npm run profile` in `flush/`; "here" is local
+workerd, "modelled" is the same code with S10's measured Cloudflare latencies put in front of each
+call: R2 PUT 335 ms, a ledger RPC 32 ms, `addUnit` 47 ms). One consumer batch of 3 streams × 4
+segments of about 4 MiB of spans, as main had it: **604–623 ms a segment, 6.4–6.6 MiB/s per
+invocation** (logs 588–604 ms, 6.6–6.8 MiB/s; three runs, alternating with the change). Per segment, serially: read 40 ms, encode 40–63 ms (CPU), the PUTs 363 ms
+(two files, in parallel), `addUnit` 52, `loggedWatermarks` 35, `recorded` 35. R2 is 60% of it and the
+runs of a batch went one after another, so a batch's wall time was the sum. Every run ended
+`awaiting_log` (the ledger logs about 0.2–1 s after a commit), so its last segment reached the
+shard's `recorded` only on a retry 5 s or more later. But that is not what refused S10's tenant:
+**the shard counted recorded payloads, kept 30 s for in-flight queries (`retainRecordedMs`),
+against the tenant's 64 MiB**. At 4.5 MB/s per shard (S10's paced shape) 30 s of retention alone
+is 135 MB; however fast flush was, a shard could sustain at most 64 MiB / 30 s ≈ 2.2 MiB/s per
+tenant, about 10,000 spans/s for a tenant on two span shards. S10's "refused everything for about
+33 s" is that window. Compaction (measured here, WASM in workerd, the same profile): spans 204–264,
+trace_index 105–112, logs 62–83 ms of CPU per MiB of input; S10's worst logs merge on Cloudflare was
+10.2 s, at most 16 MiB in, so at least 640 ms/MiB there; runs of 8 merges took 21–28 s and one was
+killed at 32 s.
+
+**Decision.**
+1. **Shard.** A recorded payload is kept for queries only while nobody needs the room: an append or
+   a `reserve` that would be refused for room first prices a reclaim from the in-memory
+   `retainedBytes` and, only if giving up recorded payloads would admit it, discards them,
+   synchronously: the requester's own oldest first, then other tenants' oldest first (by
+   `recorded_at`), only as far as admits the request, never a segment recorded less than
+   `reclaimMinAgeMs` (5 s; its cost measured and the length decided below, "The floor's length") ago. A request still refused gives up nothing (an append, also when refused later for its series); a probe (`reserve` with
+   `hold: false`) never discards. Unrecorded rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
+   after the alarm's discard (the fence moves in the same transaction). The shard keeps the count
+   (`retainedBytes`) and rebuilds it from SQLite on start; `stats().reclaimedBytes` counts what was
+   given up early. A tenant refused for its cap whose own reclaim leaves it refused for the shard's
+   budget goes on to the shard's reclaim (added 2026-12-04: before, other tenants' recorded payloads
+   could still hold its room). A reclaim that discarded re-arms the alarm. A reclaim discards
+   only what the ledger already logged and stores nothing, so D77's rule holds: a 429 stores nothing
+   of the request; a `reserve` refused after a reclaim holds no room; the room a reclaim frees for a
+   grant is the grant's until it is appended or released, and the grant counts as load as before; a
+   refusal for load gives up nothing (the load check comes first). Tests: `shard/test/reclaim.test.ts`
+   ("reclaim and reservations") and `edge/test/atomic.test.ts` ("D77 with D82").
+2. **Flush, a run.** Up to `PIPELINE_DEPTH` (2) segments are read, encoded and written at once;
+   each is admitted only after every one before it, as before. After its last unit a run polls
+   `loggedWatermarks` every 250 ms for up to `logWaitMs` (the consumer: 3 s; direct callers: 0) and
+   tells the shard `recorded` in the same run.
+3. **Flush, a batch.** The consumer runs up to `MAX_CONCURRENT_RUNS` (3) streams at once, and every
+   R2 request of the invocation goes through one `Limiter` of six (AGENTS.md: six connections an
+   invocation).
+4. **Compaction.** A merge is priced before it starts (`modelledCpuMs`: the larger of
+   `CPU_MS_PER_MIB` × input MiB, metric 200, spans 700, trace_index 350, logs 700, and, since the
+   review, `CPU_MS_PER_KROW` × thousands of input rows, spans 65, trace_index 12, logs 25 since S19,
+   plus 100 ms a step);
+   a merge is charged to the budget as it starts, whatever it then answers; its inputs are chosen to fit
+   `maxStepCpuMs` (8 s) as well as the byte budget; `compactTenant` never starts a merge whose price
+   is more than what is left of `cpuBudgetMs` (status `budget`, `more`: the follow-up message does
+   it); a maintenance batch shares one budget, `MAINT_CPU_BUDGET_MS` (15 s), among its tenants. The
+   step itself is unchanged: stateless, idempotent, resumable by re-planning (D30).
+
+**Alternatives.** (a) Lower `retainRecordedMs` (to 5 s, say): a ceiling of 64 MiB / 5 s per shard,
+but in-flight queries refused more often at every load, not only under pressure. (b) Raise
+`tenantMaxBytes` (to 256 MiB): moves the ceiling (8.5 MiB/s per shard with 30 s retention), and makes
+the unflushed tail that every query reads up to four times larger (D54, D62). (c) Count only
+unrecorded bytes and never discard early: storage per shard unbounded by the cap (rate × 30 s). (d)
+Larger seals for spans (16 MiB): a quarter of the PUTs and units, but each `spans` file four times
+larger for the read side that reads flush units whole (D62; a builder is changing that now), and
+four times the encode memory. (e) Batch the ledger admission (`addUnits`): `addUnit` is 52 of 623 ms
+per segment (8%), overlapped by the pipeline anyway; a contract change for nothing measurable. (f)
+Fan the PUTs out to Durable Objects beyond six: a batch of three runs keeps six busy (peak 6 in the
+profile), and 3 × 2 segments of 4 MiB is the memory a run can afford; not needed at these rates.
+(g) Call the ledger's `drain()` from flush instead of polling: `drain` is the operator surface
+("not called on the data path", `contracts/ledger.ts`); polling needs no contract change, and the
+drain runs 200 ms after a commit by itself. (h) Raise `limits.cpu_ms` for viz-ingest: the same script
+serves edge's public `fetch`, whose hostile bodies D71 bounds by memory, not CPU (S10: up to 3.4 s);
+a higher limit for maintenance would lift it there too. (i) Measure each merge's CPU: a Worker cannot
+(its clock stands still while code runs), so a model it is, as D51 for the ruler. (j) Move merges to
+a Container: the right answer above the Worker budget (D68), not needed for these sizes.
+
+**Why.** (1) removes the bound that refused S10's tenant without making queries pay when there is
+room, and keeps storage bounded by the caps; (a), (b), (c) each give up one of those. (2) and (3)
+take the I/O off the critical path: modelled, the same batch flushes in 191–233 ms a segment
+(17.2–20.9 MiB/s, 2.6–3.2×) for spans and 163–206 ms (19.5–24.6 MiB/s, 2.9–3.7×) for logs, and every
+stream is recorded through its last segment in the same invocation (main: none). Measured here
+without the latencies (local R2 and objects are fast and the work is CPU), the change is no faster:
+82–89 ms a segment before, 96–100 after (logs 68–70, 84–88), the difference being the wait for the
+log inside the invocation; what it buys there is the same: every stream recorded in the run. (4) prices each step before it runs, which is all a
+Worker can do, and over-prices on purpose: the figures are the larger of 2.5 × this machine (S10's
+warm factor for edge's decode) and S10's worst merge.
+
+**Measured on Cloudflare before the floor** (S18's first run, 2026-11-28, at `b34ca10`: before
+`reclaimMinAgeMs` and the priced reclaim; the code being merged measures lower, below), tenant `s18-load`, S10's driver and load Worker, one
+client Durable Object each, every span new): S10's run-1 shape **47 of 48 trace requests accepted, 2 of
+50 attempts 429** (S10: 33 of 48, 132 of 165; S15 on main with D77, today: 33 of 48, 138 of 171), the
+one not accepted a 502 "ingest did not answer" that the driver does not retry; logs and Loki 48 of 48
+with no 429. The paced shape: **60 of 60, no 429** (S10: 50 of 60, 99 of 149 attempts 429). Sustained,
+4 clients × 40 closed loop: **160 of 160, no 429, 1,312,000 spans in 55.5 s: 23,600 spans/s**, limited by
+the clients (ack p50 1.09 s). 8 clients × 30: **240 of 240 accepted, 5 of 245 attempts 429, 1,968,000
+spans in 68.2 s: 28,800 spans/s** for one tenant on two span shards, about where its buffer starts to
+refuse (both before the floor; S18's second run, with it, had 59 of 359 attempts 429 at about
+23,000 spans/s, and its third measured the floor against none, below). Flush invocations (tail): wall p50 2.8 s, max 4.9 s (S10: up to 16.6 s), CPU max 2.1 s.
+Maintenance: no invocation killed, CPU max 15.7 s (S10: 28.4 s and a kill at 32 s); actual CPU was
+0.45–0.59 of the modelled for most merging invocations, up to 1.05 for a few (re-read in the review),
+so the model was not generous. These figures were taken at `b34ca10`, before the reclaim changed on
+2026-12-04 and before the review's fixes; S18 ran one tenant and no query. The flush queue's lag, per minute: 2.8–6.3 s (analytics; S10: 7–58 s), no retries. The
+queue invocations' isolate memory reached 149.6 MB (analytics, as reported; S10 saw 158.1 MiB in a
+maintenance run), unexplained, as in S10. Cost: US$0.068 at list prices (worst case stated: US$1.10).
+
+**Cost.** A query that planned before a reclaim re-plans (`stale_watermark`), only when a tenant is at
+its cap. Up to `PIPELINE_DEPTH` segments' objects may exist unadmitted after a crash (the orphan sweep
+keeps them as pending units, the retry adopts them). A flush run holds up to two segments (about
+4 MiB each) and their files, three runs at once: about 30 MiB of JavaScript memory more than before,
+modelled, not measured on Cloudflare. The consumer's invocation lasts up to 3 s longer when the log is
+slow. Compaction's step is smaller for spans and logs, by the CPU cap, against 16 MiB: logs about
+11 MiB in (bytes), spans about 121,000 rows, 8.6 MiB at S18's density (rows, since the review): more
+level-2 files per day, and a closed day's spans mostly lifted one level-1 file per step, an
+hour keeping several level-2 files (the re-check's N-4; whether the lift is worth its CPU is open). Concurrent maintenance runs of one tenant (a flush's message and a
+follow-up's) still do the same merge twice, the second answered `conflict` (D30's rule; seen in S18 as
+duplicate invocations): CPU spent, nothing wrong.
+
+**Since the review (2026-12-05).** Besides items 1 and 4: a maintenance batch deducts the CPU of a
+tenant's run even when the run throws after merging (m-1); a flush run settles its in-flight segment
+writes before it returns or restarts; a run that finds its segment already recorded by a concurrent
+run answers `already_admitted`, not `segment_incomplete` (m-2); the log wait stops after
+`LOG_STALL_MS` (1.5 s) without progress (m-4); the consumer's KV, queue and dead-letter calls share
+the R2 limiter of six, the Durable Object calls do not (m-3: they are not on Cloudflare's list of what
+counts toward the six, a lead not verified here, and a run's shard and ledger calls are one at a time); the Compact RPC starts at most
+15 s of modelled CPU (n-2). **Spec F5** (`spec/README.md`) no longer rests on a fixed 30 s: a reader
+is refused only if its segments were given up, which under write pressure can happen after
+`reclaimMinAgeMs` (5 s); the coordinator re-plans up to three times and answers 503 on the fourth
+refusal. How often that happens under real write pressure is not measured (S18 ran no query).
+**A closed day of spans measured on Cloudflare** (S18's second run, 2026-12-05, the bytes price; spans
+and trace_index only, no logs, so not the whole of the run S10 lost, which merged logs too): open-day
+spans merges used up to 61 ms of CPU per thousand input rows, up to 1.22 times the bytes price
+(invocation max 14.3 s); a closed day's level-2 merges at most 7.4 s an invocation, 0.68 of the price,
+28–32 ms per thousand rows: no invocation killed. The rows price was set from those runs and has
+not itself run on Cloudflare: measured single merges come to 0.43–0.93 of it. A level-1 file larger
+than one step at the rows price (about 120,000 spans) is no longer lifted to level 2 on a closed day;
+only stages hold such files (production does not ingest signals yet).
+
+**Since the re-check (2026-12-05, `reviews/d82-signals-write-r2.md`).** An append gives up recorded
+payloads only once no refusal is left: the room check prices the prefix and `admit` discards it after
+the `n_series` check, an unreadable series window and the series limit (N-2). A `reserve` cannot know
+series, so it may still reclaim for a request whose appends are then refused `series_limit` under
+the grant: inherent, bounded by the floor. A refusal for the tenant's own cap no longer reads other
+tenants' segments (n-1). Other tenants' payloads go only for a tenant over its fair share of a full
+shard, so a tenant whose flush is behind takes others' at once (n-2, written into DESIGN §4.3).
+
+**The floor, measured (S18's third run, 2026-12-05, measured on Cloudflare at `9e37e03`, one tenant,
+two span shards, spans not back-dated, rounds alternated on one warmed stage).** Sustained 4 × 40:
+`reclaimMinAgeMs` 5 s **21,200–25,800 spans/s (mean 23,300), 27 % of attempts 429**; 0 **24,300–27,300
+(mean 26,100), 11 %**; three rounds each, every request accepted. 8 × 30, each side's best shape:
+5 s **24,700–25,200, 55 %**; 0 **27,200–30,500, 44 %**; two rounds each, 0–6 of 240 requests not
+accepted after 8 attempts on either side. So the floor costs about 11–14 % of one tenant's sustained
+spans/s and 1.25–2.5 times the 429s; 2 s (one round per shape) was not measurably better than 5 s.
+Every refusal was on the one of the two shards that took 63 % of the bytes; even with no floor,
+8 × 30 had 42–47 % of attempts 429 where the first run had 2 %, so not all of the difference since
+that run is the floor (the lead named here, the reclaim that gives up only what it needs, was
+disproved by S19: below). The read side of the trade was not run here; S19 ran it (below).
+
+**The floor's length (decided 2026-12-05, from that run; replaces the review's choice of 5 s from a
+model).** Keep `reclaimMinAgeMs` at **5 s**. Alternatives: **0** (the most write throughput, about
+12 % more here, but no bound at all for a reader: any query that planned before a reclaim is refused,
+and spec F5's bound, an attempt shorter than the floor is never refused, is gone); **2 s** (no
+measurable gain over 5 s in this run, and a shorter bound for readers); **longer than 5 s** (more of the tenant's buffer held, more refusals, for readers that the
+re-plan already serves). Why: the write cost is bounded and retried (every request of the sustained
+shape accepted on both sides), the clients see backpressure, not loss, while a refused read under
+write pressure has no floor at all without it; and more span slots per tenant (D82 (d)) buy write throughput without
+giving up readers (modelled: a third slot is about half as much room again). Would change if the query experiment shows reads refused rarely at 0 (then
+shorten it), or a tenant's spans/s at its cap matters more than readers' (then a reader's watermark
+that holds its segments, not a shorter floor).
+
+**Since S19 (2026-12-05, `spikes/s19-signals-on/README.md`, measured on Cloudflare).** (i) *The
+429s at 8 × 30.* A counterfactual on one commit, floor 0, with recorded payloads kept 30 s against
+given up as soon as recorded (`retainRecordedMs` 0, which frees at least what any reclaim could):
+28.8–50.4 % of attempts 429 without retention, 31.6–53.7 % with it. The room is held by the hot
+shard's **unrecorded** bytes (p50 55–58 MiB of 64), which no reclaim can give up, so the lead above
+is disproved. The tenant takes what it took in S18's first run (24,400–36,000 spans/s over eight
+rounds at floor 0, mean 27,600, against 28,800); acknowledgements now take 0.8–1.0 s p50 where they
+took 1.6 s, so the same eight closed-loop clients offer twice the attempts, and the excess is refused
+at once. Not a fault; nothing lost. (ii) *What bounds it* is one stream's flush on the hotter shard
+(about 5.6 MiB/s through it); the duplicate flush runs S19 found are not what bounds it, and D90's
+re-read, which stops their duplicate writes, lowered the ceiling at the 5 s floor, so it ships off. (iii) *The split.* A tenant whose ten senders split 5 : 5 took 15–37 % more spans/s at
+the floor of 5 s than one split 4 : 6 (26,600–30,800 against 22,500–23,100). (iv) *Readers under
+write pressure* (the M-1 experiment, two query clients per round searching the tenant being written,
+2,409 queries): no query was refused for the ledger not catching up; of the 21 that planned, 13
+re-planned (2–11 plan attempts) and 4 ran out of their 30 s re-planning; but almost every search of
+the newest seconds was refused by size before planning (`max_fetch_bytes`, the unflushed tail over
+16 MiB, or `max_query_fetch_bytes`, `trace_index` over the window ± 2 h over 512 MiB). The floor
+could not be judged from the readers' side at these rates (too few planned queries); it stays at 5 s.
+(v) *Logs merges* on an open day (52 invocations) and a closed day (4, level 2): at most 0.40 of the
+bytes price, at most 21.3 ms per thousand rows; none killed. Logs are now priced by rows as well,
+25 ms per thousand rows (item 4), which changes nothing at S19's density and prices only logs denser
+than about 28,000 rows a MiB above their bytes. Spans merges over the same run (1,934 invocations
+sampled): at most 0.82 of their price.
+
+**Would change if.** The read side stops needing the recorded tail for in-flight queries (then discard
+at `recorded`); queries are refused for the ledger not catching up more than rarely (S19: none of
+2,409, but only 21 planned at its write rates: then a longer floor, or a reader's watermark that
+holds its segments); a tenant needs more than about 25,000 spans/s on two span shards (measured with the floor; 29,000 was
+before it) (then more span slots per tenant, or
+16 MiB seals once the read side reads by row group, (d)); merges are measured above their price on
+Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own; logs
+measured on an open and a closed day in S19, at most 0.40 of their price); a Container takes merges (j);
+or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
+the ledger).
 
 ## D83. The key bootstrap hands over is an owner key that signs in to the web app: made with the first key, which is then removed
 
@@ -5123,6 +5612,30 @@ Settings warns such a tenant (above).
 can mint one (then the invariant could relax to the floor rule); people sign in as users rather than
 with keys; or a tenant may hold no admin key on purpose (a read-only deployment).
 
+## D86. A dashboard draws a chart within ten screens of the window when its answer arrives; a chart further away waits, and a chart drawn far off screen is laid out at once
+
+Entered 2026-12-05 from `app/README.md` ("Decisions (fourth review)"), after the fourth design
+re-review's D-B3 (a panel scrolled into view while the dashboard loads stayed an empty box for 200 to
+460 ms) and the fifth's ruling on how its row is measured.
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| A chart within ten screens of the window is drawn in the task its answer arrives (where its panel is, read in that answer's render); a chart further away waits in its reserved place and is drawn when it comes within ten screens, when the page is idle, or in the frame that brings it into view. A chart drawn more than a screen off screen is laid out in its answer's task, so the frame a jump causes only paints. An answer that arrives between a scroll and its frame does not draw a chart that frame will not show | Draw off-screen charts when idle (round 3: a jump during the load found them empty, D-B3); draw each in the frame it enters (measured 250 to 400 ms: a jump to the end brings three or four into view, 20 to 45 ms each at 4x) | Measured here: drawing them as they arrive no longer delays the panels on screen (the round-3 cause, the document's first number format, is made when the page is first idle), and a jump then needs only a frame: `jumpPaint` p75 58 to 110 ms (desktop) and 31 to 69 ms (phone) over the fourth and fifth reviews' sessions, against the round-3 build's 190 to 290 in the same sessions | A dashboard far taller than ten screens; or the chart draws in a few ms; or the row is judged by the posted task after the frame (`jumpGap`) rather than the paint, which the fifth review ruled against |
+
+The row is judged by the chart's paint as Element Timing reports it (`jumpPaint`), the fifth
+review's ruling, valid while every text element of the chart shares one paint time and none
+precedes the jump; `app/e2e/measure-dashboards.cjs` checks that in every run. Whether the system's
+`tools/speed.mjs` adopts a paint-time end point is the system owner's, open.
+
+## D87. The monitors list draws one chart out of sight when it is first idle, so a monitor's chart is the chart code's second run
+
+Entered 2026-12-05 from `app/README.md` ("Decisions (fourth review)"), after the fourth design
+re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, pooled).
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| Once per document, when the monitors list has drawn and the page is idle (at most 2 s later), one chart is drawn out of sight (`visibility: hidden`, inert, hidden from assistive technology) and removed in the same task, with the colour map it kept | Leave the first draw cold; a warm-up in the chart itself (the system's); a smaller warm-up chart (tried: the task fell from about 43 to about 39 ms, the cost being the code's first run) | Measured here: the system chart's first draw in a document costs about a third more than later ones at 4x CPU; with the warm-up, M-B1's row was met (66 and 57 ms against 103 and 80) | The chart warms itself, or its first draw is cheap; or a press that lands in the warm-up matters more than the chart's first paint: **measured in the fifth review (n-o7)**, such a press waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay, over the press row's 50 ms. Kept for now; starting the warm-up on the first pointer movement (no help to a finger) or dropping it are the owner's choice |
+
 ## D88. A key expires within 3650 days and before 2038; a KV write that breaks KV's limits is set aside, anything KV throws is retried
 
 Entered 2026-12-05, from the third review of the keys change (`design/reviews/d83-keys-r3.md`,
@@ -5204,3 +5717,307 @@ outbox, as before D88; the audit log would not show it, but `kv: "pending"` woul
 
 **Would change if** KV takes 64-bit expirations or changes a limit; a write is found that KV
 refuses and the pre-check does not catch; or the outbox gets a per-row status that the API exposes.
+
+## D89. Retention reaches an idle tenant: its maintenance marker comes due by each signal's own retention, and control asks for the tenant's maintenance run after a retention change
+
+(Written 2026-12-05 from spike S20, `spikes/s20-retention/`. D88 was taken on the keys branch when
+this was written; if another entry takes D89 first, this one is renumbered at merge. Revised the
+same day after the adversarial review `design/reviews/d89-retention.md`. The revised (2), the
+reason given for (e), "Undo" and "Cost of it" replace the first text. The first text sent the
+request inside the KV outbox's drain and did not let a run tell a stale record. Revised again after
+the re-check `design/reviews/d89-retention-r2.md`: a request given up on expires nothing, and the
+revision is checked on the one read the expiry uses; this replaces "runs on what it reads".)
+
+**What S20 found.** On a stage, an idle tenant's retention shortened through control (confirmed, 30
+days to 1 for every signal) left data three days old answered by PromQL, Tempo and Loki: control
+published `retention:<tenant>` to KV and nothing ran the tenant. A tenant's maintenance runs when a
+flush asks or when the hourly cron finds its marker due, and the marker was computed with the old
+policy, so the change waited up to the old number of days. Reading the code for the same window found
+a second gap: the marker's retention due time looked only at the metric tables, so a tenant that
+stopped sending kept its spans and logs past `trace_days` and `log_days` until its metrics expired,
+and for ever when it had no metric file (with nothing else due, its marker was deleted).
+
+**Decision.** (1) `maintainTenant` computes the retention due time per signal: the oldest day of the
+metric tables with `metric_samples_days`, of `spans` and `trace_index` with `trace_days`, of `logs`
+with `log_days`, each from the `keepDays` `expireTenant` applied; a signal whose expiry the ledger
+refused, or whose files cannot be listed, is looked at again within the hour. (2) The maintenance
+queue's message becomes a contract (`contracts/maintenance.ts`, `queue.maint` v1), and viz-control
+is one of its producers.
+- **The revision.** The published `retention:<tenant>` carries `revision`, the section's version,
+  which only grows.
+- **The request.** When the outbox has written a changed record to KV, the same transaction that
+  deletes the row records the request as owed (`tenant_meta`, the highest revision). The Tenant
+  object then sends `{ v: 1, tenant, retentionRevision }` to `viz-maint` with `delaySeconds` 120
+  (`RETENTION_APPLY_DELAY_S`). The send is apart from the drain, and the one alarm retries it.
+- **The consumer.** A run asked for a revision passes it to the janitor's `expireTenant`
+  (`revisionAtLeast`), which reads the record once and compares the revision of that record, the
+  one it would expire with, before asking the ledger for anything (re-check r2-m1). If the copy is
+  older, has none, is absent or cannot be read, nothing is expired, and the consumer retries every
+  message of the tenant. From the 5th delivery (`RETENTION_STALE_MAX_ATTEMPTS`, about 345 s after
+  the change) it stops waiting: it logs that, still expires nothing with that copy, runs the rest of
+  maintenance (compaction, the purge of keys already removed, the orphan sweep: none removes live
+  data), and makes the tenant due within the hour, when the cron's run reads the record afresh.
+  Expiring with the stale copy would gain nothing: a longer one expires less than the new policy,
+  and a shorter one (a reverted shortening, a lengthening read stale) deletes what the current
+  policy keeps. The first fix did that at give-up; the re-check reproduced it (r2-M1).
+
+**Alternatives.** (a) Control writes the tenant's maintenance marker (due now) in KV instead of a
+message. (b) Every tenant with data runs at least once a day (the marker never later than the next
+midnight). (c) The query side filters out days past the tenant's retention at read time. (d) Send
+the message at once, with no delay. (e) The message as an outbox row of its own kind. For (1): (f)
+re-run every tenant with span or log files hourly.
+
+**Why.** (a) puts a second writer on a key whose format and settle rules are stack's (a run that read
+the marker before control wrote it rewrites it from what it computed, and control's due is lost), and
+still waits for the next hourly cron. (b) and (f) make an idle tenant cost a Durable Object wake a day
+or an hour, against "idle means free" (`stack/README.md`), for a change that happens a few times in a
+tenant's life. (c) answers queries correctly but leaves the files in the Iceberg tables an external
+reader sees, and in R2, and puts a KV read for the policy on every query. (d) A queue consumer
+anywhere may read KV before the write reaches its location (KV says "up to 60 seconds or more";
+training knowledge, not measured here), apply the old policy and compute its due time from it: the
+change would then wait as before. 120 s is a margin, not a guarantee; a run that reads the old
+record applies what a run just before the change would have; with the revision it is retried
+instead. (e) was first rejected with "sending before deleting the row gives the same at-least-once
+delivery". That was wrong: inside the in-order drain, a queue that was down held back every later
+publication of the tenant, a key's disable included. The review reproduced it; that is its M-1. The
+owed request is (e) in effect, kept in `tenant_meta` rather than as an outbox row of a new kind:
+the outbox's drain stays KV-only, and the request still commits in the transaction that removes
+the row.
+
+**Undo (review m-4).** A confirmed shortening takes effect at the next run, usually about two
+minutes later. No delay rule ("applies N minutes after the change") is added.
+- **The evidence.**
+  - An undo window never existed for a tenant that sends data. Every flush that writes asks for a
+    run. On S20's stage a batch was flushed and run about 10 minutes after it was written. S18
+    measured flush queue lag of 2.8–6.3 s under load (both measured on Cloudflare). Before D89,
+    then, only an idle tenant ever had a window, and only by the accident this decision fixes.
+  - The protection that exists is the confirmation. An unconfirmed shortening is refused with the
+    fields and the days it would lose, and a dry run shows the change (both measured on S20). The
+    confirmation now also says the deletion usually happens within minutes.
+  - A delay rule would need the record to carry both policies and an effective time, and the
+    janitor to apply the longer until then: a format change and a second due time per change.
+    That is for an undo nobody has asked for.
+- **What remains.** A shortening reverted within about a minute can still be applied by a run that
+  reads the shortened record before the revert reaches it: a flush's or the cron's run (they name
+  no revision), and the request for the first change, which reads a revision at least its own. The
+  request for the revert never expires with the stale shortened copy, not even when it gives up
+  waiting (since the re-check, r2-M1). `janitor/README.md`, "Known risks", says so.
+- **Known, from the re-check, not changed.**
+  - r2-m2: after a rollback of control and a re-upgrade with a request still owed, records the old
+    release published carry no revision; the owed request names the older revision n, the run
+    reads a record without one, takes it for stale and waits about 345 s before giving up (and
+    then expires nothing, due within the hour). A delay, never a deletion.
+  - r2-m3: a request whose run fails for another reason (for example `schema_too_new` during a
+    deploy) on every delivery goes to the dead-letter queue after 6, and nothing re-sends from it:
+    the idle tenant's marker keeps the old due date. As for any message; `stack/README.md`, "Known
+    risks".
+
+**Measured** (on Cloudflare, S20, 2026-12-05; `spikes/s20-retention/README.md`). Before (2): a
+confirmed shortening at 09:11:47 left three-day-old metrics, spans and logs answered at 09:11:49 and
+09:12:57, until a maintenance request was sent by hand. After (2), on a second tenant with nothing
+sent by hand: the PUT at 09:33:17, the maintenance run at 09:35:21 (124 s later, CPU 13 ms) expired
+all five of its old files, and PromQL, Tempo and Loki no longer returned them. (1) was not seen to
+fire on the stage (it needs an idle tenant to reach a midnight past its retention); it is
+verified locally (`stack/test/retention-due.test.ts`, two of three mutants killed and the third
+equivalent, `stack/README.md`). Control's request: 3 tests, 6 of 6 mutants killed (`control/README.md`).
+The 09:35:21 run is attributed to control's request by its timing (120 s plus the batch timeout).
+The tail does not show the message, and a flush's request would look the same, but no flush ran
+between 09:31:03 and 10:19 (tail) and the cron runs at minute 7. The revised (2), with the owed request and the revision, has run only in local
+workerd; it was not deployed again.
+
+**Cost of it (modelled from the code, not measured).**
+- **Listing.** Each maintenance run lists the span, trace_index and logs files of the tenant: three
+  more ledger `plan` calls, as it already did for the metric pair, all five issued at once since the
+  review. Each returns every file of its table to find one day.
+- **Messages.** One queue message per retention change, and per retry while a stale copy is read
+  (at most 4 more).
+- **Reads.** One KV read per run that a request names a revision for.
+- **Control.** viz-control gains a producer binding to `viz-maint` and a `tenant_meta` row while a
+  request is owed.
+
+**Would change if.** KV gives read-after-write across locations, or the retention record moves into
+a Durable Object the run reads (then no delay); the rollup tiers are built (their tables then join
+the due time with `metric_5m_days` and `metric_1h_days`, and control's "left out counts as shortened"
+for a tier gets its reader's default, D63); listing every table's files per run becomes expensive for
+large tenants (then the ledger answers the oldest day per table itself).
+
+## D90. A flush run may read the ledger's watermark again before each segment, to pass over what a concurrent run of the stream admitted meanwhile; it is off by default, because at the production floor it cost ingest throughput
+
+(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`, question 1. **Rewritten the same day
+after its adversarial review** (`design/reviews/d90-flush-recheck.md`); it replaces the first version,
+which turned the re-read on by default on the strength of the floor-0 rounds alone. No format,
+contract or protocol change.)
+
+**What was found** (measured on Cloudflare). Under load the flush queue delivered several messages for
+one stream close together and ran three or four invocations of it at once. Each listed every pending
+segment and read the ledger's watermark once, so each read, encoded and wrote the same segments, and
+the ledger answered each replay `ok` (D30's idempotence). At the shard's floor 0, 1,613 of the 1,802
+flush files of the hot span shard in one round already existed, and runs listed 12–14 segments.
+
+**Decision.** `FlushOptions.recheckAdmitted` (and the consumer's option, and `FLUSH` on a stage): before
+each segment after the first, a run reads the committed watermark again and passes over a segment
+`isAdmitted` (same incarnation, at or below the watermark); anything not passed over is written and
+replayed through `report`, which still decides contiguity, incarnations and the ledger going back.
+**Off by default**: production flushes as before S19, the watermark read once per attempt. The read
+itself asks for a range no file matches ([2^53 − 1, 0]); the range [1, 0] it used read every live
+`metric_series` row of the tenant to return nothing (review M-3), and that once-per-attempt read is
+on every flush, so the narrower range is kept whatever the option.
+
+**Measured on Cloudflare** (stage `s19`; 8 clients × 30 requests of 8,200 spans on `s19-load`, closed
+loop; spans/s acknowledged over the round; flush wall time and files from a sampled tail; the hot
+shard is `/2`). S19's first run, build `af849a6` (which also took `addUnit`'s answer as the
+watermark), one round an arm:
+
+| Round | Arm | Floor | 429 | Spans/s | Flush wall p50 | Hot shard unrecorded p50 |
+|---|---|---|---|---|---|---|
+| n1 | re-read | 5 s | 63.0 % | 20,747 | 3.4 s | 29.9 MiB |
+| o1 | before | 5 s | 56.3 % | 26,046 | 2.3 s | 22.4 MiB |
+| o2 | before | 0 | 49.2 % | 28,717 | 7.6 s | 58.3 MiB |
+| n2 | re-read | 0 | 51.1 % | 26,991 | 7.8 s | 58.1 MiB |
+
+The first version of this entry quoted the floor-0 pair only (review M-2). The fix pass then ran the
+commit that ships (`48c5e3f`) at the production floor of 5 s, three rounds an arm alternated A B B A A B,
+the arms differing only in `FLUSH={"recheckAdmitted":false}` (a redeploy between arms):
+
+| Round | Arm | Accepted | 429 | Spans/s | Flush wall p50 | Hot shard files that already existed | Hot shard unrecorded p50 |
+|---|---|---|---|---|---|---|---|
+| a1 | re-read | 233 / 240 | 52.9 % | 22,438 | 3.4 s | 38 of 269 (14 %) | 26.9 MiB |
+| b1 | before | 240 / 240 | 51.9 % | 27,244 | 2.6 s | 72 of 306 (24 %) | 20.7 MiB |
+| b2 | before | 233 / 240 | 55.3 % | 22,863 | 3.1 s | 98 of 328 (30 %) | 22.7 MiB |
+| a2 | re-read | 227 / 240 | 61.9 % | 21,287 | 3.9 s | 42 of 252 (17 %) | 27.2 MiB |
+| a3 | re-read | 234 / 240 | 48.2 % | 23,562 | 2.9 s | 18 of 250 (7 %) | 22.7 MiB |
+| b3 | before | 233 / 240 | 58.2 % | 24,359 | 3.2 s | 102 of 326 (31 %) | 24.3 MiB |
+
+Re-read: 21,300–23,600 spans/s, mean 22,400. Before: 22,900–27,200, mean 24,800 (−9.6 % with the
+re-read). The ranges overlap (a3 is above b2), but in each adjacent pair the re-read was lower (a1/b1
+−18 %, b2/a2 −7 %, a3/b3 −3 %), as it was in S19's first pair (−20 %): four of four. The 429 rate did
+not separate (means 54 % and 55 %). The saving is real too: the hot shard's files that already existed
+fell from 24–31 % to 7–17 %. One run in a2 ended with an exception (logged by class only, `Error`, so
+its cause is not known; the message was retried and the round's end state was clean).
+
+**Why off.** At the production floor the tenant's ingest ceiling is the flush of its hotter stream
+(D82, "Since S19"), and the re-read puts one ledger call, on the tenant's single-threaded ledger that
+three or four concurrent runs, `addUnit`s and `recorded`s already queue on, in front of each next
+segment's write. What it saves is R2 writes at the ceiling (about 60 PUTs a round on the hot shard
+here: about 2 M PUTs, under US$10, a month if a tenant sat at the ceiling all month, modelled); what it costs is up to
+a fifth of the ceiling in these rounds. The ceiling matters more. Both sides ran the consumer's defaults;
+neither was tuned further (no `logStallMs` or `maxConcurrentRuns` sweep).
+
+**Alternatives.** (a) On by default (the first version): costs ingest at 5 s, above. (b) Conditional:
+re-read only after a sign of a concurrent run (a PUT answered `exists`, or `writeSegment` returned null),
+or issue it alongside the next segment's write instead of before it; not built or measured in the time
+the fix pass had. (c) Take the watermark `addUnit` answers instead of a read: only what that run's own
+unit did (a mutant showed the read alone decides). (d) A per-stream lease so only one run flushes a
+stream: removes the duplicate listing and reads too, but needs expiry and takeover rules and a contract
+change. (e) Deduplicate in the queue consumer: only within one batch; the duplicates came from different
+invocations.
+
+**Would change if.** (b) is built and measured at 5 s, alternated, with no throughput cost: then it goes
+on. Or the duplicate invocations cost enough (R2 class A operations, CPU, the queue's invocations) to
+outweigh the ceiling: then (b) or (d).
+
+## D91. Traces and logs go on in production for `main` in the release after the one that carries S19's fixes, both switches at once, with the ceilings S19 measured stated for the owner to accept
+
+(Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`. The pull request that carries this
+entry does **not** set either switch; it carries the fixes S19 found (D90, the logs rows price) and
+this plan. The switch is the next pull request, below.)
+
+**What stood between them and production** (DESIGN §6.4, D82 "Would change if"): the 429 rate at load
+(S18's third run), the hot span shard, the `clientDisconnected` alarms, how often a reader is refused
+under write pressure (M-1), logs compaction on a closed day, and the owner's acceptance of the
+ceilings. S19 answered each on Cloudflare: the 429 rate is a closed-loop client meeting the same
+capacity (about 27,600 spans/s a tenant on two span shards at floor 0, 22,500–30,800 at 5 s) with
+twice the attempt rate, nothing lost; one shard of two is hotter whenever few senders dominate, and
+sets the tenant's ceiling; a `clientDisconnected` alarm is one the object moved or deleted in the
+last tens of milliseconds before it was due, and loses nothing; no reader was refused for the ledger
+not catching up, but at those write rates a search of the newest seconds is refused by size before it
+plans; logs merges used at most 0.40 of their price, open day and closed, none killed.
+
+**Decision.** Two releases.
+1. This pull request (fixes, no switch) merges and deploys as any release; it must serve before the
+   next one. That is what the rollback floors require (D64, D69: a release that sets `INGEST_SIGNALS`
+   is refused, exit 3, nothing uploaded, unless viz-publisher, viz-query and viz-ingest are at their
+   floors **as they serve** and in the release). Production was not read here, so whether it already
+   serves a release at the floors is not known; after this release it does. **What this release
+   changes in production's flush, metrics included** (review of D90, M-3): D90's re-read ships off,
+   so the order of a run is as before S19; the one watermark read per attempt now asks the ledger for
+   a range no file matches ([2^53 − 1, 0]) instead of [1, 0], which read every live `metric_series`
+   row of the tenant to return nothing (local: at most 2 rows read a call against one a series file;
+   on the stage, with 3 live series files after compaction, about 7 rows a call against 5, measured
+   on Cloudflare; at production's scale of live series files the old range's cost was modelled by the
+   review, not measured).
+2. The switch: one pull request that adds `"INGEST_SIGNALS": "traces,logs"` to `stack/wrangler.jsonc`
+   `vars` (viz-ingest: edge, flush, the ledger, compaction) and `"QUERY_SIGNALS": "traces,logs"` to
+   `query/wrangler.jsonc` `vars`, both at once; merging it deploys them. Setting the first in the
+   repository's config makes five deploy tests fail as they stand (`deploy/test/configure.test.mjs`
+   70, `domains.test.mjs` 91 and 95, `upgrade-production.test.mjs` 197 and 198, tried here): one
+   compares `stack/wrangler.test.jsonc` with production's config, and four model a release over an
+   older production (2026-11-19, `fb77292`) and are now, correctly, refused by the floor. That pull
+   request updates them (the test config's allowed differences; those scenarios' serving versions at
+   the floors, or the switch stripped in them), which is why it is not folded in here.
+3. Tenant `main` through control's settings, before or right after (2): retention `trace_days` 7 and
+   `log_days` 30 (proposed; both default to 30); the pool stays the default `shared/c1` with `spread`
+   2 (span and log shards 0 and 4, computed from the routing code; `spread` 4 would be 0, 2, 4 and 7,
+   a raised spread being the safe change, D82 (d)); no per-tenant signal ingest limit (none exists
+   before D85; the shard's 64 MiB a tenant and edge's limits bound it). The query limits stay at their
+   defaults (`maxFetchBytes` 16 MiB, `maxQueryFetchBytes` 512 MiB, `maxSpans` 18,000, `maxLogRows`
+   30,000, 30 s).
+
+**Alternatives.** (a) The switch in this pull request: refused at deploy if production does not
+serve a release at the floors, and breaks the five deploy tests above; tried and taken out. (b) Ingest
+first, queries in a later release: data would arrive with no reader; `QUERY_SIGNALS` only reads, and
+turning it off again is a plain revert with no floor. (c) A per-tenant switch in control instead of a
+deploy var: not built; production's tenants are the owner's. (d) Wait for a faster flush of one
+stream or a third span slot: the ingest ceiling is backpressure (429 with `Retry-After`), not loss, and is
+far above what one owner's services are likely to send (not measured: production was not read); the
+ceiling to compare with `main`'s rate is the search one, about 600 spans/s (modelled), below. (e)
+`trace_days` 30: hintless trace by ID reads every `trace_index` file the tenant holds (D81), so a
+shorter span retention bounds it; logs are read by window and stream and keep 30.
+
+**Why.** Every limit found refuses explicitly and retryably (429 with `Retry-After` at ingest; 422
+naming the limit, or 503, at query); **nothing acknowledged was lost, measured** in S19's fix pass
+(every acknowledged span, log record and metric sample of the run counted in the stored files'
+Parquet footers after flush and compaction: 11,775,200 spans, 164,000 records, 600 samples, exactly,
+and nothing of the 44 requests refused 429 stored; the first version of this entry inferred it from
+the end state, review of D90 M-4); and compaction's price is above what it used for every table
+measured (spans up to 0.82, logs 0.40). The duplicate flush writes S19 found remain (D90's re-read
+ships off, since it cost throughput at the 5 s floor): they cost R2 writes, not data.
+
+**The ceilings to accept** (measured on Cloudflare in S19 unless marked): ingest of one tenant on two
+span shards, 22,500–30,800 spans/s at the floor of 5 s, set by the hotter shard; beyond it, 429s. In
+bytes, which is what binds: one stream's flush gives up about 5.6 MiB/s of the shard's span batches
+(456 MiB in 82 s through the hot shard), and S19's spans were small (about 69 bytes a span as sent:
+563,135 bytes of OTLP protobuf for 8,200 spans), so a service with larger spans reaches the ceiling at
+proportionally fewer spans/s. **The ceiling that binds first is trace search, not ingest** (modelled
+in S19 from 942 MB of `trace_index` for about 15.7 M spans): a search of a window works while the
+tenant has written fewer than about 9 M spans in the 4 h around it, an average of about **600
+spans/s**, some 40 times below the ingest ceiling; above it, searches of that window are refused 422
+(`max_query_fetch_bytes`). Logs compaction is priced at 25 ms per thousand rows from 4 closed-day
+invocations over one hour of logs at 13,500–15,300 rows a MiB (at most 21.3 measured); **not
+measured**: logs much denser than that (short lines) and a closed day of many hours, whose merges sort
+more than linearly; a run is held to 15 s of modelled CPU and a merge to 8 s, so a kill needs the price
+to be more than twice too low. A
+trace search of the newest seconds while the tenant writes near that rate is refused 422
+(`max_fetch_bytes`: its unflushed span batches overlapping the window are over 16 MiB); once the
+tenant has written about 9 M spans in the 4 h around a window, any search of that window is refused
+422 (`max_query_fetch_bytes`, modelled from 942 MB of `trace_index` for about 15.7 M spans); D81's and
+D62's ceilings for trace by ID, searches far in the past, span-local `rate()` and logs stand.
+
+**How to watch it, and roll back.** After the switch's deploy: the gateway answers `/v1/traces`,
+`/v1/logs`, Loki push and the Tempo and Loki read paths for `main` (404 before); the workflow's smoke
+and release record (its `floors` entry says what each floor Worker served); Workers analytics for
+viz-ingest's queue invocations (errors 0; maintenance CPU under 15 s, and logs maintenance's CPU
+against its modelled price, until a 24 h closed day of short lines has been measured), the ledger's
+SQLite rows read (Durable Object analytics for viz-ingest's `Ledger`: release 1 should lower them,
+since a flush's watermark read no longer walks the series rows; and if D90's re-read is ever turned on,
+one more `plan` a flushed segment), the flush queue's lag, the
+flush log line (`flush <tenant> <shard>: …`, `awaiting_log` rare), the Durable Object alarms
+(`clientDisconnected` expected, `scriptThrewException` not, except at a deploy). Roll back with a
+pull request that removes the two vars: viz-query answers 404 at once; edge answers 404 to the
+signal paths and the data stays, flushed, compacted, published and readable again when the switch
+returns (the floors keep every Worker that reads it; a rollback below them is refused).
+
+**Would change if.** The owner does not accept a ceiling (then that switch stays off and this entry
+is rewritten); production's span rate approaches a third of the measured ceiling (then `spread` 4
+for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
+cut by time, or split execution).

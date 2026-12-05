@@ -23,7 +23,7 @@ import { poolMap } from '../../edge/src/route'
 import { checkSignal, signalOfShard, withSignal } from './shards'
 import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
 import { hash32, shardName, tenantSlots } from '../../shard/src/pool'
-import { type Env, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
+import { type Env, LIMITS_BUDGET_BYTES, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
 import { type EvaluateAnswer, type EvaluateRequest, type EvaluateStats, type FileRef, MAX_BYTES_PER_CALL, MAX_READS_PER_CALL, type CardinalityRequest, type MetaAnswer, type MetaRequest, type ReadItem, type ReadResult, type TailRefusal } from './leaf'
 import { byCodePoint, byLabels } from './meta'
 import { type PageOutcome, type TailBudget, type TailFilter, type TailPart, type TailRead, cutByKey, readPages, readShared, tailEstimate, tailFilter } from './tail'
@@ -122,13 +122,27 @@ export interface Cost {
   scanRows: number
   /** Traces and logs: spans or log rows the engine decoded (files and tail, before de-duplication). */
   rowsDecoded: number
+  /** Trace by ID (D81): files whose row groups' `trace_id` bloom filters were read, and their bytes (counted in `bytesRead` too). */
+  bloomFiles: number
+  bloomBytes: number
+  /** Trace by ID (D81): row groups the bloom filters ruled out (not fetched). */
+  bloomSkipped: number
+  /**
+   * Search and whole-trace metrics (D81): waves the bound's `trace_index` was read in, over
+   * every pass (0: read at once, as before; README "Traces and logs", "Searches in waves").
+   */
+  indexWaves: number
+  /** Search and whole-trace metrics (review of D81): waves the span files were read in (0: at once). */
+  spanWaves: number
+  /** Trace by ID (review of D81 m-3): files not probed because their filters took more than `MAX_BLOOM_READS` reads. */
+  bloomUnprobed: number
 }
 
 export const newCost = (): Cost => ({
   ledgerVersion: 0, planAttempts: 0, filesListed: 0, filesSkipped: 0, filesRead: 0, scanSamples: 0, seriesEstimate: 0, bytesRead: 0, cacheHits: 0, r2Gets: 0, leafCalls: 0,
   leavesUsed: 0, leafRounds: 0, shardsAsked: 0, shardCalls: 0, tailBatches: 0, tailBytes: 0, seriesLoaded: 0, samplesLoaded: 0, engineMs: 0, wasmMemoryBytes: 0,
   execution: '', splitReason: '', splitLeaves: 0, readerCalls: 0, rpcBytes: 0, leafPeakWasmBytes: 0, leafMaxSamples: 0, leafReruns: 0, pruning: '', tailMode: '', seriesReads: '',
-  scanRows: 0, rowsDecoded: 0,
+  scanRows: 0, rowsDecoded: 0, bloomFiles: 0, bloomBytes: 0, bloomSkipped: 0, indexWaves: 0, spanWaves: 0, bloomUnprobed: 0,
 })
 
 /** The plan-only answer's fields that come from what was recorded so far. */
@@ -170,6 +184,16 @@ export const hooks: {
   seriesByName?: boolean
   /** Traces and logs: false reads every file the ledger lists, whole, and every span hour (to show pruning changes no answer). */
   signalPruning?: boolean
+  /** Trace by ID: false never reads the bloom filters (D81), to show that they change no answer. */
+  signalBlooms?: boolean
+  /** Search and whole-trace metrics: read `trace_index` in waves of at most this many files, whatever fits at once (D81: to show that waves change no answer). */
+  signalWaveFiles?: number
+  /** Search and whole-trace metrics: read the span files in waves of at most this many files, whatever fits at once (review of D81). */
+  signalSpanWaveFiles?: number
+  /** Overrides `MAX_BLOOM_READS` (signals.ts; review of D81 m-3). */
+  maxBloomReads?: number
+  /** Overrides the WASM memory above which a request's end resets the shared engine (index.ts; review of D81 M-1). */
+  resetWasmAbove?: number
   /** Answer a split read by id range even when a part saw a foreign series (to show that the rerun is needed: review m-4). */
   ignoreForeign?: boolean
 } = {}
@@ -188,6 +212,8 @@ export interface Context {
   queryId: string
   /** Prometheus warnings for the envelope (`results truncated due to limit`). */
   warnings?: string[]
+  /** The request's claim on the isolate: its reservations and engine sessions (review of D81 r2, N-1). */
+  lease: Lease
 }
 
 // ───────────────────────────────── ledger ─────────────────────────────────
@@ -646,29 +672,170 @@ async function shardsOf(c: Context, watermarks: Watermark[]): Promise<string[]> 
 export const timedOut = (why?: string): string => (why ? `query timed out after ${why}` : 'query timed out')
 
 export function checkDeadline(c: Context): void {
-  if (Date.now() > c.deadline) throw new ApiError('timeout', timedOut(c.deadlineWhy))
+  // A request that already ended (its lease did) goes no further either (review of D81 r2, N-1).
+  if (Date.now() > c.deadline || !c.lease.live()) throw new ApiError('timeout', timedOut(c.deadlineWhy))
 }
 
 /**
- * Bytes of data files this isolate has promised to hold for queries in flight. A query
- * that would take the total past the budget while others are running is refused with a
- * retryable 503 before it fetches anything (a query alone always runs: its own size is
- * bounded by `maxFetchBytes`). An isolate serves many requests at once and has 128 MB
- * for all of them.
+ * How long after its deadline a request's lease lasts when nothing ended it. The request has
+ * answered by then (the timeout race fires at the deadline); the margin only covers a request whose
+ * end never ran its clean-up (a client that went away: review of D81 r2, N-1).
  */
-let inFlightBytes = 0
-export const ISOLATE_BUDGET_BYTES = 48 << 20
+export const LEASE_MARGIN_MS = 1_000
 
 /**
- * Reserve `bytes` of the isolate's budget for a query (refused with a retryable 503 when
- * others hold it); returns the release. For the span and log queries (`signals.ts`).
+ * At most this many engine sessions (extent and span, ABI 10 and 11) are open in this isolate
+ * between waves; a query past it is refused with a retryable 503 before it opens one (review of
+ * D81 r2, N-2: the engine kept 64 and dropped the oldest, whose query then failed 500).
  */
-export function reserveBytes(bytes: number): () => void {
-  if (inFlightBytes > 0 && inFlightBytes + bytes > (hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES)) throw new ApiError('unavailable', 'the query service is busy; retry')
-  const held = Math.max(bytes, 1)
-  inFlightBytes += held
+export const MAX_SESSIONS = 64
+
+/**
+ * One request's claim on the isolate (review of D81 r2, N-1): the bytes it reserved and the engine
+ * sessions it holds open between waves. A lease ends when the request ends (it answered, timed out
+ * or the client went away) or, at the latest, `LEASE_MARGIN_MS` after its deadline; ending it lets
+ * the bytes go and frees the sessions. Clean-up that waits for the handler's `finally` is not
+ * enough: a request that ends first leaves its handler's `await` pending for ever, and the
+ * `finally` never runs. Reservations and sessions count only while their lease lives.
+ */
+export class Lease {
+  readonly until: number
+  private done = false
+  /** Reserved bytes, one entry per reservation (a growing one changes its entry). */
+  readonly holds = new Set<{ bytes: number }>()
+  /** Open engine sessions: each one's free. */
+  readonly sessions = new Set<() => void>()
+  constructor(deadline: number) {
+    this.until = deadline + LEASE_MARGIN_MS
+    leases.add(this)
+  }
+  /** Whether the lease still holds (ends it first if its time has passed). */
+  live(now = Date.now()): boolean {
+    if (!this.done && now > this.until) this.end()
+    return !this.done
+  }
+  /** Lets every reservation go and frees every session; may be called more than once. */
+  end(): void {
+    if (this.done) return
+    this.done = true
+    leases.delete(this)
+    this.holds.clear()
+    const frees = [...this.sessions]
+    this.sessions.clear()
+    for (const free of frees) {
+      try {
+        free()
+      } catch {
+        // A session already gone (its instance replaced) has nothing left to free.
+      }
+    }
+  }
+}
+
+/** The leases of the requests in flight in this isolate. */
+const leases = new Set<Lease>()
+
+/** Ends the leases whose time has passed. */
+function sweep(now = Date.now()): void {
+  for (const l of [...leases]) l.live(now)
+}
+
+/**
+ * Bytes of data files this isolate has promised to hold for queries in flight: the live leases'
+ * reservations. A query that would take the total past the budget while others are running is
+ * refused with a retryable 503 before it fetches anything. An isolate serves many requests at
+ * once and has 128 MB for all of them.
+ */
+export function inFlightBytes(): number {
+  sweep()
+  let n = 0
+  for (const l of leases) for (const h of l.holds) n += h.bytes
+  return n
+}
+
+/** Engine sessions held open between waves by live requests (the reset gate in index.ts counts these). */
+export function liveSessions(): number {
+  sweep()
+  let n = 0
+  for (const l of leases) n += l.sessions.size
+  return n
+}
+
+export const ISOLATE_BUDGET_BYTES = LIMITS_BUDGET_BYTES
+
+/** The isolate's budget for data in flight (a test may lower it). */
+export const isolateBudget = (): number => hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES
+
+const busy = (): ApiError => new ApiError('unavailable', 'the query service is busy; retry')
+
+/** A request that already ended (its lease did) goes no further: whatever it would answer, nobody reads. */
+function leaseLive(c: Pick<Context, 'lease' | 'deadlineWhy'>): Lease {
+  if (!c.lease.live()) throw new ApiError('timeout', timedOut(c.deadlineWhy))
+  return c.lease
+}
+
+/**
+ * Reserve `bytes` of the isolate's budget for a query under its lease (refused with a retryable
+ * 503 when others hold it); returns the release, which may be called more than once. A query
+ * alone is never refused here.
+ */
+export function reserveBytes(c: Pick<Context, 'lease' | 'deadlineWhy'>, bytes: number): () => void {
+  const lease = leaseLive(c)
+  const now = inFlightBytes()
+  if (now > 0 && now + bytes > isolateBudget()) throw busy()
+  const hold = { bytes: Math.max(bytes, 1) }
+  lease.holds.add(hold)
   return () => {
-    inFlightBytes -= held
+    lease.holds.delete(hold)
+  }
+}
+
+/**
+ * A reservation that grows with what an engine session holds between waves (review of D81 M-2):
+ * `to(bytes)` reserves up to `bytes` (refused with a retryable 503 only when other queries hold
+ * the rest of the budget, as `reserveBytes`), `held` is what it holds, `release` lets it all go.
+ * Reserving the session's `maxDecodedBytes` up front instead filled the budget with bytes no
+ * session held, so a search in waves was refused beside any other query, and always for a tenant
+ * whose limits add up past the budget. Held under the request's lease.
+ */
+export function growingReservation(c: Pick<Context, 'lease' | 'deadlineWhy'>): { to(bytes: number): void; held(): number; release(): void } {
+  const lease = leaseLive(c)
+  const hold = { bytes: 0 }
+  lease.holds.add(hold)
+  return {
+    to(bytes: number) {
+      leaseLive(c)
+      if (bytes <= hold.bytes) return
+      const now = inFlightBytes()
+      if (now > hold.bytes && now + (bytes - hold.bytes) > isolateBudget()) throw busy()
+      hold.bytes = bytes
+    },
+    held: () => hold.bytes,
+    release() {
+      lease.holds.delete(hold)
+      hold.bytes = 0
+    },
+  }
+}
+
+/**
+ * Opens an engine session under the request's lease (`open` returns its handle; `free` frees a
+ * handle, and does nothing for one already ended or gone). Refused with a retryable 503 when
+ * `MAX_SESSIONS` are open. Returns the handle and the release: it frees the session (if still
+ * open) and takes it off the lease; it may be called more than once. Once the lease has ended, the
+ * session is already freed and the query stops (`leaseLive`).
+ */
+export function openSession(c: Context, open: () => number, free: (h: number) => void): { handle: number; release(): void } {
+  const lease = leaseLive(c)
+  if (liveSessions() >= MAX_SESSIONS) throw busy()
+  const handle = open()
+  const f = () => free(handle)
+  lease.sessions.add(f)
+  return {
+    handle,
+    release() {
+      if (lease.sessions.delete(f)) f()
+    },
   }
 }
 
@@ -965,7 +1132,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
     return { again: false, value: spec.done(r.out) }
   }
 
-  let reserved = 0
+  let release: (() => void) | undefined
   try {
     for (let attempt = 1; ; attempt++) {
       checkDeadline(c)
@@ -1066,11 +1233,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       // Known before anything is fetched: the scan bound, the files and their sizes.
       if (refusal) throw refusal
       const lakeBytes = lakeBytesAll
-      if (reserved === 0) {
-        if (inFlightBytes > 0 && inFlightBytes + lakeBytes > (hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES)) throw new ApiError('unavailable', 'the query service is busy; retry')
-        reserved = Math.max(lakeBytes, 1)
-        inFlightBytes += reserved
-      }
+      release ??= reserveBytes(c, lakeBytes)
 
       // Tails strictly after the plan; shards and leaves in parallel. The tail may take what
       // the files leave of `maxFetchBytes`; a read stops there (D48), it is not read whole first.
@@ -1121,7 +1284,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       return timed(c, evaluate, input)
     }
   } finally {
-    inFlightBytes -= reserved
+    release?.()
   }
 }
 
@@ -1185,7 +1348,7 @@ export async function gatherSeries(c: Context, ranges: FetchRange[], meta: MetaS
     if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
   }
   const filter = tailFilter(ranges)
-  let reserved = 0
+  let release: (() => void) | undefined
   try {
     for (let attempt = 1; ; attempt++) {
       checkDeadline(c)
@@ -1202,11 +1365,7 @@ export async function gatherSeries(c: Context, ranges: FetchRange[], meta: MetaS
       // row groups), under the query-wide limits (review m-5: `maxFiles` is one place's).
       const leaves = hooks.forceLeaves !== undefined || bytes > c.limits.maxFetchBytes || plans.length > c.limits.maxFiles
       if (leaves && plans.length > c.limits.maxQueryFiles) throw new ApiError('execution', `query exceeded limit max_query_files: ${plans.length} series files to read, the limit is ${c.limits.maxQueryFiles}. Narrow the time range.`)
-      if (!leaves && reserved === 0) {
-        if (inFlightBytes > 0 && inFlightBytes + bytes > (hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES)) throw new ApiError('unavailable', 'the query service is busy; retry')
-        reserved = Math.max(bytes, 1)
-        inFlightBytes += reserved
-      }
+      if (!leaves) release ??= reserveBytes(c, bytes)
       const shards = await shardsOf(c, snap.watermarks)
       c.cost.shardsAsked = shards.length
       const files = leaves
@@ -1330,7 +1489,7 @@ export async function gatherSeries(c: Context, ranges: FetchRange[], meta: MetaS
       }
     }
   } finally {
-    inFlightBytes -= reserved
+    release?.()
   }
 }
 

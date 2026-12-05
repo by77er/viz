@@ -266,12 +266,72 @@ describe('safe to run twice and to stop anywhere', () => {
     expect((await read(tenant, [shardName])).canon).toEqual(sent.canon())
   })
 
-  it('converges after a crash between PUT and addUnit, without rewriting any object', async () => {
+  // S19: under load the flush queue ran three or four invocations of one stream at once, each
+  // listing every pending segment, so each segment was read, encoded and written three or four times.
+  for (const recheckAdmitted of [true, false]) {
+  it(`a run behind a concurrent one passes over what it admitted (recheckAdmitted ${recheckAdmitted})`, async () => {
+    const s = stream()
+    const sent = new Sent()
+    for (let k = 0; k < 6; k++) {
+      await append(s.shard, s.tenant, someSamples(s.tenant, T0 + k * 300_000, 20, k + 1), sent)
+      await s.shard.seal(s.tenant)
+    }
+    // B lists all six segments and reads the watermark (none admitted), then waits after writing
+    // its first segment until A has flushed every one.
+    let release!: () => void
+    const aDone = new Promise<void>((r) => { release = r })
+    const b = flush(s.tenant, s.shardName, { recheckAdmitted, hooks: { afterPut: async (seg) => { if (seg.seqLo === 1) await aDone } } })
+    await new Promise((r) => setTimeout(r, 50))
+    const a = await flush(s.tenant, s.shardName)
+    expect(a.segments.map((x) => x.outcome)).toEqual(Array(6).fill('admitted'))
+    release()
+    const rb = await b
+    expect(rb.status).toBe('ok')
+    // B's first segment is a replay of A's unit (`ok`, idempotent), whose answer carries A's
+    // watermark. With the recheck B passes over the other five; without it, B reads, encodes,
+    // writes and replays all six.
+    expect(rb.segments.map((x) => x.outcome)).toEqual(recheckAdmitted ? ['admitted', ...Array(5).fill('already_admitted')] : Array(6).fill('admitted'))
+    expect(rb.segments.filter((x) => x.files.length > 0).length).toBe(recheckAdmitted ? 1 : 6)
+    expect((await read(s.tenant, [s.shardName])).canon).toEqual(sent.canon())
+  })
+  }
+
+  // S19: the same when the run behind is the one that admitted the first segment; the answer to
+  // its own unit carries only its own watermark, so it is the re-read before the next segment that
+  // finds what the other run admitted meanwhile.
+  for (const recheckAdmitted of [true, false]) {
+  it(`a run that waits after its first unit passes over what another run admitted meanwhile (recheckAdmitted ${recheckAdmitted})`, async () => {
+    const s = stream()
+    const sent = new Sent()
+    for (let k = 0; k < 6; k++) {
+      await append(s.shard, s.tenant, someSamples(s.tenant, T0 + k * 300_000, 20, k + 1), sent)
+      await s.shard.seal(s.tenant)
+    }
+    let release!: () => void
+    const aDone = new Promise<void>((r) => { release = r })
+    let bAdmittedFirst!: () => void
+    const bFirst = new Promise<void>((r) => { bAdmittedFirst = r })
+    const b = flush(s.tenant, s.shardName, { recheckAdmitted, hooks: { afterAddUnit: async (seg) => { if (seg.seqLo === 1) { bAdmittedFirst(); await aDone } } } })
+    await bFirst
+    const a = await flush(s.tenant, s.shardName)
+    expect(a.segments.map((x) => x.outcome)).toEqual(['already_admitted', ...Array(5).fill('admitted')])
+    release()
+    const rb = await b
+    expect(rb.status).toBe('ok')
+    expect(rb.segments.map((x) => x.outcome)).toEqual(recheckAdmitted ? ['admitted', ...Array(5).fill('already_admitted')] : Array(6).fill('admitted'))
+    expect(rb.segments.filter((x) => x.files.length > 0).length).toBe(recheckAdmitted ? 1 : 6)
+    expect((await read(s.tenant, [s.shardName])).canon).toEqual(sent.canon())
+  })
+  }
+
+  for (const pipeline of [1, 2]) {
+  it(`converges after a crash between PUT and addUnit, without rewriting any object (pipeline ${pipeline})`, async () => {
     const { tenant, shardName, shard, ledger, sent } = await twoSegments()
-    await expect(flush(tenant, shardName, crash('afterPut', 1))).rejects.toThrow('injected crash afterPut')
-    // Objects are in R2, the ledger knows nothing, the shard has recorded nothing.
+    await expect(flush(tenant, shardName, { ...crash('afterPut', 1), pipeline })).rejects.toThrow('injected crash afterPut')
+    // Objects are in R2, the ledger knows nothing, the shard has recorded nothing. With a
+    // pipeline of 2 (D82) the second segment's objects were written too, ahead of its turn.
     const orphans = await dataKeys(tenant)
-    expect(orphans).toHaveLength(2)
+    expect(orphans).toHaveLength(2 * pipeline)
     expect(await liveKeys(ledger)).toEqual([])
     expect(await shard.describe(tenant)).toMatchObject({ recordedThrough: 0 })
     expect((await read(tenant, [shardName])).canon).toEqual(sent.canon()) // still served from the tail
@@ -280,7 +340,7 @@ describe('safe to run twice and to stop anywhere', () => {
     const r = await settled(tenant, shardName)
     expect(r).toMatchObject({ status: 'ok', recordedThrough: 3 })
     expect(r.segments[0]!.files.map((f) => f.put)).toEqual(['exists', 'exists']) // same bytes, same keys
-    expect(r.segments[1]!.files.map((f) => f.put)).toEqual(['created', 'created'])
+    expect(r.segments[1]!.files.map((f) => f.put)).toEqual(pipeline === 1 ? ['created', 'created'] : ['exists', 'exists'])
     expect(await versions(orphans)).toEqual(v) // If-None-Match: the first attempt's objects were not overwritten
     expect(await dataKeys(tenant)).toHaveLength(4)
     expect(await liveKeys(ledger)).toEqual(await dataKeys(tenant))
@@ -288,6 +348,7 @@ describe('safe to run twice and to stop anywhere', () => {
     await discardRecorded(shard)
     expect((await read(tenant, [shardName])).canon).toEqual(sent.canon())
   })
+  }
 
   it('converges after a crash between addUnit and recorded, without a second unit', async () => {
     const { tenant, shardName, shard, ledger, sent } = await twoSegments()

@@ -55,8 +55,14 @@ export interface ShardConfig {
   tenantMaxBytes: number
   /** Above this total, tenants over their fair share are refused. */
   shardMaxBytes: number
-  /** Keep recorded payloads this long so in-flight queries can still read them. */
+  /** Keep recorded payloads this long so in-flight queries can still read them, unless an append needs the room (D82). */
   retainRecordedMs: number
+  /**
+   * An append that needs the room may give up a recorded segment only once it was recorded this
+   * long ago (review of D82, M-1): the bound on a query attempt that is never refused while its
+   * shard is under write pressure (spec/README.md F5). Younger recorded payloads still count.
+   */
+  reclaimMinAgeMs: number
   /** Remember fingerprints this long, independent of discard, for client retries. */
   fingerprintTtlMs: number
   /** A seal notification that could not be sent is tried again after this long. */
@@ -120,6 +126,7 @@ export const DEFAULT_CONFIG: ShardConfig = {
   tenantMaxBytes: 64 << 20,
   shardMaxBytes: 512 << 20,
   retainRecordedMs: 30_000,
+  reclaimMinAgeMs: 5_000,
   fingerprintTtlMs: 15 * 60_000,
   notifyRetryMs: 30_000,
   seriesWindowMs: 60 * 60_000,
@@ -164,6 +171,7 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   tenantMaxBytes: 'positive',
   shardMaxBytes: 'positive',
   retainRecordedMs: 'nonNegative',
+  reclaimMinAgeMs: 'nonNegative',
   fingerprintTtlMs: 'nonNegative',
   notifyRetryMs: 'nonNegative',
   seriesWindowMs: 'positive',
@@ -501,6 +509,12 @@ interface Stream {
   discardedThrough: number
   /** Bytes of payload still held (unsealed + sealed + recorded-but-retained). */
   bufferedBytes: number
+  /**
+   * Of `bufferedBytes`, those of recorded batches kept only for in-flight queries
+   * (`retainRecordedMs`): the ledger's log holds their rows, so they are given up first when an
+   * append needs the room (D82).
+   */
+  retainedBytes: number
   unsealedBytes: number
   oldestUnsealedAt: number | null
 }
@@ -559,6 +573,8 @@ export interface ShardStats {
   reserved?: number
   refusedReserve?: number
   reservationsExpired?: number
+  /** Bytes of recorded payloads given up before their retention ended because an append needed the room (D82; added 2026-11-28). */
+  reclaimedBytes?: number
   /** Grants alive now, and the bytes they hold. */
   reservations?: number
   reservedBytes?: number
@@ -622,12 +638,14 @@ export class Shard extends DurableObject<ShardEnv> {
   private groupTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight = 0
   private pendingBytes = 0
-  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0 }
+  private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0 }
   /** Grants of `reserve` by token (D77; memory only, a hint about room, never a source of truth). */
   private grants = new Map<string, Grant>()
   private grantedBytes = 0
   /** Sum of the live grants' `load`; each live grant also counts as one append in flight (`grants.size`). */
   private grantedLoad = 0
+  /** A reclaim discarded segments whose retention may have set the alarm; `arm` clears it. */
+  private rearm = false
   /** The tenants' ledgers (`env.LEDGER`). A field so that a test can put an older release's ledger behind it. */
   protected ledgerNs: DurableObjectNamespace<Ledger> | undefined
   /** Registrations not yet answered as logged, by tenant (a schedule, rebuilt in `load`). */
@@ -669,11 +687,12 @@ export class Shard extends DurableObject<ShardEnv> {
         .exec(
           `SELECT COALESCE(MAX(seq), 0) AS max_seq,
                   COALESCE(SUM(CASE WHEN payload IS NOT NULL THEN bytes END), 0) AS buffered,
+                  COALESCE(SUM(CASE WHEN payload IS NOT NULL AND seq <= ? THEN bytes END), 0) AS retained,
                   COALESCE(SUM(CASE WHEN seq > ? THEN bytes END), 0) AS unsealed,
                   MIN(CASE WHEN seq > ? THEN at END) AS oldest,
                   MIN(CASE WHEN payload IS NULL THEN at END) AS fp_from
            FROM batch WHERE tenant = ?`,
-          r.sealed_through, r.sealed_through, tenant,
+          r.recorded_through, r.sealed_through, r.sealed_through, tenant,
         )
         .one()
       const s: Stream = {
@@ -685,6 +704,7 @@ export class Shard extends DurableObject<ShardEnv> {
         recordedThrough: r.recorded_through as number,
         discardedThrough: r.discarded_through as number,
         bufferedBytes: agg.buffered as number,
+        retainedBytes: agg.retained as number,
         unsealedBytes: agg.unsealed as number,
         oldestUnsealedAt: (agg.oldest as number | null) ?? null,
       }
@@ -766,7 +786,7 @@ export class Shard extends DurableObject<ShardEnv> {
       `INSERT INTO stream (tenant, incarnation, epoch, sealed_through, recorded_through, discarded_through, registered) VALUES (?, ?, ?, 0, 0, 0, 0)`,
       tenant, incarnation, epoch,
     )
-    const s: Stream = { incarnation, registered: false, epoch, nextSeq: 1, sealedThrough: 0, recordedThrough: 0, discardedThrough: 0, bufferedBytes: 0, unsealedBytes: 0, oldestUnsealedAt: null }
+    const s: Stream = { incarnation, registered: false, epoch, nextSeq: 1, sealedThrough: 0, recordedThrough: 0, discardedThrough: 0, bufferedBytes: 0, retainedBytes: 0, unsealedBytes: 0, oldestUnsealedAt: null }
     this.streams.set(tenant, s)
     return s
   }
@@ -892,16 +912,108 @@ export class Shard extends DurableObject<ShardEnv> {
    * while over-share tenants drain, so there is also a hard ceiling at twice the budget that
    * nobody passes. What the tenant holds counts what waits in the open group and what is granted
    * and not yet appended (D77). Null: room.
+   *
+   * D82, as amended by its review (M-1, M-2): recorded payloads, kept only for in-flight queries,
+   * give way to an append that needs the room, but only when giving them up admits it, only as
+   * many as it needs, oldest first, and only those recorded at least `reclaimMinAgeMs` ago. The
+   * reclaim is priced before anything is discarded: a request that would be refused anyway gives
+   * up nothing, and a `probe` (`reserve` with `hold: false`) never gives up anything; it answers
+   * with the priced result, and the reserve or append that follows makes the reclaim. A query
+   * that still needed what was given up is answered `stale_watermark` and re-plans; the ledger's
+   * log holds the rows. Synchronous, like the check: no await between pricing and discarding.
+   *
+   * `roomPlan` prices; `reclaim` discards what it chose. `admit` discards only after every later
+   * refusal (`invalid`, an unreadable series window, `series_limit`) has passed, so an append
+   * refused there gives up nothing either (re-check of D82, N-2).
    */
-  private roomRefusal(tenant: string, known: Stream | undefined, bytes: number, first = bytes, whole = false): (AppendResult & { status: 'backpressure' }) | null {
+  private roomRefusal(tenant: string, known: Stream | undefined, bytes: number, first = bytes, whole = false, probe = false): (AppendResult & { status: 'backpressure' }) | null {
+    const plan = this.roomPlan(tenant, known, bytes, first, whole)
+    if ('refusal' in plan) return plan.refusal
+    if (!probe) this.reclaim(plan.through)
+    return null
+  }
+
+  /** Gives up each tenant's recorded payloads through the sequence `roomPlan` chose (null: nothing). */
+  private reclaim(through: ReadonlyMap<string, number> | null): void {
+    if (through === null) return
+    let gone = 0
+    for (const [t, hi] of through) gone += this.discardThrough(t, this.streams.get(t)!, hi)
+    this.counters.reclaimedBytes += gone
+    // The alarm may be set for the retention of what is now gone (review of D82, n-1): an
+    // append's commit re-arms it; a `reserve` does before it answers.
+    this.rearm = true
+  }
+
+  /**
+   * The room check with a reclaim priced, nothing discarded: a refusal, or room, with the prefix
+   * of each tenant's recorded segments to give up for it (`through`, null when nothing need go).
+   */
+  private roomPlan(tenant: string, known: Stream | undefined, bytes: number, first: number, whole: boolean): { refusal: AppendResult & { status: 'backpressure' } } | { through: Map<string, number> | null } {
+    const refusal = this.roomCheck(tenant, known, bytes, first, whole)
+    if (refusal === null) return { through: null }
+    // Priced from memory first: if giving up every retained byte, whatever its age, would not
+    // admit the request, nothing is looked up and nothing is given up (`roomCheck` only becomes
+    // more permissive as bytes are freed).
+    const all = new Map<string, number>()
+    for (const [t, s] of this.streams) if (s.retainedBytes > 0) all.set(t, s.retainedBytes)
+    if (all.size === 0 || this.roomCheck(tenant, known, bytes, first, whole, all) !== null) return { refusal }
+    // The segments that may go, the tenant's own first (it pays for its own room), then every
+    // other tenant's, oldest recorded first; each stream's in sequence order, since a discard
+    // moves its fence through a prefix. Stop at the first prefix that admits the request.
+    const now = Date.now()
+    const freed = new Map<string, number>()
+    const through = new Map<string, number>()
+    const take = (c: { tenant: string; hi: number; bytes: number }): boolean => {
+      freed.set(c.tenant, (freed.get(c.tenant) ?? 0) + c.bytes)
+      through.set(c.tenant, c.hi)
+      return this.roomCheck(tenant, known, bytes, first, whole, freed) === null
+    }
+    if (known && all.has(tenant)) for (const c of this.reclaimable(tenant, known, now)) if (take(c)) return { through }
+    // Other tenants' payloads cannot lift a refusal for the tenant's own cap: when what is left
+    // after its own is that, nothing more is read (re-check of D82, n-1).
+    if (this.roomCheck(tenant, known, bytes, first, whole, freed)?.scope === 'tenant') return { refusal }
+    const others: { tenant: string; hi: number; bytes: number; at: number }[] = []
+    for (const t of all.keys()) if (t !== tenant) others.push(...this.reclaimable(t, this.streams.get(t)!, now))
+    // Stable, and `at` never decreases along one stream's list: each stream's segments stay in order.
+    others.sort((a, b) => a.at - b.at)
+    for (const c of others) if (take(c)) return { through }
+    return { refusal }
+  }
+
+  /**
+   * `tenant`'s recorded segments whose payloads are held and that were recorded at least
+   * `reclaimMinAgeMs` before `now`, in sequence order, stopping at the first younger one (a
+   * discard moves the fence through a prefix). Read from SQLite: at most `tenantMaxBytes /
+   * sealBytes` rows (16 by default), and only when a request would be refused for room.
+   */
+  private reclaimable(tenant: string, s: Stream, now: number): { tenant: string; hi: number; bytes: number; at: number }[] {
+    if (s.retainedBytes <= 0 || s.recordedThrough <= s.discardedThrough) return []
+    const out: { tenant: string; hi: number; bytes: number; at: number }[] = []
+    const rows = this.ctx.storage.sql
+      .exec(`SELECT seq_hi, bytes, recorded_at FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND seq_hi > ? AND seq_hi <= ? ORDER BY seq_lo`, tenant, s.discardedThrough, s.recordedThrough)
+      .toArray()
+    let at = 0
+    for (const r of rows) {
+      // A later segment is never older than an earlier one, even if the clock stepped back.
+      at = Math.max(at, r.recorded_at as number)
+      if (at + this.cfg.reclaimMinAgeMs > now) break
+      out.push({ tenant, hi: r.seq_hi as number, bytes: r.bytes as number, at })
+    }
+    return out
+  }
+
+  /** Null: room. With `freed`, as if those bytes of each tenant's recorded payloads had been given up (pricing a reclaim). */
+  private roomCheck(tenant: string, known: Stream | undefined, bytes: number, first: number, whole: boolean, freed?: ReadonlyMap<string, number>): (AppendResult & { status: 'backpressure' }) | null {
     let waiting = 0
     for (const p of this.group) if (p.req.tenant === tenant) waiting += p.bytes
-    const held = (known?.bufferedBytes ?? 0) + waiting + this.grantedTo(tenant)
+    let gone = 0
+    if (freed) for (const b of freed.values()) gone += b
+    const held = (known?.bufferedBytes ?? 0) - (freed?.get(tenant) ?? 0) + waiting + this.grantedTo(tenant)
     if (held + bytes > this.cfg.tenantMaxBytes) return { status: 'backpressure', scope: 'tenant', retryAfterMs: 1000 }
-    const total = this.totalBytes + this.groupBytes + this.grantedBytes
+    const total = this.totalBytes - gone + this.groupBytes + this.grantedBytes
     if (total + bytes > 2 * this.cfg.shardMaxBytes) return { status: 'backpressure', scope: 'shard', retryAfterMs: 1000 }
     if (total + bytes > this.cfg.shardMaxBytes) {
-      const fairShare = Math.floor(this.cfg.shardMaxBytes / this.sharers(tenant))
+      const fairShare = Math.floor(this.cfg.shardMaxBytes / this.sharers(tenant, freed))
       // At `reserve` (`whole`) a request is admitted when its first batch fits the tenant's share,
       // or the tenant holds nothing: what appending its batches one by one did for its first
       // batch before D77, without which a request larger than its share would never be admitted
@@ -916,9 +1028,9 @@ export class Shard extends DurableObject<ShardEnv> {
    * The denominator of the fair share: tenants holding anything here (bytes buffered, waiting in
    * the open group, or granted and not yet appended), and `tenant` itself (review of D77, m-2).
    */
-  private sharers(tenant: string): number {
+  private sharers(tenant: string, freed?: ReadonlyMap<string, number>): number {
     const holding = new Set<string>([tenant])
-    for (const [t, s] of this.streams) if (s.bufferedBytes > 0) holding.add(t)
+    for (const [t, s] of this.streams) if (s.bufferedBytes - (freed?.get(t) ?? 0) > 0) holding.add(t)
     for (const p of this.group) holding.add(p.req.tenant)
     for (const g of this.grants.values()) holding.add(g.tenant)
     return holding.size
@@ -978,7 +1090,7 @@ export class Shard extends DurableObject<ShardEnv> {
       this.counters.refusedReserve++
       return this.overloadRefusal()
     }
-    const room = this.roomRefusal(req.tenant, known, bytes, first, true)
+    const room = this.roomRefusal(req.tenant, known, bytes, first, true, req.hold === false)
     if (room) {
       this.counters.refusedReserve++
       return room
@@ -989,6 +1101,8 @@ export class Shard extends DurableObject<ShardEnv> {
     this.grantedBytes += bytes
     this.grantedLoad += load
     this.counters.reserved++
+    // After the grant is held (no await before it), so nothing can take the room in between.
+    if (this.rearm) await this.arm()
     return { status: 'ok', token, expiresInMs: this.cfg.reservationTtlMs }
   }
 
@@ -1067,10 +1181,13 @@ export class Shard extends DurableObject<ShardEnv> {
         if (!this.accepts(s)) return this.registeringRefusal()
       }
     }
-    // Room for this tenant (`roomRefusal`), unless `reserve` already held it for this batch.
+    // Room for this tenant (`roomPlan`), unless `reserve` already held it for this batch. What a
+    // reclaim would give up for it is given up only once every refusal below has passed (N-2).
+    let through: Map<string, number> | null = null
     if (!granted) {
-      const room = this.roomRefusal(req.tenant, known, bytes)
-      if (room) return room
+      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)
+      if ('refusal' in plan) return plan.refusal
+      through = plan.through
     }
 
     // Active series. Only ids NEW to the window can be refused, so a tenant at its limit
@@ -1093,8 +1210,12 @@ export class Shard extends DurableObject<ShardEnv> {
       }
       // Ids of a batch that is then not stored only make the count conservative (it is
       // recorded before the commit); a save only when something changed (review R-11).
+      this.reclaim(through)
+      through = null
       if (metered.w.add(req.seriesIds, req.seriesLimit ?? 0)) metered.dirtySince ??= now
     }
+    // No refusal is left: give up what the room check chose (no await since it was priced).
+    this.reclaim(through)
 
     // A span or log batch's time bounds (D72), once, for the tail reads that skip by time: the
     // entry table's length fields and one column of u32 pairs; a metric batch reads one byte.
@@ -1377,9 +1498,11 @@ export class Shard extends DurableObject<ShardEnv> {
     const next = sql.exec(`SELECT seq_hi FROM segment WHERE tenant = ? AND seq_lo = ?`, tenant, s.recordedThrough + 1).toArray()[0]
     const boundary = sql.exec(`SELECT 1 AS ok FROM segment WHERE tenant = ? AND seq_hi = ?`, tenant, throughSeq).toArray()[0]
     if (!next || !boundary || throughSeq > s.sealedThrough) return { status: 'not_contiguous', recordedThrough: s.recordedThrough }
+    const newly = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b FROM batch WHERE tenant = ? AND seq > ? AND seq <= ? AND payload IS NOT NULL`, tenant, s.recordedThrough, throughSeq).one().b as number
     sql.exec(`UPDATE segment SET recorded_at = ? WHERE tenant = ? AND seq_hi <= ? AND recorded_at IS NULL`, Date.now(), tenant, throughSeq)
     sql.exec(`UPDATE stream SET recorded_through = ? WHERE tenant = ?`, throughSeq, tenant)
     s.recordedThrough = throughSeq
+    s.retainedBytes += newly
     await this.arm()
     return { status: 'ok', recordedThrough: throughSeq }
   }
@@ -1714,6 +1837,7 @@ export class Shard extends DurableObject<ShardEnv> {
 
   /** One alarm for the whole shard, set to the earliest deadline, and absent when idle. */
   private async arm(): Promise<void> {
+    this.rearm = false
     let due = Infinity
     for (const s of this.streams.values()) {
       if (s.oldestUnsealedAt !== null) due = Math.min(due, s.oldestUnsealedAt + this.cfg.sealAgeMs)
@@ -1743,6 +1867,27 @@ export class Shard extends DurableObject<ShardEnv> {
     }
   }
 
+  /**
+   * Discard the payloads of `tenant`'s recorded segments through `hi` (a recorded segment's
+   * `seq_hi`): the alarm's step 2 once they are `retainRecordedMs` old, or at once when an append
+   * needs the room (D82). Synchronous: the fence moves in the same transaction as the payloads
+   * go, so a tail read that would need them answers `stale_watermark`. Returns the bytes freed.
+   */
+  private discardThrough(tenant: string, s: Stream, hi: number): number {
+    if (hi <= s.discardedThrough || hi > s.recordedThrough) return 0
+    const sql = this.ctx.storage.sql
+    const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi).one()
+    sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
+    sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi)
+    sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
+    s.discardedThrough = hi
+    s.bufferedBytes -= freed.b as number
+    s.retainedBytes = Math.max(0, s.retainedBytes - (freed.b as number))
+    this.totalBytes -= freed.b as number
+    if (freed.at !== null) this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))
+    return freed.b as number
+  }
+
   /** Housekeeping. Idempotent: alarms are at-least-once. */
   async alarm(): Promise<void> {
     if (this.refusal) {
@@ -1768,17 +1913,7 @@ export class Shard extends DurableObject<ShardEnv> {
         .exec(`SELECT MAX(seq_hi) AS hi FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND recorded_at + ? <= ? AND seq_hi > ?`,
           tenant, this.cfg.retainRecordedMs, now, s.discardedThrough)
         .one().hi as number | null
-      if (hi !== null) {
-        // The fence moves first, in the same transaction as the payloads go.
-        const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi).one()
-        sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
-        sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi)
-        sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
-        s.discardedThrough = hi
-        s.bufferedBytes -= freed.b as number
-        this.totalBytes -= freed.b as number
-        if (freed.at !== null) this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))
-      }
+      if (hi !== null) this.discardThrough(tenant, s, hi)
       // 3. Forget fingerprints of discarded batches once clients can no longer be retrying
       //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12).
       if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {

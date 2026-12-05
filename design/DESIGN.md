@@ -18,13 +18,19 @@ Cloudflare, and staged copies of the deployment were trialled and destroyed (`VE
 
 Spans and logs are on `main` end to end: ingest decoding, shards, flush, the ledger, compaction
 (D68), Iceberg publication (D67) and the Tempo and Loki read APIs (D62), built behind
-`INGEST_SIGNALS` and `QUERY_SIGNALS`, both off in production. Their adversarial review
+`INGEST_SIGNALS` and `QUERY_SIGNALS`, both off in production; D91 turns both on in the release
+after the one that carries S19's fixes (§6.4). Their adversarial review
 (`reviews/signals-end-to-end.md`) found a blocker and six majors, all fixed; D62 was reviewed
 again (`reviews/signals-end-to-end-r2.md`, approve with changes), its four findings fixed, and
 the fixes re-checked on 2026-11-26 (`reviews/signals-end-to-end-r3.md`: D62 approved, measured
-here, not on Cloudflare). `QUERY_SIGNALS` stays off until spike S10's realistic and fat shapes are
-run again on Cloudflare with this build, Grafana has run against a staged gateway, and the owner
-accepts the stated ceilings for the tenants in question (§6.4).
+here, not on Cloudflare). S10's shapes were run again on Cloudflare (S17, S18) and Grafana against a
+staged gateway (S17); S19 (`spikes/s19-signals-on/`, 2026-12-05, measured on Cloudflare) answered what
+was left: the 429 rate at load (a closed-loop client meeting the same capacity, nothing lost), the hot
+span shard (the hotter of a tenant's two shards sets its ceiling), the `clientDisconnected` alarms
+(alarms the objects moved or deleted just before they were due; no work lost), readers under write
+pressure (none refused for the ledger, but recent searches refused by size at high write rates) and
+logs compaction (at most 0.40 of its price, open and closed day). D91 plans the switch: S19's fixes
+in one release, both switches in the next, with those ceilings stated for the owner to accept (§6.4).
 
 The first release over fb77292, which put six Rate Limiting bindings on viz-control (D70), was run
 on a stage before #9 merged (`spikes/s13-upgrade-trial/`, 2026-11-28, measured on Cloudflare):
@@ -34,10 +40,12 @@ with `namespace_id`, as the deploy reads them (review of D69, round 2, M2-2, set
 The interface (`app/`, `design-system/`, §8) is on `main` and served by viz-gateway at
 `https://viz.bitcru.sh/` from the release that carries D74 (on `vis.bitcru.sh` its pages are a 308
 to viz, D75). That release lists **Explore, Help and Settings**, with sign-in by API key.
-**Dashboards (read-only) and monitors (the on-call slice) are built and served, but unlisted**: they
-open at `/dashboards` and `/monitors`, and the navigation, the command palette and Help do not name
-them (`app/src/shell/released.ts`), until the fixes for their design re-review pass; a second pull
-request lists them. The owner decided this on 2026-11-28: ship Explore now, with its speed misses
+**Dashboards (read-only) and monitors (the on-call slice) were built and served, but unlisted**
+(`app/src/shell/released.ts`) until the fixes for their design re-review passed. The fifth
+re-review (`design-system/reviews/app-v9/rereview-r5.md`, 2026-12-05) approved monitors and approved
+dashboards with changes on one major (D-M4, a dashboard's colours depending on the order its
+answers arrive), which is fixed (D80, amended); the pull request that carries that fix lists both
+views (D78, rewritten). The owner decided on 2026-11-28 to ship Explore first, with its speed misses
 recorded as known issues (`app/README.md`, "Released in this version"). So the app merged on the
 owner's decision, not on an approving design review: the round 3 re-review
 (`design-system/reviews/app-v9/rereview.md`) found everything a person sees in Explore, Help and
@@ -263,7 +271,28 @@ until then. No key is ever accepted by two shards.
    tables' files in milliseconds (the floor of their nanosecond bounds), so plans and
    precedence work for them unchanged.
 4. The shard discards a segment once the ledger has acknowledged the unit, and records how
-   far it has discarded.
+   far it has discarded. As built, `flush` tells the shard only what the ledger has **logged**
+   to R2, and the shard keeps a recorded segment's payloads 30 s more for queries already in
+   flight. Those payloads give way to an append that needs the room (D82, as amended by its
+   review): only when giving them up admits it, oldest first and only as many as it needs (the
+   appending tenant's own, then other tenants'), and never within 5 s of their being recorded
+   (`reclaimMinAgeMs`); a request refused anyway, or a probe, gives up nothing. A query that still
+   needed what was given up re-plans. Other tenants' payloads go only for a tenant over its fair
+   share of a full shard (within its share it is admitted up to the hard ceiling without any
+   reclaim), so a tenant whose flush is behind, with nothing recorded of its own, takes others'
+   at once: room the shard's budget counts as free (the re-check of D82, n-2).
+
+**Throughput (as built, D82).** Flush overlaps a stream's segments (the next one is read,
+encoded and written while the one before it is admitted, admission staying in sequence order),
+waits up to 3 s for the ledger's log so the shard frees a run's segments in the same run, and
+runs up to three streams of a queue batch at once, every R2 PUT of its runs, the KV and Queue
+calls that ask for maintenance and the dead-letter write under one limit of six connections. Measured on Cloudflare (S18's third run, 2026-12-05, as built with the 5 s floor): one tenant on
+two span shards sustained 21,200–25,800 spans/s (4 clients, 27 % of attempts refused and retried,
+every request accepted) and about 25,000 (8 clients, 55 %); with the floor at 0, 26,100 and up to
+30,500. Before the floor (the first run, at `b34ca10`): 28,800 spans/s for 68 s with 5 of 245
+attempts refused; flush queue lag 2.8–6.3 s. Before D82 (S10) the same tenant's buffer filled at
+about 20,000 spans/s and refused everything for about 33 s. The floor's length is a trade between
+this and refused reads, decided in D82 with the read side not yet measured.
 
 Nothing in this chain is called by hand. A seal writes a `{tenant, shard}` message to an
 outbox in the same transaction as the segment boundary and hands it to a queue; the queue's
@@ -360,15 +389,15 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
 
 The span and log tables are written and listed as built on the write side (stage 2, behind
 `INGEST_SIGNALS`): flush, the ledger, retention and deletion; `query` reads them behind
-`QUERY_SIGNALS` (D62, §6.4; off, and to stay off until spike S10 is run again on this build, a
-Grafana run, and the owner's acceptance of the stated ceilings: `design/reviews/signals-end-to-end-r3.md`),
+`QUERY_SIGNALS` (D62, §6.4; off in production until D91's switch release, the owner's acceptance of
+the stated ceilings being the merge of that pull request: `design/reviews/signals-end-to-end-r3.md`, D91),
 and both halves are joined through the gateway (stage 3), and they
 are compacted (D68, §5.2). The publisher publishes them as Iceberg tables of their own (D67, §5.3;
 before it, D64's release read them without publishing them): `INGEST_SIGNALS` may go on in a
@@ -402,19 +431,35 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   (D22).
 - **Spans, `trace_index` and logs** (D68) are compacted by the same step and policy, each table
   on its own, after the metric tables: spans per hour and never across one (a closed day's spans
-  become one file per hour, keyed under the hour), `trace_index` and logs per day. Spans and log
+  go to level 2 per hour, keyed under the hour; since D82's rows price mostly one level-1 file
+  lifted per step, so an hour keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
   Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
   memory (measured locally).
+- **CPU (D82).** A Worker cannot read its own CPU, so every merge is priced before it starts
+  from its table and the larger of its input bytes and, for spans and `trace_index`, its input
+  rows (a model; since the review of D82 the rows term prices spans at 65 ms per thousand rows,
+  above the 61 measured), its inputs are chosen to fit 8 s, and one maintenance invocation's
+  merges, over all its tenants, never start past 15 s of that price, charged as each merge
+  starts, whether it then succeeds, conflicts or throws; what is left goes to a follow-up message.
+  Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
+  price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
+  30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
+  what the rows term covers; a closed day's level-2 merges of spans and `trace_index` used at most
+  7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
+  0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
+  and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the
   hourly cron, for tenants whose KV marker says time alone has made work (an hour
-  gone quiet, a day closed, the oldest day reaching its retention, a grace ending, an orphan
+  gone quiet, a day closed, the oldest day of a signal reaching that signal's retention (each by
+  its own days since D89), a grace ending, an orphan
   sweep still needed after objects were written). The compaction Workflow is built but not
   started.
-- **Rollups** are written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
+  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -434,6 +479,19 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   present but unreadable stops that signal only, reported the same way; the metric tables never
   wait for it (D63). Control asks for confirmation of any change that shortens what the janitor
   keeps, including a field a replacing PUT leaves out, which returns to its default (D63).
+  Since D89, once control has published a changed record to KV it sends the tenant a maintenance
+  request on the maintenance queue, delayed 120 s so the run usually reads the new record; before,
+  a shortened policy waited for the tenant's next flush or for its marker, computed under the old
+  policy. The record carries its `revision` and the request names it: a run that reads an older
+  copy expires nothing with it and is retried; after five deliveries (about six minutes after the
+  change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
+  storage and sent apart from its in-order KV outbox, so a queue outage holds back no other
+  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
+  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
+  day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
+  leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
+  from R2 only after the snapshot that still named them had expired.
 - **Index fragments.** Each file's row-group offsets, key statistics and page-index
   locations are stored with its ledger row. Compaction consolidates the fragments of a
   partition into one content-addressed index object. Planning never issues one footer read
@@ -549,8 +607,11 @@ with label-based access rules. A caller cannot omit it.
   never split. A shard of the previous release answers unfiltered and is read as before. Split readers read their id range
   of the series files and the split runs again by name and time when any part saw a series whose
   key is not its id, or cannot say (a reader of the previous release, during a deploy: D59). Shards
-  keep recorded segments for a short bounded time, and a refused split is retried on its
-  own with a fresh ledger read, so a busy shard cannot make a whole query loop.
+  keep recorded segments 30 s, or at least 5 s when appends need the room (D82): an attempt
+  whose plan-to-last-tail-read is shorter than that is never refused (spec F5). A longer one at a
+  shard under write pressure can be refused once per segment recorded while it runs; a refused
+  split is retried on its own with a fresh ledger read, and the fourth refusal of one shard ends
+  the query with a 503. How often that happens under load is not measured.
 - **Leaves are Durable Objects.** Measured on Cloudflare (`spikes/s1-fanout-r2/`): R2 reads
   are limited to six at a time per request, and a Worker reached through a service binding
   spends from its caller's budget, so 96 reads take about 750 ms however they are spread
@@ -582,15 +643,45 @@ margin's cost larger than stated (R2-M3) and trace by ID refused for ordinary te
 all four are fixed as D62's second rewrite (2026-11-19) describes, with its reproductions as tests.
 The narrow re-check of those four (`design/reviews/signals-end-to-end-r3.md`, 2026-11-26; measured
 here on the ABI 8 module, not on Cloudflare) closes all four and approves D62, with four corrections
-to stated ceilings (below, and D62 "Corrections from the narrow re-check"). `QUERY_SIGNALS` stays off
-until S10's realistic and fat shapes are run again on Cloudflare with ABI 8, Grafana has run against
-a staged gateway, and the owner accepts those ceilings for the tenants in question (`query/README.md`,
-"Traces and logs", "What remains before the flag"). Spike S10 (measured on Cloudflare, 2026-11-19, on the build before those fixes) found the memory
+to stated ceilings (below, and D62 "Corrections from the narrow re-check"). The D81 branch is merged;
+D91 (2026-12-05) plans `QUERY_SIGNALS` with `INGEST_SIGNALS` in one release after the one carrying
+S19's fixes, with the ceilings S19 measured on Cloudflare stated for the owner to accept by merging it: ingest 22,500–30,800 spans/s a
+tenant on two span shards at the 5 s floor (429 beyond it); a search of the newest seconds refused 422
+while the tenant's unflushed span batches overlapping it are over 16 MiB, and any search once about
+9 M spans lie in the 4 h around its window (modelled from S19); D81's ceilings for trace by ID, old
+windows and span-local `rate()` (`query/README.md`, "Traces and logs"). Spike S10 (measured on Cloudflare, 2026-11-19, on the build before those fixes) found the memory
 budget held (isolate at most 70.8 MiB) but every trace query refused at about 690,000 spans in five
 minutes, by `maxFetchBytes` against one hour's bytes: one place serves trace by ID up to about
 240,000 spans in the trace's hour, and searches up to about 620,000 spans in the window plus four
 hours. D62 "What volume this serves" has the ceilings and the follow-up design (bloom filters on
-`spans.trace_id`, `trace_index` read in waves, smaller row groups), not built.
+`spans.trace_id`, `trace_index` read in waves, smaller row groups). **D81 (2026-11-28) built the
+first and the log pre-check**: trace by ID reads each candidate row group's `trace_id` bloom filter
+alone (named in the fragment, `bf`) and fetches only the groups that may hold the id, in both
+tables; span calls hold only the spans inside the found traces' pieces; the row caps are checked
+before a fetch on the rows certain to be held. Measured here (native, one hour of 66 units of
+single-span traces at 700,000 an hour): trace by ID fetched 41.7 MB without the filters (refused)
+and 2.8 to 3.4 MB with them. A search (or whole-trace metrics query) whose `trace_index` does not
+fit `maxFetchBytes` at once reads it in waves (D81 5.: the engine keeps the extent passes as a
+session, ABI 10; a compacted file goes over a few row groups at a time), bounded over its passes by
+`maxQueryFetchBytes`; measured here, for a one-minute search over 4 h of single-span traces at 700,000
+an hour (51.5 MB of `trace_index`), its extent is found in 5 waves holding 1.0 MB of ids (the span
+round was not part of that measurement). The span round is read in waves the same way when the
+found traces' span files do not fit at once (D81 7., ABI 11: a span session keeps the spans as they
+come, in the at-once call's precedence). A session between waves never loses its instance to
+another live request's reset, reserves what it holds as it grows, and belongs with its
+reservations to the request's lease, which ends with the request however it ends (answered, timed
+out, the client gone) and so never outlives it; past 64 sessions a query is refused 503, never by
+dropping another's. Limits that could never be served are refused 422 on the span and log paths
+(D81 8.). Trace by ID answers
+protobuf when asked (D81 6.), as Grafana's Tempo data source asks. **Measured on Cloudflare (S17,
+`spikes/s17-signals-volume/README.md`, 877,400 single-span traces in five minutes, compacted as they
+arrived)**: trace by ID 200 in 0.5–1.3 s from 1.9 MB (S10: refused); a 2 s or 10 s search read its
+`trace_index` in 5 waves (62 MB over the passes) and was then refused by the span round, 22.5–29.7
+MB of compacted `spans` files (their row groups are cut by service, so few prune by time). **Rerun
+2026-12-05 on a fresh stage at default limits with the span round in waves**: the 2 s and 10 s
+searches answer 200 in 5.5–9.4 s (6 `trace_index` waves and 2 span waves, 88–97 MB read, 53 MiB of
+WASM), the same traces as read at once under a raised `maxFetchBytes`; logs sent together hours
+apart no longer refuse each other; Grafana 12.3 rendered trace by ID, search, TraceQL metrics and Loki as the gateway answers.
 The write side of stage 2
 (D63) flushes and lists the `spans`, `trace_index` and `logs` tables, and tail reads choose
 batches by signal (`signals`) and, given a time range, skip span and log batches whose time
@@ -604,7 +695,7 @@ ingest and query Workers (`stack/README.md`, "Through the gateway"); answers equ
 engines' in-memory ones over whole corpora through edge, flush and the ledger are query's own
 end-to-end test (`query/test/signals.e2e.test.ts`). The engines (`engine/traceql`,
 `engine/logql`, clean-room, D35, D40, D50) are linked into the read path's one WASM module
-(`engine/wasm-query`, ABI 8), which reads the files `engine/storage` writes and the span and log
+(`engine/wasm-query`, ABI 10 on the D81 branch), which reads the files `engine/storage` writes and the span and log
 tail batches through the engines' read seams. The seam with the tail is the metrics one (§2):
 one ledger version per query, tails strictly after the plan and above its watermarks, refusals
 re-planned. Every read sends its signal to the shards (`signals`), asks only its signal's shards
@@ -634,12 +725,15 @@ another signal refuses the query, never misread).
   starts in the window while search uses the later write, so the two can disagree for one window.
   Only a sender that changes a span's start between retries reaches it. Structural operators are evaluated per trace in one place.
 - **Trace by ID:** the `trace_index` row groups whose trace-id range (from the index fragment)
-  holds the id are read, over all time without a hint and over the hint and the margin with one;
-  the trace's fragments name its extent and the `spans` hours that hold it, and only those hours'
-  files are read, their row groups chosen by the trace's pieces. Inside them a flush unit's row
-  group is decoded whole to find the trace (the bloom filters are not used yet): the cost of a
-  call is the unit's spans, but only the trace's are held and counted against `maxSpans`, so a
-  large unit does not refuse it (R2-M4a). Without a time hint every day is planned (newest-first
+  holds the id are chosen, over all time without a hint and over the hint and the margin with one;
+  their `trace_id` bloom filters (located by the fragment's `bf`, one range read each) rule out
+  those that cannot hold it, and only the rest are read (D81). The trace's fragments name its
+  extent and the `spans` hours that hold it; those hours' row groups are chosen by the trace's
+  pieces and probed by their filters the same way. A row group the filter keeps is decoded whole
+  to find the trace: only the trace's spans are held and counted against `maxSpans` (R2-M4a). A
+  file written before D81 names no filter and is read as before. Measured ceilings (D81, modelled
+  from bytes measured here): with a hint, about 2 M single-span traces an hour; without one, about
+  14 hours of uncompacted flush units at 700,000 an hour. Without a time hint every day is planned (newest-first
   waves are not built): modelled, every uncompacted `trace_index` file is read whole and a
   compacted one by a row group of up to 2 MiB, so `maxFetchBytes` refuses a hintless lookup past
   about 8 days of compacted retention above about 2.7 spans a second (D62, "Cost of it").
@@ -656,8 +750,12 @@ another signal refuses the query, never misread).
   r3-m1). A LogQL query that makes a series per line is refused well under the row cap: `sum by
   (level) (count_over_time({…} | logfmt [1m]))` over lines with a unique field at about 6,000 rows
   in the window, and at 30,000 with `| keep level` (r3-m2).
-  The row caps (`maxSpans` 18,000, `maxLogRows` 30,000) count rows held and are checked from the
-  fragments before any fetch (trace by ID by bytes). Split execution by trace-id hash, partial
+  The row caps (`maxSpans` 18,000, `maxLogRows` 30,000) count rows held; before any fetch they are
+  checked on the rows the fragments show are certain to be held (row groups wholly inside the
+  range; logs: holding only streams a selector admits), and the engine counts the rest as it holds
+  them (D81; before, every row of the row groups chosen counted, so logs sent together but hours
+  apart refused each other's queries). A search or whole-trace metrics query holds only the spans
+  that start inside its found traces' pieces (`tqExtent`'s ranges), not their row groups' others. Split execution by trace-id hash, partial
   results with a cursor, and pushing predicates to sorted and promoted columns are not built. A
   span or log query sends its range to the shards, which skip span and log batches outside it
   (D72; measured here: a one-hour query takes 2.3 MB instead of 18.7 MB from an eight-hour span
@@ -766,6 +864,17 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   require a unit and a description; dashboards require an intent. Edits are JSON Patch
   against a base revision, dry-run against real data before saving. Revisions record who or
   what made them. Grafana and Perses importers.
+- **Dashboards and monitors in the web app** (`app/`, D78 to D80, D86, D87). A dashboard is drawn
+  from its spec, read-only, every panel over one window and step, at most six requests in flight.
+  One colour map per dashboard, by series identity, **given in the panels' page order, not in the
+  order their answers arrive**: a panel that answers before the panels above it is drawn at once
+  with provisional colours and coloured again in page order once they have answered, unless a
+  person has already seen it (D80, amended after the fifth re-review's D-M4). A panel colours its
+  own eight largest series; where a colour names another series elsewhere on the dashboard, the
+  panel says so under its legend. Charts within ten screens of the window are drawn as their
+  answers arrive, the rest as they come near (D86). Monitors: the list, one monitor with its
+  chart, acknowledge and silence with undo, gated by the key's scopes; the list warms the chart's
+  code once when idle (D87), which a press landing in that task pays for (measured, recorded).
 - **One model, three readers.** Every view has a visual form, a text digest and a structured
   form, generated from the same spec and data. Agents read digests (value, range, trend,
   outliers, threshold state per panel) instead of raw series or screenshots; the digest is
@@ -1007,6 +1116,6 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |
 | Moving the address to `viz.bitcru.sh` (D75): OAuth clients connected through `vis.bitcru.sh` must reconnect, and scripts calling control, monitors or the agent API on vis must change their base URL (a 308; most clients drop `Authorization` across hosts) | vis keeps the data paths, served with `Deprecation` and a successor `Link`; the deploy refuses to detach vis or touch another hostname; the transition ends only on the owner's word, from analytics, as a change of its own |
-| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Open**, none fixed. Both flags are off in production. Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `spans.trace_id`, `trace_index` read in waves, smaller row groups (D62, not built). Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); `QUERY_SIGNALS` still waits for a rerun of S10 on this build, a Grafana run and the owner's acceptance of the stated ceilings |
+| Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Partly fixed** (compaction priced in CPU and flush pipelined, D82; duplicate flush writes, D90, a re-read that ships off; trace queries, D81); decode CPU open. Both flags are off in production until D91's switch release. Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `trace_id` and `trace_index` and `spans` read in waves were built by D81 (S17's rerun at default limits, 2026-12-05: trace by ID and 2 s and 10 s searches at 828,200 single-span traces answer; the last hour and span-local `rate()` over 10 s are still refused); smaller row groups not built. Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); S19 (2026-12-05, measured on Cloudflare): the 429s at load are backpressure at the same capacity (about 27,600 spans/s a tenant at floor 0), the flush's duplicate runs understood (D90: the re-read that stops their writes cost throughput at the 5 s floor, so it ships off; nothing acknowledged lost, measured by counting stored rows), logs merges at most 0.40 of their price and priced by rows too, `clientDisconnected` alarms harmless. D91: both flags on in the release after S19's fixes, with the ceilings stated for the owner to accept |
 | Cloudflare ships an overlapping product | Open formats, PromQL/TraceQL, external sources, agent surface |
 | Platform-wide outage | Accepted for a Cloudflare-only product; data remains plain Parquet and Iceberg |

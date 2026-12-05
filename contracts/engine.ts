@@ -331,13 +331,40 @@ export type LokiLabels = string[]
 /** The `data` of `/loki/api/v1/series`: the label sets of the matching streams, sorted. */
 export type LokiSeries = Record<string, string>[]
 
-// ─────────────────── the engine's span and log operations (ABI 6; 7 and 8 additive) ───────────────────
+// ─────────────────── the engine's span and log operations (ABI 6; 7, 8, 9 and 10 additive) ───────────────────
 
 /** How to read one file, from its index fragment: skip it, whole, or these `[offset, length]` byte ranges (footer and row groups). */
 export interface SignalFilePlan {
   /** Rows of the row groups chosen; null when the fragment does not parse (read whole). */
   rows: number | null
   read: 'skip' | 'whole' | [number, number][]
+  /**
+   * ABI 9 (D81), `tqFilePlan` with a trace id only: the `[offset, length]` of the chosen row
+   * groups' `trace_id` bloom filters that the file's fragment names (`contracts/TRACES.md`, "Index
+   * fragments", `bf`). Fetch them and pass them to `tqProbe` to drop the groups that cannot hold
+   * the id; absent or empty, nothing is to be probed and `read` stands. ABI 11: ranges less than
+   * the plan's gap apart are joined (review of D81 m-3: few, coalesced reads), so a range may
+   * hold several filters and the bytes between them; `tqProbe` finds each filter inside them.
+   */
+  bloom?: [number, number][]
+  /** ABI 9 (D81), `tqProbe` only: the row groups its bloom filters ruled out. */
+  skipped?: number
+  /**
+   * ABI 9 (D81), `tqFilePlan('spans', …)` and `lqFilePlan`: of `rows`, those a call cut to the
+   * same range is sure to hold (the row groups wholly inside it; logs: holding only streams a
+   * selector admits). A lower bound of what the engine counts against `maxSpans`/`maxRows`, so a
+   * check before any fetch refuses on it only what the engine would refuse.
+   */
+  certain?: number
+  /**
+   * ABI 10 (D81), `tqFilePlan('trace_index', …)`; ABI 11 also `tqFilePlan('spans', …)`: each
+   * chosen row group's `[offset, length]` and the footer's (everything after the last row group).
+   * Any subset of `groups`, read with `foot` as a sparse file container, is a file the extent and
+   * span calls read (its other groups absent), so a reader may hand a file larger than a wave over
+   * a few groups at a time (`tqExtentAdd`, `tqSpansAdd`).
+   */
+  groups?: [number, number][]
+  foot?: [number, number]
 }
 
 /** What a TraceQL query reads (`tqPlan`). Nanosecond times as decimal strings. */
@@ -382,6 +409,14 @@ export interface LogReadPlan {
 export interface SignalBudget {
   maxBytes?: number
   bound?: { lo: bigint; hi: bigint }
+  /**
+   * ABI 9 (D81), `tqSearch`, `tqMetrics` and `tqTrace`: when given, a span is part of the call's
+   * data only if it also starts inside one of these (inclusive nanoseconds): the `ranges` a
+   * `tqExtent` gave. Every span of a trace it found that starts inside `bound` starts inside one
+   * of them, so the answer is the same; spans of other traces in the same row groups are passed
+   * over, not held, and not counted against `maxSpans`.
+   */
+  ranges?: { lo: bigint; hi: bigint }[]
 }
 
 /**
@@ -405,6 +440,14 @@ export interface SignalEngine {
    */
   tqFilePlan(table: 'spans' | 'trace_index', indexes: string[], lo: bigint, hi: bigint, traceId?: Uint8Array, ranges?: { lo: bigint; hi: bigint }[]): SignalFilePlan[]
   /**
+   * ABI 9 (D81): `tqFilePlan`'s plans for the same arguments, without the row groups whose
+   * `trace_id` bloom filter says `traceId` is not there. `blooms[i]` is file i's bytes at the
+   * ranges its plan's `bloom` listed, as a sparse file container (empty: none read). A group whose
+   * fragment names no filter, whose filter was not handed over or does not parse, stays: the
+   * filter only saves reads (no false negatives), and the answer is the same with or without it.
+   */
+  tqProbe(table: 'spans' | 'trace_index', indexes: string[], lo: bigint, hi: bigint, traceId: Uint8Array, ranges: { lo: bigint; hi: bigint }[] | undefined, blooms: Uint8Array[]): SignalFilePlan[]
+  /**
    * The traces overlapping `[lo, hi]` (or `traceId`) from `trace_index` files and the tail: how
    * many, their hull, the `spans` hours holding them, and (ABI 8) `ranges`: their fragments'
    * extents and tail spans, merged, ascending, disjoint and cut to `bound`, at most 256 (the
@@ -416,6 +459,43 @@ export interface SignalEngine {
    * `bound`. `ranges` is absent from an engine before ABI 8 (read the hull).
    */
   tqExtent(indexFiles: Uint8Array[], tailBatches: Uint8Array[], lo: bigint, hi: bigint, traceId?: Uint8Array, budget?: SignalBudget): { traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }
+  /**
+   * ABI 10 (D81, D62 follow-up 2): `tqExtent` with its `trace_index` files handed in waves, so a
+   * search need not hold its bound's `trace_index` at once. `tqExtentNew` reads the tail and keeps
+   * a session in the engine instance; `tqExtentAdd` runs files (whole, or the row groups a plan
+   * read) through pass `pass`: 1, the traces with a piece in `[lo, hi]` and the ids of those with
+   * a piece after it (needs the pieces that end at or after `lo`); 2, those with a piece wholly
+   * before `[lo, hi]` and one after it (the pieces that end before `lo`; left out only when
+   * `after` is 0); 3, the hull, hours and ranges of the traces found (every piece of `bound`; left
+   * out only when `found` is 0). Passes go forward only; moving on runs the tail through the next
+   * pass. `tqExtentEnd` gives what `tqExtent` gives over every file added, the same answer
+   * whatever the order of the files or how they were cut into waves, and ends the session; it is
+   * refused when a pass that had work was not run. An error ends the session; `tqExtentFree` ends
+   * one quietly (call it in `finally`). `budget.maxBytes` bounds what the session holds over all
+   * its calls. An instance keeps at most 64 sessions and never drops a live one: a 65th
+   * `tqExtentNew` is refused (`SessionsFull`, retryable; review of D81 r2, N-2).
+   */
+  tqExtentNew(tailBatches: Uint8Array[], lo: bigint, hi: bigint, traceId?: Uint8Array, budget?: SignalBudget): number
+  tqExtentAdd(handle: number, pass: 1 | 2 | 3, indexFiles: Uint8Array[]): { found: number; after: number; peakBytes: number }
+  tqExtentEnd(handle: number): { traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }
+  tqExtentFree(handle: number): void
+  /**
+   * ABI 11 (D81, review of D81: the span round at volume): `tqSearch` or `tqMetrics` with their
+   * span files handed in waves, so a search need not hold the found traces' span files at once.
+   * `tqSpansNew` takes the call and keeps a session in the engine instance; `tqSpansAdd` reads
+   * files (whole, or the row groups a plan read) in the order `tqSearch` would take them, and keeps
+   * only the spans that are part of the data (inside the bound and the ranges), de-duplicated as
+   * they come (a later file wins); `tqSpansEnd` reads the tail and answers what `tqSearch` or
+   * `tqMetrics` answers over every file added then the tail, and ends the session. `budget`
+   * bounds what the session holds over all its calls; `peakBytes` is what it holds at most so
+   * far. An error ends the session; `tqSpansFree` ends one quietly (call it in `finally`). An
+   * instance keeps at most 64 sessions of each kind and never drops a live one: a 65th
+   * `tqSpansNew` is refused (`SessionsFull`, retryable; review of D81 r2, N-2).
+   */
+  tqSpansNew(call: { search: { query: string; limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number } } | { metrics: { query: string; instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number } }, budget?: SignalBudget): number
+  tqSpansAdd(handle: number, spanFiles: Uint8Array[]): { spans: number; peakBytes: number }
+  tqSpansEnd(handle: number, tailBatches: Uint8Array[]): { json: string; spans: number; traces: number }
+  tqSpansFree(handle: number): void
   tqSearch(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   tqMetrics(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   /**
@@ -424,9 +504,17 @@ export interface SignalEngine {
    * read counted); `spans` is every span decoded, other traces' included.
    */
   tqTrace(spanFiles: Uint8Array[], tailBatches: Uint8Array[], traceId: Uint8Array, version: 1 | 2, maxSpans: number, budget?: SignalBudget): { json: string | null; spans: number }
-  /** Tag names of the spans that start in `[lo, hi]`; `maxSpans` bounds those spans held (ABI 8). */
+  /**
+   * Tag names of the spans that start in `[lo, hi]`; `maxSpans` bounds those spans counted (ABI 8).
+   * ABI 12: each span is reduced to its set of names as it is read, so the budget holds a set id a
+   * span and each distinct set once, not the spans.
+   */
   tqTags(spanFiles: Uint8Array[], tailBatches: Uint8Array[], version: 1 | 2, scope: string, lo: bigint, hi: bigint, limit: number, maxSpans: number, budget?: SignalBudget): string
-  /** Values of `tag` on the spans that start in `[lo, hi]`; the set of values is charged as it grows (ABI 8). */
+  /**
+   * Values of `tag` on the spans that start in `[lo, hi]`; the set of values is charged as it grows
+   * (ABI 8). ABI 12: without `q`, as tag names (a set id a span); with `q`, the spans are held, to
+   * match the filter against whole traces.
+   */
   tqTagValues(spanFiles: Uint8Array[], tailBatches: Uint8Array[], version: 1 | 2, tag: string, q: string, lo: bigint, hi: bigint, limit: number, maxSpans: number, budget?: SignalBudget): string
   lqPlan(kind: 'range' | 'instant', query: string, startNs: bigint, endNs: bigint, stepNs: bigint): LogReadPlan
   lqFilePlan(indexes: string[], selectors: LogReadPlan['selectors']): SignalFilePlan[]

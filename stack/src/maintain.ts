@@ -1,5 +1,6 @@
 import type { Engine } from '../../contracts/engine'
-import { TENANT_ID } from '../../contracts/ledger'
+import { type LedgerTable, METRIC_TABLES, TENANT_ID } from '../../contracts/ledger'
+import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_STALE_MAX_ATTEMPTS } from '../../contracts/maintenance'
 import { type CompactPolicy, type CompactRun, compactTenant } from '../../compact/src/compact'
 import type { FlushResult } from '../../flush/src/flush'
 import { DEFAULT_DELETE_GRACE_MS, DEFAULT_ORPHAN_GRACE_MS, type ExpireResult, type JanitorEnv, type OrphanResult, type PublisherGate, type PurgeResult, expireTenant, purgeTenant, sweepOrphans } from '../../janitor/src/janitor'
@@ -37,17 +38,14 @@ import { NUDGE_TIMEOUT_MS, nudge } from '../../publisher/src/nudge'
  */
 
 /**
- * A maintenance message (format `queue.maint`, src/formats.ts). `v` absent means 1; a
- * consumer that meets another version retries the message (contracts/COMPATIBILITY.md §3.2).
+ * A maintenance message (format `queue.maint`, src/formats.ts): `contracts/maintenance.ts`, which
+ * also lists its producers (flush, the cron, and since D89 control after a retention change). `v`
+ * absent means 1; a consumer that meets another version retries the message
+ * (contracts/COMPATIBILITY.md §3.2).
  */
-export interface MaintMessage {
-  v?: number
-  tenant: string
-  /** Sent after a flush: new objects exist, so the orphan sweep is needed again. */
-  wrote?: boolean
-}
+export type MaintMessage = MaintenanceRequest
 
-export const MAINT_MESSAGE_VERSION = 1
+export const MAINT_MESSAGE_VERSION = MAINTENANCE_REQUEST_VERSION
 
 /** The cell's publisher as maintenance uses it: nudged at the end of a run (D34), asked before deletion (janitor). */
 export interface MaintPublisherNamespace {
@@ -81,6 +79,14 @@ export interface MaintOptions {
   compaction?: Partial<CompactPolicy>
   /** Merges per run; more work is left for a follow-up message. */
   maxCompactSteps?: number
+  /**
+   * D82: the modelled CPU (compact/ `modelledCpuMs`) this run's merges may spend; a merge that
+   * would take it past this is left for a follow-up message. `consumeMaintBatch` shares one budget,
+   * `MAINT_CPU_BUDGET_MS`, among the runs of a batch: they run in one invocation, under one CPU limit.
+   */
+  cpuBudgetMs?: number
+  /** Called with each merge's price as it starts (compact/ `StepOptions.charge`): what the run spent, even if it then throws. */
+  charge?(modelledCpuMs: number): void
   deleteGraceMs?: number
   orphanGraceMs?: number
   /** For the orphan sweep's rule about compaction outputs; default is the compaction policy's `maxStepMs`. */
@@ -100,7 +106,23 @@ export interface MaintOptions {
   publisherTimeoutMs?: number
   /** See `PUBLICATION_RECHECK_MS`. */
   publicationRecheckMs?: number
+  /**
+   * The retention record's revision a request named (`MaintenanceRequest.retentionRevision`, D89).
+   * A record read at a lower revision, or without one, is a copy older than the change: the run
+   * throws `StaleRetentionError` before expiring anything, unless `retentionGiveUp` (review M-2).
+   */
+  retentionRevision?: number
+  /** Stop waiting for that record (the request was delivered `RETENTION_STALE_MAX_ATTEMPTS` times): expire nothing, log it, run the rest of maintenance, and be due again within the hour (review of D89, r2-M1). */
+  retentionGiveUp?: boolean
 }
+
+/** The run was asked for a retention record newer than the one this location reads (D89, review M-2): nothing was done. */
+export class StaleRetentionError extends Error {
+  constructor(readonly asked: number, readonly read: number | null) {
+    super(`retention record read at revision ${read ?? 'none'}, older than revision ${asked} this run was asked for`)
+  }
+}
+
 
 export interface MaintReport {
   tenant: string
@@ -114,6 +136,8 @@ export interface MaintReport {
   more: boolean
   /** The nudge to the cell's publisher: recorded (true), maybe not (false: looked at again within the hour), or no publisher bound (null). */
   nudged: boolean | null
+  /** Set when the run gave up waiting for the retention record it was asked for (`retentionGiveUp`): it expired nothing. */
+  staleRetention?: { asked: number; read: number | null }
 }
 
 export const MAINT_MARKER_PREFIX = 'maint:'
@@ -217,11 +241,27 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   const before = await readMarker(env, tenant)
   const marker: MaintMarker = before ? { ...before } : { v: MAINT_MARKER_VERSION, due: 0, orphansAt: 0, sweep: true }
 
+  // D89, review M-2: a request from control names the retention record it was sent for. A copy
+  // older than that (KV has not reached this location yet) is not applied: nothing is expired with
+  // it, and the request is retried, so neither a stale longer policy (the change would wait for
+  // the old due date) nor a stale shorter one (a reverted shortening, a lengthening read stale) is
+  // applied by this request. The janitor reads the record once and compares the revision of the
+  // record it would expire with (review of D89, r2-m1). Given up on (the bound of deliveries),
+  // the run still expires nothing: it logs, runs the rest of maintenance, and is due again within
+  // the hour, when the cron's run reads the record afresh (review of D89, r2-M1). The rest cannot
+  // remove live data: the purge deletes only objects whose keys left the ledger before this run,
+  // and the orphan sweep only objects no ledger knows.
+  let staleRetention: { asked: number; read: number | null } | undefined
   // Retention first: there is no point merging a day that is about to expire.
-  const expired = await expireTenant(env, tenant, now)
+  const expired = await expireTenant(env, tenant, now, opts.retentionRevision !== undefined ? { revisionAtLeast: opts.retentionRevision } : {})
+  if (expired.stale) {
+    if (!opts.retentionGiveUp) throw new StaleRetentionError(expired.stale.asked, expired.stale.read)
+    staleRetention = expired.stale
+    console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${expired.stale.read ?? 'none'}, older than revision ${expired.stale.asked} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; expiring nothing, running the rest, looking again within the hour`)
+  }
   let compaction: CompactRun
   try {
-    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8 })
+    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
   } catch (e) {
     // A step that crashed may have left its outputs behind, which only the orphan sweep removes.
     if (!marker.sweep) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
@@ -233,7 +273,7 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // The orphan sweep lists the tenant's whole prefix. It is needed only if objects may have
   // been written since the last sweep that found nothing to wait for: by a flush (the
   // message says so), or by this run's compaction (a merge, a conflict, a refused swap).
-  let sweep = marker.sweep || opts.wrote === true || compaction.steps.some((s) => s.status !== 'idle')
+  let sweep = marker.sweep || opts.wrote === true || compaction.steps.some((s) => s.status !== 'idle' && s.status !== 'budget')
   let orphans: OrphanResult | null = null
   if (sweep && Date.now() - marker.orphansAt >= orphanEveryMs) {
     orphans = await sweepOrphans(env, tenant, { graceMs: opts.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS, maxCompactStepMs: opts.maxCompactStepMs })
@@ -249,9 +289,14 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
 
   // When could time alone make work again?
   const ledger = env.LEDGER.get(env.LEDGER.idFromName(tenant))
-  const samples = await ledger.plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const series = await ledger.plan({ table: 'metric_series', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const days = [...samples.files, ...series.files].map((f) => f.day).sort()
+  // The tables are listed at once, not one after another (review of D89, m-6).
+  const oldestDay = async (tables: readonly LedgerTable[]): Promise<string | undefined> => {
+    let oldest: string | undefined
+    for (const p of await Promise.all(tables.map((table) => ledger.plan({ table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })))) {
+      for (const f of p.files) if (oldest === undefined || f.day < oldest) oldest = f.day
+    }
+    return oldest
+  }
   const due: number[] = []
   const more = compaction.more
   const failed = compaction.steps.at(-1)?.status === 'error'
@@ -262,7 +307,22 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // which it is more than `keepDays` days old (janitor's `retentionCutoffDay`), not before.
   // A policy changed in KV is applied by the tenant's next run, whatever causes it; for an
   // idle tenant that is this date, computed with the old policy (stack/README.md, "Idle").
-  if (days.length > 0 && expired.keepDays !== null) due.push(Date.parse(`${days[0]}T00:00:00Z`) + (expired.keepDays + 1) * DAY_MS)
+  // Each signal by its own days (D89): spans with their trace_index files by `trace_days`, logs by
+  // `log_days`, as `expireTenant` removes them. Before D89 only the metric tables were looked at,
+  // so a tenant that stopped sending kept its spans and logs past their retention until its
+  // metrics expired, and for ever when it had no metric file (its marker was deleted).
+  const expiresAt = (day: string | undefined, keepDays: number) => (day === undefined ? null : Date.parse(`${day}T00:00:00Z`) + (keepDays + 1) * DAY_MS)
+  const signalDays = (expired.signals ?? []).map((s) =>
+    // The ledger refused or failed this signal's expiry: try again within the hour, idle or not.
+    s.error !== undefined ? Promise.resolve(Date.now() + HOUR_MS) : oldestDay(s.tables).then((day) => expiresAt(day, s.keepDays), () => Date.now() + HOUR_MS),
+  )
+  if (expired.keepDays !== null) {
+    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)
+    if (at !== null) due.push(at)
+  }
+  for (const at of await Promise.all(signalDays)) if (at !== null) due.push(at)
+  // Ran on an older retention record than the request named: look again within the hour.
+  if (staleRetention) due.push(Date.now() + HOUR_MS)
   // A retention record that cannot be read: nothing was expired. Look again every hour (so a
   // fix is applied within the hour), and say why in the marker, which the cron logs.
   if (expired.refused !== undefined) due.push(Date.now() + HOUR_MS)
@@ -291,7 +351,7 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   const after: MaintMarker | null =
     nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt: marker.orphansAt, sweep, ...(expired.refused !== undefined ? { retention: expired.refused.slice(0, 200) } : {}) }
   await settleMarker(env, tenant, before, after, opts.markerRetryMs)
-  return { tenant, compaction, expired, purged, orphans, nextDueAt, more, nudged }
+  return { tenant, compaction, expired, purged, orphans, nextDueAt, more, nudged, ...(staleRetention ? { staleRetention } : {}) }
 }
 
 export interface DueResult {
@@ -345,16 +405,29 @@ export async function enqueueDue(env: MaintEnv, now = Date.now()): Promise<DueRe
  * One line per run, for the log: what it did and what it waits for (counts only). Tolerates a
  * partial report (a stand-in `run`): logging never changes a run's outcome.
  */
+/** The merges of a run that did their work (whatever came of it): what its modelled CPU counts (review of D82, M-3). */
+const ran = (r: Partial<MaintReport>) => (r.compaction?.steps ?? []).filter((x): x is Extract<typeof x, { job: unknown }> => x.status === 'merged' || x.status === 'conflict' || x.status === 'error')
+/** `, levels 1 1 2`: the level each of those merges wrote, for reading the log against CPU. */
+const levels = (r: Partial<MaintReport>) => (ran(r).length === 0 ? '' : `, levels ${ran(r).map((x) => x.job.level).join(' ')}`)
+
 export function summary(r: Partial<MaintReport>): string {
   const p = r.purged
   return (
-    `maintenance ${r.tenant ?? '?'}: merged ${r.compaction?.merged ?? 0}, expired ${r.expired?.removed.length ?? 0}, deleted ${p?.deleted.length ?? 0}, waiting ${p?.waiting ?? 0}` +
+    `maintenance ${r.tenant ?? '?'}: merged ${r.compaction?.merged ?? 0} (modelled CPU ${r.compaction?.modelledCpuMs ?? 0} ms, input ${ran(r).reduce((a, x) => a + x.job.inputBytes, 0)} bytes, ${ran(r).reduce((a, x) => a + x.job.inputRows, 0)} rows, ${ran(r).length} steps run${levels(r)}), expired ${r.expired?.removed.length ?? 0}, deleted ${p?.deleted.length ?? 0}, waiting ${p?.waiting ?? 0}` +
     (p?.unpublished !== undefined ? ` (for publication ${p.unpublished})` : '') +
     (p?.publisher !== undefined ? `, publisher not asked: ${p.publisher}` : '') +
     `, orphans deleted ${r.orphans?.deleted.length ?? 0}, nudged ${r.nudged === null || r.nudged === undefined ? 'n/a' : r.nudged}` +
-    `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}`
+    `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}` +
+    (r.staleRetention ? `, expired nothing: retention revision ${r.staleRetention.read ?? 'none'} read, ${r.staleRetention.asked} asked for` : '')
   )
 }
+
+/**
+ * D82: the modelled CPU (compact/ `modelledCpuMs`) the merges of ONE maintenance invocation may
+ * spend, over all its tenants: half of a Worker's default 30 s CPU limit. S10 measured runs of 8
+ * merges at 21 and 28 s, and one killed at the limit; the model is set to over-price (compact/).
+ */
+export const MAINT_CPU_BUDGET_MS = 15_000
 
 export interface MaintOutcome {
   tenant: string
@@ -402,23 +475,41 @@ export async function consumeMaintBatch(
     }
   }
   const out: MaintOutcome[] = []
+  // One CPU budget for the whole batch (D82): its runs share the invocation's CPU limit. A run
+  // that finds it spent still expires and deletes; its merges wait for the follow-up message.
+  let budget = opts.cpuBudgetMs ?? MAINT_CPU_BUDGET_MS
   for (const [tenant, messages] of groups) {
     const outcome: MaintOutcome = { tenant, action: 'done' }
     // One run for the group; it knows a flush wrote objects if any message says so.
     const wrote = opts.wrote === true || messages.some((m) => (m.body as MaintMessage).wrote === true)
+    // Each merge is charged as it starts (review of D82, m-1): a run that throws after merging
+    // (a PUT or the ledger's swap failing, the purge, the sweep, the marker) spent that CPU too.
+    // D89, review M-2: the newest retention record a request of the group names, and whether the
+    // request naming it has been delivered often enough to give up waiting for it.
+    const asking = messages.filter((m) => typeof (m.body as MaintMessage).retentionRevision === 'number')
+    const newest = asking.reduce<Message<unknown> | null>((a, b) => (a === null || (b.body as MaintMessage).retentionRevision! > (a.body as MaintMessage).retentionRevision! ? b : a), null)
+    const retention = newest ? { retentionRevision: (newest.body as MaintMessage).retentionRevision!, retentionGiveUp: newest.attempts >= RETENTION_STALE_MAX_ATTEMPTS } : {}
+    let spent = 0
+    let stale = false
     try {
-      outcome.report = await (opts.run ?? maintainTenant)(env, engine, tenant, { ...opts, wrote })
+      outcome.report = await (opts.run ?? maintainTenant)(env, engine, tenant, { ...opts, ...retention, wrote, cpuBudgetMs: budget, charge: (ms) => { spent += ms } })
       if (outcome.report.more) await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant })
     } catch (e) {
       // Anything thrown is retried with a delay, including a ledger that refuses with
       // `schema_too_new` during a deploy (contracts/COMPATIBILITY.md §2.4): nothing happened.
       outcome.action = 'again'
       outcome.why = e instanceof Error ? e.message : String(e)
+      stale = e instanceof StaleRetentionError
+      if (stale) console.log(`maintenance ${tenant}: ${outcome.why}; retried (delivery ${newest!.attempts} of at most ${RETENTION_STALE_MAX_ATTEMPTS} before running on it)`)
+    } finally {
+      budget = Math.max(0, budget - spent)
     }
     if (outcome.report) console.log(summary(outcome.report))
+    // Retried: on a stale record, every message of the group (none of them ran); otherwise the one
+    // delivered least often, and any that names a retention record, so that request is not lost.
     const carrier = outcome.action === 'again' ? messages.reduce((a, b) => (b.attempts < a.attempts ? b : a)) : null
     for (const m of messages) {
-      if (m === carrier) m.retry({ delaySeconds: Math.min(600, 15 * 2 ** Math.max(0, m.attempts - 1)) })
+      if (outcome.action === 'again' && (stale || m === carrier || asking.includes(m))) m.retry({ delaySeconds: Math.min(600, 15 * 2 ** Math.max(0, m.attempts - 1)) })
       else m.ack()
     }
     out.push(outcome)

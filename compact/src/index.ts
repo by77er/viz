@@ -10,10 +10,16 @@ export * from './compact'
 /** One engine per isolate. `reset()` after a large merge returns its linear memory. */
 export const engine = createEngine(wasm)
 
-/** RPC: `env.COMPACT_SERVICE.compactTenant(tenant)` runs steps until idle or `maxSteps`. */
+/**
+ * The modelled CPU one RPC call may start (D82; the review's n-2): the same as a maintenance
+ * batch's (`stack/src/maintain.ts` `MAINT_CPU_BUDGET_MS`), so a call never starts eight 8 s steps.
+ */
+export const RPC_CPU_BUDGET_MS = 15_000
+
+/** RPC: `env.COMPACT_SERVICE.compactTenant(tenant)` runs steps until idle, `maxSteps` or the CPU budget. */
 export class Compact extends WorkerEntrypoint<CompactEnv> {
   compactTenant(tenant: string, maxSteps = 8): Promise<CompactRun> {
-    return compactTenant(this.env, engine, tenant, { maxSteps })
+    return compactTenant(this.env, engine, tenant, { maxSteps, cpuBudgetMs: RPC_CPU_BUDGET_MS })
   }
   override fetch(): Response {
     return new Response('viz compact')

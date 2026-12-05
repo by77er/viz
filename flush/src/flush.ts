@@ -140,6 +140,67 @@ export interface FlushOptions {
   /** Stop after this many segments (the rest stay pending). Default 64. */
   maxSegments?: number
   hooks?: FlushHooks
+  /**
+   * Segments read, encoded and written ahead of the one being admitted (D82). Admission stays in
+   * sequence order; this only overlaps one segment's PUTs with the next one's read and encode.
+   * Default `PIPELINE_DEPTH` (2: the one being admitted and one more); 1 is the order before D82.
+   */
+  pipeline?: number
+  /**
+   * After the last unit, wait up to this long for the ledger's log to reach it, polling
+   * `loggedWatermarks` every `logPollMs`, so the shard is told `recorded` in this run instead of
+   * a retry's (D82). Default 0 (a caller that asks for a flush gets its answer at once); the
+   * queue consumer passes its own (`consumeFlushBatch`, default `LOG_WAIT_MS`).
+   */
+  logWaitMs?: number
+  logPollMs?: number
+  /** The log wait stops once the logged watermark has not moved for this long. Default `LOG_STALL_MS`. */
+  logStallMs?: number
+  /** At most this many R2 requests in flight, shared with whoever else holds it (the consumer's other runs). Default: a limit of six of this run's own. */
+  r2?: Limiter
+  /**
+   * Before reading and writing each segment after the first, re-read the ledger's committed
+   * watermark, so a segment a concurrent run of the same stream admitted meanwhile is passed over
+   * instead of read, encoded and written again (S19: under
+   * load the flush queue runs several invocations of one stream at once, each listing every pending
+   * segment, and each segment was written by three or four of them). Default **false**, the order
+   * before S19 (the watermark read once per attempt): at the production floor the re-read lowered a
+   * tenant's ingest ceiling by 3-18 % in each of three alternated pairs of rounds on Cloudflare (D90,
+   * as rewritten after its review), to save R2 writes. It stays an option, for a conditional
+   * re-read later.
+   */
+  recheckAdmitted?: boolean
+}
+
+/** See `FlushOptions.pipeline`. */
+export const PIPELINE_DEPTH = 2
+/** See `FlushOptions.logPollMs`. */
+export const LOG_POLL_MS = 250
+/**
+ * See `FlushOptions.logStallMs`. The ledger logs about 0.2-1 s after a commit (S10: its alarm's
+ * wall p50 388 ms, an R2 PUT's p99 962 ms), so a log that has not moved in 1.5 s is not draining.
+ */
+export const LOG_STALL_MS = 1500
+
+/**
+ * A counting semaphore: at most `size` calls of `run` in flight. One invocation has six outbound
+ * connections (AGENTS.md); the consumer gives every run of a batch the same one for R2 (D82).
+ */
+export class Limiter {
+  private active = 0
+  private readonly waiting: (() => void)[] = []
+  constructor(readonly size = 6) {}
+  async run<T>(f: () => Promise<T>): Promise<T> {
+    if (this.active >= this.size) await new Promise<void>((r) => this.waiting.push(r))
+    else this.active++
+    try {
+      return await f()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
 }
 
 const PARQUET = 'application/vnd.apache.parquet'
@@ -206,23 +267,31 @@ interface Ctx {
   shard: DurableObjectStub<Shard>
   ledger: DurableObjectStub<Ledger>
   hooks: FlushHooks
+  r2: Limiter
 }
 
-/** Steps 1 to 3: read, encode, write. Returns the unit to report and what was written. */
-async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; files: FlushedFile[] }> {
+/**
+ * Steps 1 to 3: read, encode, write. Returns the unit to report and what was written, or null when
+ * the shard no longer holds the segment because it is already recorded: another run admitted it,
+ * the ledger logged it and the shard gave up its payloads (review of D82, m-2).
+ */
+async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; files: FlushedFile[] } | null> {
   // Bound to the incarnation and range the segment was listed with: after a storage loss the
   // shard may hold another incarnation's batches under the same sequence numbers, which must
   // never be filed under the old name (spec/README.md F12). The shard answers null then.
   const batches = await c.shard.readSegment(c.tenant, seg.seqLo, seg.incarnation, seg.seqHi)
-  if (batches === null) {
-    const now = await c.shard.describe(c.tenant)
-    if (now?.incarnation !== seg.incarnation) throw new Stop('shard_incarnation_changed', `stream ${c.shardName} is now incarnation ${now?.incarnation ?? 'none'}; segment ${seg.seqLo}..${seg.seqHi} was listed in ${seg.incarnation}`)
-  }
   // A pending segment still has every payload: the shard discards only after `recorded`.
-  // If it does not (another run recorded it and it has since been discarded), say so.
   const complete =
     batches !== null && batches.length === seg.seqHi - seg.seqLo + 1 && batches.every((b, i) => b.seq === seg.seqLo + i)
-  if (!complete) throw new Stop('segment_incomplete', `segment ${seg.seqLo}..${seg.seqHi} is no longer fully held by the shard`)
+  if (!complete) {
+    const now = await c.shard.describe(c.tenant)
+    if (now?.incarnation !== seg.incarnation) throw new Stop('shard_incarnation_changed', `stream ${c.shardName} is now incarnation ${now?.incarnation ?? 'none'}; segment ${seg.seqLo}..${seg.seqHi} was listed in ${seg.incarnation}`)
+    // Another run recorded it (its rows are in the ledger's log) and the payloads went since:
+    // since D82 a reclaim gives them up as soon as an append needs the room, so a duplicate run
+    // meets this routinely. It is already admitted; nothing to write.
+    if (now.recordedThrough >= seg.seqHi) return null
+    throw new Stop('segment_incomplete', `segment ${seg.seqLo}..${seg.seqHi} is no longer fully held by the shard`)
+  }
 
   const encoded = encode(c, seg, batches.map((b) => b.payload))
   const entries: FileEntry[] = []
@@ -243,9 +312,9 @@ async function writeSegment(c: Ctx, seg: Segment): Promise<{ unit: FlushUnit; fi
       ...(f.table === 'spans' ? { hour: (f as EncodedSignalFile).hour ?? -1 } : {}),
     })
     // The files of a segment are independent objects: their PUTs go out together (a PUT
-    // costs about the same whatever its size), at most six at a time.
-    if (puts.length % 6 === 0) await Promise.all(puts)
-    puts.push(putFile(c.env.BUCKET, key, f.bytes, digest))
+    // costs about the same whatever its size), at most six at a time with everything else
+    // this invocation has in flight (`c.r2`).
+    puts.push(c.r2.run(() => putFile(c.env.BUCKET, key, f.bytes, digest)))
     entries.push({ table: f.table, day: f.day, key, bytes: f.bytes.byteLength, rows: f.rows, minTs: f.minTs, maxTs: f.maxTs, level: 0, index: f.index })
   }
   const how = await Promise.all(puts)
@@ -331,10 +400,31 @@ async function report(c: Ctx, seg: Segment, unit: FlushUnit): Promise<{ outcome:
 
 /** The ledger's committed watermark for this stream, or null if the ledger has not seen the shard. */
 async function committedWatermark(c: Ctx): Promise<{ incarnation: number; seq: number } | null> {
-  // An empty time range: no files come back, only versions and watermarks.
-  const plan = await c.ledger.plan({ table: 'metric_series', minTs: 1, maxTs: 0 })
+  // An empty time range: no files come back, only versions and watermarks. The range starts past
+  // every timestamp (contracts/ledger.ts: Unix milliseconds for every table), so the ledger's
+  // index on (tbl, max_ts) finds no row to read; [1, 0] matched none either but read every live
+  // metric_series row to learn it, once per segment since D90 (design/reviews/d90-flush-recheck.md, M-3).
+  const plan = await c.ledger.plan({ table: 'metric_series', minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })
   const w = plan.watermarks.find((x) => x.shard === c.shardName)
   return w ? { incarnation: w.incarnation, seq: w.seq } : null
+}
+
+/**
+ * Tell the shard what the ledger's log holds of this stream (steps 5 and 6): `recorded` with the
+ * LOGGED watermark, never the committed one. Returns that watermark (0: none yet).
+ */
+async function recordLogged(c: Ctx, incarnation: number, known?: number): Promise<number> {
+  const logged = known ?? (await loggedWatermark(c, incarnation))
+  if (logged > 0) {
+    const r = await c.shard.recorded(c.tenant, incarnation, logged)
+    if (r.status === 'incarnation_mismatch') throw new Stop('shard_incarnation_changed', `stream ${c.shardName} is now incarnation ${r.incarnation}`)
+    if (r.status === 'not_contiguous') {
+      throw new Stop('shard_not_contiguous', `the shard refused recorded(${logged}); it has recorded through ${r.recordedThrough}`)
+    }
+    // Fail closed on an answer this code does not know: never take it for "recorded".
+    if (r.status !== 'ok') throw new Error(`flush: the shard answered recorded with ${JSON.stringify((r as { status?: unknown }).status)}; retry`)
+  }
+  return logged
 }
 
 async function loggedWatermark(c: Ctx, incarnation: number): Promise<number> {
@@ -355,7 +445,9 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
     shard: env.SHARD.get(env.SHARD.idFromName(shardName)),
     ledger: env.LEDGER.get(env.LEDGER.idFromName(tenant)),
     hooks: opts.hooks ?? {},
+    r2: opts.r2 ?? new Limiter(6),
   }
+  const depth = Math.max(1, Math.floor(opts.pipeline ?? PIPELINE_DEPTH))
   const maxSegments = opts.maxSegments ?? 64
   const handled = new Map<number, FlushedSegment>()
   const out: FlushResult = { status: 'ok', tenant, shard: shardName, segments: [], loggedThrough: 0, recordedThrough: 0, awaitingLog: false, remaining: 0, changed: false }
@@ -372,7 +464,7 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
           throw new Stop('shard_incarnation_changed', `stream ${shardName} changed incarnation during the run`)
         }
         incarnation = pending[0]!.incarnation
-        const committed = await committedWatermark(c)
+        let committed = await committedWatermark(c)
 
         // The first segment the ledger does not have must start right after its watermark.
         // (A ledger that knows an older incarnation, or none, starts this one at 1.)
@@ -382,37 +474,74 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
           throw new Stop('gap', `the ledger's next sequence for ${shardName} is ${next}, the shard's first pending segment starts at ${first.seqLo}`)
         }
 
-        let n = 0
-        for (const seg of pending) {
-          if (n++ >= maxSegments) {
-            out.remaining = pending.length - maxSegments
-            break
-          }
-          let entry: FlushedSegment
-          if (committed && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq) {
-            // Already admitted by an earlier or concurrent run: nothing to encode or write.
-            entry = handled.get(seg.seqLo) ?? { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome: 'already_admitted', files: [] }
-          } else {
-            const { unit, files } = await writeSegment(c, seg)
-            await c.hooks.afterPut?.(seg, files)
-            const { outcome, result } = await report(c, seg, unit)
-            await c.hooks.afterAddUnit?.(seg, result)
-            entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome, files }
-          }
-          handled.set(seg.seqLo, entry)
-
-          // Steps 5 and 6. The LOGGED watermark: what survives the loss of the ledger's storage.
-          const logged = await loggedWatermark(c, seg.incarnation)
-          if (logged > 0) {
-            const r = await c.shard.recorded(tenant, seg.incarnation, logged)
-            if (r.status === 'incarnation_mismatch') throw new Stop('shard_incarnation_changed', `stream ${shardName} is now incarnation ${r.incarnation}`)
-            if (r.status === 'not_contiguous') {
-              throw new Stop('shard_not_contiguous', `the shard refused recorded(${logged}); it has recorded through ${r.recordedThrough}`)
+        const todo = pending.slice(0, maxSegments)
+        if (pending.length > maxSegments) out.remaining = pending.length - maxSegments
+        const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq
+        // S19, when `recheckAdmitted` (off by default, D90): before each segment after the first,
+        // the watermark is read again, so a run behind a
+        // concurrent one passes over what that run admitted meanwhile. This only saves work: a
+        // segment is passed over only if `isAdmitted` (same incarnation, at or below the
+        // watermark); anything else is still written and replayed through `report`, which meets a
+        // ledger that went back (rebuilt from its log) with not_contiguous, as before.
+        const recheck = opts.recheckAdmitted ?? false
+        // D82: up to `depth` segments are read, encoded and written at once; each is admitted
+        // only after every one before it, as before. A segment's PUTs overlap the next one's read
+        // and encode. Whatever is still in flight when this attempt ends is awaited (settled)
+        // before the run goes on: a PUT left running could otherwise race the next attempt's.
+        const writes: (Promise<{ unit: FlushUnit; files: FlushedFile[] } | null> | undefined)[] = []
+        const startWrite = (j: number) => {
+          const seg = todo[j]
+          if (seg === undefined || writes[j] !== undefined || isAdmitted(seg)) return
+          const w = writeSegment(c, seg)
+          w.catch(() => undefined)
+          writes[j] = w
+        }
+        try {
+          for (const [i, seg] of todo.entries()) {
+            // One ledger call a segment (about 30 ms; a segment takes about 600 ms to write).
+            if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)
+            for (let j = i; j < i + depth; j++) startWrite(j)
+            let entry: FlushedSegment
+            if (isAdmitted(seg)) {
+              // Already admitted by an earlier or concurrent run: nothing to encode or write.
+              entry = handled.get(seg.seqLo) ?? { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome: 'already_admitted', files: [] }
+            } else {
+              const written = await writes[i]!
+              if (written === null) entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome: 'already_admitted', files: [] }
+              else {
+                const { unit, files } = written
+                await c.hooks.afterPut?.(seg, files)
+                const { outcome, result } = await report(c, seg, unit)
+                await c.hooks.afterAddUnit?.(seg, result)
+                entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome, files }
+              }
             }
-            // Fail closed on an answer this code does not know: never take it for "recorded".
-            if (r.status !== 'ok') throw new Error(`flush: the shard answered recorded with ${JSON.stringify((r as { status?: unknown }).status)}; retry`)
+            handled.set(seg.seqLo, entry)
+            // Steps 5 and 6. The LOGGED watermark: what survives the loss of the ledger's storage.
+            await recordLogged(c, seg.incarnation)
+            await c.hooks.afterRecorded?.(seg)
           }
-          await c.hooks.afterRecorded?.(seg)
+        } finally {
+          await Promise.allSettled(writes.filter((w) => w !== undefined))
+        }
+        // D82: the ledger logs about 0.2-1 s after a commit. Wait for it (bounded), so the shard
+        // frees this run's segments now rather than on a retry seconds later.
+        // A log that has not moved for `logStallMs` is not draining (an R2 outage, a ledger busy
+        // elsewhere): the run stops waiting and ends `awaiting_log`, as before D82, instead of
+        // holding one of the batch's run slots for the whole wait (review of D82, m-4).
+        const last = todo.at(-1)
+        if (last && (opts.logWaitMs ?? 0) > 0) {
+          const until = Date.now() + opts.logWaitMs!
+          const stallMs = opts.logStallMs ?? LOG_STALL_MS
+          let logged = await loggedWatermark(c, last.incarnation)
+          let movedAt = Date.now()
+          while (logged < last.seqHi && Date.now() < until && Date.now() - movedAt < stallMs) {
+            await new Promise((r) => setTimeout(r, Math.max(1, opts.logPollMs ?? LOG_POLL_MS)))
+            const now = await loggedWatermark(c, last.incarnation)
+            if (now > logged) movedAt = Date.now()
+            logged = now
+          }
+          if (logged > 0) await recordLogged(c, last.incarnation, logged)
         }
         break
       } catch (e) {

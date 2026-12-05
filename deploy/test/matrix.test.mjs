@@ -105,7 +105,9 @@ test('app/ and design-system/ are checked by commands that exist, and by none th
     const ds = m.ts.find((t) => t.dir === 'design-system')
     // The app: design-system/ installed (the token check parses with its packages) and its dist/ generated before tsc.
     assert.deepEqual([app.npm, app.tsc, app.install, app.prepare], [true, true, 'design-system', 'node scripts/ensure-design-system.mjs'])
-    assert.equal(app.commands, 'npm run check:tokens && npm run build && node ../deploy/ci/app-build.mjs dist')
+    // The build as the deploy makes it: from an export (deploy/app.mjs handover), then read by serve.json's rules.
+    const out = '$' + '{RUNNER_TEMP:-$' + '{TMPDIR:-/tmp}}/viz-app-export'
+    assert.equal(app.commands, `npm run check:tokens && node ../deploy/app.mjs handover --release ci-export --out "${out}" && node ../deploy/ci/app-build.mjs "${out}/dist"`)
     // The design system has no TypeScript: no tsc step (npx would fetch an unrelated package named tsc).
     assert.deepEqual([ds.npm, ds.tsc, ds.commands], [true, false, 'node tools/check.mjs --no-render'])
     for (const t of m.ts.filter((t) => t.dir !== 'design-system')) assert.equal(t.tsc, true, t.dir)
@@ -121,6 +123,7 @@ test('app/ and design-system/ are checked by commands that exist, and by none th
   assert.ok(readFileSync(join(REPO_ROOT, 'app/scripts/ensure-design-system.mjs'), 'utf8').includes('tools/build.mjs'))
   assert.match(readFileSync(join(REPO_ROOT, 'design-system/tools/check.mjs'), 'utf8'), /args\.includes\('--no-render'\)/)
   assert.ok(readFileSync(join(REPO_ROOT, 'deploy/ci/app-build.mjs'), 'utf8').includes('readBuild'))
+  assert.match(readFileSync(join(REPO_ROOT, 'deploy/app.mjs'), 'utf8'), /export async function handover\(/)
   const dsScripts = JSON.parse(readFileSync(join(REPO_ROOT, 'design-system/package.json'), 'utf8')).scripts
   assert.match(dsScripts.test, /^node --test /)
   // Nothing CI runs for either launches a browser: neither package depends on one.
