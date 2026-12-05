@@ -25,21 +25,19 @@ the same origin (`/api/v1/query_range`, `/query`, `/labels`, `/label/<name>/valu
 
 ## Released in this version
 
-**Listed (in the navigation, the command palette and Help):** Explore, Help, Settings, and
-sign-in by API key. **Built and unlisted:** Dashboards and Monitors. Their pages, tests and
-routes are all kept: `/dashboards` and `/monitors` are documents in `serve.json` and open at
-their address, but nothing in the app links to them. They stay unlisted until the fixes for their
-re-review pass (`../design-system/reviews/app-v9/rereview.md`, round 3, 2026-11-28: both
-**rejected**, on speed blockers and, for dashboards, an agent-written dashboard shown unmarked).
+**Listed (in the navigation, the command palette and Help):** Explore, Dashboards, Monitors,
+Help, Settings, and sign-in by API key. Dashboards and monitors were built and unlisted in the
+first release (D78) and are listed since their fifth design re-review
+(`../design-system/reviews/app-v9/rereview-r5.md`, 2026-12-05: monitors **approved**; dashboards
+**approved with changes** on one major, D-M4, "listed in the navigation once its fix is agreed and
+made, no further review needed"; the fix is under "The fifth design review").
 
 **The switch** is `src/shell/released.ts`, `RELEASED_VIEWS`: the shell's navigation, the
-palette's "Go to" commands and Help's sections list exactly the views in it. The pull request that
-releases dashboards and monitors adds `'dashboards', 'monitors'` there, and changes the
-expectations in `e2e/app.cjs` (the Tab order, "released views"), `e2e/dashboards.cjs` and
-`e2e/monitors.cjs` (the "unlisted" checks of their list sections) back to listing them.
-`serve.json`, the gateway, `_headers` and the document's headers are not touched by the switch,
-so the serving fingerprint the stage vouched for (`../deploy/records/app-stage-evidence.json`,
-`90565874…`) holds either way.
+palette's "Go to" commands and Help's sections list exactly the views in it, now all five
+(`src/shell/released.test.ts`; `e2e/app.cjs`, the Tab order and "released views"; the list
+sections of `e2e/dashboards.cjs` and `e2e/monitors.cjs`). `serve.json`, the gateway, `_headers` and
+the document's headers are not touched by the switch, so the serving fingerprint the stage vouched
+for (`../deploy/records/app-stage-evidence.json`, `90565874…`) holds (recomputed on this branch).
 
 **Design review state.** Round 3 (`rereview.md`): Explore, Help, Settings and the palette are
 **rejected on one speed row only**; everything a person sees there is at approve level (every
@@ -47,7 +45,8 @@ earlier blocker and major the reviewer could judge fixed, nothing regressed, thr
 n1 to n3). The waiting line's one-frame change is **approved** in that review, from its records;
 the exact-frame images made afterwards for the third review's C4
 (`../design-system/reviews/chart-speed/waiting-line/`) have not been judged by a reviewer.
-Dashboards and monitors are **rejected** (above).
+Dashboards and monitors were **rejected** in round 3 and in round 4; round 5 approved monitors and
+approved dashboards with changes (above).
 
 ### Known issues: speed rows not met
 
@@ -61,8 +60,8 @@ development mock); none on a device or on Cloudflare. 75th percentiles; budget 1
 | Explore, desktop, 36 series, paint from the last byte (B1, never waived) | 90, 109, 104, 101 ms over four sessions before the legend change (pooled 105); after it, **92** and **99.7 ms** in two sessions | `third-review.md` §1.6 and C5; `../design-system/reviews/chart-speed/PR.md`, "The third review's conditions" | Met by the session rule in the author's measurement, with no margin; the paired gain is not beyond the noise by C1's rule. Not yet judged by a reviewer |
 | Explore, phone, Chart → Table, 36 series (B1, never waived) | 101, 86, 107 ms in three sessions; **pooled 101.1 ms** (17 of 60 runs over 100) | `chart-speed/PR.md`, "Phone, chart to table: the third session" | **Not met.** Not caused by the chart change; needs a fix in the table's markup or CSS, or a waiver of its own after that is tried (`third-review.md`, C5) |
 | Explore, phone, Chart → Table, 200 series (B1, never waived) | 91, 127, 115 ms in three sessions; **pooled 103.1 ms** (18 of 60 over 100) | as above | **Not met**, as above |
-| Dashboards (unlisted) | slowest panel painted 144 to 197 ms after its answer; all panels marked waiting after a range change 127 to 165 ms | `rereview.md`, D-B2; "Speed (dashboards)" below | Not met; one reason the view is unlisted |
-| Monitors (unlisted) | opening a monitor 117 ms desktop, 146 ms phone; its chart painted 143 / 122 ms after the answer | `rereview.md`, part 3; "Speed (monitors)" below | Not met; one reason the view is unlisted |
+| Dashboards | round 3's misses (slowest panel 144 to 197 ms after its answer; range change 127 to 165 ms) are met since round 4 (`paintWorstOn` 57 to 65, `rangeBusy` 48); a panel jumped to during the load painted by `jumpPaint` 59 to 110 ms desktop, 31 to 69 phone, met by the session rule (round 5's ruling); from the browser's last byte (`paintWorstOnNet`, desktop) about 250 to 260 ms in this build and the round-3 one alike | `rereview-r4.md`, `rereview-r5.md`; "The fourth design review", "The fifth design review" below | Met, but for the `responseEnd` reading, which no reviewer has ruled on (an open owner decision: whether "after it arrives" means the browser's last byte) |
+| Monitors | round 3's misses are met since round 4 (`viewChange` 56 to 72 desktop, pooled 82 phone; `firstPaintNet` 66 and 57); **a press on the list that lands in the chart warm-up** (once per document, about 40 ms at 4x, within 2 s of the list drawing) waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay | `rereview-r5.md`, n-o7; "The fifth design review" below | **Not met when a press lands in the warm-up**; recorded, the choice is the owner's |
 
 The design rule (AGENTS.md, "Design changes", 5 and 7) is that a change merges on an approve
 verdict. This version merges on the owner's decision instead, with these rows open; it is not an
