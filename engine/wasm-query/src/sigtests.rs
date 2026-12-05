@@ -1748,6 +1748,20 @@ fn abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy() {
     assert!(values(b"span.only.second").contains("\"b\""));
 }
 
+/// Review of D81 r2, N-4 (the reviewer's probe): with every span its own 60 KB value over seven
+/// traces, the distinct sets are what the call holds; their charge is the only bound on them (X5,
+/// a distinct set not charged, held 63.0 MB against 41.9 MB here). 500 such spans fit under the slack.
+#[test]
+fn r2_n4_distinct_tag_value_sets_are_bounded_by_their_charge() {
+    let rows: Vec<_> = (1..=1000u64).map(|i| (id16(1 + i % 7), i.to_be_bytes(), None, T0 + i as i64 * 1_000_000, T0 + i as i64 * 1_000_000 + 1000, vec![("blob".to_string(), format!("{i}{}", "x".repeat(60_000)))])).collect();
+    let files: Vec<Vec<u8>> = rows.chunks(10).flat_map(|c| span_files(&spans_of(c)).0.into_iter().map(|f| f.bytes)).collect();
+    let w = W::default().u8(2).item(b"span.blob").item(b"").i64(T0).i64(T0 + 60 * MIN).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&[]);
+    let (r, held) = peak(|| run(traces::do_tq_tag_values, w));
+    eprintln!("PEAK r2_n4_distinct_tag_value_sets_are_bounded_by_their_charge: {} bytes, {}", held, limit_name(&r.as_ref().map(|_| Vec::new()).map_err(|e| e.clone())));
+    assert_eq!(limit_name(&r), "limit max_decoded_bytes");
+    assert!(held <= BUDGET + SLACK, "held {held}");
+}
+
 /// Review of D81 r2, N-2: past 64 sessions of a kind a new one is refused, and no live one is
 /// dropped to make room (the dropped one's query failed 500 as a binding bug).
 #[test]
