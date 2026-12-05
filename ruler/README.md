@@ -1057,6 +1057,11 @@ as before; nothing re-sends it later.
 error with a path and a fix; nothing saved unless the whole file is valid. The template
 subset (`$labels`, `$value`, `$externalLabels`, `humanize*`, `printf`, `toUpper`,
 `toLower`, `title`, trimming) parsed to a tree and interpreted; no `eval`.
+`test/app-mock-render.test.ts` (2026-12-05) holds the app mock's copy of this rendering
+(`app/mock/render.ts`; the app is built from an export without the ruler's sources, so it may
+not import `src/template.ts`) to the ruler's: identical text for the mock's templates over fixed
+and 2000 seeded values. Mutant, on a scratch copy: the copy's `humanizePercentage` at 3
+significant digits instead of 4; killed by this test (`0.413%` against `0.4135%`).
 
 **Scheduling and state.** One alarm at the earliest group deadline; aligned evaluation times
 (`offset + k·interval`); groups due together run concurrently (at most 4); a late alarm

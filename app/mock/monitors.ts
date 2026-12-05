@@ -21,8 +21,8 @@
  * of one route, `delay=<ms>[&route=<route>][&count=<n>]` delays them, `empty=1` makes the tenant have no
  * monitors, `reset=1` starts again.
  */
-import { expandTemplate, goFloat, parseTemplate } from '../../ruler/src/template'
 import { queryInstant } from './promql'
+import { goFloat, renderAnnotation } from './render'
 import type { Storage } from './storage'
 
 export const MONITORS_PATH = '/api/v1/monitors'
@@ -688,9 +688,9 @@ export function createMonitors(opts: MonitorsOptions) {
   /**
    * `GET /api/v1/rules` as the ruler answers it (ruler/src/http.ts `promRules`, Prometheus' shape),
    * for the monitors only: `type`, `rule_group[]` and `rule_name[]` filter; each alert's
-   * annotations are the rule's templates expanded by the ruler's own template code
-   * (ruler/src/template.ts) with the alert's labels and its value at the last evaluation, as the
-   * ruler's state machine does at every evaluation. A failure set with `fail=rules` answers 503.
+   * annotations are the rule's templates expanded as the ruler expands them (mock/render.ts, held
+   * to ruler/src/template.ts by ruler/test/app-mock-render.test.ts) with the alert's labels and its
+   * value at the last evaluation, as the ruler's state machine does at every evaluation. A failure set with `fail=rules` answers 503.
    */
   function rules(method: string, u: URL, key: { id: string; scopes: string[] } | null, hasKey: boolean): MonitorsReply {
     const err = (status: number, errorType: string, error: string) => json(status, { status: 'error', errorType, error })
@@ -717,10 +717,7 @@ export function createMonitors(opts: MonitorsOptions) {
         const alerts = v.alerts.map((a) => {
           const value = a.value ?? NaN
           const annotations: Record<string, string> = {}
-          for (const [name, text] of Object.entries(templates)) {
-            const parsed = parseTemplate(text)
-            annotations[name] = parsed.ok ? expandTemplate(parsed.template, { labels: a.labels, externalLabels: {}, value }) : text
-          }
+          for (const [name, text] of Object.entries(templates)) annotations[name] = renderAnnotation(text, a.labels, value)
           return { labels: a.labels, annotations, state: a.state, activeAt: goTime(a.activeAt), value: goFloat(value) }
         })
         const states = alerts.map((a) => a.state)
