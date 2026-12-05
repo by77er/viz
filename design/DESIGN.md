@@ -183,7 +183,7 @@ Spans and log records route by the same sender key (for OTLP, the resource's ser
 namespace and instance id; for Loki push, the stream's `job` and `instance`), to shards of
 their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
 (`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
-default; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
+default, on in production from #21, D91; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
 flushed and recorded like any other, and their files are listed by the ledger (§4.3, §5.1).
 A tail read names the signals it wants by the batches' header byte (`signals: [1]` for a
 metrics query), so a span or log batch never reaches the metrics engine (D48). The public path
@@ -634,7 +634,7 @@ is pinned near the bucket so that hits concentrate.
 ### 6.4 Traces and logs
 
 As built (2026-11-19, `query/README.md` "Traces and logs", D62): the query Worker answers
-Tempo's and Loki's HTTP APIs behind `QUERY_SIGNALS` (off by default). The adversarial review of
+Tempo's and Loki's HTTP APIs behind `QUERY_SIGNALS` (off by default, on in production from #21, D91). The adversarial review of
 the first version (`design/reviews/signals-end-to-end.md`) rejected it: a found trace's spans
 outside the window were never read (M-1), and the caps bounded rows and compressed bytes, not
 memory (M-2). Both were fixed as D62 describes, with the review's inputs as tests. The re-review

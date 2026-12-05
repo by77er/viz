@@ -390,8 +390,7 @@ one per cell, beside the metric tables (`{cell}/iceberg/spans/`, `{cell}/iceberg
 - Re-aggregation of `trace_index` from de-duplicated spans (compaction merges fragments; it
   does not read spans). (Flush, compaction, the ledger's tables, retention, the object keys and
   Iceberg publication are built; the query reader and its pruning by index fragment are built
-  behind `QUERY_SIGNALS` (D62), which stays off until the review's M-1 and M-2 are fixed: see the
-  status above.)
+  behind `QUERY_SIGNALS` (D62), on in production from #21 (D91): see the status above.)
 - Nested-set columns, per-tenant promotion, sampling weights, `with(extrapolate=true)`.
 - The accept window for spans (`edge`'s default: start within 24 hours back and 5 minutes
   ahead) is a default, not a contract value.
