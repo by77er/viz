@@ -100,9 +100,9 @@ describe('ingest byte rate (D85)', () => {
     expect(await append(s, 'b', 'f4', 1200, 20)).toMatchObject({ status: 'ok' })
   })
 
-  it('keeps a batch row through the window even when fingerprints are kept for less, so the alarm cannot lose the count', async () => {
+  it('counts a batch whose payload is gone: its row keeps its size through the alarm and an eviction (default fingerprintTtlMs)', async () => {
     const s = fresh()
-    await s.configure({ rateWindowMs: 60_000, fingerprintTtlMs: 0 })
+    await s.configure({ rateWindowMs: 60_000 })
     expect(await append(s, 'a', 'f1', 1000, 20)).toMatchObject({ status: 'ok' })
     // As if flushed, recorded and its payload given up: the row keeps `at` and `bytes`.
     await runInDurableObject(s, (_i, state) => {

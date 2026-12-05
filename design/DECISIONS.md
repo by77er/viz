@@ -5446,7 +5446,9 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    than the window's allowance is admitted into an empty window (a share smaller than a batch still
    admits a batch a window). Duplicates and appends under a grant are not refused (D77). The count
    is a cache of the tenant's `batch` rows (`at`, `bytes`), rebuilt from them after a restart; the
-   alarm keeps a row at least the window (whatever `fingerprintTtlMs`), so the rebuild is exact. A
+   alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload is given up, so the rebuild
+   is exact while that is at least the window (the defaults; a deployment that sets it lower
+   under-counts after a restart, never over-counts). Housekeeping is unchanged. A
    rate edge cannot use (not a positive integer) refuses that signal's writes with 503, never "no
    limit". (contracts/BATCH.md "Ingest byte rate".)
 2. **Query.** Four limits, read by query for Tempo's and Loki's APIs of that tenant:

@@ -120,8 +120,8 @@ export interface ShardConfig {
   /**
    * The window of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant may
    * have stored at most `bytesPerSecond` x this many seconds of payload in the last this-many ms.
-   * Batch rows are kept at least this long (whatever `fingerprintTtlMs`), so the count is rebuilt
-   * exactly from them.
+   * The count is rebuilt from the batch rows, which the alarm keeps `fingerprintTtlMs`: exact while
+   * that is at least this (the defaults, 15 minutes and 10 s).
    */
   rateWindowMs: number
 }
@@ -976,8 +976,8 @@ export class Shard extends DurableObject<ShardEnv> {
    */
   /**
    * `tenant`'s bytes in the rate window at `now` (D85): from its `batch` rows the first time after
-   * `load` (a row keeps `at` and `bytes` at least `rateWindowMs`, see `alarm`), then kept by
-   * `commitGroup`. Every statement names the tenant.
+   * `load` (a row keeps `at` and `bytes` for `fingerprintTtlMs` whatever happens to its payload),
+   * then kept by `commitGroup`. Every statement names the tenant.
    */
   private rateWindow(tenant: string, now: number): RateWindow {
     const span = this.cfg.rateWindowMs
@@ -1987,7 +1987,7 @@ export class Shard extends DurableObject<ShardEnv> {
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
     if (!this.marked && this.env.CONFIG && this.anyPending()) due = Math.min(due, Date.now() + this.cfg.notifyRetryMs)
-    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + Math.max(this.cfg.fingerprintTtlMs, this.cfg.rateWindowMs))
+    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + this.cfg.fingerprintTtlMs)
     // A registration's next call (or the deadline of one in flight): the same one alarm (D61).
     for (const r of this.regs.values()) due = Math.min(due, r.at)
     const current = await this.ctx.storage.getAlarm()
@@ -2047,10 +2047,8 @@ export class Shard extends DurableObject<ShardEnv> {
       if (hi !== null) this.discardThrough(tenant, s, hi)
       // 3. Forget fingerprints of discarded batches once clients can no longer be retrying
       //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12).
-      //    A row is also kept through the rate window, from which the tenant's rate is rebuilt (D85).
-      const keep = Math.max(this.cfg.fingerprintTtlMs, this.cfg.rateWindowMs)
-      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + keep <= now) {
-        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, keep, now)
+      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {
+        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)
         const left = sql.exec(`SELECT MIN(at) AS at FROM batch WHERE tenant = ? AND payload IS NULL`, tenant).one().at as number | null
         if (left === null) this.fingerprintsFrom.delete(tenant)
         else this.fingerprintsFrom.set(tenant, left)

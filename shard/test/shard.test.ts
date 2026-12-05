@@ -160,8 +160,7 @@ describe('seal, record, discard', () => {
 
   it('seals on age from the alarm, and sets no alarm when there is nothing to do', async () => {
     const s = shard()
-    // A row is kept through the rate window too (D85): 1 ms here.
-    await s.configure({ sealAgeMs: 0, sealBytes: 1 << 30, retainRecordedMs: 0, fingerprintTtlMs: 0, rateWindowMs: 1 })
+    await s.configure({ sealAgeMs: 0, sealBytes: 1 << 30, retainRecordedMs: 0, fingerprintTtlMs: 0 })
     expect(await runDurableObjectAlarm(s)).toBe(false) // idle shard: no alarm scheduled
     await ok(put(s, 'a', 'f0', bytes(10)))
     expect(await runDurableObjectAlarm(s)).toBe(true)
