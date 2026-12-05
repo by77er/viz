@@ -340,3 +340,134 @@ describe('a reclaim gives up only what admits the request (review of D82)', () =
     expect(after!).toBeLessThan(before! - 30 * 60_000)
   })
 })
+
+/** A metric batch: `n_series` at offset 12, as the shard's one cheap header check reads it. */
+const metricPayload = (size: number, tag: number, nSeries: number) => {
+  const p = payload(size, tag)
+  new DataView(p.buffer).setUint32(12, nSeries, true)
+  return p
+}
+const metric = (s: DurableObjectStub<Shard>, tenant: string, size: number, ids: bigint[], limit: number, header = ids.length) =>
+  s.append({ tenant, epoch: 1, fingerprint: `f${fp++}`, payload: metricPayload(size, fp, header), rows: ids.length, seriesIds: BigInt64Array.from(ids), seriesLimit: limit })
+
+describe('the re-check of D82 (round 2)', () => {
+  it('N-2 (the re-check\'s Z1): a metric append refused series_limit after the room check gives up nothing; the next one admitted does', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const seg = await recordedSegment(s, 'b', 2, 300) // b: 600 recorded, retained
+    expect(await metric(s, 'a', 300, [1n], 1)).toMatchObject({ status: 'ok' })
+    // a: 300 + 300 over its share of two, the shard at 1200 of 1000: room only if b's 600 go.
+    expect(await metric(s, 'a', 300, [2n], 1)).toMatchObject({ status: 'series_limit' })
+    expect((await s.stats()).reclaimedBytes).toBe(0)
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 600, discardedThrough: 0 })
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    // The same append with the series a already has is admitted, and only then is b's room taken.
+    expect(await metric(s, 'a', 300, [1n], 1)).toMatchObject({ status: 'ok' })
+    expect((await s.stats()).reclaimedBytes).toBe(600)
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'stale_watermark' })
+  })
+
+  it('N-2 (the re-check\'s Z1b): an append refused `invalid` (a header that does not match its ids) gives up nothing', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 })
+    const seg = await recordedSegment(s, 'b', 2, 300)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    expect(await metric(s, 'a', 300, [1n, 2n], 100, 7)).toMatchObject({ status: 'invalid' })
+    expect((await s.stats()).reclaimedBytes).toBe(0)
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 600, discardedThrough: 0 })
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+  })
+
+  it('Y1: the floor holds for other tenants\' segments too: a young one of b is kept, refused for a; once older it may go', async () => {
+    const s = fresh()
+    await s.configure({ shardMaxBytes: 1000, tenantMaxBytes: 10_000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 60_000 })
+    const seg = await recordedSegment(s, 'b', 2, 300)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'shard' })
+    expect((await s.stats()).reclaimedBytes).toBe(0)
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 600, discardedThrough: 0 })
+    expect(await s.tailRead('b', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE segment SET recorded_at = recorded_at - 60000 WHERE tenant = 'b'`)
+    })
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    expect(await s.describe('b')).toMatchObject({ retainedBytes: 0, discardedThrough: seg.seqHi })
+  })
+
+  it('the re-check\'s Z2: after evictions the reclaim is priced and floored from storage alone', async () => {
+    const s = fresh()
+    await s.configure({ tenantMaxBytes: 1000, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 2_000 })
+    const seg = await recordedSegment(s, 'a', 3, 300)
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
+    expect(await s.describe('a')).toMatchObject({ retainedBytes: 900, discardedThrough: 0 })
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE segment SET recorded_at = recorded_at - 3000 WHERE tenant = 'a'`)
+    })
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 300)).toMatchObject({ status: 'ok' })
+    expect(await s.describe('a')).toMatchObject({ retainedBytes: 0, discardedThrough: seg.seqHi, bufferedBytes: 300, totalBytes: 300 })
+  })
+
+  it('the re-check\'s Z3: random appends, seals, records and evictions over three tenants: a refusal gives up nothing, memory equals storage, the caps hold', async () => {
+    const s = fresh()
+    const cfg = { shardMaxBytes: 2000, tenantMaxBytes: 1200, retainRecordedMs: 3_600_000, reclaimMinAgeMs: 0 }
+    await s.configure(cfg)
+    let seed = 12345
+    const rnd = (k: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      return seed % k
+    }
+    const tenants = ['a', 'b', 'c']
+    let refusals = 0
+    let reclaims = 0
+    let refusedAfterGiving = 0
+    for (let step = 0; step < 250; step++) {
+      const t = tenants[rnd(3)]!
+      const op = rnd(10)
+      if (op < 6) {
+        const before = await s.stats()
+        const fences = await Promise.all(tenants.map((x) => s.describe(x).then((d) => d?.discardedThrough ?? 0)))
+        const r = await append(s, t, 50 + rnd(400))
+        const after = await s.stats()
+        const fences2 = await Promise.all(tenants.map((x) => s.describe(x).then((d) => d?.discardedThrough ?? 0)))
+        if (r.status !== 'ok') {
+          refusals++
+          if (after.reclaimedBytes !== before.reclaimedBytes || fences.join() !== fences2.join()) refusedAfterGiving++
+        } else if (after.reclaimedBytes !== before.reclaimedBytes) reclaims++
+      } else if (op < 8) {
+        await s.seal(t)
+      } else if (op < 9) {
+        const d = await s.describe(t)
+        if (d) {
+          const segs = await s.pendingSegments(t)
+          const k = segs.length === 0 ? -1 : rnd(segs.length)
+          if (k >= 0) await s.recorded(t, d.incarnation, segs[k]!.seqHi)
+        }
+      } else {
+        await evictDurableObject(s)
+      }
+      const rows = new Map(
+        await runInDurableObject(s, (_i, state) =>
+          state.storage.sql.exec(`SELECT tenant, COALESCE(SUM(bytes), 0) AS b FROM batch WHERE payload IS NOT NULL GROUP BY tenant`).toArray().map((r) => [r.tenant as string, r.b as number] as const),
+        ),
+      )
+      let total = 0
+      for (const x of tenants) {
+        const d = await s.describe(x)
+        if (!d) continue
+        expect(d.bufferedBytes, `step ${step} ${x}`).toBe(rows.get(x) ?? 0)
+        expect(d.bufferedBytes).toBeLessThanOrEqual(cfg.tenantMaxBytes)
+        total = d.totalBytes
+        const retained = await runInDurableObject(s, (_i, state) =>
+          state.storage.sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b FROM batch WHERE tenant = ? AND payload IS NOT NULL AND seq <= ?`, x, d.recordedThrough).one().b as number,
+        )
+        expect(d.retainedBytes, `step ${step} ${x} retained`).toBe(retained)
+      }
+      expect(total).toBe([...rows.values()].reduce((a, b) => a + b, 0))
+      expect(total).toBeLessThanOrEqual(2 * cfg.shardMaxBytes)
+    }
+    expect(refusedAfterGiving).toBe(0)
+    expect({ refusals: refusals > 20, reclaims: reclaims > 5 }).toEqual({ refusals: true, reclaims: true })
+  })
+})

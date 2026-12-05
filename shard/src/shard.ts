@@ -921,41 +921,63 @@ export class Shard extends DurableObject<ShardEnv> {
    * with the priced result, and the reserve or append that follows makes the reclaim. A query
    * that still needed what was given up is answered `stale_watermark` and re-plans; the ledger's
    * log holds the rows. Synchronous, like the check: no await between pricing and discarding.
+   *
+   * `roomPlan` prices; `reclaim` discards what it chose. `admit` discards only after every later
+   * refusal (`invalid`, an unreadable series window, `series_limit`) has passed, so an append
+   * refused there gives up nothing either (re-check of D82, N-2).
    */
   private roomRefusal(tenant: string, known: Stream | undefined, bytes: number, first = bytes, whole = false, probe = false): (AppendResult & { status: 'backpressure' }) | null {
+    const plan = this.roomPlan(tenant, known, bytes, first, whole)
+    if ('refusal' in plan) return plan.refusal
+    if (!probe) this.reclaim(plan.through)
+    return null
+  }
+
+  /** Gives up each tenant's recorded payloads through the sequence `roomPlan` chose (null: nothing). */
+  private reclaim(through: ReadonlyMap<string, number> | null): void {
+    if (through === null) return
+    let gone = 0
+    for (const [t, hi] of through) gone += this.discardThrough(t, this.streams.get(t)!, hi)
+    this.counters.reclaimedBytes += gone
+    // The alarm may be set for the retention of what is now gone (review of D82, n-1): an
+    // append's commit re-arms it; a `reserve` does before it answers.
+    this.rearm = true
+  }
+
+  /**
+   * The room check with a reclaim priced, nothing discarded: a refusal, or room, with the prefix
+   * of each tenant's recorded segments to give up for it (`through`, null when nothing need go).
+   */
+  private roomPlan(tenant: string, known: Stream | undefined, bytes: number, first: number, whole: boolean): { refusal: AppendResult & { status: 'backpressure' } } | { through: Map<string, number> | null } {
     const refusal = this.roomCheck(tenant, known, bytes, first, whole)
-    if (refusal === null) return null
+    if (refusal === null) return { through: null }
     // Priced from memory first: if giving up every retained byte, whatever its age, would not
     // admit the request, nothing is looked up and nothing is given up (`roomCheck` only becomes
     // more permissive as bytes are freed).
     const all = new Map<string, number>()
     for (const [t, s] of this.streams) if (s.retainedBytes > 0) all.set(t, s.retainedBytes)
-    if (all.size === 0 || this.roomCheck(tenant, known, bytes, first, whole, all) !== null) return refusal
+    if (all.size === 0 || this.roomCheck(tenant, known, bytes, first, whole, all) !== null) return { refusal }
     // The segments that may go, the tenant's own first (it pays for its own room), then every
     // other tenant's, oldest recorded first; each stream's in sequence order, since a discard
     // moves its fence through a prefix. Stop at the first prefix that admits the request.
     const now = Date.now()
-    const own = known && all.has(tenant) ? this.reclaimable(tenant, known, now) : []
+    const freed = new Map<string, number>()
+    const through = new Map<string, number>()
+    const take = (c: { tenant: string; hi: number; bytes: number }): boolean => {
+      freed.set(c.tenant, (freed.get(c.tenant) ?? 0) + c.bytes)
+      through.set(c.tenant, c.hi)
+      return this.roomCheck(tenant, known, bytes, first, whole, freed) === null
+    }
+    if (known && all.has(tenant)) for (const c of this.reclaimable(tenant, known, now)) if (take(c)) return { through }
+    // Other tenants' payloads cannot lift a refusal for the tenant's own cap: when what is left
+    // after its own is that, nothing more is read (re-check of D82, n-1).
+    if (this.roomCheck(tenant, known, bytes, first, whole, freed)?.scope === 'tenant') return { refusal }
     const others: { tenant: string; hi: number; bytes: number; at: number }[] = []
     for (const t of all.keys()) if (t !== tenant) others.push(...this.reclaimable(t, this.streams.get(t)!, now))
     // Stable, and `at` never decreases along one stream's list: each stream's segments stay in order.
     others.sort((a, b) => a.at - b.at)
-    const freed = new Map<string, number>()
-    const through = new Map<string, number>()
-    for (const c of [...own, ...others]) {
-      freed.set(c.tenant, (freed.get(c.tenant) ?? 0) + c.bytes)
-      through.set(c.tenant, c.hi)
-      if (this.roomCheck(tenant, known, bytes, first, whole, freed) !== null) continue
-      if (probe) return null
-      let gone = 0
-      for (const [t, hi] of through) gone += this.discardThrough(t, this.streams.get(t)!, hi)
-      this.counters.reclaimedBytes += gone
-      // The alarm may be set for the retention of what is now gone (review of D82, n-1): an
-      // append's commit re-arms it; a `reserve` does before it answers.
-      this.rearm = true
-      return null
-    }
-    return refusal
+    for (const c of others) if (take(c)) return { through }
+    return { refusal }
   }
 
   /**
@@ -1159,10 +1181,13 @@ export class Shard extends DurableObject<ShardEnv> {
         if (!this.accepts(s)) return this.registeringRefusal()
       }
     }
-    // Room for this tenant (`roomRefusal`), unless `reserve` already held it for this batch.
+    // Room for this tenant (`roomPlan`), unless `reserve` already held it for this batch. What a
+    // reclaim would give up for it is given up only once every refusal below has passed (N-2).
+    let through: Map<string, number> | null = null
     if (!granted) {
-      const room = this.roomRefusal(req.tenant, known, bytes)
-      if (room) return room
+      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)
+      if ('refusal' in plan) return plan.refusal
+      through = plan.through
     }
 
     // Active series. Only ids NEW to the window can be refused, so a tenant at its limit
@@ -1185,8 +1210,12 @@ export class Shard extends DurableObject<ShardEnv> {
       }
       // Ids of a batch that is then not stored only make the count conservative (it is
       // recorded before the commit); a save only when something changed (review R-11).
+      this.reclaim(through)
+      through = null
       if (metered.w.add(req.seriesIds, req.seriesLimit ?? 0)) metered.dirtySince ??= now
     }
+    // No refusal is left: give up what the room check chose (no await since it was priced).
+    this.reclaim(through)
 
     // A span or log batch's time bounds (D72), once, for the tail reads that skip by time: the
     // entry table's length fields and one column of u32 pairs; a metric batch reads one byte.
