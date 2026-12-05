@@ -1463,3 +1463,194 @@ fn d81_a_trace_index_plan_names_only_its_chosen_row_groups_and_the_footer() {
     }
     assert_eq!((plan["foot"][0].as_u64(), plan["foot"][1].as_u64()), (frag["foot"][0].as_u64(), frag["foot"][1].as_u64()));
 }
+
+/// `n` traces of 1 to 4 spans each over six hours in 10-minute flush units, as `spans` files
+/// (every other unit in row groups of a few rows, as compaction cuts a large file), with some
+/// spans written again in a later unit with another end (a later file wins), and the last unit
+/// as a tail.
+fn span_world(seed: u64, n: u64) -> (Vec<viz_storage::SignalFile>, Vec<Vec<u8>>) {
+    let mut m = Mix(seed);
+    type Row = ([u8; 16], [u8; 8], Option<[u8; 8]>, i64, i64, Vec<(String, String)>);
+    let mut by_unit: std::collections::BTreeMap<i64, Vec<Row>> = std::collections::BTreeMap::new();
+    let unit_of = |s: i64| (s - (T0 - 180 * MIN)).div_euclid(10 * MIN);
+    for t in 0..n {
+        let id = rid(seed.wrapping_mul(1_000_003) ^ t);
+        let first = T0 - 180 * MIN + m.below(360) as i64 * MIN + m.below(60_000_000_000) as i64;
+        for p in 0..1 + m.below(4) {
+            let s = (first + m.below(90) as i64 * MIN * (p.min(1) as i64)).min(T0 + 180 * MIN - 1);
+            let mut sid = [0u8; 8];
+            sid[..8].copy_from_slice(&(t * 8 + p + 1).to_be_bytes());
+            let attrs = vec![("k".to_string(), format!("v{}", m.below(5)))];
+            by_unit.entry(unit_of(s)).or_default().push((id, sid, None, s, s + 1 + m.below(5 * MIN as u64) as i64, attrs.clone()));
+            if m.below(10) == 0 {
+                // The same span again, later, with another end.
+                let later = (unit_of(s) + 1 + m.below(3) as i64).min(35);
+                by_unit.entry(later).or_default().push((id, sid, None, s, s + 7 * MIN, attrs));
+            }
+        }
+    }
+    let last = *by_unit.keys().max().unwrap();
+    let (mut files, mut tails) = (Vec::new(), Vec::new());
+    for (u, rows) in by_unit {
+        if u == last {
+            tails.push(spans_of(&rows));
+        } else {
+            let opts = viz_storage::SignalWriteOptions { max_row_group_rows: if u % 2 == 0 { 7 } else { 1 << 20 }, ..Default::default() };
+            files.extend(viz_storage::encode_spans_with(&[&spans_of(&rows)], &opts).expect("encode").into_iter().filter(|f| f.table == viz_storage::SignalTable::Spans));
+        }
+    }
+    (files, tails)
+}
+
+/// The span call's request head (budget and query) for a search or a metrics query.
+fn span_head(kind: u8, bound: (i64, i64), ranges: &[(i64, i64)], max_spans: u64, max_bytes: u64, window: (i64, i64), q: &str) -> W {
+    let mut w = W::default().u64(max_spans).u64(max_bytes).i64(bound.0).i64(bound.1).u32(ranges.len() as u32);
+    for (a, b) in ranges {
+        w = w.i64(*a).i64(*b);
+    }
+    if kind == 0 {
+        w.u32(20).u32(3).i64(window.0).i64(window.1).item(q.as_bytes())
+    } else {
+        w.u64(10_000).u64(11_000).u8(0).i64(window.0).i64(window.1).i64(60_000_000_000).item(q.as_bytes())
+    }
+}
+
+/// The call over `files` (in this order) handed in waves of 1 to `most`, every other file with
+/// several row groups cut into its groups a few at a time, each with the footer.
+fn spans_in_waves(kind: u8, head: W, files: &[viz_storage::SignalFile], plans: &[serde_json::Value], tails: &[Vec<u8>], m: &mut Mix, most: u64) -> Result<Vec<u8>, String> {
+    let mut new = W::default().u8(kind);
+    new.0.extend_from_slice(&head.0);
+    let h = u32::from_le_bytes(run(traces::do_tq_spans_new, new)?[..4].try_into().unwrap());
+    let mut read: Vec<Vec<u8>> = Vec::new();
+    for (f, p) in files.iter().zip(plans) {
+        if p["read"] == "skip" {
+            continue;
+        }
+        let groups = pairs(&p["groups"]);
+        assert!(!groups.is_empty() && p["foot"].is_array(), "{p}");
+        if groups.len() > 1 && m.below(2) == 0 {
+            let foot = (p["foot"][0].as_u64().unwrap(), p["foot"][1].as_u64().unwrap());
+            let mut at = 0;
+            while at < groups.len() {
+                let n = 1 + m.below(3) as usize;
+                let mut ranges: Vec<(u64, u64)> = groups[at..(at + n).min(groups.len())].to_vec();
+                ranges.push(foot);
+                read.push(viz_storage::sparse::cut(&f.bytes, &ranges));
+                at += n;
+            }
+        } else {
+            read.extend(as_read(&f.bytes, p));
+        }
+    }
+    let mut waves: Vec<Vec<Vec<u8>>> = vec![Vec::new()];
+    for f in read {
+        if waves.last().unwrap().len() as u64 >= 1 + m.below(most) {
+            waves.push(Vec::new());
+        }
+        waves.last_mut().unwrap().push(f);
+    }
+    let mut peak = 0;
+    for wave in waves {
+        let out = run(traces::do_tq_spans_add, W::default().u32(h).files(&wave))?;
+        let p = u64::from_le_bytes(out[8..16].try_into().unwrap());
+        assert!(p >= peak, "the peak only grows");
+        peak = p;
+    }
+    run(traces::do_tq_spans_end, W::default().u32(h).files(tails))
+}
+
+#[test]
+fn review_d81_search_and_metrics_with_span_files_in_waves_answer_as_at_once() {
+    let mut cases = 0;
+    for seed in 1..=8u64 {
+        let (files, tails) = span_world(seed, 1200);
+        let idx: Vec<Vec<u8>> = files.iter().map(|f| f.index.clone().into_bytes()).collect();
+        let mut m = Mix(seed ^ 0x5a5a);
+        for (window, margin) in [((T0 - 5 * MIN, T0 + 5 * MIN), 120 * MIN), ((T0 + 100 * MIN, T0 + 101 * MIN), 60 * MIN), ((T0 - 60 * MIN, T0), 30 * MIN)] {
+            let bound = (window.0 - margin, window.1 + margin);
+            // The ranges a search would be cut to: its extent's, from the files' own `trace_index`
+            // is not built here; the bound split in two leaves a hole the cut must respect.
+            let mid = (bound.0 + bound.1) / 2;
+            for ranges in [vec![], vec![(bound.0, mid - 20 * MIN), (mid + 20 * MIN, bound.1)]] {
+                let plans = plans_of(run(traces::do_tq_file_plan, fq(0, None, &ranges, bound.0, bound.1).files(&idx)));
+                let whole: Vec<Vec<u8>> = files.iter().zip(&plans).filter_map(|(f, p)| as_read(&f.bytes, p)).collect();
+                for (kind, q) in [(0u8, "{ }"), (0, "{ .k = \"v1\" }"), (0, "{ } >> { }"), (1, "{ } | rate() by (.k)"), (1, "{ .k = \"v2\" } | count_over_time()")] {
+                    let head = span_head(kind, bound, &ranges, 1_000_000, BUDGET, window, q);
+                    let mut at = head.0.clone();
+                    let w = W(std::mem::take(&mut at)).files(&whole).files(&tails);
+                    let at_once = run(if kind == 0 { traces::do_tq_search } else { traces::do_tq_metrics }, w).expect("at once");
+                    for most in [1, 4] {
+                        let waved = spans_in_waves(kind, span_head(kind, bound, &ranges, 1_000_000, BUDGET, window, q), &files, &plans, &tails, &mut m, most).expect("in waves");
+                        // The traces counted and the answer; the spans decoded differ when a file
+                        // is cut into its chosen groups (a plan's joined ranges hold others too).
+                        assert_eq!(String::from_utf8_lossy(&waved[8..]), String::from_utf8_lossy(&at_once[8..]), "seed {seed} window {window:?} {q} ranges {} waves of up to {most}", ranges.len());
+                        cases += 1;
+                    }
+                    if kind == 0 && q == "{ }" {
+                        assert!(u64::from_le_bytes(at_once[8..16].try_into().unwrap()) > 0, "seed {seed}: traces found");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 8 * 3 * 2 * 5 * 2);
+    assert_eq!(traces::span_sessions(), 0, "every session ended");
+}
+
+#[test]
+fn review_d81_a_span_session_refuses_past_its_budget_ends_on_an_error_and_is_freed() {
+    let (files, tails) = span_world(3, 1200);
+    let idx: Vec<Vec<u8>> = files.iter().map(|f| f.index.clone().into_bytes()).collect();
+    let window = (T0 - 5 * MIN, T0 + 5 * MIN);
+    let bound = (window.0 - 120 * MIN, window.1 + 120 * MIN);
+    let plans = plans_of(run(traces::do_tq_file_plan, fq(0, None, &[], bound.0, bound.1).files(&idx)));
+    // max_spans across waves: refused as at once, and the session is gone.
+    let mut m = Mix(9);
+    let small = spans_in_waves(0, span_head(0, bound, &[], 50, BUDGET, window, "{ }"), &files, &plans, &tails, &mut m, 2);
+    assert_eq!(small, Err("limit max_spans".into()));
+    let whole: Vec<Vec<u8>> = files.iter().zip(&plans).filter_map(|(f, p)| as_read(&f.bytes, p)).collect();
+    let at_once = run(traces::do_tq_search, span_head(0, bound, &[], 50, BUDGET, window, "{ }").files(&whole).files(&tails));
+    assert_eq!(at_once, Err("limit max_spans".into()));
+    assert_eq!(traces::span_sessions(), 0);
+    // A bad query is refused when the session is made; an unknown handle, and a freed one.
+    let mut bad = W::default().u8(0);
+    bad.0.extend_from_slice(&span_head(0, bound, &[], 50, BUDGET, window, "{ ").0);
+    assert!(run(traces::do_tq_spans_new, bad).is_err());
+    assert!(run(traces::do_tq_spans_add, W::default().u32(9999).files(&[])).is_err());
+    let mut ok = W::default().u8(1);
+    ok.0.extend_from_slice(&span_head(1, bound, &[], 50, BUDGET, window, "{ } | rate()").0);
+    let h = u32::from_le_bytes(run(traces::do_tq_spans_new, ok).unwrap()[..4].try_into().unwrap());
+    assert_eq!(traces::span_sessions(), 1);
+    run(traces::do_tq_spans_free, W::default().u32(h)).unwrap();
+    assert_eq!(traces::span_sessions(), 0);
+    assert!(run(traces::do_tq_spans_end, W::default().u32(h).files(&[])).is_err());
+}
+
+#[test]
+fn review_d81_bloom_ranges_less_than_the_gap_apart_are_joined_and_still_probe() {
+    // A unit in row groups of 7 rows: many filters.
+    let rows: Vec<_> = (0..60u64).map(|t| (rid(t + 1), [0, 0, 0, 0, 0, 0, 0, 1], None, T0 + t as i64 * 1_000_000, T0 + t as i64 * 1_000_000 + 5, Vec::new())).collect();
+    let opts = viz_storage::SignalWriteOptions { max_row_group_rows: 7, ..Default::default() };
+    let fs = viz_storage::encode_spans_with(&[&spans_of(&rows)], &opts).expect("encode");
+    let f = fs.into_iter().find(|f| f.table == viz_storage::SignalTable::Spans).unwrap();
+    let idx = vec![f.index.clone().into_bytes()];
+    let id = rid(23);
+    let plan = |gap: u64| {
+        let mut w = fq(0, Some(&id), &[], T0 - MIN, T0 + MIN);
+        w.0[..8].copy_from_slice(&gap.to_le_bytes());
+        plans_of(run(traces::do_tq_file_plan, w.files(&idx))).remove(0)
+    };
+    let apart = pairs(&plan(0)["bloom"]);
+    let joined = pairs(&plan(1 << 20)["bloom"]);
+    assert!(apart.len() >= 8, "{apart:?}");
+    assert_eq!(joined.len(), 1, "{joined:?}");
+    // Every filter lies inside the joined read, and the probe over it keeps the group with the id only.
+    assert!(apart.iter().all(|a| a.0 >= joined[0].0 && a.0 + a.1 <= joined[0].0 + joined[0].1));
+    let probe = |ranges: &[(u64, u64)]| {
+        let container = viz_storage::sparse::cut(&f.bytes, ranges);
+        plans_of(run(traces::do_tq_probe, fq(0, Some(&id), &[], T0 - MIN, T0 + MIN).files(&idx).files(&[container]))).remove(0)
+    };
+    let (j, a) = (probe(&joined), probe(&apart));
+    assert_eq!(j, a);
+    assert!(j["skipped"].as_u64().unwrap() as usize >= apart.len() - 2, "{j}");
+}

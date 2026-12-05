@@ -21,7 +21,7 @@
  */
 import type { LogReadPlan, Matcher, PromMatrix, PromScalar, PromString, PromVector, ScanInput, SeriesData, SignalBudget, SignalEngine, SignalFilePlan, TraceReadPlan } from '../../../contracts/engine'
 
-export const ABI_VERSION = 10
+export const ABI_VERSION = 11
 
 /** Bounds on one query (`engine/query` `Limits`, plus the step cap of `viz-promql`). */
 export interface QueryLimits {
@@ -64,6 +64,18 @@ export class QueryError extends Error {
     super(message)
     this.errorType = errorType
     this.limit = limit
+  }
+}
+
+/**
+ * An engine session (ABI 10 extent, ABI 11 spans) was lost: the instance it lived in was replaced
+ * (another call trapped, or the instance was reset) while the query waited between waves.
+ * Nothing was answered; the query may be retried as it is (the caller answers 503).
+ */
+export class SessionLost extends QueryError {
+  override name = 'SessionLost'
+  constructor(what: string) {
+    super('internal', `engine: the ${what} session was lost (the engine instance was replaced while the query waited between waves); retry the query`)
   }
 }
 
@@ -226,7 +238,7 @@ export type { SignalBudget }
 /** The default of `SignalBudget.maxBytes` (query/src/config.ts `maxDecodedBytes` sets the Worker's). */
 export const DEFAULT_SIGNAL_BYTES = 32 << 20
 
-/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`; ABI 9 added `tqProbe` and `bloom` to `tqFilePlan`'s plans; ABI 10 the extent session, `tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`). */
+/** The PromQL operations and, since ABI 6, the span and log ones (`contracts/engine.ts` `SignalEngine`, as declared there: ABI 7 added `SignalBudget`, ABI 8 gave it to `lqLabels`, and `ranges` to `tqExtent` and `tqFilePlan`; ABI 9 added `tqProbe` and `bloom` to `tqFilePlan`'s plans; ABI 10 the extent session, `tqExtentNew`, `tqExtentAdd`, `tqExtentEnd`, `tqExtentFree`; ABI 11 the span session, `tqSpansNew`, `tqSpansAdd`, `tqSpansEnd`, `tqSpansFree`). */
 export interface QueryEngine extends SignalEngine {
   /** What to fetch before evaluating: merged, clamped ranges. `startMs === endMs` plans an instant query. */
   plan(promql: string, startMs: number, endMs: number, stepMs: number, limits?: QueryLimits): FetchRange[]
@@ -316,6 +328,11 @@ export interface QueryEngine extends SignalEngine {
   instances(): number
   /** Drop the instance so its memory can be reclaimed; the next call creates a new one. */
   reset(): void
+  /**
+   * Extent and span sessions (ABI 10, 11) of the current instance not yet ended or freed. A
+   * caller that resets to reclaim memory waits for none (review of D81 M-1): a reset loses them.
+   */
+  openSessions(): number
 }
 
 interface Exports {
@@ -357,6 +374,10 @@ type Op =
   | 'viz_q_tq_extent_add'
   | 'viz_q_tq_extent_end'
   | 'viz_q_tq_extent_free'
+  | 'viz_q_tq_spans_new'
+  | 'viz_q_tq_spans_add'
+  | 'viz_q_tq_spans_end'
+  | 'viz_q_tq_spans_free'
   | 'viz_q_tq_search'
   | 'viz_q_tq_metrics'
   | 'viz_q_tq_trace'
@@ -695,7 +716,19 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     if (!s) throw new QueryError('internal', `engine: no extent session ${handle}`)
     if (s.w !== x) {
       extents.delete(handle)
-      throw new QueryError('internal', 'engine: the extent session was lost (the engine instance was replaced after an error); retry the query')
+      throw new SessionLost('extent')
+    }
+    return s
+  }
+  /** Span sessions (ABI 11), as `extents`. */
+  const spanSessions = new Map<number, { w: Module; h: number }>()
+  let spanCount = 0
+  const spansOf = (handle: number): { w: Module; h: number } => {
+    const s = spanSessions.get(handle)
+    if (!s) throw new QueryError('internal', `engine: no span session ${handle}`)
+    if (s.w !== x) {
+      spanSessions.delete(handle)
+      throw new SessionLost('span')
     }
     return s
   }
@@ -745,6 +778,45 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
       const s = extents.get(handle)
       extents.delete(handle)
       if (s && s.w === x) call('viz_q_tq_extent_free', new Request().count('handle', s.h), () => undefined)
+    },
+    // ABI 11 (review of D81): `tqSearch` and `tqMetrics` with their span files handed in waves.
+    tqSpansNew: (op, budget) => {
+      const req = new Request()
+      if ('search' in op) {
+        const q = op.search
+        spanBudget(req.u8(0), q.maxSpans, budget).count('limit', q.limit).count('spss', q.spss).i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).str(q.query)
+      } else {
+        const q = op.metrics
+        spanBudget(req.u8(1), q.maxSpans, budget).u64(limit('maxSeries', q.maxSeries)).u64(limit('maxPoints', q.maxPoints)).u8(q.instant ? 1 : 0)
+          .i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).i64(nanos('step', q.stepNs)).str(q.query)
+      }
+      const h = call('viz_q_tq_spans_new', req, (payload) => new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true))
+      const handle = ++spanCount
+      spanSessions.set(handle, { w: x!, h })
+      return handle
+    },
+    tqSpansAdd: (handle, files) => {
+      const s = spansOf(handle)
+      try {
+        return call('viz_q_tq_spans_add', new Request().count('handle', s.h).files(files), (payload) => {
+          const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
+          return { spans: u64At(dv, 0), peakBytes: u64At(dv, 8) }
+        })
+      } catch (e) {
+        // The engine ended the session.
+        spanSessions.delete(handle)
+        throw e
+      }
+    },
+    tqSpansEnd: (handle, tails) => {
+      const s = spansOf(handle)
+      spanSessions.delete(handle)
+      return call('viz_q_tq_spans_end', new Request().count('handle', s.h).files(tails), counted)
+    },
+    tqSpansFree: (handle) => {
+      const s = spanSessions.get(handle)
+      spanSessions.delete(handle)
+      if (s && s.w === x) call('viz_q_tq_spans_free', new Request().count('handle', s.h), () => undefined)
     },
     tqSearch: (files, tails, query, q, budget) =>
       call('viz_q_tq_search', spanBudget(new Request(), q.maxSpans, budget).count('limit', q.limit).count('spss', q.spss).i64(nanos('start', q.startNs)).i64(nanos('end', q.endNs)).str(query).files(files).files(tails), counted),
@@ -871,6 +943,11 @@ export function createQueryEngine(module: WebAssembly.Module): QueryEngine {
     instances: () => created,
     reset: () => {
       x = null
+    },
+    openSessions: () => {
+      let n = 0
+      for (const m of [extents, spanSessions]) for (const s of m.values()) if (s.w === x) n++
+      return n
     },
   }
 }

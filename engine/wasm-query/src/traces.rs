@@ -316,12 +316,24 @@ fn latest_records(files: &[&[u8]], tails: &[&[u8]], budget: &mut Budget) -> Res<
 /// and its summary computed from them; traces in `trace_id` order.
 pub(crate) fn traces(files: &[&[u8]], tails: &[&[u8]], budget: &mut Budget) -> Res<Vec<Trace>> {
     let mut by: Latest<viz_traceql::Span> = Latest::new();
+    add_spans(&mut by, files, tails, budget)?;
+    Ok(group(by))
+}
+
+/// The spans of these files and then these tail batches that are part of the call's data, kept
+/// in `by` (a later copy of a key replaces an earlier one). Called once with every file, or (a
+/// span session, ABI 11) once a wave in the same order and then with the tail: the same `by`.
+fn add_spans(by: &mut Latest<viz_traceql::Span>, files: &[&[u8]], tails: &[&[u8]], budget: &mut Budget) -> Res<()> {
     each_span(files, tails, budget, |r, mem, engine_res| {
         let c = sigfiles::span_bytes(&r);
         let k = (r.trace_id, r.span_id);
         by.put(k, engine_span(&r, engine_res, mem)?, c, mem);
         Ok(())
-    })?;
+    })
+}
+
+/// The spans kept, as traces: each with its spans in `(start, span_id)` order, in `trace_id` order.
+fn group(by: Latest<viz_traceql::Span>) -> Vec<Trace> {
     let mut ids: Vec<([u8; 16], u32)> = by.index.iter().map(|((t, _), i)| (*t, *i)).collect();
     ids.sort_unstable();
     let mut slots = by.kept;
@@ -331,13 +343,13 @@ pub(crate) fn traces(files: &[&[u8]], tails: &[&[u8]], budget: &mut Budget) -> R
             grouped.entry(t).or_default().push(s);
         }
     }
-    Ok(grouped
+    grouped
         .into_iter()
         .map(|(t, mut v)| {
             v.sort_by(|a, b| (a.start_unix_nano, a.span_id).cmp(&(b.start_unix_nano, b.span_id)));
             Trace::new(t, v)
         })
-        .collect())
+        .collect()
 }
 
 // ───────────────────────────── plan ─────────────────────────────
@@ -418,13 +430,25 @@ pub(crate) fn do_tq_file_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
                 plan["certain"] = serde_json::json!(q.certain(&f, &groups));
             }
             if q.id.is_some() {
-                let bloom: Vec<[u64; 2]> = groups.iter().filter_map(|g| f.rg[*g].bf).map(|(o, l)| [o, l]).collect();
+                // ABI 11 (review of D81 m-3): ranges less than the gap apart are joined, so a
+                // compacted file's many small filters are few reads.
+                let mut bf: Vec<(u64, u64)> = groups.iter().filter_map(|g| f.rg[*g].bf).collect();
+                bf.sort_unstable();
+                let mut bloom: Vec<[u64; 2]> = Vec::with_capacity(bf.len());
+                for (o, l) in bf {
+                    match bloom.last_mut() {
+                        Some(last) if o <= (last[0] + last[1]).saturating_add(q.gap) => last[1] = last[1].max(o + l - last[0]),
+                        _ => bloom.push([o, l]),
+                    }
+                }
                 plan["bloom"] = serde_json::json!(bloom);
             }
             // ABI 10 (D81): a `trace_index` plan names its chosen row groups' byte ranges and the
             // footer's, so a reader can hand the groups over in waves, a few at a time, each
             // with the footer (a compacted file's groups all overlap any window).
-            if q.table == 1 && !groups.is_empty() {
+            // ABI 11: a `spans` plan too (a compacted `spans` file is cut by service, so a short
+            // window's pieces touch most of its groups; review of D81).
+            if !groups.is_empty() {
                 if let Some((fo, fl)) = f.foot {
                     plan["groups"] = serde_json::json!(groups.iter().filter_map(|g| f.rg.get(*g)).map(|g| [g.off, g.len]).collect::<Vec<_>>());
                     plan["foot"] = serde_json::json!([fo, fl]);
@@ -945,6 +969,103 @@ pub(crate) fn extent_sessions() -> usize {
     EXTENTS.with(|s| s.borrow().1.len())
 }
 
+/// A search or metrics call whose span files are handed in waves (ABI 11): the budget, what to
+/// answer, and the spans kept so far.
+pub(crate) struct SpanSession {
+    budget: Budget,
+    op: SpanOp,
+    by: Latest<viz_traceql::Span>,
+}
+
+pub(crate) enum SpanOp {
+    Search(SearchOp),
+    Metrics(MetricsOp),
+}
+
+thread_local! {
+    /// Span sessions of queries in flight in this instance (ABI 11), as `EXTENTS`.
+    static SPANS: std::cell::RefCell<(u32, HashMap<u32, SpanSession>)> = std::cell::RefCell::new((0, HashMap::new()));
+}
+
+/// `viz_q_tq_spans_new` (ABI 11): `u8 kind` (0 search, 1 metrics), then `viz_q_tq_search`'s or
+/// `viz_q_tq_metrics`'s request without its files. Returns `u32 handle`.
+pub(crate) fn do_tq_spans_new(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let kind = r.u8("kind")?;
+    let (budget, op) = match kind {
+        0 => {
+            let (b, o) = search_head(&mut r)?;
+            (b, SpanOp::Search(o))
+        }
+        1 => {
+            let (b, o) = metrics_head(&mut r)?;
+            (b, SpanOp::Metrics(o))
+        }
+        k => return Err(Fail::Malformed(format!("span session kind {k}"))),
+    };
+    r.end()?;
+    let sess = SpanSession { budget, op, by: Latest::new() };
+    Ok(SPANS
+        .with(|s| {
+            let mut s = s.borrow_mut();
+            if s.1.len() >= MAX_EXTENTS {
+                if let Some(&oldest) = s.1.keys().min() {
+                    s.1.remove(&oldest);
+                }
+            }
+            s.0 = s.0.wrapping_add(1).max(1);
+            let h = s.0;
+            s.1.insert(h, sess);
+            h
+        })
+        .to_le_bytes()
+        .to_vec())
+}
+
+/// `viz_q_tq_spans_add` (ABI 11): `u32 handle, u32 n, str*` (spans files, whole or the row groups
+/// a plan read, in precedence order after those added before). Returns `u64 spans held, u64 peak`
+/// (bytes charged at most so far). An error ends the session.
+pub(crate) fn do_tq_spans_add(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    let files = r.files("spans file")?;
+    r.end()?;
+    let mut sess = SPANS.with(|s| s.borrow_mut().1.remove(&h)).ok_or_else(|| Fail::Malformed(format!("no span session {h}")))?;
+    add_spans(&mut sess.by, &files, &[], &mut sess.budget)?;
+    let mut out = Vec::with_capacity(16);
+    out.extend_from_slice(&sess.budget.spans.to_le_bytes());
+    out.extend_from_slice(&sess.budget.mem.peak.to_le_bytes());
+    SPANS.with(|s| s.borrow_mut().1.insert(h, sess));
+    Ok(out)
+}
+
+/// `viz_q_tq_spans_end` (ABI 11): `u32 handle, u32 m, str*` (tail batches); what
+/// `viz_q_tq_search` or `viz_q_tq_metrics` answers over every file added and then the tail. The
+/// session ends.
+pub(crate) fn do_tq_spans_end(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    let tails = r.files("tail batch")?;
+    r.end()?;
+    let mut sess = SPANS.with(|s| s.borrow_mut().1.remove(&h)).ok_or_else(|| Fail::Malformed(format!("no span session {h}")))?;
+    add_spans(&mut sess.by, &[], &tails, &mut sess.budget)?;
+    let ts = group(sess.by);
+    match &sess.op {
+        SpanOp::Search(o) => search_end(sess.budget, ts, o),
+        SpanOp::Metrics(o) => metrics_end(sess.budget, ts, o),
+    }
+}
+
+/// `viz_q_tq_spans_free` (ABI 11): `u32 handle`; ends a session (no error if it is gone).
+pub(crate) fn do_tq_spans_free(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let h = r.u32("handle")?;
+    r.end()?;
+    SPANS.with(|s| s.borrow_mut().1.remove(&h));
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+pub(crate) fn span_sessions() -> usize {
+    SPANS.with(|s| s.borrow().1.len())
+}
+
 /// What a refusal while the window's traces are held advises.
 const WINDOW_HELP: &str = "Narrow the time range: every trace with a span in the window is held.";
 /// What a refusal while the margin's traces are held advises (review r2, R2-m5).
@@ -1001,17 +1122,37 @@ const SEARCH_HELP: &str = "Narrow the time range: every span of every trace that
 
 /// `viz_q_tq_search`: Tempo's `/api/search` body for a TraceQL query over the files and the tail.
 pub(crate) fn do_tq_search(mut r: Req<'_>) -> Res<Vec<u8>> {
-    let mut budget = Budget::read(&mut r)?;
-    let (limit, spss) = (r.u32("limit")?, r.u32("spss")?);
-    let (start, end) = (r.i64("start")?, r.i64("end")?);
-    let q = r.str("query")?;
+    let (mut budget, op) = search_head(&mut r)?;
     let files = r.files("spans file")?;
     let tails = r.files("tail batch")?;
     r.end()?;
-    budget.advise(SEARCH_HELP);
-    // Refuse a bad query before reading anything.
-    viz_traceql::parse(q).map_err(tq_err)?;
     let ts = traces(&files, &tails, &mut budget)?;
+    search_end(budget, ts, &op)
+}
+
+/// A search's request after its budget and before its files.
+pub(crate) struct SearchOp {
+    limit: u32,
+    spss: u32,
+    start: i64,
+    end: i64,
+    query: String,
+}
+
+/// `viz_q_tq_search`'s request up to its files; a bad query is refused before anything is read.
+fn search_head(r: &mut Req<'_>) -> Res<(Budget, SearchOp)> {
+    let mut budget = Budget::read(r)?;
+    let (limit, spss) = (r.u32("limit")?, r.u32("spss")?);
+    let (start, end) = (r.i64("start")?, r.i64("end")?);
+    let query = r.str("query")?.to_string();
+    budget.advise(SEARCH_HELP);
+    viz_traceql::parse(&query).map_err(tq_err)?;
+    Ok((budget, SearchOp { limit, spss, start, end, query }))
+}
+
+/// A search's answer over the traces held.
+fn search_end(mut budget: Budget, ts: Vec<Trace>, op: &SearchOp) -> Res<Vec<u8>> {
+    let (limit, spss, start, end, q) = (op.limit, op.spss, op.start, op.end, op.query.as_str());
     let n = ts.len();
     let req = SearchRequest { limit, spans_per_spanset: spss, start_unix_nano: start.max(0) as u64, end_unix_nano: end.max(0) as u64 };
     // The results kept (spans and the values they echo) are charged as they are made, against
@@ -1048,15 +1189,31 @@ fn metrics_stage(what: &str) -> &'static str {
 /// (`viz_traceql::metrics::Meter`, ABI 8; review r2 R2-M2: before, only points were charged, 48
 /// bytes each, and a histogram's buckets not at all), and the answer before it is written.
 pub(crate) fn do_tq_metrics(mut r: Req<'_>) -> Res<Vec<u8>> {
-    let mut budget = Budget::read(&mut r)?;
+    let (mut budget, op) = metrics_head(&mut r)?;
+    let files = r.files("spans file")?;
+    let tails = r.files("tail batch")?;
+    r.end()?;
+    let ts = traces(&files, &tails, &mut budget)?;
+    metrics_end(budget, ts, &op)
+}
+
+/// A metrics query's request after its budget and before its files.
+pub(crate) struct MetricsOp {
+    max_series: usize,
+    max_points: u64,
+    req: RangeRequest,
+    query: String,
+}
+
+/// `viz_q_tq_metrics`'s request up to its files: the query planned and, for a span-local one,
+/// the bound cut to its window, before anything is read.
+fn metrics_head(r: &mut Req<'_>) -> Res<(Budget, MetricsOp)> {
+    let mut budget = Budget::read(r)?;
     let max_series = usize::try_from(r.u64("max_series")?).unwrap_or(usize::MAX);
     let max_points = r.u64("max_points")?;
     let instant = r.u8("instant")? == 1;
     let (start, end, step) = (r.i64("start")?.max(0) as u64, r.i64("end")?.max(0) as u64, r.i64("step")?.max(0) as u64);
     let q = r.str("query")?;
-    let files = r.files("spans file")?;
-    let tails = r.files("tail batch")?;
-    r.end()?;
     let req = if instant { RangeRequest::instant(start, end) } else { RangeRequest::range(start, end, step) };
     let p = viz_traceql::plan(q, req.start_unix_nano, req.end_unix_nano).map_err(tq_err)?;
     // A span-local plan is evaluated over the spans that start in the window only (what the
@@ -1073,10 +1230,15 @@ pub(crate) fn do_tq_metrics(mut r: Req<'_>) -> Res<Vec<u8>> {
             budget.bound = (1, 0);
         }
     }
-    let ts = traces(&files, &tails, &mut budget)?;
+    Ok((budget, MetricsOp { max_series, max_points, req, query: q.to_string() }))
+}
+
+/// A metrics query's answer over the traces held.
+fn metrics_end(mut budget: Budget, ts: Vec<Trace>, op: &MetricsOp) -> Res<Vec<u8>> {
+    let (max_series, max_points, req, q) = (op.max_series, op.max_points, &op.req, op.query.as_str());
     let n = ts.len();
     let limits = viz_traceql::Limits { max_series, max_points, max_bytes: budget.mem.left() };
-    let out = viz_traceql::query_range_with(&MemSource::new(ts), q, &req, &limits).map_err(|e| match e {
+    let out = viz_traceql::query_range_with(&MemSource::new(ts), q, req, &limits).map_err(|e| match e {
         viz_traceql::Error::Memory { what, used, .. } => {
             budget.mem.stage = metrics_stage(what);
             budget.mem.help = "Use a longer step, group by fewer values, ask for fewer quantiles, or narrow the time range.";

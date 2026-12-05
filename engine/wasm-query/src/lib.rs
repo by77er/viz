@@ -64,13 +64,17 @@
 //! | `viz_q_part_plan` | `u64 gap, u32 part, u32 parts, ranges, u32 n, str* (sample files' index fragments)` | JSON `[plan, …]`: one split part's row groups by its `series_id` range, from the fragments alone (`viz_query::part_plan`) |
 //! | `viz_q_meta_part` | `u8 kind (0 label names, 1 label values, 2 series), limits, i64 min_ts, i64 max_ts, u32 part, u32 parts, str label (values; empty otherwise), u32 n, str* (match[]), scan` | ABI 4: `u32 k`, then per `match[]` set for names and values (one for series) `u32 n, i64 series_id[n]`: the series listed in this part, then the JSON of `viz_q_label_names` / `_label_values` / `_series` over the series of part `part` of `parts` by `series_id` (`viz_query::MetaPart`) |
 //! | `viz_q_tq_plan` | `u8 kind (0 search, 1 metrics range, 2 metrics instant), i64 start_ns, i64 end_ns, i64 step_ns, str query` | ABI 6. JSON `{"complete":bool,"lo":"ns","hi":"ns"}` (search: the trace window; metrics: also `spanLocal`, and the request as Tempo's frontend aligns it, `start`, `end`, `step`): whether every span of a candidate trace must be read, and the span starts the query reads |
-//! | `viz_q_tq_file_plan` | `u64 gap, u8 table (0 spans, 1 trace_index), i64 lo_ns, i64 hi_ns, u8 has_id, [16 bytes trace id], u32 k, (i64 lo_ns, i64 hi_ns)*k, u32 n, str* (index fragments)` | JSON `[plan, …]`: row groups by time overlap (and trace id range); with `k` > 0 ranges (ABI 8), only row groups that also overlap one of them; with an id (ABI 9), each plan's `bloom`: the chosen groups' `trace_id` bloom filters the fragment names, `[[offset, length], …]`; for `trace_index` (ABI 10), `groups` (each chosen row group's `[offset, length]`) and `foot` |
+//! | `viz_q_tq_file_plan` | `u64 gap, u8 table (0 spans, 1 trace_index), i64 lo_ns, i64 hi_ns, u8 has_id, [16 bytes trace id], u32 k, (i64 lo_ns, i64 hi_ns)*k, u32 n, str* (index fragments)` | JSON `[plan, …]`: row groups by time overlap (and trace id range); with `k` > 0 ranges (ABI 8), only row groups that also overlap one of them; with an id (ABI 9), each plan's `bloom`: the chosen groups' `trace_id` bloom filters the fragment names, `[[offset, length], …]` (ABI 11: joined when less than `gap` apart); for `trace_index` (ABI 10) and `spans` (ABI 11), `groups` (each chosen row group's `[offset, length]`) and `foot` |
 //! | `viz_q_tq_probe` | as `viz_q_tq_file_plan` (`has_id` 1), then `u32 n, str*` (bloom containers: per fragment, the sparse file container of the ranges its plan's `bloom` listed; empty for none) | ABI 9 (D81). JSON `[plan, …]`: `viz_q_tq_file_plan`'s, without the row groups whose `trace_id` bloom filter says the id is not there |
 //! | `viz_q_tq_extent` | `i64 lo_ns, i64 hi_ns, u8 has_id, [id], i64 bound_lo, i64 bound_hi, u64 max_bytes, u32 n, str* (trace_index files), u32 m, str* (span tail batches)` | JSON `{"traces":n,"lo":"ns","hi":"ns","hours":[h,…],"ranges":[["ns","ns"],…]}`: the traces overlapping the window (or the one id), their hull, `spans` hours and (ABI 8) the ranges their pieces cover (at most 256), counting only fragments that overlap the bound and tail spans that start in it; all cut to it (ABI 7). Holds the window's traces and the ids of the traces after it, not every trace of the bound (ABI 8) |
 //! | `viz_q_tq_extent_new` | `i64 lo_ns, i64 hi_ns, u8 has_id, [id], i64 bound_lo, i64 bound_hi, u64 max_bytes, u32 m, str* (span tail batches)` | ABI 10 (D81). `u32 handle` of an extent session kept in the module: `viz_q_tq_extent` without the `trace_index` files, the tail read and run through pass 1 (at most 64 sessions live; past it the oldest is dropped) |
 //! | `viz_q_tq_extent_add` | `u32 handle, u8 pass (1, 2, 3), u32 n, str* (trace_index files, whole or sparse)` | ABI 10. `u64 found, u64 after, u64 peak bytes charged`: the files through that pass (moving on runs the tail through the next; pass 2 may be left out only when `after` is 0, going back is refused); an error ends the session |
 //! | `viz_q_tq_extent_end` | `u32 handle` | ABI 10. `viz_q_tq_extent`'s answer over every file added; refused when a pass that had work (pass 2 with `after` > 0, pass 3 with `found` > 0) was not run. The session ends |
 //! | `viz_q_tq_extent_free` | `u32 handle` | ABI 10. Empty; ends a session (no error if it is gone) |
+//! | `viz_q_tq_spans_new` | `u8 kind (0 search, 1 metrics)`, then `viz_q_tq_search`'s or `viz_q_tq_metrics`'s request without its files and tail | ABI 11 (review of D81). `u32 handle` of a span session kept in the module (at most 64 live; past it the oldest is dropped) |
+//! | `viz_q_tq_spans_add` | `u32 handle, u32 n, str* (spans files, whole or sparse, in precedence order after those added before)` | ABI 11. `u64 spans held, u64 peak bytes charged`; the spans that are part of the data kept, de-duplicated as they come; an error ends the session |
+//! | `viz_q_tq_spans_end` | `u32 handle, u32 m, str* (tail batches)` | ABI 11. What `viz_q_tq_search` or `viz_q_tq_metrics` answers over every file added and then the tail. The session ends |
+//! | `viz_q_tq_spans_free` | `u32 handle` | ABI 11. Empty; ends a session (no error if it is gone) |
 //! | `viz_q_tq_search` | `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, u32 limit, u32 spss, i64 start_ns, i64 end_ns, str query, u32 n, str* (spans files, precedence order), u32 m, str* (tail batches)` | `u64 spans decoded, u64 traces`, then Tempo's `/api/search` body |
 //! | `viz_q_tq_metrics` | `u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, u64 max_series, u64 max_points, u8 instant, i64 start_ns, i64 end_ns, i64 step_ns, str query, files, tails` | as search: Tempo's `/api/metrics/query_range` (or `/query`) body |
 //! | `viz_q_tq_trace` | `u8 version (1, 2), [16 bytes trace id], u64 max_spans, u64 max_bytes, i64 bound_lo, i64 bound_hi, files, tails` | `u8 found, u64 spans decoded`, then the trace as OTLP JSON (`{"batches":[…]}`, v2 `{"trace":{…}}`) when found; `max_spans` counts the trace's spans only (ABI 8) |
@@ -114,7 +118,7 @@ use std::collections::{BTreeSet, HashMap};
 use viz_query::split::{self, Gathered, Grid, LeafBudget, LeafOutput};
 use viz_query::{EvalOptions, FetchRange, FileRead, Limits, MatchOp, Matcher, Options, PartFilter, QueryError, ScanInput, SplitKey, SplitPlan, Stats};
 
-pub const ABI_VERSION: u32 = 10;
+pub const ABI_VERSION: u32 = 11;
 const OK: u32 = 0;
 const MALFORMED: u32 = 5;
 
@@ -821,6 +825,10 @@ export!(viz_q_tq_extent_new, traces::do_tq_extent_new);
 export!(viz_q_tq_extent_add, traces::do_tq_extent_add);
 export!(viz_q_tq_extent_end, traces::do_tq_extent_end);
 export!(viz_q_tq_extent_free, traces::do_tq_extent_free);
+export!(viz_q_tq_spans_new, traces::do_tq_spans_new);
+export!(viz_q_tq_spans_add, traces::do_tq_spans_add);
+export!(viz_q_tq_spans_end, traces::do_tq_spans_end);
+export!(viz_q_tq_spans_free, traces::do_tq_spans_free);
 export!(viz_q_tq_search, traces::do_tq_search);
 export!(viz_q_tq_metrics, traces::do_tq_metrics);
 export!(viz_q_tq_trace, traces::do_tq_trace);
