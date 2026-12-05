@@ -493,8 +493,13 @@ object, one deployment-wide value that control and `edge` both declare, `deploy/
 `shared_vars`) may hold either field, and `edge` enforces `min(field, ceiling)`, the ceiling when
 the record or the field is absent, and no limit only when both are absent. So a ceiling holds for
 every tenant at once, including one that never wrote its limits and one whose record was written
-before the ceiling was lowered (D85 review M-3). A value that is not a positive safe integer, in
-the record or in the ceiling, is not guessed at: `edge` refuses that signal's writes with 503 and
+before the ceiling was lowered (D85 review M-3). `LIMIT_CEILINGS` is parsed by one function,
+`contracts/limits.mjs` `parseLimitCeilings`: unset, empty or `{}` is no ceilings; otherwise a JSON
+object whose keys are limit fields and whose values are positive integers, an ingest rate at least
+1,024. `deploy/configure.mjs` refuses a release whose value fails it; a value that still gets
+through (set by hand) fails closed in both readers: `edge` refuses the trace and log writes with
+503, control refuses a PUT of limits with 503 (D85 re-check M-6). A tenant's value that is not a
+positive safe integer is not guessed at either: `edge` refuses that signal's writes with 503 and
 `Retry-After` until it is fixed (a guess could loosen the limit). What is counted is the **payload bytes of
 the `VZB1` batches** the shards store (the canonical form `edge` builds, uncompressed), not the
 request's bytes on the wire.
@@ -505,37 +510,44 @@ passes the share with every `Shard.reserve` and `Shard.append` of that signal
 shard's share before the whole limit, and the sum over its shards never exceeds the limit by more
 than one byte a second per slot.
 
-The shard counts, per tenant, the payload bytes it **newly stored** in the last **rate window**
-(10 s by default, `ShardConfig.rateWindowMs`), plus the bytes of the tenant's appends waiting in
-the open group and the bytes `reserve` has granted it and not yet seen appended. A duplicate (a
-batch the stream holds or has waiting) is not counted and not refused. The **allowance** is
-`bytesPerSecond` x the window. A batch, or at `reserve` the batches of a request together, is
-refused when the count is **at or above the allowance**:
+The shard keeps, per tenant, a **level** in bytes: a leaky bucket that drains at `bytesPerSecond`
+(a virtual-time token bucket, GCRA, in bytes; D85 re-check M-5). Each batch it **newly stores**
+for the tenant adds its payload bytes; a duplicate (a batch the stream holds or has waiting) adds
+nothing and is not refused. The **allowance** (the burst) is `bytesPerSecond` x the rate window
+(10 s by default, `ShardConfig.rateWindowMs`). A batch, or at `reserve` the batches of a request
+together, is refused when the level, plus the bytes of the tenant's appends waiting in the open
+group and the bytes `reserve` has granted it and not yet seen appended, is **at or above the
+allowance**:
 
 ```
 { status: 'backpressure', scope: 'rate', retryAfterMs }
 ```
 
-Nothing is stored or counted. Below the allowance a batch or request is admitted whatever its
-size (an **overdraft**, D85 review M-2): its bytes age out of the window like any others, and the
-tenant's later batches on that shard are refused until the count is below the allowance again.
-Over any window a shard therefore stores at most the allowance plus one request's bytes, and a
-request larger than the allowance gets in as soon as the count drops below it, even while the
-tenant's other senders keep writing (an earlier rule, admitting such bytes only into an empty
-window, starved them). `retryAfterMs` is when the count falls below the allowance by the same rule
-(at least 1 ms): stored bytes leave as they age out; bytes waiting in the open group or granted
-are taken as stored at that moment, so when they alone reach the allowance it is one window.
-An append under a grant (D77) is not refused for rate: the grant was checked when it was made.
+Nothing is stored or counted. Below the allowance a batch or request is admitted whatever its size
+(an **overdraft**): a request larger than the allowance still gets in once the level drains below
+it, even while the tenant's other senders keep writing (D85 review M-2). Its bytes then drain at
+the rate, so the tenant is held off for as long as they take at its rate, not for one window. Over
+any interval of length T a shard therefore stores at most `bytesPerSecond` x T plus the allowance
+plus one admission (one request's batches on that shard, at most `tenantMaxBytes`); over a day,
+`bytesPerSecond` x 86,400 plus that. `retryAfterMs` is when the level, with the waiting and granted
+bytes taken as stored now, falls below the allowance: (that sum − allowance) / `bytesPerSecond`,
+at least 1 ms. An append under a grant (D77) is not refused for rate: the grant was checked when it
+was made.
 
-The count is rebuilt from storage: a stored batch's row keeps its time (`at`) and size for
-`fingerprintTtlMs` (15 minutes) whatever happens to its payload, so a shard that restarts or is
-evicted counts the same bytes. (A shard configured with a `fingerprintTtlMs` shorter than its
-rate window may forget bytes that were flushed and reclaimed within the window.)
+A shard updates a tenant's level only with batches that carry `bytesPerSecond`. A batch without it
+(metrics; a tenant without a limit; an older `edge` during a gradual deployment) is neither checked
+nor counted, so bytes sent while a limit was lifted are not owed when it returns.
+
+The level is rebuilt from storage after a restart or eviction: a stored batch's row keeps its time
+(`at`) and size for `fingerprintTtlMs` (15 minutes) whatever happens to its payload. The rebuild
+replays the tenant's rows newest first and stops once no older row can raise the level (the level
+before any row is below the allowance plus one admission), or at the oldest row kept. So a debt
+older than `fingerprintTtlMs` (a request larger than 15 minutes of the rate) is forgotten after an
+eviction: the level is rebuilt low, never high. Rows of batches stored without a rate are replayed
+like the others (a row does not record whether one was sent), so after an eviction such bytes may
+be counted for up to the replay's span.
 
 `edge` answers a request refused for rate **429** with `Retry-After`, naming the limit, the
 signal and the share: OTLP and Loki senders retry 429. As for every 429, nothing of the request
 was stored (D77, "What a refusal stored"). Metric batches are never sent a `bytesPerSecond`.
-A shard keeps no count for a tenant whose batch arrives without `bytesPerSecond` (a limit lifted, or
-an older `edge` during a gradual deployment); the count is rebuilt from the rows when one arrives
-with it again.
 
