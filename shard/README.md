@@ -573,7 +573,13 @@ after a rolled-back commit). Batches without `bytesPerSecond` are neither checke
 the cache or the rebuild, so traffic before a limit is set or while it is lifted is not owed when it
 is set (P1, P2), and the level is kept rather than deleted (re-check m-8). The alarm's housekeeping
 is unchanged: a row keeps `at`, `bytes` and `rate` for `fingerprintTtlMs` (15 minutes) after its
-payload is given up. No new table or row write.
+payload is given up. No new table or row write. The rebuild's early stop bounds a row's level at its
+own rate; grants made at a lower rate (another edge isolate's view of the limit) that commit just
+before the row can leave more, and the stop drops that only once the true level is below the window:
+at most one window low (third re-check m-13, stated in BATCH.md rather than read further). That
+relies on a grant living less than the window: `configure` refuses a configuration where
+`reservationTtlMs` is not less than `rateWindowMs` (`pairFault`), and a stored pair that breaks it is
+read as the defaults.
 
 **Not implemented.** A daily byte budget or a stored-bytes quota (D85 (a)); a separate span or log
 count; metering active log streams. The rate is per shard on an even share: a tenant whose senders
@@ -581,15 +587,15 @@ sit on one slot reaches that slot's share first (as active series do, D21). A co
 `stats()`.
 
 **How it was verified** (local workerd, `@cloudflare/vitest-plugin`, 2 workers, a fresh
-`--fsModuleCachePath` per run): `npx vitest run` 16 files, 183 passed (161 before D85, and
-`test/rate.test.ts`'s 22; `compat.test.ts` pins schema version 4, and `bounds.test.ts`'s roll-forward
+`--fsModuleCachePath` per run): `npx vitest run` 16 files, 184 passed (161 before D85, and
+`test/rate.test.ts`'s 23; `compat.test.ts` pins schema version 4, and `bounds.test.ts`'s roll-forward
 from the release before D72 now migrates to 4 with `rate` NULL on its rows); `npx tsc --noEmit` clean.
 The engine-dependent files (`bounds`, `bounds.edge`, `signals`, `tail`) load
 `engine/wasm/js/viz_engine.wasm`, which is build output: the one used here is `engine/wasm/build.sh`'s
 build of `engine/` at `46a61e6` (unchanged up to this branch's head; D85 changes nothing in
 `engine/`), sha256 `69e9ff30…58dc38`, copied from a sibling worktree on the same commit (the
 re-check used the same file). Without a matching build those 15 tests fail with `module ABI 2,
-binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (22 tests; the level
+binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (23 tests; the level
 drains continuously, so they stay clear of the allowance's edge): the refusal and its `Retry-After`
 ((level − window), as bytes (bytes − allowance) / rate), nothing stored, duplicates answered as such; per tenant (another
 tenant, a tenant differing by case, a level already in memory, another tenant's bytes waiting in the
@@ -610,7 +616,8 @@ restored, evicted: admitted), P3 (lowered from 10 MB/s to 1,024 B/s after 2 MB: 
 after an eviction) and a raised rate (500 s of debt at 10 B/s still about 490 s at 1,000 B/s, before
 and after an eviction: m-12); the cached and the rebuilt level equal (`toBe`) after rows at three
 rates, two batches without one, a grant and another tenant's batch; `Retry-After` counting granted
-bytes; bad values.
+bytes; bad values; a configuration whose grant lives as long as the window refused whole, and a
+stored one read as the defaults (m-13).
 
 **Mutants** (each applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh
 module cache). After the second re-check: **14 mutants, 14 killed** on the first run (baseline on the copy: `rate` and `compat` 31 passed). B1 to B7 break what the second re-check asked for: the row's rate (B1), the filter on it (B2), the rule for a rate change (B3 re-prices history at the newest rate, B4 charges every batch at one rate), the cache and the rebuild using one arithmetic (B5, B7), and the rebuild's reach (B6). V1 changes the migration. H2, H3, N3, H8, K2 and S3 rerun earlier mutants on the code in time units. The other earlier mutants were not rerun, because their code is unchanged or gone.
@@ -631,6 +638,15 @@ module cache). After the second re-check: **14 mutants, 14 killed** on the first
 | K2: open-group bytes of every tenant counted | 1 failed; first: `test/rate.test.ts` "another tenant waiting in the open group does not count (review M-4, K2)" |
 | S3: the replay reads every tenant's rows | 3 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
 | V1: the migration adds `rate` as REAL (the schema is not the golden version 4) | 1 failed; first: `test/compat.test.ts` "a fresh shard records shard.Shard at the latest version, and its schema is the golden file" |
+
+After the third re-check (m-13), on a copy outside git with a fresh module cache, **3 mutants, 3
+killed**:
+
+| Mutant | Caught by |
+|---|---|
+| C7: configure does not check that a grant lives less than the window | 1 failed; first: `test/rate.test.ts` "a grant lives less than the window: a configuration that breaks it is refused whole, and a stored one falls back to the defaults (third re-check m-13)" |
+| C8: a stored pair that breaks the rule is kept | 1 failed; the same test |
+| C9: the rule allows a grant as long as the window | 1 failed; the same test |
 
 After the first re-check: **21 mutants, 21 killed**: H1 to H8 for the
 leaky bucket, the reviewer's N3 (refused only above the allowance) and K2, K3 and K6, and D85's S1

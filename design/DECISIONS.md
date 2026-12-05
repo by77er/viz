@@ -5602,7 +5602,9 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
   makes `Retry-After` wrong while the cap holds. A level in time needs no rule: a batch is charged
   once, at its own rate. Its cost: a debt run up at a low rate is not shortened by raising the rate
   (the operator who raises it for an overdrafted tenant waits for the debt, or the tenant's level is
-  forgotten at the next eviction past 15 minutes).
+  forgotten at the next eviction past 15 minutes). An operator cannot forgive a debt by raising the
+  rate: only time, or the expiry of the rows that carry it (an eviction more than 15 minutes after
+  them), does (third re-check m-14).
 - (k) **An index for `batch.rate`**: a column added by `ALTER TABLE` lies after the payload, so the
   rebuild reads the overflow pages of each rated row that still holds its payload (at most the
   tenant's buffered bytes, up to `tenantMaxBytes`, once per tenant after a restart). A partial

@@ -90,3 +90,10 @@ Yes:
 | Y3 | Edge's Retry-After not capped at 900 s | edge `rate` (9 tests) | killed (1): "a tenant over its trace rate gets 429 with Retry-After…" |
 
 No survivors.
+
+## Dispositions (author)
+
+| Finding | Disposition |
+|---|---|
+| m-13 the early stop assumes one rate among concurrently granted bytes | **Documented, and its precondition enforced.** The bound (at most one window low) is stated in `contracts/BATCH.md` and the shard README; the stop is unchanged (a minimum over the rows read so far would not cover the older rows at a lower rate that cause it). The shard's `configure` refuses a configuration where `reservationTtlMs` is not less than `rateWindowMs`, and a stored pair that breaks it is read as the defaults (`pairFault`). Test: "a grant lives less than the window…"; mutants C7, C8 and C9, all killed. The rate tests that use short windows now set a shorter grant life. |
+| m-14 a debt cannot be forgiven by raising the rate | **Recorded** in D85 (j): only time, or the expiry of the rows that carry the debt, forgives it. |
