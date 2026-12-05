@@ -859,7 +859,11 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   control's key routes; a secret is shown once, in a dialog that Escape, Back and a reload cannot
   silently close. A tenant keeps an enabled admin key with no expiry: the last one cannot be
   disabled or deleted, nor rotated with an overlap under an hour, whatever expiring admin keys
-  exist; a tenant without one keeps its last usable admin key unless another lasts the hour (D84). Last use is shown only as the data path reports it; control API use is not counted.
+  exist; a tenant without one keeps its last usable admin key unless another lasts the hour, and
+  Settings warns it (D84). A key expires within 3650 days at most; control publishes keys to KV in
+  order, and a write KV refuses outright is set aside and recorded in the audit log (`kv.refused`),
+  a key's record being removed instead, so that it never holds back the revocations behind it
+  (D88). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
   plane as authorization server and grants that a person with an admin key approves (D44);

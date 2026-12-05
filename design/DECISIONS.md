@@ -5101,11 +5101,81 @@ have it. Only a key with no expiry can stand in for the last one indefinitely. T
 control, the authority whatever client calls it; the app follows it, and is stricter where it knows
 more, so that the refusal is rarely seen.
 
+**The floor, after the third review** (`design/reviews/d83-keys-r3.md`, N3-2; added the same day).
+The hour floor stays as it is, and Settings now warns: when no enabled admin key without an expiry
+exists, the page says so above the list, names the admin key that lasts longest and when it
+expires, and says to make an admin key with no expiry (`app/src/keys/model.ts`
+`noStandingAdminWords`; the text form says it too). No post-D84 sequence of calls reaches the
+floor, so it concerns only tenants from before the rule. The alternative the review offered, guarding
+the admin key with the latest expiry, was not taken: it changes control's behaviour for exactly the
+tenants that cannot be counted without reading production, it still ends in a lock-out at that
+key's expiry, and the one action that fixes the state for good (an admin key with no expiry) is
+what the warning asks for. *Would change if* a production tenant is found on the floor and does not
+act on the warning; then control guards the latest-expiring admin key there too.
+
 **What remains.** A lost new secret during a rotation with overlap still leaves the old secret
 working for the overlap only; the row says so, and Rotate… is offered again. A tenant can still
 lose every admin key by disabling its last standing key before this rule shipped, or by holding
-only expiring admin keys from before it; the floor rule covers the next hour, not the expiry.
+only expiring admin keys from before it; the floor rule covers the next hour, not the expiry, and
+Settings warns such a tenant (above).
 
 **Would change if** viz gains a recovery path for a tenant with no admin key that does not widen who
 can mint one (then the invariant could relax to the floor rule); people sign in as users rather than
 with keys; or a tenant may hold no admin key on purpose (a read-only deployment).
+
+## D88. A key expires within 3650 days; a KV write that KV refuses outright is set aside, not retried for ever
+
+Entered 2026-12-05, from the third review of the keys change (`design/reviews/d83-keys-r3.md`,
+N3-1). The fault predates D83 and D84; it is reachable through the keys API.
+
+**The fault.** control publishes to KV from its outbox strictly in order (`control/src/tenant.ts`
+`drainOnce`), and a row that fails stays at the head, so nothing behind it is published. A key's
+expiry is its KV record's `expiration`, and the KV binding takes that as a 32-bit count of
+seconds: a key expiring after 2038-01-19T03:14:07Z made every `put` of its record throw (measured
+here, local workerd: "Value out of range"). One admin call with `"expiresAt": "2099-01-01"` stopped
+every later KV write of the tenant for good. Deletes and disables then answered `kv: "pending"`
+while the deleted key's record stayed in KV, enabled, and edge kept accepting it (the review's W2).
+
+**Decision.**
+- *A cap* (contract first, `control/openapi.json`): `expiresAt` on `POST /keys` must be at most
+  3650 days from now (`MAX_EXPIRY_DAYS`), or the call is refused with 422 `field: expiresAt`. The
+  app offers at most a year already. A key made before the cap with a later expiry is published
+  with its record ending at KV's limit (`KV_MAX_EXPIRATION_S`), earlier than the key: it fails
+  closed in 2038 rather than blocking the outbox now.
+- *A refused write is set aside* (`drainOnce`, `setAside`). When KV refuses a `put` outright
+  (`kvRefusedOutright`: a TypeError or RangeError from the binding's own argument check, or an API
+  answer of 400, 413 or 414), the row is taken off the head and the drain goes on with the rows
+  behind it. A key's record (`key:…`) is not dropped: the row becomes a delete of that record, so
+  the key stops working on the data path instead of keeping whatever record KV held (fail closed).
+  Any other write is removed from the outbox. Either way an audit entry records it: action
+  `kv.refused`, by `system`, target `outbox` <seq>, with the KV key, the expiration, the error and
+  what was done (never the value). The call whose own write was refused answers `kv: "refused"`
+  (a new value of `KvState`).
+- *Everything else is retried, as before*: 429, 5xx, a lost connection, and any failed delete. A
+  delete is never set aside, whatever it throws: a revocation must land.
+- *Other fields checked* for the same fault: a key's record and a setting are small (a Durable
+  Object row is at most 2 MB; KV takes 25 MiB), and every KV key control writes is `key:` plus a
+  16-character id, or a section name plus a tenant id of at most 64 characters (KV takes 512
+  bytes). A rotation's overlap is at most 7 days and a grant's key lasts the grant. Only the expiry
+  could reach KV's limits.
+
+**Alternatives.**
+- *Only the cap.* It closes the one known way in, but any other write KV refuses (a limit not known
+  today, or one production enforces and local workerd does not) would stop the tenant's
+  revocations again, silently. Setting aside costs one audit row.
+- *Drop a refused key record instead of deleting it.* KV would keep the last record it took, which
+  for a disable or rotation is the enabled, older one: fail open.
+- *Give up on any row after N attempts.* A long KV outage would then drop revocations. Only a
+  refusal that a retry cannot change is set aside.
+- *A dead-letter table.* A schema change for rows the audit log already records; the value it would
+  keep is a secret's hash, which the audit log deliberately never holds.
+
+**Why.** A revocation is the write that matters most, and the outbox's order exists so that an
+older value never lands after a newer one, not so that one bad row can stop the rest.
+
+**What remains.** Which errors production KV raises for a refused write is training knowledge, not
+measured; a refusal that does not match is retried as before (the old behaviour). The cap and the
+clamp are measured here against local workerd only.
+
+**Would change if** KV takes 64-bit expirations, or a refused write is found that this does not
+recognise; or the outbox gets a per-row status that the API exposes.
