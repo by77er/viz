@@ -850,6 +850,15 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
 
 - **Machines:** opaque prefixed API keys, hashed at rest, scoped, cached at the edge,
   revocable at the shard.
+- **Key management.** Bootstrap hands the operator an owner key (`read`, `write`, `admin` and the
+  dashboard and monitor scopes) that signs in to the app, and deletes the first key it was given;
+  each key is written to its file (0600, never over an existing file or through a link) as soon
+  as it exists, and a rerun after an interruption says what may already exist (D83). Settings
+  lists a tenant's keys to an admin key and makes, disables, enables, rotates and deletes them
+  through control's key routes; a secret is shown once, in a dialog that Escape, Back and a reload
+  cannot silently close. The last usable admin key cannot be disabled or deleted, nor rotated with
+  an overlap under an hour, and an admin key that ends within the hour does not count as another
+  (D84). Last use is shown only as the data path reports it; control API use is not counted.
 - **People and agents:** OAuth and OIDC single sign-on; roles plus label-matcher policies
   applied in the planner. Built so far: OAuth for agents (MCP clients), with the control
   plane as authorization server and grants that a person with an admin key approves (D44);

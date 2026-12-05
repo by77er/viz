@@ -4965,18 +4965,38 @@ that has `read` (the query API checks it literally; `admin` is not `read`), so t
 just deployed viz could not open it without first making a second key through the API.
 
 **Decision.** After the gateway's one-time bootstrap route has made the tenant's first key
-(`Tenant.provision`: `admin`, named "first admin key", unchanged), `bootstrap.mjs` uses it once to
-create the key it hands over, **"owner"**, with `admin`, `read`, `dashboards:read`, `monitors:read`
-and `monitors:ack`; deletes the first key with the owner key (`confirmName`, as control requires;
-the last-admin rule holds because the owner key is an admin key); and asks `whoami` with the owner
-key, printing the scopes the API holds rather than any it was told. The first key exists only in
-the bootstrap process for those three calls and is never shown. If the owner key cannot be made,
-the first key is printed as before and the operator is told it cannot sign in; if the first key
-cannot be deleted, the owner key is printed and the operator is told to delete the other in
-Settings. Code: `deploy/lib/owner.mjs`; tests: `deploy/gateway/test/owner.test.ts` (against
-control's real `Tenant` and HTTP surface) and `deploy/test/owner.test.mjs` (lag, refusals, no
-answer). Existing tenants are unaffected: nothing is migrated, and bootstrap still refuses a
-tenant that has keys (409).
+(`Tenant.provision`: `admin`, named "first admin key", unchanged), `bootstrap.mjs` hands that key
+over at once (written to `--key-file`, mode 0600, or printed), because until the owner key exists
+it is the tenant's only key. It then uses it to create the key the operator keeps, **"owner"**,
+with `admin`, `read`, `dashboards:read`, `monitors:read` and `monitors:ack`, and hands the owner key
+over the moment control returns it (`--key-file` is replaced by renaming a new 0600 file over it,
+or it is printed), before anything else is asked. Only then does it delete the first key with the
+owner key (`confirmName`, as control requires; the last-admin rule holds because the owner key is
+an admin key) and ask `whoami` with the owner key. It prints the scopes `whoami` reports; when
+`whoami` does not answer it says "scopes not confirmed" and does not claim the key signs in.
+The first key authenticates one call (the owner key's creation) and stays live in control until
+the delete; if the delete fails or gets no clear answer, it stays live, and the operator is told
+to delete it in Settings. If the owner key cannot be made, the first key is the one to keep and the
+operator is told it cannot sign in, and, when the answer was lost rather than refused, that an
+"owner" key may exist whose secret nobody received.
+
+Every request has a timeout (15 s). A `--key-file` or `--smoke-key-file` that names anything that
+exists, a link included, is refused before anything is created, and key files are created with
+`O_CREAT|O_EXCL|O_NOFOLLOW` and set to 0600. A rerun after an interrupted run answers 409 and says
+what may exist: that this run created nothing, or that an earlier unanswered attempt may have
+provisioned the tenant; where an interrupted run's key would be; and that a tenant whose admin
+keys nobody holds has no way back in viz (`deploy/README.md`, "Known risks"). Code:
+`deploy/lib/owner.mjs`, `deploy/lib/keyfile.mjs`, `deploy/bootstrap.mjs`; tests:
+`deploy/gateway/test/owner.test.ts` (against control's real `Tenant` and HTTP surface),
+`deploy/test/owner.test.mjs` and `deploy/test/bootstrap.test.mjs` (bootstrap itself, with
+wrangler, the secret API and the network replaced); mutants: `deploy/scripts/mutants-bootstrap.mjs`.
+Existing tenants are unaffected: nothing is migrated, and bootstrap still refuses a tenant that has
+keys (409).
+
+This entry was corrected on 2026-12-05 after its review (`design/reviews/d83-keys.md`, M-2, m-2,
+m-5, m-8): the first version held both keys in the process until the end, printed the owner key
+last, printed the scopes it asked for when `whoami` did not answer, and said the first key existed
+"for those three calls".
 
 **Alternatives.**
 - *`Tenant.provision` makes the owner key itself* (its scopes default to the five). One place, one
@@ -5003,3 +5023,56 @@ then be kept offline.
 the owner key and the gateway reports its scopes, and `owner.mjs` goes); people sign in as users
 (`kind: 'user'`), not with keys; or the owner's scopes should include writing data (`write`) or
 changing monitors (`monitors:write`), which the app does not do today.
+
+## D84. The last-admin rule covers rotation and counts only admin keys that last; the app never ends the last admin key's secret at once
+
+Entered 2026-12-05, from the review of D83 (`design/reviews/d83-keys.md`, B-1, m-3, m-4) and the
+design review of keys in Settings (`design-system/reviews/app-keys/review.md`, M2, M3). D83 makes
+every new tenant start with one admin key, the owner key, held in a browser tab. control refused to
+disable or delete the last enabled admin key, but rotated it with no overlap (the app's default),
+ending its old secret at once; if the new secret was then lost (a second Escape closes a
+`<dialog>` whatever the page does, a 502 after the commit, a reload), the tenant had no admin key,
+and bootstrap refuses a tenant that has keys, so nothing could bring one back. The rule also
+counted an admin key that expires in minutes, or a disabled one, as "another admin".
+
+**Decision.**
+- *control* (`control/src/ops-keys.ts`, `openapi.json`): an admin key counts as "another admin"
+  only if it is enabled and will not expire within the next hour (`ADMIN_MARGIN_MS`). With no such
+  key, the tenant's last usable admin key (admin, enabled, not expired) cannot be disabled or
+  deleted (as before) and cannot be rotated with an overlap under one hour
+  (`LAST_ADMIN_MIN_OVERLAP_S`, 409 `last-admin-key`, `field: overlapSeconds`). A disabled or
+  expired admin key is not guarded: losing it loses no admin. Rotating an expired key is refused
+  (409 `key-expired`): its new secret would be refused everywhere. A disabled key still rotates; its
+  new secret works once it is enabled.
+- *the app* (Settings, Keys): the rotate dialog preselects a 24 h overlap; for the last usable admin
+  key and for this tab's own key it does not offer "end it now" at all (the shortest choice is 1 h),
+  and when "end it now" is chosen for another key the button says "Rotate and end the old secret" in
+  red. Rotate is not offered for an expired key. After rotating this tab's own key, Done switches
+  the tab to the new secret (whoami asks control, which knows it at once); until then the tab keeps
+  the old secret, which works for the overlap. The dialog that shows a secret cannot be dismissed
+  by Escape (pressed once or twice: when the browser closes it anyway it is opened again), the
+  router blocks a navigation away while it is open, and the page asks before it is unloaded. The
+  ids (never secrets) of keys whose secret was shown but not confirmed saved are kept in the tab's
+  `sessionStorage`; their rows say so, and offer Rotate… or Delete….
+
+**Alternatives.**
+- *Refuse any rotation of the last admin key.* Then the owner key could never get a new secret
+  without first making a second admin key, which the person may not want to hold.
+- *Refuse only `overlapSeconds: 0`* (the review's suggestion). A 60 s overlap is almost the same
+  lock-out; one hour is the app's shortest choice and long enough to put a saved secret to use.
+- *No margin, or a margin as long as the longest overlap (7 days).* No margin is the bug (m-3). Seven
+  days would refuse to delete a key whose only partner expires next week, which is not a lock-out.
+- *Treat a closed secret dialog as Done* (M-1's other option). The secret would be gone from the
+  page with nobody having confirmed it was saved; reopening keeps the one copy on screen until the
+  person says it is saved or deletes the key.
+- *A recovery path* (an operator-only route that makes an admin key for a tenant that has none).
+  It would be a second way to mint an admin key without one, which is what the one-time bootstrap
+  secret exists to avoid; not now.
+
+**Why.** A tenant must not be able to lock itself out by an ordinary action, and rotation of the
+only admin key is an ordinary action; the guard belongs in control, which is the authority whatever
+client calls it, and the app follows it so that the refusal is rarely seen.
+
+**Would change if** viz gains a recovery path for a tenant with no admin key (then the margin and
+the overlap minimum could relax); people sign in as users rather than with keys; or a tenant may
+hold no admin key on purpose (a read-only deployment).
