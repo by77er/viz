@@ -142,15 +142,44 @@ export function dropKey(t: Tenant, id: string, now: number): void {
   bumpRevocation(t, now)
 }
 
-/** A tenant must not lock itself out: its last live admin key cannot be disabled or deleted. */
+/**
+ * How long another admin key must stay usable to count as "an admin remains" (D84). A key that expires
+ * sooner would leave the tenant with no admin key by itself, minutes after the guard let the last
+ * lasting one go (review d83-keys, m-3).
+ */
+export const ADMIN_MARGIN_MS = 3_600_000
+/** The shortest overlap a rotation of the last usable admin key may have: time to put the new secret to use (D84). */
+export const LAST_ADMIN_MIN_OVERLAP_S = 3600
+
+/** Admin keys other than `row` that are enabled and usable for at least ADMIN_MARGIN_MS more. */
+function lastingAdmins(t: Tenant, row: KeyRow, now: number): number {
+  return t
+    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)', t.tenant, row.id, now + ADMIN_MARGIN_MS)
+    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin')).length
+}
+
+/** Whether `row` is a usable admin key (admin, enabled, not expired): the only kind whose loss can lock a tenant out. */
+const usableAdmin = (row: KeyRow, now: number): boolean => (JSON.parse(row.scopes) as string[]).includes('admin') && row.disabled === 0 && (row.expires_at === null || row.expires_at > now)
+
+/**
+ * A tenant must not lock itself out: its last usable admin key cannot be disabled or deleted, and
+ * it cannot be rotated without an overlap of at least LAST_ADMIN_MIN_OVERLAP_S (D84). Bootstrap
+ * refuses a tenant that has keys, so a tenant with no admin key has no way back.
+ */
 function guardLastAdmin(t: Tenant, row: KeyRow, now: number, verb: string): void {
-  if (!(JSON.parse(row.scopes) as string[]).includes('admin') || row.disabled === 1) return
-  const others = t
-    .all<{ scopes: string }>('SELECT scopes FROM keys WHERE tenant = ? AND id <> ? AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)', t.tenant, row.id, now)
-    .filter((k) => (JSON.parse(k.scopes) as string[]).includes('admin'))
-  if (others.length === 0) {
-    throw new Problem(409, 'last-admin-key', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards.`, 'Create another admin key first, then retry.')
-  }
+  if (!usableAdmin(row, now) || lastingAdmins(t, row, now) > 0) return
+  throw new Problem(409, 'last-admin-key', `Cannot ${verb} the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`, 'Create another admin key first, then retry.')
+}
+
+function guardLastAdminRotation(t: Tenant, row: KeyRow, now: number, overlap: number): void {
+  if (overlap >= LAST_ADMIN_MIN_OVERLAP_S || !usableAdmin(row, now) || lastingAdmins(t, row, now) > 0) return
+  throw new Problem(
+    409,
+    'last-admin-key',
+    `Cannot rotate the last enabled key with the admin scope with an overlap under ${LAST_ADMIN_MIN_OVERLAP_S} seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.`,
+    `Send "overlapSeconds" of at least ${LAST_ADMIN_MIN_OVERLAP_S}, or create another admin key first.`,
+    { field: 'overlapSeconds' },
+  )
 }
 
 const list: Op = (t, c) => {
@@ -235,6 +264,11 @@ const rotate: Op = (t, c) => {
   }
   const row = load(t, c.input.params.key!)
   guardGrantKey(row, 'rotated')
+  if (row.expires_at !== null && row.expires_at <= c.now) {
+    // A new secret for an expired key would be refused everywhere (review d83-keys, m-4).
+    throw new Problem(409, 'key-expired', `The key "${row.name}" expired at ${iso(row.expires_at)}; a new secret for it would not work.`, 'Create a new key instead, and delete this one.')
+  }
+  guardLastAdminRotation(t, row, c.now, overlap)
   const before = keyView(t, row, c.now)
   purgeStaleSecrets(t, c.now)
   if (overlap === 0) {

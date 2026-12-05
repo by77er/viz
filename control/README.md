@@ -73,10 +73,21 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 | `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
-| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long |
+| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
-The last enabled admin key cannot be disabled or deleted.
+The last usable admin key cannot be disabled or deleted, and cannot be rotated with an overlap
+under one hour (409 `last-admin-key`; D84). "Usable" means admin, enabled and not expired; another
+admin key counts only if it is enabled and does not expire within the next hour, so a key about to
+expire cannot stand in for the one being removed. A disabled or expired admin key is not guarded.
+Tests: `test/keys.test.ts`, "the last-admin rule covers rotation…" and "rotating an expired key…".
+Mutants of D84, applied one at a time to a copy outside the work tree, each run alone under the
+machine lock (`keys.test.ts`): no rotation guard, no margin, rotation of an expired key allowed,
+the overlap minimum off by one, any overlap accepted, disabled keys counted, keys without admin
+counted, a disabled row guarded: **8 of 8 killed** (2026-12-05, measured here; the first run
+left "a disabled row guarded" alive, and the test of a second tenant with a disabled spare admin
+key was added for it). Each mutant ran `npx vitest run test/keys.test.ts --maxWorkers=1` in the
+copy with a module cache of its own. The suite: 229 of 229 tests, `npx tsc --noEmit` clean.
 
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap

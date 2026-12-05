@@ -260,6 +260,72 @@ describe('keys', () => {
     expect((await get(agent.key, '/whoami')).body).toMatchObject({ kind: 'agent', name: 'investigator', subject: `key:${agent.id}`, tenant: t.tenant })
   })
 
+  it('the last-admin rule covers rotation, and counts only admin keys that last another hour (D84)', async () => {
+    const t = await newTenant()
+    // The only admin key: rotation with no overlap, or one under an hour, is refused and changes nothing.
+    for (const overlapSeconds of [0, 60, 3599]) {
+      const r = await post(t.admin, `/keys/${t.adminId}/rotate`, { overlapSeconds })
+      expect(r.status, `${overlapSeconds} ${r.text}`).toBe(409)
+      expect(r.body.code).toBe('last-admin-key')
+      expect(r.body.field).toBe('overlapSeconds')
+      expect(r.body.fix).toContain('3600')
+    }
+    expect((await post(t.admin, `/keys/${t.adminId}/rotate`)).body.code).toBe('last-admin-key') // the default overlap is 0
+    expect((await get(t.admin, '/whoami')).status).toBe(200)
+    expect((await kvGet(`revocation:${t.tenant}`))?.generation ?? 0).toBe(0)
+
+    // An admin key that expires within the hour is not "another admin": disable, delete and a short rotation stay refused.
+    const brief = await makeKey(t.admin, ['admin'], { name: 'brief admin', expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() })
+    expect((await post(t.admin, `/keys/${t.adminId}/disable`)).body.code).toBe('last-admin-key')
+    expect((await call(t.admin, 'DELETE', `/keys/${t.adminId}`, { confirmName: 'first admin key' })).body.code).toBe('last-admin-key')
+    expect((await post(t.admin, `/keys/${t.adminId}/rotate`, { overlapSeconds: 0 })).body.code).toBe('last-admin-key')
+    // ...and the lasting key may not leave the brief one alone either.
+    expect((await call(brief.key, 'DELETE', `/keys/${t.adminId}`, { confirmName: 'first admin key' })).body.code).toBe('last-admin-key')
+    // The brief key itself is not guarded by the lasting one's presence: it may go.
+    expect((await post(t.admin, `/keys/${brief.id}/disable`)).status).toBe(200)
+
+    // With an hour's overlap the last admin key rotates; the old secret still works.
+    const r = await post(t.admin, `/keys/${t.adminId}/rotate`, { overlapSeconds: 3600 })
+    expect(r.status, r.text).toBe(200)
+    const owner: string = r.body.secret
+    expect((await get(t.admin, '/whoami')).status).toBe(200)
+    expect((await get(owner, '/whoami')).status).toBe(200)
+
+    // An admin key that lasts (no expiry, or more than an hour) is "another admin": then everything is allowed.
+    const lasting = await makeKey(owner, ['admin'], { name: 'lasting admin', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+    expect((await post(owner, `/keys/${t.adminId}/rotate`, { overlapSeconds: 0 })).status).toBe(200)
+    expect((await get(owner, '/whoami')).status).toBe(401)
+    expect((await get(lasting.key, '/whoami')).status).toBe(200)
+
+    // A disabled or expired admin key is no admin to lose: it may be deleted even when no other admin key lasts the hour.
+    const t2 = await newTenant()
+    const spare = await makeKey(t2.admin, ['admin'], { name: 'spare admin' })
+    expect((await post(t2.admin, `/keys/${spare.id}/disable`)).status).toBe(200)
+    await runInDurableObject(stubOf(t2.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() + 20 * 60_000, t2.tenant, t2.adminId))
+    expect((await call(t2.admin, 'DELETE', `/keys/${spare.id}`, { confirmName: 'spare admin' })).status).toBe(200)
+  })
+
+  it('rotating an expired key is refused; a disabled key rotates (its secret works once enabled)', async () => {
+    const t = await newTenant()
+    const k = await makeKey(t.admin, ['read'], { name: 'old reader', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() })
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1000, t.tenant, k.id))
+    const r = await post(t.admin, `/keys/${k.id}/rotate`, { overlapSeconds: 0 })
+    expect(r.status, r.text).toBe(409)
+    expect(r.body.code).toBe('key-expired')
+    expect(r.text).not.toMatch(/viz_[A-Za-z0-9]+_[A-Za-z0-9]{20,}/)
+    expect((await auditOf(t.admin)).map((a) => a.action)).not.toContain('key.rotate')
+
+    const d = await makeKey(t.admin, ['read'], { name: 'paused reader' })
+    expect((await post(t.admin, `/keys/${d.id}/disable`)).status).toBe(200)
+    const rd = await post(t.admin, `/keys/${d.id}/rotate`, { overlapSeconds: 0 })
+    expect(rd.status, rd.text).toBe(200)
+    expect(rd.body.key.disabled).toBe(true)
+    expect((await get(rd.body.secret, '/whoami')).status).toBe(401)
+    expect((await post(t.admin, `/keys/${d.id}/enable`)).status).toBe(200)
+    clearAuthCache() // the disabled record read above is cached for up to 60 s, as edge's is (README, the bound on disable)
+    expect((await get(rd.body.secret, '/whoami')).status).toBe(200)
+  })
+
   it('dry runs of create, rotate, disable and delete report the outcome and change nothing', async () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write'], { name: 'steady' })

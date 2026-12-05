@@ -430,7 +430,7 @@
       "delete": {
         "operationId": "DELETE_keys_key",
         "summary": "Delete a key",
-        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=.",
+        "description": "Needs the key's exact name repeated as confirmation, in the body or as ?confirmName=. Refused (409 last-admin-key) for the last usable admin key, as disable is.",
         "security": [
           {
             "apiKey": [
@@ -584,7 +584,7 @@
       "post": {
         "operationId": "POST_keys_key_disable",
         "summary": "Disable a key",
-        "description": "Takes effect on this API at once; on the data path within the bound stated in the README (edge cache plus KV propagation).",
+        "description": "Takes effect on this API at once; on the data path within the bound stated in the README (edge cache plus KV propagation). Refused (409 last-admin-key) for the last usable admin key: another enabled admin key must last at least another hour (D84).",
         "security": [
           {
             "apiKey": [
@@ -819,7 +819,7 @@
       "post": {
         "operationId": "POST_keys_key_rotate",
         "summary": "Rotate a key's secret",
-        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now).",
+        "description": "Returns a new full key once. The old secret stays valid for overlapSeconds (0, the default, ends it now). Refused (409 key-expired) for an expired key. The last usable admin key (no other enabled admin key lasts another hour) needs an overlap of at least 3600 (409 last-admin-key, D84).",
         "security": [
           {
             "apiKey": [
@@ -849,7 +849,7 @@
                 "properties": {
                   "overlapSeconds": {
                     "type": "integer",
-                    "description": "0, or 60 to 604800."
+                    "description": "0, or 60 to 604800; at least 3600 for the last usable admin key."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -903,6 +903,16 @@
           },
           "404": {
             "description": "No such resource in the caller's tenant",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: stale revision or version, needs rebase, closed proposal, or a limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
