@@ -3,9 +3,10 @@
 Reviewer: did not build D82 and was not given the builder's reasoning beyond the repository and the
 pull-request text. Read-only on the shared tree except for this file: nothing else was edited,
 committed, pushed or deployed. Every reproduction and every mutant ran in a detached worktree and a
-copy of it in the scratch area; tests used at most 2 workers, under the machine lock, each run with a
-module cache of its own (`--fsModuleCachePath` inside the worktree). No Cloudflare call; Cloudflare
-credentials removed from every command. Date: 2026-12-04.
+copy of it in the scratch area; tests used at most 2 workers, under the machine lock, with a module
+cache inside the worktree or the copy (`--fsModuleCachePath`; one directory per component, which for
+three mutants was not enough: see "Mutants"). No Cloudflare call; Cloudflare credentials removed from
+every command. Date: 2026-12-05.
 
 ## Scope and what was run
 
@@ -44,8 +45,8 @@ Counts: **0 blockers, 3 majors, 7 minors, 2 nits.**
   tenant at its cap (or any tenant, through the shard-wide reclaim: M-2) keeps recorded payloads for
   **zero** seconds: the next append after each `recorded` discards them. And D82 makes `recorded` come
   sooner (the run now waits for the log and records its last segment itself, where before that came
-  on a retry 5 s or more later). The fence then moves once per recorded segment, and every query whose plan predates a
-  move is refused (`stale_watermark`, re-plan). D82 does not mention F5, and neither the spec nor
+  on a retry 5 s or more later). The fence then moves once per recorded segment, and every query that planned before a
+  move and reads the tail after it is refused (`stale_watermark`, re-plan). D82 does not mention F5, and neither the spec nor
   DESIGN §6.2 was updated.
 - **And it discards more than it needs.** `discardRecorded` discards **every** recorded segment of
   the tenant, not the oldest ones that would free the room. A query planned one segment back is refused
@@ -118,8 +119,8 @@ Counts: **0 blockers, 3 majors, 7 minors, 2 nits.**
 - **What it allows (modelled).** Two steps of 7–8 s modelled in one invocation at S18's worst observed
   ratio are about 40–45 s of CPU: killed. One step at 2.9× is about 23 s plus the run's unpriced work
   (expiry, purge, orphan sweep, plans). m-1 below doubles the budget on one more path. A kill is
-  recoverable (the step is a `replace`, D30), but a step whose own price is over 30 s would be retried
-  until dead-lettered, and the same job is chosen again every time.
+  recoverable (the step is a `replace`, D30), but a single merge whose real CPU is over 30 s (3.75× an 8 s price)
+  would be killed on every retry until dead-lettered, since the same job is chosen again every time.
 - **Smallest fix.** Price by `max(bytes × CPU_MS_PER_MIB, rows × CPU_MS_PER_ROW)`, calibrated from
   S18's tail lines (which carry input bytes; add input rows to the log line), and set the invocation
   budget so that budget × the worst observed ratio stays under the limit (e.g. 10 s at 2.9×), or set
@@ -181,30 +182,33 @@ Counts: **0 blockers, 3 majors, 7 minors, 2 nits.**
   true". **Fix:** the edits named, and D82's "Would change if" should add "queries are refused under
   write pressure more than …" with the M-1 experiment.
 
-### m-6 (minor): flaky shard test
+### m-6 (minor): a flaky shard test
 
-- One run of the full shard suite in the review worktree failed one test in `test/reserve.test.ts`
-  (an `ok` expected, `backpressure` received; reported at the transformed line 906) and the next runs
-  passed. See "Reproduction index" for the repeat runs. A flaky test in the reservation suite is the
-  kind that is retried until green and then hides a real failure. **Fix:** find the timing it depends
-  on (group window, grant TTL or `Date.now`) and pin it.
+- The first run of the full shard suite in the review worktree (unmutated, a fresh module cache)
+  failed one test in `test/reserve.test.ts` (`ok` expected, `backpressure` received; vitest reported
+  the transformed line 906). The next three runs of the full suite passed (152 of 152, the reviewer's 3
+  tests included), and one run of `reserve` and `reclaim` alone passed (29 of 29); more repeats were
+  cut off by the machine lock. So: 1 failure in 4 full-suite runs, the failing test not identified by
+  name. A flaky test in the reservation suite is the kind that is retried until green and then hides a
+  real failure. **Fix:** run `test/reserve.test.ts` in a loop under load, find the timing it depends
+  on (group window, grant TTL, `Date.now`) and pin it.
 
 ### m-7 (minor): three of the reviewer's mutants survive; properties with no test
 
 - Mutants of the reviewer's own, on a copy of the worktree in the scratch area, each run with a fresh
   module cache (measured here):
-  - **R1, the reclaim's fence not written to SQLite** (`UPDATE stream SET discarded_through` removed
+  - **X1, the reclaim's fence not written to SQLite** (`UPDATE stream SET discarded_through` removed
     from `discardThrough`; memory still moves): **survived** the whole shard suite (152 of 152). After
     an eviction the fence is back where it was and a reader at the old watermark is answered `ok`
     with the discarded rows silently skipped (`tailPage` passes over null payloads): a hole. The
     statement is the alarm's, unchanged, but D82 moves it from a 30 s timer onto every refused append.
-  - **R4, `compactTenant` charges only merges that ended `merged`** (a `conflict` or an `error` after
+  - **X4, `compactTenant` charges only merges that ended `merged`** (a `conflict` or an `error` after
     the work is free): **survived** `compact/test/budget.test.ts` and `compact.test.ts` (24 of 24).
     S18 saw duplicate runs answered `conflict` after doing the whole merge.
-  - **R5, a run does not settle its in-flight segment writes before a restart or its end**:
+  - **X5, a run does not settle its in-flight segment writes before a restart or its end**:
     **survived** `flush/test/flush.test.ts` and `throughput.test.ts` (31 of 31).
-  - R2 (the reclaim discards sealed but unrecorded payloads), R13 (the reclaim does not lower
-    `totalBytes`) and R6 (the log wait tells the shard the last segment's `seqHi` instead of the logged
+  - X2 (the reclaim discards sealed but unrecorded payloads), X13 (the reclaim does not lower
+    `totalBytes`) and X6 (the log wait tells the shard the last segment's `seqHi` instead of the logged
     watermark): see "Mutants" below; their first run reused one module cache per component and
     loaded an earlier mutant's code.
 - Properties with no test besides these: a refusal that gives up nothing (M-2: the suite asserts the
@@ -265,8 +269,10 @@ Counts: **0 blockers, 3 majors, 7 minors, 2 nits.**
 - Whether Durable Object RPCs count toward an invocation's six connections (m-3).
 - A local measurement of CPU per MiB for a level-1 → level-2 merge against a level-0 → level-1 one
   (the lead behind M-3's "bytes is the wrong unit").
-- The builder's 26 mutants were not re-run; the stack suite and the edge and ledger suites were not
-  re-run in full (only the files named in the index).
+- The builder's 26 mutants were not re-run; the edge, ledger, query and deploy suites and the stack
+  suite beyond two files were not run; `flush` and `compact` `test/signals.test.ts` did not load in
+  the worktree (a `bench/node_modules` link missing) and were not run.
+- Mutants X2, X13 and X6 (see "Mutants"): their valid rerun did not get the machine lock in time.
 
 ## Verdict
 
@@ -287,8 +293,45 @@ Worktree: `git worktree add --detach … 405549e`; `node_modules` linked from th
 each vitest run with `--fsModuleCachePath` inside the worktree, `--maxWorkers=2`, under the machine
 lock, credentials unset.
 
-RESULTS_PLACEHOLDER
+| Id | File, test | Result here |
+|---|---|---|
+| Baseline | shard full suite at `405549e` (with the reviewer's 3 tests) | 152 of 152 in three runs, one failure in a fourth (the first; m-6) |
+| Baseline | `stack` `test/budget.test.ts` + the reviewer's test | 2 of 2 |
+| Baseline | `flush` full suite | 61 of 61 in 7 files; `test/signals.test.ts` did not load (`../../bench/node_modules/hyparquet` is not linked in the worktree): not D82's, not run |
+| Baseline | `compact` full suite | 31 of 31 in 4 files; `test/signals.test.ts` did not load, as above |
+| R1 (M-2) | `shard/test/zz-review.test.ts` "a tenant over its fair share, refused anyway, makes another tenant's in-flight reader re-plan" | passes: 3 refusals of `b`'s reader in 3 rounds, `a` admitted nothing |
+| R2 (M-2) | same file, "a probe (hold: false) from a tenant the shard does not know gives up every tenant's recorded payloads" | passes: probe refused, `b`'s reader `stale_watermark` |
+| R3 (M-1) | same file, "a reclaim gives up ALL of a tenant's recorded segments even when the oldest one would do" | passes: 100 bytes needed, `discardedThrough` 4, reader at 2 refused |
+| R4 (m-1) | `stack/test/zz-review.test.ts` | passes: `[['a', 15000], ['b', 15000]]` |
+
+Not run: the edge, ledger, deploy and query suites, the stack suite beyond the files named, `tsc`.
+
+## Mutants
+
+On a copy of the worktree in the scratch area (`d82-review/mut`), never in the checkout; the file
+restored after each. Unmutated files passed first (baseline above).
+
+| Mutant | Run against | Result |
+|---|---|---|
+| X1 the reclaim's fence not written to SQLite (`discardThrough`) | shard full suite | **survived**, 152 of 152 (m-7) |
+| X4 `compactTenant` charges only `merged` steps | `compact/test/budget.test.ts`, `compact.test.ts` | **survived**, 24 of 24 (m-7) |
+| X5 in-flight segment writes not settled at the end of an attempt | `flush/test/flush.test.ts`, `throughput.test.ts` | **survived**, 31 of 31 (m-7) |
+| X2 the reclaim discards through `sealedThrough` (unrecorded payloads) | shard full suite | **not settled**: "survived" in a run that reused X1's module cache |
+| X13 the reclaim does not lower `totalBytes` | shard full suite | **not settled**, as X2 |
+| X6 the log wait records the last segment's `seqHi`, not the logged watermark | flush, as R5 | **not settled**: reused X5's module cache |
+
+X2, X13 and X6 were run second and later in one module-cache directory per component
+(`--fsModuleCachePath <copy>/<component>/.vc`). By reading the code X13 cannot survive "for the
+shard's budget, gives up any tenant's recorded payloads before refusing" (with `totalBytes` unchanged
+the second check still refuses), and X2 cannot survive "unrecorded rows still count in full", so the
+reviewer takes those runs to have loaded the first mutant's transformed `shard.ts` from the cache, not
+the file on disk: **a module cache reused across edits of a file can serve the old file.** A rerun with
+a cache directory per mutant was queued and did not get the machine lock within the review's time;
+it was stopped. These three are reported as not settled, not as survivors. The builder reports a cache
+of its own per mutant (`shard/README.md`, "Mutants of D82"), which is the right practice; AGENTS.md's
+rule ("give every run used as evidence a module cache of its own") should say plainly that this means
+per run, not per worktree.
 
 ## Summary row for design/REVIEW.md
 
-| `reviews/d82-signals-write.md` | D82: recorded payloads give way to appends (reclaim), flush pipelines a stream and runs three streams at once under one R2 limit and waits for the log, compaction priced in modelled CPU (8 s a step, 15 s an invocation) | 0 blockers, 3 majors (M-1 the reclaim keeps recorded payloads zero seconds at the cap and gives up all of a tenant's at once, removing spec F5's "attempt < retainRecordedMs" bound: queries refused once per recorded segment and 503 after four, unmeasured since S18 ran no query; M-2 a refused append, reserve or probe still gives up every tenant's recorded payloads: a tenant over its share refused three times made another tenant's reader refused three times, and a probe from an unknown tenant did the same; M-3 the closed-day kill D82 cites as fixed was not run, and the model is priced on compressed bytes with merges measured at up to 2.9× its price), 7 minors (budget not deducted when a run throws after merging; `segment_incomplete` on duplicate flush runs; the limiter covers R2 PUTs only; the log wait's polling and slot holding; design text and PR claim more than measured; a flaky shard test; untested properties), 2 nits. Held: nothing unlogged given up, no hole for a reader, `retainedBytes` kept and rebuilt on every path, D77's order of checks, flush admission order. Approve with changes | |
+| `reviews/d82-signals-write.md` | D82: recorded payloads give way to appends (reclaim), flush pipelines a stream and runs three streams at once under one R2 limit and waits for the log, compaction priced in modelled CPU (8 s a step, 15 s an invocation) | 0 blockers, 3 majors (M-1 the reclaim keeps recorded payloads zero seconds at the cap and gives up all of a tenant's at once, removing spec F5's "attempt < retainRecordedMs" bound: queries refused once per recorded segment and 503 after four, unmeasured since S18 ran no query; M-2 a refused append, reserve or probe still gives up every tenant's recorded payloads: a tenant over its share refused three times made another tenant's reader refused three times, and a probe from an unknown tenant did the same; M-3 the closed-day kill D82 cites as fixed was not run, and the model is priced on compressed bytes with merges measured at up to 2.9× its price), 7 minors (budget not deducted when a run throws after merging, reproduced; `segment_incomplete` on duplicate flush runs; the limiter covers R2 PUTs only; the log wait's polling and slot holding; design text and PR claim more than measured; a shard test failed once in four runs; 3 of the reviewer's mutants survive: the reclaim's fence not persisted (a hole after eviction), conflicts not charged to the CPU budget, in-flight writes not settled; 3 more not settled because a reused module cache served an earlier mutant's code), 2 nits. Held: nothing unlogged given up, no hole for a reader, `retainedBytes` kept and rebuilt on every path, D77's order of checks, flush admission order. Approve with changes | |

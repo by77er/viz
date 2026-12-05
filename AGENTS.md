@@ -169,7 +169,9 @@ kernel kills processes when memory runs out.
   loading the main checkout's stale `viz_engine.wasm`). In such a worktree, give every run used as
   evidence a module cache of its own: `--fsModuleCachePath <dir in the worktree>` (or
   `--no-fsModuleCache`, or `VITEST_FS_MODULE_CACHE_PATH`). `--no-cache` alone does not do it: in
-  vitest 5 it turns off only the results cache.
+  vitest 5 it turns off only the results cache. The cache is per run, not per worktree: each mutant
+  run gets a fresh one, or it may serve the previous mutant's code (the D82 review lost three
+  mutants' results this way).
 - Stop servers you started when you finish.
 
 ## Licensing
