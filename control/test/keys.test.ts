@@ -2,7 +2,8 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
 import { auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
-import { maxExpiryMs } from '../src/ops-keys'
+import { expiryOf, maxExpiryMs } from '../src/ops-keys'
+import { kvLimitBroken } from '../src/tenant'
 
 const edgeReq = (key: string) => new Request('https://viz.bitcru.sh/api/v1/write', { headers: { Authorization: `Bearer ${key}` } })
 /** Edge's own verifier, against the same KV, with its cache emptied first unless told otherwise. */
@@ -510,22 +511,67 @@ describe('keys', () => {
     expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(0)
   })
 
-  it('the revocation generation is never set aside; a key name KV cannot hold is; each row at most once a drain (D88, review d83-keys-r4 N4-3)', async () => {
+  it('a revocation generation KV cannot take is set aside and audited, so the key deletion behind it lands; the next bump publishes a newer one; each row at most once a drain (D88, review d83-keys-r5 N5-1)', async () => {
     const t = await newTenant()
+    const k = await makeKey(t.admin, ['write'], { name: 'behind the revocation' })
+    const other = await makeKey(t.admin, ['read'], { name: 'disabled later' })
+    expect(await edgeAccepts(k.key)).toBe(t.tenant)
     await runInDurableObject(stubOf(t.tenant), (_i, state) => {
       const sql = state.storage.sql
       sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `key:${'x'.repeat(600)}`, '{}', null, Date.now())
       sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `revocation:${t.tenant}`, '{"generation":99,"revokedBefore":0}', 2 ** 32, Date.now())
+      sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `key:${k.keyId}`, null, null, Date.now())
       return state.storage.setAlarm(Date.now())
     })
     expect(await runDurableObjectAlarm(stubOf(t.tenant))).toBe(true)
-    const rows = await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT kv_key FROM outbox ORDER BY seq').toArray().map((r) => String(r.kv_key)))
-    expect(rows).toEqual([`revocation:${t.tenant}`]) // the over-long key went; the revocation stays at the head
+    const rows = await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT kv_key FROM outbox').toArray().length)
+    expect(rows).toBe(0) // nothing left: the broken rows went, the deletion behind them landed
+    expect(await kvGet(`key:${k.keyId}`)).toBeNull()
+    expect(await edgeAccepts(k.key)).toBe(401)
     const a = await auditOf(t.admin, '&action=kv.refused')
-    expect(a.map((x) => [x.after.outcome, x.after.error.replace(/\d+/g, 'N')])).toEqual([['set aside', "key of N bytes, over KV's N"]])
-    // A second alarm: the revocation still stays, and nothing more is recorded.
-    expect(await runDurableObjectAlarm(stubOf(t.tenant))).toBe(true)
-    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(1)
+    expect(a.map((x) => [x.after.kvKey.slice(0, 11), x.after.outcome, x.after.error.replace(/\d+/g, 'N')]).sort()).toEqual([
+      ['key:xxxxxxx', 'set aside', "key of N bytes, over KV's N"],
+      [`revocation:`, 'set aside', "expiration N, past KV's N"],
+    ])
+    // The next bump publishes a newer generation, which KV takes.
+    const before = await kvGet(`revocation:${t.tenant}`)
+    const off = await post(t.admin, `/keys/${other.id}/disable`, {})
+    expect(off.status, off.text).toBe(200)
+    expect(off.body.kv).toBe('published')
+    const after = await kvGet(`revocation:${t.tenant}`)
+    expect(after?.generation).toBeGreaterThan(before?.generation ?? -1)
+    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(2)
+  })
+
+  it('kvLimitBroken at its boundaries: 512 and 513 bytes of key, 25 MiB and one byte over, an expiration of 2^31 - 1 and 2^31, a delete (review d83-keys-r5, N5-4)', () => {
+    const MiB25 = 25 * 1024 * 1024
+    const row = (kv_key: string, value: string | null, expiration: number | null = null) => ({ kv_key, value, expiration })
+    expect(kvLimitBroken(row('k'.repeat(512), '{}'))).toBeNull()
+    expect(kvLimitBroken(row('k'.repeat(513), '{}'))).toBe("key of 513 bytes, over KV's 512")
+    expect(kvLimitBroken(row('k', 'v'.repeat(MiB25)))).toBeNull()
+    expect(kvLimitBroken(row('k', 'v'.repeat(MiB25 + 1)))).toBe(`value of ${MiB25 + 1} bytes, over KV's ${MiB25}`)
+    expect(kvLimitBroken(row('k', '{}', 2 ** 31 - 1))).toBeNull()
+    expect(kvLimitBroken(row('k', '{}', 2 ** 31))).toBe("expiration 2147483648, past KV's 2147483647")
+    // A delete carries no value or expiration; only its key can break a limit.
+    expect(kvLimitBroken(row('k', null, 2 ** 32))).toBeNull()
+    expect(kvLimitBroken(row('k'.repeat(513), null))).toBe("key of 513 bytes, over KV's 512")
+  })
+
+  it('create refuses an expiry past the 2038 bound when "now" is 2030, where 3650 days would allow it (review d83-keys-r5, N5-2)', () => {
+    const now = Date.parse('2030-01-01T00:00:00Z')
+    const last = (2 ** 31 - 1 - 7 * 86_400) * 1000 // 2038-01-12T03:14:07Z
+    expect(expiryOf('2038-01-12T03:14:07Z', now)).toBe(last)
+    expect(expiryOf(null, now)).toBeNull()
+    for (const late of ['2038-01-12T03:14:08Z', '2039-12-30T00:00:00Z']) {
+      let refused: unknown = null
+      try {
+        expiryOf(late, now)
+      } catch (e) {
+        refused = e
+      }
+      expect(refused, late).toMatchObject({ status: 422 })
+      expect(JSON.stringify(refused), late).toMatch(/expiresAt/)
+    }
   })
 
   it('the expiry cap is 3650 days, and never past 2^31 s less the longest overlap (review d83-keys-r4, N4-2)', () => {

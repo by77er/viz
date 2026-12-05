@@ -43,7 +43,11 @@ const SYSTEM: Actor = { subject: 'system', kind: 'system', name: null }
 /** How soon the alarm retries a KV publication that failed. */
 const OUTBOX_RETRY_MS = 30_000
 
-/** KV's documented limits on a write: a key of at most 512 bytes, a value of at most 25 MiB, an expiration that fits 32 bits. */
+/**
+ * KV's limits on a write. Documented by Cloudflare: a key of at most 512 bytes, a value of at most 25 MiB. The
+ * expiration that fits 32 bits (at most 2^31 - 1 s) is measured in local workerd, not documented by Cloudflare,
+ * which gives no maximum expiration (review d83-keys-r5, N5-3).
+ */
 export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirationS: 2_147_483_647 } as const
 
 /**
@@ -309,12 +313,12 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
    * (`kv.refused`, target `outbox` <seq>, with the limit broken) (D88). A key's record is not
    * dropped: the row becomes a delete of that record, which the drain then makes like any other, so
    * the key stops working on the data path instead of keeping whatever record KV held before (fail
-   * closed); a key name KV cannot hold has no record to delete, and the row goes. The revocation
-   * generation (`revocation:`) is never set aside (r4, N4-3): false, and the row stays. Any other
-   * write is removed.
+   * closed); a key name KV cannot hold has no record to delete, and the row goes. Any other write,
+   * the revocation generation (`revocation:`) included, is removed: a revocation row KV cannot take
+   * would otherwise block every later write, key deletions included (review d83-keys-r5, N5-1), and
+   * the next revocation bump publishes a newer generation. Returns true; the drain bounds itself.
    */
   private setAside(row: { seq: number; kv_key: string; value: string | null; expiration: number | null }, broken: string): boolean {
-    if (row.kv_key.startsWith('revocation:')) return false
     const now = Date.now()
     const keyFits = new TextEncoder().encode(row.kv_key).length <= KV_LIMITS.keyBytes
     const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits

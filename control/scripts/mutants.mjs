@@ -265,21 +265,25 @@ const mutants = [
   ["rate limit (D70) R3 m-1: the list is not consulted while the narrow limiter is down", [["src/ratelimit.ts", "    if (i === 0 && listed !== undefined && (await listed())) return 'listed'\n    if (verdict === 'unchecked') return null\n", "    if (verdict === 'unchecked') return null\n    if (i === 0 && listed !== undefined && (await listed())) return 'listed'\n"]]],
   ["rate limit (D70) R3 m-2: one slow KV read switches the list off for the whole isolate again", [["src/deadlist.ts", "      remember(notListed, key, now + NOT_LISTED_MS)\n      logOnce('slow',", "      skipReadsUntil = Date.now() + SKIP_READS_AFTER_FAILURE_MS\n      logOnce('slow',"]]],
   // ---- D88, round 5 (design/reviews/d83-keys-r4.md): run with MUTANT_TESTS=test/keys.test.ts ----
-  ['D88 r5: no expiry cap on create', [['src/ops-keys.ts', '    if (expiresAt > maxExpiryMs(c.now)) {', '    if (false) {']]],
+  ['D88 r5: no expiry cap on create', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (false) {']]],
   ['D88 r5: the cap ignores 2038 (3650 days only)', [['src/ops-keys.ts', 'Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)', 'now + MAX_EXPIRY_DAYS * 86_400_000']]],
   ['D88 r5: no clamp of a record expiration to KV\'s limit', [['src/ops-keys.ts', 'Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S)', 'Math.ceil(end / 1000)']]],
   ['D88 r5: no limit check before the put (a refusal is only a retry)', [['src/tenant.ts', '      const broken = kvLimitBroken(row)\n', '      const broken = null as string | null\n']]],
   ['D88 r5: a write KV threw on is set aside (a transient failure loses the write)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch (e) {\n        if (this.setAside(row, String(e))) continue\n        return false // whatever KV threw']]],
-  ['D88 r5: the revocation generation can be set aside', [['src/tenant.ts', "    if (row.kv_key.startsWith('revocation:')) return false\n", '']]],
+  ['D88 r6: a revocation generation KV cannot take is never set aside (it blocks the outbox; review d83-keys-r5 N5-1)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', "    if (row.kv_key.startsWith('revocation:')) return false\n    const now = Date.now()\n    const keyFits"]]],
   ['D88 r5: a key record set aside is dropped, not deleted (the old record stays live)', [['src/tenant.ts', "    const toDelete = row.kv_key.startsWith('key:') && row.value !== null && keyFits\n", '    const toDelete = false && keyFits\n']]],
   ['D88 r5: a set-aside is not audited', [['src/tenant.ts', "      this.audit(SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {", "      void (SYSTEM, now, 'kv.refused', 'outbox', String(row.seq), null, {"]]],
   ['D88 r5: kv state hides a refusal', [['src/tenant.ts', "      const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'", "      const kv = published ? 'published' : 'pending'"]]],
   ['D88 r5: a failed delete is retried at once, for ever (the hanging mutant of round 4)', [['src/tenant.ts', '      } catch {\n        return false // whatever KV threw', '      } catch {\n        if (row.value === null) continue\n        return false // whatever KV threw']]],
-  ['D88 r5: a set-aside leaves the row in place (the per-drain bound stops it)', [['src/tenant.ts', "    if (row.kv_key.startsWith('revocation:')) return false\n", "    if (row.kv_key.startsWith('revocation:')) return false\n    if (row.seq > 0) return true\n"]]],
+  ['D88 r5: a set-aside leaves the row in place (the per-drain bound stops it)', [['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits']]],
   ['D88 r5: no per-drain bound, and a set-aside leaves the row in place (expected: killed (timeout))', [
-    ['src/tenant.ts', "    if (row.kv_key.startsWith('revocation:')) return false\n", "    if (row.seq > 0) return true\n"],
+    ['src/tenant.ts', '    const now = Date.now()\n    const keyFits', '    if (row.seq > 0) return true\n    const now = Date.now()\n    const keyFits'],
     ['src/tenant.ts', 'if (asideThisDrain.has(row.seq) || !this.setAside(row, broken))', 'if (!this.setAside(row, broken))'],
   ]],
+  // ---- the round-5 review's survivors (design/reviews/d83-keys-r5.md, N5-2 and N5-4) ----
+  ['D88 RV5-1: a key of exactly 512 bytes counts as over the limit', [['src/tenant.ts', 'if (bytes(row.kv_key) > KV_LIMITS.keyBytes)', 'if (bytes(row.kv_key) >= KV_LIMITS.keyBytes)']]],
+  ['D88 RV5-2: no value-size check', [['src/tenant.ts', "  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`\n", '']]],
+  ['D88 RV5-5: create checks now + 3650 days, not the 2038 bound', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (expiresAt > now + MAX_EXPIRY_DAYS * 86_400_000) {']]],
 ]
 
 const only = process.argv[2]

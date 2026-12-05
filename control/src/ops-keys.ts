@@ -41,7 +41,7 @@ interface KeyRow {
 
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
-/** The latest KV `expiration` the binding takes (seconds; 2^31 - 1). */
+/** The latest KV `expiration` the binding takes (seconds; 2^31 - 1): measured in local workerd, not documented by Cloudflare (review d83-keys-r5, N5-3). */
 export const KV_MAX_EXPIRATION_S = 2_147_483_647
 /**
  * The furthest expiry a key may be given (D88): 3650 days, and never later than KV can say less the
@@ -51,6 +51,27 @@ export const KV_MAX_EXPIRATION_S = 2_147_483_647
  */
 export const MAX_EXPIRY_DAYS = 3650
 export const maxExpiryMs = (now: number): number => Math.min(now + MAX_EXPIRY_DAYS * 86_400_000, (KV_MAX_EXPIRATION_S - MAX_OVERLAP_S) * 1000)
+
+/**
+ * The expiry `POST /keys` was given, as epoch ms, or null for none; a Problem (422, field expiresAt) when it is not an
+ * RFC 3339 time at least 5 minutes away and no later than `maxExpiryMs(now)` (D88). Pure, so the 2038 bound is tested
+ * at any "now" (review d83-keys-r5, N5-2).
+ */
+export function expiryOf(raw: unknown, now: number): number | null {
+  if (raw === undefined || raw === null) return null
+  const expiresAt = typeof raw === 'string' ? Date.parse(raw) : NaN
+  if (!Number.isFinite(expiresAt) || expiresAt < now + MIN_EXPIRY_MS) {
+    throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
+  }
+  if (expiresAt > maxExpiryMs(now)) {
+    throw invalid(
+      `"expiresAt" must be no later than ${iso(maxExpiryMs(now))}: at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now, and a week before 2038-01-19T03:14:07Z, the last time KV can give a record (measured in local workerd; Cloudflare documents no maximum).`,
+      'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.',
+      { field: 'expiresAt' },
+    )
+  }
+  return expiresAt
+}
 
 /** What a list or a response shows of a key. There is no secret in the row to leak. */
 export function keyView(t: Tenant, row: KeyRow, now: number): Record<string, unknown> {
@@ -272,20 +293,7 @@ const create: Op = (t, c) => {
   const scopes = [...new Set(b.scopes as string[])]
   const kind = b.kind === undefined ? 'key' : b.kind
   if (kind !== 'key' && kind !== 'agent') throw invalid('"kind" must be "key" or "agent".', 'Use "agent" for a key an agent will act with, so its changes are shown as made by an agent.', { field: 'kind' })
-  let expiresAt: number | null = null
-  if (b.expiresAt !== undefined && b.expiresAt !== null) {
-    expiresAt = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : NaN
-    if (!Number.isFinite(expiresAt) || expiresAt < c.now + MIN_EXPIRY_MS) {
-      throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
-    }
-    if (expiresAt > maxExpiryMs(c.now)) {
-      throw invalid(
-        `"expiresAt" must be no later than ${iso(maxExpiryMs(c.now))}: at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now, and a week before 2038-01-19T03:14:07Z, the last time KV can give a record.`,
-        'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.',
-        { field: 'expiresAt' },
-      )
-    }
-  }
+  const expiresAt = expiryOf(b.expiresAt, c.now)
   if (t.one('SELECT id FROM keys WHERE tenant = ? AND name = ?', t.tenant, name)) {
     throw new Problem(409, 'name-taken', `A key named "${name}" already exists.`, 'Choose another name, or delete the existing key first.')
   }
