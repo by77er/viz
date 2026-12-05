@@ -531,6 +531,72 @@ at its limit); the filter is sized when a bucket is promoted and not resized if 
 changes, and stops being useful beyond about 800,000 ids per bucket; the limit is enforced
 per shard on an even share, so an unevenly spread tenant is refused before its whole limit.
 
+## Ingest byte rate of spans and logs (D85, 2026-12-05)
+
+**Implemented.** `reserve` and `append` take `bytesPerSecond`, this shard's share of the tenant's
+trace or log ingest rate (edge sends it to span and log shards only; contracts/BATCH.md "Ingest
+byte rate"). The shard counts the payload bytes it newly stored for the tenant in the last
+`rateWindowMs` (10 s), plus the tenant's appends waiting in the open group and the bytes `reserve`
+granted it, and refuses a batch, or at `reserve` a request's batches together, that would take
+that past `bytesPerSecond` x the window: `{ status: 'backpressure', scope: 'rate', retryAfterMs }`,
+nothing stored or counted, `retryAfterMs` when enough of the window's bytes age out (when the
+window empties, if the bytes alone are over the allowance). Checked after the duplicate, size and
+registration checks and before room, so a rate refusal reclaims nothing (D82). An append under a
+grant is not checked again; a duplicate is never refused. Bytes over the allowance by themselves
+are admitted into an empty window. `bytesPerSecond` that is not a positive safe integer: `append`
+answers `invalid`, `reserve` throws. `stats().refusedRate` counts refusals.
+
+The count (`rates`, per tenant) is a cache of the tenant's `batch` rows (`at`, `bytes`): built
+from them with one statement that names the tenant the first time it is needed after `load`, kept
+by `commitGroup` after its transaction, and dropped by `load` (also after a rolled-back commit).
+The alarm now keeps a batch row at least `rateWindowMs` whatever `fingerprintTtlMs` (both the
+deletion and the alarm's deadline use the larger), so the rebuild after an eviction is exact. No
+new table, column or write.
+
+**Not implemented.** A daily byte budget or a stored-bytes quota (D85 (a)); a separate span or log
+count; metering active log streams. The rate is per shard on an even share: a tenant whose senders
+sit on one slot reaches that slot's share first (as active series do, D21).
+
+**How it was verified** (local workerd, `@cloudflare/vitest-plugin`, 2 workers, a fresh
+`--fsModuleCachePath` per run): `npx vitest run` 16 files, 170 tests passed (161 before, plus
+`test/rate.test.ts`'s 9); `npx tsc --noEmit` clean. `test/rate.test.ts`: the limit and the
+`Retry-After` (between 9 and 10 s for a 10 s window), nothing stored when refused, duplicates
+answered as such; per tenant (another tenant, a tenant differing by case, and a window already in
+memory that must not take another tenant's bytes); bytes ageing out of a 300 ms window; a large
+batch into an empty window only; the count after `evictDurableObject` (twice); the alarm
+(`runDurableObjectAlarm`) keeping a row whose payload is gone through the window with
+`fingerprintTtlMs: 0`; `reserve` (a request's batches together, a grant counting until appended,
+appends under it admitted, a probe answering the same and holding nothing); the open group; bad
+values. Changed tests: `shard.test.ts` and `trigger.test.ts` (housekeeping with `fingerprintTtlMs:
+0`) now set `rateWindowMs: 1`, since a row is kept through the window; `bounds.recheck.test.ts`
+lists the new configuration field.
+
+**Mutants** (each applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache; 14 mutants, 13 killed, 1 survived). S1 to S13 ran before the per-tenant test gained its last four appends, S4 and S4b after. **S4 survived and is equivalent**: it reads the window under a key nothing writes, so every check rebuilds the count from the tenant's own rows, which gives the same answers (only slower). S4b is the scoping break S4 meant: a stored batch counted in every tenant's window; caught.
+
+| Mutant | Caught by |
+|---|---|
+| S1: rate not checked at append | 8 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| S2: rate not checked at reserve | 1 failed; first: `test/rate.test.ts` "reserve checks a request's batches together, a grant counts until appended, and an append under it is not refused" |
+| S3: rebuild reads every tenant's rows | 2 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
+| S4: one window for all tenants | **survived** |
+| S5: open group not counted | 1 failed; first: `test/rate.test.ts` "counts appends waiting in the open group" |
+| S6: grants not counted | 1 failed; first: `test/rate.test.ts` "reserve checks a request's batches together, a grant counts until appended, and an append under it is not refused" |
+| S7: window not rebuilt from rows | 2 failed; first: `test/rate.test.ts` "survives an eviction: the count is rebuilt from the batch rows" |
+| S8: alarm drops rows inside the window | 1 failed; first: `test/rate.test.ts` "keeps a batch row through the window even when fingerprints are kept for less, so the alarm cannot lose the count" |
+| S9: commit does not count stored bytes | 5 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| S10: empty window refuses a large batch | 2 failed; first: `test/rate.test.ts` "a batch larger than the allowance is admitted into an empty window only" |
+| S11: bytes never age out | 1 failed; first: `test/rate.test.ts` "bytes age out of the window" |
+| S12: a rate of 0 accepted | 1 failed; first: `test/rate.test.ts` "refuses a bytesPerSecond that is not a positive safe integer, never guessing one" |
+| S13: rate refusal not retryable (invalid) | 8 failed; first: `test/rate.test.ts` "admits up to bytesPerSecond x the window, refuses past it with nothing stored, and says when to retry" |
+| S4b: stored bytes counted in every tenant's window | 1 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
+
+**Known risks.** The rebuild reads every batch row of the tenant still kept (up to
+`fingerprintTtlMs`, 15 minutes, of them) once per instance; not measured on Cloudflare. `at` is the
+append's clock, so a clock step moves bytes in or out of the window early. A window holds an entry
+per batch stored in it (at 1 MiB a batch and a 10 s window, tens to hundreds per tenant).
+Conflict risk with the unmerged branches: none in `shard/` (the signals-on branch changes flush,
+compaction, stack and design; the keys branch control and the app).
+
 ## How it was verified
 
 ```

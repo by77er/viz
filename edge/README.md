@@ -455,6 +455,64 @@ R1b, R1c, R2 and the "after every outcome" test failed there).
 503 where a 429 used to be when a grant is lost (Remote Write senders retry 5xx, which is the safer
 direction, M-2); remembered bodies cost up to about 4 MiB of isolate memory.
 
+## Ingest byte rate of spans and logs (D85, 2026-12-05)
+
+**Implemented.** `limits:<tenant>` may set `trace_ingest_bytes_per_second` and
+`log_ingest_bytes_per_second` (control's limits settings write them; contracts/BATCH.md "Ingest
+byte rate"). `appendAll` reads the one of its signal for the credential's tenant (the record is
+read and cached as the active-series limit is, `ingestLimits`), divides it evenly over the tenant's
+slots of the signal's pool, rounded up (`rateShare`), and sends the share as `bytesPerSecond` with
+every `reserve`, `append` and probe of a span or log request; OTLP logs and Loki push share the
+log rate. Metric requests never carry one. A shard's `rate` refusal is answered **429** with the
+shard's `Retry-After` and
+
+    trace ingest rate limit reached: the limit is N bytes a second of spans per tenant
+    (trace_ingest_bytes_per_second; S on each of its K span shards); nothing was stored; retry the
+    whole request
+
+(OTLP: in a `google.rpc.Status` of the request's encoding; Loki push: plain text). As for every
+429 nothing of the request was stored (D77): a request of several batches reserved room on every
+shard first, so one shard over its share stores nothing on the others. A body refused for rate is
+remembered and probed with the rate like any refused body (`refuseKnown`). A rate that is absent is
+no limit; one that is not a positive safe integer, or a record that is not a JSON object, refuses
+that signal's writes with **503** and `Retry-After: 30` (never "no limit"), while metrics and the
+other signal go on.
+
+**Not implemented.** A default rate for tenants without one (D85 (g)); a daily byte budget; a
+rate for metrics (`samples_per_second` still has no reader); weighting a tenant's share by where
+its senders are.
+
+**How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
+vitest run` 16 files, 170 tests passed (163 before, plus `test/rate.test.ts`'s 7); `npx tsc
+--noEmit` clean. `test/rate.test.ts` posts OTLP traces, OTLP logs and Loki push through the Worker
+to real shards: 429, `Retry-After` and the message, nothing stored by the refused request and its
+retry; a request over two span shards, one over its share, storing nothing on either; the share
+each shard is sent (1,000,001 over 4 slots: 250,001; 7: 2) and none for a tenant without a rate or
+for metrics; the log rate not applying to spans nor the trace rate to logs; two tenants on the same
+shard objects, each under its own limit, with `X-Scope-OrgID` naming the other ignored; unusable
+values (0, negative, fractional, a string, null, a non-object record) answered 503 with metrics and
+the other signal unaffected.
+
+**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache; 10 mutants, all killed):
+
+| Mutant | Caught by |
+|---|---|
+| E1: rate not sent with append | 4 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
+| E2: rate not sent with reserve | 1 failed; first: `test/rate.test.ts` "a request of several batches over two shards, one of them over its share: 429, and neither shard stores its part (D77)" |
+| E3: share not divided over slots | 1 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
+| E4: unusable rate read as no limit | 1 failed; first: `test/rate.test.ts` "a rate edge cannot use refuses that signal with 503 and Retry-After, never no limit; metrics and the other signal go on" |
+| E5: tenant taken from a header (OTLP signals) | 1 failed; first: `test/rate.test.ts` "the limit is the credential's tenant's: another tenant on the same shards is not refused, and a tenant header changes nothing" |
+| E6: rate limit read for the wrong tenant (first tenant cached) | 3 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
+| E7: rate refusal answered 503 | 4 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
+| E8: trace field read for logs | 4 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
+| E9: metrics sent the trace rate | 2 failed; first: `test/rate.test.ts` "passes each shard its share of the limit, rounded up, and nothing to a tenant without one or to metrics" |
+| E10: rate refusal message not naming the limit | 2 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
+
+**Known risks.** The even share refuses a tenant whose senders sit on few slots before its whole
+limit (as for active series). The limit is cached 30 s per isolate, so a change takes up to 30 s
+to apply. The message counts bytes of stored batches, which a sender cannot compute from its
+request; it can only lower its rate. Conflict risk with the unmerged branches: none in `edge/`.
+
 ## Not implemented
 
 - **D77's refusal before decoding is per isolate**, and the probe's answer is not carried into the
@@ -473,7 +531,8 @@ direction, M-2); remembered bodies cost up to about 4 MiB of isolate memory.
   Loki's service-name discovery (a Loki stream without `service_name` keeps none); Loki's
   `parsed` field; metering active log streams; truncating over-long values instead of
   refusing the item; a per-tenant choice of OTLP stream labels.
-- Per-tenant limits: `INGEST_LIMITS` applies to every tenant of the deployment.
+- Per-tenant decode limits: `INGEST_LIMITS` applies to every tenant of the deployment. (Per-tenant
+  ingest rates of spans and logs exist since D85: "Ingest byte rate of spans and logs".)
 - Rate limiting at the edge. Quotas are the shard's job; the edge relays its backpressure
   and, while every shard of a tenant is inside an overload `Retry-After`, refuses that
   tenant's requests before decoding (an isolate-local hint, not a limit).

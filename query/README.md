@@ -1396,6 +1396,47 @@ were run again (the reads around them changed), 53, 86 and 96 name the new signa
 97 is new (a span or log read going on in the second round without its signal's filter):
 "Mutation check", the port's run.
 
+### Trace and log limits from control (D85, 2026-12-05)
+
+**Implemented.** `limits:<tenant>` may carry four fields that control's limits settings write
+(control's names, not query's): `trace_query_max_spans`, `trace_query_max_bytes`,
+`log_query_max_rows` and `log_query_max_bytes`. For a query of Tempo's API they cap `maxSpans` and
+both `maxQueryFetchBytes` and `maxFetchBytes`; for Loki's, `maxLogRows` and `maxFetchBytes` (a log
+query reads in one place; `maxQueryFetchBytes` too, unused there). Each only **lowers** what the
+query would have had (the defaults, `QUERY_LIMITS`, then the record's own camelCase fields):
+`forSignal` in `src/config.ts` takes the minimum. PromQL queries never see them. A value that is not
+a positive safe integer refuses the query with 503 and `Retry-After: 30`, as a bad camelCase field
+does. Refusals are the existing ones (422 `max_spans`, `max_rows`, `max_fetch_bytes`,
+`max_query_fetch_bytes`), whose number is then the tenant's.
+
+**Not implemented.** Raising a tenant's limits through control (D85 (e): raising stays
+`QUERY_LIMITS`, or a camelCase field written by hand, which control's next PUT of the limits
+section replaces); a per-signal timeout; query rate or concurrency; the longest query range; a
+refusal message that names the control field rather than the query limit it lowered. Control's
+metric fields (`query_max_series`, `query_max_samples`, `query_timeout_seconds`,
+`query_max_range_days`, `query_concurrency`) still have no reader here.
+
+**How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run, the
+signal fixtures of `tools/gen-signal-fixtures.sh` copied from an identical earlier build, checksums
+compared): `npx vitest run` 23 files, 217 tests passed (212 before, plus `test/siglimits.test.ts`'s
+5); `npx tsc --noEmit` clean. The test checks the mapping per signal, that a higher value or a
+lower camelCase field or `QUERY_LIMITS` wins, that another tenant's record is not applied (also
+from the cache), bad values (ConfigError), and through the Worker over two tenants sharing every
+shard: a search refused 422 `max_spans` and a log query 422 `max_rows`, and both refused 422 by
+16 bytes before the engine holds a row, while the tenant's other signal and the other tenant are
+answered 200, and an unusable value answered 503.
+
+**Mutants** (applied to a copy of the tree outside git, `test/siglimits.test.ts` run with a fresh module cache; 6 mutants, all killed):
+
+| Mutant | Caught by |
+|---|---|
+| Q1: signal limits raise as well as lower | 1 failed; first: `test/siglimits.test.ts` "never raise a limit: above the deployment's (or the record's own field), the lower one holds" |
+| Q2: signal not passed by the API | 1 failed; first: `test/siglimits.test.ts` "a tenant at its trace and log limits is refused 422 naming the limit; the other tenant on the same shards, and its own other signal, are answered" |
+| Q3: unusable value ignored | 2 failed; first: `test/siglimits.test.ts` "a value that is not a positive integer is refused, never guessed" |
+| Q4: trace fields applied to logs | 1 failed; first: `test/siglimits.test.ts` "lower the limits of their own signal only" |
+| Q5: trace bytes cap only in waves | 2 failed; first: `test/siglimits.test.ts` "lower the limits of their own signal only" |
+| Q6: limits cache shared by tenants | 3 failed; first: `test/siglimits.test.ts` "never raise a limit: above the deployment's (or the record's own field), the lower one holds" |
+
 ## Not implemented
 
 - **Traces and logs, what is left** ("Traces and logs"; D62): the flag itself ("What remains

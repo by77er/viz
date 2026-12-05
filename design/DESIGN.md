@@ -957,6 +957,14 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a
   HyperLogLog (1.6% standard error) and a Bloom filter (about 1% of new series pass as
   known) above that.
+- **Limits of spans and logs** (D85): per tenant and per signal, set through control's limits
+  settings (`limits:<tenant>`). Ingest: `trace_ingest_bytes_per_second` and
+  `log_ingest_bytes_per_second`, bytes of stored batches a second over a 10 s window, enforced in
+  the span and log shards on an even share per slot as active series are; over it a request is
+  refused 429 with `Retry-After` and nothing of it is stored; not set, not limited. Query:
+  `trace_query_max_spans`, `trace_query_max_bytes`, `log_query_max_rows` and `log_query_max_bytes`,
+  which only lower query's own limits (sized to its isolate). A daily byte budget, active log
+  streams, query rate and the longest query range exist for no signal yet.
 - **Cardinality on the read path:** reported exactly, with caps sized to the isolate (D32);
   what a metric with 10,000, 100,000 and 1,000,000 series costs to store, count and query,
   and where each limit bites, is in `query/CARDINALITY.md`.
