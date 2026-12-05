@@ -455,7 +455,7 @@ R1b, R1c, R2 and the "after every outcome" test failed there).
 503 where a 429 used to be when a grant is lost (Remote Write senders retry 5xx, which is the safer
 direction, M-2); remembered bodies cost up to about 4 MiB of isolate memory.
 
-## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review and its re-check the same day)
+## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review and both re-checks the same day)
 
 **Implemented.** `limits:<tenant>` may set `trace_ingest_bytes_per_second` and
 `log_ingest_bytes_per_second` (control's limits settings write them; contracts/BATCH.md "Ingest
@@ -464,13 +464,16 @@ read and cached as the active-series limit is, `ingestLimits`), divides it evenl
 slots of the signal's pool, rounded up (`rateShare`), and sends the share as `bytesPerSecond` with
 every `reserve`, `append` and probe of a span or log request; OTLP logs and Loki push share the
 log rate. Metric requests never carry one. A shard's `rate` refusal is answered **429** with the
-shard's `Retry-After` and
+shard's `Retry-After`, at most 900 s (`RATE_RETRY_AFTER_MAX_S`, 15 minutes, the time a shard keeps a
+row; second re-check m-11: the shard's wait is exact and can be hours after one large request at a
+low rate), and
 
     trace ingest rate limit reached: the limit is N bytes a second of spans per tenant
     (trace_ingest_bytes_per_second; S on each of its K span shards); nothing was stored; retry the
     whole request
 
-(OTLP: in a `google.rpc.Status` of the request's encoding; Loki push: plain text). As for every
+with `the tenant is over this limit for about N s more;` before `retry` when the shard's wait is
+longer than 900 s (OTLP: in a `google.rpc.Status` of the request's encoding; Loki push: plain text). As for every
 429 nothing of the request was stored (D77): a request of several batches reserved room on every
 shard first, so one shard over its share stores nothing on the others. A body refused for rate is
 remembered and probed with the rate like any refused body (`refuseKnown`). The operator's ceilings
@@ -486,7 +489,8 @@ least 1,024, refuses **both** signals' writes with 503 (configure refuses such a
 value set by hand reaches this). A tenant's rate that is not a positive safe integer, or a record
 that is not a JSON object, refuses that signal's writes with **503** and `Retry-After: 30` (never
 "no limit"), while metrics and the other signal go on. The shard holds a tenant off for an
-overdraft's bytes at the rate (contracts/BATCH.md), so `Retry-After` can be long.
+overdraft's bytes at the rate (contracts/BATCH.md): the header says at most 15 minutes, the message
+the whole wait.
 
 **Not implemented.** A default rate set by viz (D85 (g): the operator's ceiling is the deployment's
 default); a daily byte budget; a
@@ -496,7 +500,8 @@ its senders are.
 **How it was verified** (local workerd, 2 workers, a fresh `--fsModuleCachePath` per run): `npx
 vitest run` 16 files, 172 tests passed (163 before, plus `test/rate.test.ts`'s 9); `npx tsc
 --noEmit` clean. `test/rate.test.ts` posts OTLP traces, OTLP logs and Loki push through the Worker
-to real shards: 429, `Retry-After` and the message, nothing stored by the refused request and its
+to real shards: 429, `Retry-After` and the message (at 1 B/s the wait is over 15 minutes: the
+header says 900 and the message the whole wait), nothing stored by the refused request and its
 retry; a request over two span shards, one over its share, storing nothing on either; the share
 each shard is sent (1,000,001 over 4 slots: 250,001; 7: 2) and none for a tenant without a rate or
 for metrics; the log rate not applying to spans nor the trace rate to logs; two tenants on the same
@@ -508,7 +513,7 @@ at it, one below kept, `{}`, empty and unset meaning none, eight unusable values
 the Worker a tenant with no record refused 429 at a ceiling of 1,024 bytes a second and not limited
 without it.
 
-**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache). E1 to E10 ran on the first version (all killed); G1 to G4 on the first revision (all killed); G1 to G5 on the second (G5: a value the shared parser refuses read as no ceilings), all killed (the G1 to G5 rows below are this run's).
+**Mutants** (applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh module cache). E1 to E10 ran on the first version (all killed); G1 to G4 on the first revision (all killed); G1 to G5 on the second (G5: a value the shared parser refuses read as no ceilings), all killed (the G1 to G5 rows below are this run's); G6 and G7 (m-11) on the third, both killed.
 
 | Mutant | Caught by |
 |---|---|
@@ -527,6 +532,8 @@ without it.
 | G3: unusable ceiling read as none | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 | G4: ceiling cache not keyed by value | 2 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
 | G5: a value the parser refuses read as no ceilings | 1 failed; first: `test/rate.test.ts` "the deployment's ceilings cap every tenant where the rate is read: one without a record, one whose value is higher, never one that is lower (review M-3)" |
+| G6: Retry-After for rate not bounded (m-11) | 1 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
+| G7: the message does not give the whole wait (m-11) | 1 failed; first: `test/rate.test.ts` "a tenant over its trace rate gets 429 with Retry-After, naming the limit and its share; nothing of the request is stored" |
 **Known risks.** The even share refuses a tenant whose senders sit on few slots before its whole
 limit (as for active series). The limit is cached 30 s per isolate, so a change takes up to 30 s
 to apply. The message counts bytes of stored batches, which a sender cannot compute from its

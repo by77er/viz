@@ -203,7 +203,7 @@ dedicated tenants run the same code.
   pool breaks it (503) and control refuses to publish one (422), with this one function, and
   control's dedicated pool is `dedicatedPool` (D66).
 - **Versioned storage and formats** (`contracts/COMPATIBILITY.md`, D24). `shard.Shard`
-  version 3 through `contracts/schema.ts`: version 1 adopts the pre-versioning schema
+  version 4 through `contracts/schema.ts`: version 1 adopts the pre-versioning schema
   unchanged and adds `segment.sealed_at` to objects created before it; version 2 (D61) adds
   `stream.registered` (additive, `readableFrom` 1: the release before ignores it and never
   changes a stream row's incarnation, so what this release wrote stays true and its 0 is
@@ -215,7 +215,10 @@ dedicated tenants run the same code.
   nothing and reads each row's header, which lies in the table's leaf page: for batches larger than
   a page that is all it reads, but a batch under about 4 KB sits whole in that page, so over a tail
   of small batches the build reads the table (re-check of D72, r2-n-2; the figures are under "How
-  it was verified"). Migration 3 had not shipped when the index was added to it.
+  it was verified"). Migration 3 had not shipped when the index was added to it. Version 4 (D85)
+  adds `batch.rate`, the `bytesPerSecond` a batch was sent with (nullable, additive, `readableFrom`
+  1: the release before names its columns, so its rows get NULL, which the rate level does not
+  count; low, never high; no index, see "Ingest byte rate of spans and logs").
   Storage of a newer release is
   refused: `append` answers retryable `overload`, every other method throws
   `schema_too_new`, nothing is written, the alarm is re-armed. The series-window bucket
@@ -531,37 +534,46 @@ at its limit); the filter is sized when a bucket is promoted and not resized if 
 changes, and stops being useful beyond about 800,000 ids per bucket; the limit is enforced
 per shard on an even share, so an unevenly spread tenant is refused before its whole limit.
 
-## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review and its re-check the same day)
+## Ingest byte rate of spans and logs (D85, 2026-12-05; revised after its review and both re-checks the same day)
 
 **Implemented.** `reserve` and `append` take `bytesPerSecond`, this shard's share of the tenant's
 trace or log ingest rate (edge sends it to span and log shards only; contracts/BATCH.md "Ingest
-byte rate"). The shard keeps, per tenant, a **level** in bytes that drains at `bytesPerSecond` (a
-leaky bucket: the virtual-time token bucket GCRA, in bytes; re-check M-5). Each batch it newly
-stores that carries a rate adds its payload bytes. A batch (or at `reserve` a request's batches
-together) is refused `{ status: 'backpressure', scope: 'rate', retryAfterMs }`, nothing stored or
-counted, while the level plus the tenant's appends waiting in the open group and the bytes `reserve`
-granted it is at or above the allowance, `bytesPerSecond` x `rateWindowMs` (10 s). Below it a batch
-of any size is admitted (an **overdraft**, so a request larger than the allowance is not starved by
-the tenant's other traffic: review M-2), and its bytes then drain at the rate, holding the tenant off
-for as long as they take (re-check M-5: the sliding window that this replaces let them age out after
-one window, so large requests got about one per window through whatever the rate). Over any
+byte rate"). The shard keeps, per tenant, a **level** in time: milliseconds of debt that drain one
+millisecond per millisecond (a leaky bucket, the virtual-time token bucket GCRA; re-check M-5). Each
+batch it newly stores that carries a rate adds its payload bytes at **the rate it was sent with**
+(bytes x 1,000 / `bytesPerSecond`), so at one rate the level drains its bytes at `bytesPerSecond`,
+and a rate change re-prices nothing already stored (second re-check B-1 and m-12: the level in bytes
+drained at the latest rate charged 2 MB stored at 10 MB/s 32 minutes at 1 KiB/s). A batch (or at
+`reserve` a request's batches together) is refused `{ status: 'backpressure', scope: 'rate',
+retryAfterMs }`, nothing stored or counted, while the level plus the tenant's appends waiting in the
+open group and the bytes `reserve` granted it (at this request's rate) is at or above the window,
+`rateWindowMs` (10 s; in bytes, the allowance `bytesPerSecond` x 10 s). Below it a batch of any size
+is admitted (an **overdraft**, so a request larger than the allowance is not starved by the tenant's
+other traffic: review M-2), and its bytes then hold the tenant off for as long as they take at its
+rate (re-check M-5: the sliding window this replaced let them age out after one window). Over any
 interval T a shard stores at most rate x T plus the allowance plus one admission. `retryAfterMs` is
-(that sum − allowance) / rate, waiting and granted bytes taken as stored now (review m-1). Checked
-after the duplicate, size and registration checks and before room, so a rate refusal gives up no
-recorded payload (D82 N-2). An append under a grant is not checked again; a duplicate is never
-refused. `bytesPerSecond` that is not a positive safe integer: `append` answers `invalid`, `reserve`
-throws. `stats().refusedRate` counts refusals.
+that sum less the window, plus 1 ms, waiting and granted bytes taken as stored now (review m-1);
+exact and unbounded (edge bounds the header, second re-check m-11). Checked after the duplicate, size
+and registration checks and before room, so a rate refusal gives up no recorded payload (D82 N-2). An
+append under a grant is not checked again; a duplicate is never refused. `bytesPerSecond` that is
+not a positive safe integer: `append` answers `invalid`, `reserve` throws. `stats().refusedRate`
+counts refusals.
 
-The level (`rates`, per tenant: `level`, `t`, `rate`, three numbers) is built the first time it is
-needed after `load` by reading the tenant's `batch` rows (`at`, `bytes`) newest first, back as far as
-a level could still be draining (the allowance plus `tenantMaxBytes`, at the rate; a level never
-exceeds the allowance plus one admission), and replaying them in time order, draining between rows.
-`commitGroup` then adds what it stores, after its transaction; `load` drops it (also after a
-rolled-back commit). Batches without `bytesPerSecond` are neither checked nor counted, so a lifted
-limit is not owed when it returns, and the level is kept rather than deleted (re-check m-8: deleting
-it on every request without a rate made a tenant whose requests alternated rebuild on every limited
-one). The alarm's housekeeping is unchanged: a row keeps `at` and `bytes` for `fingerprintTtlMs` (15
-minutes) after its payload is given up. No new table, column or write.
+The level is a function of storage alone (second re-check B-1). Schema version 4 (additive,
+`readableFrom` 1) adds `batch.rate`: the `bytesPerSecond` a batch was sent with, NULL without one,
+written by the same `INSERT` as the row (no other row write; golden `test/golden/schema/v4.json`).
+The level (`rates`, per tenant: `level`, `t`, two numbers) is a cache: built the first time it is
+needed after `load` from the tenant's rows **that carry a rate**, read newest first back to a row
+whose level must have drained before the next one (a level after a row is at most the window plus
+one admission, at most `tenantMaxBytes`, at that row's rate), then replayed in the order stored
+through `charge`, the function `commitGroup` uses to add what it stores; a check reads the level at
+its time (`levelAt`) without changing it, since a check is not stored. So the cached and the rebuilt
+level are equal for the same rows, which a test checks to the bit. `load` drops the cache (also
+after a rolled-back commit). Batches without `bytesPerSecond` are neither checked nor counted, in
+the cache or the rebuild, so traffic before a limit is set or while it is lifted is not owed when it
+is set (P1, P2), and the level is kept rather than deleted (re-check m-8). The alarm's housekeeping
+is unchanged: a row keeps `at`, `bytes` and `rate` for `fingerprintTtlMs` (15 minutes) after its
+payload is given up. No new table or row write.
 
 **Not implemented.** A daily byte budget or a stored-bytes quota (D85 (a)); a separate span or log
 count; metering active log streams. The rate is per shard on an even share: a tenant whose senders
@@ -569,15 +581,17 @@ sit on one slot reaches that slot's share first (as active series do, D21). A co
 `stats()`.
 
 **How it was verified** (local workerd, `@cloudflare/vitest-plugin`, 2 workers, a fresh
-`--fsModuleCachePath` per run): `npx vitest run` 16 files, 179 passed (161 before D85, and `test/rate.test.ts`'s 18); `npx tsc --noEmit` clean.
+`--fsModuleCachePath` per run): `npx vitest run` 16 files, 183 passed (161 before D85, and
+`test/rate.test.ts`'s 22; `compat.test.ts` pins schema version 4, and `bounds.test.ts`'s roll-forward
+from the release before D72 now migrates to 4 with `rate` NULL on its rows); `npx tsc --noEmit` clean.
 The engine-dependent files (`bounds`, `bounds.edge`, `signals`, `tail`) load
 `engine/wasm/js/viz_engine.wasm`, which is build output: the one used here is `engine/wasm/build.sh`'s
 build of `engine/` at `46a61e6` (unchanged up to this branch's head; D85 changes nothing in
 `engine/`), sha256 `69e9ff30…58dc38`, copied from a sibling worktree on the same commit (the
 re-check used the same file). Without a matching build those 15 tests fail with `module ABI 2,
-binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (18 tests; the level
+binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (22 tests; the level
 drains continuously, so they stay clear of the allowance's edge): the refusal and its `Retry-After`
-((level − allowance) / rate), nothing stored, duplicates answered as such; per tenant (another
+((level − window), as bytes (bytes − allowance) / rate), nothing stored, duplicates answered as such; per tenant (another
 tenant, a tenant differing by case, a level already in memory, another tenant's bytes waiting in the
 open group or held by a grant); the level draining; an overdraft holding the tenant off for its
 bytes at the rate (490 s for 4,900 bytes over at 10 B/s, not the 10 s window); the re-check's R5 (at
@@ -589,11 +603,36 @@ nothing: a grant does not drain); the level after `evictDurableObject` (twice) w
 rebuilt exactly (rows in time order, drained between them, the older one included); a row whose
 payload is gone counted through the alarm and an eviction; `reserve` (a request's batches together,
 a grant counting until appended, appends under it admitted, a probe holding nothing); the open
-group; a rate refusal giving up no recorded payload; three numbers per tenant, batches without a rate
-not counted, and a returning limit not owing them; `Retry-After` counting granted bytes; bad values.
+group; a rate refusal giving up no recorded payload; two numbers per tenant, batches without a rate
+not counted, and a returning limit not owing them, also after an eviction; the second re-check's P1
+(a first rate after 2 MB without one: admitted, before and after an eviction), P2 (limited, lifted,
+restored, evicted: admitted), P3 (lowered from 10 MB/s to 1,024 B/s after 2 MB: admitted, before and
+after an eviction) and a raised rate (500 s of debt at 10 B/s still about 490 s at 1,000 B/s, before
+and after an eviction: m-12); the cached and the rebuilt level equal (`toBe`) after rows at three
+rates, two batches without one, a grant and another tenant's batch; `Retry-After` counting granted
+bytes; bad values.
 
 **Mutants** (each applied to a copy of the tree outside git, `test/rate.test.ts` run with a fresh
-module cache). After the re-check: **21 mutants, 21 killed**: H1 to H8 for the
+module cache). After the second re-check: **14 mutants, 14 killed** on the first run (baseline on the copy: `rate` and `compat` 31 passed). B1 to B7 break what the second re-check asked for: the row's rate (B1), the filter on it (B2), the rule for a rate change (B3 re-prices history at the newest rate, B4 charges every batch at one rate), the cache and the rebuild using one arithmetic (B5, B7), and the rebuild's reach (B6). V1 changes the migration. H2, H3, N3, H8, K2 and S3 rerun earlier mutants on the code in time units. The other earlier mutants were not rerun, because their code is unchanged or gone.
+
+| Mutant | Caught by |
+|---|---|
+| B1: the row does not record its rate (column always NULL) | 5 failed; first: `test/rate.test.ts` "survives an eviction: the level is rebuilt from the batch rows" |
+| B2: the rebuild replays rows without a rate (at 1,024 B/s) | 4 failed; first: `test/rate.test.ts` "keeps two numbers per tenant, and counts only batches sent with a rate: a lifted limit is not owed when it returns (re-check m-8)" |
+| B3: the rebuild prices every row at the newest rate (history re-priced) | 2 failed; first: `test/rate.test.ts` "a rate change re-prices nothing: bytes are charged at the rate they were sent with, before and after an eviction (second re-check B-1 P3, m-12)" |
+| B4: a batch is charged at one fixed rate, not the one it was sent with | 10 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" |
+| B5: the cache is not charged at commit (only a rebuild counts) | 11 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" |
+| B6: the rebuild stops one window after a row (an overdraft forgotten) | 1 failed; first: `test/rate.test.ts` "rebuilds the level as it was: rows replayed in time order, drained between them, back past the window while a debt drains (re-check M-5, m-3)" |
+| B7: the cache counts batches sent without a rate (rebuild does not) | 3 failed; first: `test/rate.test.ts` "keeps two numbers per tenant, and counts only batches sent with a rate: a lifted limit is not owed when it returns (re-check m-8)" |
+| H2: admitted only into an empty bucket (starvation) | 14 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" |
+| H3: the level never drains | 2 failed; first: `test/rate.test.ts` "the level drains at the rate" |
+| N3: boundary: refused only above the window | 1 failed; first: `test/rate.test.ts` "refuses at the allowance exactly: a grant of the whole allowance leaves room for nothing (re-check N3)" |
+| H8: Retry-After ignores waiting and granted bytes | 1 failed; first: `test/rate.test.ts` "Retry-After counts granted and waiting bytes as stored now (review m-1)" |
+| K2: open-group bytes of every tenant counted | 1 failed; first: `test/rate.test.ts` "another tenant waiting in the open group does not count (review M-4, K2)" |
+| S3: the replay reads every tenant's rows | 3 failed; first: `test/rate.test.ts` "is per tenant: another tenant on the same shard is not refused for the first one's bytes" |
+| V1: the migration adds `rate` as REAL (the schema is not the golden version 4) | 1 failed; first: `test/compat.test.ts` "a fresh shard records shard.Shard at the latest version, and its schema is the golden file" |
+
+After the first re-check: **21 mutants, 21 killed**: H1 to H8 for the
 leaky bucket, the reviewer's N3 (refused only above the allowance) and K2, K3 and K6, and D85's S1
 to S13 that still apply, rerun on the bucket (S4b replaces S4; S5, S6, S10 and S11 went with the
 window and its delete, and so did the reviewer's N1 and N2). H4 (the replay does not drain between
@@ -627,14 +666,19 @@ mutated: the rebuild's early stop beyond H6 (reading every row is equivalent in 
 | S12: a rate of 0 accepted | 1 failed; first: `test/rate.test.ts` "refuses a bytesPerSecond that is not a positive safe integer, never guessing one" |
 | S13: rate refusal not retryable (invalid) | 13 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" (the first run was an invalid mutant, a syntax error that loaded no tests; corrected and rerun) |
 
-**Known risks.** The rebuild reads the tenant's rows back as far as a level could still be draining:
-the window plus `tenantMaxBytes` (64 MiB) at the rate, at most what the alarm keeps (15 minutes of
-given-up rows). Modelled, not measured: at a share of 1 MB/s that is about 77 s of rows, a few
-thousand at 100 batches a second, once per tenant per eviction; at a low rate few rows exist, since
-the tenant is limited. A debt older than the rows kept (one request larger than 15 minutes of the
-rate, about 0.9 MB at 1 KiB/s) is forgotten after an eviction: the level is rebuilt low, never
-high. Rows do not record whether a rate was sent, so after an eviction bytes sent without one in the
-replayed span count; a limit that returns within that span may be owed them for once. With
+**Known risks.** The rebuild reads the tenant's rated rows back as far as a level could still be
+draining: the window plus `tenantMaxBytes` (64 MiB) at each row's rate, at most what the alarm keeps
+(15 minutes of given-up rows). Modelled, not measured: at a share of 1 MB/s that is about 77 s of
+rows, a few thousand at 100 batches a second, once per tenant per eviction; at a low rate few rows
+exist, since the tenant is limited. `batch.rate` lies after the payload in each record (`ALTER TABLE
+ADD COLUMN`), so reading it walks the overflow pages of a row that still holds its payload: the
+rebuild reads at most the tenant's buffered payload (up to `tenantMaxBytes`) once per tenant after
+`load`; not measured (D85 (k): an index would avoid it at a row write per rated append). Unrated rows
+are filtered without that walk (a NULL is read from the record header). A debt older than the rows
+kept (one request larger than 15 minutes of the rate, about 0.9 MB at 1 KiB/s) is forgotten after
+an eviction, and rows written before schema version 4 (no rate) are not counted: the level is
+rebuilt low, never high. A debt run up at a low rate is not shortened by raising the rate (D85
+(j)). With
 `fingerprintTtlMs` below the replayed span (a test configuration) given-up rows are lost earlier,
 again low, never high. `at` is the append's clock, and the replay assumes it grows with `seq`: a
 clock step backwards ends the read early (low, never high). A large overdraft holds the tenant off

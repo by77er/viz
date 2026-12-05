@@ -968,11 +968,13 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
 - **Limits of spans and logs** (D85): per tenant and per signal, set through control's limits
   settings (`limits:<tenant>`). Ingest: `trace_ingest_bytes_per_second` and
   `log_ingest_bytes_per_second`, bytes of stored batches a second, enforced in
-  the span and log shards on an even share per slot as active series are, as a leaky bucket in bytes
-  with a burst of 10 s of the rate: once a shard's level reaches the burst, a request is refused 429
-  with `Retry-After` and nothing of it is stored; below it a request of any size is admitted (an
-  overdraft) and then holds the tenant off for its bytes at the rate, so a shard stores at most the
-  rate plus the burst and one request over any interval. Not set, the deployment's ceiling
+  the span and log shards on an even share per slot as active series are, as a leaky bucket with a
+  burst of 10 s of the rate, held in time (each batch charged at the rate it was sent with, which its
+  row records, so the level rebuilt after a restart is the one the shard had): once a shard's level
+  reaches the burst, a request is refused 429 with `Retry-After` (at most 15 minutes) and nothing of
+  it is stored; below it a request of any size is admitted (an overdraft) and then holds the tenant
+  off for its bytes at the rate, so a shard stores at most the rate plus the burst and one request
+  over any interval. Batches sent without a rate are not counted. Not set, the deployment's ceiling
   (`LIMIT_CEILINGS`, which edge applies to every tenant where it reads the rate, and which deploy
   checks before a release), else not limited. Control's lowest rate, and lowest ceiling, is 1 KiB/s.
   Query:

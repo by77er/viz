@@ -5457,8 +5457,12 @@ ceilings apply where edge reads the rate (M-3), a shard holds no count for a ten
 (M-1), and control's lowest rate is 1 KiB/s (m-4). **Revised again after the re-check**
 (`design/reviews/d85-limits-r2.md`, approve with changes): the shard's count became a leaky bucket
 in bytes, so an overdraft holds the tenant off for its bytes at the rate, not one window (M-5);
-`LIMIT_CEILINGS` has one fail-closed parser that deploy checks before a release (M-6). This entry
-replaces both earlier texts.)
+`LIMIT_CEILINGS` has one fail-closed parser that deploy checks before a release (M-6). **Revised a
+third time after the second re-check** (`design/reviews/d85-limits-r3.md`, reject on one blocker):
+the level is held in time, each batch charged at the rate it was sent with, and a batch row records
+that rate, so the level rebuilt after an eviction is the cached one and a rate change re-prices
+nothing (B-1, m-12); a rate refusal's `Retry-After` says at most 15 minutes (m-11). This entry
+replaces the earlier texts.)
 
 **What a tenant's metrics had that its spans and logs did not** (read from the code at `c404c13`):
 
@@ -5483,12 +5487,14 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    the log one). Absent: not limited, as before. Edge reads them (the tenant from the credential),
    divides each evenly over the tenant's slots of the signal's pool, rounded up, and sends the share
    with every `reserve`, `append` and probe of that signal (`bytesPerSecond`). The shard keeps, per
-   tenant, a **level** in bytes that drains at `bytesPerSecond` (a leaky bucket, the virtual-time
-   token bucket GCRA in bytes; re-check M-5): each batch it newly stores with a rate adds its bytes.
-   A batch (at `reserve`, a request's batches together) is refused while the level, plus the
-   tenant's bytes waiting in the open group and granted by `reserve`, is at or above the allowance,
-   `bytesPerSecond` x 10 s (`rateWindowMs`): `backpressure`/`rate`, nothing stored, `retryAfterMs`
-   when that sum will be below the allowance ((sum − allowance) / rate). Below the allowance a batch
+   tenant, a **level** in time that drains one second per second (a leaky bucket, the virtual-time
+   token bucket GCRA; re-check M-5): each batch it newly stores with a rate adds its bytes divided by
+   the rate **it was sent with**, so at one rate the level drains its bytes at `bytesPerSecond`, and
+   a rate change re-prices nothing already stored (second re-check B-1, m-12). A batch (at
+   `reserve`, a request's batches together) is refused while the level, plus the tenant's bytes
+   waiting in the open group and granted by `reserve` (at this request's rate), is at or above the
+   window, 10 s (`rateWindowMs`; in bytes the allowance, `bytesPerSecond` x 10 s):
+   `backpressure`/`rate`, nothing stored, `retryAfterMs` when that sum will be below the window. Below the allowance a batch
    of any size is admitted, an **overdraft**, so a request larger than the allowance is never
    starved by the tenant's other traffic (review M-2: the first rule admitted such bytes only into an
    empty window, and the reviewer measured one refused 15 times in 4 s at 60 % of the rate). Its
@@ -5496,17 +5502,25 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    the second rule let them age out after one window, and the reviewer measured 1,511 times the rate
    stored by large requests at 1 KiB/s). Over any interval T a shard stores at most rate x T plus the
    allowance plus one admission (at most `tenantMaxBytes`): over a day, rate x 86,400 plus that, per
-   shard. Edge answers **429** with `Retry-After`, naming the limit, the field and the share.
+   shard. Edge answers **429** with `Retry-After`, naming the limit, the field and the share;
+   `Retry-After` says at most 900 s (15 minutes) and the message the whole wait when it is longer
+   (second re-check m-11).
    Duplicates and appends under a grant are not refused (D77). A rate refusal is checked before
    room, so it gives up no recorded payload (D82 N-2). Only batches that carry a rate are counted, so
-   bytes sent while a limit was lifted (or by an older edge during a gradual deployment) are not owed
-   when it returns; the level is a few numbers per tenant, kept until eviction (review M-1, re-check
-   m-8). The level is rebuilt after a restart from the tenant's `batch` rows (`at`, `bytes`), newest
-   first, back as far as a level could still be draining (the allowance plus `tenantMaxBytes`, at
-   the rate), then replayed in time order: exact while those rows are kept. The alarm keeps a row
-   `fingerprintTtlMs` (15 minutes) after its payload is given up, so a debt older than that (one
-   request larger than 15 minutes of the rate) is forgotten after an eviction: the rebuild is low,
-   never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
+   bytes sent while a limit was lifted, or before one was set (or by an older edge during a gradual
+   deployment), are not owed when it is set; the level is two numbers per tenant, kept until
+   eviction (review M-1, re-check m-8). The level is a function of storage alone: a batch row records
+   the rate it was sent with (`batch.rate`, NULL without one, written by the same `INSERT`; shard
+   schema version 4, additive). After a restart the level is rebuilt from the tenant's rows that
+   carry a rate, newest first, back to a row whose level must have drained before the next (the
+   window plus `tenantMaxBytes` at that row's rate), then replayed in the order stored with the
+   arithmetic the cache uses when it stores them; a check reads the level without changing it. So
+   the cached and the rebuilt level are equal for the same rows (second re-check B-1: the rebuild
+   replayed rows sent without a rate, and a tenant given its first rate after 2 MB of traffic was
+   refused for 32 minutes). The alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload
+   is given up, so a debt older than that (one request larger than 15 minutes of the rate) is
+   forgotten after an eviction, and rows written before version 4 are not counted: the rebuild is
+   low, never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
    that signal's writes with 503, never "no limit". (contracts/BATCH.md "Ingest byte rate".)
 2. **Query.** Four limits, read by query for Tempo's and Loki's APIs of that tenant:
    `trace_query_max_spans` (caps `maxSpans`), `trace_query_max_bytes` (caps `maxQueryFetchBytes`
@@ -5579,6 +5593,26 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
   deployment-wide value stops every tenant's traces and logs at the first request after deploy, and
   control read the same value the other way (re-check M-6). Now checked by the same parser before a
   release, and failing closed in both readers.
+- (j) **Another rule for a rate change** (second re-check B-1, m-12). The level in bytes drained at
+  the latest rate (as revised twice) charges history at the new rate: 2 MB stored at 10 MB/s owed
+  32 minutes when the rate fell to 1 KiB/s, and a raised rate drained the time since the last batch
+  at the new rate. Capping a carried level at the new allowance (plus one admission), the
+  reviewer's suggestion, bounds that but forgives an overdraft at every change, each change of rate
+  between edge isolates holding different records (up to 30 s) admitting one more request, and
+  makes `Retry-After` wrong while the cap holds. A level in time needs no rule: a batch is charged
+  once, at its own rate. Its cost: a debt run up at a low rate is not shortened by raising the rate
+  (the operator who raises it for an overdrafted tenant waits for the debt, or the tenant's level is
+  forgotten at the next eviction past 15 minutes).
+- (k) **An index for `batch.rate`**: a column added by `ALTER TABLE` lies after the payload, so the
+  rebuild reads the overflow pages of each rated row that still holds its payload (at most the
+  tenant's buffered bytes, up to `tenantMaxBytes`, once per tenant after a restart). A partial
+  covering index would avoid that at one more row write on every rated append (billed); not built
+  until the rebuild is measured as costly.
+- (l) **`Retry-After` as the shard computes it, unbounded**: true, but hours after one large request
+  at a low rate, which a sender either honours (and holds or drops its data that long) or clamps.
+  Bounded at 15 minutes, the time a row is kept, with the whole wait in the message: a sender retries
+  every 15 minutes at the cost of one refused request and resumes within 15 minutes of the level
+  allowing it.
 
 **Why.** It closes the one volume gap with the mechanism the system already trusts (an even share per
 slot, refused in the shard before anything is stored, D21 and D77), adds no storage write and no
@@ -5589,8 +5623,9 @@ tenant raise what the isolate can serve.
 **Would change if.** Self-service tenants arrive (then a daily byte budget, (a), and a default rate per
 plan, (g)); a tenant's senders are so uneven that an even share refuses it well below its limit
 (then per-slot shares weighted by what each slot took, or (c)); a shard's rebuild after eviction is
-measured as costly (it reads the tenant's batch rows back as far as a level could still be
-draining: the window plus `tenantMaxBytes` at the rate, at most 15 minutes; modelled, not measured); log
+measured as costly (it reads the tenant's rated batch rows back as far as a level could still be
+draining, at most what the alarm keeps, and the payload pages of those still holding a payload; then
+(k); modelled, not measured); log
 streams turn out to cost more than their bytes (then (f)); or the owner wants a tenant above the
 deployment's query limits (then a separate operator-only field, never the tenant's own PUT).
 

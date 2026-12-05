@@ -91,3 +91,33 @@ I ran everything on a copy of `ebc18b8` outside git, with the engine wasm from `
 | X3 | same | deploy `configure.test.mjs` | killed: "LIMIT_CEILINGS (D85): … a release whose value the shared parser refuses is refused" |
 
 No survivors.
+
+## Dispositions (author, fix pass after the second re-check)
+
+| Finding | Disposition |
+|---|---|
+| B-1 the rebuilt level counts bytes the cached level never counted | **Fixed, contract first** (`contracts/BATCH.md`, its own commit). A batch row records the `bytesPerSecond` it was sent with: `batch.rate`, NULL without one, written by the same `INSERT` (shard schema version 4, additive, `readableFrom` 1; no other row write). The rebuild replays only rows that carry a rate, each at its own rate, through `charge`, the same function `commitGroup` uses; a check computes the level at its time (`levelAt`) without changing the cache. The rule for a rate change: the level is held in time (ms of debt, draining one per ms), and a batch adds its bytes at the rate it was sent with, so nothing stored is re-priced by a later rate. This also fixes m-12: elapsed time drains the same whatever the rate. Your P1, P2 and P3 are tests with `evictDurableObject` ("a rate set after traffic without one…", "limited, lifted, restored, evicted…", "a rate change re-prices nothing…", which also covers a raised rate), and "the cached and the rebuilt level agree after the same rows…" checks the two levels are equal (`toBe`) after rows at three rates, two without one, a grant and another tenant's batch. Not taken: capping a carried level at the new allowance plus one admission (recorded as D85 (j)). It forgives an overdraft at every change of rate, including each flip between edge isolates holding different records, and `Retry-After` is wrong while the cap holds. The level in time needs no cap. Its cost, stated: raising the rate does not shorten a debt run up at the lower one. Also not taken: an index on `batch.rate` (D85 (k)). The column lies after the payload, so the rebuild walks the payload pages of the rated rows that still hold one (at most the tenant's buffered bytes, once per tenant after `load`); an index would add a row write to every rated append. Not measured. |
+| m-11 Retry-After can be days | **Bounded at edge.** The shard's `retryAfterMs` stays exact. Edge's `Retry-After` for a rate refusal is at most 900 s (15 minutes, the time a row is kept), and the 429 message adds "the tenant is over this limit for about N s more" when the wait is longer. Recorded in BATCH.md and D85 (l). Test: edge's "a tenant over its trace rate gets 429…" (at 1 B/s: the header 900, the message over 900 s). |
+| m-12 a rate change drains elapsed time at the new rate | **Fixed** by B-1's rule (the level is in time). Test: the raised-rate half of "a rate change re-prices nothing…". |
+
+**Mutants after this fix pass**: each was run on a copy outside git with a fresh module cache and the machine lock. There were 16, and all 16 were killed on the first run. Shard (`test/rate.test.ts`; V1 `test/compat.test.ts`):
+- B1: the row's rate never written.
+- B2: rows without a rate replayed.
+- B3: history re-priced at the newest rate.
+- B4: one fixed rate for every batch.
+- B5: the cache not charged at commit.
+- B6: the rebuild reaching one window only.
+- B7: the cache counting batches without a rate.
+- V1: the migration's column type.
+- H2, H3, N3, H8, K2 and S3: earlier mutants rerun.
+
+Edge: G6 (`Retry-After` unbounded) and G7 (the message without the whole wait). The shard and edge READMEs list each with the test that caught it.
+
+Suites (local workerd, 2 workers, a fresh module cache per run, the lock, the Cloudflare variables unset, the same engine wasm):
+- shard 183 passed;
+- edge 172;
+- control 233;
+- stack 54 passed, 1 skipped;
+- deploy `configure.test.mjs` 42.
+
+`tsc --noEmit` is clean in shard, edge and control. Port 18960 is free afterwards. Not reviewed again.
