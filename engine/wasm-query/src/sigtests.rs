@@ -1204,6 +1204,11 @@ fn extent_in_waves(files: &[viz_storage::SignalFile], tails: &[Vec<u8>], window:
                 continue;
             }
             assert!(!groups.is_empty() && p["foot"].is_array(), "{p}");
+            // Only the chosen row groups are named: each lies inside the plan's own ranges.
+            if p["read"].is_array() {
+                let read = pairs(&p["read"]);
+                assert!(groups.iter().all(|g| read.iter().any(|r| g.0 >= r.0 && g.0 + g.1 <= r.0 + r.1)), "{p}");
+            }
             if groups.len() > 1 && m.below(2) == 0 {
                 let foot = (p["foot"][0].as_u64().unwrap(), p["foot"][1].as_u64().unwrap());
                 let mut at = 0;
@@ -1313,6 +1318,11 @@ fn d81_an_extent_session_refuses_a_pass_left_out_or_taken_back_and_ends_on_an_er
     let s = new();
     add(s, 1, &[t1.clone(), t2.clone()].concat()).unwrap();
     add(s, 2, &t1).unwrap();
+    assert!(end(s).is_err_and(|m| m.contains("pass 3 was not run")));
+    // Also when no id waits after the window and pass 2 is left out, as it may be.
+    let (_, t0) = unit(&[Sp { trace: 0xc, span: 1, parent: 0, name: "c", from: 0, to: 1 }]);
+    let s = new();
+    add(s, 1, &t0).unwrap();
     assert!(end(s).is_err_and(|m| m.contains("pass 3 was not run")));
     // Going back is refused.
     let s = new();
@@ -1432,4 +1442,24 @@ fn d81_measure_search_extent_in_waves() {
         let traces = waved.as_ref().map(|b| serde_json::from_slice::<serde_json::Value>(b).unwrap()["traces"].to_string()).unwrap_or_else(|e| format!("refused ({e}), at once too"));
         eprintln!("MEASURE {name}: bound's trace_index {at_bytes} B at once ({at_ms:.0} ms); waves {} ({w_ms:.0} ms), session peak {peak_bytes} B; traces {traces}", report.join("; "));
     }
+}
+
+#[test]
+fn d81_a_trace_index_plan_names_only_its_chosen_row_groups_and_the_footer() {
+    // A unit in row groups of 7 rows (sorted by trace id): a plan with an id chooses the groups
+    // whose id range holds it, and names exactly those.
+    let (files, _) = wave_world(3, 400);
+    let f = files.iter().find(|f| serde_json::from_str::<serde_json::Value>(&f.index).unwrap()["rg"].as_array().unwrap().len() > 3).expect("a file of several groups");
+    let frag: serde_json::Value = serde_json::from_str(&f.index).unwrap();
+    let rg = frag["rg"].as_array().unwrap();
+    let id = u128::from_str_radix(rg[1]["min_tid"].as_str().unwrap(), 16).unwrap().to_be_bytes();
+    let plan = &plans_of(run(traces::do_tq_file_plan, fq(1, Some(&id), &[], ALL.0, ALL.1).files(&[f.index.clone().into_bytes()])))[0];
+    let groups = pairs(&plan["groups"]);
+    assert!(!groups.is_empty() && groups.len() < rg.len(), "{plan}");
+    for g in &groups {
+        let named = rg.iter().find(|x| x["off"].as_u64() == Some(g.0)).expect("a group of the file");
+        assert_eq!(named["len"].as_u64(), Some(g.1));
+        assert!(named["min_tid"].as_str().unwrap() <= rg[1]["min_tid"].as_str().unwrap() && rg[1]["min_tid"].as_str().unwrap() <= named["max_tid"].as_str().unwrap(), "{named}");
+    }
+    assert_eq!((plan["foot"][0].as_u64(), plan["foot"][1].as_u64()), (frag["foot"][0].as_u64(), frag["foot"][1].as_u64()));
 }
