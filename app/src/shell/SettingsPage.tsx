@@ -31,7 +31,7 @@ export function SettingsPage() {
       <div className="vz-sections">
         <section className="vz-section" aria-labelledby="set-key" data-testid="settings-key">
           <h2 className="vz-section-title" id="set-key">
-            API key
+            This tab&apos;s key
           </h2>
           {session.status === 'in' && identity ? (
             <>

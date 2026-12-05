@@ -8,3 +8,25 @@
 .key-scopes .vz-check input { margin-top: var(--space-half); }
 /* The scopes are read down one column, closer together than the form's fields. */
 .key-scopes > .vz-stack { gap: var(--space-2); }
+
+/* The row menu is drawn in the top layer (a popover), outside the table's scroll box (design review B3). The browser's own popover
+   frame, margin and colour are the system's menu instead; the table's nowrap and right alignment are not inherited (m3). */
+.key-menu[popover] { margin: 0; border: 0; color: inherit; width: auto; height: auto; overflow: visible; white-space: normal; text-align: left; }
+/* On the sheet the menu says which key it acts on (design review m3); anchored to the row, the row says it. */
+.key-menu-name { display: none; }
+@media (pointer: coarse) and (max-width: 639px) {
+  .key-menu-name { display: block; margin: 0; padding: var(--space-2); font: var(--text-ui-strong); }
+}
+
+/* Folded (narrow) rows: "Actions…" has a line of its own at the row's right end, so nothing above takes its hit area (design review B4),
+   and the folded label-value pairs are kept apart (m9). */
+@container (max-width: 1199px) {
+  .vz-table.key-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { flex: 0 0 100%; justify-content: flex-end; }
+  .vz-table.key-table[data-fold="wide"] td[data-label]:not([data-priority="1"]) { padding-right: var(--space-4); }
+  @media (pointer: coarse) {
+    .vz-table.key-table[data-fold="wide"] td.vz-row-actions:not([data-key]) { min-height: var(--control-touch); }
+  }
+}
+
+/* A dialog's actions stay in view while its form scrolls (design review m10). */
+.vz-dialog > .key-dialog-actions { position: sticky; bottom: calc(-1 * var(--space-6)); margin-bottom: calc(-1 * var(--space-6)); padding-block: var(--space-3) var(--space-6); background: var(--raised); }
