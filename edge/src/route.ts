@@ -1,3 +1,4 @@
+import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { type PoolMap, shardName, signalPool, slotFor, tenantSlots, validBasePool } from '../../shard/src/pool'
 import type { AppendResult, ReserveResult, ReservedBatch, Shard } from '../../shard/src/shard'
 import { type Batch, buildBatches, type Collector } from './batch'
@@ -217,25 +218,18 @@ export async function activeSeriesLimit(env: RouteEnv, tenant: string): Promise<
 
 let ceilingsSeen: { text: string | undefined; rates: IngestLimits['rates'] } | null = null
 
-/** The deployment's ceilings on the two ingest rates (`LIMIT_CEILINGS`), parsed once per value. */
+/**
+ * The deployment's ceilings on the two ingest rates (`LIMIT_CEILINGS`), parsed once per value by the
+ * parser control and deploy share (contracts/limits.mjs; re-check M-6). A value it refuses refuses
+ * both signals, never "no ceiling"; deploy/configure.mjs refuses such a value before a release.
+ */
 function rateCeilings(env: RouteEnv): IngestLimits['rates'] {
   const text = env.LIMIT_CEILINGS
   if (ceilingsSeen && ceilingsSeen.text === text) return ceilingsSeen.rates
-  let rates: IngestLimits['rates'] = { traces: null, logs: null }
-  if (text !== undefined && text.trim() !== '') {
-    let v: unknown
-    try {
-      v = JSON.parse(text)
-    } catch {
-      v = null
-    }
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const c = v as Record<string, unknown>
-      rates = { traces: rateOf(c, RATE_FIELD.traces), logs: rateOf(c, RATE_FIELD.logs) }
-    } else {
-      rates = { traces: { invalid: 'LIMIT_CEILINGS is not a JSON object' }, logs: { invalid: 'LIMIT_CEILINGS is not a JSON object' } }
-    }
-  }
+  const parsed = parseLimitCeilings(text)
+  const rates: IngestLimits['rates'] = parsed.ok
+    ? { traces: parsed.ceilings[RATE_FIELD.traces] ?? null, logs: parsed.ceilings[RATE_FIELD.logs] ?? null }
+    : { traces: { invalid: parsed.error }, logs: { invalid: parsed.error } }
   ceilingsSeen = { text, rates }
   return rates
 }
