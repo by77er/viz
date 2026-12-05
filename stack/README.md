@@ -26,6 +26,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/publisher.test.ts` | 5 tests: the publisher wired into maintenance, against the real `Publisher` and against ones that hang or refuse |
 | `test/e2e.test.ts` | 6 end-to-end tests that drive flush by hand |
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
+| `test/retention-due.test.ts` | 2 tests (D89): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files; the cron enqueues it then and that run removes them |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
 | `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
@@ -59,7 +60,10 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 while it has unrecorded segments; a tenant's `maint:` key carries the time it is next due
 in its metadata, so the cron needs one KV list and no read. That time is the earliest of:
 an hour going quiet, a day closing, a grace ending, the moment the tenant's **oldest** live
-day passes its retention (not every midnight), and the next orphan sweep **only while one
+day of a signal passes that signal's retention (metrics by `metric_samples_days`, spans with
+`trace_index` by `trace_days`, logs by `log_days`; D89: before it, the metric tables only, so an
+idle tenant's spans and logs waited for its metrics, or for ever without metric files; not every
+midnight), and the next orphan sweep **only while one
 is needed** (a flush wrote objects, a merge ran or crashed, or the last sweep left young or
 pending objects to look at again; the flush's maintenance message says `wrote`, and the
 marker keeps it). Nothing due: no Durable Object is woken and no message is sent. No
@@ -67,10 +71,12 @@ object keeps an alarm when it has nothing to do. `test/triggers.test.ts` counts 
 a simulated week of hourly crons after the work has settled: 168 crons, 0 Durable Object
 calls, 0 messages; the cron at the first expiry date then enqueues exactly the tenants due.
 
-Limitation: a retention policy changed in KV is applied by the tenant's next maintenance
-run, which for an idle tenant is the expiry date computed with the old policy (a shortened
-policy takes effect then, or at the tenant's next flush). The `Tenant` object that will own
-policies should enqueue `{tenant}` on the maintenance queue when it changes one.
+A retention policy changed through control is applied by a maintenance run about two minutes
+later (D89): viz-control's `Tenant` object sends `{ v: 1, tenant }` to this queue, delayed 120 s,
+after publishing the new `retention:<tenant>` (`contracts/maintenance.ts`). Measured on Cloudflare
+in S20 (`spikes/s20-retention/`). Before D89 an idle tenant's change waited for the expiry date
+computed with the old policy. A record written to KV by anything other than control is still
+applied only at the tenant's next run, whatever causes it.
 
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush
@@ -189,6 +195,33 @@ not re-run on 2026-11-28) 4 of 4. After the review's fixes (2026-12-05, a fresh 
 files, 52 passed and 1 skipped, the gateway suite 4 of 4, `tsc --noEmit` clean. Mutant M1 ("budget not
 shared") is killed by it (`compact/README.md`, "Mutants of D82").
 
+## Retention due per signal, and the request from control (D89, 2026-12-05)
+
+`maintainTenant` takes the marker's retention time from every signal `expireTenant` reported: the
+oldest day of the signal's tables (one ledger `plan` per table) plus its `keepDays` and a day; a
+signal whose expiry the ledger refused, or whose files cannot be listed, is due again within the hour.
+The queue's message is `contracts/maintenance.ts`'s `MaintenanceRequest` (unchanged on the wire);
+viz-control sends one, delayed 120 s, after publishing a changed retention record.
+
+**Verified** (local workerd, a fresh `--fsModuleCachePath`): `test/retention-due.test.ts` 2 of 2; the
+whole suite 13 files, 54 passed and 1 skipped; `tsc --noEmit` clean. On Cloudflare: S20
+(`spikes/s20-retention/`) ran the control request end to end (a confirmed shortening applied by the
+run it caused about two minutes later). The per-signal due time itself was not seen to fire on the
+stage: it needs an idle tenant to reach a midnight past its retention, which a few hours cannot show.
+
+**Mutants** (scratch copy of the tree, a fresh module cache per mutant, the source restored after each):
+
+| Mutant | Result |
+|---|---|
+| D89-a: the per-signal loop skipped (metric due time only, as before) | killed, both tests |
+| D89-b: each signal's due time from the metric `keepDays` | killed, both tests |
+| D89-c: the spans signal's oldest day from `spans` only, not `trace_index` | **survived** |
+
+D89-c survives, and is equivalent as far as the contract goes: a `trace_index` fragment's day is its
+first span's start day (`contracts/TRACES.md`, "Object keys"), so that span lies in a `spans` file of the
+same day, entered and expired with it, and `trace_index`'s oldest day is never older than `spans`'.
+The code lists both tables anyway, so the due time does not depend on that rule holding.
+
 ## Not implemented
 
 - **A query Worker.** The read path here is test code; viz-query (`query/`) serves queries. Only
@@ -196,7 +229,12 @@ shared") is killed by it (`compact/README.md`, "Mutants of D82").
 - **Separate deployment.** In production these are several Workers bound to each other;
   that wiring (service bindings, `script_name` on the Durable Object bindings, the queue
   consumers in their own scripts) is not written.
-- **The ledger ↔ shard-map epoch**, rollups. (The publisher is wired in: above.)
+- **The ledger ↔ shard-map epoch**, rollups. (The publisher is wired in: above.) No rollup table is
+  written, so the 5-minute and 1-hour tiers control stores (`metric_5m_days`, `metric_1h_days`) have
+  nothing to expire and are not read by anything (S20).
+- **A cell whose tables are no longer committed** keeps the files its newest commit removed until a
+  later commit (the publisher keeps two snapshots per table; `janitor/README.md`); the tenant's run
+  looks again every `PUBLICATION_RECHECK_MS`. S20 forced that later commit with a write.
 - **The compaction Workflow is not started from here**; the maintenance consumer calls the
   step function (see `compact/README.md`).
 - **Alerting** on dead letters; they are written to R2 and to the error log only.

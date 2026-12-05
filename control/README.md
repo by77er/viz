@@ -225,6 +225,17 @@ time below 30 days is a shortening as well, and so is a rollup tier that was set
 Until this change only the fields the new value named were compared: that PUT was accepted, and
 the janitor then kept traces and logs 30 days.
 
+**A change is applied within minutes (D89).** After the outbox has published a changed
+`retention:<tenant>` to KV, the Tenant object sends `{ v: 1, tenant }` to the maintenance queue
+(`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with `delaySeconds` 120
+(`RETENTION_APPLY_DELAY_S`), so that viz-ingest runs the tenant's maintenance with the new record.
+The send comes before the outbox row is deleted: if it fails, the row stays (the response says `kv:
+"pending"`) and the alarm publishes the same value again and sends again. A dry run, a refusal, an
+unchanged value and any other section send nothing; a longer retention sends too (the run then
+finds nothing to expire). Before D89 nothing was sent, and S20 measured on a stage that an idle
+tenant's shortened retention was not applied: its expired data stayed queryable until the expiry
+date computed with the old policy. Without the binding, nothing is sent (as before).
+
 **Pool map.** The first map gets the shared map's epoch plus one; raising `spread` bumps
 the epoch. Everything else (another pool, another slot count, a smaller spread) is refused
 with 409 `pool-change-unsupported`, because it needs the drain-and-handover protocol of
@@ -782,7 +793,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
 - **A reader of `revocation:<tenant>`**, and of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
-  three).
+  three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
+  rollup tier is built (S20 checked on a stage; DESIGN §5.1).
 - **A partial update of a settings section.** PUT replaces the section's value; a client sends
   every field it wants kept (a retention field left out is a shortening, confirmed or refused).
 - **Replacing a stored pool map that edge refuses** (one published by an earlier control: an id
@@ -1514,6 +1526,32 @@ bindings.
 
 **Neighbours**: `mcp/` imports this Worker and the entrypoint in its tests and uses the contract:
 `npx tsc --noEmit` clean there, and `npx vitest run test/oauth.test.ts` 12 of 12 (2026-11-19).
+
+### A retention change asks for the tenant's maintenance run (D89, 2026-12-05)
+
+`npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **230 of 230** in 26 files
+(`test/retention-apply.test.ts` 3, new); `npx tsc --noEmit` clean. The tests replace the Tenant's
+queue with a recorder (`maint`, like `kv`) that also reads the KV record at the moment of the send:
+one request per published change, `delaySeconds` 120, the new record already in KV; none for a dry
+run, an unconfirmed shortening, an unchanged value or `limits`; a send that fails leaves the row in
+the outbox (`kv: "pending"`) and the alarm publishes and sends. On Cloudflare: S20
+(`spikes/s20-retention/`).
+
+**Mutation checks, D89** (2026-12-05). Each mutant applied to a scratch copy of the tree (never this
+checkout), `test/retention-apply.test.ts` run with a fresh `--fsModuleCachePath` per mutant, the copy
+restored after each; the unmutated copy passed 3 of 3 first. Not in `scripts/mutants.mjs`.
+
+| # | Mutant | Caught by (tests failing) |
+|---|---|---|
+| C-a | no request sent at all | the delayed-request test, the failing-send test (2 of 3 fail) |
+| C-b | sent without `delaySeconds` | the same two |
+| C-c | a failed send swallowed (`.catch`), so the row is deleted | the failing-send test |
+| C-d | a request for every published key, not only `retention:<tenant>` | the delayed-request test (`limits` sends) |
+| C-e | sent before the KV write | the delayed-request test (record not yet in KV), the failing-send test |
+| C-f | the `MAINT_QUEUE` producer binding removed from `wrangler.jsonc` | the binding test |
+
+6 of 6 killed. A first run of these six gave no result: the scratch copy lacked `dashboard/`, which
+`src/oauth.ts` imports, so the file did not load; the copy was completed and all six run again.
 
 ### Review of spans and logs: retention and pools (B-1, M-5)
 

@@ -5393,3 +5393,65 @@ are priced by bytes only and unmeasured since D82: the experiment is a closed da
 stage, before logs are enabled in production); a Container takes merges (j);
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
+
+## D89. Retention reaches an idle tenant: its maintenance marker comes due by each signal's own retention, and control asks for the tenant's maintenance run after a retention change
+
+(Written 2026-12-05 from spike S20, `spikes/s20-retention/`. D88 was taken on the keys branch when
+this was written; if another entry takes D89 first, this one is renumbered at merge.)
+
+**What S20 found.** On a stage, an idle tenant's retention shortened through control (confirmed, 30
+days to 1 for every signal) left data three days old answered by PromQL, Tempo and Loki: control
+published `retention:<tenant>` to KV and nothing ran the tenant. A tenant's maintenance runs when a
+flush asks or when the hourly cron finds its marker due, and the marker was computed with the old
+policy, so the change waited up to the old number of days. Reading the code for the same window found
+a second gap: the marker's retention due time looked only at the metric tables, so a tenant that
+stopped sending kept its spans and logs past `trace_days` and `log_days` until its metrics expired,
+and for ever when it had no metric file (with nothing else due, its marker was deleted).
+
+**Decision.** (1) `maintainTenant` computes the retention due time per signal: the oldest day of the
+metric tables with `metric_samples_days`, of `spans` and `trace_index` with `trace_days`, of `logs`
+with `log_days`, each from the `keepDays` `expireTenant` applied; a signal whose expiry the ledger
+refused, or whose files cannot be listed, is looked at again within the hour. (2) The maintenance
+queue's message becomes a contract (`contracts/maintenance.ts`, `queue.maint` v1, unchanged on the
+wire), and viz-control is one of its producers: after the Tenant object has published a changed
+`retention:<tenant>` to KV, it sends `{ v: 1, tenant }` to `viz-maint` with `delaySeconds` 120
+(`RETENTION_APPLY_DELAY_S`), before deleting the outbox row, so a failed send is retried with the
+publication by the outbox's alarm.
+
+**Alternatives.** (a) Control writes the tenant's maintenance marker (due now) in KV instead of a
+message. (b) Every tenant with data runs at least once a day (the marker never later than the next
+midnight). (c) The query side filters out days past the tenant's retention at read time. (d) Send
+the message at once, with no delay. (e) The message as an outbox row of its own kind. For (1): (f)
+re-run every tenant with span or log files hourly.
+
+**Why.** (a) puts a second writer on a key whose format and settle rules are stack's (a run that read
+the marker before control wrote it rewrites it from what it computed, and control's due is lost), and
+still waits for the next hourly cron. (b) and (f) make an idle tenant cost a Durable Object wake a day
+or an hour, against "idle means free" (`stack/README.md`), for a change that happens a few times in a
+tenant's life. (c) answers queries correctly but leaves the files in the Iceberg tables an external
+reader sees, and in R2, and puts a KV read for the policy on every query. (d) A queue consumer
+anywhere may read KV before the write reaches its location (KV says "up to 60 seconds or more";
+training knowledge, not measured here), apply the old policy and compute its due time from it: the
+change would then wait as before. 120 s is a margin, not a guarantee; a run that reads the old
+record applies what a run just before the change would have. (e) needs a schema change of the
+Tenant object for no gain: sending before deleting the row gives the same at-least-once delivery,
+and a request is harmless twice.
+
+**Measured** (on Cloudflare, S20, 2026-12-05; `spikes/s20-retention/README.md`). Before (2): a
+confirmed shortening at 09:11:47 left three-day-old metrics, spans and logs answered at 09:11:49 and
+09:12:57, until a maintenance request was sent by hand. After (2), on a second tenant with nothing
+sent by hand: the PUT at 09:33:17, the maintenance run at 09:35:21 (124 s later, CPU 13 ms) expired
+all five of its old files, and PromQL, Tempo and Loki no longer returned them. (1) was not seen to
+fire on the stage (it needs an idle tenant to reach a midnight past its retention); it is
+verified locally (`stack/test/retention-due.test.ts`, two of three mutants killed and the third
+equivalent, `stack/README.md`). Control's request: 3 tests, 6 of 6 mutants killed (`control/README.md`).
+
+**Cost of it.** Each maintenance run lists the span, trace_index and logs files of the tenant
+(three more ledger `plan` calls, as it already did for the metric pair). One queue message per
+retention change. viz-control gains a producer binding to `viz-maint`.
+
+**Would change if.** KV gives read-after-write across locations, or the retention record moves into
+a Durable Object the run reads (then no delay); the rollup tiers are built (their tables then join
+the due time with `metric_5m_days` and `metric_1h_days`, and control's "left out counts as shortened"
+for a tier gets its reader's default, D63); listing every table's files per run becomes expensive for
+large tenants (then the ledger answers the oldest day per table itself).
