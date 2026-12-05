@@ -4,7 +4,7 @@
 // read-only key) and `vite preview` on it: VIZ_E2E_APP_PORT + 50 and VIZ_E2E_MOCK_PORT + 50.
 //
 //   node e2e/keys.cjs
-//   VIZ_ONLY=list,floor,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
+//   VIZ_ONLY=list,floor,kvrefused,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
 //
 // The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
@@ -390,6 +390,31 @@ async function main() {
       await page.click('[data-testid=create-submit]')
       await page.waitForFunction(() => /reserved/.test(document.querySelector('[data-testid=create-name-error]')?.textContent ?? ''))
       check('a reserved name is refused at the name with control\'s fix', /Key names starting with "service:" are reserved.*Choose another name\./.test(await text(page, '[data-testid=create-name-error]')))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ control answers kv "refused" (D88; review d83-keys-r4, N4-1): said, never "wait"
+    if (want('kvrefused')) {
+      await hook('reset=1&seed=3')
+      const { ctx, page, errors } = await open()
+      await ready(page)
+      await hook('kv=refused&count=1')
+      await make(page, 'refused-record', ['read'])
+      const said = await text(page, '[data-testid=secret-kv-refused]')
+      check('[kv refused] create: the secret dialog says the key does not work and what to do, not "wait"', /^“refused-record” does not work: control could not publish its record for the data path \(the audit log has it as kv\.refused\)\. Delete it and make another/.test(said ?? '') && !/wait/i.test(said ?? ''), said)
+      check('[kv refused] create: no "use it in this tab" offer', (await page.locator('[data-testid=secret-use]').count()) === 0)
+      await done(page)
+      await menu(page, 'collector 01')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('collector 01') && r.dataset.state === 'disabled'))
+      await hook('kv=refused&count=1')
+      await menu(page, 'collector 01')
+      await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
+      const c1 = await idOf(page, 'collector 01')
+      await page.waitForFunction((id) => /does not work/.test(document.querySelector(`[data-testid=key-note-row][data-key-id="${id}"] [data-testid=key-note]`)?.textContent ?? ''), c1, { timeout: 3000 }).catch(() => {})
+      const note = ((await noteOf(page, c1).textContent()) ?? '').trim()
+      check('[kv refused] enable: the note says it is enabled but does not work, and to rotate it', /“collector 01” is enabled, but it does not work: control could not publish its record.*Rotate it to publish a new record/.test(note), note)
+      check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
 

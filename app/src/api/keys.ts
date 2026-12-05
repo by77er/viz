@@ -46,11 +46,19 @@ export interface KeyList {
    */
   usage: { source: string; resolution: string } | null
 }
+/**
+ * Whether control wrote the change to KV for the data path (control's KvState). "refused": KV would never
+ * take the record, so control removed it instead and wrote `kv.refused` in the audit log (D88): the key, or
+ * its new secret, does not work on the data path, nor here. Null when the answer does not say.
+ */
+export type KvState = 'published' | 'pending' | 'refused'
+const readKv = (v: unknown): KvState | null => (v === 'published' || v === 'pending' || v === 'refused' ? v : null)
 export interface Issued {
   key: ApiKey
   /** The whole key, `viz_<keyId>_<secret>`: shown once, never stored. */
   secret: string
   overlapSeconds?: number
+  kv?: KvState | null
 }
 export interface NewKey {
   name: string
@@ -139,7 +147,7 @@ export async function listKeys(client: PromClient, opts?: RequestOptions): Promi
 function issued(v: Record<string, unknown>): Issued {
   const key = readKey(v.key)
   if (!key || typeof v.secret !== 'string' || !/^viz_[A-Za-z0-9]+_[A-Za-z0-9]+$/.test(v.secret)) throw new PromApiError('parse', 'The answer holds no key', 200)
-  return { key, secret: v.secret, ...(typeof v.overlapSeconds === 'number' ? { overlapSeconds: v.overlapSeconds } : {}) }
+  return { key, secret: v.secret, ...(typeof v.overlapSeconds === 'number' ? { overlapSeconds: v.overlapSeconds } : {}), kv: readKv(v.kv) }
 }
 
 export async function createKey(client: PromClient, k: NewKey, opts?: RequestOptions): Promise<Issued> {
@@ -147,11 +155,11 @@ export async function createKey(client: PromClient, k: NewKey, opts?: RequestOpt
   return issued(await call(client, 'POST', KEYS_PATH, body, 201, opts))
 }
 
-export async function setKeyDisabled(client: PromClient, id: string, disabled: boolean, opts?: RequestOptions): Promise<ApiKey> {
+export async function setKeyDisabled(client: PromClient, id: string, disabled: boolean, opts?: RequestOptions): Promise<{ key: ApiKey; kv: KvState | null }> {
   const v = await call(client, 'POST', `${KEYS_PATH}/${encodeURIComponent(id)}/${disabled ? 'disable' : 'enable'}`, {}, 200, opts)
   const key = readKey(v.key)
   if (!key) throw new PromApiError('parse', 'The answer is not a key', 200)
-  return key
+  return { key, kv: readKv(v.kv) }
 }
 
 export async function rotateKey(client: PromClient, id: string, overlapSeconds: number, opts?: RequestOptions): Promise<Issued> {

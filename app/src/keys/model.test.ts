@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiKey } from '../api/keys'
 import { fixedZone } from '../lib/timeInput'
-import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
+import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, kvRefusedWords, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
 
 const NOW = Date.UTC(2026, 11, 4, 14, 10)
 const UTC = fixedZone(0)
@@ -76,6 +76,21 @@ describe('the last admin key (control guardLastAdmin, D84)', () => {
     expect(noStandingAdminWords([standing, brief], NOW, ['k_a'], UTC)).toContain('“brief admin”')
     // No usable admin key: nothing to warn about here.
     expect(noStandingAdminWords([reader], NOW, [], UTC)).toBeNull()
+  })
+  it('kv "refused" is said as not working, with what to do, never as a delay (review d83-keys-r4, N4-1)', () => {
+    expect(kvRefusedWords('create', 'ingest', null, NOW, UTC)).toBe('“ingest” does not work: control could not publish its record for the data path (the audit log has it as kv.refused). Delete it and make another; if that is refused too, report it.')
+    expect(kvRefusedWords('rotate', 'owner', NOW + 3_600_000, NOW, UTC)).toContain('The old secret works until 15:10; rotate again before then.')
+    expect(kvRefusedWords('rotate', 'owner', null, NOW, UTC)).toContain('Rotate again.')
+    expect(kvRefusedWords('enable', 'grafana', null, NOW, UTC)).toMatch(/^“grafana” is enabled, but it does not work/)
+    for (const w of ['create', 'rotate', 'enable'] as const) expect(kvRefusedWords(w, 'x', null, NOW, UTC)).not.toMatch(/wait/i)
+  })
+  it('the text form counts unsaved keys as the screen does (design review r4, m-r4-3)', () => {
+    const owner = key({ expiresAt: NOW + 86_400_000 })
+    const fresh = key({ id: 'k_new', name: 'new standing admin' })
+    const t = (unsaved: string[]) => listText([owner, fresh], 'acme', NOW, () => false, () => false, UTC, unsaved)
+    expect(t([])).not.toContain('Every admin key of this tenant expires.')
+    expect(t(['k_new'])).toContain('Every admin key of this tenant expires.')
+    expect(noStandingAdminWords([owner, fresh], NOW, ['k_new'], UTC)).not.toBeNull()
   })
   it('rotation: a day by default; never "end it now" for a guarded key; not offered for an expired key', () => {
     expect(DEFAULT_OVERLAP).toBe('24h')

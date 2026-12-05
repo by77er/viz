@@ -74,6 +74,8 @@ const STATES = [
   ['24-empty', 'Only this tab\'s key (a tenant right after bootstrap): one row, "1 key", and the offer of a daily key without admin', settings, { seed: 'owner-only' }],
   ['25-waiting', 'Waiting past 2 s: what is asked and for how long, measured, and Cancel', async (page) => { await hook('delay=30000'); await page.goto(`${APP}/settings`); await page.waitForSelector('[data-testid=keys-cancel]') }],
   ['26-stopped', 'Waiting cancelled: said, nothing changed, Ask again', async (page) => { await hook('delay=30000'); await page.goto(`${APP}/settings`); await page.click('[data-testid=keys-cancel]'); await page.waitForSelector('[data-testid=keys-stopped]') }],
+  ['27-floor', 'A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)', settings, { seed: 'floor' }],
+  ['28-kv-refused', 'A new key whose record control could not publish for the data path (kv "refused", D88): said in the secret dialog, truthfully, and what to do', async (page) => { await hook('kv=refused&count=1'); await made(page); await page.waitForSelector('[data-testid=secret-kv-refused]') }, { screen: true }],
 ]
 
 /** The time every image is taken at, on the page's clock and the mock's (design review M9: the same data in every image). */
@@ -91,6 +93,7 @@ async function main() {
   const prepare = async (seed) => {
     await hook(`reset=1&delay=0&fixed=${FIXED}`)
     if (seed === 'owner-only') await hook('drop=read%20key')
+    else if (seed === 'floor') await hook(`seed=3&expire=owner&in=${30 * 86_400_000}`)
     else if (seed === 'second-admin') {
       await fetch(`${MOCK}/api/v1/control/keys`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'second admin', scopes: ['admin'] }) })
       await hook('seed=3')

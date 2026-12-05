@@ -7,7 +7,7 @@ import type { Identity } from '../api/types'
 import { useWaiting, WAIT } from '../explore/waiting'
 import { useSession } from '../shell/session'
 import './keys.css'
-import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
+import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, kvRefusedWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
 
 /**
  * Settings, Keys: the tenant's API keys, for a key with the admin scope (control's key routes).
@@ -64,11 +64,13 @@ export default function KeysSection() {
 }
 
 /**
- * How many rows the list's first frame holds: more than a window shows below the page's other sections. A row is
- * about 40 px tall in the wide table (20 fill a 900 px window) and four times that folded (under 1200 px: 8 fill an
- * 800 px phone). Twenty folded rows in one frame took the phone's first paint past 100 ms ("Speed (keys)", round 2).
+ * How many rows the list's first frame holds; the rest follow in the next frame, and the final rendering is the same.
+ * Eight folded rows fill an 800 px phone. Twenty folded rows in one frame took the phone's first paint past 100 ms
+ * (round 2), and twenty wide rows took the desktop's past it in two sessions (design review r4, R4-B1): the time
+ * is React's render and commit of the rows, so the first frame holds eight at every width ("Speed (keys)").
  */
-const firstRows = () => (typeof window !== 'undefined' && window.innerWidth < 1200 ? 8 : 20)
+export const FIRST_ROWS = 8
+const firstRows = () => FIRST_ROWS
 /** The scopes of a key for daily use: what the web app reads, without admin (review d83-keys, m-9). */
 const DAILY_SCOPES = ['read', 'dashboards:read', 'monitors:read', 'monitors:ack']
 /** Where the ids of keys whose secret was shown and not confirmed saved are kept (this tab only; never a secret). */
@@ -261,9 +263,11 @@ function KeysManager({ identity }: { identity: Identity }) {
       action: isLastAdmin(k, keys, Date.now(), unsaved) && !disabled ? undefined : { label: disabled ? 'Enable' : 'Disable', run: () => toggle({ ...k, disabled }, !disabled) },
     })
     setKeyDisabled(client, k.id, disabled)
-      .then(() => {
+      .then(({ kv }) => {
         reread()
-        setNote(doneNote(''))
+        // Enabled, but its record refused (D88): it does not work, and the note says so (review d83-keys-r4, N4-1).
+        if (kv === 'refused' && !disabled) setNote({ keyId: k.id, tone: 'failed', text: kvRefusedWords('enable', k.name, null, Date.now()), action: { label: 'Disable', run: () => toggle({ ...k, disabled: false }, true) } })
+        else setNote(doneNote(''))
         focusWhenDrawn('[data-testid=key-note-action]')
       })
       .catch(async (e: Error) => {
@@ -370,7 +374,8 @@ function KeysManager({ identity }: { identity: Identity }) {
           )}
           {floor && (
             // A tenant from before D84 with no admin key lacking an expiry: no key's menu says so (review d83-keys-r3, N3-2).
-            <div className="vz-notice" role="note" data-testid="keys-floor">
+            // A standing condition of the tenant, said once at the top of the list: a banner, not a failure notice (design r4, m-r4-2).
+            <div className="vz-banner key-floor" role="note" data-testid="keys-floor">
               <span className="vz-mark" data-state="warn" />
               <p>{floor}</p>
             </div>
@@ -508,7 +513,7 @@ function KeysManager({ identity }: { identity: Identity }) {
             <summary>Text form of the keys</summary>
             {textOpen && (
               <pre className="vz-query code-scroll is-prose" tabIndex={0} aria-label="Text form of the keys" id={textId}>
-                {listText(keys, identity.tenant, now, thisTab, mine)}
+                {listText(keys, identity.tenant, now, thisTab, mine, undefined, unsaved)}
               </pre>
             )}
           </details>
@@ -543,10 +548,12 @@ function KeysManager({ identity }: { identity: Identity }) {
           origin={dialog.origin}
           own={dialog.own}
           leaveTried={leaveTried}
-          offerSignIn={dialog.origin === 'create' && dialog.issued.key.scopes.includes('read') && !dialog.issued.key.scopes.includes('admin')}
+          offerSignIn={dialog.origin === 'create' && dialog.issued.kv !== 'refused' && dialog.issued.key.scopes.includes('read') && !dialog.issued.key.scopes.includes('admin')}
           onDone={async (useInTab) => {
             const k = dialog.issued.key
-            if (dialog.own || useInTab) {
+            // A secret whose record KV refused does not work (D88): the tab keeps its old secret.
+            const refusedKv = dialog.issued.kv === 'refused'
+            if ((dialog.own || useInTab) && !refusedKv) {
               // Sign-in reads edge's record of the key, which can lag a new secret by a few seconds (review d83-keys-r2, N-6):
               // a refusal is asked again for up to 10 s before it is said.
               let r = await signIn(dialog.issued.secret)
@@ -559,7 +566,7 @@ function KeysManager({ identity }: { identity: Identity }) {
             }
             // Only now is the secret known to be in use or saved: the row's mark goes after the switch, not before it.
             markUnsaved(k.id, false)
-            if (dialog.own || useInTab) {
+            if ((dialog.own || useInTab) && !refusedKv) {
               if (useInTab) {
                 setDialog(null)
                 return null
@@ -571,7 +578,10 @@ function KeysManager({ identity }: { identity: Identity }) {
               setNote({
                 keyId: k.id,
                 tone: 'done',
-                text: `Rotated by this tab at ${when(Date.now(), Date.now())}. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'}${dialog.own ? ' This tab now uses the new secret.' : ''}`,
+                text: refusedKv
+                  ? `Rotated by this tab at ${when(Date.now(), Date.now())}, but ${kvRefusedWords('rotate', k.name, until, Date.now()).replace(/^The/, 'the')}${dialog.own ? ' This tab keeps the old secret.' : ''}`
+                  : `Rotated by this tab at ${when(Date.now(), Date.now())}. ${until ? `The old secret works until ${when(until, Date.now())}.` : 'The old secret no longer works.'}${dialog.own ? ' This tab now uses the new secret.' : ''}`,
+                ...(refusedKv ? { tone: 'failed' as const } : {}),
               })
             }
             close(actionsOf(k.id))
@@ -1152,11 +1162,18 @@ function SecretDialog({
             </button>
           </div>
         )}
+        {issued.kv === 'refused' && (
+          // control could not publish the record (D88): say it does not work, never "wait" (review d83-keys-r4, N4-1).
+          <div className="vz-notice" role="alert" data-testid="secret-kv-refused">
+            <span className="vz-mark" data-state="critical" />
+            <p>{kvRefusedWords(origin, k.name, overlapUntil, Date.now())}</p>
+          </div>
+        )}
         <p className="vz-help" data-error="" data-testid="secret-warning">
           <span className="vz-mark" data-state="warn" />
           This is the only time the key is shown. viz keeps a hash of it and cannot show it again.
           {origin === 'rotate' ? (overlapUntil !== null ? ` The old secret works until ${when(overlapUntil, Date.now())}.` : ' The old secret no longer works.') : ''}
-          {own ? ' This tab is signed in with this key: after Done it uses the new secret.' : ''}
+          {own && issued.kv !== 'refused' ? ' This tab is signed in with this key: after Done it uses the new secret.' : ''}
           {k.disabled ? ' The key is disabled: the new secret works once it is enabled.' : ''}
         </p>
         {leaveTried > 0 && (

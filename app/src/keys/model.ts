@@ -105,6 +105,17 @@ export function noStandingAdminWords(all: readonly ApiKey[], nowMs: number, unsa
   return `Every admin key of this tenant expires. Once ${which} expires (${when(last.expiresAt!, nowMs, zone)}), nobody will be able to manage it. Make an admin key with no expiry now; the tenant then keeps one.`
 }
 
+/**
+ * What to say when control answers kv "refused" (D88): KV would not take the key's record, so control removed it
+ * and the key, or its new secret, does not work on the data path or here (review d83-keys-r4, N4-1). Never "wait".
+ */
+export function kvRefusedWords(what: 'create' | 'rotate' | 'enable', name: string, oldUntil: number | null, nowMs: number, zone: Zone = LOCAL): string {
+  const why = 'control could not publish its record for the data path (the audit log has it as kv.refused)'
+  if (what === 'create') return `“${name}” does not work: ${why}. Delete it and make another; if that is refused too, report it.`
+  if (what === 'rotate') return `The new secret does not work: ${why}. ${oldUntil !== null && oldUntil > nowMs ? `The old secret works until ${when(oldUntil, nowMs, zone)}; rotate again before then.` : 'Rotate again.'} If that is refused too, report it.`
+  return `“${name}” is enabled, but it does not work: ${why}. Rotate it to publish a new record; if that is refused too, report it.`
+}
+
 /** Whether Rotate… is offered: not for an expired key, whose new secret would be refused (control: key-expired). */
 export const mayRotate = (k: ApiKey, nowMs: number) => !(k.expired || (k.expiresAt !== null && k.expiresAt <= nowMs))
 
@@ -203,18 +214,18 @@ export function overlapChoices(guarded: boolean): readonly { id: string; words: 
 export const masked = (secret: string) => `viz_••••${secret.slice(-4)}`
 
 /** The list as sentences: the same facts as the table, for a screen reader or to paste. */
-export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number, thisTab: (k: ApiKey) => boolean, mine: (subject: string) => boolean, zone: Zone = LOCAL): string {
+export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number, thisTab: (k: ApiKey) => boolean, mine: (subject: string) => boolean, zone: Zone = LOCAL, unsaved: readonly string[] = []): string {
   const lines = [`${keys.length} ${keys.length === 1 ? 'key' : 'keys'} in ${tenant}, oldest first. Last data use is what the data path reports; use of this page and the rest of the control API is not reported.`]
   for (const k of keys) {
     const st = stateWords(k, nowMs, zone).words
     const can = k.scopes.map((x) => `${scopeWords(x).toLowerCase()} (${x})`).join(', ')
-    const rule = lastAdminRule(k, keys, nowMs)
+    const rule = lastAdminRule(k, keys, nowMs, unsaved)
     const last = rule ? ` It is the last admin key${rule === 'standing' ? ' with no expiry' : ''}, so it cannot be disabled or deleted, and rotates only with an overlap of an hour or more.` : ''
     lines.push(
       `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}. Last data use: ${usedWords(k, nowMs, zone).toLowerCase()}.${last}`,
     )
   }
-  const floor = noStandingAdminWords(keys, nowMs, [], zone)
+  const floor = noStandingAdminWords(keys, nowMs, unsaved, zone)
   if (floor) lines.splice(1, 0, floor)
   return lines.join('\n')
 }

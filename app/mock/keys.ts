@@ -27,6 +27,7 @@
  * then answered with the gateway's 502, as when control commits and its answer is lost),
  * `disable=<name>` disables a key behind the page's back (as another admin would), `drop=<name>`
  * deletes one so, `expire=<name>&in=<ms>` gives a key an expiry (a tenant from before D84),
+ * `kv=refused&count=<n>` makes the next n writes answer kv "refused" (D88),
  * `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
  * there and makes every id and secret it mints from then on (until `reset=1`, which starts the
  * sequence again) follow one fixed sequence, so that images of the same state show the same keys.
@@ -117,6 +118,9 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
   const keys = new Map<string, MockKey>()
   let fixedAt: number | null = null
   let bytes: ((n: number, label?: string) => Buffer) | null = null
+  let kvRefused = 0
+  /** What control says of its KV write: "refused" for the next writes the `kv` hook names, else "published". */
+  const kvState = () => (kvRefused > 0 ? (kvRefused--, 'refused') : 'published')
   const now = () => fixedAt ?? clock()
   const randomId = (n: number, label?: string): string => [...(bytes ? bytes(n, label) : randomBytes(n))].map((b) => B62[b % 62]).join('')
   let failure: { kind: string; op: string; left: number } = { kind: '', op: '', left: 0 }
@@ -274,7 +278,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     const k: MockKey = { id: `k_${randomId(22, `${name}/id`)}`, name, kind, scopes, keyId, secrets: [{ keyId, token, validUntil: null }], createdAt: now(), createdBy: actor, expiresAt, disabled: false, rotatedAt: null, lastUsedAt: null, samples: null }
     const dryRun = b.dryRun === true
     if (!dryRun) keys.set(k.id, k)
-    return ok(201, { key: view(k), secret: dryRun ? null : token, shownOnce: true, ...(dryRun ? { dryRun: true } : { kv: 'published' }) })
+    return ok(201, { key: view(k), secret: dryRun ? null : token, shownOnce: true, ...(dryRun ? { dryRun: true } : { kv: kvState() }) })
   }
 
   function setDisabled(id: string, body: unknown, disabled: boolean): MockResponse {
@@ -284,7 +288,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (b.dryRun === true) return ok(200, { key: { ...view(k), disabled }, dryRun: true })
     k.disabled = disabled
     k.secrets = k.secrets.filter((s) => s.validUntil === null || s.validUntil > now())
-    return ok(200, { key: view(k), kv: 'published' })
+    return ok(200, { key: view(k), kv: kvState() })
   }
 
   function rotate(id: string, body: unknown): MockResponse {
@@ -315,7 +319,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     k.secrets.push({ keyId, token, validUntil: null })
     k.keyId = keyId
     k.rotatedAt = t
-    return ok(200, { key: view(k), secret: token, shownOnce: true, overlapSeconds: overlap, kv: 'published' })
+    return ok(200, { key: view(k), secret: token, shownOnce: true, overlapSeconds: overlap, kv: kvState() })
   }
 
   function remove(id: string, body: unknown, u: URL): MockResponse {
@@ -409,6 +413,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
       delayMs = 0
       fixedAt = null
       bytes = null
+      kvRefused = 0
     }
     const fixed = p.get('fixed')
     if (fixed !== null) {
@@ -457,6 +462,8 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (p.get('delay') !== null) delayMs = Number(p.get('delay'))
     const off = p.get('disable')
     if (off !== null) for (const k of keys.values()) if (k.name === off) k.disabled = true
+    // `kv=refused&count=<n>`: the next n writes answer kv "refused", as control does when KV will not take a record (D88).
+    if (p.get('kv') === 'refused') kvRefused = Number(p.get('count') ?? 1)
     // A tenant from before D84 (review d83-keys-r3, N3-2): `expire=<name>&in=<ms>` gives that key an expiry.
     const exp = p.get('expire')
     if (exp !== null) for (const k of keys.values()) if (k.name === exp) k.expiresAt = now() + Number(p.get('in') ?? DAY_MS)

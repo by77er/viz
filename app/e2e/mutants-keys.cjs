@@ -67,6 +67,9 @@ const MUTANTS = [
   { name: 'unsaved-not-passed', property: 'The page passes its unsaved keys to the rule (N-4)', edits: [[K, '                    const last = isLastAdmin(k, keys, now, unsaved)\n', '                    const last = isLastAdmin(k, keys, now)\n'], [K, "why={last ? lastAdminWords(k, keys, now, unsaved) : ''}", "why={last ? lastAdminWords(k, keys, now) : ''}"]], checks: ['e2e:lost'] },
   { name: 'refusal-retry-offered', property: 'A refusal a retry would repeat offers Cancel alone (design r2 m-r2-3)', edits: [[K, "const lastingRefusal = (e: Error) => e instanceof PromApiError && e.errorType === 'last-admin-key'", "const lastingRefusal = (e: Error) => false && e instanceof PromApiError"]], checks: ['e2e:refused'] },
   { name: 'reread-said-certain', property: 'A list read again is said as of its time, not as certain (N-5)', edits: [[K, 'const at = () => when(Date.now(), Date.now())', "const at = () => 'some point'"]], checks: ['e2e:failed'] },
+  { name: 'kv-refused-unsaid', property: 'A new key whose record control could not publish (kv "refused", D88) is said not to work in the secret dialog (review d83-keys-r4, N4-1)', edits: [[K, "        {issued.kv === 'refused' && (\n", "        {false && (\n"]], checks: ['e2e:kvrefused'] },
+  { name: 'kv-refused-enable-said-done', property: 'An enable whose record control could not publish is not said done (review d83-keys-r4, N4-1)', edits: [[K, "if (kv === 'refused' && !disabled) setNote(", "if (false) setNote("]], checks: ['e2e:kvrefused'] },
+  { name: 'rest-rows-never-drawn', property: 'The rows past the first frame are drawn in the next one, so the final list is whole (design review r4, R4-B1)', edits: [[K, '    const r = requestAnimationFrame(() => setDrawn(Number.POSITIVE_INFINITY))\n', '    const r = 0\n']], checks: ['e2e:list'] },
 ]
 
 // VIZ_LOCK: a lock file taken for each check and released between them (a shared machine: AGENTS.md).
