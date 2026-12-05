@@ -686,7 +686,7 @@ cache of its own (`--fsModuleCachePath`), at most two workers, one heavy job at 
 | Suite | Command | Result |
 |---|---|---|
 | query | `npx tsc --noEmit` | clean |
-| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 201 of 201, 21 files (2026-12-05 04:55, after the review's fixes and ABI 12; 189 of 189 at 02:10 before them) |
+| query | `npx vitest run --maxWorkers=2 --fsModuleCachePath <own dir>` | 202 of 202, 21 files (2026-12-05 06:30, after the review's fixes, ABI 12 and the merge of main with D82; 189 of 189 at 02:10 before them) |
 | query on fixtures written before D81 | `signals.test.ts`, `signals.e2e.test.ts`, `sigcompat.test.ts`, `review-r2.test.ts` with `test/fixtures/signals/` replaced by main's (no `bf`), in a scratch copy | 62 of 62 (2026-12-05 05:04, every test of the branch head, the waves' and the review's included; 33 of 33 on 2026-12-04) |
 | engine/wasm-query | `cargo test -j 2 --release --lib` | 38 passed, 2 ignored (the two `d81_measure` runs), 2026-12-05 06:10 with ABI 12 |
 | engine/storage | `cargo test -j 2 --release --test otel --test sigmerge` | 19 and 10 passed (2026-11-28, unchanged since) |
