@@ -5551,7 +5551,7 @@ outweigh the ceiling: then (b) or (d).
 entry does **not** set either switch; it carries the fixes S19 found (D90, the logs rows price) and
 this plan. The switch is the next pull request, below.)
 
-**Switched in #<n>** (2026-12-05, after #19, which carried S19's fixes, merged as `45f25dd`). That
+**Switched in #21** (2026-12-05, after #19, which carried S19's fixes, merged as `45f25dd`). That
 pull request sets both vars as (2) below says and nothing else in production; tenant `main`'s
 retention (3) is set through control after its deploy, not by it. The five deploy tests now test what
 is true: `stack/wrangler.test.jsonc` may differ from production's config by the switch (the stack's

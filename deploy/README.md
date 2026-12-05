@@ -1412,7 +1412,7 @@ viz-ingest, and every rollback to fb77292, `--only` any Worker included, was ref
 
 ## The signals switch (D91)
 
-**Status (2026-12-05): in the pull request that carries this section (#<n>), not deployed.** It sets
+**Status (2026-12-05): in the pull request that carries this section (#21), not deployed.** It sets
 `"INGEST_SIGNALS": "traces,logs"` in `stack/wrangler.jsonc` (viz-ingest) and `"QUERY_SIGNALS":
 "traces,logs"` in `query/wrangler.jsonc` (viz-query), for every tenant; nothing else in production
 changes. #19 (`45f25dd`), which carried S19's fixes, is the release before it, and per D91 must be

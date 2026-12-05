@@ -34,7 +34,7 @@
     "CORS_ORIGINS": "https://viz.bitcru.sh",
     // Seconds an immutable Parquet file stays in the Cache API.
     "FILE_CACHE_TTL_S": "3600",
-    // The Tempo and Loki read paths for every tenant (D91, switched in #<n>), with INGEST_SIGNALS on
+    // The Tempo and Loki read paths for every tenant (D91, switched in #21), with INGEST_SIGNALS on
     // viz-ingest. Removing it answers 404 at once and touches no data.
     "QUERY_SIGNALS": "traces,logs"
   }
