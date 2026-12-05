@@ -16,10 +16,18 @@ import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
 import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
 import { TENANT_SCHEMA } from './schema'
+import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
 import { randomId } from './util'
 
 export interface TenantEnv extends OAuthEnv {
   CONFIG: KVNamespace
+  /**
+   * The maintenance queue (viz-ingest consumes it; contracts/maintenance.ts). After publishing a
+   * changed `retention:<tenant>`, control asks for the tenant's maintenance run, so the change is
+   * applied within minutes even for a tenant that sends nothing (D89). Absent: a retention change
+   * is applied by the tenant's next run, whatever causes it (before D89, always so).
+   */
+  MAINT_QUEUE?: Queue<MaintenanceRequest>
   CONTROL_CAPS?: string
   LIMIT_CEILINGS?: string
   DEFAULT_POOL?: string
@@ -91,6 +99,8 @@ const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unk
 export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc, TenantOAuthRpc {
   /** Replaceable in tests to make KV fail. Never state. */
   kv: KVNamespace
+  /** Replaceable in tests to watch or fail the maintenance requests (D89). Never state. */
+  maint: Queue<MaintenanceRequest> | undefined
   caps: Caps
   /** The tenant this object belongs to, from SQLite; '' until it is provisioned. */
   tenant = ''
@@ -110,6 +120,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
   constructor(ctx: DurableObjectState, env: TenantEnv) {
     super(ctx, env)
     this.kv = env.CONFIG
+    this.maint = env.MAINT_QUEUE
     this.caps = capsFrom(env.CONTROL_CAPS)
     // Versioned storage: migrate, or refuse storage a newer release wrote (contracts/COMPATIBILITY.md §2).
     // Local SQLite only, so holding off other events for it is allowed (AGENTS.md).
@@ -269,6 +280,13 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
         const expired = row.expiration !== null && row.expiration - Date.now() / 1000 < 61
         if (row.value === null || expired) await this.kv.delete(row.kv_key)
         else await this.kv.put(row.kv_key, row.value, row.expiration !== null ? { expiration: row.expiration } : undefined)
+        // D89: a retention record that changed is applied by the tenant's next maintenance run;
+        // ask for one, delayed so that the run reads the record just published. Sent before the
+        // row is deleted: if the send fails the row stays, and the alarm publishes it again (the
+        // same value) and sends again. A request is harmless twice (contracts/maintenance.ts).
+        if (this.maint && row.kv_key === `retention:${this.tenant}`) {
+          await this.maint.send({ v: MAINTENANCE_REQUEST_VERSION, tenant: this.tenant }, { delaySeconds: RETENTION_APPLY_DELAY_S })
+        }
       } catch {
         return false // the row stays; the alarm retries
       }
