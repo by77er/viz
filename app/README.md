@@ -258,10 +258,13 @@ navigation, the palette and Help do not name them ("Released in this version").
 ## Keys in Settings
 
 Settings manages the tenant's API keys for a key with the `admin` scope, on control's key routes
-(`../control/README.md`, "Keys (screen 8)"). It is a chunk of its own (`src/keys/`, about 9 kB
-compressed), loaded when Settings opens; `serve.json` is unchanged (no new document path), so the
-serving fingerprint the stage vouched for holds (below). Design review: **not reviewed**; the images
-and what they show are in `../design-system/reviews/app-keys/PR.md`.
+(`../control/README.md`, "Keys (screen 8)"). It is a chunk of its own (`src/keys/`), loaded when
+Settings opens; `serve.json` is unchanged (no new document path), so the serving fingerprint the stage
+vouched for holds (below). Design review: **rejected on 2026-12-04**
+(`../design-system/reviews/app-keys/review.md`), fixed and re-imaged since (its "Dispositions");
+**re-review not yet done**. The security review of D83 (`../design/reviews/d83-keys.md`) rejected it
+too; its dispositions are at its end. The images and what they show are in
+`../design-system/reviews/app-keys/PR.md`.
 
 The person: whoever administers a tenant, often the person who just deployed it (D83: the key
 bootstrap hands over is the owner key, which signs in and holds `admin`). The question: which keys
@@ -269,135 +272,222 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### What exists
 
-- **Who may.** The section follows `whoami`'s scopes: with `admin` it lists the keys; without, it
-  says which key the tab is signed in with, what it can do, and that managing keys needs a key with
-  the admin scope, with "Sign in with an admin key"; it asks nothing of the key routes. If control
-  then refuses the list (403, the key's scopes changed since sign-in), the refusal is shown in
-  control's words. While `whoami` has not answered, the section says so and lists nothing.
-- **The list**, control's order (oldest first, every page followed): name ("(this tab)" for the key
-  the tab is signed in with, found by its public part), scopes (their names, in mono, as control and
-  its errors write them), the public part `viz_<keyId>`, created when and by whom, last use (control
-  reports none until the data path calls `recordUsage`: "Not reported", and the caption says so),
-  state (Enabled, Enabled until …, "The old secret works until …" after a rotation with an overlap,
-  Disabled, Expired …) as a `vz-status`, and "Actions…". A folding table (`data-fold="wide"`, State
-  kept). A text form under it. With only one key: "This is the tenant's only key", and why to make more.
+- **Who may.** The section follows `whoami`'s scopes. With `admin` it lists the keys. Without, it says
+  which key the tab is signed in with and what it can do, that managing keys needs a key with the
+  admin scope, and offers "Sign out and use an admin key"; it asks nothing of the key routes. If
+  control then refuses the list (403: the key's scopes changed since sign-in), the refusal is shown in
+  control's words. Until `whoami` answers, the section says so and lists nothing.
+- **The list**, in control's order (oldest first, every page followed). Each row shows:
+  - the name ("(this tab)" for the key the tab is signed in with, found by its public part; "(an
+    agent)" for an agent's key);
+  - what it can do, in words ("Read metrics, Send data");
+  - the public part `viz_<keyId>`;
+  - created when and by whom;
+  - **last data use**: an age where the data path reports one (control's `usage`), otherwise "Not
+    reported", never "Never". The caption says once that use of this page and the control API is
+    not reported;
+  - state, as a `vz-status`: Enabled, Enabled until …, "The old secret works until …", Disabled,
+    Expired …, "The last admin key", and ". Its secret was not confirmed saved" (below);
+  - "Actions…".
+
+  It is a folding table (`data-fold="wide"`): when folded, each label-value pair is spaced and the
+  actions take a line at touch height. A text form sits under it (the same facts, with scope names).
+  The caption counts keys ("1 key" for one).
+- **The row menu** is a popover in the top layer, so the table's scroll box neither cuts it nor
+  scrolls for it. It sits under its button, or flips above it when there is no room below. With a
+  coarse pointer at 639 px or narrower, it is the system's sheet, left-aligned and naming its key.
+  An expired key has no Rotate…, and its menu says why.
+- **A daily key.** While this tab holds the only enabled key that can read, the section says so and
+  offers "Make a daily key": New key… with read, dashboards, monitors and acknowledge, without admin.
+  Its secret dialog offers "Done, and use it in this tab" (review d83-keys m-9).
 - **New key…** (the page's one blue button): name, the scopes as checkboxes in plain words with each
-  scope's name and meaning, who holds it (a person or a program; an agent), expiry (never, 30 or 90
-  days, 1 year, and the time it stops). An empty name or no scope is said at its field and nothing is
-  sent; control's refusals (name taken, reserved prefix, …) are said at the field in control's words.
-- **The secret shown once** (the system's Secret, in a native modal dialog): masked as `viz_••••` and
-  its last four characters; Reveal / Hide; Copy key copies the whole key and says "Copied" for 2 s (if
-  the browser refuses, a notice and "Reveal and select it"); the warning; "I have saved the key";
-  Done stays disabled until it is ticked; Escape does not close it; "Discard this key" deletes a key
-  just made. The secret is held in that dialog's state only: never in storage, an address, a request
-  other than the one control answered, or a log, and gone from the page when the dialog closes.
-- **Disable / Enable** in place, from the row's menu; nothing changes on screen before control has
-  answered; then the list is read again. Disabling this tab's own key asks first (the tab is signed
-  out). A failed disable or enable is a `vz-notice` under the list: what was not done, the API's
-  words, "Nothing was changed.", Try again, Dismiss.
-- **Rotate…**: "Keep the old secret working": no (end it now), 1 h, 24 h, 7 days (control's
-  `overlapSeconds`: 0, 3600, 86400, 604800), with until when both work; then the new secret shown
-  once. Rotating this tab's own key with no overlap signs the tab out after Done, to the sign-in form,
-  where the new secret is pasted; with an overlap the tab keeps working until it ends.
-- **Delete…**: a dialog whose field is labelled with the key's name to type (no placeholder); "Delete
-  key" (red) is disabled until the field is the exact name, Enter does nothing until then, and what is
-  sent as `confirmName` is what was typed.
-- **The last admin key** (enabled, unexpired, the only one with `admin`, by control's own rule): its
-  state says "The last admin key", and its menu offers Rotate… only, with the sentence why Disable and
-  Delete are not offered, before any press. If the page's list is out of date and control refuses
-  (409 `last-admin-key`), the dialog says so in control's words and nothing changes.
-- **Waiting**: nothing under 400 ms; then "Asking the API for this tenant's keys." and the measured
-  seconds. **Error**: the API's words and "Ask again"; a 401 says the key is no longer accepted.
-- Keyboard: every action (New key…, each field, the scopes, the row menu with arrows, Home, End and
-  Escape back to its button, every dialog button); focus returns to what opened a dialog (to New key…
-  when that row is gone). Coarse pointer: every control 44 px; the row menu is a sheet at 400 px.
+  scope's name and meaning, who holds it (a person or a program; an agent), and expiry (never, 30 or
+  90 days, or 1 year, with the time it stops). The action row stays in view at the dialog's bottom.
+  An empty name or no scope is said at its field, and nothing is sent. Control's refusals are said at
+  the field in control's words. If the answer is lost, the list is read again: the key was made (and
+  its row says its secret never reached the page) or it was not.
+- **The secret shown once** (the system's Secret, in a native modal dialog):
+  - masked as `viz_••••` and its last four characters; Reveal / Hide; Copy key ("Copied"; if the
+    browser refuses, "Reveal and select it");
+  - the warning, and "I have saved the key"; Done stays disabled until it is ticked;
+  - "Delete this key" (red) for a key just made.
+
+  The dialog cannot be lost by accident (review d83-keys M-1, design review M2):
+  - Escape is refused at the key. Any close the browser makes without a key (a back gesture) is
+    undone, and the dialog is shown again, still modal.
+  - In-app navigation (Back included) is refused, and the dialog says why, with focus on the tick.
+  - A reload or tab close is asked about first (`beforeunload`).
+  - If left anyway, the row says "Its secret was not confirmed saved". What the tab keeps for that
+    is the key's id, in `sessionStorage`, never the secret.
+
+  The secret is held in that dialog's state only: never in storage, an address, a request other than
+  the one control answered, or a log, and gone from the page when the dialog closes.
+- **Disable / Enable**, in place from the row's menu. Nothing changes on screen before control has
+  answered. Done: a `vz-done` note under the row says what is now true, by this tab and when, with
+  the opposite action as its undo, focused. Disabling this tab's own key asks first, then signs the
+  tab out.
+- **What a failed write says** (review d83-keys m-1, design review M5 and M7). After any failure the
+  list is read again, and the note under the row says what is true:
+  - **Refused** (4xx): control's words, "Nothing was changed.", Try again.
+  - **Answer lost** (a network error, a timeout, the gateway's 502 or any 5xx): "The answer was
+    lost", then what the reread shows. Either it was done, or it is still as it was, or (with no
+    list) not known, with "Ask again". "Nothing was changed" is never said of a write that may have
+    committed.
+  - **Key gone**: if the key has disappeared, that is said above the list.
+- **Rotate…**: how long to keep the old secret working (1 h, 24 h, 7 days, or "No: end it now"),
+  defaulting to 24 h, with until when both secrets work. That time is capped at the key's own expiry,
+  and a minute's cache is mentioned.
+  - **No "end it now" for the last admin key or this tab's key** (D84). Where it is offered and
+    chosen, the button reads "Rotate and end the old secret", in red.
+  - **This tab's own key**: Done switches the tab to the new secret; if that fails, it says so, and
+    the old secret keeps working for the overlap.
+  - **A disabled key**: the dialog says its new secret works once it is enabled.
+  - Done says the rotation under the row.
+- **Delete…**: what the key can do and its last data use, then a field labelled with the key's name
+  to type (no placeholder). "Delete key" (red) is disabled until the field holds the exact name; Enter
+  does nothing until then; what is sent as `confirmName` is what was typed. Deleting this tab's key
+  signs the tab out. Afterwards the deletion is said above the list, and focus goes to the next row's
+  "Actions…".
+- **The last admin key** (D84: enabled, unexpired, and no other admin key that is enabled and lasts
+  another hour):
+  - its state says "The last admin key", and its menu offers Rotate… only, with why Disable and
+    Delete are not offered, before any press;
+  - an admin key that ends within the hour is named there as not counting;
+  - if control refuses (409 `last-admin-key`, the page's list out of date), the dialog says so in
+    control's words, and the list is read again behind it.
+- **Waiting**: nothing under 400 ms. Then "Asking the API for this tenant's keys." and the measured
+  seconds; Cancel from 2 s; asking stops at 60 s. Stopped, it says nothing was changed and offers
+  "Ask again". **Error**: the API's words and "Ask again"; a 401 says the key is no longer accepted.
+- **Keyboard**: every action works without a pointer (New key…, each field, the scopes, the row menu
+  with arrows, Home, End and Escape back to its button, every dialog button). Focus goes to the
+  outcome: the undo after Disable or Enable, the next row after a delete, and the row's "Actions…"
+  after a dialog. **Coarse pointer**: every control is 44 px, measured with each one scrolled into
+  view.
 
 ### Not implemented (keys)
 
 - Renaming a key, or changing its scopes or expiry (control has no route for it: a new key is made).
 - Usage: control reports `lastUsedAt` and `samples24h` only once the data path calls
-  `Tenant.recordUsage`, which nothing calls yet; the column says "Not reported".
-- `vz-done` with Undo after Disable (the system's rule for an action others see): the row's state
-  changes and the menu offers Enable instead. A question for the design review.
-- The failure notice of an in-place action sits under the list, naming the key, not under the row's
-  "Actions…" (a notice in the row's last cell would widen the table). A question for the design review.
-- Expired has the unknown dash as its mark: Status has no mark for "ended". Needed from the system.
-- Searching or filtering the list; sorting other than control's order; OAuth grants' keys are listed
+  `Tenant.recordUsage`, which nothing calls yet. On a real tenant the column says "Not reported" for
+  every key; the mock reports some, so the images show both.
+- A separate admin-only sign-in, so that the owner key need never sit in a tab (review d83-keys m-9):
+  only the daily-key offer exists.
+- A status mark for "ended". Expired reuses the unknown dash, and Disabled the silenced bars; the reuse
+  is recorded in the design system README.
+- Searching or filtering the list; sorting other than control's order. OAuth grants' keys are listed
   as keys (rotate and delete go through the grant, and control says so when asked).
 - Not run against a deployed viz, Safari or Firefox, a screen reader by ear, or real touch hardware.
 
 ### Verification (keys)
 
-All on 2026-12-04, on this branch, in this shared machine's scratch worktree (4 cores; the suites,
-the contract and real-stack runs, the mutants and the speed runs under the machine lock):
+Round 2, after both reviews, all on 2026-12-05 UTC, on this branch, in this shared machine's scratch
+worktree (4 cores). Every suite, the contract and real-stack runs, the mutants and the speed runs ran
+under the machine lock, one job at a time, each vitest run with a module cache of its own.
 
 | Command | Result |
 |---|---|
-| `npm test` (vitest, 2 workers, a module cache of its own) | 28 files, 265 tests pass (13 new: `src/keys/model.test.ts`, `src/api/keys.test.ts`, the second against the mock's key routes in-process) |
+| `npm test` (vitest, 2 workers, own module cache) | 28 files, 268 tests pass (run again after the last source change) |
 | `npx tsc --noEmit` | passes |
-| `npm run check:tokens` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 88 file(s)` |
-| `npm run build` | passes; `KeysSection` chunk 30.8 kB (9.1 kB gzip) and 0.14 kB of CSS; the shell 180.65 kB gzip (180.54 before) |
-| `node e2e/keys.cjs` | **70 of 70** (list, keyboard, create, secret, validate, disable, failed, rotate, delete, refused, noadmin, error, waiting, empty, touch, dark, own; axe on seven states) |
+| `node ../design-system/tools/check.mjs` on the changed files | `contrast and structure: 759/759 checks pass`, `literal values: 0` |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **105 of 105** (sections list, menus, escape and leave, keyboard, create, secret, validate, disable, failed, lost, rotate, delete, refused, ownoff, owndel, noadmin, error, waiting, empty, daily, touch, dark, own; axe on seven states) |
 | `node e2e/app.cjs`, `errors.cjs`, `dashboards.cjs`, `prod.cjs` | 159 of 159, 14 of 14, 107 of 107, 23 of 23 |
-| `node e2e/monitors.cjs` | **65 of 70**: five checks fail between about 23:00 and 01:00 UTC, where the mock's times cross midnight and carry a date the checks do not expect ("Notifications stop until 5 Dec 00:41"). The same five fail on `main` (39468db) built and run at the same minute; not caused by this change (it does not touch the monitors views) |
-| `node e2e/contract.cjs` (real stack: `real/stack.mjs start` and `seed`) | **152 of 152**: 60 to the query API, 37 to control's dashboard reads, **36 to control's key routes**, and the limits-record case |
-| `node e2e/real.cjs` | **31 of 31**, six new: the owner key (as bootstrap makes it, D83) signs in; Settings lists control's keys (owner, this tab; app-read, app-write, app-dash; no "first admin key"); the owner row's scopes and "made by first admin key"; a key made in Settings is one control's `whoami` knows; after Done its secret is not in the page, its storage, its address or a request address; deleted with its name typed, control refuses it at once (401) |
+| `node e2e/monitors.cjs` (04:14 UTC, outside the midnight window of round 1) | **69 of 70**. The one failure expects a change made three days ago to read "… Nov …" (`/^changed by key:lee at \d+ Nov/`); on 5 December it reads "2 Dec". It is a date in the test, failing on any build after 1 December. This branch does not touch the monitors views, their mock or their test. |
+| `node e2e/contract.cjs` (real stack: `real/stack.mjs start` and `seed`) | **157 of 157**, of which **41 to control's key routes** (5 new for D84; 152 of 152 in round 1) |
+| `node e2e/real.cjs` | **31 of 31**. The owner key's row is checked in words, with "Not reported" for last data use, since control reports none yet. |
 
 The real stack read the engines' WebAssembly built in the main checkout on 2026-11-28
 (`engine/wasm*/js/*.wasm` are build output, copied here, not rebuilt); the key routes do not use them.
 
 ### Mutants of the keys change
 
-`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs`, on a copy outside the tree (record:
-`e2e/measurements/mutants-keys.txt`). **11 of 11 killed.**
+`VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
+outside the tree. It takes the lock for each build and each check and releases it between them, and
+gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
 
-| Mutant | Property | Killed by |
+Round 2 (2026-12-05): **27 of 27 killed**, each on the current code. Before the round-2 test fixes, the first runs left two alive (`refused-said-done`, `no-reread-after-failure`), as described below.
+
+| Mutant | Property | Result |
 |---|---|---|
-| `secret-in-storage` (the secret written to `sessionStorage`) | never in storage | e2e create ("after Done the key is nowhere in the page": sessionStorage) |
-| `secret-in-url` (the secret in the address at Done) | never in a URL | e2e create (the address) |
-| `secret-left-in-dom` (the secret in a `data-` attribute of the body) | gone from the DOM | e2e create (the DOM) |
-| `secret-unmasked` (`masked` returns the secret) | opens masked | unit model.test.ts; e2e create |
-| `delete-unguarded` (the typed-name guard and the disabled button removed) | no delete without the typed name | e2e delete (the button is enabled; a mistyped name sends a DELETE) |
-| `delete-sends-own-name` (that, and the key's own name sent as `confirmName`) | the same, with control's own check made moot | e2e delete |
-| `manage-without-admin` (the section manages keys for any identity) | no write without admin | e2e noadmin (the list is asked, New key… is offered, and a create is sent) |
-| `admin-not-read` (`mayManage` true for any identity) | no write without admin | unit model.test.ts; e2e noadmin |
-| `failed-write-optimistic` (a failed disable marks the row disabled anyway) | a failed write changes nothing | e2e failed |
-| `refusal-not-in-control-words` ("Something went wrong") | refusals in control's words | e2e refused |
-| `last-admin-offered` (`isLastAdmin` always false) | the last admin key, said before the press | unit model.test.ts; e2e list |
+| `secret-in-storage` | The secret never in storage | **killed** by e2e:create: [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request |
+| `secret-in-url` | The secret never in a URL | **killed** by e2e:create: [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request |
+| `secret-left-in-dom` | The secret gone from the DOM after the dialog closes | **killed** by e2e:create: [secret] after Done the key is nowhere in the page: not in the DOM, storage, the address, history or any request |
+| `secret-unmasked` | The secret opens masked | **killed** by unit:src/keys/model.test.ts, e2e:create: [secret] the key opens masked: "viz_", four dots, its last four characters |
+| `secret-not-reopened` | The secret dialog survives a second Escape | **killed** by e2e:escape: [secret] closed by the browser without a key (a back gesture): opened again, still modal |
+| `escape-not-refused-at-key` | Escape is refused at the key, so the browser never closes the dialog | **killed** by e2e:escape: [secret] Escape twice: the dialog is still open, and what the app holds agrees |
+| `secret-escape-closes` | The secret dialog survives Escape | **killed** by e2e:escape: [secret] Escape twice: the dialog is still open, and what the app holds agrees |
+| `back-not-blocked` | Back and reload do not lose the secret | **killed** by e2e:leave: [secret] Back with the secret on screen: blocked, the dialog stays, and it says why and what to do |
+| `unsaved-not-kept` | A reload leaves the row saying its secret was not confirmed saved | **killed** by e2e:leave: [secret] a reload is asked about first; afterwards the row says its secret was not confirmed saved |
+| `own-rotation-keeps-old` | Rotating this tab's key switches the tab to the new secret (m-7) | **killed** by e2e:own: [own] after Done the tab holds the new secret and stays signed in; Settings lists the keys with it |
+| `own-delete-stays-signed-in` | Deleting this tab's own key signs the tab out (m-7) | **killed** by e2e:owndel: [own] deleting this tab's own key signs the tab out (left) and forgets the key |
+| `own-disable-stays-signed-in` | Disabling this tab's own key signs the tab out (m-7) | **killed** by e2e:ownoff: [own] disabling this tab's own key signs the tab out (refused) and forgets the key |
+| `delete-unguarded` | A delete never sent without the typed name | **killed** by e2e:delete: [confirm] Delete key is disabled until the name is typed; the field has no placeholder |
+| `delete-sends-own-name` | A delete never sent without the typed name (control's check made moot) | **killed** by e2e:delete: [confirm] Delete key is disabled until the name is typed; the field has no placeholder |
+| `manage-without-admin` | No write sent without admin | **killed** by e2e:noadmin: [admin] without admin: which key, what it can do, and that managing keys needs admin |
+| `admin-not-read` | No write sent without admin | **killed** by unit:src/keys/model.test.ts, e2e:noadmin: [admin] without admin: which key, what it can do, and that managing keys needs admin |
+| `refused-said-done` | A refused write is said refused, not done | **killed** (survived its first run; see below) by e2e:failed: [failed] a disable refused (409): under its row, in control's words, "Nothing was changed.", the row still enabled, Try again |
+| `lost-said-unchanged` | "Nothing was changed" never said when the write may have committed | **killed** by unit:src/api/keys.test.ts, e2e:lost: [lost] a disable done but unanswered: never "nothing was changed"; the list read again shows it done |
+| `no-reread-after-failure` | A failed write reads the list again, so the row and the note agree | **killed** (survived its first run; see below) by e2e:failed,refused: e2e:failed,refused failed (ator('[data-testid=keys-notice]') to be visible[22m |
+| `refusal-not-in-control-words` | A refused write said in control's words | **killed** by e2e:refused: [failed] control refuses the last admin key: its words in the dialog, nothing changed |
+| `last-admin-offered` | The last admin key cannot be removed, said before the press | **killed** by unit:src/keys/model.test.ts, e2e:list: the owner key is said to be the last admin key, in its row |
+| `brief-admin-counts` | An admin key ending within the hour does not count (D84) | **killed** by unit:src/keys/model.test.ts: unit src/keys/model.test.ts |
+| `last-admin-end-now` | No "end it now" for the last admin key or this tab's key (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate,own: [last admin] rotating the last admin key: no "end it now", and the dialog says why |
+| `default-end-now` | A rotation defaults to a day of overlap (D84) | **killed** by unit:src/keys/model.test.ts, e2e:rotate: [rotate] Rotate opens on "For 24 h", never on "end it now" (design review M3) |
+| `used-never` | Last data use never says "Never" | **killed** by unit:src/keys/model.test.ts, e2e:list: [used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1) |
+| `focus-lost-after-toggle` | Focus moves to the outcome of Disable or Enable | **killed** by e2e:keyboard: [focus] Disable by keyboard: focus on the row's "Enable", in the note that says what is now true |
+| `focus-lost-after-delete` | Focus moves to a neighbouring row after a delete | **killed** by e2e:delete,keyboard: [focus] the row is gone, the page says so, and focus is on the row before it (it was the last) (design review B2) |
 
-`manage-without-admin` and `admin-not-read` were killed by a time-out (the no-permission text never
-came), not by the check of what was sent. A stronger check (judge what was sent whatever the page
-shows, and try a create when New key… is offered) is written but not yet run: the machine lock was held
-by another builder's mutation campaign for the rest of this session, and the check is not committed
-until it has run. Follow-up.
+Two mutants survived their first run:
+- **`refused-said-done`**: no check made control refuse an in-place disable with a 4xx. The `failed`
+  section used the gateway's 502, which is the lost-answer path. The mock gained `fail=refused` (a 409),
+  and `failed` now checks that the refusal is said under the row, in control's words, with "Nothing
+  was changed.", the row unchanged, and Try again.
+- **`no-reread-after-failure`**: its check named the `refused` section, whose reread comes from the
+  dialog. The in-place reread is checked by `failed` (a key deleted elsewhere), which kills it.
+
+`secret-escape-closes` first ran without the keydown refusal in its edits, and was killed only by the
+"closed by the browser" check; it now removes all three guards, and `escape-not-refused-at-key`
+removes the keydown refusal alone. Both are killed by "Escape twice". Runs: 2026-12-05, in three
+batches on fresh copies outside the tree, each check under the machine lock with its own vitest cache.
 
 ### Speed (keys)
 
-Measured here (this shared 4-core machine, Chromium headless shell, 4x CPU slowdown, Fast 4G 165 ms,
-the built app on the mock with 52 keys; `node e2e/measure-keys.cjs [--phone] --runs 20`; one session
-each, 2026-12-04 23:43 and 23:44 UTC; the 1-minute load at every run's start and end is in
-`e2e/measurements/keys-desktop.json` and `keys-phone.json`: 1.03 to 1.19 desktop, 1.13 to 1.33 phone,
-under the 4 cores, so every row is judged). 75th percentile (median, worst), ms:
+Measured here: this shared 4-core machine, Chromium headless shell, 4x CPU slowdown, Fast 4G
+(165 ms), the built app on the mock with 52 keys, `node e2e/measure-keys.cjs [--phone] --runs 20`.
+Round 2 (after both reviews, 2026-12-05) re-measured every row, because the rows, the menu and the
+dialogs all changed. The 1-minute load at each run's start and end is in
+`e2e/measurements/keys-desktop.json` and `keys-phone.json`. It stayed under the 4 cores
+(desktop 1.25 to 1.50; phone 0.86 to 1.20), so every row is judged. Values are the 75th percentile
+(median, worst), in ms:
 
 | Row | Budget | Desktop 1440 | Phone 400, touch | State |
 |---|---|---|---|---|
-| Settings pressed in the navigation -> its page drawn (`settingsShell`) | 100 | 68.6 (64.7, 93.0) | 84.8 (77.0, 114.6) | met |
-| The list's answer arrived -> its first screen of rows drawn (`firstPaint`) | 100 | 87.1 (82.6, 119.5) | 94.5 (85.4, 169.4) | met, with little margin on the phone |
-| The list's answer arrived -> all 52 rows drawn (`listPaint`, the next frame) | context | 147.7 (141.9, 176.8) | 166.4 (151.5, 275.7) | context |
-| Settings pressed -> all rows drawn (`settingsList`: the chunk, one round trip) | context | 677.9 (671.8, 706.6) | 705.9 (690.4, 824.4) | context |
-| Create key pressed -> busy (`createBusy`) | 100 | 34.8 (29.0, 47.8) | 40.3 (39.8, 46.9) | met |
-| Create key pressed -> the secret shown (`createShown`: one round trip) | context | 238.5 (232.2, 248.4) | 249.4 (246.0, 254.0) | context |
-| The create's answer arrived -> the secret drawn (`secretPaint`) | 100 | 32.1 (30.7, 39.6) | 34.1 (32.9, 42.0) | met |
-| Interaction to next paint, worst per run (`inp`) | 200 | 96 (88, 168) | 128 (120, 232) | met |
+| Settings pressed in the navigation -> its page drawn (`settingsShell`) | 100 | 58.8 (55.7, 85.4) | 83.6 (75.2, 107.1) | met |
+| The list's answer arrived -> its first screen of rows drawn (`firstPaint`) | 100 | 82.4 (74.4, 100.7) | 72.7 (66.7, 93.8) | met (desktop with 20 rows; phone with 8, after the fix below) |
+| The list's answer arrived -> all 52 rows drawn (`listPaint`, the next frame) | context | 140.7 (124.7, 177.3) | 162.8 (145.2, 188.5) | context |
+| Settings pressed -> all rows drawn (`settingsList`: the chunk, one round trip) | context | 660.3 (649.5, 696.9) | 703.3 (678.0, 731.9) | context |
+| Create key pressed -> busy (`createBusy`) | 100 | 27.6 (25.4, 43.9) | 39.8 (36.0, 46.3) | met |
+| Create key pressed -> the secret shown (`createShown`: one round trip) | context | 241.2 (233.4, 244.8) | 252.7 (248.0, 260.1) | context |
+| The create's answer arrived -> the secret drawn (`secretPaint`) | 100 | 34.6 (32.1, 44.0) | 40.4 (36.8, 47.9) | met |
+| Interaction to next paint, worst per run (`inp`) | 200 | 88 (88, 112) | 136 (128, 232) | met |
 
-**Tuning, including what did not help enough.** The first build drew every row's menu, hidden, and set
-the clock in an effect (a second render): 52 rows painted 124 to 126 ms after their answer (desktop,
-two runs). Writing a menu only while it is open, and taking the clock from the answer's time, gave 97
-to 111 ms (three runs). The rows reach the document about 35 to 45 ms after the answer; the rest is
-style, layout and paint of a folding table of 52 rows. So the first 20 rows (more than a 900 px window
-holds under the page's other sections) are drawn in the answer's first frame and the rest in the next,
-the caption counting the rows drawn ("20 of 52 keys" for that one frame). That is the build measured
-above. No before: the view is new.
+**Tuning, including what did not help enough.**
+- **Round 1.** The first build drew every row's menu, hidden, and set the clock in an effect (a second
+  render): 52 rows painted 124 to 126 ms after their answer (desktop, two runs). Writing a menu only
+  while it is open, and taking the clock from the answer's time, gave 97 to 111 ms (three runs). The
+  first 20 rows were then drawn in the answer's first frame and the rest in the next.
+- **Round 2, first measurement.** The rows now carry scopes in words, last data use, the note rows,
+  and a popover menu. Desktop met every budget (above). On the phone, `firstPaint` was **not met**:
+  104.7 (85.9, 141.2) at the 75th percentile, against 94.5 in round 1. The first eleven runs had loads
+  of 0.89 to 0.96, so the machine was not the cause. The other phone rows met their budgets:
+  `settingsShell` 82.2, `createBusy` 40.2, `secretPaint` 41.8, `inp` 136 (that run is kept in the
+  scratch record, not in the tree).
+- **Round 2, the fix.** Twenty folded rows (each about 170 px tall at 400 px) are four screens, not
+  one. The first frame now holds 8 rows when the window is narrower than 1200 px, where the table
+  folds, and 20 otherwise. The desktop rows are unchanged by this, and were not measured again. The
+  first measurement after the fix still read 159.7 ms: `measure-keys.cjs` marked the first screen at 20
+  rows, so on the phone it waited for the second frame. The script now waits for the app's own count
+  (8 under 1200 px). The phone column above is the run after both changes; every row is met.
 
 ### The serving fingerprint
 
@@ -410,14 +500,18 @@ are unchanged (D83 was built so that the gateway would not change), so that evid
 ### Mock and real: the key routes
 
 `e2e/contract.cjs`, `keyCases`: the owner key and a read-only key on each side (the stack's own keys
-differ from the mock's, so a list is compared by its shape and by the owner key's row); 36 requests:
+differ from the mock's, so a list is compared by its shape and by the owner key's row); 41 requests:
 the list, a page of one, `limit=0`, a cursor never issued, a key without admin (403), no key (401), a
 tenant in the query and in the body (400), PUT (405), a key nobody has (404); create, and create
 refused for a taken name, an unknown scope, no scopes, no name, 81 characters, a reserved name, an
 expiry in the past, an unknown kind, an unknown field, a form body (415), broken JSON, a key without
 admin; one key, disable, enable, rotate with an overlap under 60 s, over 7 days, of 1 h and none;
+rotate the last admin key with no overlap and with 3599 s, make an admin key that expires in 30
+minutes and rotate the last admin key again with 60 s (all 409: it does not count, D84), delete it;
 disable and delete of the last admin key (409); delete with the name mistyped and with none (422);
-delete; the deleted key (404). Statuses, `Content-Type`, `WWW-Authenticate`, `Allow`, `Retry-After`,
+delete; the deleted key (404). Rotating an expired key (409 `key-expired`) is not among them: control
+refuses an expiry under 5 minutes, so the real stack cannot have one in a contract run; control's own
+test sets one in SQL, and the mock's is checked by e2e `rotate`. Statuses, `Content-Type`, `WWW-Authenticate`, `Allow`, `Retry-After`,
 `Cache-Control` and the bodies, whole for problems and for key views but for what each side mints (ids,
 the public part, the secret, times), are equal on all 36. Found on the way: the owner key's
 `createdBy` (the mock's own keys were made "by viz"; bootstrap's owner key is made by the first admin
@@ -427,8 +521,13 @@ control since D75, which failed twelve dashboards cases); both fixed in the mock
 ### Known risks (keys)
 
 - An admin key lives in a browser tab (`sessionStorage`, the tab's life, D79). The owner key (D83)
-  can read metrics and manage keys; the list's "only key" sentence asks for narrower keys, and the
-  owner key can then be kept offline.
+  can read metrics and manage keys. The daily-key offer makes a narrower key and switches the tab to
+  it, so the owner key can then be kept offline; nothing makes anyone do so.
+- A secret left on screen can still be lost by closing the browser after its question is answered, or
+  by the browser being killed. The row then says its secret was not confirmed saved (in that tab only:
+  the mark is the tab's `sessionStorage`); rotate or delete the key.
+- A tenant whose admin keys nobody holds has no way back from the app or control (D84 makes that
+  harder to reach; `deploy/README.md`, "Known risks").
 - The secret is in the page's memory while its dialog is open, and in the clipboard if copied; the
   page cannot clear a clipboard.
 - Revocation reaches edge within about a minute (control/README.md, "How long a revoked key keeps

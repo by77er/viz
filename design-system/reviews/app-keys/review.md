@@ -230,3 +230,39 @@ Read `PR.md` after the findings were written. Nothing above was changed by it. F
 - The caption counts rows drawn ("20 of 52 keys" for one frame), so m2 is only about the lead
   repeating the total.
 - Speed was not judged in this review.
+
+## Dispositions (author, 2026-12-05)
+
+Written by the author after the review. Every image in this directory was re-taken for the
+re-review by `app/e2e/keys-shots.cjs`, the same way for every image: the mock reset, its clock
+and the page's clock fixed at 2026-12-04 15:00 UTC, ids and secrets from one fixed sequence,
+time zone UTC. `PR.md` lists the images and the state each shows. Image numbers below are the new
+ones.
+
+| Finding | Disposition | Image, test |
+|---|---|---|
+| B1 ("Last used: Never") | **Fixed.** The column is "Last data use". It shows an age where the data path reports one and "Not reported" where it does not, never "Never". The caption says once where it comes from and that use of this page and the control API is not reported. The mock's expired key was last used before it expired. | `01-list-*`; e2e `list` "[used]"; mutant `used-never` |
+| B2 (focus lost after Disable, Enable and Delete) | **Fixed.** After Disable or Enable, focus goes to the undo in the note under the row. After a delete it goes to the next row's "Actions…" (the previous row's for the last; New key… for none). After a dialog, it goes back to the row's "Actions…". | `11-disabled-done-*`, `18-deleted-*`; e2e `keyboard`, `delete`; mutants `focus-lost-after-toggle`, `focus-lost-after-delete` |
+| B3 (row menu inside the scroll box) | **Fixed.** The menu is a popover in the top layer, placed under its button with its right edge on the button's, flipped above when there is no room below, and moved on scroll and resize. The last-admin note wraps whole. With a coarse pointer at 639 px or narrower, it is the system's sheet, left-aligned and naming its key (m3). | `04-last-admin-*`, `05-last-row-menu-*`, `03-row-menu-*-400`; e2e `menus` |
+| B4 (32 px hit areas at 400 px) | **Fixed.** In a folded row the actions cell takes the whole line, at the control's touch height. e2e `touch` now scrolls each row's "Actions…", "New key…" and the text form to the middle of the screen in turn before measuring, as the review did. Each create-dialog control is scrolled clear of the sticky action bar first. | e2e `touch` |
+| M1 (scope identifiers) | **Fixed.** "Can" says what the key can do in words ("Read metrics, Send data"). Who holds the key ("(an agent)") is in the name cell. The text form keeps the identifiers. | `01-list-*`, `02-text-form-*` |
+| M2 (Back loses the secret) | **Fixed.** While a secret is on screen, the router refuses navigation and the dialog says why, with focus on the tick. A reload or tab close is asked about first. If left anyway, the row says "Its secret was not confirmed saved" (the tab keeps the key's id, never the secret). Escape is refused at the key, and a close the browser makes without a key is undone. | `09-secret-leave-*`, `10-unsaved-row-*`; e2e `escape`/`leave` |
+| M3 (Rotate defaults to "end it now") | **Fixed (D84).** Every rotation defaults to a day of overlap. "No: end it now" is offered only for keys that are neither the last admin key nor this tab's, and when chosen the button reads "Rotate and end the old secret", in red. | `12-rotate-*`, `13-rotate-end-now-*`, `14-rotate-last-admin-*`; mutant `default-end-now` |
+| M4 (delete confirmation lacks facts) | **Fixed.** The dialog says, above the name to type, what the key can do in words, its last data use, and that this tab is signed in with it when it is. Disable has no confirmation; it is undone in place (M8). | `17-delete-*` |
+| M5 (failure reported far from the row) | **Fixed.** A failed or unanswered row action is said in a note directly under the row, which is a full row when folded, with focus on its "Try again". It is written from the reader's side ("The keys service did not answer."). A lost answer is never "Nothing was changed": the list is read again and the note says what it shows. | `20-write-failed-*`, `21-write-lost-*`; e2e `failed`, `lost`; mutants `refused-said-done`, `lost-said-unchanged` |
+| M6 (no Cancel, no stop) | **Fixed.** Cancel appears from 2 s, and asking stops at 60 s. Either way the region says it stopped, that nothing was changed, and offers "Ask again". | `25-waiting-*`, `26-stopped-*`; e2e `waiting` |
+| M7 (list contradicts the refusal) | **Fixed.** Any refusal or failure reads the list again before it is shown, so the row behind the dialog agrees with it. | `19-refused-last-admin-*`; e2e `refused`; mutant `no-reread-after-failure` |
+| M8 (no done state; success states not imaged) | **Fixed, with one difference.** Disable and Enable end in a `vz-done` note: what is now true, by this tab, when, with the opposite action as its undo, focused. A rotation and a delete say what was done too. The difference: the note sits in a row of its own directly under the key's row, not in place of the button, because the button is the row's menu and a done state inside a menu would close with it. Imaged: disabled, rotated, deleted, lost-but-done. | `11-`, `16-`, `18-`, `21-*` |
+| M9 (review input disagrees with itself) | **Fixed.** Fixed clock, fixed ids and secrets, and seeds whose ids follow from their names, so every image of a state shows the same keys. An expired key's last use precedes its expiry. `PR.md` is rewritten against these images. | all images |
+| m1 (two sections with close names) | **Fixed.** The first section is "This tab's key". | `01-list-*` |
+| m2 (count said twice; "1 of 1 keys") | **Fixed.** The count is in the caption only, and one key is "1 key". | `01-list-*`, `24-empty-*`; e2e `list`, `empty` |
+| m3 (sheet right-aligned and unnamed) | **Fixed.** The sheet is left-aligned and names its key. | `03-row-menu-*-400`; e2e `touch` |
+| m4 ("Discard this key") | **Fixed.** It is "Delete this key", in red. A lost answer to it is read again like any other delete. | `08-secret-*` |
+| m5 (rotated secret image shows a state the view lacks) | **Fixed by re-imaging.** Done is disabled until the tick. | `15-rotated-secret-*` |
+| m6 (no-admin button) | **Fixed.** "Sign out and use an admin key", at normal size. | `22-no-admin-*` |
+| m7 (text form says "by owner") | **Fixed.** The text form is given the same "this tab" test as the table. | `02-text-form-*` |
+| m8 (marks reused for disabled and expired) | **Recorded.** The design system README (Status marks) records the reuse and says when a mark for "ended" will be added. | `design-system/project/README.md` |
+| m9 (folded pairs run together) | **Fixed.** Labelled cells in a folded row have space after each pair. | `01-list-*-400` |
+| m10 (Create key below the fold) | **Fixed.** The dialog's action row is sticky at its bottom. | `06-create-*-1440` |
+
+Speed rows touched by this change were measured again (`app/README.md`, "Speed (keys)").

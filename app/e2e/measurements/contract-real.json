@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-04T23:34:46.042Z",
+  "when": "2026-12-05T04:22:34.968Z",
   "real": "real/stack.mjs (wrangler dev --local: deploy/gateway, stack, query, control)",
   "cases": [
     {
@@ -122,7 +122,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "4784",
         "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "21",
+        "x-viz-engine-ms": "24",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "1",
@@ -174,7 +174,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "4784",
         "x-viz-cache-hits": "1",
-        "x-viz-engine-ms": "1",
+        "x-viz-engine-ms": "0",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "1",
@@ -226,7 +226,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "4784",
         "x-viz-cache-hits": "1",
-        "x-viz-engine-ms": "2",
+        "x-viz-engine-ms": "3",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "1",
@@ -538,7 +538,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "0",
         "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "10",
+        "x-viz-engine-ms": "11",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "0",
@@ -590,7 +590,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "0",
         "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "7",
+        "x-viz-engine-ms": "9",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "0",
@@ -641,8 +641,8 @@
         "content-type": "application/json",
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "1331315",
-        "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "66",
+        "x-viz-cache-hits": "1",
+        "x-viz-engine-ms": "74",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
@@ -653,10 +653,10 @@
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
         "x-viz-leaves-used": "2",
-        "x-viz-ledger-version": "3",
+        "x-viz-ledger-version": "2",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
-        "x-viz-r2-gets": "2",
+        "x-viz-r2-gets": "1",
         "x-viz-reader-calls": "0",
         "x-viz-route": "query",
         "x-viz-rows-decoded": "0",
@@ -849,22 +849,22 @@
         "content-type": "application/json",
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "606315",
-        "x-viz-cache-hits": "1",
+        "x-viz-cache-hits": "0",
         "x-viz-engine-ms": "1",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "2",
+        "x-viz-leaf-calls": "3",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
-        "x-viz-leaves-used": "2",
+        "x-viz-leaves-used": "3",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
-        "x-viz-r2-gets": "2",
+        "x-viz-r2-gets": "3",
         "x-viz-reader-calls": "0",
         "x-viz-route": "query",
         "x-viz-rows-decoded": "0",
@@ -902,7 +902,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "606315",
         "x-viz-cache-hits": "3",
-        "x-viz-engine-ms": "1",
+        "x-viz-engine-ms": "2",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
@@ -959,12 +959,12 @@
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "3",
+        "x-viz-leaf-calls": "2",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
-        "x-viz-leaves-used": "3",
+        "x-viz-leaves-used": "2",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
@@ -1006,7 +1006,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "606315",
         "x-viz-cache-hits": "3",
-        "x-viz-engine-ms": "2",
+        "x-viz-engine-ms": "1",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
@@ -1167,12 +1167,12 @@
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "2",
+        "x-viz-leaf-calls": "3",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
-        "x-viz-leaves-used": "2",
+        "x-viz-leaves-used": "3",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
@@ -1266,17 +1266,17 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "606315",
         "x-viz-cache-hits": "3",
-        "x-viz-engine-ms": "3",
+        "x-viz-engine-ms": "4",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "3",
+        "x-viz-leaf-calls": "2",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
-        "x-viz-leaves-used": "3",
+        "x-viz-leaves-used": "2",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
@@ -1318,7 +1318,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "0",
         "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "1",
+        "x-viz-engine-ms": "4",
         "x-viz-execution": "single",
         "x-viz-files-listed": "0",
         "x-viz-files-read": "0",
@@ -1526,7 +1526,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "0",
         "x-viz-cache-hits": "0",
-        "x-viz-engine-ms": "1",
+        "x-viz-engine-ms": "0",
         "x-viz-execution": "single",
         "x-viz-files-listed": "0",
         "x-viz-files-read": "0",
@@ -1635,12 +1635,12 @@
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "3",
+        "x-viz-leaf-calls": "2",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
         "x-viz-leaf-rounds": "1",
-        "x-viz-leaves-used": "3",
+        "x-viz-leaves-used": "2",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
         "x-viz-pruning": "fragments",
@@ -2259,11 +2259,11 @@
         "x-viz-files-listed": "2",
         "x-viz-files-read": "0",
         "x-viz-files-skipped": "0",
-        "x-viz-leaf-calls": "0",
+        "x-viz-leaf-calls": "1",
         "x-viz-leaf-max-samples": "0",
         "x-viz-leaf-peak-wasm-bytes": "0",
         "x-viz-leaf-reruns": "0",
-        "x-viz-leaf-rounds": "0",
+        "x-viz-leaf-rounds": "1",
         "x-viz-leaves-used": "0",
         "x-viz-ledger-version": "3",
         "x-viz-plan-attempts": "1",
@@ -2306,7 +2306,7 @@
         "vary": "Origin, Accept-Encoding",
         "x-viz-bytes-read": "606315",
         "x-viz-cache-hits": "3",
-        "x-viz-engine-ms": "2",
+        "x-viz-engine-ms": "3",
         "x-viz-execution": "single",
         "x-viz-files-listed": "2",
         "x-viz-files-read": "2",
@@ -2548,7 +2548,7 @@
         "x-viz-tail-mode": "",
         "x-viz-wasm-memory-bytes": "18677760"
       },
-      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1796427255.424,\"1\"]}}"
+      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1796444525.004,\"1\"]}}"
     },
     {
       "name": "no key",
@@ -2782,7 +2782,7 @@
         "x-viz-tail-mode": "",
         "x-viz-wasm-memory-bytes": "18677760"
       },
-      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1796427255.496,\"1\"]}}"
+      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1796444525.065,\"1\"]}}"
     },
     {
       "name": "dashboards: the list",
@@ -2801,7 +2801,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.… (2256 bytes)"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.… (2256 bytes)"
     },
     {
       "name": "dashboards: search by name",
@@ -2820,7 +2820,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
     },
     {
       "name": "dashboards: search by owner",
@@ -2839,7 +2839,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
     },
     {
       "name": "dashboards: search by a word of the intent",
@@ -2858,7 +2858,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
     },
     {
       "name": "dashboards: search that matches nothing",
@@ -2896,7 +2896,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.122Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.122Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":3,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.629Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.629Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":3,\"next\":null}"
     },
     {
       "name": "dashboards: part of a tag is not the tag",
@@ -2934,7 +2934,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.122Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.122Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":2,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.629Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.629Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":2,\"next\":null}"
     },
     {
       "name": "dashboards: search and tag",
@@ -2953,7 +2953,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":1,\"next\":null}"
     },
     {
       "name": "dashboards: the first page of two",
@@ -2972,7 +2972,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":4,\"next\":\"WyJwb2RfY2FwYWNpdHkiXQ\"}"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null}],\"total\":4,\"next\":\"WyJwb2RfY2FwYWNpdHkiXQ\"}"
     },
     {
       "name": "dashboards: the limit the app asks with",
@@ -2991,7 +2991,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.… (2256 bytes)"
+      "body": "{\"items\":[{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.… (2256 bytes)"
     },
     {
       "name": "dashboards: a limit of 0",
@@ -3084,7 +3084,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"time\":{\"from\":\"now-1h\",\"to\":\"now\"},\"variables\":{\"service\":{\"kind\":\"query\",\"label\":\"Service\",\"query\":{\"lang\":\"promql\",\"expr\":\"label_values(http_requests_total, service)\"},\"default\":\"checkout\"},\"status\":{\"kind\":\"enum\",\"label\":\"Status\",\"values\":[\"200\",\"400\",\"500\"],\"includeAll\":true,\"default\":\"*\"}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\",status=~\\\"$status\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"$service\\\",status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"$service\\\",status=~… (3149 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"time\":{\"from\":\"now-1h\",\"to\":\"now\"},\"variables\":{\"service\":{\"kind\":\"query\",\"label\":\"Service\",\"query\":{\"lang\":\"promql\",\"expr\":\"label_values(http_requests_total, service)\"},\"default\":\"checkout\"},\"status\":{\"kind\":\"enum\",\"label\":\"Status\",\"values\":[\"200\",\"400\",\"500\"],\"includeAll\":true,\"default\":\"*\"}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\",status=~\\\"$status\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"$service\\\",status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"$service\\\",status=~… (3149 bytes)"
     },
     {
       "name": "dashboard: twelve panels",
@@ -3104,7 +3104,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.122Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.122Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"services_overview\",\"title\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"]},\"time\":{\"from\":\"now-3h\",\"to\":\"now\"},\"queries\":{\"req_total\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total[$__rate]))\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total[$__rate]))\"},\"p95_all\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[$__rate])))\"},\"pods_up\":{\"lang\":\"promql\",\"expr\":\"sum(up)\"},\"req_by_service\":{\"lang\":\"promql\",\"expr\":\"sum by (service) (rate(http_requests_total[$__rate]))\",\"legend\":\"{{service}}\"},\"err_by_service\":{\"lang\":\"promql\",\"expr\":\"sum by (service) (rate(http_requests_total{status=\\\"500\\\"}[$__rate]))\",\"legend\":\"{{service}}\"},\"p95_by_service\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[$__rate])))\",\"legend\":\"{{service}}\"},\"req_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (service, route, status) (rate(http_requests_total[$__rate]))\",\"legend\":\"{{service}} {{route}} {{status}}\"},\"cpu_by_pod\":{\"lang\":\"promql\",\"expr\":\"pod_cpu_usage_core… (5652 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"services_overview\",\"name\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"],\"owner\":\"platform\",\"panels\":12,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.629Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.629Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"3c5be9d2eb7e57b49fb54833f2de6016\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"services_overview\",\"title\":\"Services overview\",\"intent\":\"On-call view of the four API services. Answers: is anything unhealthy, and is it traffic, errors, latency or a pod?\",\"tags\":[\"on-call\",\"services\"]},\"time\":{\"from\":\"now-3h\",\"to\":\"now\"},\"queries\":{\"req_total\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total[$__rate]))\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total[$__rate]))\"},\"p95_all\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[$__rate])))\"},\"pods_up\":{\"lang\":\"promql\",\"expr\":\"sum(up)\"},\"req_by_service\":{\"lang\":\"promql\",\"expr\":\"sum by (service) (rate(http_requests_total[$__rate]))\",\"legend\":\"{{service}}\"},\"err_by_service\":{\"lang\":\"promql\",\"expr\":\"sum by (service) (rate(http_requests_total{status=\\\"500\\\"}[$__rate]))\",\"legend\":\"{{service}}\"},\"p95_by_service\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[$__rate])))\",\"legend\":\"{{service}}\"},\"req_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (service, route, status) (rate(http_requests_total[$__rate]))\",\"legend\":\"{{service}} {{route}} {{status}}\"},\"cpu_by_pod\":{\"lang\":\"promql\",\"expr\":\"pod_cpu_usage_core… (5652 bytes)"
     },
     {
       "name": "dashboard: a fragment used twice",
@@ -3124,7 +3124,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"checkout_path\",\"title\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"]},\"time\":{\"from\":\"now-3h\",\"to\":\"now\"},\"panels\":{},\"layout\":{\"kind\":\"rows\",\"rows\":[{\"title\":\"checkout\",\"items\":[{\"fragment\":\"service_pair\",\"as\":\"checkout\",\"with\":{\"service\":\"checkout\"}}]},{\"title\":\"orders\",\"items\":[{\"fragment\":\"service_pair\",\"as\":\"orders\",\"with\":{\"service\":\"orders\"}}]}]},\"fragments\":{\"service_pair\":{\"description\":\"Request rate and p95 latency of one service.\",\"params\":{\"service\":{\"description\":\"The service label.\"}},\"queries\":{\"rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"}},\"panels\":{\"rate\":{\"kind\":\"timeseries\",\"title\":\"Requests by route\",\"description\":\"Throughput per route of this service.\",\"unit\":\"req/s\",\"queries\":[\"rate\"]},\"latency\":{\"kind\":\"timeseries\",\"title\":\"p95 latency\",\"description\":\"95th percentile of request duration of this service.\",\"unit\":\"s\",\"queries\":[\"p95\"]}},\"layout\":{\"kind\":\"rows\",\"rows\":[{\"items\":[\"rat… (2020 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"checkout_path\",\"title\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"]},\"time\":{\"from\":\"now-3h\",\"to\":\"now\"},\"panels\":{},\"layout\":{\"kind\":\"rows\",\"rows\":[{\"title\":\"checkout\",\"items\":[{\"fragment\":\"service_pair\",\"as\":\"checkout\",\"with\":{\"service\":\"checkout\"}}]},{\"title\":\"orders\",\"items\":[{\"fragment\":\"service_pair\",\"as\":\"orders\",\"with\":{\"service\":\"orders\"}}]}]},\"fragments\":{\"service_pair\":{\"description\":\"Request rate and p95 latency of one service.\",\"params\":{\"service\":{\"description\":\"The service label.\"}},\"queries\":{\"rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"}},\"panels\":{\"rate\":{\"kind\":\"timeseries\",\"title\":\"Requests by route\",\"description\":\"Throughput per route of this service.\",\"unit\":\"req/s\",\"queries\":[\"rate\"]},\"latency\":{\"kind\":\"timeseries\",\"title\":\"p95 latency\",\"description\":\"95th percentile of request duration of this service.\",\"unit\":\"s\",\"queries\":[\"p95\"]}},\"layout\":{\"kind\":\"rows\",\"rows\":[{\"items\":[\"rat… (2020 bytes)"
     },
     {
       "name": "dashboard: its outline",
@@ -3144,7 +3144,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.168Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.168Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"current\":true,\"view\":\"outline\",\"outline\":{\"metadata\":{\"id\":\"pod_capacity\",\"title\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"]},\"time\":{\"from\":\"now-6h\",\"to\":\"now\"},\"variables\":[],\"panels\":[{\"id\":\"cpu\",\"kind\":\"timeseries\",\"title\":\"CPU by pod\",\"unit\":\"cores\",\"queries\":[\"cpu\"]},{\"id\":\"durations\",\"kind\":\"heatmap\",\"title\":\"Request duration distribution\",\"unit\":\"s\",\"queries\":[\"buckets\"]},{\"id\":\"memory\",\"kind\":\"stat\",\"title\":\"Memory in use\",\"unit\":\"bytes\",\"queries\":[\"mem_total\"]},{\"id\":\"sample\",\"kind\":\"timeseries\",\"title\":\"CPU of three sampled pods\",\"unit\":\"cores\",\"queries\":[\"sampled\"]},{\"id\":\"notes\",\"kind\":\"text\",\"title\":\"How to read this\",\"unit\":null,\"queries\":[]},{\"id\":\"restarts\",\"kind\":\"timeseries\",\"title\":\"Restarts by pod\",\"unit\":\"ops/s\",\"queries\":[\"restarts\"]}],\"fragments\":[]}}"
+      "body": "{\"dashboard\":{\"id\":\"pod_capacity\",\"name\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"],\"owner\":\"platform\",\"panels\":6,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.692Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.692Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"48e32c11c2b1b6521bc3e5db0812e97c\",\"current\":true,\"view\":\"outline\",\"outline\":{\"metadata\":{\"id\":\"pod_capacity\",\"title\":\"Pod capacity\",\"intent\":\"Capacity review. Answers: which pods are close to their limits, and how request durations are distributed.\",\"tags\":[\"capacity\",\"platform\"]},\"time\":{\"from\":\"now-6h\",\"to\":\"now\"},\"variables\":[],\"panels\":[{\"id\":\"cpu\",\"kind\":\"timeseries\",\"title\":\"CPU by pod\",\"unit\":\"cores\",\"queries\":[\"cpu\"]},{\"id\":\"durations\",\"kind\":\"heatmap\",\"title\":\"Request duration distribution\",\"unit\":\"s\",\"queries\":[\"buckets\"]},{\"id\":\"memory\",\"kind\":\"stat\",\"title\":\"Memory in use\",\"unit\":\"bytes\",\"queries\":[\"mem_total\"]},{\"id\":\"sample\",\"kind\":\"timeseries\",\"title\":\"CPU of three sampled pods\",\"unit\":\"cores\",\"queries\":[\"sampled\"]},{\"id\":\"notes\",\"kind\":\"text\",\"title\":\"How to read this\",\"unit\":null,\"queries\":[]},{\"id\":\"restarts\",\"kind\":\"timeseries\",\"title\":\"Restarts by pod\",\"unit\":\"ops/s\",\"queries\":[\"restarts\"]}],\"fragments\":[]}}"
     },
     {
       "name": "dashboard: resolved with defaults",
@@ -3164,7 +3164,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"checkout\"],\"all\":false},\"status\":{\"values\":[],\"all\":true}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"checkout\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"checkout\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"checkout\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"checkout\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/by_status\",\"legend\":\"{{status}}\"}… (3407 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"checkout\"],\"all\":false},\"status\":{\"values\":[],\"all\":true}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"checkout\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"checkout\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"checkout\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"checkout\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/by_status\",\"legend\":\"{{status}}\"}… (3407 bytes)"
     },
     {
       "name": "dashboard: resolved with a variable",
@@ -3184,7 +3184,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"orders\"],\"all\":false},\"status\":{\"values\":[\"500\"],\"all\":false}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"orders\\\",status=~\\\"500\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"orders\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"orders\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"orders\\\",status=~\\\"500\\\"}[5m]))\",\"source\":\"/queries/by_status\",\"legend\":\"{{status}}\"},\"cpu\"… (3399 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"orders\"],\"all\":false},\"status\":{\"values\":[\"500\"],\"all\":false}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"orders\\\",status=~\\\"500\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"orders\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"orders\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"orders\\\",status=~\\\"500\\\"}[5m]))\",\"source\":\"/queries/by_status\",\"legend\":\"{{status}}\"},\"cpu\"… (3399 bytes)"
     },
     {
       "name": "dashboard: resolved with a value that must be escaped",
@@ -3204,7 +3204,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"x\\\"} or up{a=\\\"\"],\"all\":false},\"status\":{\"values\":[],\"all\":true}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",st… (3491 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"variables\":{\"service\":{\"values\":[\"x\\\"} or up{a=\\\"\"],\"all\":false},\"status\":{\"values\":[],\"all\":true}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",status=~\\\".*\\\"}[5m]))\",\"source\":\"/queries/rate_by_route\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",status=\\\"500\\\"}[5m])) / sum(rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m]))\",\"source\":\"/queries/err_ratio\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m])))\",\"source\":\"/queries/p50\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\"}[5m])))\",\"source\":\"/queries/p95\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"x\\\\\\\"} or up{a=\\\\\\\"\\\",st… (3491 bytes)"
     },
     {
       "name": "dashboard: resolved, fragments expanded",
@@ -3224,7 +3224,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.184Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.184Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"checkout_path\",\"title\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"]},\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"variables\":{},\"queries\":{\"checkout.rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"checkout\\\"}[5m]))\",\"source\":\"/fragments/service_pair/queries/rate\",\"legend\":\"{{route}}\"},\"checkout.p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/fragments/service_pair/queries/p95\",\"legend\":\"p95\"},\"orders.rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"orders\\\"}[5m]))\",\"source\":\"/fragments/service_pair/queries/rate\",\"legend\":\"{{route}}\"},\"orders.p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/fragments/service_pair/queries/p95\",\"legend\":\"p95\"}},\"panels\":{\"checkout.rate\":{\"kind\":\"timeseries\",\"title\":\"Requests by route\",\"description\":\"Throughput per route of this service.\",\"unit\":\"req/s\",\"queries\":[\"checkout.rate\"],\"source\":\"/fragments/service_pair/panels/rate\",\"instance\":… (3180 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"checkout_path\",\"name\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"],\"owner\":null,\"panels\":4,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.710Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.710Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"current\":true,\"view\":\"resolved\",\"resolved\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"checkout_path\",\"title\":\"Checkout path\",\"intent\":\"The two services a purchase passes through. Answers: when checkout is slow, is it checkout itself or orders behind it?\",\"tags\":[\"checkout\",\"on-call\"]},\"revision\":\"87ed8106b3ec08575e3197784ec3fbae\",\"variables\":{},\"queries\":{\"checkout.rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"checkout\\\"}[5m]))\",\"source\":\"/fragments/service_pair/queries/rate\",\"legend\":\"{{route}}\"},\"checkout.p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"checkout\\\"}[5m])))\",\"source\":\"/fragments/service_pair/queries/p95\",\"legend\":\"p95\"},\"orders.rate\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"orders\\\"}[5m]))\",\"source\":\"/fragments/service_pair/queries/rate\",\"legend\":\"{{route}}\"},\"orders.p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"orders\\\"}[5m])))\",\"source\":\"/fragments/service_pair/queries/p95\",\"legend\":\"p95\"}},\"panels\":{\"checkout.rate\":{\"kind\":\"timeseries\",\"title\":\"Requests by route\",\"description\":\"Throughput per route of this service.\",\"unit\":\"req/s\",\"queries\":[\"checkout.rate\"],\"source\":\"/fragments/service_pair/panels/rate\",\"instance\":… (3180 bytes)"
     },
     {
       "name": "dashboard: a view it does not have",
@@ -3262,7 +3262,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-04T23:34:13.153Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-04T23:34:13.153Z\",\"lastChangedBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"time\":{\"from\":\"now-1h\",\"to\":\"now\"},\"variables\":{\"service\":{\"kind\":\"query\",\"label\":\"Service\",\"query\":{\"lang\":\"promql\",\"expr\":\"label_values(http_requests_total, service)\"},\"default\":\"checkout\"},\"status\":{\"kind\":\"enum\",\"label\":\"Status\",\"values\":[\"200\",\"400\",\"500\"],\"includeAll\":true,\"default\":\"*\"}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\",status=~\\\"$status\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"$service\\\",status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"$service\\\",status=~… (3149 bytes)"
+      "body": "{\"dashboard\":{\"id\":\"service_red\",\"name\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"],\"owner\":\"payments\",\"panels\":5,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"number\":1,\"createdAt\":\"2026-12-05T04:22:02.672Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"lastChangedAt\":\"2026-12-05T04:22:02.672Z\",\"lastChangedBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"state\":null},\"number\":1,\"revision\":\"bc3d92c538ea2ce90ef76ecd72e3849e\",\"current\":true,\"view\":\"spec\",\"spec\":{\"apiVersion\":\"viz.dashboard/v1\",\"metadata\":{\"id\":\"service_red\",\"title\":\"Service: rate, errors, duration\",\"intent\":\"One service at a time. Answers: is this service healthy, and which route or status is the cause when it is not?\",\"tags\":[\"on-call\",\"red\"]},\"time\":{\"from\":\"now-1h\",\"to\":\"now\"},\"variables\":{\"service\":{\"kind\":\"query\",\"label\":\"Service\",\"query\":{\"lang\":\"promql\",\"expr\":\"label_values(http_requests_total, service)\"},\"default\":\"checkout\"},\"status\":{\"kind\":\"enum\",\"label\":\"Status\",\"values\":[\"200\",\"400\",\"500\"],\"includeAll\":true,\"default\":\"*\"}},\"queries\":{\"rate_by_route\":{\"lang\":\"promql\",\"expr\":\"sum by (route) (rate(http_requests_total{service=\\\"$service\\\",status=~\\\"$status\\\"}[$__rate]))\",\"legend\":\"{{route}}\"},\"err_ratio\":{\"lang\":\"promql\",\"expr\":\"sum(rate(http_requests_total{service=\\\"$service\\\",status=\\\"500\\\"}[$__rate])) / sum(rate(http_requests_total{service=\\\"$service\\\"}[$__rate]))\"},\"p50\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p50\"},\"p95\":{\"lang\":\"promql\",\"expr\":\"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\\\"$service\\\"}[$__rate])))\",\"legend\":\"p95\"},\"by_status\":{\"lang\":\"promql\",\"expr\":\"sum by (status) (rate(http_requests_total{service=\\\"$service\\\",status=~… (3149 bytes)"
     },
     {
       "name": "dashboard: a revision it does not have",
@@ -3428,7 +3428,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"k_yn8lT20plT9YSbV3Cu5UH4\",\"name\":\"owner\",\"kind\":\"key\",\"scopes\":[\"admin\",\"read\",\"dashboards:read\",\"monitors:read\",\"monitors:ack\"],\"prefix\":\"viz_phAmUQli5Rf1Q9Qy\",\"createdAt\":\"2026-12-04T23:34:08.107Z\",\"createdBy\":{\"subject\":\"key:k_R2GrU0ZLaiWERFmphBcYAj\",\"kind\":\"key\",\"name\":\"first admin key\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_Jj8p5prqFCBflNEBvgN9Va\",\"name\":\"app-read\",\"kind\":\"key\",\"scopes\":[\"read\"],\"prefix\":\"viz_PlBv5PnuS9g4Ma26\",\"createdAt\":\"2026-12-04T23:34:08.162Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_7zJa53XBSUBubOF0MCHmqv\",\"name\":\"app-write\",\"kind\":\"key\",\"scopes\":[\"write\"],\"prefix\":\"viz_BDO6Hr0IsE7EuwY0\",\"createdAt\":\"2026-12-04T23:34:08.182Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_HG2Ec9VHhy7enejeNqSWGV\",\"name\":\"app-dash\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_tLHrZtO9hy37KnCy\",\"createdAt\":\"2026-12-04T23:34:08.202Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}],\"next\":null,\"usage\":{\"source\":\"Tenant.recordUsage\",\"resolution\":\"1h\"}}"
+      "body": "{\"items\":[{\"id\":\"k_fASxroYNv1A9GL5duKZMvV\",\"name\":\"owner\",\"kind\":\"key\",\"scopes\":[\"admin\",\"read\",\"dashboards:read\",\"monitors:read\",\"monitors:ack\"],\"prefix\":\"viz_VhZZ2rOR6uVbjehK\",\"createdAt\":\"2026-12-05T04:21:58.226Z\",\"createdBy\":{\"subject\":\"key:k_BThu5p01Ff6Iyvw8Q3PJyI\",\"kind\":\"key\",\"name\":\"first admin key\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_a3KLbtfIB7uCxzB5BCugQX\",\"name\":\"app-read\",\"kind\":\"key\",\"scopes\":[\"read\"],\"prefix\":\"viz_3YoooBhmryCR6yUw\",\"createdAt\":\"2026-12-05T04:21:58.276Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_0TpGkosNgHlT0UbJ7zZOHI\",\"name\":\"app-write\",\"kind\":\"key\",\"scopes\":[\"write\"],\"prefix\":\"viz_lpNAwlcDB06kkW0F\",\"createdAt\":\"2026-12-05T04:21:58.293Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},{\"id\":\"k_mSovK4J5rtGgie8BT7TBjv\",\"name\":\"app-dash\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_dXI96IVXpzmBq81i\",\"createdAt\":\"2026-12-05T04:21:58.310Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}],\"next\":null,\"usage\":{\"source\":\"Tenant.recordUsage\",\"resolution\":\"1h\"}}"
     },
     {
       "name": "keys: a page of one, with a cursor",
@@ -3447,7 +3447,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"items\":[{\"id\":\"k_yn8lT20plT9YSbV3Cu5UH4\",\"name\":\"owner\",\"kind\":\"key\",\"scopes\":[\"admin\",\"read\",\"dashboards:read\",\"monitors:read\",\"monitors:ack\"],\"prefix\":\"viz_phAmUQli5Rf1Q9Qy\",\"createdAt\":\"2026-12-04T23:34:08.107Z\",\"createdBy\":{\"subject\":\"key:k_R2GrU0ZLaiWERFmphBcYAj\",\"kind\":\"key\",\"name\":\"first admin key\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}],\"next\":\"WzE3OTY0MjcyNDgxMDcsImtfeW44bFQyMHBsVDlZU2JWM0N1NVVINCJd\",\"usage\":{\"source\":\"Tenant.recordUsage\",\"resolution\":\"1h\"}}"
+      "body": "{\"items\":[{\"id\":\"k_fASxroYNv1A9GL5duKZMvV\",\"name\":\"owner\",\"kind\":\"key\",\"scopes\":[\"admin\",\"read\",\"dashboards:read\",\"monitors:read\",\"monitors:ack\"],\"prefix\":\"viz_VhZZ2rOR6uVbjehK\",\"createdAt\":\"2026-12-05T04:21:58.226Z\",\"createdBy\":{\"subject\":\"key:k_BThu5p01Ff6Iyvw8Q3PJyI\",\"kind\":\"key\",\"name\":\"first admin key\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}],\"next\":\"WzE3OTY0NDQ1MTgyMjYsImtfZkFTeHJvWU52MUE5R0w1ZHVLWk12ViJd\",\"usage\":{\"source\":\"Tenant.recordUsage\",\"resolution\":\"1h\"}}"
     },
     {
       "name": "keys: a limit of 0",
@@ -3583,7 +3583,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c",
+          "name": "contract-e4c45ef5",
           "scopes": [
             "read",
             "dashboards:read"
@@ -3601,7 +3601,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_m5J5nGhUWC0hNm57\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"kv\":\"published\"}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_aKTrNHMBmzPGyWcZ\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"kv\":\"published\"}"
     },
     {
       "name": "keys: create, the name taken",
@@ -3609,7 +3609,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c",
+          "name": "contract-e4c45ef5",
           "scopes": [
             "read"
           ]
@@ -3624,7 +3624,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"type\":\"https://viz.bitcru.sh/problems/name-taken\",\"title\":\"Conflict\",\"status\":409,\"code\":\"name-taken\",\"detail\":\"A key named \\\"contract-cdd73d2c\\\" already exists.\",\"fix\":\"Choose another name, or delete the existing key first.\"}"
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/name-taken\",\"title\":\"Conflict\",\"status\":409,\"code\":\"name-taken\",\"detail\":\"A key named \\\"contract-e4c45ef5\\\" already exists.\",\"fix\":\"Choose another name, or delete the existing key first.\"}"
     },
     {
       "name": "keys: create, a scope that does not exist",
@@ -3632,7 +3632,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": [
             "nope"
           ]
@@ -3655,7 +3655,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": []
         },
         "credential": "admin",
@@ -3744,7 +3744,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": [
             "read"
           ],
@@ -3768,7 +3768,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": [
             "read"
           ],
@@ -3792,7 +3792,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": [
             "read"
           ],
@@ -3816,7 +3816,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-x",
+          "name": "contract-e4c45ef5-x",
           "scopes": [
             "read"
           ],
@@ -3876,7 +3876,7 @@
         "method": "POST",
         "path": "/api/v1/control/keys",
         "body": {
-          "name": "contract-cdd73d2c-y",
+          "name": "contract-e4c45ef5-y",
           "scopes": [
             "read"
           ]
@@ -3910,7 +3910,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_m5J5nGhUWC0hNm57\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_aKTrNHMBmzPGyWcZ\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null}}"
     },
     {
       "name": "keys: disable",
@@ -3929,7 +3929,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_m5J5nGhUWC0hNm57\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":true,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"kv\":\"published\"}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_aKTrNHMBmzPGyWcZ\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":true,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"kv\":\"published\"}"
     },
     {
       "name": "keys: enable",
@@ -3948,7 +3948,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_m5J5nGhUWC0hNm57\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"kv\":\"published\"}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_aKTrNHMBmzPGyWcZ\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"kv\":\"published\"}"
     },
     {
       "name": "keys: rotate, an overlap under 60 s",
@@ -4009,7 +4009,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_QWceYMW2LPgURkHf\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":\"2026-12-04T23:34:16.042Z\",\"previousSecretValidUntil\":\"2026-12-05T00:34:16.042Z\",\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"overlapSeconds\":3600,\"kv\":\"published\"}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_7BdVJU2vSHZslfpS\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":\"2026-12-05T04:22:05.650Z\",\"previousSecretValidUntil\":\"2026-12-05T05:22:05.650Z\",\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"overlapSeconds\":3600,\"kv\":\"published\"}"
     },
     {
       "name": "keys: rotate, no overlap",
@@ -4028,7 +4028,111 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"key\":{\"id\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"name\":\"contract-cdd73d2c\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_5VA6nNuHscVguQhG\",\"createdAt\":\"2026-12-04T23:34:15.854Z\",\"createdBy\":{\"subject\":\"key:k_yn8lT20plT9YSbV3Cu5UH4\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":\"2026-12-04T23:34:16.058Z\",\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"overlapSeconds\":0,\"kv\":\"published\"}"
+      "body": "{\"key\":{\"id\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"name\":\"contract-e4c45ef5\",\"kind\":\"key\",\"scopes\":[\"read\",\"dashboards:read\"],\"prefix\":\"viz_FfTSGCHR3GzFg2bL\",\"createdAt\":\"2026-12-05T04:22:05.438Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":null,\"expired\":false,\"disabled\":false,\"rotatedAt\":\"2026-12-05T04:22:05.670Z\",\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"overlapSeconds\":0,\"kv\":\"published\"}"
+    },
+    {
+      "name": "keys: rotate the last admin key, no overlap",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/control/keys/<id>/rotate",
+        "body": {},
+        "credential": "admin",
+        "headers": {}
+      },
+      "status": 409,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json",
+        "vary": "Origin",
+        "x-viz-route": "control"
+      },
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot rotate the last enabled key with the admin scope with an overlap under 3600 seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.\",\"fix\":\"Send \\\"overlapSeconds\\\" of at least 3600, or create another admin key first.\",\"field\":\"overlapSeconds\"}"
+    },
+    {
+      "name": "keys: rotate the last admin key, 3599 s",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/control/keys/<id>/rotate",
+        "body": {
+          "overlapSeconds": 3599
+        },
+        "credential": "admin",
+        "headers": {}
+      },
+      "status": 409,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json",
+        "vary": "Origin",
+        "x-viz-route": "control"
+      },
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot rotate the last enabled key with the admin scope with an overlap under 3600 seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.\",\"fix\":\"Send \\\"overlapSeconds\\\" of at least 3600, or create another admin key first.\",\"field\":\"overlapSeconds\"}"
+    },
+    {
+      "name": "keys: create an admin key that expires in 30 minutes",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/control/keys",
+        "body": {
+          "name": "contract-e4c45ef5-brief",
+          "scopes": [
+            "admin"
+          ],
+          "expiresAt": "2026-12-05T04:52:05.712Z"
+        },
+        "credential": "admin",
+        "headers": {}
+      },
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-encoding": "gzip",
+        "content-type": "application/json; charset=utf-8",
+        "vary": "Origin",
+        "x-viz-route": "control"
+      },
+      "body": "{\"key\":{\"id\":\"k_PUhDHvMIvjzznlRedUlRNe\",\"name\":\"contract-e4c45ef5-brief\",\"kind\":\"key\",\"scopes\":[\"admin\"],\"prefix\":\"viz_w9trY7OlQeArn0gs\",\"createdAt\":\"2026-12-05T04:22:05.715Z\",\"createdBy\":{\"subject\":\"key:k_fASxroYNv1A9GL5duKZMvV\",\"kind\":\"key\",\"name\":\"owner\"},\"expiresAt\":\"2026-12-05T04:52:05.712Z\",\"expired\":false,\"disabled\":false,\"rotatedAt\":null,\"previousSecretValidUntil\":null,\"lastUsedAt\":null,\"samples24h\":null},\"secret\":\"<a secret, not kept>\",\"shownOnce\":true,\"kv\":\"published\"}"
+    },
+    {
+      "name": "keys: rotate the last admin key, another admin key ending within the hour",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/control/keys/<id>/rotate",
+        "body": {
+          "overlapSeconds": 60
+        },
+        "credential": "admin",
+        "headers": {}
+      },
+      "status": 409,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json",
+        "vary": "Origin",
+        "x-viz-route": "control"
+      },
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot rotate the last enabled key with the admin scope with an overlap under 3600 seconds: if the new secret were lost, nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.\",\"fix\":\"Send \\\"overlapSeconds\\\" of at least 3600, or create another admin key first.\",\"field\":\"overlapSeconds\"}"
+    },
+    {
+      "name": "keys: delete the admin key that ends within the hour",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/control/keys/<id>",
+        "body": {
+          "confirmName": "contract-e4c45ef5-brief"
+        },
+        "credential": "admin",
+        "headers": {}
+      },
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-encoding": "gzip",
+        "content-type": "application/json; charset=utf-8",
+        "vary": "Origin",
+        "x-viz-route": "control"
+      },
+      "body": "{\"deleted\":\"k_PUhDHvMIvjzznlRedUlRNe\",\"kv\":\"published\"}"
     },
     {
       "name": "keys: disable the last admin key",
@@ -4046,7 +4150,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot disable the last enabled key with the admin scope: nobody could manage this tenant afterwards.\",\"fix\":\"Create another admin key first, then retry.\"}"
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot disable the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.\",\"fix\":\"Create another admin key first, then retry.\"}"
     },
     {
       "name": "keys: delete the last admin key",
@@ -4066,7 +4170,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot delete the last enabled key with the admin scope: nobody could manage this tenant afterwards.\",\"fix\":\"Create another admin key first, then retry.\"}"
+      "body": "{\"type\":\"https://viz.bitcru.sh/problems/last-admin-key\",\"title\":\"Conflict\",\"status\":409,\"code\":\"last-admin-key\",\"detail\":\"Cannot delete the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.\",\"fix\":\"Create another admin key first, then retry.\"}"
     },
     {
       "name": "keys: delete, the name mistyped",
@@ -4074,7 +4178,7 @@
         "method": "DELETE",
         "path": "/api/v1/control/keys/<id>",
         "body": {
-          "confirmName": "contract-cdd73d2c-"
+          "confirmName": "contract-e4c45ef5-"
         },
         "credential": "admin",
         "headers": {}
@@ -4112,7 +4216,7 @@
         "method": "DELETE",
         "path": "/api/v1/control/keys/<id>",
         "body": {
-          "confirmName": "contract-cdd73d2c"
+          "confirmName": "contract-e4c45ef5"
         },
         "credential": "admin",
         "headers": {}
@@ -4125,7 +4229,7 @@
         "vary": "Origin",
         "x-viz-route": "control"
       },
-      "body": "{\"deleted\":\"k_uUWtCzZF5MJe2C9FeIiXyz\",\"kv\":\"published\"}"
+      "body": "{\"deleted\":\"k_TOrFEbkorzfl0eRgAcTJKi\",\"kv\":\"published\"}"
     },
     {
       "name": "keys: the deleted key",
