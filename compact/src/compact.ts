@@ -122,10 +122,22 @@ export const DEFAULT_POLICY: CompactPolicy = {
  * on Cloudflare since: see spikes/s18-signals-write/README.md.
  */
 export const CPU_MS_PER_MIB: Readonly<Record<'metric' | SignalTable, number>> = { metric: 200, spans: 700, trace_index: 350, logs: 700 }
+/**
+ * The review of D82 (M-3): CPU follows rows as well as bytes, so a merge is priced by whichever is
+ * larger, MODELLED from S18's second stage run (`spikes/s18-signals-write/README.md`, "Second run"),
+ * measured on Cloudflare per maintenance invocation: spans' open-day merges cost up to 61 ms per
+ * thousand input rows (up to 1.22 times the bytes price, at 14,200 rows a MiB), their closed-day
+ * merges 28-32; trace_index up to 11.6. 0: not priced by rows (no measurement: metrics, logs).
+ */
+export const CPU_MS_PER_KROW: Readonly<Record<'metric' | SignalTable, number>> = { metric: 0, spans: 65, trace_index: 12, logs: 0 }
 export const STEP_CPU_MS = 100
 
-/** Modelled CPU of one merge of `bytes` of input (D82). */
-export const modelledCpuMs = (kind: 'metric' | SignalTable, bytes: number): number => Math.ceil(STEP_CPU_MS + (bytes / 1048576) * CPU_MS_PER_MIB[kind])
+/** Modelled CPU of one merge of `bytes` and `rows` of input (D82; rows since its review). */
+export const modelledCpuMs = (kind: 'metric' | SignalTable, bytes: number, rows = 0): number =>
+  Math.ceil(STEP_CPU_MS + Math.max((bytes / 1048576) * CPU_MS_PER_MIB[kind], (rows / 1000) * CPU_MS_PER_KROW[kind]))
+
+/** The rows a unit brings to a merge: a metric pair's samples, a signal file's rows. */
+const unitRows = (u: Unit): number => u.files[0]?.rows ?? 0
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
@@ -238,16 +250,18 @@ export const signalUnit = (f: LiveFile): Unit => ({ files: [f], key: f.key, day:
  */
 function grow<T extends Unit>(candidates: T[], start: number, universe: Span[], policy: CompactPolicy, kind: 'metric' | SignalTable): T[] {
   const first = candidates[start]!
-  const fits = (b: number) => b <= policy.maxInputBytes && modelledCpuMs(kind, b) <= policy.maxStepCpuMs
-  if (!fits(first.bytes)) return []
+  const fits = (b: number, r: number) => b <= policy.maxInputBytes && modelledCpuMs(kind, b, r) <= policy.maxStepCpuMs
+  if (!fits(first.bytes, unitRows(first))) return []
   const group = [first]
   let bytes = first.bytes
+  let rows = unitRows(first)
   for (let j = start + 1; j < candidates.length && group.length < policy.maxInputPairs; j++) {
     const p = candidates[j]!
-    if (!fits(bytes + p.bytes)) continue
+    if (!fits(bytes + p.bytes, rows + unitRows(p))) continue
     if (jumpsOver([...group, p], universe).length > 0) continue
     group.push(p)
     bytes += p.bytes
+    rows += unitRows(p)
   }
   return group
 }
@@ -510,7 +524,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     inputs: [...inSamples.map((f) => f.key).sort(byKey), ...inSeries.map((f) => f.key).sort(byKey)],
     inputBytes: job.inputs.reduce((a, p) => a + p.bytes, 0),
     inputRows: inSamples.reduce((a, f) => a + f.rows, 0),
-    modelledCpuMs: modelledCpuMs('metric', job.inputs.reduce((a, p) => a + p.bytes, 0)),
+    modelledCpuMs: modelledCpuMs('metric', job.inputs.reduce((a, p) => a + p.bytes, 0), inSamples.reduce((a, f) => a + f.rows, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
   opts.charge?.(summary.modelledCpuMs)
@@ -607,7 +621,7 @@ async function signalStep(
     inputs: ordered.map((f) => f.key).sort(byKey),
     inputBytes: ordered.reduce((a, f) => a + f.bytes, 0),
     inputRows: ordered.reduce((a, f) => a + f.rows, 0),
-    modelledCpuMs: modelledCpuMs(table, ordered.reduce((a, f) => a + f.bytes, 0)),
+    modelledCpuMs: modelledCpuMs(table, ordered.reduce((a, f) => a + f.bytes, 0), ordered.reduce((a, f) => a + f.rows, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
   opts.charge?.(summary.modelledCpuMs)

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import type { LiveFile } from '../../contracts/ledger'
 import { encodeLogBatch } from '../../engine/wasm/test/signal'
 import { DAY_MS, T0, dataKeys, flushSettled, ledgerStub, sha256Hex, shardStub } from '../../flush/test/helpers'
-import { CPU_MS_PER_MIB, DEFAULT_POLICY, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, modelledCpuMs } from '../src/index'
+import { CPU_MS_PER_KROW, CPU_MS_PER_MIB, DEFAULT_POLICY, STEP_CPU_MS, type Unit, chooseJob, compactStep, compactTenant, engine, modelledCpuMs } from '../src/index'
 
 const MiB = 1 << 20
 const HOUR = 3_600_000
@@ -30,6 +30,22 @@ describe('the CPU model (D82)', () => {
     // A step at the byte budget of a span or log table is over the step's CPU cap: the cap binds.
     expect(modelledCpuMs('spans', DEFAULT_POLICY.maxInputBytes)).toBeGreaterThan(DEFAULT_POLICY.maxStepCpuMs)
     expect(modelledCpuMs('metric', DEFAULT_POLICY.maxInputBytes)).toBeLessThanOrEqual(DEFAULT_POLICY.maxStepCpuMs)
+  })
+
+  it('prices spans and trace_index by rows where rows cost more than bytes (review of D82, M-3)', () => {
+    // S18's spans: 14,200 rows a MiB. 10 MiB of them is priced by rows, above the bytes price.
+    expect(modelledCpuMs('spans', 10 * MiB, 142_000)).toBe(Math.ceil(STEP_CPU_MS + 142 * CPU_MS_PER_KROW.spans))
+    expect(modelledCpuMs('spans', 10 * MiB, 142_000)).toBeGreaterThan(modelledCpuMs('spans', 10 * MiB))
+    // Few rows: the bytes price.
+    expect(modelledCpuMs('spans', 10 * MiB, 1000)).toBe(modelledCpuMs('spans', 10 * MiB))
+    expect(modelledCpuMs('trace_index', 10 * MiB, 1_000_000)).toBe(Math.ceil(STEP_CPU_MS + 1000 * CPU_MS_PER_KROW.trace_index))
+    // Logs and metrics are not priced by rows (no measurement).
+    expect(modelledCpuMs('logs', 10 * MiB, 10_000_000)).toBe(modelledCpuMs('logs', 10 * MiB))
+    // A merge's inputs are chosen by the larger price: spans files of 3 MiB with 50,000 rows each
+    // (3,250 ms by rows, 2,100 by bytes): two fit 8 s, three do not.
+    const spans = (i: number) => { const u = unit(i, 3 * MiB); (u.files[0] as { rows: number }).rows = 50_000; return u }
+    const closed = Date.parse('2026-11-18T00:00:00Z') + 2 * DAY_MS + DEFAULT_POLICY.closeAfterMs
+    expect(chooseJob([0, 1, 2, 3].map(spans), closed, DEFAULT_POLICY, [], 'spans').job!.inputs).toHaveLength(2)
   })
 
   it('chooses a merge\'s inputs to fit the step\'s CPU cap, by the table\'s price', () => {
