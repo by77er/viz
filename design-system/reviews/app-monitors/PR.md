@@ -120,3 +120,18 @@ the result: no one who wrote the change reviewed it.
 `05-silence-menu` (M-B2), `06-silenced-undo` (n-o1), `03-monitor-firing` (n-o5), `08-write-failed`
 (n-o4). Speed, mutants, identity and suites: `app/README.md`, "The fourth design review". This list
 does not judge the result; the re-review does.
+
+## Fifth design review: dispositions (2026-12-05)
+
+The re-review round 5 (`../app-v9/rereview-r5.md`) approved this view, with two minors. What was
+done; the author's account is `app/README.md`, "The fifth design review". This list does not judge
+the result.
+
+| Finding | Disposition |
+|---|---|
+| n-o8 with a coarse pointer the open silence menu lies 2 px into the hit areas of Acknowledge and Silence… | Fixed in the system's Menu (`design-system/src/components.css`): with a coarse pointer the menu opens past the opener's hit area, at the larger of 100% + space-1 and 50% + control-touch / 2 (6 px below a 32 px button); the sheet below 640 px is unchanged. Check `[menu]` at 700, 1024 and 1500 px with touch: no overlap with either 44 px area; mutant (the old offset, in the built CSS of a copy) killed |
+| n-o7 a press that lands in the warm-up has not been timed | Timed (`measure-monitors.cjs --warm-press`, 12 runs per layout): the press's input delay is 44 to 97 ms on the desktop (11 of 12 over 50), 69 to 111 on the phone (12 of 12); `viewChange` p75 128 and 136. **Over the press row when it collides.** A smaller warm-up chart did not split the task (35 to 44 ms: the cost is the code's first run). Recorded, not changed: the choices (start on the first pointer movement, which does not help a finger; drop the warm-up; keep it) are in `app/README.md`, for the reviewer or the owner |
+| n-o2, n-o3, n-o6; o4, o8 (round 3) | Left, as in round 4 (n-o6 the chart's; o4 the system's Notice; o8 the mock) |
+
+**Images**: `05-silence-menu` at 1440 px is unchanged (a fine pointer); the coarse-pointer menu at
+1500 px is in `../list-views/compare/`. This list does not judge the result.

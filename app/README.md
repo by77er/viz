@@ -3845,3 +3845,101 @@ No source file changed between these runs (`src/` as at `f95d06e`); the changes 
   second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
   not edited here (this task edits `app/` and the two review directories only): the D80 amendment
   is above, for the owner to enter.
+
+## The fifth design review: fixes (2026-12-05)
+
+The re-review round 5 (`../design-system/reviews/app-v9/rereview-r5.md`) **approved monitors** and
+**approved dashboards with changes** on one major, **D-M4**: the dashboard's colour map was built in
+the order the panels' answers arrived, so the same pod took a different colour in different loads
+of the same dashboard (the reviewer held "CPU by pod"'s answer 2.5 s: seven of its eight pods
+changed colour). It ruled on D-B3: **`jumpPaint` (Element Timing) decides the row**, on condition
+that the harness keeps checking that every text element of the jumped-to chart shares one paint
+time and that none precedes the jump. It kept the D80 amendment's two rules and rejected its order.
+Three minors were asked for (n-d5, n-o7, n-o8). Every timing here is **measured here** (this
+machine, 4 cores, shared; 4x CPU and Fast 4G; the built app on the mock), never on Cloudflare.
+Dispositions for the reviewer: `../design-system/reviews/app-dashboards/PR.md` and
+`../design-system/reviews/app-monitors/PR.md` ("Fifth design review").
+
+### What was changed
+
+| Finding | Change | Where | Checks |
+|---|---|---|---|
+| **D-M4** (major) the colour map depends on answer order | **The dashboard gives colours in page order** (option (b) of the review, "re-seed what nobody has seen"). The page tells the map its timeseries panels in page order (`setOrder`); a panel's slots are worked out only from the panels above it. A panel that answers before every timeseries panel above it has answered (or failed, or matched nothing) is drawn at once, under a provisional view name (`<view>~p`) with provisional colours, so its first paint waits for nothing. When the panels above have all answered, it is coloured again in page order, in a task of its own: not drawn yet, it takes the final map; drawn but never on screen (an IntersectionObserver marks a provisional chart once it has been in view), its chart is drawn again under its own view name with the final map (one chart per task, never between a scroll and the frame that shows it); seen, it keeps what it showed. Slots are now given when a panel's answer arrives (its render), not when its chart is first drawn, so a far panel's slots are known before it draws. In the normal order nothing is drawn twice; in the reversed order one hidden chart is drawn twice | `src/dashboards/colours.ts` (`setOrder`, `ready`, `seed`, `finish`, `provisionalName`), `PanelView.tsx` (`viewName`, the seed in `PanelView`, `ChartBody` follows `nameOf`), `DashboardsPage.tsx` (the order) | `colours.test.ts` (4 new: the same colours whichever of two panels answers first; a drawn, unseen panel drawn again under its own view and its listener told once; a seen panel keeps its colours; a failed panel above holds nothing); `dashboards.cjs` **`[D-M4]`**: two fresh tabs, the second with "CPU by pod"'s answer held 2.5 s (so "Memory by pod" below it answers first, checked), every timeseries panel's legend slots identical |
+| n-d5 a hue names different series in different panels | **The panel says so under its legend**: "2 colours here name other series elsewhere on this dashboard." (or "One colour here names …"), counted when the panel's colours are given (a coloured series whose slot the dashboard gave another identity, or whose identity has another slot there); recounted when a provisional panel is kept; kept in the tab with the map. Uses the system's `.vz-legend-note` | `colours.ts` (`othersOf`), `PanelView.tsx` | `dashboards.cjs` **`[n-d5]`** (Memory by pod says 2, matching the legend slots of CPU and Memory; CPU and the service panels say nothing); `colours.test.ts` (the count, and on a later load) |
+| n-o8 the open menu lies 2 px into the hit areas beside it (coarse pointer) | **The system's Menu opens past a coarse control's hit area**: with a coarse pointer, `top` (or `bottom` when flipped) is the larger of 100% + space-1 and 50% + control-touch / 2, so the menu starts where the opener's 44 px reach ends (6 px below a 32 px button). The sheet below 640 px is unchanged | `design-system/src/components.css` (Menu placement) | `monitors.cjs` `[menu]` at 700, 1024 and 1500 px with touch: the menu overlaps neither Acknowledge's nor Silence…'s 44 px area; the token check (`check.mjs`: no literal values; 873 of 873 contrast and structure checks; the rendered audit, 0 failures) |
+| n-o7 a press landing in the warm-up task is untimed | **Timed, and recorded** (below): it is over the press row when it collides | `e2e/measure-monitors.cjs --warm-press` | |
+| The ruling's condition (a) | **The harness keeps the check**: each run marks the chart's plot labels apart from its legend cells and records the first, last and plot-only Element Timing entries and how many came before the jump; `jumpOneFrame` holds when all share one time, the plot's included, and none precedes the jump; the summary counts it per build, and a run that breaks it is printed `NOT ONE FRAME` | `e2e/measure-dashboards.cjs` (from the reviewer's `measure-rv5.cjs`) | 20 of 20 runs per build per layout, both sessions (below) |
+
+### n-o7: a press that lands in the warm-up (measured here)
+
+`e2e/measure-monitors.cjs --warm-press` holds the monitors list's warm-up (its idle callback), then
+runs it in a task that first asks the harness to press the monitor's name (the press is sent while
+the task runs) and then draws. 12 runs per layout, the D-M4 build, 06:00 to 06:12 UTC, load 1.3 to
+1.6. In every run the press's pointerdown arrived inside the task.
+
+| Layout | Warm-up task | Press input delay (Event Timing: processing start minus the press) | `viewChange` p75 (median, worst) |
+|---|---|---|---|
+| desktop | 32 to 70 ms (median 43) | 44 to 97 ms, median 59; 11 of 12 over 50 | 128 (104, 144) |
+| phone | 36 to 65 ms (median 40) | 69 to 111 ms, median 77; 12 of 12 over 50 | 136 (112, 184) |
+
+Without a collision the same press reads 56 to 72 ms (desktop) and 80 to 104 (phone) (fourth review,
+S3 to S5). **So a press that lands in the warm-up misses the press row** (50 ms of input delay) and
+the view change row (100 ms). One cheaper warm-up was tried, on a scratch copy: one series of 24
+points instead of three of 120, the threshold, marker and span kept: the task fell only to 35 to 44
+ms and the delay to 49 to 65 (12 runs, desktop): the cost is the chart code's first run, not the
+points, so a smaller chart does not split it. **Not changed here; recorded.** The warm-up runs once
+per document, within 2 s of the list drawing, for about 40 ms at 4x (about 12 ms without the
+slowdown); the chance that a press lands in it is that window's share of the time a person takes to
+press. The choices, for the reviewer or the owner: start the warm-up on the first pointer movement
+(helps a mouse, not a finger, whose first event is the press); drop it (M-B1 was met by 66 and 57 ms
+with it; the 10-pair trial put its gain at about 21 ms, so without it the row would read about 80 to
+90, not measured); or keep it as it is.
+
+### Speed (fifth review)
+
+Two sessions by the session rule, of the rows D-M4 touches (the jump, and the dashboard's first
+paint), 20 alternating pairs each: the anchor (`3bed27a`, the round-3 build, as in round 4) against a
+frozen copy of this tree's build (the D-M4 build, with n-d5 and n-o8; built 05:52 UTC). Results:
+`e2e/measurements/rereview5/{T1,T2}-*`. p75 ms, the anchor's in brackets.
+
+T2_TABLE_HERE
+
+### Mutants (fifth review)
+
+On copies in the scratch area, one mutant per run, each under the machine lock, each unit run with a
+module cache of its own. Results: `e2e/measurements/mutants-dashboards-r5.txt`,
+`mutants-monitors-r5.txt`. **5 of 5 killed.**
+
+| Mutant | Caught by |
+|---|---|
+| [D-M4] every panel final when it answers (the order the answers arrive, round 4) | `colours.test.ts` (4), `[D-M4]` |
+| [D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours | `colours.test.ts` (2), `[D-M4]` |
+| [n-d5] the note never shown | `[n-d5]` |
+| [n-d5] a seen provisional panel keeps the count it had before the panels above answered | `colours.test.ts` |
+| [n-o8] the Menu at 100% + space-1 with a coarse pointer (in the built `dist/viz.css` of the copy; the mutant runner now copies the design system's `dist` instead of linking it) | `[menu]` at 700 and 1024 px |
+
+### Verification (fifth review)
+
+SUITES_HERE
+
+### What is left, and known risks (fifth review)
+
+- **n-o7** (above): a press that lands in the monitors list's warm-up misses the press row. Recorded,
+  not changed.
+- **A panel seen before a panel above it answers keeps an order-dependent colouring** (by design:
+  a series on screen never changes colour). On "Services overview" at 1440 x 900 the pods row is
+  below the fold, so in the reversed order it is drawn unseen and drawn again; at 400 px a person
+  who scrolls to the pods within the first second can see "Memory by pod" before "CPU by pod" has
+  answered. The note (n-d5) then counts the colours that differ.
+- **A panel waits for every timeseries panel above it, of any label group** (the review asked only
+  for the same group). Stricter than needed: a pods panel below a slow services panel is drawn
+  provisionally and coloured again, which the services' answer cannot change. Its cost is a redraw
+  of an unseen chart, one per task.
+- **The note counts at the panel's first colouring.** After "Colour the eight largest" in that
+  panel, the note can be stale until the tab is closed.
+- **`jumpAnsweredAfterPress`** (no budget): the jumped-to chart's answer reaches the page 140 ms
+  (desktop) and 32 ms (phone) later than the anchor's, paired, in T1 (round 4: +64 to +109): the
+  main thread draws the charts answered before it. Reported.
+- Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half, C1,
+  C7; the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
+  arrives" means the browser's `responseEnd`).

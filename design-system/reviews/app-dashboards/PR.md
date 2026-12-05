@@ -134,3 +134,26 @@ the result: no one who wrote the change reviewed it.
 `11`, `15` (the meta at the head's right edge), `13-dashboard-text` (n-d2, n-d3). Speed, mutants,
 identity and suites: `app/README.md`, "The fourth design review". This list does not judge the
 result; the re-review does.
+
+## Fifth design review: dispositions (2026-12-05)
+
+The re-review round 5 (`../app-v9/rereview-r5.md`) approved this view with changes, on one major
+(D-M4), and ruled that `jumpPaint` decides D-B3, on conditions. Each finding and what was done; the
+author's account, with the sessions and the mutants, is `app/README.md`, "The fifth design review".
+This list does not judge the result: no one who wrote the change reviewed it.
+
+| Finding | Disposition |
+|---|---|
+| **D-M4** the colour map depends on the order the answers arrive (major) | Fixed by the review's option (b), "re-seed what nobody has seen": the dashboard gives slots in page order. A panel that answers before the panels above it is drawn at once with provisional colours and coloured again in page order once they have answered: not drawn, it takes the page-order map; drawn and never on screen, its chart is drawn again with it (one per task, never between a scroll and its frame); seen, it keeps what it showed. No panel's first draw waits. Evidence: `dashboards.cjs` `[D-M4]` loads the dashboard in two fresh tabs, the second with "CPU by pod" held 2.5 s (Memory answered first, checked), and requires identical legend slots in every timeseries panel: passes; unit tests in `colours.test.ts`; two mutants (seed in answer order; keep provisional colours on an unseen chart), both killed by both. The jump and first-paint rows after it are in `app/README.md` ("Speed (fifth review)"). Image `08-dashboard` (the normal order; the reversed order is compared by its slots in `[D-M4]`, not by image) |
+| The D80 amendment | Rewritten to say page order, with the review's "would change if" added; entered in `design/DECISIONS.md` as an amendment to D80 (with the pull request that lists the views) |
+| D-B3 ruling, condition (a) | The harness keeps the check: plot labels marked apart from legend cells, first, last and plot-only paint times and the count before the jump per run, `jumpOneFrame` counted per build: 20 of 20 in every layout and session, both builds |
+| D-B3 ruling, conditions (b) and (c) | (b) is the system owner's (a paint-time end point in `tools/speed.mjs`), open; (c), INP for a tap during the load, not measured, left as the review says |
+| n-d5 a hue names different series in different panels | Fixed by the review's first option: under the legend of a panel whose colours name other series on the dashboard, "2 colours here name other series elsewhere on this dashboard." "Memory by pod" says it (2, its slots 5 and 7, as the review found), CPU and the service panels do not. Check `[n-d5]`; two mutants killed. Image `08-dashboard` |
+| n-d2 (half), n-d4 | Left, as in round 4 |
+| d2, d4 (round 3) | Still the system's follow-ups |
+| "Not findings": composed before/after pairs | Made for the pull request that lists the views: `../list-views/compare/` |
+| "Not findings": `notifyManager.setScheduler(queueMicrotask)` for every view | Left as reviewed; the five e2e suites pass on it, Explore included. Not looked at further |
+
+**Images remade (2026-12-05)**, both themes, 1440 and 400 px. To look at: `08-dashboard` (the pods
+row: the same colours as in round 4's normal order, and the note under "Memory by pod"). This list
+does not judge the result.
