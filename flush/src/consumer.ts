@@ -58,6 +58,8 @@ export interface ConsumerOptions {
   logWaitMs?: number
   /** Passed to each run (`FlushOptions.pipeline`). */
   pipeline?: number
+  /** Passed to each run (`FlushOptions.logStallMs`). Default `LOG_STALL_MS`. */
+  logStallMs?: number
 }
 
 /** See `ConsumerOptions.maxConcurrentRuns`. Bounds memory too: each run holds up to `PIPELINE_DEPTH` segments (about 4 MiB each) and their files. */
@@ -146,7 +148,12 @@ export async function consumeFlushBatch(batch: MessageBatch<unknown>, env: Flush
     }
   }
 
-  const runOpts: FlushOptions = { r2: conns, logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS, ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}) }
+  const runOpts: FlushOptions = {
+    r2: conns,
+    logWaitMs: opts.logWaitMs ?? LOG_WAIT_MS,
+    ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}),
+    ...(opts.logStallMs !== undefined ? { logStallMs: opts.logStallMs } : {}),
+  }
   const runGroup = async ({ msg, messages }: { msg: FlushMessage; messages: Message<unknown>[] }): Promise<GroupOutcome> => {
     const outcome: GroupOutcome = { tenant: msg.tenant, shard: msg.shard, messages: messages.length, action: 'done' }
     try {

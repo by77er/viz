@@ -20,7 +20,7 @@
  * maintenance jobs and their marker): it puts the components behind one set of bindings.
  */
 import edge from '../../edge/src/index'
-import { type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
+import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
 import type { FlushMessage } from '../../shard/src/shard'
 import { type DueResult, type MaintEnv, type MaintMessage, type MaintOptions, consumeMaintBatch, enqueueDue, noteFlushed } from './maintain'
 
@@ -40,6 +40,12 @@ export interface StackEnv extends MaintEnv {
   INGEST_LIMITS?: string
   /** JSON overriding `MaintOptions` (graces, compaction policy). Tests and small deployments. */
   MAINTENANCE?: string
+  /**
+   * JSON overriding the flush consumer's run options (`logWaitMs`, `logStallMs`,
+   * `maxConcurrentRuns`, `pipeline`; numbers only, anything else ignored). Stage experiments
+   * (S19); production leaves it unset.
+   */
+  FLUSH?: string
 }
 
 export const FLUSH_QUEUE_NAME = 'viz-flush'
@@ -54,8 +60,38 @@ function maintOptions(env: StackEnv): MaintOptions {
   }
 }
 
+/** The numeric run options `FLUSH` sets; a value that is not a non-negative finite number is left at its default. */
+export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline'> {
+  if (!env.FLUSH) return {}
+  let v: unknown
+  try {
+    v = JSON.parse(env.FLUSH)
+  } catch {
+    return {}
+  }
+  const out: Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline'> = {}
+  if (!v || typeof v !== 'object') return out
+  for (const k of ['logWaitMs', 'logStallMs', 'maxConcurrentRuns', 'pipeline'] as const) {
+    const x = (v as Record<string, unknown>)[k]
+    if (typeof x === 'number' && Number.isFinite(x) && x >= 0) out[k] = x
+  }
+  return out
+}
+
+/** One line per flush group: what the run did and why it is retried, for the tail (S19). */
+export function flushLine(o: GroupOutcome, ms: number): string {
+  const r = o.result
+  const segs = r ? r.segments.length : 0
+  return `flush ${o.tenant} ${o.shard}: ${o.why ?? 'done'}, ${segs} segments, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
+}
+
 export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): Promise<void> {
-  if (batch.queue === FLUSH_QUEUE_NAME) await consumeFlushBatch(batch, env, engine, { onFlushed: (r) => noteFlushed(env, r) })
+  if (batch.queue === FLUSH_QUEUE_NAME) {
+    const t0 = Date.now()
+    const outcomes = await consumeFlushBatch(batch, env, engine, { ...flushOptions(env), onFlushed: (r) => noteFlushed(env, r) })
+    const ms = Date.now() - t0
+    for (const o of outcomes) console.log(flushLine(o, ms))
+  }
   else if (batch.queue === MAINT_QUEUE_NAME) {
     await consumeMaintBatch(batch, env, engine, {
       ...maintOptions(env),
