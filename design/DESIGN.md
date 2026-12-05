@@ -389,7 +389,7 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
@@ -454,10 +454,12 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the
   hourly cron, for tenants whose KV marker says time alone has made work (an hour
-  gone quiet, a day closed, the oldest day reaching its retention, a grace ending, an orphan
+  gone quiet, a day closed, the oldest day of a signal reaching that signal's retention (each by
+  its own days since D89), a grace ending, an orphan
   sweep still needed after objects were written). The compaction Workflow is built but not
   started.
-- **Rollups** are written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
+  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -477,6 +479,19 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   present but unreadable stops that signal only, reported the same way; the metric tables never
   wait for it (D63). Control asks for confirmation of any change that shortens what the janitor
   keeps, including a field a replacing PUT leaves out, which returns to its default (D63).
+  Since D89, once control has published a changed record to KV it sends the tenant a maintenance
+  request on the maintenance queue, delayed 120 s so the run usually reads the new record; before,
+  a shortened policy waited for the tenant's next flush or for its marker, computed under the old
+  policy. The record carries its `revision` and the request names it: a run that reads an older
+  copy expires nothing with it and is retried; after five deliveries (about six minutes after the
+  change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
+  storage and sent apart from its in-order KV outbox, so a queue outage holds back no other
+  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
+  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
+  day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
+  leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
+  from R2 only after the snapshot that still named them had expired.
 - **Index fragments.** Each file's row-group offsets, key statistics and page-index
   locations are stored with its ledger row. Compaction consolidates the fragments of a
   partition into one content-addressed index object. Planning never issues one footer read

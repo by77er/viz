@@ -8,7 +8,7 @@ import { fields, int, isRecord, iso } from './util'
  * Settings, one versioned JSON value per section. Three sections are also published to KV
  * for the data path, in the shapes the readers already use:
  *
- *   retention:<tenant> → { metric_samples_days: N, … }           (janitor/src/janitor.ts)
+ *   retention:<tenant> → { metric_samples_days: N, …, revision }  (janitor/src/janitor.ts; revision: D89)
  *   limits:<tenant>    → { active_series: N, … }                 (edge/src/route.ts)
  *   pool:<tenant>      → { pool, slots, spread, epoch }          (shard/src/pool.ts `PoolMap`)
  *
@@ -173,7 +173,7 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
     throw new Problem(
       422,
       'confirmation-required',
-      `This shortens retention (${shorter.map(change).join(', ')}). Data older than the new period is deleted for good.`,
+      `This shortens retention (${shorter.map(change).join(', ')}). Data older than the new period is deleted for good, usually within minutes of the change (the tenant's next maintenance run).`,
       `${leftOut.length ? `A PUT replaces the whole value, and a field left out returns to its default: to keep ${leftOut.join(' and ')}, send ${leftOut.length > 1 ? 'them' : 'it'} too (GET /settings/retention shows the stored value). ` : ''}Send "confirmShorter": true to go ahead. dryRun shows the change without making it.`,
       { shortened: shorter, ...(leftOut.length ? { leftOut } : {}) },
     )
@@ -432,7 +432,10 @@ const put: Op = (t, c) => {
     'INSERT INTO settings (tenant, section, version, value, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant, section) DO UPDATE SET version = excluded.version, value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by',
     t.tenant, section, version + 1, text, c.now, JSON.stringify(c.actor),
   )
-  if (section === 'retention' || section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
+  // The retention record also carries `revision` (this section's new version), which control's
+  // maintenance request names, so a run can tell an older copy from the change (contracts/maintenance.ts).
+  if (section === 'retention') t.publish(`${section}:${t.tenant}`, { ...(value as Record<string, number>), revision: version + 1 }, c.now)
+  else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
   t.audit(c.actor, c.now, `settings.${section}`, 'setting', section, { version, value: before }, { version: version + 1, value })
   return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t) } }
 }

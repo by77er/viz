@@ -225,6 +225,28 @@ time below 30 days is a shortening as well, and so is a rollup tier that was set
 Until this change only the fields the new value named were compared: that PUT was accepted, and
 the janitor then kept traces and logs 30 days.
 
+**A change usually applies within minutes (D89).** The published `retention:<tenant>` carries
+`revision`, the section's new version. Once the outbox has written a changed record to KV, the
+same transaction that removes the row records a maintenance request as owed (`tenant_meta`
+`maint.owed`: the highest revision published).
+- **The send.** After the drain, the Tenant object sends `{ v: 1, tenant, retentionRevision }` to
+  the maintenance queue (`MAINT_QUEUE`, bound to `viz-maint`; `contracts/maintenance.ts`) with
+  `delaySeconds` 120 (`RETENTION_APPLY_DELAY_S`). viz-ingest then runs the tenant's maintenance.
+- **On a stale copy.** If the run reads a record older than `retentionRevision`, it expires nothing
+  with it and retries; after 5 deliveries (about 6 minutes after the change) it stops waiting, still
+  expires nothing, logs that, and looks again within the hour (`stack/README.md`; re-check r2-M1).
+- **What the request is independent of.** It is apart from the outbox: a queue that is down holds
+  back only the request, which the one alarm retries every 30 s. A key's disable, a revocation or
+  any other KV publication behind it is not held back (review of D89, M-1; before that fix the
+  request sat in the in-order drain). `kv` in a response says only whether KV was written.
+- **What sends.** A dry run, a refusal, an unchanged value and any other section send nothing. A
+  longer retention sends too (the run then finds nothing to expire). Without the binding, nothing
+  is sent (as before).
+- **Why.** Before D89 nothing was sent. S20 measured on a stage that an idle tenant's confirmed
+  shortening was not applied: its expired data was still answered 70 s after the change, until a
+  request was sent by hand. That it would have stayed until the expiry date computed with the old
+  policy is inferred from the code, not observed.
+
 **Pool map.** The first map gets the shared map's epoch plus one; raising `spread` bumps
 the epoch. Everything else (another pool, another slot count, a smaller spread) is refused
 with 409 `pool-change-unsupported`, because it needs the drain-and-handover protocol of
@@ -858,7 +880,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **A caller of `recordUsage`.** The shard does not know which key a batch came from.
 - **A reader of `revocation:<tenant>`**, and of every `limits` and `retention` field except
   `active_series`, `metric_samples_days`, `trace_days` and `log_days` (the janitor reads the last
-  three).
+  three). `metric_5m_days` and `metric_1h_days` are validated and stored, and nothing reads them: no
+  rollup tier is built (S20 checked on a stage; DESIGN §5.1).
 - **A partial update of a settings section.** PUT replaces the section's value; a client sends
   every field it wants kept (a retention field left out is a shortening, confirmed or refused).
 - **Replacing a stored pool map that edge refuses** (one published by an earlier control: an id
@@ -1590,6 +1613,63 @@ bindings.
 
 **Neighbours**: `mcp/` imports this Worker and the entrypoint in its tests and uses the contract:
 `npx tsc --noEmit` clean there, and `npx vitest run test/oauth.test.ts` 12 of 12 (2026-11-19).
+
+### A retention change asks for the tenant's maintenance run (D89, 2026-12-05)
+
+**The first version.** `npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **230 of
+230** in 26 files (`test/retention-apply.test.ts` 3, new); `npx tsc --noEmit` clean. On
+Cloudflare: S20 (`spikes/s20-retention/`).
+
+**After the review** (`design/reviews/d89-retention.md`, M-1, M-2, m-2, m-4, m-5; 2026-12-05): **232
+of 232** in 26 files; `npx tsc --noEmit` clean. `test/retention-apply.test.ts` now has 5 tests. They
+replace the Tenant's queue with a recorder (`maint`, like `kv`) that also reads the KV record at
+the moment of the send, and check:
+- One request per published change: `delaySeconds` 120, `retentionRevision` the record's
+  `revision`, and the new record already in KV.
+- No request for a dry run, an unconfirmed shortening, an unchanged value or `limits`.
+- One request each for 30 → 90 days, 90 → 45 confirmed, and `trace_days` alone (m-2).
+- A failing queue: the record is still published (`kv: "published"`) and the request stays owed
+  across an alarm; two changes meanwhile give one request, for the newer revision.
+- The reviewer's case: while the queue is down, a key disabled after a retention change reaches KV
+  at once.
+
+`settings`, `durability` and the `kv.settings` v1 golden now show `revision` in the record. It is an
+optional field readers ignore (`contracts/COMPATIBILITY.md` §3.2); the janitor's suite, which
+reads the golden, passes 33 of 33. On Cloudflare the stage ran the first version only; the
+owed request and the revision check have run only here.
+
+**Mutation checks, first version** (2026-12-05). Each mutant was applied to a scratch copy of the
+tree (never this checkout), and `test/retention-apply.test.ts` was run with a fresh
+`--fsModuleCachePath` per mutant. The copy was restored after each; the unmutated copy passed 3 of 3
+first. These mutants are not in `scripts/mutants.mjs`.
+
+| # | Mutant | Caught by (tests failing) |
+|---|---|---|
+| C-a | no request sent at all | the delayed-request test, the failing-send test (2 of 3 fail) |
+| C-b | sent without `delaySeconds` | the same two |
+| C-c | a failed send swallowed (`.catch`), so the row is deleted | the failing-send test |
+| C-d | a request for every published key, not only `retention:<tenant>` | the delayed-request test (`limits` sends) |
+| C-e | sent before the KV write | the delayed-request test (record not yet in KV), the failing-send test |
+| C-f | the `MAINT_QUEUE` producer binding removed from `wrangler.jsonc` | the binding test |
+
+6 of 6 killed. A first run of these six gave no result: the scratch copy lacked `dashboard/`, which
+`src/oauth.ts` imports, so the file did not load; the copy was completed and all six were run again.
+
+**Mutation checks after the review**, the same way, with 5 tests:
+
+Each ran on a scratch copy of the tree outside git, with a fresh `--fsModuleCachePath`, at most 2
+workers, and the source restored and compared after each. The unmutated copy passed 5 of 5 first.
+
+| Mutant | Change | Result |
+|---|---|---|
+| R1 | The send back inside the drain, after the KV write (the reviewed version) | Killed, 4 tests (the reviewer's case among them) |
+| R2 | The published retention row owes nothing | Killed, 4 tests |
+| R3 | A failed send deletes the owed row | Killed, 2 tests |
+| R4 | The alarm ignores an owed request | Killed, 1 test (the failing-queue test) |
+| R5 | The record published without `revision` | Killed, 4 tests |
+| R6 | The request sent without `retentionRevision` | Killed, 3 tests |
+| R7 | The owed revision is the latest one, not the highest | **Survived.** Equivalent here: the outbox drains in `seq` order and a record's revision is its settings version plus one, assigned in the same transaction as its outbox row, so the latest is always the highest. It would matter only if rows were drained out of order |
+| C3 (m-2) | Only a record with `metric_samples_days` under 30 owes a request | Killed, 2 tests |
 
 ### Review of spans and logs: retention and pools (B-1, M-5)
 

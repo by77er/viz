@@ -132,7 +132,7 @@ const ledgerOf = (env: JanitorEnv, tenant: string): DurableObjectStub<Ledger> =>
  *     reason as R-1; the metric expiry never depends on the signal fields (review m-1).
  */
 export type RetentionRead =
-  | { status: 'ok'; policy: RetentionPolicy; source: 'record' | 'default'; unreadable?: string[] }
+  | { status: 'ok'; policy: RetentionPolicy; source: 'record' | 'default'; unreadable?: string[]; revision?: number }
   | { status: 'unreadable'; reason: string }
 
 /** Version of the retention record this code reads (contracts/COMPATIBILITY.md §3.1). */
@@ -162,7 +162,9 @@ export function parseRetention(raw: string): RetentionRead {
     return null
   }
   const policy: RetentionPolicy = { metric_samples_days: days, trace_days: signal('trace_days'), log_days: signal('log_days') }
-  return { status: 'ok', policy, source: 'record', ...(reasons.length ? { unreadable: reasons } : {}) }
+  // Control's publication counter (D89, review M-2); a record written before it has none.
+  const revision = (rec as { revision?: unknown }).revision
+  return { status: 'ok', policy, source: 'record', ...(reasons.length ? { unreadable: reasons } : {}), ...(typeof revision === 'number' && Number.isSafeInteger(revision) ? { revision } : {}) }
 }
 
 export async function readRetention(env: Pick<JanitorEnv, 'CONFIG'>, tenant: string): Promise<RetentionRead> {
@@ -216,11 +218,30 @@ export interface ExpireResult {
    * the run was refused.
    */
   signals?: SignalExpiry[]
+  /**
+   * Set when the caller asked for a record revision (`revisionAtLeast`) and the record read here is
+   * older, has none, is absent or cannot be read: the revision asked for and the one read. Nothing
+   * was expired (review of D89, r2-M1: a stale shorter record would delete what the current policy keeps).
+   */
+  stale?: { asked: number; read: number | null }
 }
 
-export async function expireTenant(env: JanitorEnv, tenant: string, now = Date.now()): Promise<ExpireResult> {
+export interface ExpireOptions {
+  /**
+   * Expire only with a retention record of at least this `revision` (D89; the maintenance request
+   * names it). The record is read once, and the revision compared is that of the record the
+   * policy comes from (review of D89, r2-m1), before the ledger is asked for anything.
+   */
+  revisionAtLeast?: number
+}
+
+export async function expireTenant(env: JanitorEnv, tenant: string, now = Date.now(), opts: ExpireOptions = {}): Promise<ExpireResult> {
   const ledger = ledgerOf(env, tenant)
   const read = await readRetention(env, tenant)
+  if (opts.revisionAtLeast !== undefined) {
+    const revision = read.status === 'ok' ? (read.revision ?? null) : null
+    if (revision === null || revision < opts.revisionAtLeast) return { beforeDay: null, keepDays: null, removed: [], stale: { asked: opts.revisionAtLeast, read: revision } }
+  }
   if (read.status !== 'ok') {
     // Refuse rather than guess, and say so where an operator looks: the error log, the
     // maintenance report and marker, and the hourly cron's log (stack/src/maintain.ts).
