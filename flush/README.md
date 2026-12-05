@@ -202,6 +202,19 @@ format or protocol (`design/DECISIONS.md` D82):
    shard says it is recorded (`describe().recordedThrough` covers it, same incarnation), the run takes
    it as `already_admitted` and goes on; only a segment gone and not recorded ends the run
    `segment_incomplete`, as before.
+5. **A run passes over what a concurrent run of the stream admitted meanwhile** (S19, D88). Under load
+   the flush queue ran three or four invocations of one stream at once (S19, measured on Cloudflare:
+   runs of 12–14 segments, invocation wall p50 7.4 s at the shard's floor 0), each listing every
+   pending segment and reading the ledger's watermark once, so each segment was read, encoded,
+   written and replayed by several of them (`addUnit` answers a replay `ok`). Before each segment
+   after the first a run now reads the committed watermark again (`committedWatermark`, one ledger
+   call, about 30 ms against about 600 ms a segment) and passes over a segment that `isAdmitted`
+   (same incarnation, at or below the watermark). That only saves work: anything not passed over is
+   written and replayed through `report` as before. `FlushOptions.recheckAdmitted: false` is the order
+   before S19, for the counterfactual (the stack's `FLUSH` var sets it on a stage). On Cloudflare, one
+   commit, alternating: at floor 0 the flush files of the hot shard that already existed fell from
+   1,613 of 1,802 (90 %) to 283 of 504 (56 %), and the segments listed from 1,137 to 465; the 429 rate
+   did not change (49 % and 51 %; `spikes/s19-signals-on/README.md`).
 
 **Profile** (`npm run profile`; "here": local workerd; "modelled": the same code with S10's
 Cloudflare latencies in front of each call, R2 PUT 335 ms, a ledger RPC 32 ms, `addUnit` 47 ms, the
@@ -248,6 +261,11 @@ segments of one run go in sequence, because each unit must extend the watermark.
 
 ## Not implemented
 
+- **One run per stream at a time.** Concurrent invocations of one stream still each list it and
+  read the watermark (S19: the re-read before each segment only stops them writing the same
+  segment). A per-stream lease (in the ledger, or the shard's `flushing` mark) would stop the
+  duplicates; not built (D88).
+
 - **Splitting a span segment by hour into several units**: one unit holds every hour's spans
   file of a segment (up to 26 files for a segment spanning the 24 h accept window), well under
   the ledger's 4,096 files a unit.
@@ -275,11 +293,11 @@ segments of one run go in sequence, because each unit must extend the watermark.
 ```
 (cd ../engine/wasm && ./build.sh)       # the tests import ../engine/wasm/js/viz_engine.wasm
 npm install
-npx vitest run --maxWorkers=2 --fsModuleCachePath <a dir of this tree's own>   # 68 tests, 8 files (2026-11-28: all pass)
+npx vitest run --maxWorkers=2 --fsModuleCachePath <a dir of this tree's own>   # 80 tests (2026-12-05, S19: all pass)
 npm run profile                 # D82's profile, prints PROFILE lines (not a pass/fail suite)
 npx tsc --noEmit                # clean
 # mutants, from a COPY of the tree (the scripts refuse a git checkout):
-node scripts/mutants.mjs            # 20 mutants against test/flush.test.ts
+node scripts/mutants.mjs            # 22 mutants against test/flush.test.ts
 node scripts/mutants.mjs --stack    # the same mutants against ../stack's end-to-end suite
 ```
 
@@ -366,6 +384,18 @@ What the tests establish (each on a fresh tenant and shard):
 
 ### Mutation checks
 
+**S19** (2026-12-05, `node scripts/mutants.mjs` on a copy of the tree in the scratch area, never in
+the checkout, each mutant with a module cache of its own made fresh for the run, which the script now
+does itself): **22 of 22 killed**. New: *the watermark not re-read before each segment* (killed by both
+"passes over" tests with `recheckAdmitted` true) and *a segment passed over by sequence alone, whatever
+its incarnation* (killed by "incarnation_mismatch: registers the shard's new incarnation and retries
+once"). Mutants 1, 14 and 16 below had patterns D82 left stale, so on `main` they printed `NOT APPLIED`
+and counted as survivors without being run; their patterns now match the code and all three are
+killed. Three further mutants of the first version of the S19 change survived and showed its extra
+parts changed no outcome (taking `addUnit`'s answer as the watermark only masked a missing re-read;
+the re-read's forward-only and same-incarnation guards are decided again by `isAdmitted`); those parts
+were removed rather than kept untested. The suite: 80 tests (78 before), all pass, `tsc` clean.
+
 **D82** (2026-12-04, on a copy of the tree in the scratch area, never in the checkout; each mutant
 against `test/throughput.test.ts`, F8 also `test/flush.test.ts`): 8 of 8 killed; see the table in
 "Mutants of D82" below.
@@ -396,6 +426,8 @@ scratch area). The first six are the ones the task named.
 | 18 | One unit per file instead of one per segment | turns each sealed segment into one unit… |
 | 19 | F12: a segment read unbound to its incarnation and range | spec F12: … the new incarnation's batch is not filed under the old one |
 | 20 | F12: a refused bound read not reported as an incarnation change | same |
+| 21 | S19: the watermark not re-read before each segment | a run behind a concurrent one passes over what it admitted; a run that waits after its first unit passes over what another run admitted meanwhile |
+| 22 | S19: a segment passed over by sequence alone, whatever its incarnation | incarnation_mismatch: registers the shard's new incarnation and retries once |
 
 The consumer's, the sweep's and the formats' mutants (R-7, R-11(b), R-12, versions, goldens)
 are in `stack/scripts/mutants.mjs`; results in `stack/README.md`.
@@ -555,6 +587,10 @@ unmutated file passed, 14 of 14): **5 of 5 killed**. X5 and X6 are the review's 
 - **Three runs and a pipeline share one isolate** (D82): the CPU of their encodes adds up in one
   invocation (S18: flush CPU max 2.1 s, against the 30 s limit), and so does their memory (not
   measured on its own).
+- **Duplicate invocations of one stream** (S19): under load three or four ran at once. Since S19
+  they no longer write the same segments, but each still lists the stream and reads the watermark,
+  and a slow run holds its queue message (and the stream's unrecorded bytes in the shard) for its
+  whole length: at floor 0 the invocation wall time was about 7.6 s p50 either way.
 - **A `gap` or `object_conflict` needs a person.** Flush stops and says so; nothing repairs it.
 - **The read path in `test/read.ts` is test code.** It makes two `plan` calls and compares
   versions; the real query path needs one call that returns both tables.
