@@ -29,7 +29,7 @@ const argOf = (a: unknown): string => (typeof a === 'object' && a !== null && 's
 export const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve())
 
 /** `env` with every R2 and Durable Object call timed (and delayed by `lat`). */
-export function instrumented(lat: Latency, ops: Op[], t0: number, extra: (op: string, args: unknown[]) => number = () => 0): FlushEnv & { peakR2: () => number } {
+export function instrumented(lat: Latency, ops: Op[], t0: number, extra: (op: string, args: unknown[]) => number = () => 0): FlushEnv & { peakR2: () => number; inFlightR2: () => number } {
   let r2 = 0
   let peak = 0
   const timed = async <T>(op: string, delay: number, f: () => Promise<T>, isR2 = false, args: unknown[] = []): Promise<T> => {
@@ -64,6 +64,7 @@ export function instrumented(lat: Latency, ops: Op[], t0: number, extra: (op: st
     BUCKET: bucket,
     CELL: env.CELL,
     peakR2: () => peak,
+    inFlightR2: () => r2,
   }
 }
 

@@ -114,6 +114,38 @@ describe('a run waits for the ledger\'s log (D82)', () => {
     expect(waited).toBeLessThan(3000)
   })
 
+  it('Y5 (re-check of D82): the stall clock restarts whenever the log moves, so a log advancing every second is waited for to its end', async () => {
+    const s = await sealed(3)
+    // The ledger's logged watermark as seen by the run: one more segment each second from the
+    // run's first look (and never past what the ledger has really logged, drained on each look).
+    let first = 0
+    const real = env.LEDGER
+    const ledger = {
+      idFromName: (n: string) => real.idFromName(n),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
+        return new Proxy(stub, {
+          get: (t, p: string) =>
+            p !== 'loggedWatermarks'
+              ? (...a: unknown[]) => t[p]!(...a)
+              : async () => {
+                  first ||= Date.now()
+                  const k = 1 + Math.floor((Date.now() - first) / 1000)
+                  await t.drain!() // the test ledger logs only when asked
+                  const marks = (await t[p]!()) as { shard: string; incarnation: number; seq: number }[]
+                  return marks.map((m) => ({ ...m, seq: Math.min(m.seq, k) }))
+                },
+        })
+      },
+    } as unknown as typeof real
+    const t = Date.now()
+    const r = await flushTenant({ ...env, LEDGER: ledger }, engine, s.tenant, s.shardName, { logWaitMs: 4000, logPollMs: 100, logStallMs: 1500 })
+    const waited = Date.now() - t
+    expect(r).toMatchObject({ status: 'ok', awaitingLog: false, recordedThrough: 3 })
+    expect(waited).toBeGreaterThanOrEqual(1900)
+    expect(waited).toBeLessThan(4000)
+  })
+
   it('does not wait at all by default (a direct caller is answered at once)', async () => {
     const s = await sealed(1)
     const t = Date.now()
@@ -156,6 +188,36 @@ describe('the consumer runs a batch\'s streams at once (D82)', () => {
     expect(out.every((o) => o.result?.status === 'ok' && o.result.segments.length === 2)).toBe(true)
     expect(ops.filter((o) => o.op === 'r2.put')).toHaveLength(60)
     expect(e.peakR2()).toBe(6)
+  })
+
+  it('Y6 (re-check of D82): `onFlushed` (the stack\'s KV and Queue calls) holds one of the same six while it runs', async () => {
+    // One short stream finishes, and calls `onFlushed`, while two longer ones still keep six PUTs going.
+    const streams = [await sealed(1, 5), await sealed(4, 5), await sealed(4, 5)]
+    const ops: Op[] = []
+    let active = 0
+    let peakAll = 0
+    const e = instrumented({ ...NONE, put: 20 }, ops, performance.now(), () => {
+      peakAll = Math.max(peakAll, e.inFlightR2() + active)
+      return 0
+    })
+    const groups = streams.map((s) => ({ tenant: s.tenant, shard: s.shardName }))
+    const { batch } = batchOf(groups)
+    let calls = 0
+    const out = await consumeFlushBatch(batch, e, engine, {
+      logWaitMs: 0,
+      onFlushed: async () => {
+        calls++
+        active++
+        for (let i = 0; i < 15; i++) {
+          peakAll = Math.max(peakAll, e.inFlightR2() + active)
+          await sleep(10)
+        }
+        active--
+      },
+    })
+    expect(out.every((o) => o.result?.status === 'ok')).toBe(true)
+    expect(calls).toBe(3)
+    expect(peakAll).toBe(6)
   })
 })
 
