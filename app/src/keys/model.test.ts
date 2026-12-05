@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiKey } from '../api/keys'
 import { fixedZone } from '../lib/timeInput'
-import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
+import { ago, canWords, DEFAULT_OVERLAP, isLastAdmin, isThisTab, lastAdminRule, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, OVERLAP, overlapChoices, SCOPE_INFO, stateWords, usedWords, when } from './model'
 
 const NOW = Date.UTC(2026, 11, 4, 14, 10)
 const UTC = fixedZone(0)
@@ -62,6 +62,20 @@ describe('the last admin key (control guardLastAdmin, D84)', () => {
     expect(lastAdminWords(a, [a, lost], NOW, ['k_lost'])).toContain('“made, answer lost” does not count either: this page knows its secret never reached it or was not confirmed saved.')
     // The unsaved key itself is still guarded by the other: the mark only stops it standing in for another.
     expect(isLastAdmin(lost, [a, lost], NOW, ['k_lost'])).toBe(false)
+  })
+  it('a tenant with no admin key without an expiry is warned, naming the admin key that lasts longest (review d83-keys-r3, N3-2)', () => {
+    const standing = key()
+    const year = key({ id: 'k_y', name: 'year admin', expiresAt: NOW + 365 * 86_400_000 })
+    const brief = key({ id: 'k_b', name: 'brief admin', expiresAt: NOW + 2 * 3_600_000 })
+    const reader = key({ id: 'k_r', name: 'grafana', scopes: ['read'] })
+    expect(noStandingAdminWords([standing, year, brief], NOW, [], UTC)).toBeNull()
+    expect(noStandingAdminWords([year, brief, reader], NOW, [], UTC)).toBe('Every admin key of this tenant expires. Once the last of its 2 admin keys, “year admin”, expires (4 Dec 2027 14:10), nobody will be able to manage it. Make an admin key with no expiry now; the tenant then keeps one.')
+    expect(noStandingAdminWords([brief, reader], NOW, [], UTC)).toContain('Once the only admin key, “brief admin”, expires (16:10)')
+    // A disabled standing key, or one whose secret the page never received, does not count.
+    expect(noStandingAdminWords([key({ disabled: true }), brief], NOW, [], UTC)).toContain('“brief admin”')
+    expect(noStandingAdminWords([standing, brief], NOW, ['k_a'], UTC)).toContain('“brief admin”')
+    // No usable admin key: nothing to warn about here.
+    expect(noStandingAdminWords([reader], NOW, [], UTC)).toBeNull()
   })
   it('rotation: a day by default; never "end it now" for a guarded key; not offered for an expired key', () => {
     expect(DEFAULT_OVERLAP).toBe('24h')

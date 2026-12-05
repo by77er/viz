@@ -7,7 +7,7 @@ import type { Identity } from '../api/types'
 import { useWaiting, WAIT } from '../explore/waiting'
 import { useSession } from '../shell/session'
 import './keys.css'
-import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, listText, masked, mayManage, mayRotate, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
+import { byWords, canWords, DEFAULT_OVERLAP, EXPIRY, isLastAdmin, isThisTab, lastAdminWords, listText, masked, mayManage, mayRotate, noStandingAdminWords, overlapChoices, SCOPE_INFO, scopeWords, stateWords, usedWords, when } from './model'
 
 /**
  * Settings, Keys: the tenant's API keys, for a key with the admin scope (control's key routes).
@@ -158,6 +158,7 @@ function KeysManager({ identity }: { identity: Identity }) {
   const [textOpen, setTextOpen] = useState(false)
 
   const keys = list.data?.items ?? []
+  const floor = noStandingAdminWords(keys, now, unsaved)
   // A long list is painted a screen of rows first and the rest in the next frame (coarse first, refined in place): fifty
   // rows' style and layout in one frame took the answer's paint past 100 ms at 4x CPU ("Speed (keys)").
   const [drawn, setDrawn] = useState(firstRows)
@@ -365,6 +366,13 @@ function KeysManager({ identity }: { identity: Identity }) {
             <div className="vz-notice" role="status" data-testid="keys-notice" data-tone={listNote.tone}>
               <span className="vz-mark" data-state={listNote.tone === 'done' ? 'ok' : undefined} />
               <p>{listNote.text}</p>
+            </div>
+          )}
+          {floor && (
+            // A tenant from before D84 with no admin key lacking an expiry: no key's menu says so (review d83-keys-r3, N3-2).
+            <div className="vz-notice" role="note" data-testid="keys-floor">
+              <span className="vz-mark" data-state="warn" />
+              <p>{floor}</p>
             </div>
           )}
           <div>
@@ -1066,6 +1074,12 @@ function SecretDialog({
   const [doneError, setDoneError] = useState<string | null>(null)
   const [discard, setDiscard] = useState<{ busy: boolean; error: string | null; confirming: boolean }>({ busy: false, error: null, confirming: false })
   const keepRef = useRef<HTMLButtonElement>(null)
+  const askRef = useRef<HTMLButtonElement>(null)
+  /** Close the question and put focus back on "Delete this key…", once it is drawn again (design review r3, R3-B1). */
+  const backToAsk = (error: string | null = null) => {
+    setDiscard({ busy: false, error, confirming: false })
+    requestAnimationFrame(() => askRef.current?.focus())
+  }
   const id = useId()
   const valueRef = useRef<HTMLOutputElement>(null)
   const savedRef = useRef<HTMLInputElement>(null)
@@ -1161,9 +1175,20 @@ function SecretDialog({
         {origin === 'create' &&
           (discard.confirming ? (
             // Confirmed in place, at the start of the row, away from Done: a slip never deletes (design review r2, R2-M1).
-            <div className="key-discard" role="group" aria-label={`Delete ${k.name}?`} data-testid="secret-discard-confirm">
+            <div
+              className="key-discard"
+              role="group"
+              aria-label={`Delete ${k.name}?`}
+              data-testid="secret-discard-confirm"
+              onKeyDown={(e) => {
+                // Escape while asking is "Keep it". The dialog itself is locked, so it stays open either way.
+                if (e.key !== 'Escape' || discard.busy) return
+                e.preventDefault()
+                backToAsk()
+              }}
+            >
               <span className="vz-text">Delete “{k.name}”?</span>
-              <button ref={keepRef} className="vz-button" onClick={() => setDiscard({ busy: false, error: null, confirming: false })} data-testid="secret-discard-keep">
+              <button ref={keepRef} className="vz-button" onClick={() => backToAsk()} data-testid="secret-discard-keep">
                 Keep it
               </button>
               <button
@@ -1176,10 +1201,10 @@ function SecretDialog({
                   deleteKey(client, k.id, k.name)
                     .then(() => onDiscarded(k.id))
                     .catch(async (e: Error) => {
-                      if (refusedForSure(e)) return setDiscard({ busy: false, error: refusalText(e), confirming: false })
+                      if (refusedForSure(e)) return backToAsk(refusalText(e))
                       const l = await fresh()
                       if (l && !l.items.some((x) => x.id === k.id)) return onDiscarded(k.id)
-                      setDiscard({ busy: false, confirming: false, error: l ? `${lost(e)} The list read again at ${at()} still has it.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.` })
+                      backToAsk(l ? `${lost(e)} The list read again at ${at()} still has it.` : `${lost(e)} The list could not be read again, so whether the key was deleted is not known.`)
                     })
                 }}
                 data-testid="secret-discard"
@@ -1189,6 +1214,7 @@ function SecretDialog({
             </div>
           ) : (
             <button
+              ref={askRef}
               className="vz-button key-discard"
               onClick={() => {
                 setDiscard({ busy: false, error: null, confirming: true })

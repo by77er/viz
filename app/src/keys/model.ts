@@ -76,7 +76,7 @@ export function lastAdminWords(k: ApiKey, all: readonly ApiKey[], nowMs: number,
   const parts: string[] = []
   const others = all.filter((o) => o.id !== k.id && usableAdmin(o, nowMs))
   if (rule === 'standing') {
-    parts.push('Disable and Delete are not offered: this is the last admin key with no expiry, and the tenant must keep one: admin keys that expire would leave nobody able to manage it once they had. Make another admin key with no expiry first.')
+    parts.push('Disable and Delete are not offered: this is the last admin key with no expiry, and the tenant must keep one: admin keys that expire would leave nobody able to manage it once they expired. Make another admin key with no expiry first.')
     const expiring = others.filter((o) => o.expiresAt !== null && !unsaved.includes(o.id))
     if (expiring.length) parts.push(`${quote(expiring)} ${expiring.length === 1 ? 'expires' : 'expire'} (${expiring.map((o) => when(o.expiresAt!, nowMs, zone)).join(', ')}), so ${expiring.length === 1 ? 'it does' : 'they do'} not count.`)
   } else {
@@ -87,6 +87,22 @@ export function lastAdminWords(k: ApiKey, all: readonly ApiKey[], nowMs: number,
   const lost = others.filter((o) => unsaved.includes(o.id))
   if (lost.length) parts.push(`${quote(lost)} ${lost.length === 1 ? 'does' : 'do'} not count either: this page knows ${lost.length === 1 ? 'its secret' : 'their secrets'} never reached it or ${lost.length === 1 ? 'was' : 'were'} not confirmed saved.`)
   return parts.join(' ')
+}
+
+/**
+ * A tenant-wide warning when no admin key here is without an expiry (review d83-keys-r3, N3-2). Only a
+ * tenant from before D84 can be in that state; there the hour rule still applies, so the API lets its
+ * admin keys go down to one that ends soon, and no key's menu says anything. Null when a standing admin
+ * key exists, or when no usable admin key is left to warn about. Unsaved keys do not count, as above.
+ */
+export function noStandingAdminWords(all: readonly ApiKey[], nowMs: number, unsaved: readonly string[] = [], zone: Zone = LOCAL): string | null {
+  const counted = all.filter((k) => !unsaved.includes(k.id))
+  if (counted.some(standingAdmin)) return null
+  const usable = counted.filter((k) => usableAdmin(k, nowMs)).sort((a, b) => b.expiresAt! - a.expiresAt!)
+  const last = usable[0]
+  if (!last) return null
+  const which = usable.length === 1 ? `the only admin key, “${last.name}”,` : `the last of its ${usable.length} admin keys, “${last.name}”,`
+  return `Every admin key of this tenant expires. Once ${which} expires (${when(last.expiresAt!, nowMs, zone)}), nobody will be able to manage it. Make an admin key with no expiry now; the tenant then keeps one.`
 }
 
 /** Whether Rotate… is offered: not for an expired key, whose new secret would be refused (control: key-expired). */
@@ -198,5 +214,7 @@ export function listText(keys: readonly ApiKey[], tenant: string, nowMs: number,
       `${k.name} (${k.prefix}${thisTab(k) ? ', this tab\'s key' : ''}): ${k.kind === 'agent' ? 'an agent\'s key' : 'a key'}. Can: ${can}. ${st}. Created ${when(k.createdAt, nowMs, zone)} by ${byWords(k, mine)}. Last data use: ${usedWords(k, nowMs, zone).toLowerCase()}.${last}`,
     )
   }
+  const floor = noStandingAdminWords(keys, nowMs, [], zone)
+  if (floor) lines.splice(1, 0, floor)
   return lines.join('\n')
 }

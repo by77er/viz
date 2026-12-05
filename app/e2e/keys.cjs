@@ -4,7 +4,7 @@
 // read-only key) and `vite preview` on it: VIZ_E2E_APP_PORT + 50 and VIZ_E2E_MOCK_PORT + 50.
 //
 //   node e2e/keys.cjs
-//   VIZ_ONLY=list,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
+//   VIZ_ONLY=list,floor,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
 //
 // The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
@@ -126,6 +126,7 @@ async function main() {
       const used = await page.$$eval('[data-testid=key-used]', (c) => c.map((x) => x.textContent.trim()))
       check('[used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1)', used.includes('Not reported') && used.some((u) => /ago$/.test(u)) && !used.some((u) => /never/i.test(u)) && used[0] === 'Not reported', used.join(','))
       check('the owner key is said to be the last admin key, in its row', /The last admin key/.test(owner))
+      check('[floor] no tenant-wide warning while an admin key without an expiry exists (N3-2)', (await page.locator('[data-testid=keys-floor]').count()) === 0)
       const states = await page.$$eval('[data-testid=key-row]', (r) => r.map((x) => x.dataset.state))
       check('disabled and expired keys are shown as such', states.includes('disabled') && states.includes('expired'), states.join(','))
       await menu(page, 'owner')
@@ -143,6 +144,26 @@ async function main() {
       check('the text form: the count, each key, and which is the last admin key', /^10 keys in viz-mock, oldest first\./.test(digest) && /owner \(viz_e2eOwnerKey000000, this tab's key\)/.test(digest) && /last admin key/.test(digest) && /by this tab's key/.test(digest), (digest || '').slice(0, 200))
       check('reading the list sends no write', keyWrites(w).length === 0)
       await axe(page, 'Settings with keys, light', check)
+      check('no page errors', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ a tenant from before D84: every admin key expires (review d83-keys-r3, N3-2)
+    if (want('floor')) {
+      await hook('reset=1&seed=3&expire=owner&in=' + 30 * 86_400_000)
+      const { ctx, page, errors, w } = await open()
+      await ready(page)
+      const warn = await text(page, '[data-testid=keys-floor]')
+      check('[floor] a tenant-wide warning: every admin key expires, which one lasts longest and when, and what to do (N3-2)', /^Every admin key of this tenant expires\. Once the only admin key, “owner”, expires \(.+\), nobody will be able to manage it\. Make an admin key with no expiry now; the tenant then keeps one\.$/.test(warn ?? ''), warn)
+      await menu(page, 'owner')
+      const note = await text(page, '[data-testid=key-menu][data-open] [data-testid=key-last-admin]')
+      check('[floor] the owner key is still guarded, by the hour rule', /this is the last admin key, and without it nobody could manage this tenant/.test(note ?? ''), note)
+      await page.keyboard.press('Escape')
+      await page.click('[data-testid=keys-text] summary')
+      await page.waitForSelector('[data-testid=keys-text] pre')
+      check('[floor] the text form says it too, second', ((await page.$eval('[data-testid=keys-text] pre', (e) => e.textContent)) ?? '').split('\n')[1]?.startsWith('Every admin key of this tenant expires.'))
+      check('[floor] reading sends no write', keyWrites(w).length === 0)
+      await axe(page, 'Settings with keys, every admin key expiring', check)
       check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()
     }
@@ -330,6 +351,16 @@ async function main() {
       await page.keyboard.press('Enter')
       await page.waitForSelector('[data-testid=secret-discard-ask]')
       check('[secret] Keep it goes back, nothing sent, the dialog still open', keyWrites(dw).every((r) => r.method !== 'DELETE') && (await page.isVisible('[data-testid=secret-dialog][open]')))
+      // Focus goes back to "Delete this key…", not to the page (design review r3, R3-B1).
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'secret-discard-ask', null, { timeout: 2000 }).catch(() => {})
+      check('[secret] after Keep it, focus is on "Delete this key…" again (R3-B1)', (await focused(page)).testid === 'secret-discard-ask', JSON.stringify(await focused(page)))
+      // Escape while asking is Keep it: back to the question's button, nothing sent, the dialog still open.
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'secret-discard-keep', null, { timeout: 2000 }).catch(() => {})
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid=secret-discard-ask]', { timeout: 2000 }).catch(() => {})
+      await page.waitForFunction(() => document.activeElement?.dataset?.testid === 'secret-discard-ask', null, { timeout: 2000 }).catch(() => {})
+      check('[secret] Escape while asking is Keep it: focus on "Delete this key…", nothing sent, the dialog still open (R3-B1)', (await focused(page)).testid === 'secret-discard-ask' && (await page.locator('[data-testid=secret-discard-confirm]').count()) === 0 && keyWrites(dw).every((r) => r.method !== 'DELETE') && (await page.isVisible('[data-testid=secret-dialog][open]')), JSON.stringify(await focused(page)))
       await page.click('[data-testid=secret-discard-ask]')
       await page.click('[data-testid=secret-discard]')
       await page.waitForSelector('[data-testid=secret-dialog]', { state: 'detached' })
@@ -577,7 +608,7 @@ async function main() {
       await page.click('[data-testid=disable-own-submit]')
       await page.waitForSelector('[data-testid=disable-own-refused]')
       const words = await text(page, '[data-testid=disable-own-refused]')
-      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the key "owner": it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had. Create another admin key with no expiry first, then retry. Nothing was changed.', words)
+      check('[failed] control refuses the last admin key: its words in the dialog, nothing changed', words === 'Cannot disable the key "owner": it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they expired. Create another admin key with no expiry first, then retry. Nothing was changed.', words)
       check('[failed] a retry would be refused the same way, so the dialog offers Cancel alone (design review r2, m-r2-3)', (await page.locator('[data-testid=disable-own-submit]').count()) === 0)
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('second admin') && r.dataset.state === 'disabled'), null, { timeout: 3000 }).catch(() => {})
       check('[failed] after the refusal the list is read again: behind the dialog "second admin" is shown disabled, as the refusal implies (design review M7)', (await rowOf(page, 'second admin').getAttribute('data-state')) === 'disabled' && JSON.stringify(await rows(page)) !== JSON.stringify(before))

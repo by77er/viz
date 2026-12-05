@@ -26,7 +26,8 @@
  * page can be sure of; `lost`: the write is done and
  * then answered with the gateway's 502, as when control commits and its answer is lost),
  * `disable=<name>` disables a key behind the page's back (as another admin would), `drop=<name>`
- * deletes one so, `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
+ * deletes one so, `expire=<name>&in=<ms>` gives a key an expiry (a tenant from before D84),
+ * `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
  * there and makes every id and secret it mints from then on (until `reset=1`, which starts the
  * sequence again) follow one fixed sequence, so that images of the same state show the same keys.
  */
@@ -193,7 +194,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     return null
   }
   const WHY = {
-    standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had.',
+    standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they expired.',
     usable: 'it is the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.',
   } as const
   const FIX = { standing: 'Create another admin key with no expiry first, then retry.', usable: 'Create another admin key first, then retry.' } as const
@@ -456,6 +457,9 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     if (p.get('delay') !== null) delayMs = Number(p.get('delay'))
     const off = p.get('disable')
     if (off !== null) for (const k of keys.values()) if (k.name === off) k.disabled = true
+    // A tenant from before D84 (review d83-keys-r3, N3-2): `expire=<name>&in=<ms>` gives that key an expiry.
+    const exp = p.get('expire')
+    if (exp !== null) for (const k of keys.values()) if (k.name === exp) k.expiresAt = now() + Number(p.get('in') ?? DAY_MS)
     const drop = p.get('drop')
     if (drop !== null) for (const k of [...keys.values()]) if (k.name === drop) keys.delete(k.id)
     return { status: 200, body: { keys: keys.size, failure, delayMs }, headers: { 'Content-Type': 'application/json' } }

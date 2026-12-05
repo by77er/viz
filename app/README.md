@@ -262,9 +262,11 @@ Settings manages the tenant's API keys for a key with the `admin` scope, on cont
 Settings opens; `serve.json` is unchanged (no new document path), so the serving fingerprint the stage
 vouched for holds (below). Design review: rejected on 2026-12-04
 (`../design-system/reviews/app-keys/review.md`), and rejected narrowly in round 2
-(`review-r2.md`: B2 still open for a middle row, and the new R2-M1). Both are fixed in round 3 and
-re-imaged (its "Dispositions"); **the round-3 re-review is not yet done**. The security review of D83
-rejected it twice (`../design/reviews/d83-keys.md`, `d83-keys-r2.md`: N-1 and N-2); each has its
+(`review-r2.md`: B2 still open for a middle row, and the new R2-M1). Both were fixed in round 3,
+which the third design review rejected narrowly on R3-B1 (focus lost after "Keep it",
+`review-r3.md`); that is fixed in round 4 without new images, and **the round-4 re-review is not yet
+done**. The security review of D83 rejected it three times (`../design/reviews/d83-keys.md`,
+`d83-keys-r2.md`: N-1 and N-2; `d83-keys-r3.md`: N3-1, a control fault, D88); each has its
 dispositions at its end. The images and what they show are in
 `../design-system/reviews/app-keys/PR.md`.
 
@@ -314,7 +316,11 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
   - the warning, and "I have saved the key"; Done stays disabled until it is ticked;
   - "Delete this key…" for a key just made: quiet, first in the action row, away from Done, and
     confirmed in place ("Delete “ingest-eu”?", Keep it focused, a red Delete); one press sends
-    nothing (design review r2, R2-M1).
+    nothing (design review r2, R2-M1). "Keep it", or Escape while asking, closes the question and
+    puts focus back on "Delete this key…" (design review r3, R3-B1).
+- **A tenant whose admin keys all expire** (only one from before D84) is told so above the list,
+  with the admin key that lasts longest and when it expires, and asked to make an admin key with no
+  expiry; the text form says it too (review d83-keys-r3, N3-2).
 
   The dialog cannot be lost by accident (review d83-keys M-1, design review M2):
   - Escape is refused at the key. Any close the browser makes without a key (a back gesture) is
@@ -390,6 +396,17 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 
 ### Verification (keys)
 
+Round 4, after both third reviews (2026-12-05 UTC, same machine and rules):
+
+| Command | Result |
+|---|---|
+| `npm test` (vitest, 2 workers, own module cache) | 28 files, **270** tests pass |
+| `npx tsc --noEmit` | passes |
+| `node ../design-system/tools/check.mjs` on `KeysSection.tsx`, `model.ts`, `keys.css` | `contrast and structure: 759/759 checks pass`, `literal values: 0 in 4 file(s)` |
+| `npm run build` | passes |
+| `node e2e/keys.cjs` | **123 of 123** (new: after "Keep it" and after Escape while asking, focus is on "Delete this key…"; the section `floor`, a tenant whose admin keys all expire: the note, the guarded owner key, the text form, axe; no note while a standing admin key exists) |
+| `monitors.cjs`, `app.cjs`, `errors.cjs`, `dashboards.cjs`, `prod.cjs`, `contract.cjs`, `real.cjs` | **not rerun in round 4**: nothing they cover changed; round 3's and round 2's results stand below |
+
 Round 3, after both second reviews (2026-12-05 UTC, same machine and rules):
 
 | Command | Result |
@@ -426,6 +443,17 @@ The real stack read the engines' WebAssembly built in the main checkout on 2026-
 `VIZ_LOCK=<machine lock> VIZ_MUTANT_DIR=<scratch> node e2e/mutants-keys.cjs [name …]` runs on a copy
 outside the tree. It takes the lock for each build and each check and releases it between them, and
 gives every unit run a module cache of its own. The record is `e2e/measurements/mutants-keys.txt`.
+
+Round 4 (2026-12-05, after the third reviews): **6 of 6 killed**, on a fresh copy, each check under
+the machine lock: the 4 new mutants and 2 whose code sits beside this round's changes
+(`secret-delete-one-press`, `last-admin-offered`, both killed again as before).
+
+| Mutant | Property | Result |
+|---|---|---|
+| `secret-keep-loses-focus` | After Keep it, focus is back on "Delete this key…" (design r3 R3-B1) | **killed** by e2e:create |
+| `secret-escape-not-keep` | Escape while asking is Keep it (design r3 R3-B1) | **killed** by e2e:create |
+| `floor-silent` | A tenant whose admin keys all expire is warned (r3 N3-2) | **killed** by e2e:floor |
+| `floor-counts-disabled` | A disabled admin key without an expiry does not silence the warning (r3 N3-2) | **killed** by unit:src/keys/model.test.ts |
 
 Round 3 (2026-12-05, after the second reviews): **13 of 13 killed**, on fresh copies, each check
 under the machine lock. These are the 7 new mutants for this round's fixes, and the 6 whose pattern
@@ -494,6 +522,32 @@ removes the keydown refusal alone. Both are killed by "Escape twice". Runs: 2026
 batches on fresh copies outside the tree, each check under the machine lock with its own vitest cache.
 
 ### Speed (keys)
+
+**Round 4** (after the third reviews, 2026-12-05 08:40 to 09:00 UTC): every row run again once on
+this round's build, desktop and phone, 20 runs each, as the design review's m-r3-2 asked. The machine
+was slower than in round 2: its calibration task took 387 and 342 ms against 302 ms (round 2,
+desktop), although the 1-minute load stayed low (desktop 0.27 to 0.75, phone 0.63 to 0.87). Two
+rows were **not met** at the 75th percentile. To tell the code from the machine, round 2's build
+(`bc90905`, from a scratch `git archive`, same script) was measured right after, under the same
+conditions (counterfactual). Values are the 75th percentile (median, worst), in ms:
+
+| Row | Budget | Desktop, round 4 | Desktop, round-2 build now | Phone, round 4 | Phone, round-2 build now |
+|---|---|---|---|---|---|
+| `settingsShell` | 100 | 74.5 (65.6, 97.7) met | 93.1 (75.5, 116.7) met | **102.8** (86.1, 140.0) **not met** | **111.1** (83.8, 129.5) not met |
+| `firstPaint` | 100 | **108.4** (91.9, 172.2) **not met** | **137.1** (103.1, 184.1) not met | 89.1 (69.2, 150.9) met | **105.1** (82.3, 149.3) not met |
+| `listPaint` | context | 191.1 | 230.6 | 173.5 | 229.6 |
+| `createBusy` | 100 | 29.9 met | 38.7 met | 44.5 met | 47.4 met |
+| `secretPaint` | 100 | 44.2 met | 49.6 met | 67.4 met | 62.2 met |
+| `inp` | 200 | 104 met | 128 met | 144 met | **208** not met |
+
+Round 4's build is as fast as round 2's or faster on every budget row but the phone's `secretPaint`,
+so rounds 3 and 4 did not slow the keys view: the misses are the machine's state at the time. They are
+still misses, measured here, and the round-2 table below met them only on a faster machine state. The
+desktop `firstPaint` was the thinnest margin (82.4 in round 2). **Open:** fewer rows in the desktop
+first frame (as was done for the phone in round 2), or a rerun on a quiet machine to settle whether
+the budget is met. Not done in this round's time-box. The measurement files hold round 4's runs.
+
+Round 2:
 
 Measured here: this shared 4-core machine, Chromium headless shell, 4x CPU slowdown, Fast 4G
 (165 ms), the built app on the mock with 52 keys, `node e2e/measure-keys.cjs [--phone] --runs 20`.
