@@ -555,7 +555,12 @@ its own rate, with the same arithmetic the cache applies when it stores them; a 
 level at its time without changing it. So the cached and the rebuilt level are equal for the same
 rows. The rebuild reads the rows newest first and stops at a row whose level must have drained
 before the next one (a level after a row is at most the window plus one admission at that row's
-rate), or at the oldest row kept. A debt older than `fingerprintTtlMs` (a request larger than 15
+rate), or at the oldest row kept. That bound takes the row's own rate; grants made at a lower rate
+(another `edge` isolate's view of the limit) that commit just before the row can leave more, and a
+stop there drops it only when the next row comes after the bound, by when the true level is below
+the window: the rebuild is then at most one window low (third re-check m-13). A grant lives less
+than the window (`reservationTtlMs` < `rateWindowMs`, which the shard's configuration enforces), so
+its bytes commit within it. A debt older than `fingerprintTtlMs` (a request larger than 15
 minutes of the rate) is therefore forgotten after an eviction, and rows written by a release
 before schema version 4 (no rate) are not counted: the level is rebuilt low, never high.
 
