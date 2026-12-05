@@ -284,6 +284,17 @@ const mutants = [
   ['D88 RV5-1: a key of exactly 512 bytes counts as over the limit', [['src/tenant.ts', 'if (bytes(row.kv_key) > KV_LIMITS.keyBytes)', 'if (bytes(row.kv_key) >= KV_LIMITS.keyBytes)']]],
   ['D88 RV5-2: no value-size check', [['src/tenant.ts', "  if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`\n", '']]],
   ['D88 RV5-5: create checks now + 3650 days, not the 2038 bound', [['src/ops-keys.ts', '  if (expiresAt > maxExpiryMs(now)) {', '  if (expiresAt > now + MAX_EXPIRY_DAYS * 86_400_000) {']]],
+  // ---- D89 (design/reviews/d89-retention*.md), R1 to R7 as control/README.md lists them, written down here when
+  // the keys branch merged D89 (they had been applied by hand): run with MUTANT_TESTS='test/retention-apply.test.ts test/settings.test.ts' ----
+  ['D89 R1: the send back inside the drain, after the KV write (a failing queue holds the outbox)', [
+    ['src/tenant.ts', "      this.ctx.storage.transactionSync(() => {\n        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", "      if (row.kv_key === `retention:${this.tenant}` && this.maint) {\n        try {\n          await this.maint.send({ v: MAINTENANCE_REQUEST_VERSION, tenant: this.tenant }, { delaySeconds: RETENTION_APPLY_DELAY_S })\n        } catch {\n          return false\n        }\n      }\n      this.ctx.storage.transactionSync(() => {\n"],
+  ]],
+  ['D89 R2: the published retention row owes nothing', [['src/tenant.ts', "        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", '']]],
+  ['D89 R3: a failed send deletes the owed row', [['src/tenant.ts', "      } catch {\n        return\n      }\n    }\n    // Only what was sent", "      } catch {\n        // ignored\n      }\n    }\n    // Only what was sent"]]],
+  ['D89 R4: the alarm ignores an owed request', [['src/tenant.ts', "    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines", '    if (o !== null) deadlines']]],
+  ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
+  ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
+  ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
 ]
 
 const only = process.argv[2]
