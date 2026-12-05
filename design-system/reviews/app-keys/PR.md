@@ -1,4 +1,10 @@
-# app: keys in Settings (images for design review, round 3)
+# app: keys in Settings (images for design review, round 5)
+
+**Round 5 (2026-12-05, after `review-r4.md`, which rejected on speed alone):** `04-last-admin` re-taken
+(m-r4-5), `27-floor` (m-r4-1, m-r4-2, m-r4-4) and `28-kv-refused` (D88) added, under the same fixed
+clock and on the build both speed sessions measured. The rest are round 3's images. The dispositions
+are at the end of `review-r4.md`. Round 3's status follows.
+
 
 **Status: rejected on 2026-12-04 (`review.md`) and, narrowly, in round 2 (`review-r2.md`: B2 for a
 middle row, R2-M1); fixed, and the 16 changed states re-imaged for a re-review.** Round 3 re-took
@@ -104,7 +110,7 @@ image not made in this round.
 | `01-list` | **After**: the list, ten keys, oldest first; what each can do in words; last data use where reported; this tab's key, the last admin key, disabled, expired, expiring |
 | `02-text-form` | The list with its text form open |
 | `03-row-menu` | A key's "Actions…": Disable, Rotate…, Delete… (at 400 px a left-aligned sheet naming its key) |
-| `04-last-admin` | The last admin key's menu: Rotate… only, and why, wrapped whole |
+| `04-last-admin` | The last admin key's menu: Rotate… only, and why, wrapped whole (re-taken in round 5: "once they expired") |
 | `05-last-row-menu` | The last row's menu with its row at the bottom of the window: whole, in view, the table not scrolled |
 | `06-create` | New key: name typed, scopes ticked, 90 days and when it stops; Create key in view |
 | `07-create-refused` | Create refused by control (409 name-taken), in its words at the name |
@@ -128,6 +134,8 @@ image not made in this round.
 | `24-empty` | Only this tab's key (right after bootstrap): "1 key", and the offer of a daily key |
 | `25-waiting` | Waiting past 2 s: what is asked, the measured seconds, Cancel |
 | `26-stopped` | Waiting cancelled: said, nothing changed, Ask again |
+| `27-floor` | **Round 5.** A tenant from before D84 whose every admin key expires: the standing warning, a banner with its warn mark beside the first line (m-r4-1, m-r4-2) |
+| `28-kv-refused` | **Round 5.** A new key control could not publish for the data path (`kv: "refused"`, D88): the secret dialog says it does not work, why, and what to do |
 
 ## Presence test
 
@@ -149,6 +157,13 @@ image not made in this round.
 
 ## Speed
 
+**Round 5**, measured here by the session rule, every session reported in `app/README.md`, "Speed
+(keys)": desktop `firstPaint` (R4-B1) is **met**, 86.2 and 81.6 ms at p75 in two sessions 37 minutes
+apart, after the first frame went to 8 rows at every width. On the phone, **`settingsShell` is not
+met** (101.4, 110.8, and 112.1 in a third session) and **`firstPaint` is not met** pooled over three
+sessions (75.9, 109.0, 107.5; pooled 102.1). No spinner or skeleton was added. Every other row is met.
+
+Round 2, for the record:
 Measured here, round 2: 4x CPU slowdown, Fast 4G, the built app on the mock with 52 keys, 20 runs per
 layout. The table, the loads and the tuning steps are in `app/README.md`, "Speed (keys)".
 - **Desktop** met every budget.

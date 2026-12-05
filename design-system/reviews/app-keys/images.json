@@ -93,26 +93,26 @@
   {
    "file": "04-last-admin-dark-1440.png",
    "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
-   "bytes": 79910,
-   "retaken": "round 3"
+   "bytes": 79838,
+   "retaken": "round 5"
   },
   {
    "file": "04-last-admin-dark-400.png",
    "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
-   "bytes": 26686,
-   "retaken": "round 3"
+   "bytes": 26818,
+   "retaken": "round 5"
   },
   {
    "file": "04-last-admin-light-1440.png",
    "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
-   "bytes": 79620,
-   "retaken": "round 3"
+   "bytes": 79575,
+   "retaken": "round 5"
   },
   {
    "file": "04-last-admin-light-400.png",
    "what": "The last admin key's menu: Rotate\u2026 only, and why Disable and Delete are not offered, before any press; the sentence wraps whole",
-   "bytes": 26378,
-   "retaken": "round 3"
+   "bytes": 26500,
+   "retaken": "round 5"
   },
   {
    "file": "05-last-row-menu-dark-1440.png",
@@ -199,18 +199,6 @@
    "retaken": "round 3"
   },
   {
-   "file": "08b-secret-delete-confirm-light-1440.png",
-   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
-   "bytes": 44479,
-   "retaken": "round 3"
-  },
-  {
-   "file": "08b-secret-delete-confirm-light-400.png",
-   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
-   "bytes": 22837,
-   "retaken": "round 3"
-  },
-  {
    "file": "08b-secret-delete-confirm-dark-1440.png",
    "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
    "bytes": 42520,
@@ -220,6 +208,18 @@
    "file": "08b-secret-delete-confirm-dark-400.png",
    "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
    "bytes": 22053,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-light-1440.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 44479,
+   "retaken": "round 3"
+  },
+  {
+   "file": "08b-secret-delete-confirm-light-400.png",
+   "what": "\"Delete this key\u2026\" pressed: confirmed in place, \"Keep it\" focused beside a red Delete, away from Done",
+   "bytes": 22837,
    "retaken": "round 3"
   },
   {
@@ -625,7 +625,56 @@
    "file": "26-stopped-light-400.png",
    "what": "Waiting cancelled: said, nothing changed, Ask again",
    "bytes": 27871
+  },
+  {
+   "file": "27-floor-dark-1440.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 68807,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-dark-400.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 69396,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-light-1440.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 67901,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "27-floor-light-400.png",
+   "what": "A tenant from before D84 whose every admin key expires: the standing warning above the list, its mark beside the first line, in the text form too (review d83-keys-r3 N3-2; design review r4 m-r4-1)",
+   "bytes": 68285,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "28-kv-refused-dark-1440.png",
+   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
+   "bytes": 47310,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "28-kv-refused-dark-400.png",
+   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
+   "bytes": 24840,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "28-kv-refused-light-1440.png",
+   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
+   "bytes": 49154,
+   "retaken": "round 5 (new)"
+  },
+  {
+   "file": "28-kv-refused-light-400.png",
+   "what": "A new key whose record control could not publish for the data path (kv \"refused\", D88): said in the secret dialog, truthfully, and what to do",
+   "bytes": 25751,
+   "retaken": "round 5 (new)"
   }
  ],
- "round3": "2026-12-05: 16 states re-taken after the second reviews (marked retaken); the rest are round 2"
+ "round3": "2026-12-05: 16 states re-taken after the second reviews (marked retaken); the rest are round 2",
+ "round5": "2026-12-05 10:02 UTC: 04-last-admin re-taken (the mock now says \"once they expired\"); 27-floor (the standing warning, design review r4 m-r4-1) and 28-kv-refused (D88 kv \"refused\") added; same fixed clock, same build as both speed sessions"
 }
