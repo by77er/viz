@@ -65,7 +65,7 @@ const mutants = [
   ['one unit per file instead of one per segment', F,
     '  let result = await c.ledger.addUnit(unit)\n',
     '  for (const f of unit.files.slice(0, -1)) await c.ledger.addUnit({ ...unit, files: [f] })\n  let result = await c.ledger.addUnit({ ...unit, files: unit.files.slice(-1) })\n'],
-  // S19 (D88): a run passes over what a concurrent run of the stream admitted meanwhile.
+  // S19 (D90): a run passes over what a concurrent run of the stream admitted meanwhile.
   ['S19: the watermark not re-read before each segment', F,
     'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)', 'if (false) committed = await committedWatermark(c)'],
   ['S19: a segment passed over by sequence alone, whatever its incarnation', F,

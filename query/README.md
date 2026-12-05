@@ -805,7 +805,7 @@ time, a fresh module cache and the machine lock for that run alone, restored aft
    (`X-Viz-Plan-Attempts` 2–11), 4 timed out at 30 s re-planning; the rest refused 422 before planning,
    `max_fetch_bytes` (the unflushed span batches overlapping the window over 16 MiB) or
    `max_query_fetch_bytes` (`trace_index` over the window ± `traceMarginMs` over 512 MiB, at about 60
-   bytes a span over the passes: about 9 M spans in the 4 h around the window, modelled). D89 states
+   bytes a span over the passes: about 9 M spans in the 4 h around the window, modelled). D91 states
    these ceilings for the owner and plans the flag in the release after S19's fixes.
 
 1. ~~A narrow re-check of R2-M1 to R2-M4(a)~~: done 2026-11-26, D62 approved

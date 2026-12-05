@@ -202,7 +202,7 @@ format or protocol (`design/DECISIONS.md` D82):
    shard says it is recorded (`describe().recordedThrough` covers it, same incarnation), the run takes
    it as `already_admitted` and goes on; only a segment gone and not recorded ends the run
    `segment_incomplete`, as before.
-5. **A run passes over what a concurrent run of the stream admitted meanwhile** (S19, D88). Under load
+5. **A run passes over what a concurrent run of the stream admitted meanwhile** (S19, D90). Under load
    the flush queue ran three or four invocations of one stream at once (S19, measured on Cloudflare:
    runs of 12–14 segments, invocation wall p50 7.4 s at the shard's floor 0), each listing every
    pending segment and reading the ledger's watermark once, so each segment was read, encoded,
@@ -264,7 +264,7 @@ segments of one run go in sequence, because each unit must extend the watermark.
 - **One run per stream at a time.** Concurrent invocations of one stream still each list it and
   read the watermark (S19: the re-read before each segment only stops them writing the same
   segment). A per-stream lease (in the ledger, or the shard's `flushing` mark) would stop the
-  duplicates; not built (D88).
+  duplicates; not built (D90).
 
 - **Splitting a span segment by hour into several units**: one unit holds every hour's spans
   file of a segment (up to 26 files for a segment spanning the 24 h accept window), well under

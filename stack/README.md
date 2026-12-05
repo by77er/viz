@@ -191,7 +191,7 @@ shared") is killed by it (`compact/README.md`, "Mutants of D82").
 
 **S19 (2026-12-05).** `FLUSH` (a JSON var, like `MAINTENANCE`) sets the flush consumer's run options on
 a stage: `logWaitMs`, `logStallMs`, `maxConcurrentRuns`, `pipeline` (non-negative numbers) and
-`recheckAdmitted` (a boolean; D88); anything else is ignored, and production leaves it unset. Each flush
+`recheckAdmitted` (a boolean; D90); anything else is ignored, and production leaves it unset. Each flush
 group's outcome is one log line, `flush <tenant> <shard>: <why|done>, N segments (A admitted here),
 files C created E existing, recorded R, logged L, batch M ms`, which is how S19 found the duplicate
 flush runs on Cloudflare (`spikes/s19-signals-on/README.md`). `test/flushopts.test.ts` (2 tests). The

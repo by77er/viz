@@ -5,10 +5,10 @@
 - **Planned 2026-12-05 08:55 UTC**, before anything was deployed (this section and the next).
 - **Run 08:54–09:48 UTC and deleted by 10:14 UTC** (below: what was deployed, results, cost US$0.80
   measured, deletion with the inventory). Answers: 1, explained (the same capacity, a faster
-  acknowledgement; not a fault) and a flush fault found and fixed (D88); 2, the routing of few senders,
+  acknowledgement; not a fault) and a flush fault found and fixed (D90); 2, the routing of few senders,
   measured; 3, harmless, measured with a probe; 4, no refusal for the ledger, recent searches refused
   by size; 5, logs merges at most 0.40 of their price, now priced by rows too; 6, from code.
-  Recommendation: switch on in the release after this one (D89).
+  Recommendation: switch on in the release after this one (D91).
 
 `INGEST_SIGNALS` and `QUERY_SIGNALS` are off in production. S18 (`spikes/s18-signals-write/`) and
 the two reviews of D82 left questions that block switching them on for tenant `main`. This spike
@@ -133,7 +133,7 @@ segment takes from seal to `recorded`. At floor 0 the hot shard's flush invocati
 wall p50 and listed runs of 12–14 segments, because the queue ran three or four invocations of the
 same stream at once, each reading, encoding and writing the same segments (`addUnit` answers a
 replay `ok`): 1,613 of the 1,802 flush files of `/2` in round o2 already existed. That is a fault,
-and fixed (D88, `flush/README.md` item 5): a run reads the ledger's watermark again before each
+and fixed (D90, `flush/README.md` item 5): a run reads the ledger's watermark again before each
 segment and passes over what another run admitted meanwhile. **The flush counterfactual** (one
 commit `af849a6`, the old order by `FLUSH={"recheckAdmitted":false}`, alternated):
 
@@ -274,13 +274,13 @@ far denser than these (short lines), and a closed day of many hours (one hour he
 ## Recommendation
 
 **Signals are ready to go on for `main`, in the release after this one.** Every limit S19 found
-refuses explicitly and retryably, nothing acknowledged was lost, the faults found are fixed here (D88,
-the logs rows price), and the ceilings are stated (D89). The switch itself is not in this pull request:
+refuses explicitly and retryably, nothing acknowledged was lost, the faults found are fixed here (D90,
+the logs rows price), and the ceilings are stated (D91). The switch itself is not in this pull request:
 the rollback floors require production to **serve** a release at the floors before a release may set
 `INGEST_SIGNALS` (not known without reading production; true once this release serves), and putting the
 switch into the repository's config makes five deploy tests that model a release over the 2026-11-19
 production fail, correctly refused; the switch pull request updates them. The plan, the watch list and
-the rollback are D89's.
+the rollback are D91's.
 
 ## Cost and deletion
 

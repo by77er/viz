@@ -5209,7 +5209,7 @@ overlaps a recent window, and the tail is not read in waves). 11 answered 200, 4
 re-planning. So D81's search ceiling, stated above for single-span volume over 4 h of history, is
 in practice about 9 M spans in the 4 h around the window (modelled from that measurement), and a
 search of the newest seconds also needs the tenant's unflushed tail under 16 MiB. Accepted as
-stated ceilings for production (D89); nothing here changes the design.
+stated ceilings for production (D91); nothing here changes the design.
 
 **Would change if.** Searches in waves take too long at volume (5–10 s on S17 for 88–100 MB: then
 compaction cuts `spans` row groups by time too, 7.); Cloudflare shows the waves' re-reads cost too much (a window in the past
@@ -5406,7 +5406,7 @@ is disproved. The tenant takes what it took in S18's first run (24,400–36,000 
 rounds at floor 0, mean 27,600, against 28,800); acknowledgements now take 0.8–1.0 s p50 where they
 took 1.6 s, so the same eight closed-loop clients offer twice the attempts, and the excess is refused
 at once. Not a fault; nothing lost. (ii) *What bounds it* is one stream's flush on the hotter shard
-(about 5.6 MiB/s through it); the duplicate flush runs S19 found are fixed (D88) without changing
+(about 5.6 MiB/s through it); the duplicate flush runs S19 found are fixed (D90) without changing
 the ceiling. (iii) *The split.* A tenant whose ten senders split 5 : 5 took 15–37 % more spans/s at
 the floor of 5 s than one split 4 : 6 (26,600–30,800 against 22,500–23,100). (iv) *Readers under
 write pressure* (the M-1 experiment, two query clients per round searching the tenant being written,
@@ -5432,7 +5432,7 @@ measured on an open and a closed day in S19, at most 0.40 of their price); a Con
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
 
-## D88. A flush run reads the ledger's watermark again before each segment, and passes over what a concurrent run of the stream admitted meanwhile
+## D90. A flush run reads the ledger's watermark again before each segment, and passes over what a concurrent run of the stream admitted meanwhile
 
 (Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`, question 1. No format, contract or
 protocol change: the same RPCs, one more ledger call (`committedWatermark`) a segment.)
@@ -5466,10 +5466,10 @@ R2 writes and CPU and is kept for that; it is not what bounds a tenant's ingest 
 **Would change if.** The duplicate invocations themselves cost enough (CPU, the queue's
 invocations, the shard's `pendingSegments` calls) to matter: then (b).
 
-## D89. Traces and logs go on in production for `main` in the release after the one that carries S19's fixes, both switches at once, with the ceilings S19 measured stated for the owner to accept
+## D91. Traces and logs go on in production for `main` in the release after the one that carries S19's fixes, both switches at once, with the ceilings S19 measured stated for the owner to accept
 
 (Written 2026-12-05, from S19, `spikes/s19-signals-on/README.md`. The pull request that carries this
-entry does **not** set either switch; it carries the fixes S19 found (D88, the logs rows price) and
+entry does **not** set either switch; it carries the fixes S19 found (D90, the logs rows price) and
 this plan. The switch is the next pull request, below.)
 
 **What stood between them and production** (DESIGN §6.4, D82 "Would change if"): the 429 rate at load
@@ -5519,7 +5519,7 @@ shorter span retention bounds it; logs are read by window and stream and keep 30
 **Why.** Every limit found refuses explicitly and retryably (429 with `Retry-After` at ingest; 422
 naming the limit, or 503, at query), nothing acknowledged was lost (end state: every sealed segment
 recorded, every ledger's outbox empty), the write path no longer writes segments several times
-(D88), and compaction's price is above what it used for every table measured (spans up to 0.82, logs
+(D90), and compaction's price is above what it used for every table measured (spans up to 0.82, logs
 0.40).
 
 **The ceilings to accept** (measured on Cloudflare in S19 unless marked): ingest of one tenant on two
