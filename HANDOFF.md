@@ -4,6 +4,17 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## State 2026-12-05 ~12:30 UTC
+
+- Also merged and deployed: #18 (query split test race; a second cause remains, re-investigated on
+  `…-query-flake2`), #19 (S19's fixes: D90 re-read shipped off, narrower watermark range, `FLUSH`
+  bounded; D91 plan; nothing turned on). Production healthy after each.
+- Open fix passes after adversarial reviews: keys (protocol r5 nits + phone speed, design re-review
+  next), retention D89 (M-1 outbox blocked by a failed queue send, M-2 stale KV read), limits D85
+  (M-1 unbounded window, M-2 large request starved, M-3 ceilings, M-4 cross-tenant mutants).
+- Being prepared: the switch PR (`…-signals-switch`); the owner accepts D91's ceilings by merging it.
+- Decision numbers: D83/D84/D88 keys, D85 limits, D89 retention, D90/D91 signals (main).
+
 ## State 2026-12-05 ~10:00 UTC
 
 - **Merged and deployed:** #13 (D82 traces/logs write side), #14 (D81 read side), #15 (dashboards and
