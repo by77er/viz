@@ -19,8 +19,8 @@ if (existsSync(`${ROOT}.git`)) {
 const F = 'src/flush.ts'
 const mutants = [
   ['shard acknowledged with the COMMITTED watermark instead of the logged one', F,
-    'const logged = await loggedWatermark(c, seg.incarnation)',
-    'const cw = await committedWatermark(c)\n          const logged = cw && cw.incarnation === seg.incarnation ? cw.seq : 0'],
+    'const logged = known ?? (await loggedWatermark(c, incarnation))',
+    'const cw = await committedWatermark(c)\n  const logged = known ?? (cw && cw.incarnation === incarnation ? cw.seq : 0)'],
   ['PUT without If-None-Match', F, "    onlyIf: { etagDoesNotMatch: '*' },\n", ''],
   ['contiguity handling dropped (not_contiguous taken as admitted)', F,
     "      if (w >= seg.seqLo) throw new Stop('overlap', `the ledger's watermark ${w} is inside segment ${seg.seqLo}..${seg.seqHi}`)",
@@ -55,16 +55,22 @@ const mutants = [
   ['invalid answer from the ledger ignored', F,
     "      throw new Stop('invalid_unit', result.reason)", "      return { outcome: 'admitted', result }"],
   ['already-admitted segments encoded and reported again', F,
-    'if (committed && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq) {', 'if (false) {'],
+    'const isAdmitted = (seg: Segment) => committed !== null &&', 'const isAdmitted = (seg: Segment) => false &&'],
   ['gap in front of the first pending segment not detected', F,
     'if (first && first.seqLo > next && !(committed && committed.incarnation > incarnation)) {', 'if (false) {'],
-  ['shard never told recorded', F, '          if (logged > 0) {', '          if (false) {'],
+  ['shard never told recorded', F, '  if (logged > 0) {\n    const r = await c.shard.recorded', '  if (false) {\n    const r = await c.shard.recorded'],
   ['shard told recorded BEFORE the unit is reported', F,
     '            const { outcome, result } = await report(c, seg, unit)',
     '            await c.shard.recorded(tenant, seg.incarnation, seg.seqHi)\n            const { outcome, result } = await report(c, seg, unit)'],
   ['one unit per file instead of one per segment', F,
     '  let result = await c.ledger.addUnit(unit)\n',
     '  for (const f of unit.files.slice(0, -1)) await c.ledger.addUnit({ ...unit, files: [f] })\n  let result = await c.ledger.addUnit({ ...unit, files: unit.files.slice(-1) })\n'],
+  // S19 (D88): a run passes over what a concurrent run of the stream admitted meanwhile.
+  ['S19: the watermark not re-read before each segment', F,
+    'if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)', 'if (false) committed = await committedWatermark(c)'],
+  ['S19: a segment passed over by sequence alone, whatever its incarnation', F,
+    'const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq',
+    'const isAdmitted = (seg: Segment) => committed !== null && seg.seqHi <= committed.seq'],
 ]
 
 const stack = process.argv.includes('--stack')
@@ -84,7 +90,10 @@ for (const [name, file, from, to] of mutants) {
   let detail = ''
   try {
     // At most two test workers (AGENTS.md, shared machine).
-    execSync(stack ? 'npx vitest run --maxWorkers=2 test/e2e.test.ts' : 'npx vitest run --maxWorkers=2 test/flush.test.ts', { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    // A module cache of its own for every run (AGENTS.md, shared machine): a copy whose
+    // node_modules is a link shares the linked tree's cache and can load its files.
+    const cache = `${ROOT}.vitest-mutant-cache/${mutants.findIndex((m) => m[0] === name)}`
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
   } catch (e) {
     failed = true
     const out = String(e.stdout) + String(e.stderr)

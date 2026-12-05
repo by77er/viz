@@ -160,8 +160,8 @@ export interface FlushOptions {
   r2?: Limiter
   /**
    * Before reading and writing each segment after the first, re-read the ledger's committed
-   * watermark, and take the watermark `addUnit` answers, so a segment a concurrent run of the same
-   * stream admitted meanwhile is passed over instead of read, encoded and written again (S19: under
+   * watermark, so a segment a concurrent run of the same stream admitted meanwhile is passed over
+   * instead of read, encoded and written again (S19: under
    * load the flush queue runs several invocations of one stream at once, each listing every pending
    * segment, and each segment was written by three or four of them). Default true; false is the
    * order before S19 (the watermark read once per attempt), kept for the stage's counterfactual.
@@ -471,13 +471,11 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         const todo = pending.slice(0, maxSegments)
         if (pending.length > maxSegments) out.remaining = pending.length - maxSegments
         const isAdmitted = (seg: Segment) => committed !== null && committed.incarnation === seg.incarnation && seg.seqHi <= committed.seq
-        // S19: what another run admitted since this attempt read the watermark. Only ever forward
-        // within the attempt and the incarnation: a ledger that went back (rebuilt from its log)
-        // is met by `report`'s not_contiguous, which restarts the attempt, as before.
-        const advance = (w: { incarnation: number; seq: number } | null) => {
-          if (w && committed && w.incarnation === committed.incarnation && w.seq > committed.seq) committed = w
-          else if (w && committed === null && w.incarnation === incarnation) committed = w
-        }
+        // S19: before each segment after the first, the watermark is read again, so a run behind a
+        // concurrent one passes over what that run admitted meanwhile. This only saves work: a
+        // segment is passed over only if `isAdmitted` (same incarnation, at or below the
+        // watermark); anything else is still written and replayed through `report`, which meets a
+        // ledger that went back (rebuilt from its log) with not_contiguous, as before.
         const recheck = opts.recheckAdmitted ?? true
         // D82: up to `depth` segments are read, encoded and written at once; each is admitted
         // only after every one before it, as before. A segment's PUTs overlap the next one's read
@@ -494,7 +492,7 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
         try {
           for (const [i, seg] of todo.entries()) {
             // One ledger call a segment (about 30 ms; a segment takes about 600 ms to write).
-            if (recheck && i > 0 && !isAdmitted(seg)) advance(await committedWatermark(c))
+            if (recheck && i > 0 && !isAdmitted(seg)) committed = await committedWatermark(c)
             for (let j = i; j < i + depth; j++) startWrite(j)
             let entry: FlushedSegment
             if (isAdmitted(seg)) {
@@ -507,7 +505,6 @@ export async function flushTenant(env: FlushEnv, engine: FlushEngine, tenant: st
                 const { unit, files } = written
                 await c.hooks.afterPut?.(seg, files)
                 const { outcome, result } = await report(c, seg, unit)
-                if (recheck && (result.status === 'ok' || result.status === 'not_contiguous')) advance({ incarnation: seg.incarnation, seq: result.watermark })
                 await c.hooks.afterAddUnit?.(seg, result)
                 entry = { incarnation: seg.incarnation, seqLo: seg.seqLo, seqHi: seg.seqHi, outcome, files }
               }

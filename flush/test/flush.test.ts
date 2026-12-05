@@ -296,6 +296,34 @@ describe('safe to run twice and to stop anywhere', () => {
   })
   }
 
+  // S19: the same when the run behind is the one that admitted the first segment; the answer to
+  // its own unit carries only its own watermark, so it is the re-read before the next segment that
+  // finds what the other run admitted meanwhile.
+  for (const recheckAdmitted of [true, false]) {
+  it(`a run that waits after its first unit passes over what another run admitted meanwhile (recheckAdmitted ${recheckAdmitted})`, async () => {
+    const s = stream()
+    const sent = new Sent()
+    for (let k = 0; k < 6; k++) {
+      await append(s.shard, s.tenant, someSamples(s.tenant, T0 + k * 300_000, 20, k + 1), sent)
+      await s.shard.seal(s.tenant)
+    }
+    let release!: () => void
+    const aDone = new Promise<void>((r) => { release = r })
+    let bAdmittedFirst!: () => void
+    const bFirst = new Promise<void>((r) => { bAdmittedFirst = r })
+    const b = flush(s.tenant, s.shardName, { recheckAdmitted, hooks: { afterAddUnit: async (seg) => { if (seg.seqLo === 1) { bAdmittedFirst(); await aDone } } } })
+    await bFirst
+    const a = await flush(s.tenant, s.shardName)
+    expect(a.segments.map((x) => x.outcome)).toEqual(['already_admitted', ...Array(5).fill('admitted')])
+    release()
+    const rb = await b
+    expect(rb.status).toBe('ok')
+    expect(rb.segments.map((x) => x.outcome)).toEqual(recheckAdmitted ? ['admitted', ...Array(5).fill('already_admitted')] : Array(6).fill('admitted'))
+    expect(rb.segments.filter((x) => x.files.length > 0).length).toBe(recheckAdmitted ? 1 : 6)
+    expect((await read(s.tenant, [s.shardName])).canon).toEqual(sent.canon())
+  })
+  }
+
   for (const pipeline of [1, 2]) {
   it(`converges after a crash between PUT and addUnit, without rewriting any object (pipeline ${pipeline})`, async () => {
     const { tenant, shardName, shard, ledger, sent } = await twoSegments()
