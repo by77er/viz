@@ -342,7 +342,9 @@ export interface SignalFilePlan {
    * ABI 9 (D81), `tqFilePlan` with a trace id only: the `[offset, length]` of the chosen row
    * groups' `trace_id` bloom filters that the file's fragment names (`contracts/TRACES.md`, "Index
    * fragments", `bf`). Fetch them and pass them to `tqProbe` to drop the groups that cannot hold
-   * the id; absent or empty, nothing is to be probed and `read` stands.
+   * the id; absent or empty, nothing is to be probed and `read` stands. ABI 11: ranges less than
+   * the plan's gap apart are joined (review of D81 m-3: few, coalesced reads), so a range may
+   * hold several filters and the bytes between them; `tqProbe` finds each filter inside them.
    */
   bloom?: [number, number][]
   /** ABI 9 (D81), `tqProbe` only: the row groups its bloom filters ruled out. */
@@ -355,10 +357,11 @@ export interface SignalFilePlan {
    */
   certain?: number
   /**
-   * ABI 10 (D81), `tqFilePlan('trace_index', …)` only: each chosen row group's `[offset, length]`
-   * and the footer's (everything after the last row group). Any subset of `groups`, read with
-   * `foot` as a sparse file container, is a file the extent calls read (its other groups absent),
-   * so a reader may hand a file larger than a wave over a few groups at a time (`tqExtentAdd`).
+   * ABI 10 (D81), `tqFilePlan('trace_index', …)`; ABI 11 also `tqFilePlan('spans', …)`: each
+   * chosen row group's `[offset, length]` and the footer's (everything after the last row group).
+   * Any subset of `groups`, read with `foot` as a sparse file container, is a file the extent and
+   * span calls read (its other groups absent), so a reader may hand a file larger than a wave over
+   * a few groups at a time (`tqExtentAdd`, `tqSpansAdd`).
    */
   groups?: [number, number][]
   foot?: [number, number]
@@ -475,6 +478,22 @@ export interface SignalEngine {
   tqExtentAdd(handle: number, pass: 1 | 2 | 3, indexFiles: Uint8Array[]): { found: number; after: number; peakBytes: number }
   tqExtentEnd(handle: number): { traces: number; lo?: string; hi?: string; hours: number[]; ranges?: [string, string][] }
   tqExtentFree(handle: number): void
+  /**
+   * ABI 11 (D81, review of D81: the span round at volume): `tqSearch` or `tqMetrics` with their
+   * span files handed in waves, so a search need not hold the found traces' span files at once.
+   * `tqSpansNew` takes the call and keeps a session in the engine instance; `tqSpansAdd` reads
+   * files (whole, or the row groups a plan read) in the order `tqSearch` would take them, and keeps
+   * only the spans that are part of the data (inside the bound and the ranges), de-duplicated as
+   * they come (a later file wins); `tqSpansEnd` reads the tail and answers what `tqSearch` or
+   * `tqMetrics` answers over every file added then the tail, and ends the session. `budget`
+   * bounds what the session holds over all its calls; `peakBytes` is what it holds at most so
+   * far. An error ends the session; `tqSpansFree` ends one quietly (call it in `finally`). An
+   * instance keeps at most 64 sessions of each kind (past it the oldest is dropped).
+   */
+  tqSpansNew(call: { search: { query: string; limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number } } | { metrics: { query: string; instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number } }, budget?: SignalBudget): number
+  tqSpansAdd(handle: number, spanFiles: Uint8Array[]): { spans: number; peakBytes: number }
+  tqSpansEnd(handle: number, tailBatches: Uint8Array[]): { json: string; spans: number; traces: number }
+  tqSpansFree(handle: number): void
   tqSearch(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { limit: number; spss: number; startNs: bigint; endNs: bigint; maxSpans: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   tqMetrics(spanFiles: Uint8Array[], tailBatches: Uint8Array[], query: string, req: { instant: boolean; startNs: bigint; endNs: bigint; stepNs: bigint; maxSpans: number; maxSeries: number; maxPoints: number }, budget?: SignalBudget): { json: string; spans: number; traces: number }
   /**
