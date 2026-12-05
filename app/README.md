@@ -8,12 +8,13 @@ the same origin (`/api/v1/query_range`, `/query`, `/labels`, `/label/<name>/valu
 `/metadata`, `/status/buildinfo`, and control's `/api/v1/control/whoami`,
 `/api/v1/control/dashboards` and `/api/v1/control/dashboards/<id>`).
 
-> **This version lists Explore, Help and Settings; dashboards and monitors are built and
-> unlisted** ("Released in this version", next). The owner decided on 2026-11-28 to ship Explore
-> with its speed misses recorded as known issues, and to list dashboards and monitors in a second
-> pull request once their fixes pass re-review. The sections after "Released in this version"
-> describe each slice as it was built and checked; where they say "the one working view" or count
-> tests, they count the state they describe.
+> **This version lists Explore, Dashboards, Monitors, Help and Settings** ("Released in this
+> version", next). The first release listed Explore, Help and Settings and kept dashboards and
+> monitors built and unlisted (the owner's decision of 2026-11-28, D78); the fifth design
+> re-review (2026-12-05) approved monitors and approved dashboards with changes on one major,
+> D-M4, fixed here ("The fifth design review"), and this release lists them. The sections after
+> "Released in this version" describe each slice as it was built and checked; where they say "the
+> one working view" or count tests, they count the state they describe.
 >
 > **The backend used for development and most tests is a mock** (`mock/`): synthetic data and
 > a subset of PromQL. It is not the viz query backend, and the UI shows a banner whenever it
@@ -24,21 +25,19 @@ the same origin (`/api/v1/query_range`, `/query`, `/labels`, `/label/<name>/valu
 
 ## Released in this version
 
-**Listed (in the navigation, the command palette and Help):** Explore, Help, Settings, and
-sign-in by API key. **Built and unlisted:** Dashboards and Monitors. Their pages, tests and
-routes are all kept: `/dashboards` and `/monitors` are documents in `serve.json` and open at
-their address, but nothing in the app links to them. They stay unlisted until the fixes for their
-re-review pass (`../design-system/reviews/app-v9/rereview.md`, round 3, 2026-11-28: both
-**rejected**, on speed blockers and, for dashboards, an agent-written dashboard shown unmarked).
+**Listed (in the navigation, the command palette and Help):** Explore, Dashboards, Monitors,
+Help, Settings, and sign-in by API key. Dashboards and monitors were built and unlisted in the
+first release (D78) and are listed since their fifth design re-review
+(`../design-system/reviews/app-v9/rereview-r5.md`, 2026-12-05: monitors **approved**; dashboards
+**approved with changes** on one major, D-M4, "listed in the navigation once its fix is agreed and
+made, no further review needed"; the fix is under "The fifth design review").
 
 **The switch** is `src/shell/released.ts`, `RELEASED_VIEWS`: the shell's navigation, the
-palette's "Go to" commands and Help's sections list exactly the views in it. The pull request that
-releases dashboards and monitors adds `'dashboards', 'monitors'` there, and changes the
-expectations in `e2e/app.cjs` (the Tab order, "released views"), `e2e/dashboards.cjs` and
-`e2e/monitors.cjs` (the "unlisted" checks of their list sections) back to listing them.
-`serve.json`, the gateway, `_headers` and the document's headers are not touched by the switch,
-so the serving fingerprint the stage vouched for (`../deploy/records/app-stage-evidence.json`,
-`90565874…`) holds either way.
+palette's "Go to" commands and Help's sections list exactly the views in it, now all five
+(`src/shell/released.test.ts`; `e2e/app.cjs`, the Tab order and "released views"; the list
+sections of `e2e/dashboards.cjs` and `e2e/monitors.cjs`). `serve.json`, the gateway, `_headers` and
+the document's headers are not touched by the switch, so the serving fingerprint the stage vouched
+for (`../deploy/records/app-stage-evidence.json`, `90565874…`) holds (recomputed on this branch).
 
 **Design review state.** Round 3 (`rereview.md`): Explore, Help, Settings and the palette are
 **rejected on one speed row only**; everything a person sees there is at approve level (every
@@ -46,7 +45,8 @@ earlier blocker and major the reviewer could judge fixed, nothing regressed, thr
 n1 to n3). The waiting line's one-frame change is **approved** in that review, from its records;
 the exact-frame images made afterwards for the third review's C4
 (`../design-system/reviews/chart-speed/waiting-line/`) have not been judged by a reviewer.
-Dashboards and monitors are **rejected** (above).
+Dashboards and monitors were **rejected** in round 3 and in round 4; round 5 approved monitors and
+approved dashboards with changes (above).
 
 ### Known issues: speed rows not met
 
@@ -60,8 +60,8 @@ development mock); none on a device or on Cloudflare. 75th percentiles; budget 1
 | Explore, desktop, 36 series, paint from the last byte (B1, never waived) | 90, 109, 104, 101 ms over four sessions before the legend change (pooled 105); after it, **92** and **99.7 ms** in two sessions | `third-review.md` §1.6 and C5; `../design-system/reviews/chart-speed/PR.md`, "The third review's conditions" | Met by the session rule in the author's measurement, with no margin; the paired gain is not beyond the noise by C1's rule. Not yet judged by a reviewer |
 | Explore, phone, Chart → Table, 36 series (B1, never waived) | 101, 86, 107 ms in three sessions; **pooled 101.1 ms** (17 of 60 runs over 100) | `chart-speed/PR.md`, "Phone, chart to table: the third session" | **Not met.** Not caused by the chart change; needs a fix in the table's markup or CSS, or a waiver of its own after that is tried (`third-review.md`, C5) |
 | Explore, phone, Chart → Table, 200 series (B1, never waived) | 91, 127, 115 ms in three sessions; **pooled 103.1 ms** (18 of 60 over 100) | as above | **Not met**, as above |
-| Dashboards (unlisted) | slowest panel painted 144 to 197 ms after its answer; all panels marked waiting after a range change 127 to 165 ms | `rereview.md`, D-B2; "Speed (dashboards)" below | Not met; one reason the view is unlisted |
-| Monitors (unlisted) | opening a monitor 117 ms desktop, 146 ms phone; its chart painted 143 / 122 ms after the answer | `rereview.md`, part 3; "Speed (monitors)" below | Not met; one reason the view is unlisted |
+| Dashboards | round 3's misses (slowest panel 144 to 197 ms after its answer; range change 127 to 165 ms) are met since round 4 (`paintWorstOn` 57 to 65, `rangeBusy` 48); a panel jumped to during the load painted by `jumpPaint` 59 to 110 ms desktop, 31 to 69 phone, met by the session rule (round 5's ruling); from the browser's last byte (`paintWorstOnNet`, desktop) about 250 to 260 ms in this build and the round-3 one alike | `rereview-r4.md`, `rereview-r5.md`; "The fourth design review", "The fifth design review" below | Met, but for the `responseEnd` reading, which no reviewer has ruled on (an open owner decision: whether "after it arrives" means the browser's last byte) |
+| Monitors | round 3's misses are met since round 4 (`viewChange` 56 to 72 desktop, pooled 82 phone; `firstPaintNet` 66 and 57); **a press on the list that lands in the chart warm-up** (once per document, about 40 ms at 4x, within 2 s of the list drawing) waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay | `rereview-r5.md`, n-o7; "The fifth design review" below | **Not met when a press lands in the warm-up**; recorded, the choice is the owner's |
 
 The design rule (AGENTS.md, "Design changes", 5 and 7) is that a change merges on an approve
 verdict. This version merges on the owner's decision instead, with these rows open; it is not an
@@ -121,6 +121,8 @@ VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-monitors.cjs            # the moni
 node e2e/monitors-shots.cjs                 # the design-review images of the monitors views
 node e2e/dashboards.cjs                     # the dashboards views alone (VIZ_ONLY=list,states,dashboard,panels,variables,requests,key,narrow)
 node e2e/measure-dashboards.cjs [--phone]   # the speed budgets on the dashboards views (20 runs)
+node e2e/measure-dashboards.cjs [--phone] --compare <app dir of the build before>   # before and after, alternating run by run, with paired differences (also measure-monitors.cjs)
+SET=rereview VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs            # the mutants of the third review's fixes
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs          # the dashboards views' mutants, on a copy outside the tree
 node e2e/dashboards-shots.cjs               # the design-review images of the dashboards views
 VIZ_SLOW=1 node e2e/app.cjs                 # also the 10 s and 60 s rows of the waiting table
@@ -196,7 +198,7 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `src/charts/Chart.tsx`, `fixups.ts` | The React element around the chart: a new result, an error, the range it shows; the words of the chart's that a query result needs otherwise |
 | `src/editor/` | CodeMirror PromQL editor (a lazy-loaded chunk) |
 | `src/explore/` | Explore: the page, the time range and step fields, the table, the text and JSON forms, the waiting logic |
-| `src/dashboards/` | Dashboards, read-only: the list, one dashboard, its panels; `model.ts` (between the `viz.dashboard/v1` model in `../dashboard/src` and the views), `scheduler.ts` (what is sent, cancelled and delivered), `store.ts` (each panel's state) |
+| `src/dashboards/` | Dashboards, read-only: the list, one dashboard, its panels; `model.ts` (between the `viz.dashboard/v1` model in `../dashboard/src` and the views), `scheduler.ts` (what is sent, cancelled and delivered), `store.ts` (each panel's state), `textForm.ts` (the structured digest as sentences and tables), `Note.tsx` (a text note's Markdown as text), `colours.ts` (one colour per series identity across a dashboard) |
 | `src/api/limiter.ts` | At most six requests in flight: the one limiter every request of the page goes through |
 | `src/shell/session.tsx`, `SignIn.tsx` | Sign-in: the key, where it is kept, who gets in |
 | `src/shell/` | Navigation, command palette, Settings and Help pages, theme |
@@ -245,6 +247,555 @@ There is no logs or traces view, no editing of dashboards or monitors and no key
 `/dashboards`, `/monitors`, `/help`, `/settings`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
+
+## The third design review: dashboards and monitors (2026-11-28)
+
+The fourth review's fixes (D-B3, M-B2, M-B1, D-M3 and minors) are in "The fourth design review:
+fixes", at the end of this file; where they change what is said here, that section says so.
+
+The re-review (`../design-system/reviews/app-v9/rereview.md`, parts 2 and 3) rejected the
+dashboards and monitors views: two speed blockers (D-B2, M-B1), one agent-content blocker
+(D-B1), four majors (D-M1, D-M2, M-M1, M-M2) and seventeen minors (d1 to d9, o1 to o8). This
+section is what was changed, the check that fails without each change and the mutant that showed
+it, the speed before and after, and what is left. The dispositions for the reviewer are in
+`../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
+("Third design review"). **Not edited, because another builder is changing them for B1:**
+`src/charts/`, `src/explore/`, `design-system/project/components/Chart/`; what the fixes need of
+the chart is under "Needed from the chart (third review)".
+
+### What was changed
+
+| Finding | Fix | Where | Check that fails without it |
+|---|---|---|---|
+| **D-B1** a dashboard an agent wrote read as a person's | While the dashboard's current revision is an agent's (control's `lastChangedBy.kind` is `agent`: no person has saved over it), every word of the spec is marked where it is read, by the system's rule for agent text (README, Words; Claim). **The pattern:** the page head's title and intent are inside the agent's rule (`vz-agent`, the `stroke` rule in `ink-muted` that nothing else uses), headed by Claim's provenance line (`vz-claim-by`): "Agent's dashboard, written by incident-agent" and `vz-status` "Not verified" with the unknown dash. Each panel title takes the rule (`vz-panel-title vz-agent`); each explanation takes it and reads "Agent: … Not verified." (the shorter-text form, as Banner and Timeline use it); a stat's thresholds are a line of their own, "Agent's thresholds: above 2% (warning) and above 5% (critical). Not verified.", ruled; a text note an agent wrote is ruled with Claim's provenance line "Agent's note" and "Not verified"; the list's Intent cell reads "Agent: … Not verified." inside the rule; the text forms say "Agent:" and "Not verified" on the same sentences. The status words ("Within its thresholds") stay the app's: they are measured; what they are measured against is said to be the agent's. Nothing can be confirmed here (the app writes nothing): a person's next revision lifts the marking | `DashboardsPage.tsx`, `DashboardsListPage.tsx` (`agentOf`, `AgentBy`), `PanelView.tsx`, `textForm.ts` | `dashboards.cjs` `[agent]` (5 checks: the list cell, the head, titles and explanations, the thresholds, and none of it on a person's dashboard) |
+| **D-M1** the heatmap, the text note and the dashboard's Text were the model's raw Markdown digest | The model's **structured** digest (`digestPanel`, `../dashboard/src/digest.ts`: per series its value, last, lowest, highest, trend, gaps, state) is written by the app as people-facing text; the Markdown (`renderDigest`) is used for one thing, "Copy the digest for an agent", which says that is what it copies. A heatmap shows its buckets as the system's table ("At most" with each bound in its own unit, then Last, Lowest, Highest with the unit once in the head; shortest first; no outlier notes, no capitals). A text note's Markdown is rendered (`Note.tsx`: headings, paragraphs, lists, strong words as weight, code, links; never HTML). Each panel's "Text form" is sentences (`vz-text-form`) in the page's units and time format, **every** series (36 for the route panel), with the description, the thresholds and the table's rows. The dashboard's Text is every panel's text form in page order, under its title, wrapped at the measure, with "Revision 1, changed by Dana." and the page's range words; no `pre`, no sideways scroll at 400 px | `textForm.ts` (new), `Note.tsx` (new), `PanelView.tsx` (`NotDrawn`, `Sentences`), `DashboardsPage.tsx` (`DashboardText`) | `dashboards.cjs` `[text]` (6 checks); `Note.test.ts` |
+| **D-M2** one service had a different colour in each panel | A dashboard-wide colour map by series identity (`colours.ts`): the label set without `__name__`, in groups of the same label names; the first time a panel is drawn in the tab, each series takes the slot its identity has on the dashboard, a new identity the group's next free slot (largest first), the rest Other. The panel's chart is handed that map before it first draws, and keeps its own rules from then on. **A proposal for the system's owner** (decision below) | `colours.ts` (new), `PanelView.tsx` (`ChartBody` seeds it) | `dashboards.cjs` `[colour]`; `colours.test.ts` (4 tests, against the chart's own `assignSeries`) |
+| **D-B2** the slowest of twelve panels painted 144 to 197 ms after its answer; all panels waiting 127 to 165 ms after the press | Profiled first ("Speed (third review)"). Three changes, nothing a person sees changes (the third, the document's first number format made when the page is idle, is shared with M-B1): (1) a chart is drawn in the task its answer arrives only when its panel is on screen; the others when the page is idle, one per idle period, those within a screen of the window first, and any panel at once when it comes on screen; until then it is its reserved place (`vz-chart` with the reserved height it draws), so the last chart on screen of a burst of six answers no longer waits for the charts nobody can see; (2) the press on a range or a variable marks every panel waiting with "Showing …, the previous range" in its own task (`DashboardStore.expect`), and in a task after that frame is drawn the requests are sent (from the range pressed) and then the address changes; the page's own load for the new address is the same load and sends nothing again (`loadKey`) | `PanelView.tsx` (`DeferredChart`, `usePlace`, `whenIdle`), `store.ts` (`expect`, `load`'s key), `DashboardsPage.tsx` (`askFor`, `afterFrame`), `src/main.tsx` (the first number format) | `dashboards.cjs` `[speed]` (2 checks: an off-screen chart is not drawn in the task its answer arrives, and lands at its reserved height; the press's own task marks all twelve panels) |
+| **M-B1** opening a monitor 117 / 146 ms; its chart painted 143 / 122 ms after its answer | Profiled first. The press on a monitor in the list shows its page from the list's row in the press's own task (`MonitorsPage`'s `opening`), the same element the address then names, so nothing is asked or drawn twice; the chart's section is memoised and its spec depends on the condition's values, not the condition object that every read made anew (each read drew the chart again); the document's first number format, 63 ms of the chart's paint in the profile, is made when the page is first idle (`src/main.tsx`) | `MonitorsPage.tsx`, `MonitorsListPage.tsx`, `MonitorPage.tsx` (`MonitorChart`), `src/main.tsx` | `monitors.cjs` `[speed]` (the press's own task shows the monitor's name and state line, the list gone); the timings ("Speed (third review)"). The chart's memoisation is held by no check (it changes no picture) |
+| **M-M1** a late Undo showed an ISO time and advised an action the app lacks | Said once, in the app's words and times: "Undo had closed at 10:26, so the silence stays until 11:25. Ending a silence early is not in this app yet. (The API answered undo_expired, HTTP 410.)"; the help line about the window is not said again under it | `MonitorPage.tsx` | `monitors.cjs` `[undo] Undo after the API's window…` |
+| **M-M2** a monitor's value, threshold and axis had no unit | `monitorUnit` (`src/monitors/model.ts`): the condition's unit; else the unit its message template formats `$value` in (`humanizePercentage` a share, `humanizeDuration` seconds, `humanize1024` bytes); else a share when the query divides part of one metric by all of it; else Explore's "Automatic" guess (`inferUnit`). The list's Value and Threshold, the page's alerts, threshold, history, text form, the chart's axis, legend and threshold label all use it: "8.4%", "> 2% for 5 min", "> 2% threshold" | `model.ts` (`monitorUnit`, `isShare`, `unitValue`, `valueWords`, `thresholdWords`), `MonitorPage.tsx`, `MonitorsListPage.tsx` | `monitors.cjs` `[unit]` and the list and page checks; `model.test.ts` |
+
+Minors:
+
+| # | Disposition | Check |
+|---|---|---|
+| d1 | Fixed: a stat's thresholds are a line under its figures, from the spec, in its unit: "Thresholds: above 2% (warning) and above 5% (critical)." (a threshold's own `label` when the spec gives one) | `[d1]` |
+| d2 | **Follow-up.** The figures of a row of stats sit at different heights when explanations differ in length. The fix is a row-wide alignment (a subgrid, or the explanation under the figure); it changes the Panel's anatomy, so it is the system's (Panel) | none |
+| d3 | Fixed: "Showing 18 Nov, 09:30 to 12:30, the previous range"; the reserved meta holds the same words at their length, so the head does not move | `[d3]` |
+| d4 | **Follow-up, the system's:** `vz-details > summary` sets `display: inline-flex`, which hides the disclosure marker. App CSS must not restyle a component | none |
+| d5 | Fixed: the app's sentence no longer repeats "Nothing was changed" after the API's (dashboards list, monitors list and monitor error) | `[d5]`, `the list cannot be read…` |
+| d6 | Fixed: the first run is a sentence | `[d6]` |
+| d7 | Fixed: one sentence, "Nothing matched this panel's query from 18 Nov, 09:30 to 12:30."; what nothing means is the panel's own explanation above it | `a query that matches nothing…` |
+| d8 | Fixed: "Show 4 more" / "Show the first 8" under a table the spec cuts; the caption counts what is shown; 44 px with a finger | `[d8]`, the 400 and 1500 px touch checks |
+| d9 | Fixed: no placeholder | `[d9]` |
+| o1 | Fixed: "> 2% for 5 min" (list, text form); on the page "> 2%" beside "For 5 min" | the list and page checks |
+| o2 | Fixed: "Message, as sent at 09:47" (the template filled with the value it fired at, `renderMessage`) and "Message template" (the template); a template the app cannot fill is labelled a template. **Replaced after pull request #15's review**: the app's filling was not what the ruler sent; the row is now the ruler's own rendering ("Pull request #15 review: the message row", at the end) | the page check, `model.test.ts` |
+| o3 | Fixed: "Cannot be evaluated" has the unknown dash (Status), not the critical square | `[o3]` |
+| o4 | **Follow-up, the system's (Notice):** the mark centred on a long notice, and "Dismiss" beside or under the text by its length | none |
+| o5 | Fixed: "Last changed by key:lee at 25 Nov 10:25", "Created by …", alerts "Nobody yet"; the API's words as a sentence (a capital, a full stop) where they stand alone | the page and list-error checks |
+| o6 | Fixed: the query wraps (`is-prose`); nothing is behind a sideways scroll | `[o6]` |
+| o7 | Fixed: the first run is a sentence | `[o7]` |
+| o8 | Fixed in the mock: an alert's value is its query's at the last evaluation, from the mock's own series; the state is still fixed at start (below) | `[o8]` |
+
+### Decisions (third review), for `design/DECISIONS.md` and the system's owner
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| **Proposal to the design system's owner (D73's colour assignment): a dashboard owns one colour map by series identity**, and each panel's view map starts from it. Identity is the label set without `__name__`; series compete for the eight slots only within a group of the same label names (a service, a pod, a route); the eight colours plus Other and "what a person sees wins" are unchanged inside each panel | Per panel, as the Chart README has it ("A view owns a map"); one map for the whole page whatever the labels (pods and services would share eight slots); a fixed colour per value by hash (two series of one panel could collide) | A person reads a dashboard "panel by panel" and carries "blue is catalog" from one panel to the next; colour must follow the entity. Within the rules: a panel still colours its eight largest at load unless the dashboard already gave a slot to the identity, and "Colour the eight largest" stays a per-panel choice | The owner decides a stored map per panel (the README's "A dashboard panel stores its map with the panel") is how this is meant to be solved; or panels of one dashboard should not share colours |
+| The dashboard map gives slots in the order panels are **drawn** in the tab (largest first in each), kept for the tab's session | Order by the dashboard's reading order; by name | Deterministic orders need every panel's data first, which would hold the first panel's paint | A stored map exists (the system's rule) |
+| An agent's dashboard is marked while its last change is an agent's | Mark by revision history (who wrote each field) | The API gives the last changer only; a person's save is the confirmation the system's rule asks for | Control records who wrote each part, or adds a "verified by" |
+| Charts off screen wait for their place to near the viewport, or for idle time | Draw every answer at once (before); draw off-screen ones in a worker | Invisible: their height is reserved; a worker cannot draw the system's chart | The chart draws in under a few ms a panel |
+
+### Needed from the chart and the design system (third review)
+
+| # | What | Why | Meanwhile |
+|---|---|---|---|
+| C1 | **An input for a view's starting map** (a stored map, as the Chart README describes for a dashboard panel): `vzChart(root, spec, { map })` or a `data-map`. Today the app writes the chart's own storage key (`vz-series8:<view>`, the shape of `vzChartRules.newMap()`) before the first draw | The app must not depend on the chart's storage format | `colours.ts` writes it; `colours.test.ts` checks the result against the chart's own `assignSeries` |
+| C2 | The rule for D-M2 in Chart, "Series colour", if the owner takes the proposal | | the app's decision above |
+| C3 | d2: a row of panels whose figures and plots share a baseline (Panel) | | not done |
+| C4 | d4: `vz-details > summary` shows its disclosure marker | | not done |
+| C5 | o4: Notice's mark on the first line's x-height; its actions' place | | not done |
+| C6 | A pattern for "an agent wrote this page" on a page that is not a claim (the head's provenance line); this change uses Claim's `vz-claim-by` inside `vz-agent` | the reviewer's "note for a second reader" | as described |
+| C7 | **The chart's `numberFormat` makes a new `Intl.NumberFormat` for each call** (cached per decimals within the call only); the document's first one cost about 50 to 60 ms at 4x CPU in the profile, inside the first chart's draw. A module-wide cache in the chart, or a warm-up of its own, would take it out of every application's first paint | M-B1 and D-B2 profiles | `src/main.tsx` makes the document's first number format when the page is first idle |
+| C8 | **Drawing off screen later** (D-B2) is the app's: the chart has no "draw when near" of its own, and `content-visibility` defers its paint, not its build | | `PanelView.tsx`, `DeferredChart` |
+
+### Speed (third review): D-B2 and M-B1
+
+**Profiled first, measured here.** One opening of "Services overview" (and its range change) and
+one opening of "Checkout 5xx ratio", each at 4x CPU slowdown and Fast 4G on an unminified build of
+the commit before (`6c76fc4`), with the browser's sampling profiler (200 µs), in a worktree of that
+commit in the scratch area (the chart in it is the committed one, not the chart being changed by
+another builder). What it showed:
+
+- **Dashboards.** The system's chart drew each of the six charts of a load in the task that
+  received its answer, about 48 ms each at 4x (290 ms of `draw` over twelve draws, load and range
+  change). Answers arrive six at a time, so the last chart on screen of a burst waited for every
+  chart before it, those far below the window included: that is the slowest panel's 144 to
+  197 ms. The **first** `Intl.NumberFormat` the document made, by the chart's `numberFormat`,
+  cost about 50 ms by itself (the browser loads its number data once). On a change of range,
+  nothing was marked waiting until the router had changed the address and the page had resolved
+  the spec again (`resolve`, which hashes it): the panels' waiting state came a frame or more
+  after the press.
+- **Monitors.** Of the chart's paint (126 ms inclusive), 63 ms was that same first
+  `Intl.NumberFormat` (the chart's `numberFormat` → `abs`, self time); every read of the monitor
+  (its own answer, then every 30 s) drew the chart again, because the chart's spec depended on
+  the monitor's condition object, new with each read; opening a monitor from the list was one
+  long task of about 80 ms after the router's navigation.
+- Not the cost: reading the bodies (`readRangeMatrix`, about 9 ms an answer), the model's digests
+  for stats and tables, the layout of tables.
+
+**What was changed, and nothing a person sees changes by it:**
+
+1. A chart is drawn in the task its answer arrives only when its panel is on screen; the others
+   when the page is idle (`requestIdleCallback`, one chart per idle period), those within a screen
+   of the window first, and any panel at once when it comes on screen. Until then the panel holds
+   its reserved place (`vz-chart` with the reserved height it draws). A panel is observed from its
+   first render, so the answer of a panel on screen is drawn in its own task. (A first version drew
+   everything within a screen at once; its first runs still had the last chart on screen of a burst
+   wait for two charts below the window, so it was changed before the session that is reported.)
+2. The press on a range or a variable marks every panel waiting, with "Showing …, the previous
+   range", in its own task (`DashboardStore.expect`); in a task after that frame the requests are
+   sent, from the range pressed, and then the address changes; the page's own load for the new
+   address is the same load and sends nothing again (`loadKey`), and panels already marked are not
+   set again. Marking them in the press's task with the router's change in the same task did not
+   move the frame (first runs: 95 to 157 ms, stopped); deferring the router's change alone moved
+   the requests late (first runs: `rangeSend` 64 to 127 ms, stopped). Both were changed before the
+   reported session.
+3. The first number format is made when the page is first idle (`src/main.tsx`), not by the first
+   chart; and the app's own number formats are made once (`textForm.ts`).
+4. A press on a monitor in the list shows its page from the list's row in the press's own task
+   (`MonitorsPage`'s `opening`), the same element the address then names, and the router's change
+   of address runs in a task after that frame; the chart's section is memoised and its spec
+   depends on the condition's values, not its object.
+5. Registering a page's commands no longer re-renders the pages and the shell (`useCommandsControl`):
+   it did, inside the press's task, on every view change of the app.
+
+Tried and kept: all five, after the variants named in 1 and 2 and session A below. Tried and not
+kept: drawing every chart within a screen at once (1); the router's change in the press's task
+(2, 4). Not tried: drawing a chart in a worker (the
+chart is the system's and draws into the page), and a smaller margin than one screen.
+
+**How it was measured.** `e2e/measure-dashboards.cjs` and `e2e/measure-monitors.cjs` with
+`--compare <the build before>`: the commit before and this change, built in two worktrees of the
+same commit (the same design system, chart and mock), served side by side on one mock, the runs
+**alternating** before, after, before, … (20 of each, a fresh tab each), at 4x CPU and Fast 4G,
+desktop (1440 x 900, mouse) and phone (400 x 800, touch emulation, coarse pointer checked every
+run). Every run records `uptime` and the 1-minute load. A panel counts as painted in the frame
+that shows what it draws (a chart once its plot is in the page), so a chart that waits off screen
+is timed to when it is drawn, not to its answer; "on screen" is the panel in the viewport when its
+answer arrived. `rangeBusy` is the frame that shows every panel waiting: when they were marked in
+the press's own task (before any frame began after it), it is the press's next paint as Event
+Timing reports it; otherwise, as before, a task queued from the animation callback of the frame
+after the task that marked them (`rangeBusyTask`, printed too: for this build it reads late,
+because that task waits behind the requests' task the page queues after the same frame). Paired difference: after minus before, run pair by run pair. Load rule as the
+system's README has it; the session rule of `design-system/reviews/chart-speed/third-review.md`
+for rows within 10% of their limit (a second session). Figures in ms, the 75th percentile, then
+the median and the worst run. All "measured here".
+
+**What is met, by the session rule (the final build, sessions X and Y; the 75th percentile):**
+
+| Row (limit) | Dashboards desktop | Dashboards phone | Monitors desktop | Monitors phone |
+|---|---|---|---|---|
+| Opens the view: shell painted (100) | 63, 75: met (before 78, 85) | 96, 91: met, both within 10% (before 103, 89) | 72, 64: met (before 80, 80) | 80, 180: **sessions disagree**; a third (Z, a corrected harness) reads 80; pooled, 104: **not met by the rule's letter** (before 112, 148, 128) |
+| A panel on screen / the chart painted after its answer (100) | 73, 62: met (before 44, 66) | 48, 40: met (before 37, 38) | 80, 74: met (before 125, 120) | 76, 96: met, Y within 10% (before 128, 150) |
+| Range pressed: every panel waiting (100) | 48, 64: met (before 120, 136) | 72, 72: met (before 144, 152) | | |
+| Range pressed: first request sent (100) | 61, 69: met (before 51, 49) | 83, 83: met (before 70, 74) | | |
+| Layout shift (0.05) | 0.0016 (before 0.0032) | 0.0000 | 0.0028, 0.0021 (before 0.0000) | 0.0000 |
+
+Read with care:
+
+- **The slowest of all twelve panels, off screen included, is slower by design**: 394 to 502 ms
+  after its answer in the final build (before: 71 to 155 in these sessions), because a chart off
+  screen is drawn when the page is idle. Nobody sees those panels until they are drawn; the row a
+  person sees is "a panel on screen". If the reviewer reads the budget row as every panel of the
+  page, this change does not meet it, and the row before it did not either.
+- **The build before already met the on-screen row on the desktop in these sessions** (44 to 83):
+  the 144 to 197 ms the review quoted were measured on 2026-11-27, before the chart's speed change
+  was merged. The deferral's paired effect on the on-screen row is mixed: -28 (session 1), +7 (X),
+  -12 (Y) on the desktop; -15, +6, -7 on the phone.
+- **"Opens the view" for the monitors is measured differently from the review's figures**: as the
+  press's next paint when the page is drawn in the press's task, which the build before also did
+  (its router's navigation ran in microtasks of the press's task). By the old definition, the
+  build before reads 103 (desktop) and 150 (phone) in session X, because that definition's task
+  waits behind the monitor body's render the page queues after the frame. Both definitions are
+  printed (`viewChange`, `viewChangeTask`).
+- The first request of a new range leaves 8 to 15 ms later than before (paired), still under 100:
+  it now follows the frame that shows the panels waiting.
+- A layout shift of 0.0021 to 0.0028 on opening a monitor at the desktop (limit 0.05), new with
+  this change and not found; the reserved "Message, as sent" row took it from 0.0028 to 0.0021.
+
+**Session X (15:17 to 15:32 UTC), the final build but one change**: the monitor page's "Message, as sent" row reserved from the first frame (a layout change made after X found a shift of 0.0028 on the desktop; no timing path changes). Session Y is the final build. Dashboards, desktop:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 78 (62, 105) | 63 (58, 77) | -6 (-16 to 3), 20 |
+| viewInp | 72 (56, 96) | 64 (56, 72) | 0 (-8 to 0), 20 |
+| firstPaint | 32 (18, 51) | 37 (31, 73) | 3 (-14 to 23), 20 |
+| paintWorstOn | 44 (39, 194) | 73 (45, 178) | 7 (-21 to 26), 20 |
+| paintWorst | 71 (60, 194) | 394 (354, 438) | 291 (238 to 333), 20 |
+| paintWorstOff | 66 (57, 120) | 394 (354, 438) | 309 (268 to 343), 20 |
+| rangeSend | 51 (46, 66) | 61 (52, 82) | 10 (3 to 17), 20 |
+| rangeBusy | 120 (112, 160) | 48 (48, 64) | -64 (-72 to -56), 20 |
+| rangeBusyTask | 116 (109, 158) | 107 (89, 122) | -14 (-28 to 2), 20 |
+| rangeInp | 120 (112, 160) | 48 (48, 64) | -64 (-72 to -56), 20 |
+| rangePaintWorstOn | 50 (40, 69) | 51 (39, 94) | -1 (-29 to 19), 20 |
+| rangePaintWorst | 69 (50, 134) | 59 (47, 122) | -3 (-28 to 12), 20 |
+| clsView.all | 0.0032 (0.0032, 0.0032) | 0.0016 (0.0014, 0.0016) | -0.0018 (-0.0018 to -0.0015), 20 |
+| clsRange.all | 0.0001 (0.0001, 0.0008) | 0.0001 (0.0001, 0.0074) | 0.0000 (0.0000 to 0.0000), 20 |
+
+load 0.90 to 2.77 (median 1.61), 0 of 80 samples above 4; 2026-11-28T15:17:01.007Z to 2026-11-28T15:21:52.123Z; calibration 314 ms
+
+Dashboards, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 103 (80, 133) | 96 (79, 121) | -2 (-20 to 2), 20 |
+| viewInp | 104 (72, 128) | 96 (80, 112) | 0 (-16 to 8), 20 |
+| firstPaint | 37 (23, 64) | 48 (33, 91) | 6 (-16 to 25), 20 |
+| paintWorstOn | 37 (23, 64) | 48 (33, 91) | 6 (-16 to 25), 20 |
+| paintWorst | 122 (70, 191) | 427 (370, 646) | 282 (217 to 342), 20 |
+| paintWorstOff | 122 (70, 191) | 427 (370, 646) | 282 (217 to 342), 20 |
+| rangeSend | 70 (61, 90) | 83 (71, 123) | 8 (5 to 17), 20 |
+| rangeBusy | 144 (120, 184) | 72 (56, 96) | -64 (-80 to -56), 20 |
+| rangeBusyTask | 144 (123, 188) | 120 (109, 183) | -16 (-35 to -4), 20 |
+| rangeInp | 144 (120, 184) | 72 (56, 96) | -64 (-80 to -56), 20 |
+| rangePaintWorstOn | 34 (26, 42) | 31 (24, 49) | -7 (-17 to 14), 20 |
+| rangePaintWorst | 57 (51, 85) | 78 (56, 122) | 4 (-8 to 16), 20 |
+| clsView.all | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000 to 0.0000), 20 |
+| clsRange.all | 0.0001 (0.0001, 0.0001) | 0.0001 (0.0001, 0.0001) | 0.0000 (0.0000 to 0.0000), 20 |
+
+load 0.91 to 1.65 (median 1.18), 0 of 80 samples above 4; 2026-11-28T15:24:46.078Z to 2026-11-28T15:29:36.241Z; calibration 330 ms
+
+Monitors, desktop:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 80 (72, 96) | 72 (64, 88) | -8 (-24 to 0), 20 |
+| viewChangeTask | 103 (99, 133) | 152 (141, 167) | 46 (31 to 51), 20 |
+| viewInp | 80 (72, 96) | 72 (64, 88) | -8 (-24 to 0), 20 |
+| firstPaint | 125 (118, 156) | 80 (71, 129) | -44 (-52 to -38), 20 |
+| ackPressed | 35 (31, 50) | 32 (25, 43) | -5 (-10 to -1), 20 |
+| ackInp | 32 (24, 40) | 32 (24, 40) | 0 (-8 to 0), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0028 (0.0028, 0.0028) | 0.0028 (0.0028 to 0.0028), 20 |
+
+monitors, desktop; load 0.84 to 1.48 (median 1.18), 0 of 80 samples above 4; 2026-11-28T15:22:00.674Z to 2026-11-28T15:24:39.987Z; calibration 324 ms; void 0
+
+Monitors, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 112 (88, 242) | 80 (72, 189) | -16 (-64 to -8), 20 |
+| viewChangeTask | 150 (144, 242) | 153 (146, 189) | 9 (-16 to 35), 20 |
+| viewInp | 96 (88, 144) | 80 (72, 96) | -16 (-32 to -8), 20 |
+| firstPaint | 128 (116, 149) | 76 (69, 135) | -48 (-54 to -32), 20 |
+| ackPressed | 52 (42, 74) | 46 (40, 75) | -4 (-10 to 6), 20 |
+| ackInp | 48 (40, 56) | 40 (40, 72) | 0 (0 to 8), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000 to 0.0000), 20 |
+
+monitors, phone; load 0.88 to 1.50 (median 1.16), 0 of 80 samples above 4; 2026-11-28T15:29:44.880Z to 2026-11-28T15:32:25.342Z; calibration 309 ms; void 0
+
+**Session Y (15:48 to 16:04 UTC), the final build**, 31 minutes after X (the session rule).
+Dashboards, desktop:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 85 (67, 132) | 75 (63, 90) | -5 (-28 to 7), 20 |
+| viewInp | 80 (64, 128) | 72 (64, 88) | -8 (-24 to 0), 20 |
+| firstPaint | 39 (13, 57) | 38 (31, 76) | 4 (-11 to 23), 20 |
+| paintWorstOn | 66 (43, 165) | 62 (42, 76) | -12 (-32 to 6), 20 |
+| paintWorst | 152 (100, 216) | 449 (372, 557) | 295 (229 to 327), 20 |
+| paintWorstOff | 149 (95, 216) | 449 (372, 557) | 302 (229 to 327), 20 |
+| rangeSend | 49 (44, 80) | 69 (59, 99) | 15 (6 to 27), 20 |
+| rangeBusy | 136 (112, 208) | 64 (56, 88) | -64 (-96 to -48), 20 |
+| rangeBusyTask | 131 (109, 204) | 110 (99, 152) | -12 (-52 to 6), 20 |
+| rangeInp | 136 (112, 208) | 64 (56, 88) | -64 (-96 to -48), 20 |
+| rangePaintWorstOn | 54 (48, 72) | 55 (43, 113) | -8 (-29 to 16), 20 |
+| rangePaintWorst | 94 (69, 149) | 82 (56, 113) | -21 (-39 to 11), 20 |
+| clsView.all | 0.0032 (0.0032, 0.0032) | 0.0016 (0.0014, 0.0016) | -0.0018 (-0.0018 to -0.0015), 20 |
+| clsRange.all | 0.0001 (0.0001, 0.0007) | 0.0073 (0.0001, 0.0089) | 0.0000 (0.0000 to 0.0068), 20 |
+
+load 0.35 to 1.41 (median 1.15), 0 of 80 samples above 4; 2026-11-28T15:48:27.873Z to 2026-11-28T15:53:24.547Z; calibration 344 ms
+
+Dashboards, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 89 (76, 141) | 91 (78, 137) | 1 (-5 to 16), 20 |
+| viewInp | 80 (72, 128) | 88 (72, 128) | 0 (-8 to 8), 20 |
+| firstPaint | 38 (35, 60) | 40 (30, 55) | -7 (-18 to 6), 20 |
+| paintWorstOn | 38 (35, 60) | 40 (30, 55) | -7 (-18 to 6), 20 |
+| paintWorst | 103 (63, 164) | 425 (361, 480) | 285 (240 to 333), 20 |
+| paintWorstOff | 103 (63, 164) | 425 (361, 480) | 285 (240 to 333), 20 |
+| rangeSend | 74 (61, 95) | 83 (70, 109) | 8 (-13 to 20), 20 |
+| rangeBusy | 152 (120, 200) | 72 (56, 88) | -72 (-88 to -56), 20 |
+| rangeBusyTask | 157 (123, 208) | 127 (107, 176) | -16 (-35 to -9), 20 |
+| rangeInp | 152 (120, 200) | 72 (56, 88) | -72 (-88 to -56), 20 |
+| rangePaintWorstOn | 30 (23, 52) | 28 (24, 48) | 1 (-17 to 12), 20 |
+| rangePaintWorst | 61 (52, 128) | 73 (48, 147) | 1 (-11 to 22), 20 |
+| clsView.all | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000 to 0.0000), 20 |
+| clsRange.all | 0.0001 (0.0001, 0.0001) | 0.0001 (0.0001, 0.0001) | 0.0000 (0.0000 to 0.0000), 20 |
+
+load 1.07 to 2.22 (median 1.74), 0 of 80 samples above 4; 2026-11-28T15:56:17.517Z to 2026-11-28T16:01:08.471Z; calibration 303 ms
+
+Monitors, desktop:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 80 (72, 96) | 64 (64, 72) | -8 (-24 to -8), 20 |
+| viewChangeTask | 104 (96, 124) | 144 (141, 167) | 43 (25 to 52), 20 |
+| viewInp | 80 (72, 96) | 64 (64, 72) | -8 (-24 to -8), 20 |
+| firstPaint | 120 (116, 142) | 74 (69, 104) | -50 (-57 to -35), 20 |
+| ackPressed | 33 (28, 47) | 29 (27, 34) | -2 (-8 to 1), 20 |
+| ackInp | 24 (24, 32) | 24 (24, 32) | 0 (-8 to 0), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0021 (0.0021, 0.0021) | 0.0021 (0.0021 to 0.0021), 20 |
+
+monitors, desktop; load 0.99 to 1.38 (median 1.10), 0 of 80 samples above 4; 2026-11-28T15:53:33.385Z to 2026-11-28T15:56:11.768Z; calibration 325 ms; void 0
+
+Monitors, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 148 (96, 244) | 180 (104, 252) | 0 (-48 to 90), 20 |
+| viewChangeTask | 168 (147, 244) | 212 (186, 252) | 42 (5 to 64), 20 |
+| viewInp | 112 (96, 152) | 104 (96, 136) | 0 (-32 to 16), 20 |
+| firstPaint | 150 (127, 206) | 96 (82, 135) | -49 (-77 to -27), 20 |
+| ackPressed | 67 (62, 70) | 52 (43, 61) | -14 (-21 to -3), 20 |
+| ackInp | 56 (48, 56) | 48 (40, 56) | -8 (-16 to 0), 20 |
+| cls | 0.0000 (0.0000, 0.0002) | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000 to 0.0000), 20 |
+
+monitors, phone; load 1.03 to 1.53 (median 1.18), 0 of 80 samples above 4; 2026-11-28T16:01:17.518Z to 2026-11-28T16:04:02.466Z; calibration 324 ms; void 0
+
+**Session Z (16:31 to 16:34 UTC), monitors on the phone only, the final build, the third session
+the rule asks for when two disagree.** Before it, the harness was corrected: with a finger the
+click comes a frame after the pointer's release, so in session Y 9 of 20 "after" runs and 7 of 20
+"before" runs were read by the late definition (`viewInPress` false), which is what made Y's 180;
+the frames that count are now those since the click. In Z all 20 "after" runs are read as the
+press's next paint.
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 128 (96, 168) | 80 (72, 120) | -24 (-32 to -16), 20 |
+| viewChangeTask | 202 (150, 255) | 172 (158, 239) | 7 (-12 to 21), 20 |
+| viewInp | 128 (96, 168) | 80 (72, 120) | -24 (-32 to -16), 20 |
+| firstPaint | 170 (134, 221) | 83 (75, 117) | -56 (-103 to -38), 20 |
+| ackPressed | 47 (44, 64) | 51 (45, 63) | 5 (-2 to 7), 20 |
+| ackInp | 40 (40, 48) | 48 (40, 56) | 8 (0 to 8), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0002) | 0.0000 (0.0000 to 0.0000), 20 |
+
+monitors, phone; load 0.00 to 1.53 (median 1.02), 0 of 80 samples above 4; 2026-11-28T16:31:47.748Z to 2026-11-28T16:34:33.387Z; calibration 392 ms; void 0
+
+**Pooled X, Y and Z (60 runs a build), as the rule decides:** `viewChange` 104 after, 144 before:
+**not met by the rule's letter**, with Y's runs read by the late definition in the pool. The
+definition-independent `viewInp` (the press's next paint as the browser reports it) pools to 96
+after and 112 before. With the corrected harness alone (Z), 80. This row is left for the reviewer
+to rule on, with all three sessions in `e2e/measurements/rereview3/`.
+
+
+
+**Session 1 (14:47 to 15:03 UTC), an earlier build**: the dashboards without the commands change
+below; the monitors with the press shown in its own task but the router's change in the same task.
+Dashboards, desktop:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 76 (62, 97) | 83 (72, 99) | 7 (-8 to 17), 20 |
+| viewInp | 72 (64, 88) | 80 (64, 96) | 8 (-8 to 8), 20 |
+| firstPaint | 43 (26, 65) | 37 (28, 83) | -8 (-20 to 11), 20 |
+| paintWorstOn | 83 (62, 234) | 55 (35, 158) | -28 (-60 to -5), 20 |
+| paintWorst | 155 (95, 234) | 412 (358, 538) | 279 (199 to 313), 20 |
+| paintWorstOff | 126 (69, 165) | 412 (358, 538) | 280 (247 to 325), 20 |
+| rangeSend | 51 (45, 87) | 67 (54, 103) | 11 (-1 to 22), 20 |
+| rangeBusy | 120 (112, 224) | 64 (48, 80) | -64 (-80 to -56), 20 |
+| rangeBusyTask | 118 (113, 218) | 105 (94, 156) | -17 (-37 to 3), 20 |
+| rangeInp | 120 (112, 224) | 64 (48, 80) | -64 (-80 to -56), 20 |
+| rangePaintWorstOn | 55 (46, 94) | 56 (43, 93) | -2 (-29 to 12), 20 |
+| rangePaintWorst | 94 (55, 197) | 81 (57, 152) | -1 (-33 to 24), 20 |
+| clsView.all | 0.0032 (0.0032, 0.0032) | 0.0016 (0.0014, 0.0017) | -0.0018 (-0.0018 to -0.0015), 20 |
+| clsRange.all | 0.0004 (0.0001, 0.0007) | 0.0001 (0.0001, 0.0080) | 0.0000 (0.0000 to 0.0000), 20 |
+
+load 1.00 to 1.72 (median 1.24), 0 of 80 samples above 4; 2026-11-28T14:47:26.579Z to 2026-11-28T14:52:22.819Z; calibration 345 ms
+
+Dashboards, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 91 (83, 158) | 99 (83, 124) | 4 (-12 to 6), 20 |
+| viewInp | 88 (80, 144) | 96 (80, 112) | 8 (-8 to 8), 20 |
+| firstPaint | 48 (33, 84) | 36 (18, 58) | -15 (-34 to 17), 20 |
+| paintWorstOn | 48 (33, 84) | 36 (18, 58) | -15 (-34 to 17), 20 |
+| paintWorst | 97 (86, 134) | 502 (410, 608) | 331 (247 to 438), 20 |
+| paintWorstOff | 97 (86, 134) | 502 (410, 608) | 331 (247 to 438), 20 |
+| rangeSend | 68 (62, 85) | 84 (78, 114) | 14 (7 to 25), 20 |
+| rangeBusy | 136 (128, 160) | 72 (56, 88) | -64 (-88 to -48), 20 |
+| rangeBusyTask | 140 (131, 164) | 127 (115, 182) | -10 (-26 to 0), 20 |
+| rangeInp | 136 (128, 160) | 72 (56, 88) | -64 (-88 to -48), 20 |
+| rangePaintWorstOn | 33 (15, 65) | 33 (26, 58) | 4 (-13 to 17), 20 |
+| rangePaintWorst | 74 (53, 118) | 84 (58, 119) | 10 (0 to 18), 20 |
+| clsView.all | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000 to 0.0000), 20 |
+| clsRange.all | 0.0000 (0.0000, 0.0001) | 0.0000 (0.0000, 0.0001) | 0.0000 (0.0000 to 0.0000), 20 |
+
+load 0.92 to 1.27 (median 1.03), 0 of 80 samples above 4; 2026-11-28T14:55:16.782Z to 2026-11-28T15:00:08.603Z; calibration 326 ms
+
+Monitors, desktop (`viewChange` by the old definition only, a task after the frame):
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 111 (103, 168) | 123 (107, 156) | 3 (-15 to 25), 20 |
+| viewInp | 80 (72, 128) | 104 (88, 160) | 0 (0 to 32), 20 |
+| firstPaint | 136 (120, 175) | 91 (68, 133) | -49 (-72 to -38), 20 |
+| ackPressed | 30 (29, 41) | 37 (28, 50) | -1 (-4 to 9), 20 |
+| ackInp | 24 (24, 32) | 32 (24, 40) | 0 (-8 to 8), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0028 (0.0028, 0.0028) | 0.0028 (0.0028 to 0.0028), 20 |
+
+monitors, desktop; load 0.91 to 1.28 (median 1.10), 0 of 80 samples above 4; 2026-11-28T14:52:31.621Z to 2026-11-28T14:55:11.025Z; calibration 330 ms; void 0
+
+Monitors, phone:
+
+| What | before p75 (median, worst) | after p75 (median, worst) | paired difference, after - before: median (p25 to p75), n |
+|---|---|---|---|
+| viewChange | 151 (138, 215) | 152 (140, 200) | -3 (-22 to 32), 20 |
+| viewInp | 104 (96, 136) | 112 (104, 160) | 0 (-8 to 24), 20 |
+| firstPaint | 164 (149, 207) | 88 (79, 125) | -71 (-104 to -43), 20 |
+| ackPressed | 52 (50, 62) | 54 (47, 70) | -3 (-9 to 7), 20 |
+| ackInp | 48 (40, 56) | 48 (40, 56) | 0 (-8 to 0), 20 |
+| cls | 0.0000 (0.0000, 0.0000) | 0.0000 (0.0000, 0.0002) | 0.0000 (0.0000 to 0.0000), 20 |
+
+monitors, phone; load 0.90 to 1.18 (median 0.98), 0 of 80 samples above 4; 2026-11-28T15:00:17.266Z to 2026-11-28T15:03:01.298Z; calibration 387 ms; void 0
+
+**Session A (15:03 to 15:09 UTC), monitors only, the router's change after the frame, before the
+commands change:** `viewChange` by the old definition read 189 (desktop) and 181 (phone), worse
+than before, while the press's own next paint (`viewInp`) read 96 and 88. That is how the
+definition was found to read late: the task it queues from the frame's animation callback waited
+behind the router's task the page now queued from the same callback. Records in
+`e2e/measurements/rereview3/` (`mon-*-sA`). After it, **the commands change**: registering a
+page's commands changed the commands context, which re-rendered every page that registers
+commands and the shell, inside the press's task; pages and the shell now take a context that never
+changes (`useCommandsControl`, `src/shell/commands.tsx`), and only the palette follows the list.
+
+### Mutants (third review)
+
+On copies in the session's scratch area (`<scratch>/dm-fix/mut-dash`, `<scratch>/dm-fix/mut-mon`),
+never in the shared tree: `SET=rereview VIZ_MUTANT_DIR=<scratch>/dm-fix/mut-dash node
+e2e/mutants-dashboards.cjs` and `OUT=mutants-monitors-rereview.txt VIZ_MUTANT_DIR=<scratch>/dm-fix/mut-mon
+node e2e/mutants-monitors.cjs <the ten names>`, run from a worktree of `6c76fc4` holding this
+change. Records: `e2e/measurements/mutants-dashboards-rereview.txt`,
+`e2e/measurements/mutants-monitors-rereview.txt`.
+
+**Dashboards: 19 of 19 killed** (`SET=rereview`, 15:09 to 15:12 UTC), each by the check named, with
+one exception reported: the first version of "the dashboard's text form is a well that scrolls
+sideways" did not build (its replacement left a `</div>` closing a `<pre>`), so the build failure
+killed it, not a check; it was rewritten (the same element made a sideways-scrolling well) and run
+again alone (record `mutants-dashboards-rereview-2.txt`, below). "A table's cut rows have no Show
+more" is caught by the suite stopping at the press on the missing button (a 30 s timeout), not by
+a named check.
+
+| Finding | Mutant (on the copy) | Caught by |
+|---|---|---|
+| D-B1 | the dashboard's provenance line is not shown | `[agent] a dashboard an agent wrote says so where it is read…` |
+| D-B1 | the head of an agent's dashboard has no rule | the same |
+| D-B1 | a panel's explanation an agent wrote reads as a person's | `[agent] every panel title and explanation an agent wrote…` |
+| D-B1 | a panel title an agent wrote has no rule | the same |
+| D-B1 | the thresholds behind a status are not said to be the agent's | `[agent] the thresholds behind a stat's status…` |
+| D-B1 | the list's Intent cell shows an agent's intent unmarked | `[agent] the intent an agent wrote is marked in its cell…` |
+| D-B1 | a person's dashboard is marked as an agent's | `[agent] a dashboard a person changed last carries no agent marking` (and others) |
+| D-M1 | a panel's text form leaves series out (the model's top five) | `[text] a panel of 36 series has all 36 in its text form…` |
+| D-M1 | the text form's figures lose their unit | `[text] every panel has its text form…` |
+| D-M1 | the dashboard's text form is a well that scrolls sideways | first version: the build (not a check); second version: see below |
+| D-M1 | a heatmap is shown as a list of series, not its buckets | `[text] a heatmap's data is the system's table…` |
+| D-M1 | a note's strong words are printed with their asterisks | `[text] a text note is its Markdown as text…` |
+| D-M2 | the dashboard's map is not handed to the chart | unit (`colours.test.ts`, 3 tests) and `[colour]` |
+| D-M2 | a series' identity keeps its metric name | unit and `[colour]` |
+| D-B2 | a chart off screen is drawn in the task its answer arrives | `[speed] a chart on screen is drawn in the task its answer arrives; a chart off screen is not…` |
+| D-B2 | the press on a range leaves the panels as they were until the address changes | `[speed] the press on a range marks every panel waiting…` |
+| d1 | a stat's thresholds are not named | `[d1]` |
+| d3 | the stale head says "the previous range" without which | `[d3]` |
+| d8 | a table's cut rows have no "Show more" | the suite stops at the press (30 s), not a named check |
+
+**Monitors: 10 of 11 killed in the first run (15:12 to 15:14 UTC); the survivor is reported.**
+
+| Finding | Mutant | Caught by |
+|---|---|---|
+| M-M2 | the chart is drawn without the query's unit | `[unit]` and `[o8]` |
+| M-M2 | values without the unit | unit (`model.test.ts`) and the list's row check |
+| M-M2 | a share is not read from the query | unit |
+| M-M1 | a late Undo in the API's words (the old notice) | `[undo] Undo after the API's window…` |
+| o1 | the threshold as the ruler wrote it | unit and the list's row check |
+| o2 | a template shown as the message | the page's "what it watches" check |
+| o3 | "Cannot be evaluated" with the critical mark | `[o3]` |
+| o5 | the API's words not made a sentence | the list-error check |
+| o6 | the query in a narrow well that scrolls | `[o6]` (and axe: a scrollable region not focusable) |
+| o8 | the mock's value fixed at start | `[o8]` |
+| M-B1 | the press does not show the monitor before the router (the Link navigates as before) | **survived the first run**: the check read only that the page was there in the press's task, which the router's own navigation, all in microtasks of the same task, also gave. The check was made to read that the address has not yet changed in that task, and the mutant run again (below) |
+
+Run again (15:36 to 15:39 UTC, in the final-suites job, from the shared tree):
+`mutants-monitors-rereview-2.txt`, **open-after-route: killed** by `[speed] a press on a monitor in
+the list shows its name and state line in the press's own task, and the router's change of address
+comes after that frame`; `mutants-dashboards-rereview-2.txt`, **the dashboard's text form is a well
+that scrolls sideways: killed** by `[text] at 400 px the dashboard's text form wraps…`.
+
+Not held by any check, and said so: the chart's section memoised in a monitor (M-B1; no picture
+changes), the document's first number format made when idle (M-B1, D-B2), the commands context
+(timing only). They are held by the timings above.
+
+### Verification (third review)
+
+**The tree reported green: the shared tree as it was from 15:25:05 UTC** (the last source change,
+`src/monitors/MonitorPage.tsx`; nothing under `app/src`, `app/mock`, `app/e2e` but measurement
+records and this README changed after it), checked once each between 15:32 and 15:39 UTC, every
+browser job under the machine's lock, Cloudflare credentials removed, ports moved off the defaults
+(`VIZ_E2E_APP_PORT=19720 VIZ_E2E_MOCK_PORT=19721 VIZ_PROD_PORT=19760`). The design system's
+`dist/` in the shared tree was current by `scripts/ensure-design-system.mjs` (it may hold the chart
+builder's uncommitted work; the speed sessions and the images used the committed chart, in
+worktrees).
+
+| Check | Result |
+|---|---|
+| `npm test` | 260 tests in 28 files pass (new: `colours.test.ts` 4, run against the chart's own `assignSeries`; `Note.test.ts` 2; `model.test.ts` in monitors 2 more) |
+| `npx tsc --noEmit` | passes |
+| `npm run check:tokens` | passes: 0 literal values in 86 files |
+| `npm run build` | passes; the shell is 185.3 kB gzip as Vite counts it (was 180.1 at `6c76fc4`, same count) |
+| `node e2e/app.cjs` | 156 of 156 |
+| `node e2e/errors.cjs` | 14 of 14 |
+| `node e2e/prod.cjs` | 23 of 23 |
+| `node e2e/dashboards.cjs` | 122 of 122 (16 checks new or rewritten for this change: `[agent]` 5, `[text]` 6, `[colour]`, `[speed]` 2, `[d1]`, `[d3]`, `[d5]`, `[d6]`, `[d8]`, `[d9]`) |
+| `node e2e/monitors.cjs` | 75 of 75 (new: `[speed]`, `[unit]`, `[o3]`, `[o6]`, `[o7]`, `[o8]`; rewritten: the list and page rows, the late Undo, the list error) |
+| mutants | dashboards 19 of 19 (+ the rewritten one, 1 of 1); monitors 10 of 11, then the survivor 1 of 1 after its check was made to read the address (above) |
+| `e2e/contract.cjs`, `e2e/real.cjs` | not run: no Cloudflare and no real stack in this task; `real.cjs` was edited (the deferred chart and the not-drawn panel's text) and not run |
+
+Not run: Safari, Firefox, a real phone, 200% zoom, a screen reader by ear.
+
+
+### Known risks and what is left (third review)
+
+- **A chart far off screen is drawn when the page is idle or when its place comes within a screen
+  of the window.** A jump further than that before the page has been idle (the End key, a link to
+  a panel) can show the reserved place for a frame before its chart: not measured. On the
+  measured runs every chart was drawn within about a second of its answer.
+- **The dashboard's colour map is handed over through the chart's own storage** (`vz-series8:`,
+  C1): a change of that format in the chart would silently drop the dashboard's colours back to
+  per panel (the e2e `[colour]` check and `colours.test.ts`, which runs the chart's own rules,
+  would fail).
+- **The slots go to identities in the order panels are drawn in the tab**, so two tabs can give one
+  service different colours (each tab is consistent across its panels); a stored map is the
+  system's answer.
+- **A share is read from the query's shape** (part of one metric over all of it): a query divided
+  by another metric with the same name in both halves of another sense would be shown in %. The
+  condition's own unit, when the API gives one, always wins.
+- **The monitor pressed in the list is shown before the address names it**; if the router refused
+  the navigation, the page would show the monitor while the address is the list's until the next
+  navigation (not seen; the router does not refuse this route).
+- A reload of "Pod capacity" scrolled to its last panel at 400 px shifted by 0.0074 to 0.037 in the
+  e2e runs here (limit 0.05; the check passes); not compared with the build before.
+- Seen in the remade images and not changed (found after the suites were run on the final tree):
+  in a text form, a sentence an agent wrote has both the list's bullet and the agent's rule
+  (`09-dashboard-variables`); and in a panel a quarter of the page wide, the head's meta now
+  takes a second line, because the place it keeps for "Showing 18 Nov, 09:30 to 12:30, the
+  previous range" (d3) is longer than the old words. Both are the same in every panel of a row,
+  so nothing moves; both are for the next round.
+- Left for others: d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); a
+  mock that evaluates its rules (o8's second half); agent claims that a person can confirm (the app
+  writes nothing).
+
 
 ## The second design review: fixes (2026-11-27)
 
@@ -479,7 +1030,8 @@ while (silence), with a way back*.
   "Pending since 09:26. Fires at 09:36 if it holds", "Not firing". Somebody's acknowledgement or
   silence takes the neutral mark and the row says both facts ("Silenced until 10:42, firing
   since 08:37"; "Acknowledged, firing since 09:07"), so the red marks are exactly the ones nobody
-  has. Then the value, the threshold as written (`> 0.02 for 5m`), the owner and who it notifies
+  has. Then the value and the threshold in the query's unit (`8.4%`, `> 2% for 5 min`; "The third
+  design review", M-M2 and o1), the owner and who it notifies
   ("checkout-oncall (Slack #checkout-oncall)"). The table folds below 1200 px (`data-fold=wide`):
   name and state stay columns.
 - **Filters** "Needs attention" (the default, left out of the address), "Silenced", "All": the
@@ -518,7 +1070,7 @@ shown from the list's answer, if this tab has one, before the monitor's own arri
   when.
 - **What it watches**: message, description, runbook (a standalone link), threshold as
   written, for, what no data does, receiver, owner, interval and last evaluation, the ruler's
-  last error, and the definition's last change from the history ("changed by key:lee at 25 Nov
+  last error, and the definition's last change from the history ("Last changed by key:lee at 25 Nov
   09:30").
 - **History, newest first**: the API's merged transitions and notifications as a
   `vz-timeline`, one sentence each ("Fired at 0.0412.", "Notified checkout-oncall in
@@ -591,7 +1143,9 @@ seven monitors on the mock's series: **Checkout 5xx ratio** firing (on the check
 raises in every third hour's incident window; its alert starts at the latest window), **Checkout
 p95 latency** pending, **Ingest batches stalled** no data (alerting), **Payments errors** in error
 (a query the engine refuses), **Catalog p99 latency** firing, acknowledged and silenced by
-another key, and two not firing. **Alert states are fixed when the mock starts: nothing is
+another key, and two not firing. An alert's value is its query's at the last evaluation, read
+from the mock's own series (o8 of the third review); what it was when it fired stays in the
+history. **Alert states are fixed when the mock starts: nothing is
 evaluated**, so a "firing since" can be hours old while the chart shows the incident over.
 Acknowledge, unacknowledge, silence and undo change the mock's state and its history. Keys:
 without `--require-token` the mock's key has `monitors:read` and `monitors:ack`;
@@ -816,7 +1370,8 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
 - Head: the title, the intent, "Revision 1, changed 24 Nov 16:12 by Dana.", and a measured
   count: "12 panels, 7 answered so far." / "all answered." / "5 answered and 1 not.". The name
   and intent are shown from the list's answer, if this tab has one, before the dashboard's own
-  arrives. Actions: Panels | Text (the whole dashboard as the model's digest), and Refresh
+  arrives. Actions: Panels | Text (every panel's text form as sentences, in page order, and "Copy
+  the digest for an agent" for the model's digest: "The third design review", D-M1), and Refresh
   (busy while panels are being asked; a second press is ignored). No blue button: nothing here
   is the view's one action.
 - **Time range**: the spec's own (`time.from`, `time.to`) unless the address has `from` and
@@ -844,13 +1399,16 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
     ("8 of 12 rows, highest Requests first").
   - **Every other kind of the model's catalog (`heatmap`, `text`)**: the title, a sentence
     ("This panel is a heatmap, a kind this app does not draw yet. This is its text form.") and
-    the model's digest of the panel. It is never drawn as another kind.
+    its data as the system shows data: a heatmap's buckets as a table (bound, last, lowest,
+    highest), a text note's Markdown as text (D-M1 of the third review). It is never drawn as
+    another kind.
   - Every drawn panel has "Text form" (a disclosure: the block the model's `renderDigest`
     writes for that panel, computed when opened) and, per query, "Open in Explore" with the
     resolved query and the dashboard's range.
   - What a panel says about its data (queries, step, age, range, figures, text) comes from
     the answer that is drawn, which carries its own resolution and window. While a new range
-    or value waits, the previous answer stays, the head says "Showing the previous range"
+    or value waits, the previous answer stays, the head says "Showing 18 Nov, 09:30 to 12:30, the
+    previous range" (d3; before, "Showing the previous range"
     (in a place that both wordings share, so nothing moves), and after 400 ms a line says
     "Waiting for the query." with the seconds, and from 2 s offers Cancel for that panel.
   - **A panel's failure is that panel's**: the API's message, its error type and status, what
@@ -881,8 +1439,9 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
   are not drawn on charts** (a stat states its threshold state; a table does not). A query's
   `legend` template does not name chart series: the chart names them by the labels that
   differ, as in Explore.
-- **`heatmap` and `text` panels are not drawn** (shown as their digest; a text note's
-  markdown is not rendered, and the model's digest cuts it at 400 characters).
+- **`heatmap` and `text` panels are not drawn** (a heatmap's buckets are a table; a text note's
+  Markdown is rendered as text since the third review; its headings, paragraphs, lists, strong
+  words, code and links only).
 - **TraceQL and LogQL queries are not run** (the panel says so); the spec's `time.refresh` is
   ignored: nothing refreshes by itself.
 - **The waiting table's 10 s row** (a cheaper alternative) is not offered on a dashboard, and
@@ -2980,3 +3539,528 @@ design-system snapshot (the sizes `e2e/measure.cjs` records in `rapi-{before,aft
 gzip level 9, as `e2e/measure.cjs` computes it. The shell's script grows by 5.7 kB
 compressed (the parser, the error kinds and advice, the retries) to 156.6 kB, under the
 200 kB limit. The worker reader is not in the build (nothing imports it but its type).
+
+## The fourth design review: fixes (2026-11-28 and 2026-12-04/05)
+
+The re-review (`../design-system/reviews/app-v9/rereview-r4.md`) rejected both views: dashboards on
+one speed row (new **D-B3**: a panel scrolled into view while the dashboard loads stayed an empty
+box for 200 to 460 ms), monitors on **M-B2** (the silence menu ran 29 px past the window's right
+edge) and **M-B1** (the chart's paint after its answer, desktop, pooled 105 ms against 100). One
+major (**D-M3**: with one colour map per dashboard, a panel's largest series could start in Other)
+and ten minors. The work was started on 2026-11-28, paused for the owner's budget (the "Paused"
+note this section replaces), and finished on 2026-12-04/05. Every timing here is **measured here**
+(this machine, 4 cores, shared with other builders; 4x CPU slowdown and Fast 4G, the built app on
+the mock), never on Cloudflare. The dispositions for the reviewer are in
+`../design-system/reviews/app-dashboards/PR.md` and `../design-system/reviews/app-monitors/PR.md`
+("Fourth design review").
+
+**State (2026-12-05 04:25 UTC): verified, ready for the re-review, with D-B3 left to the reviewer.**
+Every fix and check is in the tree. tsc, the unit tests, the token check, the build and the five
+e2e suites pass; identity of the drawn charts is shown (28 of 28); the mutants ran (dashboards 12 of
+13 killed, the survivor equivalent in effect; monitors 7 of 7); the images are remade; the speed
+rows have two or three sessions each. **M-B1 is met** (monitors desktop `firstPaintNet` p75 66 and
+57 ms against the anchor's 103 and 80, beyond noise in both sessions). **D-B3 depends on the
+definition of "the frame"**: by the chart's paint (Element Timing) the phone is met in all three
+sessions and the desktop in two of three (pooled 99 ms); by the harness's posted task (`jumpGap`)
+the phone is over in all three (106 to 111) and the desktop pooled at 103. Every session is three
+to four times quicker than round 3. Which measure decides is the re-reviewer's; the next lever if
+`jumpGap` counts is under "What is left".
+
+### What was changed
+
+| Finding | Fix | Where | Check that fails without it |
+|---|---|---|---|
+| **D-B3** (blocker) a panel answered while off screen is an empty box when a jump brings it into view during the load | Profiled first (below). Three parts, nothing a person sees changes by any of them: (1) **a chart within ten screens of the window is drawn in the task its answer arrives** (where its panel is is read in that answer's render, not taken from an observer, which a jump in the same task has not reached); a chart further away waits in its reserved place and is drawn when it comes within ten screens (an IntersectionObserver with that margin, a task of its own, nearest first), when the page is idle, or in the frame that brings it into view (the page's scroll event, in that frame's rendering steps); (2) **a chart drawn more than a screen off screen is laid out in its answer's task** (`layOutNow`: reading the size of what is inside it makes the browser lay out the subtree it skips for `content-visibility: auto`, once; it stays skipped for restyles and paint), so the frame a jump causes has only to paint what it brings into view (that frame: 45 to 65 ms at 4x before, about 22 after, traced); (3) **an answer that arrives after a jump and before the jump's frame does not draw a chart that frame will not show** (`drawNow`: the page's scroll position differs from the one its last frame showed, and the chart is not in view at the new one): it is drawn in the task after that frame. A chart the frame will show is drawn into it as before | `src/dashboards/drawSoon.ts` (`NEAR`, `nearNow`, `drawNow`, `scrollOwed`, `layOutNow`, `drawSoon`), `src/dashboards/PanelView.tsx` (`DeferredChart`, `ChartBody`) | `dashboards.cjs` `[D-B3]` (a chart beyond ten screens, answered and waiting, is drawn in the frame a jump brings it into view) and both `[speed]` checks (beyond ten screens: not drawn in its answer's task, drawn later at its reserved height; within ten screens: drawn in its answer's task, every chart of "Services overview" at 1440 x 900); `drawSoon.test.ts` (4 tests: near is ten screens; `layOutNow` reads inside a chart more than a screen away and nothing of one near; `drawNow` while a scroll is owed) |
+| **M-B2** (blocker) the silence menu runs past the window | `SilenceMenu` measures itself before the frame that shows it and again when the window changes (a zoom): right edges aligned (`data-align="end"`) when there is no room to the right, above (`data-flip`) when there is no room below and there is above (Menu, "Where it opens"). The sheet (coarse pointer, under 640 px) is unchanged | `src/monitors/MonitorPage.tsx` (`SilenceMenu`) | `monitors.cjs` `[menu]` at 640, 1024 and 1500 px and 200% zoom (750 CSS px at scale 2): no sideways scroll with the menu open, its right edge inside the window |
+| **M-B1** (blocker) the chart's paint after its answer, desktop | Profiled first (below): the chart is the document's first, so the system's chart code runs cold in the task the answer arrives (45 to 56 ms of the 75 to 86 between the answer and the frame). (1) **Once the monitors list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task** (`charts/warm.ts`: `visibility: hidden`, fixed over the window, inert, `aria-hidden`; its colour map removed from the tab's storage; once per document), so the monitor's chart is the chart code's second run. (2) From the paused work, kept: react-query notifies at the end of the task that resolved the answer (`notifyManager.setScheduler(queueMicrotask)`), not in a `setTimeout` task after it, which could fall after a frame; one `Intl.NumberFormat` per locale and options for the document (`lib/numberFormats.ts`) | `src/charts/warm.ts` (new), `src/monitors/MonitorsListPage.tsx`, `src/main.tsx`, `src/lib/numberFormats.ts` (+ test), `src/lib/shareNumberFormats.ts` | `monitors.cjs` `[warm]` (nothing left behind: no chart, no stored colour map, no focus); `numberFormats.test.ts`; the speed rows (no check can hold a speed). Identity below |
+| **D-M3** (major) a panel's largest series can start in Other | The lead's rule (an amendment to D80, text below): **a panel's eight largest series, by the chart's own rank, are coloured; a series keeps its dashboard-wide colour when that colour is free in the panel, else the next free one; nothing larger than a coloured series is in Other.** So the chart's note "N in Other are now larger than a coloured series" no longer arises on a first load; its words are the chart's and are not changed | `src/dashboards/colours.ts` (`seed`) | `colours.test.ts` (against the chart's own `assignSeries`: 2 new tests, 1 rewritten); `dashboards.cjs` `[D-M3]` (no panel's note says a series in Other is larger, Memory by pod included) |
+
+Minors:
+
+| # | Disposition | Check |
+|---|---|---|
+| n-d1 | Fixed: the meta's slot (`meta-hold`) keeps to the panel's right edge when it wraps under the title (`margin-left: auto`) | `[n-d1]` (new: every panel's meta ends at its head's right edge, the narrow stats included) |
+| n-d2 | Half fixed: a heatmap's text form counts buckets ("12 buckets") and does not give the bounds' unit as the values'. **Left:** "5ms" and "2.5s" without a space, "/s" for req/s, and a quantity's unit wrapping alone at 400 px | `[n-d2]` |
+| n-d3 | Fixed: the dashboard's text says "Revision 1, changed 2 Nov 08:01 by Lee." and an empty panel's text "No series matched. Nothing matched this panel's query from … to …", the page's words | `[n-d3]` |
+| n-d4 | Left (the text note's reserved explanation line) | none |
+| n-o1 | Fixed: "… no repeats while it is silenced (until 17:44)." | `[n-o1]` |
+| n-o2 | Left (the actions move when a notice appears) | none |
+| n-o3 | Left (the done state takes a row of its own at 400 px) | none |
+| n-o4 | Fixed: "Nothing changed" is said once (only when the API's words have not said it) | `[n-o4]` (the refused-write check) |
+| n-o5 | Fixed: "Changed: By key:lee, 25 Nov 16:37"; history "Went above 2% (8.4%)" | `[n-o5]` |
+| n-o6 | Left (the chart's marker label at 200% zoom: the chart's) | none |
+
+### Decisions (fourth review), for `design/DECISIONS.md`
+
+**The D80 amendment (D-M3), for the owner to enter.** Text, as a row under "Dashboards, read-only",
+saying that it amends D80 (2026-12-05):
+
+> | **A dashboard keeps one colour map by series identity, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05; the round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). When a panel is first drawn in a tab, its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, and nothing a panel starts with contradicts the chart's own consequences | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel") |
+
+Two more choices of this round, for the same entry or the next decision:
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| Charts within ten screens of the window are drawn when their answer arrives; further ones wait, and a chart drawn far off screen is laid out at once | Draw off-screen charts when idle (round 3: a jump during the load found them empty, D-B3); draw each in the frame it enters (measured 250 to 400 ms: a jump to the end brings three or four into view, 20 to 45 ms each at 4x) | Measured: drawing them as they arrive no longer delays the panels on screen (the round-3 cause, the first number format, is gone), and a jump then needs only a frame | A dashboard far taller than ten screens; or the chart draws in a few ms |
+| A chart drawn out of sight once, when the monitors list is idle, so the monitor's chart is the code's second run | Leave the first draw cold; a warm-up in the chart itself (the system's) | Measured: the first draw of the system's chart costs a third more than later ones at 4x; the app cannot change the chart | The chart warms itself, or its first draw is cheap |
+
+### Speed (fourth review)
+
+**Profiled first, measured here** (Chrome's sampling profiler and traces, 4x CPU and Fast 4G, an
+unminified build of this work in the scratch area).
+
+- **D-B3, the jump.** With every chart within ten screens drawn when it arrives, the jumped-to
+  chart is drawn when the jump happens (it was answered in that task), and what remained was the
+  jump's frame and the tasks around it. Traces of single runs: the frame that shows the jump
+  took 45 to 65 ms (layout 24 to 33 ms of it: the browser laying out the three or four charts it
+  had skipped while they were off screen); other panels' answers that arrived around the jump
+  each drew a chart (40 to 60 ms at 4x, 75 to 90 on the phone layout) before or after that frame.
+  Laid out in their answers' tasks, the frame took about 22 ms. On the phone, an answer between
+  the jump and its frame still came first in 8 of 20 runs (session P below), which `drawNow` now
+  puts after the frame when its chart is not in view.
+- **M-B1.** Of 75 to 86 ms between the answer and the frame that shows the chart, the task the
+  answer arrives in took 52 to 56 ms, of which the system's chart (`vzChart`) 45 to 50; the frame
+  18 ms. The app's own work in that task is a few ms (its render, the spec). The chart is the
+  document's first, so its code runs cold.
+- Not the cost: reading bodies (`readRangeMatrix`, about 13 ms a panel, spread over the body's
+  arrival), the digests.
+
+**How it is measured.** `e2e/measure-dashboards.cjs` and `e2e/measure-monitors.cjs`, 20 runs per
+build alternating with the anchor (the round-3 build the reviewer measured, `3bed27a`, built in the
+scratch area), the 1-minute load with every run. New in the harness this round:
+
+- `--jump` (the reviewer's method for D-B3): a fresh tab, the press on "Services overview" in the
+  list, and, in the task its lowest chart ("Memory by pod") is answered, a jump to it
+  (`scrollIntoView`, centred). `jumpGap`: the jump to a task posted from the animation callback of
+  the frame after its plot is in the page (`tools/speed.mjs`'s definition of "the frame"; tasks
+  already queued, here other panels' answers, run before it). **`jumpPaint`**: the jump to the
+  paint of that chart's text (its legend cells and its plot's labels, marked `elementtiming` in the
+  task that draws them), as Element Timing reports it: the frame itself. Both are printed; the
+  row is decided below on each. `jumpGapWorst` counts only charts in view that were answered and
+  not drawn at the jump (a chart answered later is a paint row, timed from its answer).
+- `firstPaintNet` and `firstPaintRead` (monitors): the chart's frame timed from the answer's
+  `responseEnd` (Resource Timing: the browser has its last byte) and from the page's own read of
+  the body ending (its stream reader says done). The round-3 `firstPaint` (from the harness's read
+  of a copy of the body) is printed but is not valid for this build: the page now draws in the
+  task its own read ends, and the copy's read resolves after the draw (it reads 17 ms).
+  **`firstPaintNet` decides M-B1**, as the paused work set it before any of these sessions.
+- `firstPaintNet`, `paintWorstOnNet`, `rangePaintWorstOnNet` (dashboards): the same from
+  `responseEnd`, beside the round-3 rows. See "What it found that was not asked" below.
+
+**Sessions (measured here, 4 cores shared with other builders; 4x CPU, Fast 4G, the built app on the
+mock).** Every session is 20 runs per build, alternating with the anchor (the round-3 build the
+reviewer measured, `3bed27a`), the 1-minute load read with every run; no sample of any session was
+above 4. The final build is `f95d06e`'s source (no `src/` change since). Files:
+`e2e/measurements/rereview4/{S2,S3,S4,S5}-*` (and `superseded/P-*`, the build before `drawNow` and
+the warm-up).
+
+| Session | When (UTC, 2026-12-05) | Layouts | 1-minute load |
+|---|---|---|---|
+| P (superseded build) | 00:10 to 00:32 | all six | 0.79 to 2.31 |
+| S2 | 02:00 to 02:07 | the two jump layouts | 1.09 to 2.28 |
+| S3 | 02:31 to 03:00 | all six | 0.91 to 2.01 |
+| S4 | 03:19 to 04:06 | all six | 0.90 to 2.15 |
+| S5 | 04:07 to 04:14 | monitors, phone (a third for its row in dispute) | 0.81 to 1.96 |
+
+p75 in ms (the anchor's in brackets); paired = this minus the anchor, median of the 20 pairs, and
+how many of 20 were quicker. C1's rule: beyond noise when the paired median is outside ±10 ms and
+at least 15 of 20 pairs are on its side.
+
+**D-B3, the jump** (budget: painted within 100 ms of coming into view). Both definitions of "the
+frame" are given; which one decides is the re-reviewer's.
+
+| Row | S2 | S3 | S4 | Pooled S2 to S4 (60 runs) | Paired (S2 / S3 / S4) |
+|---|---|---|---|---|---|
+| desktop `jumpPaint` (Element Timing: the chart's paint) | 59 (338); 4 of 20 over 100 | 72 (296); 5 over | **110** (289); 6 over | 99 (310); 15 of 60 over | -264 / -233 / -194, 20 of 20 quicker each |
+| desktop `jumpGap` (the harness's posted task after the frame) | **104** (326); 6 over | 100 (287); 5 over | 98 (275); 5 over | **103** (299); 16 over | -213 / -202 / -169, 20 of 20 each |
+| phone `jumpPaint` | 52 (201); 0 over | 69 (236); 3 over | 47 (203); 0 over | 53 (214); 3 over | -149 / -164 / -136, 20 of 20 each |
+| phone `jumpGap` | **106** (221); 11 over | **111** (246); 12 over | **108** (196); 7 over | **111** (232); 30 over | -94 / -122 / -84, 19 or 20 of 20 |
+| `jumpAnsweredAfterPress` desktop / phone (no budget) | 1101 / 1046 | 1065 / 1184 | 1025 / 963 | | +92 / +109 / +64; +58 / +102 / +4 |
+
+Read by the session rule: **by the paint, phone met** (all three sessions agree); **desktop met by
+S2 and S3, which agree, not met by S4**, and pooled over the three at 99 ms, at the edge. **By the
+posted task, phone not met in any session** (106 to 111) and desktop not met pooled (103; S3 and S4
+at 100 and 98 met it, S2 at 104 did not). Every session is three to four times quicker than round 3
+at the 75th percentile, every pair quicker. The posted task adds the answer tasks queued behind the
+frame: other panels' answers drawing their charts (40 to 90 ms each at 4x). The jumped-to chart's
+answer comes later after the press (`jumpAnsweredAfterPress`, +4 to +109 ms): the main thread draws
+the charts answered before it.
+
+**M-B1, the monitor's chart, and the other rows.**
+
+| Row | S3 | S4 | Paired (S3 / S4), quicker of 20 | Budget |
+|---|---|---|---|---|
+| monitors desktop `firstPaintNet` (decides M-B1) | 66 (103) | 57 (80) | -38, 18 / -21, 19: beyond noise | 100: **met** in both |
+| monitors desktop `firstPaintRead` | 55 (92) | 48 (68) | -36 / -20 | met |
+| monitors phone `firstPaintNet` | 87 (105) | 67 (80) | -24 / -23 | met |
+| monitors `viewChange` desktop | 72 (80) | 56 (56) | 0 / 0 | met |
+| monitors `viewChange` phone | **104** (96) | 88 (80) | -8 / 0: noise | 100: S3 and S4 disagree; S5 80 (88), paired 0; pooled S3 to S5 82 (88), 7 of 60 over: **met** |
+| dashboards desktop `viewChange` | 73 (69) | 69 (69) | 0 / -4 | met |
+| dashboards desktop `paintWorstOn` | 57 (46) | 62 (52) | -11, 11 / +8, 9: noise | met |
+| dashboards desktop `rangeBusy` / `rangePaintWorstOn` | 48 / 48 | 48 / 43 | S3 0 / -5; S4 0 / -14 | met |
+| dashboards desktop `paintWorstOnNet` (from `responseEnd`) | 266 (274) | 266 (250) | -13 / +16: noise | see "What is left" |
+| dashboards phone `viewChange` / `paintWorstOn` | 79 / 40 | 81 / 36 | S3 -3 / +9; S4 0 / +1 | met |
+| dashboards phone `paintWorstOnNet` | 97 (78) | 85 (90) | +3 / +4: noise | met |
+
+Session P (the superseded build, kept for the record): jump `jumpPaint` desktop 85, phone 105 (7 of
+20 over, bimodal: an answer task before the frame); `drawNow` was written for those runs and the
+phone's paint has had at most 3 of 20 over since. Monitors desktop `firstPaintNet` 63 (anchor 94).
+A 10-pair trial of the warm-up against the P build: `firstPaintNet` paired -21 ms (p25 -36 to p75
+-14), 10 of 10 quicker.
+
+
+### Identity (nothing a person sees changes)
+
+**Shown for the drawn charts** (2026-12-05 02:08 UTC, measured here; `tools/identity.cjs` in the
+scratch area, under the machine lock). The final build (`f95d06e`'s source, built at 02:00) and the
+paused 10-screen build (`v10`, before `layOutNow`, `drawNow` and the warm-up) served side by side on
+one mock; the markup (`outerHTML`) of every `.vz-chart` once every panel had drawn, for the three
+mock dashboards ("Services overview" 12 panels, "Pod capacity", "Service RED") and the first
+monitor, at 1440 x 900 and 400 x 800 (touch), light theme:
+
+    charts identical: 28, different: 0   (desktop 6 + 3 + 4 + 1, phone the same)
+
+What this covers: what is drawn, after the load. What it does not: the order and timing of drawing
+(which the changes alter on purpose, and the speed rows measure), the dark theme (not compared),
+and pixels (the images below). That the warm-up's hidden chart leaves nothing behind is checked by
+`[warm]` in `e2e/monitors.cjs`.
+
+### Mutants (fourth review)
+
+Run 2026-12-05 02:10 to 03:02 UTC on copies in the scratch area (never in place), one mutant per
+run, each under the machine lock, each unit run with a vitest module cache of its own
+(`--fsModuleCachePath`, a fresh directory per run: the copies link the tree's `node_modules`).
+Results: `e2e/measurements/mutants-dashboards-r4.txt` and `mutants-monitors-r4.txt`.
+
+**Dashboards (`e2e/mutants-dashboards.cjs`, SET=r4): 12 of 13 killed, 1 survived.**
+
+| Mutant | Caught by |
+|---|---|
+| [D-B3] no draw in the frame's scroll steps (the scroll listener removed) | `[D-B3]` (after the fix below; **survived its first run**) |
+| [D-B3] a near chart not drawn in its answer's render (`useState(false)`, round 3) | **survived**: equivalent in effect (below) |
+| [D-B3] an answer between a jump and its frame draws a chart that frame does not show | `drawSoon.test.ts` |
+| [D-B3] "near" is one screen, not ten | `drawSoon.test.ts` (2), `[speed]` |
+| [D-B3] near but not in view is not drawn (only a chart in view drawn in its answer's task; new, d13) | `drawSoon.test.ts`, `[speed]` |
+| [D-B3] a chart far off screen is not laid out in its answer's task | `drawSoon.test.ts` |
+| [D-B3] every chart drawn is laid out at once | `drawSoon.test.ts` |
+| [D-M3] the round-3 colour order | `colours.test.ts` (several); the e2e run stopped on a timeout |
+| [D-M3] a series does not keep its dashboard colour | `colours.test.ts`, `[colour]`, `[D-M3]` |
+| [n-d1] the meta stays where its title ends | `[n-d1]` |
+| [n-d3] "changed by" without when | `[text]` |
+| [n-d3] an empty panel's text says "in" a range | `[n-d3]` |
+| [n-d2] a heatmap counts series in its bounds' unit | `[n-d2]` |
+
+- **The first survivor gave the check teeth.** With the scroll listener removed, `[D-B3]` still
+  passed: an idle period between the jump and its frame let `drawSoon`'s idle path draw the
+  chart first. `e2e/dashboards.cjs` now holds the page's idle callbacks until the jump's frame
+  has been read, so only the frame's scroll steps can draw it there; rerun, the mutant is killed,
+  and the unmutated tree passes the whole suite (127 of 127, 03:12).
+- **The second survivor is equivalent in effect and is reported, not removed.** With
+  `useState(false)` the layout effect's `drawSoon` asks `drawNow` too, and draws a near chart with
+  a synchronous second render in the same task, before the frame. What it was meant to test (a
+  near chart drawn in its answer's task) is held by the new d13, which changes `drawNow` itself.
+
+**Monitors (`e2e/mutants-monitors.cjs`, round 4): 7 of 7 killed.** `menu-never-end` and
+`menu-measured-wrong` by `[menu]` (640, 1024, 1500 px and 200% zoom); `silenced-someone-has-it` by
+`[n-o1]`; `nothing-changed-twice` by the refused-write check; `went-symbol` by `[n-o5]`;
+`warm-chart-left` (the hidden chart not removed) and `warm-map-kept` (its colour map kept) by
+`[warm]`.
+
+### Images (fourth review)
+
+**Remade** 2026-12-05 04:06 to 04:21 UTC (measured here, under the machine lock), with
+`e2e/dashboards-shots.cjs` and `e2e/monitors-shots.cjs`, both themes, 1440 and 400 px, encoded with
+`e2e/encode-review-images.py --flat`, replacing the round-3 images in
+`../design-system/reviews/app-dashboards/` (60) and `app-monitors/` (52), `images.json` with them.
+Against the round-3 images, by pixel: dashboards 28 changed, 32 the same; monitors 40 changed, 12
+the same. Most monitors images change for the mock's clock alone (its times are relative to now).
+What the fixes change, to look for: dashboards `08-dashboard` (each panel's meta at the head's right
+edge, n-d1; "Memory by pod" colours its eight largest, D-M3), `09`, `10`, `11`, `15` (the meta),
+`13-dashboard-text` (n-d2, n-d3); monitors `05-silence-menu` (the menu's right edge under the
+button's at 1440, M-B2), `06-silenced-undo` (n-o1), `03-monitor-firing` (n-o5), `08-write-failed`
+(n-o4). `12-dashboard-first-load` is taken 0.5 s into a slow load and its 400 px heights differ
+between the themes by 60 px (6705 and 6765): what has arrived at that moment differs from run to
+run. The images are not composed before/after pairs (the round-3 directories hold the after images
+only, as before); the round-3 images are in git at `8dd30dc`.
+
+### Verification (fourth review)
+
+All measured here, under the machine lock (one job per hold), Cloudflare credentials removed.
+
+| What | When (UTC, 2026-12-05) | Result |
+|---|---|---|
+| `npx tsc --noEmit` | 01:54 | exit 0 |
+| `npm test` | 01:54 | 30 files, 267 tests passed |
+| `npm run check:tokens` | 01:54 | exit 0 |
+| `npx tsc --noEmit`, `npm test`, `npm run check:tokens` again | 04:24, at `5281759` (clean tree) | exit 0; 30 files, 267 tests; exit 0 |
+| `npm run build` | 03:02 | built |
+| `e2e/app.cjs` | 03:05 | 156 of 156 |
+| `e2e/errors.cjs` | 03:07 | 14 of 14 |
+| `e2e/prod.cjs` | 03:11 | 23 of 23 |
+| `e2e/dashboards.cjs` | 03:12 | 127 of 127 (with the `[D-B3]` check's idle hold) |
+| `e2e/monitors.cjs` | 03:16, then 03:19 | 81 of 82, then **82 of 82**: the one failure was the check of the last change's date, written in November with the month fixed (`\d+ Nov`); the mock's change is three days before now, which is 2 Dec on 5 Dec. The check now takes any month. Run outside 23:00 to 01:00 UTC |
+
+No source file changed between these runs (`src/` as at `f95d06e`); the changes after 01:54 are to
+`e2e/` checks and this README.
+
+### What is left, and known risks (fourth review)
+
+- **Not asked, found by the new `responseEnd` rows (dashboards, desktop):** from the moment the
+  browser has an on-screen panel's last byte to the frame that shows it reads about 250 ms at the
+  75th percentile, in the round-3 build as in this one (S3: anchor 274, this 266, paired -13; S4:
+  250 and 266, paired +16; the row the reviewer judged, from the harness's read of a copy of the
+  body, reads 57 and 62). The difference is time the answer waits for the page's main thread
+  while other panels' charts are drawn (six answers arrive together); on the phone layout, with
+  one panel on screen, it reads 78 to 97 in both builds. This is not a regression of this round; whether
+  "after it arrives" means the browser or the page has the answer is the reviewer's and the
+  system owner's to say (the same question as Event Timing for "shows"). If it is the browser, the
+  dashboards' on-screen row is not met by either build, and the fix is off the main thread
+  (reading bodies in a worker: `api/matrixWorker.ts` exists and nothing uses it) or fewer charts
+  drawn per burst.
+- **The jump rows have two definitions of "the frame".** `jumpPaint` (Element Timing) is the paint;
+  `jumpGap` (the system's harness) adds whatever tasks were queued when that frame ended, here
+  other panels' answers drawing their charts (40 to 90 ms each at 4x). Both are reported; which
+  decides is for the reviewer, as for Event Timing in round 4.
+- **Charts within ten screens are drawn as their answers arrive**, so on a dashboard taller than
+  about ten screens the round-3 deferral still applies to the rest (drawn as they come near, when
+  idle, or in the frame they enter), and its cost in that frame (one chart, 20 to 45 ms at 4x) is
+  not measured here: no mock dashboard is that tall (the e2e check uses a 200 px window).
+- **`layOutNow` relies on the browser laying out a skipped subtree when something inside it is
+  measured and keeping that layout** (Blink does; the traces show the jump's layout fall from 24 to
+  33 ms to about 1). In a browser that does not, it costs one forced layout per chart drawn far off
+  screen and changes nothing else. Not measured in Safari or Firefox.
+- **`drawNow` reads the window's scroll position** (the page scrolls the window). A dashboard put
+  inside a scrolling container would not see its scrolls as owed, and would draw as before.
+- **The warm-up chart** is drawn once per document when the monitors list is idle (up to 2 s after
+  it has drawn): an idle task of about 50 ms at 4x CPU (about 12 ms without the slowdown). A press
+  on the list during that task waits for it. Monitors `viewChange` (a press on the list) with the
+  warm-up: desktop 72 and 56 ms, phone 104, 88 and 80 (S3 to S5; pooled 82), paired 0 or -8 against
+  the anchor, which has no warm-up: no measurable cost at the 75th percentile, though a press that
+  lands in the idle task would wait up to its 50 ms. Only the monitors list warms the chart; the
+  dashboards list does not (its rows are met without it).
+- **Drawing charts as their answers arrive delays the jumped-to chart's answer** by about 90 ms
+  after the press (`jumpAnsweredAfterPress`, paired +64 to +109 desktop, +4 to +102 phone over S2 to
+  S4): the main thread
+  is busy drawing the charts answered before it. No budget names this row; it is reported.
+- **If the re-reviewer decides on `jumpGap`** (the posted task after the jump's frame): it is over
+  on the phone in every session, by the answer tasks queued behind the frame (other panels' charts,
+  40 to 90 ms each at 4x). The levers: drawing each chart in less time (the chart's, C1), or
+  reading bodies off the main thread (`api/matrixWorker.ts` exists and nothing uses it). Not tried,
+  as the lead asked: only if both sessions show it over and a reviewer says it counts.
+- **Left from this review:** n-d2 (units in the heatmap's bounds, "/s"), n-d4, n-o2, n-o3, n-o6
+  (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); o8's
+  second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
+  not edited here (this task edits `app/` and the two review directories only): the D80 amendment
+  is above, for the owner to enter.
+
+## The fifth design review: fixes (2026-12-05)
+
+The re-review round 5 (`../design-system/reviews/app-v9/rereview-r5.md`) **approved monitors** and
+**approved dashboards with changes** on one major, **D-M4**: the dashboard's colour map was built in
+the order the panels' answers arrived, so the same pod took a different colour in different loads
+of the same dashboard (the reviewer held "CPU by pod"'s answer 2.5 s: seven of its eight pods
+changed colour). It ruled on D-B3: **`jumpPaint` (Element Timing) decides the row**, on condition
+that the harness keeps checking that every text element of the jumped-to chart shares one paint
+time and that none precedes the jump. It kept the D80 amendment's two rules and rejected its order.
+Three minors were asked for (n-d5, n-o7, n-o8). Every timing here is **measured here** (this
+machine, 4 cores, shared; 4x CPU and Fast 4G; the built app on the mock), never on Cloudflare.
+Dispositions for the reviewer: `../design-system/reviews/app-dashboards/PR.md` and
+`../design-system/reviews/app-monitors/PR.md` ("Fifth design review").
+
+### What was changed
+
+| Finding | Change | Where | Checks |
+|---|---|---|---|
+| **D-M4** (major) the colour map depends on answer order | **The dashboard gives colours in page order** (option (b) of the review, "re-seed what nobody has seen"). The page tells the map its timeseries panels in page order (`setOrder`); a panel's slots are worked out only from the panels above it. A panel that answers before every timeseries panel above it has answered (or failed, or matched nothing) is drawn at once, under a provisional view name (`<view>~p`) with provisional colours, so its first paint waits for nothing. When the panels above have all answered, it is coloured again in page order, in a task of its own: not drawn yet, it takes the final map; drawn but never on screen (an IntersectionObserver marks a provisional chart once it has been in view), its chart is drawn again under its own view name with the final map (one chart per task, never between a scroll and the frame that shows it); seen, it keeps what it showed. Slots are now given when a panel's answer arrives (its render), not when its chart is first drawn, so a far panel's slots are known before it draws. In the normal order nothing is drawn twice; in the reversed order one hidden chart is drawn twice | `src/dashboards/colours.ts` (`setOrder`, `ready`, `seed`, `finish`, `provisionalName`), `PanelView.tsx` (`viewName`, the seed in `PanelView`, `ChartBody` follows `nameOf`), `DashboardsPage.tsx` (the order) | `colours.test.ts` (4 new: the same colours whichever of two panels answers first; a drawn, unseen panel drawn again under its own view and its listener told once; a seen panel keeps its colours; a failed panel above holds nothing); `dashboards.cjs` **`[D-M4]`**: two fresh tabs, the second with "CPU by pod"'s answer held 2.5 s (so "Memory by pod" below it answers first, checked), every timeseries panel's legend slots identical |
+| n-d5 a hue names different series in different panels | **The panel says so under its legend**: "2 colours here name other series elsewhere on this dashboard." (or "One colour here names …"), counted when the panel's colours are given (a coloured series whose slot the dashboard gave another identity, or whose identity has another slot there); recounted when a provisional panel is kept; kept in the tab with the map. Uses the system's `.vz-legend-note`. The note is in the panel's place before its chart is drawn too (reserved, deferred), so a waiting chart keeps the place it will take (the `[speed]` check caught a 26 px growth before this, `8336a32`) | `colours.ts` (`othersOf`), `PanelView.tsx` (`ColourNote`) | `dashboards.cjs` **`[n-d5]`** (Memory by pod says 2, matching the legend slots of CPU and Memory; CPU and the service panels say nothing); `colours.test.ts` (the count, and on a later load) |
+| n-o8 the open menu lies 2 px into the hit areas beside it (coarse pointer) | **The system's Menu opens past a coarse control's hit area**: with a coarse pointer, `top` (or `bottom` when flipped) is the larger of 100% + space-1 and 50% + control-touch / 2, so the menu starts where the opener's 44 px reach ends (6 px below a 32 px button). The sheet below 640 px is unchanged | `design-system/src/components.css` (Menu placement) | `monitors.cjs` `[menu]` at 700, 1024 and 1500 px with touch: the menu overlaps neither Acknowledge's nor Silence…'s 44 px area; the token check (`check.mjs`: no literal values; 873 of 873 contrast and structure checks; the rendered audit, 0 failures) |
+| n-o7 a press landing in the warm-up task is untimed | **Timed, and recorded** (below): it is over the press row when it collides | `e2e/measure-monitors.cjs --warm-press` | |
+| The ruling's condition (a) | **The harness keeps the check**: each run marks the chart's plot labels apart from its legend cells and records the first, last and plot-only Element Timing entries and how many came before the jump; `jumpOneFrame` holds when all share one time, the plot's included, and none precedes the jump; the summary counts it per build, and a run that breaks it is printed `NOT ONE FRAME` | `e2e/measure-dashboards.cjs` (from the reviewer's `measure-rv5.cjs`) | 20 of 20 runs per build per layout, both sessions (below) |
+
+### n-o7: a press that lands in the warm-up (measured here)
+
+`e2e/measure-monitors.cjs --warm-press` holds the monitors list's warm-up (its idle callback), then
+runs it in a task that first asks the harness to press the monitor's name (the press is sent while
+the task runs) and then draws. 12 runs per layout, the D-M4 build, 06:00 to 06:12 UTC, load 1.3 to
+1.6. In every run the press's pointerdown arrived inside the task.
+
+| Layout | Warm-up task | Press input delay (Event Timing: processing start minus the press) | `viewChange` p75 (median, worst) |
+|---|---|---|---|
+| desktop | 32 to 70 ms (median 43) | 44 to 97 ms, median 59; 11 of 12 over 50 | 128 (104, 144) |
+| phone | 36 to 65 ms (median 40) | 69 to 111 ms, median 77; 12 of 12 over 50 | 136 (112, 184) |
+
+Without a collision the same press reads 56 to 72 ms (desktop) and 80 to 104 (phone) (fourth review,
+S3 to S5). **So a press that lands in the warm-up misses the press row** (50 ms of input delay) and
+the view change row (100 ms). One cheaper warm-up was tried, on a scratch copy: one series of 24
+points instead of three of 120, the threshold, marker and span kept: the task fell only to 35 to 44
+ms and the delay to 49 to 65 (12 runs, desktop): the cost is the chart code's first run, not the
+points, so a smaller chart does not split it. **Not changed here; recorded.** The warm-up runs once
+per document, within 2 s of the list drawing, for about 40 ms at 4x (about 12 ms without the
+slowdown); the chance that a press lands in it is that window's share of the time a person takes to
+press. The choices, for the reviewer or the owner: start the warm-up on the first pointer movement
+(helps a mouse, not a finger, whose first event is the press); drop it (M-B1 was met by 66 and 57 ms
+with it; the 10-pair trial put its gain at about 21 ms, so without it the row would read about 80 to
+90, not measured); or keep it as it is.
+
+### Speed (fifth review)
+
+Two sessions by the session rule, of the rows D-M4 touches (the jump, and the dashboard's first
+paint), 20 alternating pairs each: the anchor (`3bed27a`, the round-3 build, as in round 4) against a
+frozen copy of this tree's build (the D-M4 build, with n-d5 and n-o8; built 05:52 UTC). Results:
+`e2e/measurements/rereview5/{T1,T2}-*`. p75 ms, the anchor's in brackets.
+
+| Row (budget) | T1 (05:59 to 06:27) | T2 (06:57 to 07:17) | Paired, this minus anchor (T1 / T2) | Read by the session rule |
+|---|---|---|---|---|
+| jump desktop `jumpPaint` (100; decides D-B3) | **80** (288) | **58** (293) | -214 / -216 | met: both sessions agree |
+| jump phone `jumpPaint` (100) | **32** (200) | **46** (190) | -140 / -132 | met |
+| jump `jumpOneFrame` (the ruling's condition) | 20 of 20 per layout, both builds | 20 of 20 per layout, both builds | | holds in every run |
+| jump desktop / phone `jumpGap` (reported only) | 108 (271) / 104 (216) | 109 (278) / 108 (192) | -160 / -164; -85 / -85 | not the row (ruling) |
+| jump `jumpAnsweredAfterPress` desktop / phone (no budget) | 1060 (902) / 1022 (975) | 1019 (913) / 1015 (972) | +140 / +84; +32 / +29 | reported |
+| dashboards desktop `firstPaint` / `firstPaintNet` | 34 (36) / 74 (81) | 31 (35) / 70 (82) | -2 / -4; -6 / -6 | met |
+| dashboards desktop `paintWorstOn` (100) | 65 (43) | 51 (61) | +16 / +4: noise | met |
+| dashboards desktop `viewChange` / `rangeBusy` / `rangePaintWorstOn` | 70 / 48 / 47 | 63 / 48 / 46 | +4 / -2; 0 / 0; +4 / -1 | met |
+| dashboards desktop `paintWorstOnNet` (from `responseEnd`) | 257 (259) | 245 (245) | -5 / -12 | as in round 4: the open owner question |
+| dashboards phone `firstPaint` / `firstPaintNet` | 33 (34) / 80 (72) | 34 (37) / 74 (79) | -3 / -3; -5 / -6 | met |
+| dashboards phone `viewChange` / `rangeBusy` / `rangePaintWorstOn` | 76 / 56 / 26 | 79 / 56 / 24 | -1 / 0; -8 / -8; +3 / +4 | met |
+
+Load 0.72 to 2.01 over both sessions, never above the core count. **The rows D-M4 touches stay within
+budget under the session rule**, and `jumpPaint` is met in both layouts by two sessions that agree.
+T1 and T2 measured the build frozen at 05:52; the one change after it (the colour note's place kept
+while a chart waits, `8336a32`, after the `[speed]` check caught a 26 px growth) only adds the note's
+line to a waiting chart's reserved place, and was not measured in a session.
+
+### Mutants (fifth review)
+
+On copies in the scratch area, one mutant per run, each under the machine lock, each unit run with a
+module cache of its own. Results: `e2e/measurements/mutants-dashboards-r5.txt`,
+`mutants-monitors-r5.txt`. **5 of 5 killed.**
+
+| Mutant | Caught by |
+|---|---|
+| [D-M4] every panel final when it answers (the order the answers arrive, round 4) | `colours.test.ts` (4), `[D-M4]` |
+| [D-M4] a provisional chart drawn off screen and never seen keeps its provisional colours | `colours.test.ts` (2), `[D-M4]` |
+| [n-d5] the note never shown (first run, 06:1x, on `{others > 0 && (`; run again at 07:25 on the final code, `if (others <= 0) return null`, after the note moved into `ColourNote`: killed by the same check) | `[n-d5]` |
+| [n-d5] a seen provisional panel keeps the count it had before the panels above answered | `colours.test.ts` |
+| [n-o8] the Menu at 100% + space-1 with a coarse pointer (in the built `dist/viz.css` of the copy; the mutant runner now copies the design system's `dist` instead of linking it) | `[menu]` at 700 and 1024 px |
+
+### Verification (fifth review)
+
+All measured here, each job under the machine lock, Cloudflare credentials removed, vitest with a
+module cache of its own per run.
+
+| What | When (UTC) | Result |
+|---|---|---|
+| `npx tsc --noEmit`, `npm test`, `npm run check:tokens` | 06:31, and 06:54 at `8336a32` | exit 0; 30 files, 271 tests; 0 literal values in 92 files |
+| `npm run build` | 06:35, and 06:52 at `8336a32` | built |
+| `e2e/app.cjs` | 06:35 | 156 of 156 |
+| `e2e/errors.cjs` | 06:37 | 14 of 14 |
+| `e2e/prod.cjs` | 06:43 | 23 of 23 |
+| `e2e/dashboards.cjs` | 06:45, then 06:50 at `8336a32` | 128 of 129, then **129 of 129**: the `[speed]` check caught the colour note growing a waiting chart's place (fixed in `8336a32`) |
+| `e2e/monitors.cjs` | 06:48 and 07:00, then 07:34 | 84 of 85 twice, then **85 of 85** (and 85 of 85 at 07:29 on the release branch, the same code): the failure was "the two markers … and the firing span" (`Firing since hh:mm`), with the span's label cut to "Firing": the mock fires its checkout incident at minute 40 of every third hour, and at 06:48 the span was six minutes wide, too narrow for its words. A check that depends on the time of day; no code of this round touches it |
+| `design-system/tools/check.mjs` on `components.css` | 05:30 | 0 literal values; 873 of 873 contrast and structure checks; the rendered audit, 0 failures |
+
+### What is left, and known risks (fifth review)
+
+- **n-o7** (above): a press that lands in the monitors list's warm-up misses the press row. Recorded,
+  not changed.
+- **A panel seen before a panel above it answers keeps an order-dependent colouring** (by design:
+  a series on screen never changes colour). On "Services overview" at 1440 x 900 the pods row is
+  below the fold, so in the reversed order it is drawn unseen and drawn again; at 400 px a person
+  who scrolls to the pods within the first second can see "Memory by pod" before "CPU by pod" has
+  answered. The note (n-d5) then counts the colours that differ.
+- **The monitors e2e check of the chart's markers depends on the time of day.** The mock fires its
+  checkout incident at minute 40 of every third hour UTC (00:40, 03:40, 06:40 …) and the alert fires
+  7 minutes later; for roughly the next half hour the firing span on the 3 h chart is too narrow for
+  "Firing since hh:mm" and the chart keeps "Firing", so the check fails (06:48 and 07:00 here) and
+  passes later in the window (85 of 85 at 07:29 and 07:34, the span then 42 and 47 minutes wide). Not this round's code; the check should take the
+  span's width into account or the mock's clock should be fixed.
+- **A panel waits for every timeseries panel above it, of any label group** (the review asked only
+  for the same group). Stricter than needed: a pods panel below a slow services panel is drawn
+  provisionally and coloured again, which the services' answer cannot change. Its cost is a redraw
+  of an unseen chart, one per task.
+- **The note counts at the panel's first colouring.** After "Colour the eight largest" in that
+  panel, the note can be stale until the tab is closed.
+- **`jumpAnsweredAfterPress`** (no budget): the jumped-to chart's answer reaches the page 140 ms
+  (desktop) and 32 ms (phone) later than the anchor's, paired, in T1, and 84 and 29 ms in T2 (round 4: +64 to +109): the
+  main thread draws the charts answered before it. Reported.
+- Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half, C1,
+  C7; the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
+  arrives" means the browser's `responseEnd`).
+
+## Pull request #15 review: the message row (2026-12-05)
+
+The automated review of pull request #15 failed correctness on the monitor page: the row "Message,
+as sent at HH:MM" was the template filled in by this app (`renderMessage`, with the app's own number
+formats: "4.1%" where the ruler writes "4.12%", "400 ms" for "400ms", "90 s" for "1m 30s"), and its
+labels were the first firing alert's, not those of the history entry its value came from.
+
+### What is implemented
+
+- **The ruler's own text.** The monitors API serves only the templates (`MonitorView.annotations`);
+  the rendered annotations are on the ruler's Prometheus reads. The page asks
+  `GET /api/v1/rules?type=alert&rule_group[]=<group>&rule_name[]=<name>` (`monitors:read`, an
+  existing route, served through the gateway as the monitors API is; `getRenderedAlerts` in
+  `src/api/monitors.ts`; `Monitor.group` is now read) once the monitor's history has a firing entry
+  and its message is a template, and again with every refresh.
+- **The row** (`messageRow` in `src/monitors/model.ts`) shows the `summary` annotation of the live
+  alert whose labels are those of the latest firing entry, labelled **"Message, as the ruler
+  rendered it at HH:MM"** (the rule's last evaluation). The ruler renders annotations again at
+  every evaluation, as Prometheus does, so the text is what a notification sent now carries; it is
+  not called "as sent", because nothing records the text of the first notification.
+- **Without it** (the alert has resolved and is no longer listed, or the read failed), the template
+  is filled in here with the entry's own value and labels and labelled **"Message, filled in here
+  with the value at HH:MM"**; a template the app cannot fill says the message is not known. While
+  the ruler is asked the row says "Asking the ruler for the message."; the row is there from the
+  first frame, as before.
+- **The mock** answers `GET /api/v1/rules` (`mock/monitors.ts` `rules`) in Prometheus' shape, with
+  annotations filled in from each alert's labels and its value at the last evaluation, as the
+  ruler's state machine does, by `mock/render.ts`: a copy of the ruler's rendering for the forms
+  the mock uses, held to `../ruler/src/template.ts` by `../ruler/test/app-mock-render.test.ts`
+  (identical text over fixed and 2000 seeded values). This replaces an import of the ruler's
+  template code, which broke the production build on 2026-12-05: the deploy builds the app from an
+  export of `app/` and `workers.json`'s `app.needs`, which holds no ruler sources. CI's `app` check
+  now makes that export build (deploy/README.md, "CI").
+- **Two of the review's minor notes**: `figure()` no longer slices the unit off a formatted string
+  (`formatFor` returns the bare figure too). The render-time `seed` / `settle` in `PanelView` and a
+  possible double load at a step boundary are left, with reasons, in
+  `../design-system/reviews/app-dashboards/PR.md`.
+
+### Not implemented
+
+- **The message as sent.** Neither the ruler's history nor the notifier's log keeps the text a
+  notification carried; showing it would need them to store it (a contract change), which this fix
+  does not make.
+- A firing alert whose labels changed between the history entry and now (a rule edit) has no match
+  and is filled in here.
+
+### Contract issues
+
+- `ruler/openapi.json` documents the monitors API's `Error` body for a 401 or 403 on
+  `/api/v1/rules`, while `ruler/src/http.ts` `errorResponse` answers its Prometheus routes in
+  Prometheus' envelope (`{status: "error", errorType, error}`). The mock follows the code;
+  `mock/monitors.test.ts` checks its 401 by the code, not against the file.
+
+### Verification
+
+Measured here, on the release branch's tree with this fix, each job under the machine lock with
+Cloudflare credentials removed, vitest with a module cache of its own:
+
+| What | When (UTC) | Result |
+|---|---|---|
+| `npx tsc --noEmit` | 07:58 to 08:11, in that order | exit 0 |
+| `npm test` | | 31 files, 276 tests (new: the row in `model.test.ts`, the read in `api/monitors.test.ts`, the mock's rules read in `mock/monitors.test.ts`) |
+| `npm run check:tokens`; `npm run build` | | 0 literal values in 94 files; built |
+| `e2e/monitors.cjs` | 08:11 | **88 of 88** (three new `[message]` checks: the row is the mock ruler's rendered summary for the fired entry's labels, word for word; the page asks only that rule; with the read refused, "filled in here") |
+| `e2e/app.cjs`, `e2e/errors.cjs` | 08:14, 08:19 | 159 of 159; 14 of 14 |
+| `e2e/prod.cjs`, `e2e/dashboards.cjs` | 08:34, 08:36 (prod's first run, at 08:26, was stopped by a time limit before it reported, and run again) | 23 of 23; 129 of 129 |
+
+Mutants, on a copy in the scratch area (`e2e/measurements/mutants-monitors-message.txt`), **2 of 2
+killed**: `message-client-rendered` (the row as the app's filling under the ruler's label) by
+`model.test.ts` and e2e `[message]`; `message-first-alert` (the first alert with a summary, not the
+fired entry's) by `model.test.ts`.
+
+Images: the monitors set remade (`../design-system/reviews/app-monitors/`, 08:19 to 08:28 UTC), both
+themes, 1440 and 400 px; the definition's first row reads "Message, as the ruler rendered it at
+HH:MM". In the mock the checkout alert stays firing after its incident's 12 minutes, so the ruler's
+rendering at the last evaluation can read a value under the threshold (0.4135% in `03`): that is
+what the ruler would send now, which is the row's claim.

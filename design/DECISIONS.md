@@ -4862,7 +4862,16 @@ with different bytes (then (3) buys nothing and a per-shard room hint would be n
 coordinator with durable decisions appears on the write path for another reason (then real atomic
 commit across shards).
 
-## D78. The web app's first release lists Explore, Help and Settings; dashboards and monitors are built, served and unlisted until their re-review passes
+## D78. The web app's first release lists Explore, Help and Settings; dashboards and monitors are built, served and unlisted until their re-review passes (listed 2026-12-05)
+
+**Rewritten 2026-12-05, as its "would change if" asked: dashboards and monitors are listed.** The
+fifth design re-review (`design-system/reviews/app-v9/rereview-r5.md`) approved monitors and
+approved dashboards with changes on one major, D-M4 ("listed in the navigation once its fix is
+agreed and made, no further review needed"); D-M4 is fixed (D80's amended colour-map row). The pull
+request that lists them adds `'dashboards', 'monitors'` to `RELEASED_VIEWS`, and nothing in the
+gateway, `serve.json`, `_headers` or the document's headers changes, so the serving fingerprint the
+stage vouched for holds (recomputed on that branch: `90565874…`). The rest of this entry is the
+decision as it was made on 2026-11-28.
 
 **Decision** (2026-11-28, the owner's: "Merge the UI with Explore, Help and Settings live at
 viz.bitcru.sh today, the speed misses recorded as known issues; dashboards and monitors stay hidden
@@ -4934,7 +4943,11 @@ between real alternatives; the text is theirs, unchanged in substance.
 ## D80. The dashboards and monitors views' choices (built and unlisted, D78)
 
 Entered 2026-11-28 from `app/README.md`, as D79. They hold for the views as served unlisted, and are
-re-examined in their re-review.
+re-examined in their re-review. **Amended 2026-12-05** by the row on the dashboard's colour map
+(the last row of "Dashboards, read-only"), after the fourth and fifth design re-reviews
+(`design-system/reviews/app-v9/rereview-r4.md`, D-M3; `rereview-r5.md`, D-M4); D86 and D87 are the
+two other choices of those rounds. With the fifth re-review (dashboards approved with changes,
+monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 
 **Dashboards, read-only.**
 
@@ -4947,6 +4960,7 @@ re-examined in their re-review.
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -5431,6 +5445,30 @@ Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a scrip
 measured on an open and a closed day in S19, at most 0.40 of their price); a Container takes merges (j);
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).
+
+## D86. A dashboard draws a chart within ten screens of the window when its answer arrives; a chart further away waits, and a chart drawn far off screen is laid out at once
+
+Entered 2026-12-05 from `app/README.md` ("Decisions (fourth review)"), after the fourth design
+re-review's D-B3 (a panel scrolled into view while the dashboard loads stayed an empty box for 200 to
+460 ms) and the fifth's ruling on how its row is measured.
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| A chart within ten screens of the window is drawn in the task its answer arrives (where its panel is, read in that answer's render); a chart further away waits in its reserved place and is drawn when it comes within ten screens, when the page is idle, or in the frame that brings it into view. A chart drawn more than a screen off screen is laid out in its answer's task, so the frame a jump causes only paints. An answer that arrives between a scroll and its frame does not draw a chart that frame will not show | Draw off-screen charts when idle (round 3: a jump during the load found them empty, D-B3); draw each in the frame it enters (measured 250 to 400 ms: a jump to the end brings three or four into view, 20 to 45 ms each at 4x) | Measured here: drawing them as they arrive no longer delays the panels on screen (the round-3 cause, the document's first number format, is made when the page is first idle), and a jump then needs only a frame: `jumpPaint` p75 58 to 110 ms (desktop) and 31 to 69 ms (phone) over the fourth and fifth reviews' sessions, against the round-3 build's 190 to 290 in the same sessions | A dashboard far taller than ten screens; or the chart draws in a few ms; or the row is judged by the posted task after the frame (`jumpGap`) rather than the paint, which the fifth review ruled against |
+
+The row is judged by the chart's paint as Element Timing reports it (`jumpPaint`), the fifth
+review's ruling, valid while every text element of the chart shares one paint time and none
+precedes the jump; `app/e2e/measure-dashboards.cjs` checks that in every run. Whether the system's
+`tools/speed.mjs` adopts a paint-time end point is the system owner's, open.
+
+## D87. The monitors list draws one chart out of sight when it is first idle, so a monitor's chart is the chart code's second run
+
+Entered 2026-12-05 from `app/README.md` ("Decisions (fourth review)"), after the fourth design
+re-review's M-B1 (a monitor's chart painted 105 ms after its answer, desktop, pooled).
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| Once per document, when the monitors list has drawn and the page is idle (at most 2 s later), one chart is drawn out of sight (`visibility: hidden`, inert, hidden from assistive technology) and removed in the same task, with the colour map it kept | Leave the first draw cold; a warm-up in the chart itself (the system's); a smaller warm-up chart (tried: the task fell from about 43 to about 39 ms, the cost being the code's first run) | Measured here: the system chart's first draw in a document costs about a third more than later ones at 4x CPU; with the warm-up, M-B1's row was met (66 and 57 ms against 103 and 80) | The chart warms itself, or its first draw is cheap; or a press that lands in the warm-up matters more than the chart's first paint: **measured in the fifth review (n-o7)**, such a press waits 44 to 97 ms (desktop) and 69 to 111 ms (phone) of input delay, over the press row's 50 ms. Kept for now; starting the warm-up on the first pointer movement (no help to a finger) or dropping it are the owner's choice |
 
 ## D90. A flush run reads the ledger's watermark again before each segment, and passes over what a concurrent run of the stream admitted meanwhile
 

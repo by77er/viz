@@ -1379,7 +1379,21 @@ the coordinator's request: `split.test.ts` "a data file missing from R2…" read
 (`leafHooks.wholeReads`), so a byte range cached by an earlier test cannot answer for the deleted
 object (it failed on PR #5's CI depending on test order); `meta.test.ts` and `fence.test.ts`, the
 other tests that delete an object, use worlds whose keys nothing has read before and needed no
-change. Also added (shard/README.md, "Needed changes
+change. **That was not enough** (CI on main at 7f54b77, 2026-12-05: `[200, undefined, 1]`,
+the first plan answered): the test before it ends with a split answered 503 as soon as one part
+failed twice, and the other parts' leaves go on after the answer; in this run's timeline their
+readers read the shared world's files, the victim among them, between the next test's start and its
+R2 delete (measured here with a read log in `Leaf.one`, scratch only). A reader of such a part that
+reads the object from R2 before the delete and stores it in the Cache API after the test deleted the
+cached copy (miniflare stores the row only once the body is written) leaves the object's bytes in the
+cache, and the query reads them there. Not observed here: that reader's miss (every read in the
+local runs hit the cached copy, 6 runs of the file alone and 3 of the suite all passing); in miniflare's
+cache a read misses when a concurrent store of the same key replaces the copy it is reading, whose
+body is then deleted in the background. Since then the test uses a world of its own, as `meta` and
+`fence` do, and the next test, "a split answered 503 leaves its other parts running…", shows both
+halves deterministically: parts held past the 503 read files after it, and a copy put in the cache
+after the delete gives 200 on the first plan with the **complete** answer (equal to the reference),
+not a partial one. The query was not wrong; the test depended on what an earlier test left running. Also added (shard/README.md, "Needed changes
 elsewhere", R2 item 2): `fence.test.ts` "registration before writes (D61)": spec F6(b) (shards in
 mode `logged`; flushed and logged after the plan, then the shards lose their storage: the exact
 answer, `Plan-Attempts` 2) and the F6 liveness trace (never flushed, storage lost: 200 without the
@@ -1775,6 +1789,16 @@ page states them. The independent consumer is the app's client. **Grafana itself
 run against the Worker**, and no response was compared with a running Prometheus.
 
 ### Mutation check
+
+**The missing-file test (2026-12-05, on a scratch copy of query, edge, shard, ledger, flush and
+contracts; `-t` on the one test, each run with its own module cache).** M1, a split leaf that leaves
+a missing group out (`evaluate` ignores `missing`): killed, `[200, undefined, 1]` (the CI failure's
+shape, which is why the cause had to be shown rather than assumed). M2, the coordinator that does
+not send a part's `missing` back to the ledger: killed, `[500, 'internal', 1]`. M3, readers that
+never look in the Cache API: kills "a split answered 503 leaves its other parts running…"
+(`[503, 4, 'split']`), so its 200 comes from the cached copy. Unmutated: passes. A coordinator that
+waits for every part before answering was not run (the test holds the parts until the answer, so it
+would wait out the test timeout).
 
 **The re-review of D62 (R2) and the review of D72's query side (2026-11-26, on scratch copies).**
 
@@ -2645,6 +2669,13 @@ New with split execution, each with its alternative:
   caps, a refusal above.
 
 ## Known risks
+
+- **A split answered 503 leaves its other parts running** (2026-12-05). When one part fails twice
+  the coordinator answers at once; the other parts' leaves and their readers finish their work for
+  nobody, reading R2 and filling the Cache API. Not a wrong answer (their results are dropped, and a
+  cached copy is the bytes its content-hashed key names), but wasted reads under failure, and a test
+  that deletes an object of a world another test still reads can be answered from such a copy
+  (`split.test.ts`). Not cancelled; not measured on Cloudflare.
 
 - **A request's lease is ended by its end, its abort signal or its deadline** (review of D81 r2,
   N-1). Shown in local workerd: a timeout and a client abort (with `enable_request_signal`) leave

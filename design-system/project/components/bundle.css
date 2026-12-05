@@ -509,6 +509,12 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-menu-anchor > .vz-menu[data-flip] { top: auto; bottom: calc(100% + var(--space-1)); }
 .vz-menu-anchor > .vz-menu[data-align="end"] { left: auto; right: 0; } /* no room to the right: right edges aligned */
 .vz-menu-anchor > .vz-menu:not([data-open]) { display: none; }
+/* With a coarse pointer a control's hit area reaches past its drawing to control-touch around its centre: the menu opens beyond that reach,
+   so it never covers the edge of the opener's or a neighbour's hit area (fifth review, n-o8: the gap was 2 px smaller than the reach). */
+@media (pointer: coarse) {
+  .vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }
+  .vz-menu-anchor > .vz-menu[data-flip] { top: auto; bottom: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }
+}
 @media (pointer: coarse) and (max-width: 639px) {
   .vz-menu-anchor > .vz-menu, .vz-menu-anchor > .vz-menu[data-align="end"], .vz-menu-anchor > .vz-menu[data-flip] { position: fixed; left: 0; right: 0; top: auto; bottom: 0; padding: var(--space-2) var(--space-2) var(--space-4); border-radius: var(--radius-3) var(--radius-3) 0 0; } /* whatever side it would anchor to: the sheet is the screen's width */
 }

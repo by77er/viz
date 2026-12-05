@@ -11,7 +11,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { type TenantLimits, clearLimitsCache } from '../src/config'
 import { hooks, leafCount, seriesEstimate } from '../src/coordinator'
 import { cacheUrl, fileCache, leafHooks } from '../src/leaf'
-import { QUERIES, type Query, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, run, sealAll, workload, world } from './world'
+import { QUERIES, type Query, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, ledgerOf, run, sealAll, workload, world } from './world'
 
 const rateSumBy = QUERIES.find((q) => q.id === 'rate-sum-by')!
 
@@ -164,6 +164,7 @@ describe('split execution', () => {
     delete hooks.beforeSplitLeaf
     delete hooks.sequentialLeaves
     delete leafHooks.beforeExtract
+    delete leafHooks.beforeEvaluate
     await setLimits(w.a, null)
   })
 
@@ -347,25 +348,81 @@ describe('split execution', () => {
   })
 
   it('a data file missing from R2 sends a split query back to the ledger, never to a partial answer', async () => {
+    // A world of its own, whose files nothing has read: no copy of the victim is in the Cache API,
+    // and no reader of an earlier test's request can put one there after the delete. In the shared
+    // world one could (the next test): a split answered 503 leaves its other parts running, their
+    // readers read the same files, and a copy put in the cache after the delete below answers for
+    // the object (CI on main at 7f54b77: [200, undefined, 1]). `meta` and `fence` do the same.
+    const v = await world()
+    await ingest(v)
+    await flushAll(v)
     hooks.forceLeaves = 2
-    const plan = await (await import('./world')).ledgerOf(w.a).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
+    const plan = await ledgerOf(v.a).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
     const victim = plan.files[0]!.key
     const obj = await env.BUCKET.get(victim)
     const bytes = new Uint8Array(await obj!.arrayBuffer())
     await env.BUCKET.delete(victim)
-    // Readers cache byte ranges under their own keys (`cacheUrl` with offset and length), which an
-    // earlier test may have filled; whole reads use the one key cleared here, so the missing object
-    // is met whatever ran before (a missing range goes through the same `missing` result).
-    leafHooks.wholeReads = true
-    await fileCache().delete(cacheUrl({ key: victim }))
+    expect(await fileCache().match(cacheUrl({ key: victim }))).toBeUndefined()
     try {
-      const res = await run(w.a.key, rateSumBy)
+      const res = await run(v.a.key, rateSumBy)
       expect([res.status, (await res.json<{ errorType: string; data?: unknown }>()).errorType, cost(res, 'Plan-Attempts')]).toEqual([503, 'unavailable', 4])
     } finally {
-      leafHooks.wholeReads = undefined
       await env.BUCKET.put(victim, bytes)
     }
-    expect(await (await run(w.a.key, rateSumBy)).json()).toEqual(expected.a['rate-sum-by'])
+    expect(await (await run(v.a.key, rateSumBy)).json()).toEqual(expected.a['rate-sum-by'])
+  })
+
+  it('a split answered 503 leaves its other parts running; a copy of a file one of them puts in the Cache API after the file left R2 answers for it, whole', async () => {
+    // The cause of the failure above in the shared world, made deterministic. (1) The coordinator
+    // answers as soon as one part has failed twice; the other parts' leaves go on and read files.
+    hooks.forceLeaves = 3
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let answered = false
+    const readsAfter: number[] = []
+    leafHooks.beforeEvaluate = async (part) => {
+      if (part !== 2) await gate
+    }
+    leafHooks.beforeExtract = async (part) => {
+      if (answered) readsAfter.push(part)
+    }
+    hooks.beforeSplitLeaf = async (part) => {
+      if (part === 2) throw new Error('injected leaf failure')
+    }
+    try {
+      const res = await run(w.a.key, rateSumBy)
+      expect([res.status, (await res.json<{ errorType: string }>()).errorType]).toEqual([503, 'unavailable'])
+      answered = true
+      release()
+      for (let i = 0; i < 500 && readsAfter.length < 2; i++) await new Promise((r) => setTimeout(r, 10))
+      expect(readsAfter.sort()).toEqual([0, 1])
+    } finally {
+      release()
+      delete leafHooks.beforeEvaluate
+      delete hooks.beforeSplitLeaf
+    }
+    // (2) Such a reader that read the object before the delete and put it after the cache's copy
+    // was deleted leaves the object's bytes in the cache (here put directly). The query then has
+    // every byte the ledger lists, from the cache: 200 on the first plan, the complete answer, not
+    // a partial one (the key names the bytes: contracts/TABLES.md, `hash8`).
+    hooks.forceLeaves = 2
+    const plan = await ledgerOf(w.a).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
+    const victim = plan.files[0]!.key
+    const bytes = new Uint8Array(await (await env.BUCKET.get(victim))!.arrayBuffer())
+    await env.BUCKET.delete(victim)
+    await fileCache().delete(cacheUrl({ key: victim }))
+    leafHooks.wholeReads = true
+    await fileCache().put(cacheUrl({ key: victim }), new Response(bytes, { headers: { 'Cache-Control': 'public, max-age=600' } }))
+    try {
+      const res = await run(w.a.key, rateSumBy)
+      expect([res.status, cost(res, 'Plan-Attempts'), res.headers.get('X-Viz-Execution')]).toEqual([200, 1, 'split'])
+      expect(cost(res, 'Cache-Hits')).toBeGreaterThan(0)
+      expect(await res.json()).toEqual(expected.a['rate-sum-by'])
+    } finally {
+      leafHooks.wholeReads = undefined
+      await fileCache().delete(cacheUrl({ key: victim }))
+      await env.BUCKET.put(victim, bytes)
+    }
   })
 
   it('the tail travels to the leaf that owns each series: a rate window that straddles lake and tail is exact', async () => {

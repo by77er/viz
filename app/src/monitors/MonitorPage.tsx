@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { answerLine, errorKind } from '../api/errors'
-import { getMonitor, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList } from '../api/monitors'
+import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { windowOf } from '../dashboards/model'
@@ -11,11 +11,10 @@ import { useWaiting } from '../explore/waiting'
 import { alignSeries } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
 import { LOCAL, zoneShiftMs } from '../lib/timeInput'
-import type { UnitId } from '../lib/units'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { NoMonitorPermission } from './MonitorsListPage'
-import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, monitorText, ReadGuard, receiverWords, stateWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
+import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { Ago, Status, Words } from './Status'
 
 type Action = 'acknowledge' | 'unacknowledge' | 'silence' | 'undo'
@@ -39,6 +38,8 @@ function useMonitorDocument(id: string) {
   const guard = useRef(new ReadGuard()).current
   const [doc, setDoc] = useState<(MonitorDocument & { receivedAt: number }) | null>(null)
   const [error, setError] = useState<Error | null>(null)
+  // The ruler's own rendering of the message (getRenderedAlerts): undefined while asked for, null when it could not be read.
+  const [rendered, setRendered] = useState<RenderedAlerts | null | undefined>(undefined)
   const [reading, setReading] = useState(0)
   const live = useRef(true)
   useEffect(() => {
@@ -55,6 +56,13 @@ function useMonitorDocument(id: string) {
       if (!live.current || !guard.current(stamp)) return false
       setDoc({ ...d, receivedAt: Date.now() })
       setError(null)
+      // Asked only when there is a message to show: a template, and an alert that fired.
+      if (d.monitor.message.includes('{{') && d.history.entries.some((e) => e.kind === 'firing')) {
+        getRenderedAlerts(client, d.monitor.group, d.monitor.name).then(
+          (r) => live.current && guard.current(stamp) && setRendered(r),
+          () => live.current && guard.current(stamp) && setRendered(null),
+        )
+      }
       return true
     } catch (e) {
       if (live.current && guard.current(stamp)) setError(e as Error)
@@ -69,14 +77,14 @@ function useMonitorDocument(id: string) {
     const t = setInterval(() => void read(), 30_000)
     return () => clearInterval(t)
   }, [read])
-  return { doc, error, reading: reading > 0, read, guard }
+  return { doc, error, rendered, reading: reading > 0, read, guard }
 }
 
 export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { client, connectionId, session, signOut } = useSession()
-  const { doc, error, reading, read, guard } = useMonitorDocument(id)
+  const { doc, error, rendered, reading, read, guard } = useMonitorDocument(id)
   const identity = session.status === 'in' ? session.identity : null
   const me = identity?.subject ?? null
 
@@ -237,12 +245,12 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                   No monitor of this tenant has the id <span className="vz-qty">{id}</span>. It may have been deleted, or the link may be another tenant's.
                 </>
               ) : (
-                error.message
+                sentence(error.message)
               )}
             </p>
             {!missing && (
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Nothing was changed. Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
             )}
             <div className="vz-controls">
@@ -268,6 +276,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const repeats = firing.map((a) => a.nextRepeatAt).filter((t): t is number => t !== null)
   const doneText = monitor?.acknowledged ? `Acknowledged by ${who(monitor.acknowledged.by, me)} at ${when(monitor.acknowledged.at, now)}` : null
   const undoShown = !!monitor && undoOpen(undo, monitor.id, tick)
+  // Undo pressed after the API's own window: one notice says it, and the line about the window is not said again under it.
+  const lateUndo = failure?.action === 'undo' && failure.error instanceof RulerApiError && failure.error.status === 410 && closedUndo ? closedUndo : null
+  const fired = doc ? [...doc.history.entries].reverse().find((e) => e.kind === 'firing') : undefined
+  // The message as the ruler renders it for the alert of the latest firing entry, or filled in here and said so (messageRow).
+  const message = monitor && monitor.message.includes('{{') ? messageRow(monitor.message, fired, rendered, !!doc) : null
 
   return (
     <div className="vz-page" data-testid="monitor-page" data-monitor={id}>
@@ -297,7 +310,12 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                       <>
                         ; repeats at <time className="vz-qty">{when(Math.min(...repeats), now)}</time>
                       </>
-                    ) : monitor.acknowledged || monitor.silencedUntil ? '; no repeats while someone has it' : ''}
+                    ) : monitor.silencedUntil && !monitor.acknowledged ? (
+                      // Silenced, not acknowledged: nobody has it (review round 4, n-o1).
+                      <>
+                        ; no repeats while it is silenced (until <time className="vz-qty">{when(monitor.silencedUntil, now)}</time>)
+                      </>
+                    ) : monitor.acknowledged ? '; no repeats while someone has it' : ''}
                     .{' '}
                   </>
                 ) : (
@@ -356,16 +374,21 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             {failure && (
               <div className="vz-notice" role="alert" data-testid="action-failure">
                 <span className="vz-mark" data-state="critical" />
-                <p>
-                  Could not {ACTION_WORDS[failure.action]}. The API said: <span data-testid="action-failure-words">{failure.error.message}</span> ({answerLine(failure.error).replace(/^The API answered /, '').replace(/\.$/, '')}).{' '}
-                  {failure.action === 'undo' && failure.error instanceof RulerApiError && failure.error.status === 410
-                    ? `The undo window had closed, so the silence stays${monitor.silencedUntil ? ` until ${when(monitor.silencedUntil, now)}` : ''}.`
-                    : failure.action === 'acknowledge'
-                      ? 'Nothing changed: it is still not acknowledged.'
-                      : failure.action === 'silence'
-                        ? 'Nothing changed: it is not silenced and still notifies.'
-                        : 'Nothing changed.'}
-                </p>
+                {lateUndo ? (
+                  // Undo pressed after the API's window (M-M1): said once, in the app's words and times; the API's code is the notice's last words, its advice is not repeated (this app cannot end a silence).
+                  <p>
+                    <span data-testid="action-failure-words">
+                      Undo had closed at <time className="vz-qty">{when(lateUndo.at, now)}</time>, so the silence stays{monitor.silencedUntil ? <> until <time className="vz-qty">{when(monitor.silencedUntil, now)}</time></> : null}.
+                    </span>{' '}
+                    Ending a silence early is not in this app yet. <span className="vz-secondary">(The API answered undo_expired, HTTP 410.)</span>
+                  </p>
+                ) : (
+                  <p>
+                    Could not {ACTION_WORDS[failure.action]}. The API said: <span data-testid="action-failure-words">{failure.error.message}</span> ({answerLine(failure.error).replace(/^The API answered /, '').replace(/\.$/, '')}).{' '}
+                    {/* The API's words often say "nothing was changed" already (review round 4, n-o4): then only what that means here. */}
+                    {failureAfter(failure.action, /nothing (was )?changed/i.test(failure.error.message))}
+                  </p>
+                )}
                 {!(failure.error instanceof RulerApiError && (failure.error.status === 403 || failure.error.status === 410)) && (
                   <button className="vz-button" data-size="sm" onClick={() => void act(failure.action)} data-testid="action-retry">
                     Try again
@@ -394,7 +417,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 Undo is open until <time className="vz-qty">{when(undo.undoUntil - undo.skewMs, tick)}</time> (<span className="vz-qty">{Math.floor(undoLeftMs(undo, tick) / 1000)} s</span> left).
               </p>
             )}
-            {!undoShown && closedUndo && monitor.silencedUntil !== null && (
+            {!undoShown && !lateUndo && closedUndo && monitor.silencedUntil !== null && (
               <p className="vz-help" data-testid="undo-closed">
                 The undo window closed at <time className="vz-qty">{when(closedUndo.at, tick)}</time>. The silence ends at <time className="vz-qty">{when(monitor.silencedUntil, now)}</time>; ending it early is not in this app yet.
               </p>
@@ -475,7 +498,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                               {a.noData ? 'no data' : valueWords(a.value, monitor)}
                             </td>
                             <td role="cell" data-label="Acknowledged" data-testid="alert-ack">
-                              {a.acknowledged ? `by ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'not acknowledged' : 'not yet firing'}
+                              {a.acknowledged ? `By ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'Nobody yet' : 'Not firing yet'}
                             </td>
                           </tr>
                         ))}
@@ -492,8 +515,30 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 What it watches
               </h2>
               <dl className="vz-kv">
-                <dt>Message</dt>
-                <dd>{monitor.message || 'none'}</dd>
+                {monitor.message.includes('{{') ? (
+                  // Both rows from the first frame (the history that fills the first arrives with the monitor's own answer), so nothing under them moves.
+                  <>
+                    <dt data-testid="message-label">
+                      {message?.kind === 'ruler'
+                        ? message.at !== null
+                          ? `Message, as the ruler rendered it at ${when(message.at, now)}`
+                          : 'Message, as the ruler rendered it'
+                        : message?.kind === 'here'
+                          ? `Message, filled in here with the value at ${when(message.at, now)}`
+                          : 'Message'}
+                    </dt>
+                    <dd data-testid="message-sent" data-source={message?.kind}>
+                      {message?.text}
+                    </dd>
+                    <dt>Message template</dt>
+                    <dd data-testid="message-template">{monitor.message}</dd>
+                  </>
+                ) : (
+                  <>
+                    <dt>Message</dt>
+                    <dd>{monitor.message || 'none'}</dd>
+                  </>
+                )}
                 <dt>Description</dt>
                 <dd>{monitor.description || 'none'}</dd>
                 <dt>Runbook</dt>
@@ -508,7 +553,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 </dd>
                 <dt>Threshold</dt>
                 <dd data-testid="threshold-text">
-                  <span className="vz-qty">{monitor.thresholdText ?? 'none: the query is the condition'}</span>
+                  <span className="vz-qty">{thresholdWords(monitor, false) ?? 'none: the query is the condition'}</span>
                 </dd>
                 <dt>For</dt>
                 <dd>{monitor.forMs ? lasted(monitor.forMs) : 'at once'}</dd>
@@ -534,7 +579,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                   </>
                 )}
                 <dt>Changed</dt>
-                <dd>{changed ? `${changed.kind === 'created' ? 'created' : 'changed'} by ${who(changed.by ?? 'someone', me)} at ${when(changed.at, now)}` : doc ? 'not in its history' : 'asking'}</dd>
+                <dd>{changed ? `${changed.kind === 'created' ? 'Created by' : 'By'} ${who(changed.by ?? 'someone', me)}, ${when(changed.at, now)}` : doc ? 'Not in its history' : 'Asking the API'}</dd>
               </dl>
             </section>
           </div>
@@ -581,6 +626,13 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   )
 }
 
+/** What a refused write leaves, after the API's words; "Nothing changed" only when the API has not said it (review round 4, n-o4). */
+function failureAfter(action: string, apiSaid: boolean): string {
+  const left = action === 'acknowledge' ? 'it is still not acknowledged.' : action === 'silence' ? 'it is not silenced and still notifies.' : ''
+  if (apiSaid) return left ? left[0]!.toUpperCase() + left.slice(1) : ''
+  return left ? `Nothing changed: ${left}` : 'Nothing changed.'
+}
+
 /** "Silence…": a menu that confirms a cautionary choice (Menu): the durations, what will happen, and the yellow button that does it. */
 function SilenceMenu({ disabled, busy, now, onSilence }: { disabled: boolean; busy: boolean; now: number; onSilence: (duration: string) => void }) {
   const [open, setOpen] = useState(false)
@@ -606,6 +658,30 @@ function SilenceMenu({ disabled, busy, now, onSilence }: { disabled: boolean; bu
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
+  // Where it opens (Menu): under the button, left edges aligned; right edges aligned when there is no room to the right; above
+  // when there is no room below and there is above. Measured before the frame that shows it, and again when the window changes
+  // (a zoom), so it never runs past the window's edge (review round 4, M-B2). The sheet (a coarse pointer below 640 px) is the
+  // screen's width whatever these say.
+  const [place, setPlace] = useState<{ end: boolean; flip: boolean }>({ end: false, flip: false })
+  useLayoutEffect(() => {
+    if (!open) return
+    const measure = () => {
+      const a = anchor.current
+      const menu = a?.querySelector<HTMLElement>('.vz-menu')
+      if (!a || !menu) return
+      const box = a.getBoundingClientRect()
+      const w = menu.offsetWidth
+      const h = menu.offsetHeight
+      const width = document.documentElement.clientWidth
+      const height = document.documentElement.clientHeight
+      const end = box.left + w > width && box.right - w >= 0
+      const flip = box.bottom + h > height && box.top - h >= 0
+      setPlace((p) => (p.end === end && p.flip === flip ? p : { end, flip }))
+    }
+    measure()
+    addEventListener('resize', measure)
+    return () => removeEventListener('resize', measure)
+  }, [open])
   return (
     <div className="vz-menu-anchor" ref={anchor}>
       <button
@@ -623,7 +699,7 @@ function SilenceMenu({ disabled, busy, now, onSilence }: { disabled: boolean; bu
       >
         Silence…
       </button>
-      <div className="vz-menu" role="menu" aria-label="Silence for" data-open={open ? '' : undefined} data-testid="silence-menu">
+      <div className="vz-menu" role="menu" aria-label="Silence for" data-open={open ? '' : undefined} data-align={open && place.end ? 'end' : undefined} data-flip={open && place.flip ? '' : undefined} data-testid="silence-menu">
         {DURATIONS.map((d) => (
           <button key={d.spec} role="menuitemradio" aria-checked={choice.spec === d.spec} onClick={() => setChoice(d)} data-duration={d.spec}>
             {d.words}
@@ -651,10 +727,9 @@ function SilenceMenu({ disabled, busy, now, onSilence }: { disabled: boolean; bu
   )
 }
 
-const UNIT_OF: Record<string, UnitId> = { s: 'seconds', seconds: 'seconds', bytes: 'bytes', B: 'bytes', '/s': 'rps', '%': 'percent' }
-
 /** The monitor's query over a range around now, with its threshold, when it went above and when it fired. */
-function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: TimeSpec; to: TimeSpec; onRange: (f: TimeSpec, t: TimeSpec) => void }) {
+// Memoised: the page renders again every second (its clock) and with every read; the chart's section only when the monitor or the range changes.
+const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: TimeSpec; to: TimeSpec; onRange: (f: TimeSpec, t: TimeSpec) => void }) {
   const { client, connectionId } = useSession()
   const query = monitor.query ?? monitor.expr
   const [asked, setAsked] = useState(() => Date.now())
@@ -672,10 +747,13 @@ function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: 
     },
   })
   const wait = useWaiting(result.isFetching)
-  const unit = UNIT_OF[monitor.condition?.unit ?? ''] ?? 'none'
+  // The unit of the query, as the list and the history write its values (M-M2): its condition's, its message's, or the query's own.
+  const unit = monitorUnit(monitor)
+  const thresholdLabel = monitor.condition ? `${thresholdWords(monitor, false)} threshold` : ''
   const activeAt = monitor.activeAt
   const firingSince = monitor.firingSince
-  const condition = monitor.condition
+  // Primitives, not the condition object: each read of the monitor parses a new one, and a new object would redraw the chart (M-B1).
+  const threshold = monitor.condition?.threshold ?? null
   const drawn = useMemo(() => {
     const d = result.data
     if (!d || d.series.length === 0) return null
@@ -690,13 +768,13 @@ function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: 
     return {
       spec: {
         ...spec,
-        ...(condition ? { threshold: { value: condition.threshold * u.scale, label: `${condition.op} ${condition.threshold}${condition.unit ? ` ${condition.unit}` : ''} threshold` } } : {}),
+        ...(threshold !== null ? { threshold: { value: threshold * u.scale, label: thresholdLabel } } : {}),
         ...(firingSince !== null ? { spans: [{ from: firingSince + shiftMs, to: d.window.end * 1000 + shiftMs, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
         markers,
       },
       shiftMs,
     }
-  }, [result.data, unit, monitor.name, activeAt, firingSince, condition])
+  }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, thresholdLabel])
   const stale = result.isPlaceholderData
   const failed = result.isError ? result.error : null
   return (
@@ -725,7 +803,8 @@ function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: 
           </div>
         </div>
       </div>
-      <pre className="vz-query code-scroll" tabIndex={0} aria-label="The monitor's query" data-testid="monitor-query">
+      {/* The query wraps (o6): nothing of it is behind a sideways scroll that nothing on screen points to. */}
+      <pre className="vz-query is-prose" aria-label="The monitor's query" data-testid="monitor-query">
         {query}
       </pre>
       <div className="vz-panel-body" data-view="chart">
@@ -774,4 +853,4 @@ function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: 
       </ul>
     </section>
   )
-}
+})
