@@ -1728,3 +1728,20 @@ fn abi12_tag_names_and_values_over_rich_spans_answer_where_the_spans_do_not_fit(
     let filtered = run(traces::do_tq_tag_values, W::default().u8(2).item(b"name").item(b"{ }").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&files).files(&tails));
     assert_eq!(filtered, Err("limit max_decoded_bytes".into()));
 }
+
+#[test]
+fn abi12_a_span_re_sent_with_other_names_counts_only_its_latest_copy() {
+    // The same span (ids and start) sent with `only.first`, then again with `only.second`: tag
+    // names list the second and not the first, and the first's values are gone (mutant X3: the
+    // first copy winning survived, the seeded worlds' names being the same either way).
+    let (t, s) = (id16(0x77), [0x77; 8]);
+    let first = spans_of(&[(t, s, None, T0 + 10 * MIN, T0 + 10 * MIN + 1000, vec![("only.first".to_string(), "a".to_string())])]);
+    let later = spans_of(&[(t, s, None, T0 + 10 * MIN, T0 + 10 * MIN + 1000, vec![("only.second".to_string(), "b".to_string())])]);
+    let (lo, hi) = (T0, T0 + 60 * MIN);
+    let tails = [first, later];
+    let names = String::from_utf8(run(traces::do_tq_tags, W::default().u8(2).item(b"span").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&[]).files(&tails)).unwrap()).unwrap();
+    assert!(names.contains("only.second") && !names.contains("only.first"), "{names}");
+    let values = |tag: &[u8]| String::from_utf8(run(traces::do_tq_tag_values, W::default().u8(2).item(tag).item(b"").i64(lo).i64(hi).u32(0).u64(18_000).u64(BUDGET).files(&[]).files(&tails)).unwrap()).unwrap();
+    assert!(!values(b"span.only.first").contains("\"a\""), "{}", values(b"span.only.first"));
+    assert!(values(b"span.only.second").contains("\"b\""));
+}
