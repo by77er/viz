@@ -1,6 +1,9 @@
 /**
  * The ingest byte rate of spans and logs (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's
- * level is a leaky bucket in bytes that drains at `bytesPerSecond` (re-check M-5). While the level,
+ * level is a leaky bucket in time (re-check M-5): each stored batch adds its bytes at the rate it was
+ * sent with, and the level drains one second per second, so at one rate it drains its bytes at
+ * `bytesPerSecond` (second re-check B-1: a rate change re-prices nothing, and the rebuilt level is
+ * the cached one). While the level,
  * with the tenant's waiting and granted bytes, is at or above the allowance (`bytesPerSecond` x the
  * window) a batch is refused `backpressure`/`rate` with nothing stored; below it any batch is
  * admitted (an overdraft, review M-2), whose bytes then hold the tenant off for as long as they take
@@ -31,8 +34,12 @@ const append = (s: DurableObjectStub<Shard>, tenant: string, fp: string, size: n
   s.append({ tenant, epoch: 1, fingerprint: fp, payload: payload(size), rows: 1, ...(bytesPerSecond !== undefined ? { bytesPerSecond } : {}), ...(reservation ? { reservation } : {}) })
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const retry = (r: unknown) => (r as { retryAfterMs: number }).retryAfterMs
-type Levels = Record<string, { level: number; t: number; rate: number }>
+type Levels = Record<string, { level: number; t: number }>
 const levels = (s: DurableObjectStub<Shard>) => runInDurableObject(s, (i: Shard) => Object.fromEntries((i as unknown as { rates: Map<string, Levels[string]> }).rates))
+/** The tenant's level (ms of debt) at `at`, as a check sees it: the cached one, or rebuilt from the rows if none is cached. */
+type Inner = { rateLevel(t: string, now: number): Levels[string]; levelAt(b: Levels[string], now: number): number }
+const levelAt = (s: DurableObjectStub<Shard>, tenant: string, at: number) =>
+  runInDurableObject(s, (i: Shard) => { const x = i as unknown as Inner; return x.levelAt(x.rateLevel(tenant, at), at) })
 
 describe('ingest byte rate (D85)', () => {
   it('admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it', async () => {
@@ -315,12 +322,13 @@ describe('ingest byte rate (D85)', () => {
     expect(await s.tailRead('a', seg.incarnation, 0)).toMatchObject({ status: 'ok' })
   })
 
-  it('keeps a few numbers per tenant, and counts only batches sent with a rate: a lifted limit is not owed when it returns (re-check m-8)', async () => {
+  it('keeps two numbers per tenant, and counts only batches sent with a rate: a lifted limit is not owed when it returns (re-check m-8)', async () => {
     const s = fresh()
     await s.configure({ rateWindowMs: 10_000 })
     expect(await append(s, 'a', 'l0', 10, 1024)).toMatchObject({ status: 'ok' })
     const before = (await levels(s)).a!
-    expect(Object.keys(before).sort()).toEqual(['level', 'rate', 't'])
+    expect(Object.keys(before).sort()).toEqual(['level', 't'])
+    // 10 bytes at 1,024 a second: under 10 ms.
     expect(before.level).toBeLessThanOrEqual(10)
     // The limit is lifted (or an older edge sends the batches): 300 batches, 3 MB, not counted.
     for (let i = 0; i < 300; i++) expect(await append(s, 'a', `u${i}`, 10_000)).toMatchObject({ status: 'ok' })
@@ -328,6 +336,80 @@ describe('ingest byte rate (D85)', () => {
     // The limit returns: admitted, not held off for the 3 MB sent without it.
     expect(await append(s, 'a', 'l1', 10, 1024)).toMatchObject({ status: 'ok' })
     expect(Object.keys(await levels(s))).toEqual(['a'])
+    // And after an eviction: the rebuild does not count them either (second re-check B-1, P2).
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 'l2', 10, 1024)).toMatchObject({ status: 'ok' })
+  })
+
+  it('a rate set after traffic without one owes nothing for it, before and after an eviction (second re-check B-1, P1)', async () => {
+    const s = fresh()
+    // The default window (10 s) at 1,024 B/s. 2 MB stored without a rate, as before a limit is set.
+    for (let i = 0; i < 20; i++) expect(await append(s, 'a', `u${i}`, 100_000)).toMatchObject({ status: 'ok' })
+    // No level is cached yet: this first check builds it from the rows, and only rows with a rate count.
+    expect(await append(s, 'a', 'l0', 100, 1024)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 'l1', 100, 1024)).toMatchObject({ status: 'ok' })
+    // The rated rows are counted after the eviction: 200 bytes at 1,024 a second, about 0.2 s.
+    // (The 2 MB without a rate would be about 1,950 s.)
+    const level = await levelAt(s, 'a', Date.now())
+    expect(level).toBeGreaterThan(0)
+    expect(level).toBeLessThanOrEqual(196)
+  })
+
+  it('limited, lifted, restored, evicted: the same answer before and after the eviction (second re-check B-1, P2)', async () => {
+    const s = fresh()
+    expect(await append(s, 'a', 'l0', 100, 1024)).toMatchObject({ status: 'ok' })
+    for (let i = 0; i < 20; i++) expect(await append(s, 'a', `u${i}`, 100_000)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'l1', 100, 1024)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 'l2', 100, 1024)).toMatchObject({ status: 'ok' })
+  })
+
+  it('a rate change re-prices nothing: bytes are charged at the rate they were sent with, before and after an eviction (second re-check B-1 P3, m-12)', async () => {
+    // Lowered: 2 MB at 10 MB/s is 0.2 s of debt; at 1,024 B/s the same bytes would be 32 minutes.
+    const s = fresh()
+    for (let i = 0; i < 20; i++) expect(await append(s, 'a', `h${i}`, 100_000, 10_000_000)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'l0', 100, 1024)).toMatchObject({ status: 'ok' })
+    await evictDurableObject(s)
+    expect(await append(s, 'a', 'l1', 100, 1024)).toMatchObject({ status: 'ok' })
+    // Raised: 5,000 bytes at 10 B/s is 500 s of debt (an overdraft), and a higher rate does not
+    // drain it faster (m-12: no credit backdated at the new rate).
+    const u = fresh()
+    expect(await append(u, 'a', 'big', 5000, 10)).toMatchObject({ status: 'ok' })
+    const r = await append(u, 'a', 'x', 1, 1000)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    // 500 s of debt against the 10 s window: about 490 s.
+    expect(retry(r)).toBeGreaterThan(489_000)
+    expect(retry(r)).toBeLessThanOrEqual(490_001)
+    await evictDurableObject(u)
+    const r2 = await append(u, 'a', 'x', 1, 1000)
+    expect(r2).toMatchObject({ status: 'backpressure', scope: 'rate' })
+    expect(retry(r2)).toBeGreaterThan(488_000)
+    expect(retry(r2)).toBeLessThanOrEqual(490_001)
+  })
+
+  it('the cached and the rebuilt level agree after the same rows: rates changed, batches without one, a grant (second re-check B-1)', async () => {
+    const s = fresh()
+    await s.configure({ rateWindowMs: 10_000 })
+    expect(await append(s, 'a', 'f1', 5_000, 1_000)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'u1', 50_000)).toMatchObject({ status: 'ok' })
+    await sleep(30)
+    expect(await append(s, 'a', 'f2', 1_500, 300)).toMatchObject({ status: 'ok' })
+    const g = await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 400 }, { fingerprint: 'g2', bytes: 700 }], bytesPerSecond: 2_000 })
+    expect(g).toMatchObject({ status: 'ok' })
+    const token = (g as { token: string }).token
+    expect(await append(s, 'a', 'g1', 400, 2_000, token)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'g2', 700, 2_000, token)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'b', 'other', 9_000, 1_000)).toMatchObject({ status: 'ok' })
+    expect(await append(s, 'a', 'u2', 70_000)).toMatchObject({ status: 'ok' })
+    const at = Date.now() + 1_000
+    const cached = await levelAt(s, 'a', at)
+    // 5 s + 5 s + 0.55 s of debt, less what drained: about 10.5 s, a refusal.
+    expect(cached).toBeGreaterThan(9_000)
+    await evictDurableObject(s)
+    expect(await levelAt(s, 'a', at)).toBe(cached)
+    const r = await append(s, 'a', 'x', 1, 1_000)
+    expect(r).toMatchObject({ status: 'backpressure', scope: 'rate' })
   })
 
   it('Retry-After counts granted and waiting bytes as stored now (review m-1)', async () => {

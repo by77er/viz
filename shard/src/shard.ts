@@ -118,10 +118,10 @@ export interface ShardConfig {
   /** A grant of `reserve` that has not been used up is dropped after this long (D77). */
   reservationTtlMs: number
   /**
-   * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level
-   * drains at `bytesPerSecond`, and a batch is refused while the level is at or above
-   * `bytesPerSecond` x this many seconds (the allowance). The level is rebuilt from the batch rows,
-   * which the alarm keeps `fingerprintTtlMs` (15 minutes) after their payload is given up.
+   * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level,
+   * in time, drains one second per second, and a batch is refused while the level is at or above
+   * this (in bytes, `bytesPerSecond` x this, the allowance). The level is rebuilt from the batch
+   * rows, which the alarm keeps `fingerprintTtlMs` (15 minutes) after their payload is given up.
    */
   rateWindowMs: number
 }
@@ -307,6 +307,21 @@ export const SHARD_SCHEMA: SchemaSpec = {
       if (!have.has('min_ts')) sql.exec(`ALTER TABLE batch ADD COLUMN min_ts INTEGER`)
       if (!have.has('max_ts')) sql.exec(`ALTER TABLE batch ADD COLUMN max_ts INTEGER`)
       sql.exec(`CREATE INDEX IF NOT EXISTS batch_time ON batch (tenant, seq, min_ts, max_ts) WHERE min_ts IS NOT NULL AND max_ts IS NOT NULL`)
+    },
+  }, {
+    // ADDITIVE (readableFrom 1): `batch.rate` is the `bytesPerSecond` a span or log batch was sent
+    // with (D85, second re-check B-1), written by the same INSERT as the row (no other row write),
+    // NULL without one. The rate level is rebuilt from the rows that carry it, each at its own rate,
+    // so the rebuilt level is the cached one. Rows already stored, and rows the release before
+    // writes (it names its columns), keep NULL and are not counted: a level rebuilt over them is
+    // low, never high. No index: the column lies after the payload, so the rebuild walks the
+    // overflow pages of each rated row that still holds its payload (at most the tenant's buffered
+    // bytes, once per tenant after `load`); an index would add a row write to every rated append.
+    version: 4,
+    name: 'batch.rate: the bytesPerSecond a span or log batch was sent with, NULL without one (D85)',
+    readableFrom: 1,
+    up: (sql) => {
+      if (!columnsOf(sql, 'batch').has('rate')) sql.exec(`ALTER TABLE batch ADD COLUMN rate INTEGER`)
     },
   }],
 }
@@ -612,15 +627,15 @@ export interface ShardStats {
 }
 
 /**
- * A tenant's ingest level (D85, re-check M-5): bytes not yet drained at its rate, as of `t` (ms),
- * draining at `rate` bytes a second (the last `bytesPerSecond` it was sent). A leaky bucket in bytes
- * (GCRA): built from the tenant's `batch` rows on first use after `load`, then kept by
- * `commitGroup`. Constant size per tenant.
+ * A tenant's ingest level (D85, re-check M-5; second re-check B-1): milliseconds of debt as of `t`
+ * (ms), draining one millisecond per millisecond. Each stored batch sent with a rate adds its bytes
+ * at that rate (`charge`), so the level does not depend on a later rate (a leaky bucket in time,
+ * GCRA). A cache of the tenant's `batch` rows: built from them on first use after `load`, then kept
+ * by `commitGroup` with the same arithmetic. Constant size per tenant.
  */
 interface RateLevel {
   level: number
   t: number
-  rate: number
 }
 
 /**
@@ -953,59 +968,67 @@ export class Shard extends DurableObject<ShardEnv> {
   }
 
   /**
-   * `tenant`'s level at `now`, draining at `rate` (D85; contracts/BATCH.md "Ingest byte rate"). Built
-   * the first time it is needed after `load` by replaying the tenant's `batch` rows (a row keeps `at`
-   * and `bytes` for `fingerprintTtlMs` whatever happens to its payload), newest first, back to
-   * `lookback`: a level never exceeds the allowance plus one admission (at most `tenantMaxBytes`),
-   * which drains within that, so a replay from an empty bucket there is exact (re-check M-5; the
-   * read stops at the first older row, m-3). Every statement names the tenant.
+   * `tenant`'s level (D85; contracts/BATCH.md "Ingest byte rate"). Built the first time it is needed
+   * after `load` by replaying the tenant's `batch` rows that carry a rate (`batch.rate`, schema v4;
+   * a row keeps `at`, `bytes` and `rate` for `fingerprintTtlMs` whatever happens to its payload), in
+   * the order they were stored, with `charge`, as `commitGroup` adds them: the cached and rebuilt
+   * levels are the same function of the rows (second re-check B-1). The read goes newest first and
+   * stops at a row whose level must have drained before the next one: after a row the level is at
+   * most the window plus one admission (at most `tenantMaxBytes`) at that row's rate (re-check M-5;
+   * the early stop, m-3). Every statement names the tenant.
    */
-  private rateLevel(tenant: string, rate: number, now: number): RateLevel {
+  private rateLevel(tenant: string, now: number): RateLevel {
     let b = this.rates.get(tenant)
     if (!b) {
-      const lookback = ((rate * this.cfg.rateWindowMs) / 1000 + this.cfg.tenantMaxBytes) * (1000 / rate)
-      const rows: { at: number; bytes: number }[] = []
-      for (const r of this.ctx.storage.sql.exec(`SELECT at, bytes FROM batch WHERE tenant = ? ORDER BY seq DESC`, tenant)) {
-        if ((r.at as number) + lookback <= now) break
-        rows.push({ at: r.at as number, bytes: r.bytes as number })
+      const rows: { at: number; bytes: number; rate: number }[] = []
+      let next = now
+      for (const r of this.ctx.storage.sql.exec(`SELECT at, bytes, rate FROM batch WHERE tenant = ? AND rate IS NOT NULL ORDER BY seq DESC`, tenant)) {
+        const at = r.at as number
+        const rate = r.rate as number
+        if (at + this.cfg.rateWindowMs + (this.cfg.tenantMaxBytes * 1000) / rate <= next) break
+        rows.push({ at, bytes: r.bytes as number, rate })
+        next = at
       }
-      b = { level: 0, t: rows.length ? rows[rows.length - 1]!.at : now, rate }
-      for (let i = rows.length - 1; i >= 0; i--) {
-        this.drain(b, rows[i]!.at)
-        b.level += rows[i]!.bytes
-      }
+      b = { level: 0, t: rows.length ? rows[rows.length - 1]!.at : now }
+      for (let i = rows.length - 1; i >= 0; i--) this.charge(b, rows[i]!.at, rows[i]!.bytes, rows[i]!.rate)
       this.rates.set(tenant, b)
     }
-    b.rate = rate
-    this.drain(b, now)
     return b
   }
 
-  /** Drains `b` at its rate up to `now` (a time before its own is left alone). */
-  private drain(b: RateLevel, now: number): void {
-    if (now <= b.t) return
-    b.level = Math.max(0, b.level - ((now - b.t) * b.rate) / 1000)
-    b.t = now
+  /** Adds a stored batch to `b`: drained to `at`, then `bytes` at the `rate` it was sent with. The cache and the rebuild both add through here. */
+  private charge(b: RateLevel, at: number, bytes: number, rate: number): void {
+    if (at > b.t) {
+      b.level = Math.max(0, b.level - (at - b.t))
+      b.t = at
+    }
+    b.level += (bytes * 1000) / rate
+  }
+
+  /** `b`'s level at `now`, without changing it (a check is not stored, so it must not move the cache). */
+  private levelAt(b: RateLevel, now: number): number {
+    return now <= b.t ? b.level : Math.max(0, b.level - (now - b.t))
   }
 
   /**
    * Null, or the refusal of more bytes for `tenant` under its ingest byte rate (D85;
-   * contracts/BATCH.md "Ingest byte rate"): its level, what waits in the open group and what
-   * `reserve` granted it, against the allowance, `bytesPerSecond` x the window. Refused only at or
-   * above the allowance: below it any size is admitted (an overdraft, review M-2), whose bytes then
-   * drain at the rate (re-check M-5). `retryAfterMs`: when that sum, waiting and granted bytes taken
-   * as stored now (m-1), falls below the allowance. Without `bytesPerSecond` nothing is checked; the
-   * tenant's level, a few numbers, is kept (re-check m-8). No await.
+   * contracts/BATCH.md "Ingest byte rate"): its level at `now`, plus what waits in the open group and
+   * what `reserve` granted it at `bytesPerSecond`, against the window. Refused only at or above the
+   * window: below it any size is admitted (an overdraft, review M-2), whose bytes then hold the
+   * tenant off for as long as they take at its rate (re-check M-5). `retryAfterMs`: when that sum,
+   * waiting and granted bytes taken as stored now (m-1), falls below the window. Without
+   * `bytesPerSecond` nothing is checked; the tenant's level, two numbers, is kept (re-check m-8).
+   * Changes nothing but the cache's build. No await.
    */
   private rateRefusal(tenant: string, bytesPerSecond: number | undefined, now: number): (AppendResult & { status: 'backpressure' }) | null {
     if (bytesPerSecond === undefined) return null
-    const allowance = (bytesPerSecond * this.cfg.rateWindowMs) / 1000
-    const b = this.rateLevel(tenant, bytesPerSecond, now)
-    let used = b.level + this.grantedTo(tenant)
-    for (const p of this.group) if (p.req.tenant === tenant) used += p.bytes
-    if (used < allowance) return null
+    const window = this.cfg.rateWindowMs
+    let held = this.grantedTo(tenant)
+    for (const p of this.group) if (p.req.tenant === tenant) held += p.bytes
+    const used = this.levelAt(this.rateLevel(tenant, now), now) + (held * 1000) / bytesPerSecond
+    if (used < window) return null
     this.counters.refusedRate++
-    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(((used - allowance) * 1000) / bytesPerSecond) + 1) }
+    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(used - window) + 1) }
   }
 
   /**
@@ -1391,8 +1414,8 @@ export class Shard extends DurableObject<ShardEnv> {
           }
           const seq = s.nextSeq
           sql.exec(
-            `INSERT INTO batch (tenant, seq, fingerprint, rows, bytes, at, payload, min_ts, max_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            req.tenant, seq, req.fingerprint, req.rows, p.bytes, p.now, req.payload, p.bounds?.minTs ?? null, p.bounds?.maxTs ?? null,
+            `INSERT INTO batch (tenant, seq, fingerprint, rows, bytes, at, payload, min_ts, max_ts, rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            req.tenant, seq, req.fingerprint, req.rows, p.bytes, p.now, req.payload, p.bounds?.minTs ?? null, p.bounds?.maxTs ?? null, req.bytesPerSecond ?? null,
           )
           s.nextSeq = seq + 1
           s.bufferedBytes += p.bytes
@@ -1424,9 +1447,7 @@ export class Shard extends DurableObject<ShardEnv> {
       const r = results[i]!
       if (r.status !== 'ok' || r.duplicate || p.req.bytesPerSecond === undefined) return
       const b = this.rates.get(p.req.tenant)
-      if (!b) return
-      this.drain(b, p.now)
-      b.level += p.bytes
+      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)
     })
     this.counters.groups++
     this.counters.committed += group.length

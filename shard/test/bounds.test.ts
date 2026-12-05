@@ -25,7 +25,8 @@
  *   rollback             storage this release wrote is served by the release before it (frozen,
  *                        bench/prebounds/) on the same storage, and every batch that release
  *                        wrote is kept by every hull after the roll-forward; storage at schema 2
- *                        made by that release migrates to 3 once, its rows unbounded
+ *                        made by that release migrates to the latest once (3, then 4), its rows
+ *                        unbounded and without a rate
  *
  * Span and log batches are written by the engine's test encoder (engine/wasm/test/signal.ts),
  * which shares no code with the shard or with edge; bounds are checked against the engine's
@@ -613,7 +614,7 @@ describe('rollback and upgrade (contracts/COMPATIBILITY.md §2.3, §8)', () => {
     expect((await stored(s, tenant)).at(-1)).toEqual({ seq: 6, min: T0 + 9 * 3_600_000, max: T0 + 9 * 3_600_000 })
   })
 
-  it('storage at schema 2, made by the release before, migrates to 3 once: rows unchanged and unbounded, served, kept by every hull', async () => {
+  it('storage at schema 2, made by the release before, migrates to the latest once (3, D72; 4, D85): rows unchanged, unbounded and without a rate, served, kept by every hull', async () => {
     const s = env.SHARD.get(env.SHARD.idFromName(`b-${uid()}/logs/0`))
     const tenant = 't'
     const sent = [0n, 2n, 4n].map((h) => logBatch([NS0 + h * HOUR], Number(h) + 1))
@@ -628,12 +629,12 @@ describe('rollback and upgrade (contracts/COMPATIBILITY.md §2.3, §8)', () => {
     await evictDurableObject(s)
     const inc = (await s.describe(tenant))!.incarnation
     const schema = () => runInDurableObject(s, (_i: Shard, st) => st.storage.sql.exec(`SELECT version, compat FROM viz_schema`).one())
-    expect(await schema()).toMatchObject({ version: 3, compat: 1 })
+    expect(await schema()).toMatchObject({ version: 4, compat: 1 })
     const after = await runInDurableObject(s, (_i: Shard, st) => st.storage.sql.exec(`SELECT * FROM batch ORDER BY seq`).toArray())
-    expect(after).toEqual(before.map((r) => ({ ...r, min_ts: null, max_ts: null })))
+    expect(after).toEqual(before.map((r) => ({ ...r, min_ts: null, max_ts: null, rate: null })))
     expect(seqs((await readAll(s, tenant, inc, { signals: [3], minTs: 0, maxTs: 0 })).batches)).toEqual([1, 2, 3])
     await evictDurableObject(s)
-    expect(await schema()).toMatchObject({ version: 3, compat: 1 })
+    expect(await schema()).toMatchObject({ version: 4, compat: 1 })
     const at = await runInDurableObject(s, (_i: Shard, st) => st.storage.sql.exec(`SELECT updated_at FROM viz_schema`).one().updated_at)
     await evictDurableObject(s)
     await s.describe(tenant)
