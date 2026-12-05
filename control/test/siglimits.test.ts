@@ -15,9 +15,9 @@ const put = (key: string, body: unknown) => call(key, 'PUT', '/settings/limits',
 const SIGNAL = { trace_ingest_bytes_per_second: 5_000_000, log_ingest_bytes_per_second: 2_000_000, trace_query_max_spans: 5_000, trace_query_max_bytes: 100 << 20, log_query_max_rows: 2_000, log_query_max_bytes: 4 << 20 }
 
 /** What edge would pass the shards, read from the record control published. */
-async function edgeReads(tenant: string): Promise<{ traces: number | null; logs: number | null }> {
+async function edgeReads(tenant: string, ceilings?: string): Promise<{ traces: number | null; logs: number | null }> {
   clearMapCache()
-  const e = { CONFIG: env.CONFIG } as unknown as RouteEnv
+  const e = { CONFIG: env.CONFIG, ...(ceilings !== undefined ? { LIMIT_CEILINGS: ceilings } : {}) } as unknown as RouteEnv
   return { traces: await ingestRate(e, tenant, 'traces'), logs: await ingestRate(e, tenant, 'logs') }
 }
 
@@ -53,7 +53,7 @@ describe('trace and log limits (D85)', () => {
         expect(r.status, `${k} ${JSON.stringify(bad)}`).toBe(422)
       }
     }
-    for (const [k, v] of [['trace_ingest_bytes_per_second', 10_000_000_001], ['log_query_max_rows', 100_000_001]] as const) expect((await put(t.admin, { value: { [k]: v } })).status, k).toBe(422)
+    for (const [k, v] of [['trace_ingest_bytes_per_second', 10_000_000_001], ['log_query_max_rows', 100_000_001], ['trace_ingest_bytes_per_second', 1023], ['log_ingest_bytes_per_second', 1]] as const) expect((await put(t.admin, { value: { [k]: v } })).status, k).toBe(422)
     // Nothing was published.
     expect(await kvGet(`limits:${t.tenant}`)).toBeNull()
   })
@@ -68,25 +68,35 @@ describe('trace and log limits (D85)', () => {
     expect((await put(t.admin, { value: { active_series: 10 } })).status).toBe(200)
     expect(await kvGet(`limits:${t.tenant}`)).toEqual({ active_series: 10, trace_ingest_bytes_per_second: 1_000_000 })
     expect(await edgeReads(t.tenant)).toEqual({ traces: 1_000_000, logs: null })
+    // The same ceilings, as edge has them (one deployment-wide value): what was stored holds.
+    const same = JSON.stringify({ trace_ingest_bytes_per_second: 1_000_000, log_query_max_rows: 500 })
+    expect(await edgeReads(t.tenant, same)).toEqual({ traces: 1_000_000, logs: null })
+    // Lowered after the value was stored, and for a tenant that never wrote its limits: edge
+    // applies the ceiling where it reads the rate, with no republication (review M-3).
+    const lowered = JSON.stringify({ trace_ingest_bytes_per_second: 500_000 })
+    expect(await edgeReads(t.tenant, lowered)).toEqual({ traces: 500_000, logs: null })
+    const never = await newTenant()
+    expect(await kvGet(`limits:${never.tenant}`)).toBeNull()
+    expect(await edgeReads(never.tenant, lowered)).toEqual({ traces: 500_000, logs: null })
     // Below the ceiling: as set.
-    expect((await put(t.admin, { value: { trace_ingest_bytes_per_second: 10 } })).status).toBe(200)
-    expect(await kvGet(`limits:${t.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 10 })
+    expect((await put(t.admin, { value: { trace_ingest_bytes_per_second: 1024 } })).status).toBe(200)
+    expect(await kvGet(`limits:${t.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 1024 })
   })
 
   it('are the credential\'s tenant\'s: another tenant\'s record is untouched, a read key cannot set them, and a tenant named in the body is refused', async () => {
     const a = await newTenant()
     const b = await newTenant()
-    expect((await put(b.admin, { value: { trace_ingest_bytes_per_second: 77 } })).status).toBe(200)
-    expect((await put(a.admin, { value: { trace_ingest_bytes_per_second: 11 } })).status).toBe(200)
-    expect(await kvGet(`limits:${b.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 77 })
-    expect((await edgeReads(b.tenant)).traces).toBe(77)
-    expect((await edgeReads(a.tenant)).traces).toBe(11)
+    expect((await put(b.admin, { value: { trace_ingest_bytes_per_second: 7_700 } })).status).toBe(200)
+    expect((await put(a.admin, { value: { trace_ingest_bytes_per_second: 1_100 } })).status).toBe(200)
+    expect(await kvGet(`limits:${b.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 7_700 })
+    expect((await edgeReads(b.tenant)).traces).toBe(7_700)
+    expect((await edgeReads(a.tenant)).traces).toBe(1_100)
     // A tenant field in the value is not a limit.
-    expect((await put(a.admin, { value: { tenant: b.tenant, trace_ingest_bytes_per_second: 1 } })).status).toBe(422)
-    expect(await kvGet(`limits:${b.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 77 })
+    expect((await put(a.admin, { value: { tenant: b.tenant, trace_ingest_bytes_per_second: 2_048 } })).status).toBe(422)
+    expect(await kvGet(`limits:${b.tenant}`)).toEqual({ trace_ingest_bytes_per_second: 7_700 })
     // A key without the admin scope cannot change them.
     const reader = (await makeKey(a.admin, ['read'])).key
     expect((await put(reader, { value: { trace_ingest_bytes_per_second: 1_000_000_000 } })).status).toBe(403)
-    expect((await edgeReads(a.tenant)).traces).toBe(11)
+    expect((await edgeReads(a.tenant)).traces).toBe(1_100)
   })
 })

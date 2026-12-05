@@ -154,7 +154,8 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
  *
  *   trace_ingest_bytes_per_second, log_ingest_bytes_per_second
  *       edge, which passes each span or log shard its share; the shard refuses past it (429).
- *       Absent: not limited (contracts/BATCH.md "Ingest byte rate").
+ *       At least 1,024. Absent: the deployment's ceiling, if any, which edge applies where it
+ *       reads the rate, else not limited (contracts/BATCH.md "Ingest byte rate").
  *   trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes
  *       query, for Tempo's and Loki's APIs: spans or log rows one query may hold, and bytes of
  *       files and tail one query may read. They only lower the deployment's limits (query's
@@ -164,6 +165,16 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
  * `active_series` is read by edge and the shard; `samples_per_second` and the `query_*` fields
  * have no reader yet (control/README.md, "Not implemented").
  */
+/**
+ * The lowest ingest rate a value may set: 1 KiB a second (D85 review m-4). The shard counts over a
+ * 10 s window and admits a request below its share of the allowance, so a rate is never a full stop,
+ * but a few bytes a second (a typo for kilobytes) would still hold a tenant to about one request per
+ * shard each 10 s. At 1 KiB/s a tenant on one slot may store 10 KiB a window, about one small
+ * export; anything lower is not a limit anyone means. Edge enforces whatever the record holds: the
+ * floor is a check on what control writes.
+ */
+const MIN_INGEST_RATE = 1024
+
 const LIMIT_KEYS: Record<string, [number, number]> = {
   active_series: [1, 1_000_000_000],
   samples_per_second: [1, 100_000_000],
@@ -172,8 +183,8 @@ const LIMIT_KEYS: Record<string, [number, number]> = {
   query_timeout_seconds: [1, 600],
   query_max_range_days: [1, 3650],
   query_concurrency: [1, 1000],
-  trace_ingest_bytes_per_second: [1, 10_000_000_000],
-  log_ingest_bytes_per_second: [1, 10_000_000_000],
+  trace_ingest_bytes_per_second: [MIN_INGEST_RATE, 10_000_000_000],
+  log_ingest_bytes_per_second: [MIN_INGEST_RATE, 10_000_000_000],
   trace_query_max_spans: [1, 100_000_000],
   trace_query_max_bytes: [1, 1_099_511_627_776],
   log_query_max_rows: [1, 100_000_000],
