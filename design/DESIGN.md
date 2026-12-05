@@ -269,7 +269,10 @@ until then. No key is ever accepted by two shards.
    review): only when giving them up admits it, oldest first and only as many as it needs (the
    appending tenant's own, then other tenants'), and never within 5 s of their being recorded
    (`reclaimMinAgeMs`); a request refused anyway, or a probe, gives up nothing. A query that still
-   needed what was given up re-plans.
+   needed what was given up re-plans. Other tenants' payloads go only for a tenant over its fair
+   share of a full shard (within its share it is admitted up to the hard ceiling without any
+   reclaim), so a tenant whose flush is behind, with nothing recorded of its own, takes others'
+   at once: room the shard's budget counts as free (the re-check of D82, n-2).
 
 **Throughput (as built, D82).** Flush overlaps a stream's segments (the next one is read,
 encoded and written while the one before it is admitted, admission staying in sequence order),
@@ -417,7 +420,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   (D22).
 - **Spans, `trace_index` and logs** (D68) are compacted by the same step and policy, each table
   on its own, after the metric tables: spans per hour and never across one (a closed day's spans
-  become one file per hour, keyed under the hour), `trace_index` and logs per day. Spans and log
+  go to level 2 per hour, keyed under the hour; since D82's rows price mostly one level-1 file
+  lifted per step, so an hour keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
   Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
@@ -431,8 +435,10 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
   price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
   30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
-  what the rows term covers; a closed day's level-2 merges used at most 7.4 s, 0.68 of it. The
-  rows price itself has not run on Cloudflare: measured single merges come to 0.43–0.93 of it.
+  what the rows term covers; a closed day's level-2 merges of spans and `trace_index` used at most
+  7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
+  0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
+  and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the

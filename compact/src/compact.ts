@@ -57,7 +57,8 @@ import type { Ledger } from '../../ledger/src/ledger'
  * nothing to merge, the step looks at `spans`, `trace_index` and `logs` in turn, each table on
  * its own (a unit is one file; nothing pairs them), with the same policy, budget, keys, inputs
  * record and `replace`. `spans` files are hour-pure and stay so: a span merge takes files of one
- * hour, and a closed day's spans become one level-2 file per hour. `trace_index` and `logs`
+ * hour, and a closed day's spans go to level 2 per hour (at the rows price mostly one level-1
+ * file lifted per step: two rarely fit 8 s, so an hour keeps several level-2 files). `trace_index` and `logs`
  * merge per day as metrics do. The engine merges them (`mergeSignalFiles`, engine/wasm ABI 4);
  * an engine without it compacts metrics only.
  *

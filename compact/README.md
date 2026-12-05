@@ -118,7 +118,11 @@ the metric behaviour only: the span and log tables are left as they are.
 
 - **`spans` never cross an hour.** A spans unit carries its hour partition (`Unit.hour`, from the
   key's `hour=HH/`). An open hour's bucket is that hour; a closed day's candidates are grouped by
-  hour, so a closed day's spans become one level-2 file per hour. The output key is
+  hour, so a closed day's spans go to level 2 per hour. At the rows price (D82 as reviewed) two
+  level-1 spans files rarely fit one 8 s step, so a closed day mostly lifts one file per step and
+  an hour keeps several level-2 files: a lift re-encodes a file to change its level, measured at
+  about half its price, and consolidates nothing (whether it is worth its CPU and writes is open:
+  the re-check of D82, N-4). The output key is
   `…/day=D/hour=HH/L{1|2}-hHH-{inputs16}-{hash8}.parquet` (`compactedKey` takes the hour for
   `spans` at both levels and refuses a spans key without it).
 - **`trace_index` and `logs`** merge per day as metrics do (`L1-hHH` for an open hour's bucket,
@@ -152,8 +156,9 @@ a warm-up (D51):
 - `CompactPolicy.maxStepCpuMs` (8,000): `grow` adds an input only while the group's price fits, as
   well as `maxInputBytes`; a file that alone is over it is left as it is (so a level-1 spans file
   written at the bytes price above about 120,000 rows is not lifted to level 2 on a closed day; only
-  stages hold such files). For spans and logs the cap
-  binds first (about 11 MiB a step instead of 16).
+  stages hold such files). For spans and logs the cap binds first: logs, by bytes, about 11 MiB a
+  step instead of 16; spans, by rows, about 121,000 rows a step ((8,000 − 100) / 65), about 8.6 MiB
+  at S18's 14,200 rows a MiB.
 - `StepOptions.cpuBudgetMs`: a step whose chosen merge costs more answers `budget` (nothing read or
   written). `compactTenant` passes what is left of its `cpuBudgetMs` to each step and stops with
   `more` at the first `budget`; `CompactRun.modelledCpuMs` is what its merges were priced at, a
@@ -337,6 +342,17 @@ the old one).
 The engine's mutants (rows lost, the earlier input winning, a token filter missing tokens, …) are
 in `engine/storage/README.md`.
 
+## Mutants of the re-check of D82
+
+(2026-12-05, `swrite-mutants2.py` on a copy of the tree in the scratch area, never in the checkout;
+each mutant against the test files named, with a module cache of its own, made fresh for the run; the
+unmutated files passed first): **1 of 1 killed**, the re-checker's survivor Y8 (with it a metric merge never calls
+`charge`, so a maintenance batch would deduct nothing for metric merges: S10's kill).
+
+| Mutant | Killed by |
+|---|---|
+| Y8 a metric merge never calls `charge` (against `test/budget.test.ts` and `test/compact.test.ts`) | `test/compact.test.ts` "a metric merge is charged through `charge` as it starts, the price the run reports" |
+
 ## Mutants of the review of D82
 
 (2026-12-05, `swrite-mutants.py` on a copy of the tree in the scratch area, never in the checkout; each
@@ -379,6 +395,13 @@ an independent reader. A reader refuses a record whose `v` it does not know by k
 object (§3.2).
 
 ## Known risks
+
+- **Logs merges are priced by bytes only and unmeasured since D82** (700 ms/MiB; S10's worst logs
+  merge, 10.2 s, was at least 640 ms/MiB). S18's closed day had no logs. A logs closed day should run
+  on a stage before logs are enabled in production (the re-check of D82, N-3).
+- **The spans rows price has thin margins**: 65 ms per thousand rows against a measured 61 (trace_index
+  12 against 11.6), from one stage, one generator, 43 invocations. The 15 s batch budget against the
+  30 s limit is the headroom.
 
 - **Memory of a span or log step at the budget** is close to an isolate's: the WASM peak is 62 MB
   (spans) and 81 MB (logs whose lines carry unique ids, 16 MB in, 22 MB out), and the JS side

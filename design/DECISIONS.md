@@ -3164,7 +3164,8 @@ merges, closed-day level-2 merges, 8 inputs and 16 MB a step, the step deadline)
 keys (`L{level}-{span}-{inputs16}-{hash8}`), D30's inputs record, one `replace`, and nothing ever
 deleted by a step. A unit of the policy is one file; nothing pairs the trace tables (a fragment
 names hours, never files). `spans` files stay hour-pure: an open hour's bucket is the file's hour,
-a closed day's spans become one level-2 file per hour, and an output's key is under its hour and
+a closed day's spans become level-2 files of their hour (written as "one level-2 file per hour";
+since D82's rows price, mostly one level-1 file lifted per step, several per hour), and an output's key is under its hour and
 named after it at both levels (`hour=HH/L2-hHH-…`). The engine merges them (`engine/storage`
 `merge_signal_files`, engine/wasm ABI 4 `mergeSignalFiles`): `spans` rows equal on
 `(trace_id, span_id)` and `logs` rows equal on their row key keep the later input's, `trace_index`
@@ -4991,7 +4992,7 @@ killed at 32 s.
    `retainedBytes` and, only if giving up recorded payloads would admit it, discards them,
    synchronously: the requester's own oldest first, then other tenants' oldest first (by
    `recorded_at`), only as far as admits the request, never a segment recorded less than
-   `reclaimMinAgeMs` (5 s) ago. A request still refused gives up nothing; a probe (`reserve` with
+   `reclaimMinAgeMs` (5 s) ago. A request still refused gives up nothing (an append, also when refused later for its series); a probe (`reserve` with
    `hold: false`) never discards. Unrecorded rows count in full, as before. A reader that needed them gets `stale_watermark` and re-plans, as
    after the alarm's discard (the fence moves in the same transaction). The shard keeps the count
    (`retainedBytes`) and rebuilds it from SQLite on start; `stats().reclaimedBytes` counts what was
@@ -5070,8 +5071,10 @@ its cap. Up to `PIPELINE_DEPTH` segments' objects may exist unadmitted after a c
 keeps them as pending units, the retry adopts them). A flush run holds up to two segments (about
 4 MiB each) and their files, three runs at once: about 30 MiB of JavaScript memory more than before,
 modelled, not measured on Cloudflare. The consumer's invocation lasts up to 3 s longer when the log is
-slow. Compaction's step is smaller for spans and logs (11 MiB in, by the CPU cap, against 16 MiB):
-more level-2 files per day. Concurrent maintenance runs of one tenant (a flush's message and a
+slow. Compaction's step is smaller for spans and logs, by the CPU cap, against 16 MiB: logs about
+11 MiB in (bytes), spans about 121,000 rows, 8.6 MiB at S18's density (rows, since the review): more
+level-2 files per day, and a closed day's spans mostly lifted one level-1 file per step, an
+hour keeping several level-2 files (the re-check's N-4; whether the lift is worth its CPU is open). Concurrent maintenance runs of one tenant (a flush's message and a
 follow-up's) still do the same merge twice, the second answered `conflict` (D30's rule; seen in S18 as
 duplicate invocations): CPU spent, nothing wrong.
 
@@ -5086,7 +5089,8 @@ counts toward the six, a lead not verified here, and a run's shard and ledger ca
 is refused only if its segments were given up, which under write pressure can happen after
 `reclaimMinAgeMs` (5 s); the coordinator re-plans up to three times and answers 503 on the fourth
 refusal. How often that happens under real write pressure is not measured (S18 ran no query).
-**A closed day measured on Cloudflare** (S18's second run, 2026-12-05, the bytes price): open-day
+**A closed day of spans measured on Cloudflare** (S18's second run, 2026-12-05, the bytes price; spans
+and trace_index only, no logs, so not the whole of the run S10 lost, which merged logs too): open-day
 spans merges used up to 61 ms of CPU per thousand input rows, up to 1.22 times the bytes price
 (invocation max 14.3 s); a closed day's level-2 merges at most 7.4 s an invocation, 0.68 of the price,
 28–32 ms per thousand rows: no invocation killed. The rows price was set from those runs and has
@@ -5094,11 +5098,21 @@ not itself run on Cloudflare: measured single merges come to 0.43–0.93 of it. 
 than one step at the rows price (about 120,000 spans) is no longer lifted to level 2 on a closed day;
 only stages hold such files (production does not ingest signals yet).
 
+**Since the re-check (2026-12-05, `reviews/d82-signals-write-r2.md`).** An append gives up recorded
+payloads only once no refusal is left: the room check prices the prefix and `admit` discards it after
+the `n_series` check, an unreadable series window and the series limit (N-2). A `reserve` cannot know
+series, so it may still reclaim for a request whose appends are then refused `series_limit` under
+the grant: inherent, bounded by the floor. A refusal for the tenant's own cap no longer reads other
+tenants' segments (n-1). Other tenants' payloads go only for a tenant over its fair share of a full
+shard, so a tenant whose flush is behind takes others' at once (n-2, written into DESIGN §4.3).
+
 **Would change if.** The read side stops needing the recorded tail for in-flight queries (then discard
 at `recorded`); queries are refused under write pressure more than rarely (the experiment: S18's
 paced shape with a query client per tenant, counting `stale_watermark` re-plans and 503s; then a
 longer floor, or a reader's watermark that holds its segments); a tenant needs more than about 29,000 spans/s (then more span slots per tenant, or
 16 MiB seals once the read side reads by row group, (d)); merges are measured above their price on
-Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own); a Container takes merges (j);
+Cloudflare (then raise `CPU_MS_PER_MIB` or `CPU_MS_PER_KROW`, or (h) for a script of its own; logs
+are priced by bytes only and unmeasured since D82: the experiment is a closed day with logs on a
+stage, before logs are enabled in production); a Container takes merges (j);
 or one tenant's concurrent maintenance runs waste enough CPU to matter (then a per-tenant lease in
 the ledger).

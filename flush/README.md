@@ -486,6 +486,17 @@ SHA-256 of 272 KB and the RPC serialisation of 4 MB are in the "rest" line.
 | WASM linear memory | 33.0 MB |
 | `select` of one metric (100 series, 24,000 samples), same inputs | 7–23 ms |
 
+### Mutants of the re-check of D82 (2026-12-05)
+
+(2026-12-05, `swrite-mutants2.py` on a copy of the tree in the scratch area, never in the checkout;
+each mutant against the test files named, with a module cache of its own, made fresh for the run; the
+unmutated files passed first): **2 of 2 killed**, the re-checker's survivors.
+
+| Mutant | Killed by (`test/throughput.test.ts`) |
+|---|---|
+| Y5 the log wait's stall clock never restarts when the log moves | "Y5 (re-check of D82): the stall clock restarts whenever the log moves…" (a log moving every second, waited for to its end) |
+| Y6 `onFlushed` outside the shared limiter (against `consumer.test.ts` too) | "Y6 (re-check of D82): `onFlushed` … holds one of the same six while it runs" (R2 in flight plus `onFlushed` never past six) |
+
 ### Mutants of the review of D82 (2026-12-05)
 
 The whole suite after the review's fixes (a fresh module cache, 2 workers): **74 of 74** (8 files,
