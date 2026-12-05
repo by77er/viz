@@ -927,6 +927,33 @@ describe('the span round in waves (ABI 11; review of D81: short searches at volu
     expect(openWaveSessions()).toBe(0)
   })
 
+  it('a span re-sent in a later flush unit wins across waves as at once: the newer copy decides (mutant R7: waves newest first survived)', async () => {
+    const w = await world()
+    const t = w.a
+    const T = 1_795_000_000_000 // ms
+    const ns = (ms: number) => String(BigInt(ms) * 1_000_000n)
+    const hex = (n: number, len: number) => n.toString(16).padStart(len, '0')
+    // Three units, each its own flush; the same span (same ids, same start) in the first with
+    // v=old and in the third with v=new; other traces beside it in every unit.
+    for (let u = 0; u < 3; u++) {
+      const spans = Array.from({ length: 6 }, (_, k) => ({ traceId: hex(0x2000 + u * 6 + k, 32), spanId: hex(0x2000 + u * 6 + k, 16), name: 'op', kind: 2, startTimeUnixNano: ns(T + k * 100), endTimeUnixNano: ns(T + k * 100 + 50), attributes: [{ key: 'v', value: { stringValue: 'other' } }] }))
+      if (u !== 1) spans.push({ traceId: hex(0xabc, 32), spanId: hex(0xabc, 16), name: 'op', kind: 2, startTimeUnixNano: ns(T + 1000), endTimeUnixNano: ns(T + 1500), attributes: [{ key: 'v', value: { stringValue: u === 0 ? 'old' : 'new' } }] })
+      const body = JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'svc' } }] }, scopeSpans: [{ scope: { name: 't' }, spans }] }] })
+      const res = await exports.default.fetch('https://viz.test/v1/traces', { method: 'POST', headers: { Authorization: `Bearer ${t.key}`, 'Content-Type': 'application/json' }, body })
+      expect(res.status).toBe(200)
+      await flushSignals(w, t)
+    }
+    const search = (v: string): Case => ({ id: v, path: '/api/search', params: [['q', `{ span.v = "${v}" }`], ['start', String(T / 1000 - 5)], ['end', String(T / 1000 + 5)], ['limit', '20']], status: 200, body: null, compare: 'status' })
+    const ids = async (res: Response) => (JSON.parse(await res.text()) as { traces: { traceID: string }[] }).traces.map((x) => x.traceID.padStart(32, '0'))
+    const atOnce = { neu: await ids(await call(t.key, search('new'))), old: await ids(await call(t.key, search('old'))) }
+    expect(atOnce).toEqual({ neu: [hex(0xabc, 32)], old: [] })
+    hooks.signalSpanWaveFiles = 1
+    const n = await call(t.key, search('new'))
+    expect(cost(n, 'Span-Waves')).toBeGreaterThan(1)
+    expect({ neu: await ids(n), old: await ids(await call(t.key, search('old'))) }).toEqual(atOnce)
+    expect(openWaveSessions()).toBe(0)
+  })
+
   it('max_spans across waves: refused as read at once', async () => {
     const { w, c, spanBytes } = await busy(6, 40)
     const t = w.a
