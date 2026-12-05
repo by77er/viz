@@ -4,11 +4,11 @@
 // holds a key.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootstrap } from '../bootstrap.mjs'
-import { replaceKeyFile, writeNewKeyFile } from '../lib/keyfile.mjs'
+import { closeKeyFd, openNewKeyFile, replaceKeyFile, writeKeyFd, writeNewKeyFile } from '../lib/keyfile.mjs'
 import { OWNER_SCOPES } from '../lib/owner.mjs'
 
 const FIRST = 'viz_FIRSTxxxxxxxxxxx_firstsecret'
@@ -208,5 +208,101 @@ test('a key file is never written through a link or over a file, and a replaceme
   assert.equal(readFileSync(link, 'utf8'), 'viz_x_z\n')
   assert.equal(statSync(link).mode & 0o777, 0o600)
   assert.equal(readFileSync(target, 'utf8'), 'precious\n')
+  rmSync(d, { recursive: true })
+})
+
+// Review d83-keys-r2, N-2: a key file that cannot be created stops the run before a key exists, and a
+// write that fails after a key exists prints that key and says why. The secret goes whatever happens.
+const REAL_FILES = { open: openNewKeyFile, write: writeKeyFd, replace: replaceKeyFile, close: closeKeyFd }
+const failing = (code) => () => {
+  throw Object.assign(new Error(`${code}: simulated`), { code })
+}
+
+test('R1: a --key-file in a directory that does not exist is refused before the secret is set or a request is sent', async () => {
+  const d = dir()
+  for (const opts of [{ keyFile: join(d, 'no-such-dir', 'owner.key') }, { smokeKeyFile: join(d, 'no-such-dir', 'smoke.key') }, { keyFile: join(d, 'ok.key'), smokeKeyFile: join(d, 'nope', 'smoke.key') }]) {
+    const w = fakeWorld()
+    await assert.rejects(bootstrap({ tenant: 't1', ...opts }, w.deps), /cannot be created \(ENOENT\)\. Nothing was done\./)
+    assert.deepEqual(w.events, [])
+    assert.ok(!existsSync(join(d, 'ok.key')), 'the file this run had created is removed again')
+  }
+  rmSync(d, { recursive: true })
+})
+
+test('R3: a file that appears at the path after the check is refused before the secret is set, and is left alone', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const w = fakeWorld()
+  const racing = { ...REAL_FILES, open: (p) => (writeFileSync(p, 'someone else\n'), openNewKeyFile(p)) }
+  await assert.rejects(bootstrap({ tenant: 't1', keyFile }, { ...w.deps, keyFiles: racing }), /--key-file .* cannot be created \(EEXIST\)\. Nothing was done\./)
+  assert.deepEqual(w.events, [])
+  assert.equal(readFileSync(keyFile, 'utf8'), 'someone else\n')
+  // Any other open failure (EACCES, EROFS) the same way.
+  const w2 = fakeWorld()
+  await assert.rejects(bootstrap({ tenant: 't1', keyFile: join(d, 'x.key') }, { ...w2.deps, keyFiles: { ...REAL_FILES, open: failing('EACCES') } }), /cannot be created \(EACCES\)/)
+  assert.deepEqual(w2.events, [])
+  rmSync(d, { recursive: true })
+})
+
+test('a first-key write that fails after provisioning prints the key, says why, and the owner key is printed too; the secret is removed', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const w = fakeWorld({ keyFile })
+  const r = await bootstrap({ tenant: 't1', keyFile }, { ...w.deps, keyFiles: { ...REAL_FILES, write: failing('ENOSPC') } })
+  assert.equal(r.owner, true)
+  assert.deepEqual(w.printed, [FIRST, OWNER])
+  assert.ok(w.logs.some((l) => /writing the first key to .*owner\.key failed \(ENOSPC\), so it is printed below instead/.test(l)), w.logs.join('\n'))
+  assert.ok(w.logs.some((l) => /the key to keep is the owner key for t1, printed above/.test(l)), w.logs.join('\n'))
+  // printed before the owner key is asked for, and the secret is gone
+  const firstPrint = w.events.findIndex((e) => e.what === 'print')
+  assert.ok(firstPrint < w.events.findIndex((e) => e.what === 'POST /api/v1/control/keys'))
+  assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
+  assert.ok(!existsSync(keyFile), 'no empty or partial key file is left')
+  noKeysIn(w.logs)
+  rmSync(d, { recursive: true })
+})
+
+test('an owner-key replacement that fails prints the owner key and says the file holds the first key (N-8)', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const w = fakeWorld({ keyFile })
+  const r = await bootstrap({ tenant: 't1', keyFile }, { ...w.deps, keyFiles: { ...REAL_FILES, replace: failing('ENOSPC') } })
+  assert.equal(r.owner, true)
+  assert.deepEqual(w.printed, [OWNER])
+  assert.ok(w.logs.some((l) => /the owner key for t1 exists, but writing it to .* failed \(ENOSPC\), so it is printed below instead.* still holds the first key/.test(l)), w.logs.join('\n'))
+  assert.ok(w.logs.some((l) => /the key to keep is the owner key for t1, printed above/.test(l)), w.logs.join('\n'))
+  // printed before the first key is deleted
+  assert.ok(w.events.findIndex((e) => e.what === 'print') < w.events.findIndex((e) => e.what === 'DELETE /api/v1/control/keys/k_first'))
+  noKeysIn(w.logs)
+  rmSync(d, { recursive: true })
+})
+
+test('a smoke-key write that fails prints the smoke key and says why', async () => {
+  const d = dir()
+  const smokeKeyFile = join(d, 'smoke.key')
+  const w = fakeWorld()
+  let n = 0
+  const write = (fd, text) => (n++ === 0 ? failing('EIO')() : writeKeyFd(fd, text))
+  await bootstrap({ tenant: 't1', smokeKeyFile }, { ...w.deps, keyFiles: { ...REAL_FILES, write } })
+  assert.ok(w.printed.includes(SMOKE))
+  assert.ok(w.logs.some((l) => /writing the key "smoke" to .* failed \(EIO\)/.test(l)))
+  noKeysIn(w.logs)
+  rmSync(d, { recursive: true })
+})
+
+test('the secret is removed even when handing over the first key throws', async () => {
+  const w = fakeWorld()
+  const deps = { ...w.deps, print: () => { throw new Error('stdout closed') } }
+  await assert.rejects(bootstrap({ tenant: 't1' }, deps), /stdout closed/)
+  assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
+})
+
+test('a run that provisions nothing leaves no empty key file behind', async () => {
+  const d = dir()
+  const keyFile = join(d, 'owner.key')
+  const smokeKeyFile = join(d, 'smoke.key')
+  const w = fakeWorld({ boot: [409] })
+  await assert.rejects(bootstrap({ tenant: 't1', keyFile, smokeKeyFile }, w.deps), /already has keys/)
+  assert.ok(!existsSync(keyFile) && !existsSync(smokeKeyFile))
   rmSync(d, { recursive: true })
 })

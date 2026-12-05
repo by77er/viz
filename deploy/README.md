@@ -1341,10 +1341,24 @@ is asked again for up to 90 s; every request gives up after 15 s. If the owner k
 the first key is the one to keep and the log says it cannot sign in (and, when the answer was lost
 rather than refused, that an `owner` key may exist whose secret nobody received); if the first key
 cannot be deleted, the log says to delete it in Settings. A `--key-file` or `--smoke-key-file` path
-that exists (a link included) is refused before anything is created (`lib/keyfile.mjs`).
+that exists (a link included) is refused before anything is created, and both files are then
+created, empty and 0600, before the secret is set: a path that cannot be created (a missing
+directory, no permission, a file that appeared since the check) stops the run with "Nothing was
+done" before any key exists (review d83-keys-r2, N-2; `lib/keyfile.mjs`). Each key is written
+through the file already open. If a write fails after a key exists (a full disk, an I/O error), the
+key is printed instead, with a log line saying that this is why; if replacing the first key with
+the owner key fails, the owner key is printed and the log says the file still holds the first key
+(N-8). The one-time secret is removed in a `finally`, whatever happened before. A file no key was
+written to is removed at the end.
 
-**Verification (D83, after its review, 2026-12-05, measured here).**
-`node --test test/owner.test.mjs test/bootstrap.test.mjs`: 21 of 21 pass (`owner.test.mjs` 11:
+**Verification (D83, after its second review, 2026-12-05, measured here).**
+`node --test test/owner.test.mjs test/bootstrap.test.mjs`: 28 of 28 pass. Round 2 added 7 to
+`bootstrap.test.mjs`: the review's R1 (a directory that does not exist: refused before the secret
+is set or a request is sent, for either file) and R3 (a file that appears after the check: refused,
+and left alone; an `EACCES` the same way); a first-key write failing after provisioning (the key and
+then the owner key printed, the reason logged, the secret removed, no empty or partial file left);
+an owner-key replacement failing (N-8); a smoke-key write failing; the secret removed when the
+hand-over throws; and no empty key file after a run that provisioned nothing. Round 1's 21 were (`owner.test.mjs` 11:
 lag, refusals, no answer, a timeout, a lost create or delete answer, whoami failing, no key id, a
 tenant mismatch, the hand-over order, and no note holds a key in any of them; `bootstrap.test.mjs`
 10: `bootstrap()` itself with wrangler, the secret API and the network replaced: the first key in
@@ -1354,10 +1368,15 @@ without an unanswered attempt, a secret left set reported after the keys are out
 confirmed", the first key kept when the owner key is not made, the smoke key file, the bootstrap
 request's timeout, and `lib/keyfile.mjs` against links and existing files). Against control's real
 `Tenant`: `gateway/test/owner.test.ts` (3). Mutants: `node scripts/mutants-bootstrap.mjs` in a
-copy of `deploy/` outside any work tree: **27 of 27 killed** (the review's 8, of which 3 survived
-before, and 19 for the hand-over order, timeouts, lost answers, wording and key files). The whole
-of `deploy/` after it, under the machine lock: `vitest run` (gateway) 374 of 374, `node --test
-test/*.test.mjs` 224 of 224, `tsc --noEmit` clean.
+copy of `deploy/` outside any work tree: **32 of 32 killed** (the review's 8, of which 3 survived
+before; 19 for the hand-over order, timeouts, lost answers, wording and key files; and round 2's 5:
+the key files not created before provisioning, for each file; a failed write's key not printed; a
+failed owner-key replacement escaping as a raw error; an empty key file left behind; and the
+round-1 mutant "secret removed before the hand-over" restated as "no `finally`"). The whole of
+`deploy/` after it, under the machine lock: `vitest run` (gateway) 374 of 374, `node --test
+test/*.test.mjs` 231 of 231, `tsc --noEmit` clean. Not reproduced here: the review's R2 (a
+directory without write permission), since these runs are as root; the injected `EACCES` stands in
+for it.
 
 ## The first release over the 2026-11-19 production
 
@@ -2844,16 +2863,17 @@ production").
 ## Known risks
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
-  that has keys, and no other route makes a key without one. control refuses the actions that lead
-  there (disable, delete, or rotate with under an hour's overlap, of the last admin key that lasts
-  another hour), but an operator who loses the owner key, or a bootstrap run killed after the
-  first key was made and before it was written anywhere, leaves such a tenant. What to do: keep
+  that has keys, and no other route makes a key without one. control keeps an enabled admin key
+  with no expiry: it refuses to disable, delete, or rotate with under an hour's overlap the last
+  one, whatever expiring admin keys exist. But an operator who loses the owner key, or a bootstrap
+  run killed after the first key was made and before it was written or printed, leaves such a
+  tenant. What to do: keep
   `--key-file` on a disk that survives the run; after an interrupted run look in that file or the
   terminal before rerunning; if no admin key is held, use another tenant id. There is no recovery
   path in viz today (D84, "Alternatives").
 - **Bootstrap's window (D83).** Between the first key's creation and its hand-over there is one
-  request's answer and one write: a run killed in that instant loses the first key, and with it
-  the tenant (above). Between the owner key's creation and its hand-over there is none. If the
+  request's answer and one write through a file already open (a failed write prints the key): a
+  run killed in that instant loses the first key, and with it the tenant (above). Between the owner key's creation and its hand-over there is none. If the
   answer to the owner key's creation is lost, an `owner` key may exist that nobody holds; the log
   says so, and it is deleted with the first key.
 

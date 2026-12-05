@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Mutation check for D83's bootstrap (bootstrap.mjs, lib/owner.mjs, lib/keyfile.mjs) after its review
-// (design/reviews/d83-keys.md: M-2, m-2, m-5, m-6, n-1, n-2): AGENTS.md, "Tests must have teeth".
+// (design/reviews/d83-keys.md: M-2, m-2, m-5, m-6, n-1, n-2; d83-keys-r2.md: N-2, N-8): AGENTS.md, "Tests must have teeth".
 // Each mutant is one text replacement; `node --test test/owner.test.mjs test/bootstrap.test.mjs`
 // must fail with it. The file is restored after every mutant, also on failure.
 //
@@ -29,13 +29,13 @@ const MUTANTS = [
   ['a lost create answer not said to have maybe made a key', 'lib/owner.mjs', '    const maybe = unknownOutcome(created.status)', '    const maybe = false'],
   ['a lost delete answer said to be a refusal', 'lib/owner.mjs', '    if (!removedFirst && unknownOutcome(removed.status))', '    if (false)'],
   ['the tenant from whoami not compared (n-1)', 'lib/owner.mjs', '&& me.json.tenant !== tenant)', '&& false)'],
-  ['the first key not handed over until the owner key exists', 'bootstrap.mjs', '  if (provisioned) {\n    if (keyFile) {', '  if (false) {\n    if (keyFile) {'],
-  ['the secret removed before the first key is handed over (a throw there loses it)', 'bootstrap.mjs', "  const secretProblem = await removeSecret(d, gateway)\n  if (secretProblem) problems.push(secretProblem)\n", ''],
+  ['the first key not handed over until the owner key exists', 'bootstrap.mjs', '    if (provisioned) {\n      if (!keyOut)', '    if (false) {\n      if (!keyOut)'],
+  ['the secret not removed when the hand-over throws (no finally; d83-keys-r2 N-2)', 'bootstrap.mjs', '  } finally {\n    // Whatever happened above, the one-time secret goes (N-2).\n', '  } catch (e) {\n    throw e\n  }\n  {\n'],
   ['a secret left set is not reported', 'bootstrap.mjs', '  if (problems.length) throw new Error(`the keys above were handed over', '  if (false) throw new Error(`the keys above were handed over'],
   ['a 409 after an unanswered attempt says "created nothing"', 'bootstrap.mjs', '      why = unanswered\n', '      why = false\n'],
   ['the sign-in sentence without confirmed scopes (m-5)', 'bootstrap.mjs', "owner.scopes?.includes(SIGN_IN_SCOPE) ? ' It signs in", "[SIGN_IN_SCOPE].includes(SIGN_IN_SCOPE) ? ' It signs in"],
   ['scopes printed as asked when whoami did not answer (m-5)', 'bootstrap.mjs', "owner.scopes === null ? 'scopes not confirmed'", "owner.scopes === null ? 'scopes admin, read, dashboards:read, monitors:read, monitors:ack'"],
-  ['the first key printed instead of the owner key', 'bootstrap.mjs', '      d.print(key)\n', '      d.print(result.body.key)\n'],
+  ['the first key printed instead of the owner key', 'bootstrap.mjs', 'it cannot be shown again):`)\n    d.print(key)\n', 'it cannot be shown again):`)\n    d.print(result.body.key)\n'],
   ['the owner key logged', 'bootstrap.mjs', "shown once (store it now; it cannot be shown again):`)", "shown once (store it now; it cannot be shown again): ${key}`)"],
   ['no timeout on the bootstrap request', 'bootstrap.mjs', ", signal: AbortSignal.timeout(d.timeoutMs) })\n    let body = null", " })\n    let body = null"],
   // m-2: the key files
@@ -43,6 +43,12 @@ const MUTANTS = [
   ['an existing --smoke-key-file is written over', 'bootstrap.mjs', "  if (smokeKeyFile) assertAbsent(smokeKeyFile, '--smoke-key-file')\n", ''],
   ['a link is followed (no O_NOFOLLOW, no O_EXCL)', 'lib/keyfile.mjs', 'O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW', 'O_WRONLY | O_CREAT'],
   ['the mode left to the umask and the open', 'lib/keyfile.mjs', ', 0o600)\n  try {\n    fchmodSync(fd, 0o600)', ', 0o644)\n  try {\n    void (fd, 0o600)'],
+  // d83-keys-r2, N-2 and N-8: files opened before provisioning; a failed write prints the key
+  ['--key-file not created before provisioning (R1, R3)', 'bootstrap.mjs', "  const keyOut = keyFile ? open(keyFile, '--key-file') : null", "  const keyOut = keyFile ? { path: keyFile, fd: -1 } : null"],
+  ['--smoke-key-file not created before provisioning', 'bootstrap.mjs', "  const smokeOut = smokeKeyFile ? open(smokeKeyFile, '--smoke-key-file') : null", "  const smokeOut = smokeKeyFile ? { path: smokeKeyFile, fd: -1 } : null"],
+  ['a key whose write failed is not printed', 'bootstrap.mjs', 'it cannot be shown again.`)\n    d.print(key)\n    return false', 'it cannot be shown again.`)\n    return false'],
+  ['a failed owner-key replacement escapes as a raw error (N-8)', 'bootstrap.mjs', '      } catch (e) {\n        // N-8', '      } catch (e) {\n        throw e\n        // N-8'],
+  ['an empty key file is left behind', 'lib/keyfile.mjs', '    if (st.size === 0) {', '    if (false) {'],
   ['assertAbsent ignores a dangling link', 'lib/keyfile.mjs', '    st = lstatSync(path)', '    st = lstatSync(path); if (st.isSymbolicLink()) return'],
 ]
 

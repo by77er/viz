@@ -5,7 +5,11 @@
 // earlier run, and writing over it would lose that key. A key that replaces another in the same
 // run (the owner key after the first key) is written to a new file beside it and renamed over it,
 // which replaces the name, never what a link at that name points to.
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+//
+// bootstrap opens its files before it provisions anything and writes the keys through the open
+// descriptors, so a path that cannot be created (a missing directory, no permission, a file that
+// appeared) stops the run before a key exists (review d83-keys-r2, N-2).
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = constants
@@ -23,13 +27,55 @@ export function assertAbsent(path, flag) {
   throw new Error(`${flag} ${path} ${what}; it may hold a key from an earlier run. Move it away or name another path. Nothing was done.`)
 }
 
-/** Creates `path` with `text`, mode 0600. Fails if anything is already at `path`. */
-export function writeNewKeyFile(path, text) {
+/** Creates `path`, empty, mode 0600, and returns its descriptor. Fails if anything is already at `path`. */
+export function openNewKeyFile(path) {
   const fd = openSync(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
   try {
     fchmodSync(fd, 0o600) // the umask may have taken bits away; it cannot have added any, but say exactly what it is
-    writeSync(fd, text)
+  } catch (e) {
+    closeSync(fd)
+    throw e
+  }
+  return fd
+}
+
+/** Writes `text` as the whole content of the file open at `fd`, and flushes it to disk. */
+export function writeKeyFd(fd, text) {
+  try {
+    ftruncateSync(fd, 0)
+    const buf = Buffer.from(text)
+    let done = 0
+    while (done < buf.length) done += writeSync(fd, buf, done, buf.length - done, done)
     fsyncSync(fd)
+  } catch (e) {
+    // Never leave part of a key behind: the caller prints the whole key instead.
+    try {
+      ftruncateSync(fd, 0)
+    } catch {}
+    throw e
+  }
+}
+
+/** Closes `fd`; if nothing was written to it and `path` is still that file, removes it (a run that made no key leaves no empty file). */
+export function closeKeyFd(fd, path) {
+  try {
+    const st = fstatSync(fd)
+    if (st.size === 0) {
+      const now = lstatSync(path)
+      if (now.ino === st.ino && now.dev === st.dev) unlinkSync(path)
+    }
+  } catch {
+    // Leaving an empty file is harmless; it is never worth an error.
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Creates `path` with `text`, mode 0600. Fails if anything is already at `path`. */
+export function writeNewKeyFile(path, text) {
+  const fd = openNewKeyFile(path)
+  try {
+    writeKeyFd(fd, text)
   } finally {
     closeSync(fd)
   }
