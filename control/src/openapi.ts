@@ -69,7 +69,7 @@ const schemas: Record<string, Schema> = {
     ['id', 'name', 'kind', 'scopes', 'prefix', 'createdAt', 'createdBy', 'disabled', 'lastUsedAt', 'samples24h'],
   ),
   KeyWithSecret: obj({ key: ref('Key'), secret: nullable(str('The full key, viz_<keyId>_<secret>. Shown in this response only; null in a dry run.')), shownOnce: { type: 'boolean' }, kv: ref('KvState') }, ['key', 'secret']),
-  KvState: { enum: ['published', 'pending'], description: 'Whether the change has been written to KV for the data path. "pending" is retried within 30 s.' },
+  KvState: { enum: ['published', 'pending', 'refused'], description: 'Whether the change has been written to KV for the data path. "pending" is retried within 30 s. "refused": KV refused a write this call queued as one it will never take, so it was set aside instead of blocking the writes queued after it; for a key\'s record, the record is removed instead, so the key stops working on the data path. Each such write is in the audit log as "kv.refused" (D88).' },
   Dashboard: obj(
     {
       id: str(),
@@ -235,7 +235,7 @@ const operations: Record<string, OpDoc> = {
     summary: 'Create an API key',
     description: 'The full key is in this response and nowhere else, ever. Only the SHA-256 of its secret is stored.',
     scopes: ADMIN,
-    body: obj({ name: str(), scopes: arr(ref('Scope')), kind: { enum: ['key', 'agent'], description: 'agent: changes made with this key are shown as made by an agent, and it cannot apply its own proposals.' }, expiresAt: time(), dryRun }, ['name', 'scopes']),
+    body: obj({ name: str(), scopes: arr(ref('Scope')), kind: { enum: ['key', 'agent'], description: 'agent: changes made with this key are shown as made by an agent, and it cannot apply its own proposals.' }, expiresAt: time('When the key stops working: at least 5 minutes and at most 3650 days (about 10 years) from now. Leave it out for a key that does not expire. A later time is refused (422) (D88).'), dryRun }, ['name', 'scopes']),
     ok: [201, 'Created', ref('KeyWithSecret')],
     errors: [409, 422],
   },
@@ -363,9 +363,9 @@ const operations: Record<string, OpDoc> = {
 
   'GET /audit': {
     summary: 'Query the audit log',
-    description: 'Every mutation, once: who, when, what, before and after. Append-only; there is no route that changes it.',
+    description: 'Every mutation, once: who, when, what, before and after. Also each write KV refused outright (action kv.refused, by system, target outbox <seq>; D88). Append-only; there is no route that changes it.',
     scopes: ADMIN,
-    query: { action: 'Exact action.', targetType: 'key, dashboard, proposal, setting or tenant.', targetId: 'Exact id.', subject: 'Exact subject.', kind: 'user, agent, key or system.', since: 'RFC 3339, inclusive.', until: 'RFC 3339, exclusive.', ...PAGING },
+    query: { action: 'Exact action.', targetType: 'key, dashboard, proposal, setting, tenant or outbox.', targetId: 'Exact id.', subject: 'Exact subject.', kind: 'user, agent, key or system.', since: 'RFC 3339, inclusive.', until: 'RFC 3339, exclusive.', ...PAGING },
     ok: [200, 'Entries, newest first', page(ref('AuditEntry'))],
   },
   'GET /audit/{entry}': { summary: 'One audit entry', scopes: ADMIN, ok: [200, 'The entry', ref('AuditEntry')], errors: [404] },
