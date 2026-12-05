@@ -71,7 +71,7 @@ async function settle(t: SimTenant): Promise<MaintReport> {
 
 describe('an idle tenant\'s spans and logs expire by their own days (D89)', () => {
   it('a tenant with spans and logs and no metric file keeps a marker due when its oldest day passes its retention, and that run removes them', { timeout: 180_000 }, async () => {
-    sim = await createSim(4, 4, { signals: true })
+    sim = await createSim(5, 4, { signals: true })
     const r = rng(89)
     const t = sim.tenants[0]!
     await env.CONFIG.put(`retention:${t.name}`, JSON.stringify({ metric_samples_days: 30, trace_days: 4, log_days: 6 }))
@@ -168,7 +168,7 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     await record(30)
     await expect(maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2 })).rejects.toBeInstanceOf(StaleRetentionError)
 
-    // Given up on: it runs on what it reads, says so, and is due again within the hour.
+    // Given up on: it expires nothing, says so, and is due again within the hour.
     await record(30, 1)
     const gave = await maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2, retentionGiveUp: true })
     expect(gave.staleRetention).toEqual({ asked: 2, read: 1 })
@@ -180,6 +180,39 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     const run = await maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2 })
     expect(run.staleRetention).toBeUndefined()
     expect(run.expired.removed.sort()).toEqual(metricFiles.map((f) => f.key).sort())
+  })
+
+  it('a stale SHORTER record expires nothing, not even when the request gives up waiting for the newer one (re-check of D89, r2-M1)', { timeout: 180_000 }, async () => {
+    const r = rng(893)
+    const t = sim!.tenants[4]!
+    const record = (days: number, revision: number) => env.CONFIG.put(`retention:${t.name}`, JSON.stringify({ metric_samples_days: days, trace_days: days, log_days: days, revision }))
+    await record(30, 2)
+    expect(await ingest(sim!, t, r, 4, 2, 2)).toBe(204)
+    await quiesce(sim!, t)
+    await settle(t)
+    const metricFiles = await files(t, METRIC_TABLES)
+    expect(metricFiles.length).toBeGreaterThan(0)
+    const at = midnightAfter(metricFiles.map((f) => f.day).sort()[0]!, 1) // past a 1-day retention, inside 30
+    const opts: MaintOptions = { now: at, deleteGraceMs: 3_600_000 }
+
+    // A shortening to 1 day (revision 1) was reverted to 30 days (revision 2); this location still
+    // reads revision 1. Applying it would delete what revision 2 keeps.
+    await record(1, 1)
+    await expect(maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2 })).rejects.toBeInstanceOf(StaleRetentionError)
+    expect(await files(t, METRIC_TABLES)).toEqual(metricFiles)
+    // Given up on: still nothing expired; logged in the report; due again within the hour.
+    const gave = await maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2, retentionGiveUp: true })
+    expect(gave.staleRetention).toEqual({ asked: 2, read: 1 })
+    expect(gave.expired.removed).toEqual([])
+    expect(gave.expired.signals ?? []).toEqual([])
+    expect(await files(t, METRIC_TABLES)).toEqual(metricFiles)
+    expect(gave.nextDueAt!).toBeLessThanOrEqual(Date.now() + HOUR_MS)
+    // The record arrives: 30 days keeps them.
+    await record(30, 2)
+    const run = await maintainTenant(sim!.env, engine, t.name, { ...opts, retentionRevision: 2 })
+    expect(run.staleRetention).toBeUndefined()
+    expect(run.expired.removed).toEqual([])
+    expect(await files(t, METRIC_TABLES)).toEqual(metricFiles)
   })
 
   it('the consumer retries every message of a tenant whose record is stale, keeps the request that names a record on any failure, and gives up at the bound (review of D89, M-2)', async () => {

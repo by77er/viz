@@ -112,7 +112,7 @@ export interface MaintOptions {
    * throws `StaleRetentionError` before expiring anything, unless `retentionGiveUp` (review M-2).
    */
   retentionRevision?: number
-  /** Run on an older record all the same (the request was retried `RETENTION_STALE_MAX_ATTEMPTS` times): logged, and due again within the hour. */
+  /** Stop waiting for that record (the request was delivered `RETENTION_STALE_MAX_ATTEMPTS` times): expire nothing, log it, run the rest of maintenance, and be due again within the hour (review of D89, r2-M1). */
   retentionGiveUp?: boolean
 }
 
@@ -123,17 +123,6 @@ export class StaleRetentionError extends Error {
   }
 }
 
-/** The `revision` of the tenant's retention record as read here; null when there is no record, it cannot be parsed, or it has none. */
-async function retentionRevisionRead(env: Pick<MaintEnv, 'CONFIG'>, tenant: string): Promise<number | null> {
-  const raw = await env.CONFIG.get(`retention:${tenant}`)
-  if (raw === null) return null
-  try {
-    const r = (JSON.parse(raw) as { revision?: unknown } | null)?.revision
-    return typeof r === 'number' && Number.isSafeInteger(r) ? r : null
-  } catch {
-    return null
-  }
-}
 
 export interface MaintReport {
   tenant: string
@@ -147,7 +136,7 @@ export interface MaintReport {
   more: boolean
   /** The nudge to the cell's publisher: recorded (true), maybe not (false: looked at again within the hour), or no publisher bound (null). */
   nudged: boolean | null
-  /** Set when the run gave up waiting for the retention record it was asked for and ran on an older one (`retentionGiveUp`). */
+  /** Set when the run gave up waiting for the retention record it was asked for (`retentionGiveUp`): it expired nothing. */
   staleRetention?: { asked: number; read: number | null }
 }
 
@@ -253,21 +242,23 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   const marker: MaintMarker = before ? { ...before } : { v: MAINT_MARKER_VERSION, due: 0, orphansAt: 0, sweep: true }
 
   // D89, review M-2: a request from control names the retention record it was sent for. A copy
-  // older than that (KV has not reached this location yet) is not run on: nothing is expired with
+  // older than that (KV has not reached this location yet) is not applied: nothing is expired with
   // it, and the request is retried, so neither a stale longer policy (the change would wait for
-  // the old due date) nor a stale shorter one (a reverted shortening) is applied by this request.
+  // the old due date) nor a stale shorter one (a reverted shortening, a lengthening read stale) is
+  // applied by this request. The janitor reads the record once and compares the revision of the
+  // record it would expire with (review of D89, r2-m1). Given up on (the bound of deliveries),
+  // the run still expires nothing: it logs, runs the rest of maintenance, and is due again within
+  // the hour, when the cron's run reads the record afresh (review of D89, r2-M1). The rest cannot
+  // remove live data: the purge deletes only objects whose keys left the ledger before this run,
+  // and the orphan sweep only objects no ledger knows.
   let staleRetention: { asked: number; read: number | null } | undefined
-  if (opts.retentionRevision !== undefined) {
-    const read = await retentionRevisionRead(env, tenant)
-    if (read === null || read < opts.retentionRevision) {
-      if (!opts.retentionGiveUp) throw new StaleRetentionError(opts.retentionRevision, read)
-      staleRetention = { asked: opts.retentionRevision, read }
-      console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${read ?? 'none'}, older than revision ${opts.retentionRevision} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; running on it and looking again within the hour`)
-    }
-  }
-
   // Retention first: there is no point merging a day that is about to expire.
-  const expired = await expireTenant(env, tenant, now)
+  const expired = await expireTenant(env, tenant, now, opts.retentionRevision !== undefined ? { revisionAtLeast: opts.retentionRevision } : {})
+  if (expired.stale) {
+    if (!opts.retentionGiveUp) throw new StaleRetentionError(expired.stale.asked, expired.stale.read)
+    staleRetention = expired.stale
+    console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${expired.stale.read ?? 'none'}, older than revision ${expired.stale.asked} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; expiring nothing, running the rest, looking again within the hour`)
+  }
   let compaction: CompactRun
   try {
     compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
@@ -427,7 +418,7 @@ export function summary(r: Partial<MaintReport>): string {
     (p?.publisher !== undefined ? `, publisher not asked: ${p.publisher}` : '') +
     `, orphans deleted ${r.orphans?.deleted.length ?? 0}, nudged ${r.nudged === null || r.nudged === undefined ? 'n/a' : r.nudged}` +
     `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}` +
-    (r.staleRetention ? `, ran on retention revision ${r.staleRetention.read ?? 'none'} (asked for ${r.staleRetention.asked})` : '')
+    (r.staleRetention ? `, expired nothing: retention revision ${r.staleRetention.read ?? 'none'} read, ${r.staleRetention.asked} asked for` : '')
   )
 }
 
