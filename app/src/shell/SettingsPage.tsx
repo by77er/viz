@@ -1,10 +1,34 @@
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useBackendInfo } from './AppShell'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
 
 /** The tenant's keys (src/keys/): a chunk of its own, loaded when Settings opens. */
-const KeysSection = lazy(() => import('../keys/KeysSection'))
+const loadKeys = () => import('../keys/KeysSection')
+const KeysSection = lazy(loadKeys)
+
+/**
+ * True once the page's first frame has been painted. The keys section is rendered only then: rendering the lazy
+ * section in the same render as the page cost the phone's Settings shell about 10 ms at the 75th percentile against
+ * main, which has no keys section (round 6, measured: `app/README.md`, "Speed (keys)"). Its chunk is fetched at once,
+ * so the list is not asked for later than the chunk allows. A frame callback runs before that frame's paint, so the
+ * flag is set from a task queued by it, which runs after the paint.
+ */
+function useAfterFirstPaint(): boolean {
+  const [painted, setPainted] = useState(false)
+  useEffect(() => {
+    void loadKeys()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => setPainted(true), 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [])
+  return painted
+}
 
 const THEMES: [ThemePref, string][] = [
   ['system', 'System'],
@@ -17,6 +41,7 @@ export function SettingsPage() {
   const { session, keyLabel, signOut } = useSession()
   const { pref, setPref } = useTheme()
   const info = useBackendInfo()
+  const keysNow = useAfterFirstPaint()
   useEffect(() => {
     document.title = 'Settings · viz'
   }, [])
@@ -112,7 +137,7 @@ export function SettingsPage() {
           </dl>
         </section>
         {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. */}
-        {session.status === 'in' && (
+        {session.status === 'in' && keysNow && (
           <Suspense fallback={null}>
             <KeysSection />
           </Suspense>
