@@ -1,4 +1,4 @@
-import { runInDurableObject } from 'cloudflare:test'
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
 import { auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
@@ -374,6 +374,117 @@ describe('keys', () => {
     const last = await post(day.key, `/keys/${day.id}/disable`)
     expect(last.body.code).toBe('last-admin-key')
     expect(last.body.detail).toContain('within the hour')
+  })
+
+  it('an expiry beyond 3650 days is refused; a key from before the cap publishes, its record ending at KV\'s limit (D88, review d83-keys-r3 N3-1)', async () => {
+    const t = await newTenant()
+    for (const at of ['2099-01-01T00:00:00Z', new Date(Date.now() + 3651 * 86_400_000).toISOString()]) {
+      const r = await post(t.admin, '/keys', { name: `far ${at}`, scopes: ['read'], expiresAt: at })
+      expect(r.status, `${at} ${r.text}`).toBe(422)
+      expect(r.body.field).toBe('expiresAt')
+      expect(r.body.detail).toContain('3650 days')
+    }
+    const near = await post(t.admin, '/keys', { name: 'ten years', scopes: ['read'], expiresAt: new Date(Date.now() + 3649 * 86_400_000).toISOString() })
+    expect(near.status, near.text).toBe(201)
+    expect(near.body.kv).toBe('published')
+
+    // A key made before the cap, expiring in 2099: disabling it publishes (no longer blocks the outbox).
+    const old = await makeKey(t.admin, ['read'], { name: 'from before the cap', expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => {
+      state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.parse('2099-01-01T00:00:00Z'), t.tenant, old.id)
+    })
+    const d = await post(t.admin, `/keys/${old.id}/disable`)
+    expect(d.status, d.text).toBe(200)
+    expect(d.body.kv).toBe('published')
+    expect((await kvGet(`key:${old.keyId}`)).disabled).toBe(true)
+    const e = await post(t.admin, `/keys/${old.id}/enable`)
+    expect(e.body.kv).toBe('published')
+    expect(await edgeAccepts(old.key, 'read')).toBe(t.tenant)
+    expect(await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM outbox').one().n)).toBe(0)
+  })
+
+  it('W2: a write KV refuses outright is set aside and recorded, and the writes behind it, revocations among them, still publish (D88, review d83-keys-r3 N3-1)', async () => {
+    const t = await newTenant()
+    const far = await makeKey(t.admin, ['read'], { name: 'far' })
+    const leaked = await makeKey(t.admin, ['write'], { name: 'leaked' })
+    expect(await edgeAccepts(far.key, 'read')).toBe(t.tenant)
+    expect(await edgeAccepts(leaked.key)).toBe(t.tenant)
+    // The poison, as a pre-cap key with a 2099 expiry left it: its disabled record, at the head of the outbox.
+    const farRecord = JSON.stringify({ tenant: t.tenant, secretSha256: await sha256(far.secret), scopes: ['read'], disabled: true })
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => {
+      const sql = state.storage.sql
+      sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `key:${far.keyId}`, farRecord, Date.parse('2099-01-01T00:00:00Z') / 1000, Date.now())
+      sql.exec('INSERT INTO outbox (tenant, kv_key, value, expiration, created_at) VALUES (?, ?, ?, ?, ?)', t.tenant, `retention:${t.tenant}`, '{"poison":true}', 2 ** 32, Date.now())
+    })
+    const del = await call(t.admin, 'DELETE', `/keys/${leaked.id}`, { confirmName: 'leaked' })
+    expect(del.status, del.text).toBe(200)
+    expect(del.body.kv).toBe('published') // its own writes went through; the refused ones were not its own
+    expect(await kvGet(`key:${leaked.keyId}`)).toBeNull()
+    expect(await edgeAccepts(leaked.key)).toBe(401)
+    // Fail closed: the far key's record is removed, not left as it was (enabled).
+    expect(await kvGet(`key:${far.keyId}`)).toBeNull()
+    expect(await edgeAccepts(far.key, 'read')).toBe(401)
+    expect(await kvGet(`retention:${t.tenant}`)).toBeNull()
+    expect(await runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM outbox').one().n)).toBe(0)
+    const refused = await auditOf(t.admin, '&action=kv.refused')
+    expect(refused.map((a) => [a.by.kind, a.target.type, a.after.kvKey, a.after.outcome]).sort()).toEqual([
+      ['system', 'outbox', `key:${far.keyId}`, 'record removed instead'],
+      ['system', 'outbox', `retention:${t.tenant}`, 'set aside'],
+    ])
+    expect(refused[0].after.error).toMatch(/out of range/i)
+    // Later writes publish as usual.
+    const after = await makeKey(t.admin, ['write'], { name: 'made afterwards' })
+    expect(await edgeAccepts(after.key)).toBe(t.tenant)
+  })
+
+  it('a write KV refuses in the call itself answers kv "refused"; a failure that may pass, and any failed delete, stay queued and are retried (D88)', async () => {
+    const t = await newTenant()
+    const k = await makeKey(t.admin, ['write'], { name: 'victim' })
+    const swap = (fail: { put?: () => Error; del?: () => Error } | null) =>
+      runInDurableObject(stubOf(t.tenant), (instance) => {
+        const o = instance as unknown as { kv: KVNamespace }
+        if (!fail) {
+          o.kv = env.CONFIG
+          return
+        }
+        o.kv = {
+          put: (...a: Parameters<KVNamespace['put']>) => (fail.put && a[0].startsWith('key:') ? Promise.reject(fail.put()) : env.CONFIG.put(...a)), // only a key's record fails
+          delete: (key: string) => (fail.del ? Promise.reject(fail.del()) : env.CONFIG.delete(key)),
+        } as unknown as KVNamespace
+      })
+    const outbox = () => runInDurableObject(stubOf(t.tenant), (_i, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM outbox').one().n)
+
+    // Refused outright, in this call: the record is removed instead, and the answer says so.
+    await swap({ put: () => new TypeError('Value out of range. Must be between -2147483648 and 2147483647') })
+    const d = await post(t.admin, `/keys/${k.id}/disable`)
+    expect(d.status, d.text).toBe(200)
+    expect(d.body.kv).toBe('refused')
+    expect(await kvGet(`key:${k.keyId}`)).toBeNull()
+    expect(await outbox()).toBe(0)
+    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(1)
+
+    // A failure that may pass (a 503, a 429): the row stays at the head, "pending", nothing set aside.
+    for (const msg of ['KV PUT failed: 503 Service Unavailable', 'KV PUT failed: 429 Too Many Requests', 'Network connection lost.']) {
+      await swap({ put: () => new Error(msg) })
+      const e = await post(t.admin, `/keys/${k.id}/enable`)
+      expect(e.body.kv, msg).toBe('pending')
+      expect(await outbox(), msg).toBeGreaterThan(0)
+      await swap(null)
+      await runDurableObjectAlarm(stubOf(t.tenant))
+      expect(await outbox(), msg).toBe(0)
+      expect((await kvGet(`key:${k.keyId}`)).disabled, msg).toBe(false)
+      await post(t.admin, `/keys/${k.id}/disable`)
+    }
+    // A delete is never set aside, whatever it throws: a revocation must land.
+    await swap({ del: () => new TypeError('refused') })
+    const gone = await call(t.admin, 'DELETE', `/keys/${k.id}`, { confirmName: 'victim' })
+    expect(gone.body.kv).toBe('pending')
+    expect(await outbox()).toBeGreaterThan(0)
+    await swap(null)
+    await runDurableObjectAlarm(stubOf(t.tenant))
+    expect(await outbox()).toBe(0)
+    expect(await kvGet(`key:${k.keyId}`)).toBeNull()
+    expect((await auditOf(t.admin, '&action=kv.refused')).length).toBe(1)
   })
 
   it('rotating an expired key is refused; a disabled key rotates (its secret works once enabled)', async () => {

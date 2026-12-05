@@ -70,7 +70,7 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 
 | Operation | Notes |
 |---|---|
-| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` |
+| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique), scopes, kind, optional `expiresAt` (at least 5 minutes and at most 3650 days away, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
 | `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
@@ -103,6 +103,34 @@ cases too, so the standing rule went untested). The tests gained a floor-rule te
 so that only the standing rule refuses; all four were killed on the rerun. Round 1's own first run
 had left "a disabled row guarded" alive. The suite: 230 of 230 tests, `npx tsc --noEmit` clean.
 
+**A write KV refuses outright does not hold up the rest** (D88, from `design/reviews/d83-keys-r3.md`,
+N3-1). KV takes a record's `expiration` as 32-bit seconds, so a key expiring after
+2038-01-19T03:14:07Z made its record's `put` throw, and the in-order outbox stopped there for good:
+later deletes and disables answered `kv: "pending"` and never reached edge. Now `expiresAt` is
+refused beyond 3650 days (422), a key made before that publishes with its record ending at KV's
+limit, and `drainOnce` sets aside a `put` that KV refuses outright (`kvRefusedOutright`: a TypeError
+or RangeError from the binding, or 400, 413 or 414 in the error): a key's record becomes a delete
+of that record (fail closed), any other write is removed, and an audit entry `kv.refused` (by
+`system`, target `outbox` <seq>) records it. The call that queued it answers `kv: "refused"`. A
+429, a 5xx, a lost connection and any failed delete are retried as before. No other field reaches
+KV's limits: every KV key is `key:` plus 16 characters or a section plus a tenant id of at most 64
+characters (KV takes 512 bytes), and every value is a small record or a setting (KV takes 25 MiB).
+Tests, `test/keys.test.ts`: "an expiry beyond 3650 days is refused…" (2099 and 3651 days refused,
+3649 days published, a pre-cap key with a 2099 expiry disables and enables with `kv: "published"`),
+"W2: a write KV refuses outright is set aside…" (the review's W2: a refused key record and a refused
+setting at the head of the outbox; a later delete publishes, the leaked key gets 401 at edge, the
+refused key's record is gone and that key gets 401 too, two `kv.refused` entries, a key made
+afterwards works), and "a write KV refuses in the call itself…" (`kv: "refused"`; a 503, a 429 and a
+lost connection stay queued as "pending" and publish on the alarm; a failed delete is never set
+aside). Mutants, on a copy, each alone under the lock with its own module cache (2026-12-05, measured here):
+**8 of 9 killed, and the ninth hangs the suite**. Killed: no cap, no clamp, a refused row retried for
+ever, a passing failure (a 503) set aside, a TypeError not counted as a refusal (so workerd's error
+is a TypeError), a refused key record dropped instead of deleted, no audit row, and `kv` not saying
+"refused". The ninth, "a refused delete set aside", turns a delete that throws into an endless drain
+loop (the row is rewritten as the same delete), which never yields to vitest's timers: no result
+within 600 s and then 120 s, where the file otherwise takes 3 s. It is detected, but not as a clean
+failure. The suite: 233 of 233 tests, `npx tsc --noEmit` clean.
+
 **KV.** Every change is written through in edge's record format, exactly:
 `key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
 are KV expirations on the record, so edge needs no new field. A rotation issues a new
@@ -124,7 +152,9 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 
 A deleted key is the same: edge's cached hit lives 60 s. If KV itself is down when a key
 is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
-key keeps working at edge until it lands.
+key keeps working at edge until it lands. A write KV refuses outright is not retried: it is
+set aside (a key's record deleted instead), recorded as `kv.refused` in the audit log, and the
+response says `"kv": "refused"` (D88).
 
 **Usage.** `Tenant.recordUsage(tenant, [{ keyId, at, samples }, …])` is the interface, to be
 called with batches (one call per flush interval, not per request). It keeps hourly
@@ -743,7 +773,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - **Every statement names the tenant** (a test reads the source and checks; the one
   exception reads which tenant the object is bound to).
 - **Mutation, audit row and outbox rows commit in one transaction.** KV is written only
-  afterwards, from the outbox, in order, by one drain at a time. (The Worker, outside any object,
+  afterwards, from the outbox, in order, by one drain at a time. A row KV refuses outright is
+  set aside with its `kv.refused` audit row in one transaction, so the rows behind it go on (D88). (The Worker, outside any object,
   writes one other kind of record: the list of dead OAuth credentials, `oauth-dead:`, which holds no
   tenant state, only what an object answered; `src/deadlist.ts`, checked by `test/rules.test.ts`.)
 - **One alarm**, at the earliest of: an open proposal's expiry, a deleted dashboard's purge

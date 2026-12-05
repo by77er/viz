@@ -41,6 +41,15 @@ interface KeyRow {
 
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
+/**
+ * The furthest expiry a key may be given (D88). KV takes an expiration as a 32-bit count of
+ * seconds, so it refuses anything after 2038-01-19T03:14:07Z; 3650 days keeps well inside that
+ * for the life of this code (review d83-keys-r3, N3-1).
+ */
+export const MAX_EXPIRY_DAYS = 3650
+const MAX_EXPIRY_MS = MAX_EXPIRY_DAYS * 86_400_000
+/** The latest KV `expiration` the binding takes (seconds; 2^31 - 1). */
+export const KV_MAX_EXPIRATION_S = 2_147_483_647
 
 /** What a list or a response shows of a key. There is no secret in the row to leak. */
 export function keyView(t: Tenant, row: KeyRow, now: number): Record<string, unknown> {
@@ -88,7 +97,9 @@ function publishKey(t: Tenant, id: string, now: number): void {
       continue
     }
     const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }
-    t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.ceil(end / 1000))
+    // A key made before D88 may expire later than KV can say; its record then ends at KV's limit,
+    // earlier than the key (fail closed), rather than not being published at all.
+    t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S))
   }
 }
 
@@ -186,7 +197,7 @@ function lastAdminRule(t: Tenant, row: KeyRow, now: number): 'standing' | 'usabl
 }
 
 const LAST_ADMIN_WHY = {
-  standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they had.',
+  standing: 'it is the last enabled admin key with no expiry, and a tenant must keep one: admin keys that expire would leave nobody able to manage it once they expired.',
   usable: 'it is the last enabled key with the admin scope: nobody could manage this tenant afterwards. Admin keys that expire within the hour do not count.',
 } as const
 const LAST_ADMIN_FIX = {
@@ -265,6 +276,9 @@ const create: Op = (t, c) => {
     expiresAt = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : NaN
     if (!Number.isFinite(expiresAt) || expiresAt < c.now + MIN_EXPIRY_MS) {
       throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
+    }
+    if (expiresAt > c.now + MAX_EXPIRY_MS) {
+      throw invalid(`"expiresAt" must be at most ${MAX_EXPIRY_DAYS} days (about 10 years) from now.`, 'Choose an earlier time, or leave "expiresAt" out for a key that does not expire.', { field: 'expiresAt' })
     }
   }
   if (t.one('SELECT id FROM keys WHERE tenant = ? AND name = ?', t.tenant, name)) {
