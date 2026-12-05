@@ -510,14 +510,19 @@ passes the share with every `Shard.reserve` and `Shard.append` of that signal
 shard's share before the whole limit, and the sum over its shards never exceeds the limit by more
 than one byte a second per slot.
 
-The shard keeps, per tenant, a **level** in bytes: a leaky bucket that drains at `bytesPerSecond`
-(a virtual-time token bucket, GCRA, in bytes; D85 re-check M-5). Each batch it **newly stores**
-for the tenant adds its payload bytes; a duplicate (a batch the stream holds or has waiting) adds
-nothing and is not refused. The **allowance** (the burst) is `bytesPerSecond` x the rate window
-(10 s by default, `ShardConfig.rateWindowMs`). A batch, or at `reserve` the batches of a request
+The shard keeps, per tenant, a **level** measured in time: a leaky bucket (a virtual-time token
+bucket, GCRA; D85 re-check M-5) that drains one second per second. Each batch it **newly stores**
+with a `bytesPerSecond` adds its payload bytes divided by the `bytesPerSecond` **it was sent
+with**; a duplicate (a batch the stream holds or has waiting) adds nothing and is not refused.
+Holding the level in time is the rule for a **rate change** (second re-check, B-1 and m-12): bytes
+are charged at the rate they were admitted under, so neither a lowered nor a raised rate
+re-prices what is already stored, and elapsed time drains the same whatever the rate. At one rate
+this is the same bucket as one in bytes draining at `bytesPerSecond`. The **window** (the burst,
+as time) is the rate window (10 s by default, `ShardConfig.rateWindowMs`); in bytes, the
+**allowance** is `bytesPerSecond` x the window. A batch, or at `reserve` the batches of a request
 together, is refused when the level, plus the bytes of the tenant's appends waiting in the open
-group and the bytes `reserve` has granted it and not yet seen appended, is **at or above the
-allowance**:
+group and the bytes `reserve` has granted it and not yet seen appended (those two divided by this
+request's `bytesPerSecond`), is **at or above the window**:
 
 ```
 { status: 'backpressure', scope: 'rate', retryAfterMs }
@@ -529,25 +534,36 @@ it, even while the tenant's other senders keep writing (D85 review M-2). Its byt
 the rate, so the tenant is held off for as long as they take at its rate, not for one window. Over
 any interval of length T a shard therefore stores at most `bytesPerSecond` x T plus the allowance
 plus one admission (one request's batches on that shard, at most `tenantMaxBytes`); over a day,
-`bytesPerSecond` x 86,400 plus that. `retryAfterMs` is when the level, with the waiting and granted
-bytes taken as stored now, falls below the allowance: (that sum − allowance) / `bytesPerSecond`,
-at least 1 ms. An append under a grant (D77) is not refused for rate: the grant was checked when it
+`bytesPerSecond` x 86,400 plus that. (While the rate changes, the first term is the integral of
+the rate over the interval.) `retryAfterMs` is when the level, with the waiting and granted bytes
+taken as stored now, falls below the window: that sum − the window, plus 1 ms. It is exact and
+unbounded (a request of `tenantMaxBytes` at 1,024 B/s holds the tenant off for about 18 hours);
+`edge` bounds what it tells senders (below). An append under a grant (D77) is not refused for rate: the grant was checked when it
 was made.
 
 A shard updates a tenant's level only with batches that carry `bytesPerSecond`. A batch without it
 (metrics; a tenant without a limit; an older `edge` during a gradual deployment) is neither checked
-nor counted, so bytes sent while a limit was lifted are not owed when it returns.
+nor counted, so bytes sent while a limit was lifted, or before the first one was set, are not owed
+when it is set, before or after an eviction.
 
-The level is rebuilt from storage after a restart or eviction: a stored batch's row keeps its time
-(`at`) and size for `fingerprintTtlMs` (15 minutes) whatever happens to its payload. The rebuild
-replays the tenant's rows newest first and stops once no older row can raise the level (the level
-before any row is below the allowance plus one admission), or at the oldest row kept. So a debt
-older than `fingerprintTtlMs` (a request larger than 15 minutes of the rate) is forgotten after an
-eviction: the level is rebuilt low, never high. Rows of batches stored without a rate are replayed
-like the others (a row does not record whether one was sent), so after an eviction such bytes may
-be counted for up to the replay's span.
+The level is a function of storage alone. A stored batch's row records the `bytesPerSecond` it was
+sent with (`batch.rate`, NULL without one; written by the same `INSERT`, shard schema version 4),
+and keeps its time (`at`), size and rate for `fingerprintTtlMs` (15 minutes) whatever happens to
+its payload. The level in memory is a cache: after a restart or eviction it is rebuilt by replaying
+the tenant's rows **that carry a rate**, in the order they were stored, each adding its bytes at
+its own rate, with the same arithmetic the cache applies when it stores them; a check computes the
+level at its time without changing it. So the cached and the rebuilt level are equal for the same
+rows. The rebuild reads the rows newest first and stops at a row whose level must have drained
+before the next one (a level after a row is at most the window plus one admission at that row's
+rate), or at the oldest row kept. A debt older than `fingerprintTtlMs` (a request larger than 15
+minutes of the rate) is therefore forgotten after an eviction, and rows written by a release
+before schema version 4 (no rate) are not counted: the level is rebuilt low, never high.
 
 `edge` answers a request refused for rate **429** with `Retry-After`, naming the limit, the
-signal and the share: OTLP and Loki senders retry 429. As for every 429, nothing of the request
+signal and the share: OTLP and Loki senders retry 429. `Retry-After` is the shard's `retryAfterMs`
+in whole seconds, **at most 900** (15 minutes, the time a row is kept); the message says how long
+the tenant is over its rate when that is longer (second re-check m-11): a sender that waits hours
+on one header drops or forgets what it held, one that retries every 15 minutes costs a refused
+request each time and resumes within 15 minutes of the level allowing it. As for every 429, nothing of the request
 was stored (D77, "What a refusal stored"). Metric batches are never sent a `bytesPerSecond`.
 
