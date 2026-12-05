@@ -247,7 +247,7 @@
                   "expiresAt": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "When the key stops working: at least 5 minutes and at most 3650 days (about 10 years) from now. Leave it out for a key that does not expire. A later time is refused (422) (D88)."
+                    "description": "When the key stops working: at least 5 minutes from now, and at most 3650 days (about 10 years) from now and no later than a week before 2038-01-19T03:14:07Z, the last time KV can give a record. Leave it out for a key that does not expire. A later time is refused (422) (D88)."
                   },
                   "dryRun": {
                     "type": "boolean",
@@ -3685,7 +3685,7 @@
       "get": {
         "operationId": "GET_audit",
         "summary": "Query the audit log",
-        "description": "Every mutation, once: who, when, what, before and after. Also each write KV refused outright (action kv.refused, by system, target outbox <seq>; D88). Append-only; there is no route that changes it.",
+        "description": "Every mutation, once: who, when, what, before and after. Also each KV write set aside because it breaks a KV limit (action kv.refused, by system, target outbox <seq>, with the limit; D88). Append-only; there is no route that changes it.",
         "security": [
           {
             "apiKey": [
@@ -4750,7 +4750,7 @@
           "pending",
           "refused"
         ],
-        "description": "Whether the change has been written to KV for the data path. \"pending\" is retried within 30 s. \"refused\": KV refused a write this call queued as one it will never take, so it was set aside instead of blocking the writes queued after it; for a key's record, the record is removed instead, so the key stops working on the data path. Each such write is in the audit log as \"kv.refused\" (D88)."
+        "description": "Whether the change has been written to KV for the data path. \"pending\": KV failed or did not answer, and the write is retried within 30 s, whatever the error. \"refused\": a write this call queued breaks one of KV's limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key's record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. The tenant's revocation generation is never set aside. Each such write is in the audit log as \"kv.refused\" (D88)."
       },
       "Dashboard": {
         "type": "object",
