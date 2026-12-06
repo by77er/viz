@@ -4,6 +4,22 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## State 2026-12-06 ~02:00 UTC: core functionality complete
+
+- **Traces and logs are on in production** (#21, owner's go-ahead 2026-12-06; D91's ceilings
+  accepted). The first deploy after the merge stopped at the checks: two of D89's retention-due
+  tests assumed the sim's data falls on one UTC day, which fails between about 00:00 and 03:00 UTC
+  (fixed in #26, reproduced and verified at 01:34 and 01:36 UTC). The deploy of #26 carried the
+  switch: viz-ingest `INGEST_SIGNALS` and viz-query `QUERY_SIGNALS` = "traces,logs", every Worker
+  at its floor, smoke passed. Checked by hand on production: one OTLP span posted to `/v1/traces`
+  read back by `/api/traces/<id>`, one OTLP log record read back by Loki `query_range`.
+- **Tenant `main` retention set** through control (version 1, KV published): metrics 30 days,
+  traces 7, logs 30.
+- Also merged: #25 (design page and README brought to main's state; design page republished).
+- Open follow-ups as in the previous entry, plus: other suites using the sim's `daysBack` were not
+  audited for the same hour dependence; configure a `SMOKE_KEY` so the deploy's smoke test writes
+  and reads data.
+
 ## State 2026-12-05 ~17:00 UTC
 
 - **Merged and deployed** (production healthy after each): #22 (D89 retention: owed maintenance
