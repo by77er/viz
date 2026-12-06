@@ -27,6 +27,9 @@ const files = async (t: SimTenant, tables: readonly LedgerTable[]) =>
 const midnightAfter = (day: string, keepDays: number) => Date.parse(`${day}T00:00:00Z`) + (keepDays + 1) * DAY_MS
 const markerDue = async (t: SimTenant) => (await env.CONFIG.getWithMetadata<{ due: number }>(maintMarkerKey(t.name))).metadata?.due ?? null
 const HOUR_MS = 3_600_000
+/** The UTC days of these files, oldest first. The sim dates what it sends up to 3 h before `now - daysBack`, so a
+ * run just after midnight UTC sends onto two days, and each day expires at its own midnight. */
+const daysOf = (fs: { day: string }[]) => [...new Set(fs.map((f) => f.day))].sort()
 const SIGNAL_TABLES: readonly string[] = [...TRACE_TABLES, ...LOG_TABLES]
 
 /**
@@ -86,8 +89,9 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     const logs = await files(t, LOG_TABLES)
     expect(spans.length).toBeGreaterThan(0)
     expect(logs.length).toBeGreaterThan(0)
-    const spanDay = spans.map((f) => f.day).sort()[0]!
-    const logDay = logs.map((f) => f.day).sort()[0]!
+    const spanDays = daysOf(spans)
+    const spanDay = spanDays[0]!
+    const logDay = daysOf(logs)[0]!
     const due = midnightAfter(spanDay, 4)
     expect(report.nextDueAt, 'the marker follows trace_days, the earliest').toBe(Math.min(due, midnightAfter(logDay, 6)))
     expect(await markerDue(t)).toBe(report.nextDueAt)
@@ -98,14 +102,18 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     const early = await maintainTenant(sim.env, engine, t.name, { now: due - 1, deleteGraceMs: 3_600_000 })
     expect(early.expired.removed).toEqual([])
 
-    // The run the cron causes then (policy clock at that midnight) removes the spans and their
-    // trace_index files, keeps the logs, and is due again when the logs expire.
-    const run = await maintainTenant(sim.env, engine, t.name, { now: due, deleteGraceMs: 3_600_000 })
-    expect(run.expired.removed.sort()).toEqual(spans.map((f) => f.key).sort())
+    // The run the cron causes then (policy clock at that midnight) removes that day's spans and
+    // their trace_index files; a later day's go at its own midnight. The logs are kept, and the
+    // tenant is due again when they expire.
+    let run: MaintReport | undefined
+    for (const day of spanDays) {
+      run = await maintainTenant(sim.env, engine, t.name, { now: midnightAfter(day, 4), deleteGraceMs: 3_600_000 })
+      expect(run.expired.removed.sort(), day).toEqual(spans.filter((f) => f.day === day).map((f) => f.key).sort())
+    }
     expect(await files(t, TRACE_TABLES)).toEqual([])
     expect((await files(t, LOG_TABLES)).length).toBe(logs.length)
-    expect(run.nextDueAt).not.toBeNull()
-    expect(run.nextDueAt!).toBeLessThanOrEqual(midnightAfter(logDay, 6))
+    expect(run!.nextDueAt).not.toBeNull()
+    expect(run!.nextDueAt!).toBeLessThanOrEqual(midnightAfter(logDay, 6))
   })
 
   it('a tenant whose logs are kept for less time than its metrics is due when the logs expire, not the metrics', { timeout: 180_000 }, async () => {
@@ -118,10 +126,12 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     const report = await settle(t)
     const logs = await files(t, LOG_TABLES)
     expect(logs.length).toBeGreaterThan(0)
-    const logDay = logs.map((f) => f.day).sort()[0]!
-    expect(report.nextDueAt).toBe(midnightAfter(logDay, 3))
-    const run = await maintainTenant(sim!.env, engine, t.name, { now: midnightAfter(logDay, 3), deleteGraceMs: 3_600_000 })
-    expect(run.expired.removed.sort()).toEqual(logs.map((f) => f.key).sort())
+    const logDays = daysOf(logs)
+    expect(report.nextDueAt).toBe(midnightAfter(logDays[0]!, 3))
+    for (const day of logDays) {
+      const run = await maintainTenant(sim!.env, engine, t.name, { now: midnightAfter(day, 3), deleteGraceMs: 3_600_000 })
+      expect(run.expired.removed.sort(), day).toEqual(logs.filter((f) => f.day === day).map((f) => f.key).sort())
+    }
     expect(await files(t, LOG_TABLES)).toEqual([])
   })
 
@@ -158,7 +168,7 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     await settle(t)
     const metricFiles = await files(t, METRIC_TABLES)
     expect(metricFiles.length).toBeGreaterThan(0)
-    const at = midnightAfter(metricFiles.map((f) => f.day).sort()[0]!, 1) // past a 1-day retention, inside 30
+    const at = midnightAfter(daysOf(metricFiles).at(-1)!, 1) // past a 1-day retention for every day sent, inside 30
     const opts: MaintOptions = { now: at, deleteGraceMs: 3_600_000 }
 
     // Control has published revision 2 (1 day); this location still reads revision 1 (30 days).
@@ -192,7 +202,7 @@ describe('an idle tenant\'s spans and logs expire by their own days (D89)', () =
     await settle(t)
     const metricFiles = await files(t, METRIC_TABLES)
     expect(metricFiles.length).toBeGreaterThan(0)
-    const at = midnightAfter(metricFiles.map((f) => f.day).sort()[0]!, 1) // past a 1-day retention, inside 30
+    const at = midnightAfter(daysOf(metricFiles).at(-1)!, 1) // past a 1-day retention for every day sent, inside 30
     const opts: MaintOptions = { now: at, deleteGraceMs: 3_600_000 }
 
     // A shortening to 1 day (revision 1) was reverted to 30 days (revision 2); this location still
