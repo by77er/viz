@@ -350,11 +350,16 @@ test('VIZ_STAGE_VARS: per Worker, strings only, and never for production', () =>
   assert.equal(g.config.vars.MAINTENANCE, '{"deleteGraceMs":60000}')
 })
 
-test('stack/wrangler.test.jsonc differs from the config production is generated from only by the publisher binding and the test main', () => {
+test('stack/wrangler.test.jsonc differs from the config production is generated from only by the publisher binding, the test main and the signals switch', () => {
   const prod = readJsonc(join(REPO_ROOT, 'stack/wrangler.jsonc'))
   const test = readJsonc(join(REPO_ROOT, 'stack/wrangler.test.jsonc'))
-  const strip = (c, binding) => ({ ...c, main: null, durable_objects: { bindings: c.durable_objects.bindings.filter((b) => b.name !== binding) }, migrations: c.migrations.filter((m) => m.tag === 'v1') })
+  // D91: production sets INGEST_SIGNALS; the test config leaves it unset, because the stack's tests
+  // set it per test, on (stack/test/signals.ts) and off (signals.test.ts, the soak's first run).
+  const withoutSwitch = (vars) => Object.fromEntries(Object.entries(vars).filter(([k]) => k !== 'INGEST_SIGNALS'))
+  const strip = (c, binding) => ({ ...c, main: null, durable_objects: { bindings: c.durable_objects.bindings.filter((b) => b.name !== binding) }, migrations: c.migrations.filter((m) => m.tag === 'v1'), vars: withoutSwitch(c.vars) })
   assert.deepEqual(strip(test, 'TEST_PUBLISHER'), strip(prod, 'PUBLISHER'))
+  assert.equal(prod.vars.INGEST_SIGNALS, 'traces,logs')
+  assert.equal(test.vars.INGEST_SIGNALS, undefined)
   assert.deepEqual(prod.durable_objects.bindings.find((b) => b.name === 'PUBLISHER'), { name: 'PUBLISHER', class_name: 'Publisher', script_name: 'viz-publisher' })
   assert.deepEqual(test.durable_objects.bindings.find((b) => b.name === 'TEST_PUBLISHER'), { name: 'TEST_PUBLISHER', class_name: 'TestPublisher' })
   assert.equal(test.main, 'test/worker.ts')

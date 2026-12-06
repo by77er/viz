@@ -3,7 +3,7 @@
 Status (2026-11-19): **the file layout is settled and written; the write side is built
 (stage 2), and so is compaction of both tables (section "Compaction", below), and both tables
 are published as Iceberg tables (section "Iceberg publication", built 2026-11-19); the query
-path reads them behind `QUERY_SIGNALS`, which stays off (below).** `engine/storage`
+path reads them behind `QUERY_SIGNALS`, on in production from #21 (D91).** `engine/storage`
 (`src/spans.rs`) writes `spans` and `trace_index` files from span batches (`contracts/BATCH.md`,
 signal 2) exactly as below; `edge` decodes OTLP traces into those batches (behind
 `INGEST_SIGNALS`), the shards of `{pool}/traces` hold them, flush encodes each sealed segment
@@ -68,7 +68,7 @@ rules in `TABLES.md` apply unless this file says otherwise.
   across files the file of higher precedence wins (`contracts/BATCH.md`, signal 2, "Row key").
   Readers de-duplicate on it, as compaction does (section "Compaction", D68): the query path's
   engine lets the later of two rows with one key win (`contracts/engine.ts` `SignalEngine`; D62,
-  behind `QUERY_SIGNALS`, which stays off: see the status above).
+  behind `QUERY_SIGNALS`, on in production from #21, D91).
 
 ## `spans`
 
@@ -347,9 +347,12 @@ Predicates are trees of comparisons on single columns with `and`/`or`, conservat
 (a reader may ignore any of them, or evaluate them on row-group statistics only). Results
 must be identical with pruning on and off; the engine's property tests check this for its
 in-memory source, and any storage reader must be tested the same way. The query path's reader
-does not meet this yet: a trace whose fragments lie partly outside a search's window is answered
-from part of its spans with pruning on (design/reviews/signals-end-to-end.md M-1), and
-`QUERY_SIGNALS` stays off until it does.
+meets this within a margin (design/DECISIONS.md D62 (2), which fixed
+design/reviews/signals-end-to-end.md M-1): a trace the answer names is evaluated over exactly its
+spans that start inside the window widened by the tenant's `traceMarginMs` (2 h) on each side,
+with pruning on or off. A trace longer than the margin is answered from its part inside it, the
+same part every time; trace by ID without a time hint is bounded by all time, so it reads the
+whole trace. The reader is behind `QUERY_SIGNALS`, on in production from #21 (D91).
 
 ## Ingest batch
 
@@ -390,8 +393,7 @@ one per cell, beside the metric tables (`{cell}/iceberg/spans/`, `{cell}/iceberg
 - Re-aggregation of `trace_index` from de-duplicated spans (compaction merges fragments; it
   does not read spans). (Flush, compaction, the ledger's tables, retention, the object keys and
   Iceberg publication are built; the query reader and its pruning by index fragment are built
-  behind `QUERY_SIGNALS` (D62), which stays off until the review's M-1 and M-2 are fixed: see the
-  status above.)
+  behind `QUERY_SIGNALS` (D62), on in production from #21 (D91): see the status above.)
 - Nested-set columns, per-tenant promotion, sampling weights, `with(extrapolate=true)`.
 - The accept window for spans (`edge`'s default: start within 24 hours back and 5 minutes
   ahead) is a default, not a contract value.

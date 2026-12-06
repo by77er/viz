@@ -555,7 +555,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
   `partial_success`). Scope attributes, `target_info`, start timestamps and exemplars
   are ignored. zstd is refused with 415.
 - OTLP/gRPC. OTLP traces and logs and Loki push are decoded and appended, but only behind
-  `INGEST_SIGNALS` (off everywhere); stage 2 drains their shards into the ledger, `query/` reads
+  `INGEST_SIGNALS` (on in production from #21, D91; off by default elsewhere); stage 2 drains their shards into the ledger, `query/` reads
   them behind `QUERY_SIGNALS` (D62), the gateway routes both (stage 3), and the publisher reads
   them without publishing them (D64; "Needed changes" 2).
 - For traces and logs: OTLP `schema_url`, the span `type` field (OTLP 1.12, development), event

@@ -4,7 +4,7 @@ The read path as a service: a Worker that answers the Prometheus HTTP API for on
 tenant from that tenant's Parquet files on R2 and the rows still held by its shards, and
 the `Leaf` Durable Object it reads files through. Since 2026-11-19 it also answers Tempo's
 and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
-`QUERY_SIGNALS` (off by default: "Traces and logs").
+`QUERY_SIGNALS` (off by default, on in production from #21, D91: "Traces and logs").
 
 ```
  client ─► query Worker ──plan──► engine (WASM)            which matchers, which time ranges; split or one place
