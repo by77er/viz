@@ -112,7 +112,7 @@ test('serve.json: a rule this code does not serve by is refused, not ignored', (
     [(v) => (v.assetsPrefix = '/'), /"assetsPrefix" must be one directory/],
     [(v) => (v.assetsPrefix = '/assets'), /"assetsPrefix" must be one directory/],
     [(v) => (v.assetsPrefix = '/a/b/'), /"assetsPrefix" must be one directory/],
-    [(v) => v.files.push('/robots.txt'), /robots\.txt has no content type/],
+    [(v) => v.files.push('/humans.txt'), /humans\.txt has no content type/],
     [(v) => v.files.push('/'), /not a plain path|both a document and a file/],
     [(v) => (v.contentTypes['.html'] = 'text/html\r\nX: y'), /not a content type/],
     [(v) => (v.headers.document['X-Frame-Options'] = 'DENY\nSet-Cookie: a=1'), /one line of printable ASCII/],
@@ -148,6 +148,37 @@ test('serve.json: nothing of the app lies in the API\'s part of the path space (
   for (const p of ['/', '/explore', '/assets/', '/assets/x.js', '/favicon.svg', '/mcp.svg', '/apix', '/v10/x', '/healthzz']) assert.equal(A.underApiRoot(p), false, p)
   for (const p of [...SERVE.documents, ...SERVE.files, SERVE.assetsPrefix]) assert.equal(A.underApiRoot(p), false, p)
   A.readServe(serveWith((v) => svg(v, '/mcp.svg')))
+})
+
+test('serve.json: nothing of the app lies in the public site\'s part of the path space (contracts/site.json, D98); a document may link only to paths the gateway answers itself', () => {
+  assert.deepEqual(A.SITE_ROOTS, JSON.parse(readFileSync(join(REPO_ROOT, 'contracts', 'site.json'), 'utf8')))
+  const refused = [
+    [(v) => (v.assetsPrefix = '/docs/'), /"assetsPrefix" \S+ is in the public site's part of the path space/],
+    ...['/robots.txt', '/llms.txt', '/sitemap.xml', '/index.md', '/docs/x.svg'].map((p) => [(v) => v.files.push(p), /files: \S+ is in the public site's part of the path space .*answered before the docs/]),
+    ...['/docs', '/docs/mcp', '/docs.md', '/index.md', '/openapi.json'].map((p) => [(v) => v.documents.push(p), /documents: \S+ is in the public site's part of the path space/]),
+    // links: only paths the gateway answers itself, written plainly
+    ...['/explore', '/assets/x.js', '/docsx', 'docs', '/docs/', '/docs/../explore', 'https://viz.bitcru.sh/docs', '/docs?x=1'].map((p) => [(v) => v.links.push(p), /"links"/]),
+    [(v) => v.links.push(v.links[0]), /"links" must be a list of distinct paths/],
+  ]
+  for (const [change, why] of refused) assert.throws(() => A.readServe(serveWith(change)), why)
+  for (const p of ['/docs', '/docs/', '/docs/mcp', '/docs/mcp.md', '/docs/mcp/tools.json', '/docs.md', '/index.md', '/llms.txt', '/robots.txt', '/sitemap.xml', '/openapi.json', '/mcp/server-card', '/.well-known/api-catalog']) assert.equal(A.underSiteRoot(p), true, p)
+  // `/` is the app's document (answered with /index.md only to a request that prefers Markdown: contracts/site.json "negotiated").
+  for (const p of ['/', '/explore', '/docsx', '/docs.html', '/llms.txt/x', '/llms-full.txt', '/index.html', '/assets/x.js', '/favicon.svg']) assert.equal(A.underSiteRoot(p), false, p)
+  for (const p of [...SERVE.documents, ...SERVE.files, SERVE.assetsPrefix]) assert.equal(A.underSiteRoot(p), false, p)
+  for (const p of SERVE.links) assert.ok(A.underApiRoot(p) || A.underSiteRoot(p), p)
+  // A document may name a listed link and nothing else outside its build.
+  const withLinks = (doc) => {
+    const d = fixtureCopy()
+    writeFileSync(join(d, 'index.html'), readFileSync(join(d, 'index.html'), 'utf8').replace('</head>', `${doc}</head>`))
+    return d
+  }
+  A.readBuild(withLinks('<link rel="service-doc" href="/docs/mcp"><link rel="describedby" href="/llms.txt"><link rel="alternate" type="text/markdown" href="/index.md"><link rel="api-catalog" href="/.well-known/api-catalog">'), SERVE)
+  assert.throws(() => A.readBuild(withLinks('<link href="/.well-known/oauth-protected-resource/mcp">'), SERVE), /does not list under "links"/)
+  assert.throws(() => A.readBuild(withLinks('<a href="/docs/limits">limits</a>'), SERVE), /asks for \/docs\/limits, which the build does not hold and app\/serve\.json does not list under "links"/)
+  // Without links, the rules hash leaves them out (a serve.json that never had them keeps its hash).
+  const none = A.readServe(serveWith((v) => delete v.links))
+  assert.deepEqual(none.links, [])
+  assert.notEqual(none.rules, SERVE.rules)
 })
 
 test('_headers: one rule for the asset prefix with every asset header once, one content type per extension, one rule per file; within Cloudflare\'s limits', () => {
