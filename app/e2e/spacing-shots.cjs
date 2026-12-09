@@ -1,8 +1,9 @@
 /* eslint-disable */
 // Before and after images of the page-spacing change (design-system/reviews/page-spacing), through design-system/tools/shots.mjs
-// scenarios: every page and state e2e/spacing.cjs measures, both themes, 1440 and 400 px, the same mock, data and steps for both builds,
+// scenarios: every page and state e2e/spacing.cjs measures, both themes, 1440 and 400 px (and 360 and 320 px with a finger for the lists, a
+// monitor, a dashboard and Help), the same mock, data and steps for both builds,
 // composed side by side; then the composed set the method asks for before judging (the build after only): full screens, a dialog, empty,
-// first-run and error states, a long table, both themes, 1500 px with a fine pointer and 400 px with a coarse one.
+// first-run and error states, a long table, both themes, 1500 px with a fine pointer and 400 and 360 px with a coarse one.
 //
 //   node e2e/spacing-shots.cjs <before app dir> <after app dir> <work dir> <review dir> [only,names]
 //
@@ -33,6 +34,7 @@ const NEVER = 'new Promise(() => {})'
 const PROBLEM = reply({ status: 'error', errorType: 'unavailable', error: 'the control plane did not answer' }, 503)
 const go = (href) => [{ click: `.vz-nav a[href="${href}"]` }, { wait: 1200 }]
 const settle = { wait: 1200 }
+const NARROW = /^(monitors|dashboards|monitor|dashboard)(-(empty|first-run|error|loading))?$|^help$/
 /** Opens an address in the running app without a link or a reload (as a pasted address does, but keeping the page's answer overrides). */
 const byAddress = (href) => ({ eval: `history.pushState({}, '', ${JSON.stringify(href)}); dispatchEvent(new PopStateEvent('popstate'))` })
 
@@ -56,8 +58,9 @@ const states = (monitor) => [
   { name: 'monitors-first-run', url: '/help', steps: [...reset, hook('empty=1'), { wait: 150 }, ...go('/monitors'), ...reset] },
   { name: 'monitors-error', url: '/help', steps: [...reset, hook('fail=list&status=503&count=4'), { wait: 150 }, ...go('/monitors'), { wait: 2500 }, ...reset] },
   { name: 'monitors-loading', url: '/help', steps: [...reset, answer('/api/v1/monitors?filter=', NEVER), ...go('/monitors')] },
-  { name: 'monitor', url: `/monitors?id=${monitor}`, steps: [...reset, { eval: 'location.reload()' }, { wait: 2000 }] },
-  { name: 'monitor-loading', url: `/monitors?id=${monitor}`, steps: [...reset, hook('delay=20000&route=get&count=1'), { wait: 150 }, { eval: 'location.reload()' }, { wait: 1800 }, ...reset] },
+  // Opened by address without a reload, so that a coarse pointer (touch emulation, which a reload drops) stays coarse.
+  { name: 'monitor', url: '/help', steps: [settle, ...reset, byAddress(`/monitors?id=${monitor}`), { wait: 2000 }] },
+  { name: 'monitor-loading', url: '/help', steps: [settle, ...reset, hook('delay=20000&route=get&count=1'), { wait: 150 }, byAddress(`/monitors?id=${monitor}`), { wait: 1800 }, ...reset] },
   { name: 'monitor-missing', url: '/monitors?id=mon_0000000000000000', steps: [settle] },
   { name: 'settings', url: '/settings', steps: [settle] },
   { name: 'help', url: '/help', steps: [settle] },
@@ -68,8 +71,8 @@ const states = (monitor) => [
 const composed = (monitor) => [
   ['full-explore', explore(lib.Q_RATE), [settle], { 1500: 1300, 400: 2000 }],
   ['full-dashboard', '/dashboards?id=services_overview', [{ wait: 2500 }], { 1500: 2200, 400: 3600 }],
-  ['full-monitor', `/monitors?id=${monitor}`, [...reset, { eval: 'location.reload()' }, { wait: 2000 }], { 1500: 1500, 400: 2600 }],
-  ['dialog-command-palette', '/monitors', [...reset, { eval: 'location.reload()' }, { wait: 1500 }, { key: 'Control+k' }, { wait: 400 }], { 1500: 900, 400: 1000 }],
+  ['full-monitor', '/help', states(monitor).find((s) => s.name === 'monitor').steps, { 1500: 1500, 400: 2600 }],
+  ['dialog-command-palette', '/help', [settle, ...reset, ...go('/monitors'), { wait: 300 }, { key: 'Control+k' }, { wait: 400 }], { 1500: 900, 400: 1000 }],
   ['empty-monitors', '/help', states(monitor).find((s) => s.name === 'monitors-empty').steps, { 1500: 900, 400: 1000 }],
   ['empty-dashboards', '/dashboards?q=zzz-nothing', [settle], { 1500: 900, 400: 1000 }],
   ['first-run-monitors', '/help', states(monitor).find((s) => s.name === 'monitors-first-run').steps, { 1500: 900, 400: 1000 }],
@@ -80,7 +83,7 @@ const composed = (monitor) => [
   ['loading-dashboards', '/help', states(monitor).find((s) => s.name === 'dashboards-loading').steps, { 1500: 900, 400: 1000 }],
   ['full-monitors', '/help', states(monitor).find((s) => s.name === 'monitors').steps, { 1500: 1300, 400: 2000 }],
   ['full-dashboards', '/dashboards', [settle], { 1500: 900, 400: 1400 }],
-  ['loading-monitor', `/monitors?id=${monitor}`, states(monitor).find((s) => s.name === 'monitor-loading').steps, { 1500: 900, 400: 1000 }],
+  ['loading-monitor', '/help', states(monitor).find((s) => s.name === 'monitor-loading').steps, { 1500: 900, 400: 1000 }],
   ['loading-dashboard', '/help', states(monitor).find((s) => s.name === 'dashboard-loading').steps, { 1500: 900, 400: 1000 }],
   ['long-table-36', explore(lib.Q_MANY, '&view=table'), [{ wait: 1500 }], { 1500: 1800, 400: 2600 }],
   ['sign-in', '/explore', [settle], { 1500: 900, 400: 1000 }, true],
@@ -150,6 +153,8 @@ async function main() {
           if (only.length && !only.includes(s.name)) continue
           const origin = `http://127.0.0.1:${s.keyed ? port + 4 : port}`
           for (const width of [1440, 400]) list.push({ name: `${s.name}-${width}`, url: origin + s.url, width, height: width === 1440 ? 900 : 1000, scale: 1, steps: s.steps })
+          // 360 and 320 px with a finger for the views the second review measured there (N2, N5): the lists, a monitor, a dashboard, Help.
+          if (NARROW.test(s.name)) for (const width of [360, 320]) list.push({ name: `${s.name}-${width}-coarse`, url: origin + s.url, width, height: 1000, scale: 1, coarse: true, steps: s.steps })
         }
         scenario(label, path.join(work, `scenario-${label}.json`), own(label), list)
         if (label === 'after' && !only.length) {
@@ -158,6 +163,7 @@ async function main() {
             const origin = `http://127.0.0.1:${keyed ? port + 4 : port}`
             set.push({ name: `${name}-1500`, url: origin + url, width: 1500, height: heights[1500], scale: 1, steps })
             set.push({ name: `${name}-400-coarse`, url: origin + url, width: 400, height: heights[400], scale: 1, coarse: true, measure: true, steps })
+            set.push({ name: `${name}-360-coarse`, url: origin + url, width: 360, height: heights[400], scale: 1, coarse: true, measure: true, steps })
           }
           const out = path.join(review, 'compose')
           if (fs.existsSync(out)) for (const f of fs.readdirSync(out)) if (f.endsWith('.png')) fs.rmSync(path.join(out, f))
