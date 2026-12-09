@@ -37,6 +37,16 @@ function MockBanner() {
   )
 }
 
+/** Public read mode (D93): the tenant's data, shown to a tab without a key, read-only. Quiet: a note, not a warning. */
+function PublicBanner({ notice }: { notice: string }) {
+  return (
+    <div role="note" data-testid="public-banner" className="vz-banner">
+      <span className="vz-mark" data-state="info" />
+      <p>{notice}</p>
+    </div>
+  )
+}
+
 /** A page that shows a tenant's data: the sign-in form until the API has said who the key is. */
 export function RequireKey({ children }: { children: ReactNode }) {
   const { session } = useSession()
@@ -65,7 +75,7 @@ export function AppShell() {
   // The page the outlet is showing (the match it renders, which follows the address a moment later): a page that stopped is left behind with it.
   const page = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.id ?? '' })
   const { setPref } = useTheme()
-  const { session, signOut } = useSession()
+  const { session, signOut, publicSession } = useSession()
   const { setPaletteOpen } = useCommandsControl()
   const info = useBackendInfo()
 
@@ -103,7 +113,9 @@ export function AppShell() {
       { id: 'theme-light', group: 'Settings', title: 'Use the light theme', run: () => setPref('light') },
       { id: 'theme-dark', group: 'Settings', title: 'Use the dark theme', run: () => setPref('dark') },
       { id: 'theme-system', group: 'Settings', title: 'Follow the system theme', run: () => setPref('system') },
-      ...(signedIn && session.unchecked !== 'no-control' ? [{ id: 'sign-out', group: 'Settings' as const, title: 'Sign out', keywords: 'api key forget', run: () => signOut('left') }] : []),
+      ...(signedIn && session.unchecked !== 'no-control'
+        ? [publicSession ? { id: 'sign-in', group: 'Settings' as const, title: 'Sign in with a key', keywords: 'api key public demo', run: () => signOut('sign-in') } : { id: 'sign-out', group: 'Settings' as const, title: 'Sign out', keywords: 'api key forget', run: () => signOut('left') }]
+        : []),
     ],
     signedIn ? 'in' : 'out',
   )
@@ -139,9 +151,10 @@ export function AppShell() {
         )}
       </nav>
 
-      {(mock || unreachable) && (
+      {(mock || unreachable || publicSession) && (
         <div className="vz-page app-notices">
           {mock && <MockBanner />}
+          {publicSession && <PublicBanner notice={publicSession.notice} />}
           {unreachable && (
             <div role="alert" className="vz-banner" data-testid="offline-banner">
               <span className="vz-mark" data-state="critical" />

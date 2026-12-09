@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PromApiError, PromClient } from '../api/client'
 import { createMockApi } from '../../mock/handler'
-import { keyPrefix, sessionAfter, signInResult, type WhoamiOutcome } from './session'
+import { keyPrefix, publicView, sessionAfter, signInResult, type WhoamiOutcome } from './session'
 
 const identity = (scopes: string[]) => ({ identity: { tenant: 'acme', subject: 'key:1', kind: 'key', name: 'on-call', scopes } })
 const answered = (status: number, message = `HTTP ${status}`): WhoamiOutcome => ({ status, message })
@@ -105,5 +105,20 @@ describe('whoami through the client, against the mock (control\'s route)', () =>
     expect(e).toMatchObject({ errorType: 'parse', status: 200 })
     const g = vi.fn(async () => new Response(JSON.stringify({ status: 'success', data: {} }), { status: 200 }))
     expect(await new PromClient({ fetch: g as unknown as typeof fetch }).whoami().catch((x) => x)).toMatchObject({ errorType: 'parse' })
+  })
+})
+
+describe('the public demo (D93)', () => {
+  const mode = { readOnly: true as const, tenant: 'demo', expiresAt: '2026-12-16T00:00:00.000Z', notice: 'Public demo · read only · data is synthetic' }
+  const reader = { tenant: 'demo', subject: 'key:r', kind: 'key', name: 'demo reader', scopes: ['read', 'dashboards:read', 'monitors:read'] }
+  it('a tab without a key that the API let in is in the public demo', () => {
+    expect(publicView(false, { status: 'in', identity: reader }, mode)).toEqual(mode)
+  })
+  it('a tab with a key of its own never is, nor one the API did not let in, nor one on a deployment not in the mode', () => {
+    expect(publicView(true, { status: 'in', identity: reader }, mode)).toBeNull()
+    expect(publicView(false, { status: 'out', reason: 'none' }, mode)).toBeNull()
+    expect(publicView(false, { status: 'in', identity: null, unchecked: 'no-answer' }, mode)).toBeNull()
+    expect(publicView(false, { status: 'checking' }, mode)).toBeNull()
+    expect(publicView(false, { status: 'in', identity: reader }, null)).toBeNull()
   })
 })

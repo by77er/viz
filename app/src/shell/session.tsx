@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
+import { fetchPublicSession, type PublicSession } from '../api/public'
 import type { Identity } from '../api/types'
 
 /**
@@ -11,6 +12,8 @@ import type { Identity } from '../api/types'
  *   URL, a query key or a log line, and it is sent only as an `Authorization` header to the
  *   API the page was served with.
  * - The page shows data only once the API has said who the key is, or cannot be asked.
+ * - A deployment in public read mode (D93, `../api/public.ts`) answers a tab without a key as
+ *   its public tenant: the tab is then in, holds no key, and `publicSession` says so.
  */
 
 /** Where the key is kept: `sessionStorage`, this tab only. */
@@ -49,6 +52,8 @@ export type SignedOutReason =
   | 'left'
   /** No key in this tab, and the API could not be asked whether one is needed. */
   | 'no-answer'
+  /** A tab in the public demo (D93) asked for the form, to sign in with a key of its own. */
+  | 'sign-in'
 
 /** What asking `whoami` came to: the identity, or the HTTP status (0 when nothing answered). */
 export type WhoamiOutcome = { identity: Identity } | { status: number; message: string }
@@ -91,6 +96,15 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
   }
   if (status === 404) return { ok: false, where: 'notice', message: 'This API has no sign-in (HTTP 404 from /api/v1/control/whoami), so the key could not be checked.' }
   return { ok: false, where: 'notice', message: status === 0 ? `The key could not be checked: ${message}. Nothing was stored.` : `The key could not be checked: the API answered HTTP ${status}. Nothing was stored.` }
+}
+
+/**
+ * The public session a tab is in (D93), or null. Only a tab with no key of its own that the API
+ * let in with an identity is; a tab with a key, or one the API did not let in, is not, whatever the
+ * deployment says. Pure.
+ */
+export function publicView(hasKey: boolean, session: Session, mode: PublicSession | null): PublicSession | null {
+  return !hasKey && session.status === 'in' && session.identity !== null ? mode : null
 }
 
 /** A key as it is shown after sign-in: its public part, `viz_<keyId>`, never the secret. */
@@ -163,10 +177,15 @@ interface SessionContextValue {
   keyLabel: string
   /** Checks a key with the API and, if it can read, keeps it for this tab. */
   signIn: (key: string) => Promise<SignInResult>
-  /** Forgets the key. `refused`: a query was answered 401 with it. */
-  signOut: (reason?: 'left' | 'refused') => void
+  /** Forgets the key. `refused`: a query was answered 401 with it; `sign-in`: the public demo's way to the form (D93). */
+  signOut: (reason?: 'left' | 'refused' | 'sign-in') => void
   /** Asks again who the key is (after the API did not answer). */
   recheck: () => void
+  /**
+   * The deployment's public read mode (D93), when this tab is in it: signed in without a key,
+   * read-only. Null with a key of the tab's own, and on every deployment not in the mode.
+   */
+  publicSession: PublicSession | null
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null)
@@ -182,6 +201,8 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   const client = useMemo(() => new PromClient({ baseUrl: BASE_URL, token: key }), [key])
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
+  // Asked only by a tab without a key, beside whoami (D93).
+  const [publicMode, setPublicMode] = useState<PublicSession | null>(null)
 
   // On start, and again when asked: who is this tab's key? (Without a key the answer says
   // whether the API needs one: the development mock does not.)
@@ -192,7 +213,8 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
     checked.current = checkId
     const first = new PromClient({ baseUrl: BASE_URL, token: readKey() })
     const hasKey = readKey() !== ''
-    void ask(first).then((outcome) => {
+    void Promise.all([ask(first), hasKey ? null : fetchPublicSession(BASE_URL)]).then(([outcome, pub]) => {
+      setPublicMode(pub)
       const next = sessionAfter(hasKey, outcome)
       if (next.status === 'out' && hasKey) {
         writeKey('')
@@ -222,7 +244,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
     return result
   }, [])
 
-  const signOut = useCallback((reason: 'left' | 'refused' = 'left') => {
+  const signOut = useCallback((reason: 'left' | 'refused' | 'sign-in' = 'left') => {
     writeKey('')
     writeIdentity(null)
     setKey('')
@@ -238,8 +260,18 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   }, [])
 
   const value = useMemo<SessionContextValue>(
-    () => ({ session, client, connectionId: `${BASE_URL}#${version}`, hasKey: key !== '', keyLabel: key ? keyPrefix(key) : '', signIn, signOut, recheck }),
-    [session, client, version, key, signIn, signOut, recheck],
+    () => ({
+      session,
+      client,
+      connectionId: `${BASE_URL}#${version}`,
+      hasKey: key !== '',
+      keyLabel: key ? keyPrefix(key) : '',
+      signIn,
+      signOut,
+      recheck,
+      publicSession: publicView(key !== '', session, publicMode),
+    }),
+    [session, client, version, key, signIn, signOut, recheck, publicMode],
   )
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

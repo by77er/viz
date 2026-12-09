@@ -15,6 +15,10 @@ const WORDS: Record<SignedOutReason, { title: string; text: string }> = {
     title: 'Signed out',
     text: 'The key is gone from this tab. Paste a key to sign in again.',
   },
+  'sign-in': {
+    title: 'Sign in with a key',
+    text: 'Paste a key of this tenant to use it instead of the public demo. Reload the page to go back to the demo without one.',
+  },
   'no-answer': {
     title: 'The API did not answer',
     text: 'Whether this page needs an API key could not be asked. Paste a key and sign in, which asks again.',

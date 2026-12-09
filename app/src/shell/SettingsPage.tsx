@@ -38,7 +38,7 @@ const THEMES: [ThemePref, string][] = [
 
 /** What this browser holds for viz: the key it is signed in with, and the theme; and, for a key with the admin scope, the tenant's keys (their dialogs are the page's only ones). */
 export function SettingsPage() {
-  const { session, keyLabel, signOut } = useSession()
+  const { session, keyLabel, signOut, publicSession } = useSession()
   const { pref, setPref } = useTheme()
   const info = useBackendInfo()
   const keysNow = useAfterFirstPaint()
@@ -58,7 +58,29 @@ export function SettingsPage() {
           <h2 className="vz-section-title" id="set-key">
             This tab&apos;s key
           </h2>
-          {session.status === 'in' && identity ? (
+          {session.status === 'in' && identity && publicSession ? (
+            <>
+              <dl className="vz-kv">
+                <dt>Tenant</dt>
+                <dd className="vz-num">{identity.tenant}</dd>
+                <dt>Key</dt>
+                <dd>none: this is the public demo, read only</dd>
+                <dt>Scopes</dt>
+                <dd className="vz-num">{identity.scopes.length ? identity.scopes.join(', ') : 'none'}</dd>
+                <dt>Until</dt>
+                <dd>
+                  <time className="vz-qty" dateTime={publicSession.expiresAt}>
+                    {publicSession.expiresAt.slice(0, 16).replace('T', ' ')} UTC
+                  </time>
+                </dd>
+              </dl>
+              <div className="vz-controls">
+                <button className="vz-button" onClick={() => signOut('sign-in')} data-testid="sign-in-public">
+                  Sign in with a key
+                </button>
+              </div>
+            </>
+          ) : session.status === 'in' && identity ? (
             <>
               <dl className="vz-kv">
                 <dt>Tenant</dt>
