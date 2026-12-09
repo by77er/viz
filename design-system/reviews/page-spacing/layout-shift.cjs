@@ -1,6 +1,7 @@
 /* Layout shift of the loads this change moves (the Monitors and Dashboards lists, a monitor and a dashboard opened by address; the second
  * pair added for the review, m1/m2), before and after, alternating run by run, each answer held 600 ms (past the 400 ms after which the
- * waiting line shows), desktop (1440 x 900, mouse) and phone (400 x 800, touch), CPU 4x, every layout-shift entry counted.
+ * waiting line shows), desktop (1440 x 900, mouse), phone (400 x 800, touch) and a narrow phone (320 x 800, touch; added for the second review, where a
+ * monitor's head grows 98 px), CPU 4x, every layout-shift entry counted.
  *   node design-system/reviews/page-spacing/layout-shift.cjs <before app> <after app> <runs> <out.json> */
 const os = require('node:os')
 const fs = require('node:fs')
@@ -14,7 +15,7 @@ const hook = (q) => fetch(`${MOCK}/__mock/monitors?${q}`)
 const held = (ms) => async (r) => { await new Promise((ok) => setTimeout(ok, ms)); await r.continue().catch(() => {}) }
 
 async function one(browser, origin, layout, address, ready, delayGet, route) {
-  const ctx = await browser.newContext(layout === 'phone' ? { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } })
+  const ctx = await browser.newContext(layout !== 'desktop' ? { viewport: { width: layout === 'phone320' ? 320 : 400, height: 800 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } })
   await ctx.addInitScript(() => { window.__s = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__s.push({ v: e.value, input: e.hadRecentInput }) }).observe({ type: 'layout-shift', buffered: true }) })
   const page = await ctx.newPage()
   const cdp = await ctx.newCDPSession(page)
@@ -37,7 +38,7 @@ async function main() {
   const rows = []
   try {
     const monitor = (await (await fetch(`${MOCK}/api/v1/monitors?filter=all`)).json()).monitors[0].id
-    for (const layout of ['desktop', 'phone']) for (let i = 0; i < RUNS; i++) for (const [build, port] of [['before', PORT], ['after', PORT + 1]]) {
+    for (const layout of ['desktop', 'phone', 'phone320']) for (let i = 0; i < RUNS; i++) for (const [build, port] of [['before', PORT], ['after', PORT + 1]]) {
       const origin = `http://127.0.0.1:${port}`
       const load = os.loadavg()[0]
       const list = await one(browser, origin, layout, '/monitors', '[data-testid=monitor-row]', false)
@@ -53,7 +54,7 @@ async function main() {
   }
   const q = (xs, p) => { const a = [...xs].sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.ceil(p * a.length) - 1)] }
   const summary = []
-  for (const layout of ['desktop', 'phone']) for (const what of ['list', 'monitor', 'dashboards', 'dashboard']) for (const build of ['before', 'after']) {
+  for (const layout of ['desktop', 'phone', 'phone320']) for (const what of ['list', 'monitor', 'dashboards', 'dashboard']) for (const build of ['before', 'after']) {
     const xs = rows.filter((r) => r.layout === layout && r.build === build).map((r) => r[what])
     const loads = rows.filter((r) => r.layout === layout && r.build === build).map((r) => r.load)
     summary.push({ layout, what, build, p75: +q(xs, 0.75).toFixed(4), median: +q(xs, 0.5).toFixed(4), worst: +Math.max(...xs).toFixed(4), loadMedian: +q(loads, 0.5).toFixed(2), loadMax: +Math.max(...loads).toFixed(2) })
