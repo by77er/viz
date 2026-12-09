@@ -4,8 +4,8 @@ The change: the public demo is no longer the live stage in public read mode (D93
 `../public-demo/review-1.md`, not adopted) but a recording of one instant, T = 9 Dec 20:28 UTC
 (D97, `demo/frozen/`). The app learns it from the descriptor's `frozenAt` and then:
 
-- **Says what it is.** The notice reads "A recording of the demo shop as of 9 Dec 20:28 UTC." (the
-  reader's zone; a `vz-banner` with no mark, review n1).
+- **Says what it is.** The notice reads "A recording of the synthetic demo shop as of 9 Dec 20:28
+  UTC." (the reader's zone, the time and zone joined by a no-break space; a `vz-banner` with no mark).
 - **Stands its clock at T.** Every range that ends "now" ends at 20:28. Show later stops there and
   is disabled when the range ends there. A To after T is refused, with the time the recording ends.
   Nothing refreshes: there is no Refresh on a dashboard, and an age reads "as recorded" in place of
@@ -13,19 +13,27 @@ The change: the public demo is no longer the live stage in public read mode (D93
 - **Has no sign-in.** There is no sign-in, sign-out, Keys section, acknowledge or silence row, and
   no "Acknowledged" column (review M1, M2 and M3 no longer arise).
 - **Lands on Shop overview** (review M5).
-- **Says "Not in this recording"** for a request it holds no answer for, with no "Ask again".
+- **Says "Not in this recording"** for a request it holds no answer for, as an empty state with no
+  mark, one sentence and a way back ("See every monitor"), with no "Ask again".
+- **Keeps ranges inside the recording.** The descriptor's `heldFrom` (T − 24 h) is where the metrics
+  begin: no preset is longer than the recording, Show earlier stops there, and a range that reaches
+  before it says so.
 - **Fixes one thing that is not about the demo.** On a monitor page, a detector's threshold sentence
   (robust_z's) is set as text that wraps, not as a `vz-qty` quantity that does not. It made the page
   182 px wider than the screen at 400 px.
 - **Ends.** From 16 Dec 00:00 UTC every address answers 410: "This demo was a recording of the
-  demo shop, and it ended on 16 Dec 2026, 00:00 UTC. Nothing is served here any more."
+  demo shop, and it ended on 16 Dec 2026, 00:00 UTC. Nothing is served here any more." The API
+  answers it as its JSON envelope; every other path as a small HTML page (below, B1).
 
 The app commit is on branch `claude/cloudflare-observability-platform-ibaqya-demo` (see the pull
 request or the report for the hashes). The live URL is in the report.
 
 ## Images
 
-`compare/`: one image per view, state, theme and width, labelled **Before** (left) and **After**
+`compare/` now holds the images for review 2 (below, "Review 2: what changed"); the images review 2
+judged are in commit 7a80ec9 and described in this section.
+
+`compare/` (round 1): one image per view, state, theme and width, labelled **Before** (left) and **After**
 (right). Taken with `tools/shots.mjs` on 2026-12-09, both sides with the page's clock fixed at
 20:28:30 UTC, so every range ends at T on both sides. 68 images: 64 pairs and 4 `ended` images
 that have no before. The composed images are reduced to a 256-colour palette without dithering
@@ -118,4 +126,67 @@ Cloudflare.
 - On the storefront anomaly, "Not evaluated yet" stands beside "Alerts: None: the query is within
   its threshold". That is the ruler's answer at T (demo README, Known risks), shown as recorded.
 
-**Expert review:** not done yet; the reviewer re-reviews from these images and the live URL.
+**Expert review 2:** reject (`review-2.md`): one blocker and two majors. What changed is below.
+
+## Review 2: what changed
+
+### Images
+
+`compare/`: 88 images, one per view, state, theme and width, labelled **Before (review 2)** (left)
+and **After** (right). Taken with `tools/shots.mjs` on 2026-12-09, both sides against the frozen
+Worker under `wrangler dev --local` with the page's clock fixed at 20:28:30 UTC, at 1440 px and at
+400 px with a coarse pointer, in both themes. Reduced to a 256-colour palette as before (42 MB to
+15 MB).
+
+- **Before** is the build review 2 judged (1aff813). For the 68 images of round 1 it is that round's
+  After. For the new states it was rebuilt from 1aff813 in a separate work tree and captured the
+  same way.
+- **After** is this change's build, the one deployed.
+- The Settings images show `http://127.0.0.1:…/api/v1`, the local Worker's address.
+
+New states, added for this review:
+
+| State | Path | Finding |
+|---|---|---|
+| explore-24h | Explore, the last 24 h | M2 (the whole recording, no note) |
+| explore-7d | Explore, the last 7 d (after: the URL still asks for 7 d) | M2 |
+| explore-before | Explore, 9 Nov to 19 Nov, wholly before the recording | M2 |
+| dash-before | Shop overview, 9 Nov to 19 Nov | M2 |
+| dash-limited | Shop overview after 125 queries from the page in a minute, then 6 h | m3 |
+| ended | every path after the expiry (a second instance with `EXPIRES_AT` 1 Dec, so the date reads 1 Dec) | B1 |
+
+The list refusals ("not this view of it") are not imaged: the app's list pages cannot ask for a
+view the recording lacks (it holds every dashboard and monitor on one page), so only a hand-made URL
+reaches them. Their words are tested (`app/src/shell/recording.test.ts`).
+
+### Each finding
+
+| Finding | What was done | Images |
+|---|---|---|
+| **B1** the ended page is 5.3 px plain text | Every non-API path after the expiry answers 410 with a small HTML page: a viewport meta, "This demo has ended" in the system's heading style, the sentence in the body style (15/24 px), Schibsted Grotesk served from the Worker itself after the end (`/ended/sans.woff2`; 404 before it), and the ground and ink colours of both themes by `prefers-color-scheme`. The CSS is generated from `tokens.json` at build time (`demo/frozen/src/ended.ts`), not typed. Its CSP allows only its own inline style and font. The API keeps its JSON 410, and every 410 carries `X-Viz-Error: recording_ended`. | `ended-*` |
+| **M1** a recording's refusal reads as a fault | `RecordingRefusal`: an empty state with no mark, the title "Not in this recording", one sentence in the reader's terms and a way back. A monitor: "This demo recorded five monitors; this link names another." with "See every monitor" (the count from the recorded list). A dashboard: "This recording has three dashboards; this link names another." with "See every dashboard". The lists and a panel have their own sentence. The path, the error type and the HTTP status are no longer shown. | `unrecorded-monitor-*`, `unrecorded-dashboard-*` |
+| **M2** a range outside the recorded 24 h | The descriptor gains `heldFrom` (`contracts/public.ts`). On a recording the 7 d preset is not offered (palette too), Show earlier stops at the start and is disabled there, and the range's help line says "The recording holds 8 Dec 20:28 to 9 Dec 20:28; earlier is empty." when the range reaches before it. A range wholly before it reads "This range is before the recording, which starts 8 Dec 20:28.", in Explore's empty state in place of "Check the metric name…" (with "Show the last 24 h") and in a panel's. Help says where the metrics begin. | `explore-7d-*`, `explore-before-*`, `dash-before-*`, `explore-24h-*` |
+| **m1** "Evaluated 51 s ago" and "(now)" | "Evaluated 51 s before the recording", which does not tick; "at the recording's instant" when it is T. A range's reading says "(the recording's end)" in place of "(now)". | `monitors-*`, every range field |
+| **m2** "No such dashboard" guesses a cause | As M1. | `unrecorded-dashboard-*` |
+| **m3** the rate limit in every panel | Said once, in the dashboard's facts line: the Worker's sentence, then "The 9 panels it refused are asked again in 57 s.", counting down to the `Retry-After` time. At that time each refused panel is asked again, once. Each refused panel says only "Waiting to ask again", with no mark. The Worker's sentence no longer says "Try again in a minute". In Explore a 429 says "Run the query again in 1 min." in place of "The API was busy". | `dash-limited-*` |
+| **m4** whoami asked, and a console 404 | The descriptor is asked first, and whoami is not asked on a recording. On a live deployment this puts one round trip of a small answer before whoami. | — (no request; tested in `recording.test.ts`) |
+| **n1** "UTC." alone on a line at 400 px | The time and zone are joined by a no-break space. | every `*-400-*` |
+| **n2** the banner does not say synthetic | "A recording of the synthetic demo shop as of 9 Dec 20:28 UTC." | every image |
+| **n3** Settings lists Scopes | Not shown on a recording. | `settings-*` |
+
+### Measurements (after)
+
+Measured here with `tools/shots.mjs` against the local Worker.
+
+- **Layout shift on reload of `/`:** 0.0024 at 1440 px and 0 at 400 px, in both themes.
+- **Coarse pointer, 400 px:** no sideways overflow and no hit area under 44 px on any view. The two
+  palette rows below its fold are still reported as "covered", as before.
+- **The rate-limited dashboard at 400 px (light):** 23 hit areas, none under 44 px. Before: 33,
+  five of them under 44 px (each refused panel had its own "Run this panel again").
+- **The ended page:** text at 15 px (body) and the heading's size; it fits 400 px with no sideways
+  scroll.
+- **Tokens and contrast:** `node design-system/tools/check.mjs` on the changed app and Worker
+  files (the generated ended page's source included): 0 literal values in 22 files, and 759 of 759
+  contrast and structure checks pass.
+
+**Expert review 3:** not done yet.
