@@ -1,7 +1,7 @@
 declare namespace Cloudflare {
   interface GlobalProps {
     mainModule: typeof import('./worker')
-    durableNamespaces: 'Tenant'
+    durableNamespaces: 'Tenant' | 'PublicBudget'
   }
   interface Env {
     INGEST: Fetcher
@@ -17,6 +17,10 @@ declare namespace Cloudflare {
     PUBLIC_URL?: string
     VIZ_HOST_ALIASES?: string
     VIZ_APP?: string
+    PUBLIC_BUDGET: DurableObjectNamespace<import('../src/public').PublicBudget>
+    PUBLIC_RATE: { limit(o: { key: string }): Promise<{ success: boolean }> }
+    VIZ_PUBLIC_READ?: string
+    VIZ_PUBLIC_READ_KEY?: string
   }
 }
 

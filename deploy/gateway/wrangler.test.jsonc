@@ -4,8 +4,20 @@
   "name": "viz-gateway-test",
   "main": "test/worker.ts",
   "compatibility_date": "2026-10-01",
-  "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "Tenant" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  // PUBLIC_BUDGET and PUBLIC_RATE: public read mode (D93, src/public.ts), as configure.mjs adds
+  // them to a stage with --public-read. The mode stays off here: VIZ_PUBLIC_READ and its key are
+  // not set, and test/public.test.ts sets them per request.
+  "durable_objects": {
+    "bindings": [
+      { "name": "TENANT", "class_name": "Tenant" },
+      { "name": "PUBLIC_BUDGET", "class_name": "PublicBudget" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+    { "tag": "public-read-v1", "new_sqlite_classes": ["PublicBudget"] }
+  ],
+  "ratelimits": [{ "name": "PUBLIC_RATE", "namespace_id": "9201", "simple": { "limit": 3, "period": 60 } }],
   "kv_namespaces": [{ "binding": "CONFIG", "id": "viz-gateway-test-config" }],
   "services": [
     { "binding": "INGEST", "service": "viz-gateway-test", "entrypoint": "FakeIngest" },

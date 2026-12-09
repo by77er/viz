@@ -58,8 +58,11 @@
  */
 
 import API_ROOTS from './api-roots.json'
+import { activeMode, clientIp, eligible, sessionOf, takeToken, withKey, type PublicEnv } from './public'
 
-export interface Env {
+export { PublicBudget } from './public'
+
+export interface Env extends PublicEnv {
   INGEST: Fetcher
   QUERY: Fetcher
   CONTROL: Fetcher
@@ -92,7 +95,7 @@ export interface Env {
 }
 
 export type Backend = 'ingest' | 'query' | 'control' | 'ruler' | 'mcp'
-export type Route = Backend | 'health' | 'bootstrap'
+export type Route = Backend | 'health' | 'bootstrap' | 'public'
 
 /** The web app as VIZ_APP describes it. */
 export interface App {
@@ -162,6 +165,7 @@ export function routeOf(path: string): Route | null {
   if (!underApiRoot(path)) return null
   if (path === '/healthz') return 'health'
   if (path === '/api/v1/bootstrap') return 'bootstrap'
+  if (path === '/api/v1/public') return 'public'
   if (INGEST_PATHS.has(path) || SIGNAL_INGEST_PATHS.has(path)) return 'ingest'
   if (QUERY_PATHS.has(path) || QUERY_PREFIXES.some((p) => path.startsWith(p))) return 'query'
   if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS.some((p) => p.test(path))) return 'query'
@@ -504,7 +508,34 @@ export async function handle(req: Request, env: Env, now = Date.now()): Promise<
   if (route === null) return appDocument(req, env, path) ?? notFound()
   if (route === 'health') return health(req, env)
   if (route === 'bootstrap') return bootstrap(req, env, now)
+  if (route === 'public') return publicSession(req, env, now)
+  // Public read mode (D93): an anonymous read on the allowlist is sent with the public key; any
+  // other request, and every request while the mode is off, goes on exactly as it came.
+  const mode = activeMode(env, now)
+  if (mode !== null && eligible(req, path)) {
+    const ip = await env.PUBLIC_RATE!.limit({ key: clientIp(req) }).catch(() => ({ success: false }))
+    if (!ip.success) return json(429, { status: 'error', errorType: 'rate_limited', error: 'too many requests from this address to the public demo; retry in a minute' }, 'public', { 'Retry-After': '60' })
+    if (!(await takeToken(env, mode, now))) {
+      const wait = Math.max(1, Math.ceil((60_000 - (now % 60_000)) / 1000))
+      return json(429, { status: 'error', errorType: 'rate_limited', error: 'the public demo has answered all it may this minute; retry shortly' }, 'public', { 'Retry-After': String(wait) })
+    }
+    const res = await forward(withKey(req, mode.key), env, route)
+    res.headers.set('x-viz-public', 'read')
+    return res
+  }
   return forward(req, env, route)
+}
+
+/**
+ * GET /api/v1/public (contracts/public.ts): while the mode is on, what the web app needs to open
+ * without a sign-in; otherwise the ordinary 404, whatever the method, so the path says nothing.
+ */
+function publicSession(req: Request, env: Env, now: number): Response {
+  const mode = activeMode(env, now)
+  if (mode === null) return notFound()
+  if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'public', { Allow: 'GET, HEAD' })
+  const res = json(200, sessionOf(mode), 'public')
+  return req.method === 'HEAD' ? new Response(null, res) : res
 }
 
 export default {

@@ -9,6 +9,7 @@ import control from '../../../control/src/index'
 
 export { default } from '../src/index'
 export { Tenant } from '../../../control/src/tenant'
+export { PublicBudget } from '../src/public'
 
 /** What a fake backend saw, echoed in its response so a test can compare it with what was sent. */
 async function echo(name: string, req: Request): Promise<Response> {

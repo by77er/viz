@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Mutation check for the gateway (AGENTS.md, "Tests must have teeth"): each mutant is one text
-// replacement in gateway/src/index.ts; the gateway's tests must fail with it. The source is
-// restored after every mutant, also on failure.
+// replacement in gateway/src/index.ts (or the file its fourth field names, under gateway/src/); the
+// gateway's tests must fail with it. The source is restored after every mutant, also on failure.
+// Each run gets a module cache of its own (AGENTS.md, "Shared machine").
 //
 //   node gateway/scripts/mutants.mjs [name substring]       (from deploy/)
 import { execFileSync } from 'node:child_process'
@@ -10,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEPLOY_DIR } from '../../lib/common.mjs'
 
-const SRC = join(DEPLOY_DIR, 'gateway', 'src', 'index.ts')
+const SRC_DIR = join(DEPLOY_DIR, 'gateway', 'src')
 const MUTANTS = [
   ['bootstrap accepts any token', 'if (token === null || !match) return json(401', 'if (false) return json(401'],
   ['bootstrap ignores the expiry', 'if (now >= secret.expiresAt) return', 'if (false) return'],
@@ -81,6 +82,30 @@ const MUTANTS = [
   ['app: a weakened entity tag (a compressing proxy) is not recognised', "    return tag === '*' || tag === etag || tag === `W/${etag}`", "    return tag === '*' || tag === etag"],
   ['app: the document carries no entity tag', "  headers.set('ETag', app.etag)\n", ''],
   ['app: documents answer without x-viz-route', "  headers.set('x-viz-route', 'app')\n", ''],
+  // D93: public read mode (src/public.ts and its use in src/index.ts)
+  ['D93: a request with its own Authorization is given the public key', "  if (req.headers.has('Authorization')) return false\n", '', 'public.ts'],
+  ['D93: a POST that is not a form gets the key', "    if (type !== 'application/x-www-form-urlencoded') return false", '    if (false) return false', 'public.ts'],
+  ['D93: the reserved names under /monitors/ (backtest, notifier, …) get the key', '    if (c.monitor && (PUBLIC_MONITOR_RESERVED', '    if (false && (PUBLIC_MONITOR_RESERVED', 'public.ts'],
+  ['D93: the method of an allowlisted path is not compared (a PUT or DELETE gets the key)', '    if (c.method !== method || !c.re.test(path)) return false', '    if (!c.re.test(path)) return false', 'public.ts'],
+  ['D93: an allowlisted path matches as a prefix', "join('[^/]+')}$`)", "join('[^/]+')}`)", 'public.ts'],
+  ['D93: a {} segment of an allowlisted path matches across slashes', "join('[^/]+')}$`)", "join('.+')}$`)", 'public.ts'],
+  ['D93: the expiry is ignored', '  if (!cfg || now >= cfg.expiresAt) return null', '  if (!cfg) return null', 'public.ts'],
+  ['D93: a key secret of any shape is used', '  if (!key || !KEY_SHAPE.test(key)) return null', '  if (!key) return null', 'public.ts'],
+  ['D93: the mode is on without its limiter and budget bound', '  if (!env.PUBLIC_RATE || !env.PUBLIC_BUDGET) return null\n', '', 'public.ts'],
+  ['D93: a budget above the ceiling is accepted', ' || perMinute < 1 || perMinute > MAX_PER_MINUTE) return null', ' || perMinute < 1) return null', 'public.ts'],
+  ['D93: a lease outlives its minute', '  if (held.minute === minute && held.tokens > 0) {', '  if (held.tokens > 0) {', 'public.ts'],
+  ['D93: a budget object that cannot be asked lets the request through', "String(e))\n    return false", "String(e))\n    return true", 'public.ts'],
+  ['D93: the budget grants what is asked, whatever was granted before', '      const give = Math.max(0, Math.min(want, perMinute - used, total - spent))', '      const give = want', 'public.ts'],
+  ['D93: the lifetime total is not enforced', '      const give = Math.max(0, Math.min(want, perMinute - used, total - spent))', '      const give = Math.max(0, Math.min(want, perMinute - used))', 'public.ts'],
+  ['D93: the lifetime total is not kept (only the minute)', "        sql.exec('INSERT INTO spent", "        if (false) sql.exec('INSERT INTO spent", 'public.ts'],
+  ['D93: the budget is kept in memory only (a grant is not written)', "        sql.exec('INSERT INTO granted", "        if (false) sql.exec('INSERT INTO granted", 'public.ts'],
+  ['D93: the session document carries the key', '  return { readOnly: true, tenant: mode.tenant, expiresAt: new Date(mode.expiresAt).toISOString(), notice: NOTICE }', '  return { readOnly: true, tenant: mode.tenant, expiresAt: new Date(mode.expiresAt).toISOString(), notice: NOTICE, key: (mode as { key?: string }).key } as PublicSession', 'public.ts'],
+  ['D93: the per-IP limit is not enforced', '    if (!ip.success) return json(429', '    if (false) return json(429'],
+  ['D93: a limiter that fails lets the request through', '.catch(() => ({ success: false }))', '.catch(() => ({ success: true }))'],
+  ['D93: the budget is not enforced', '    if (!(await takeToken(env, mode, now))) {', '    if (false) {'],
+  ['D93: the limiter counts per path, not per client', '.limit({ key: clientIp(req) })', '.limit({ key: path })'],
+  ['D93: /api/v1/public answers while the mode is off', '  if (mode === null) return notFound()\n  if (req.method', '  if (mode === null) return json(200, { readOnly: true }, \'public\')\n  if (req.method'],
+  ['D93: answers given the key are not marked', "    res.headers.set('x-viz-public', 'read')\n", ''],
 ]
 
 // It edits gateway/src/index.ts in place: run it in a copy outside any git work tree
@@ -95,19 +120,23 @@ try {
   // Not a work tree (or no git): a copy. Go on.
 }
 
-const original = readFileSync(SRC, 'utf8')
+const originals = new Map()
 const results = []
 try {
-  for (const [name, from, to] of MUTANTS) {
+  for (const [name, from, to, file = 'index.ts'] of MUTANTS) {
     if (process.argv[2] && !name.includes(process.argv[2])) continue
-    if (!original.includes(from)) throw new Error(`mutant "${name}": text not found in the source`)
-    writeFileSync(SRC, original.replace(from, to))
+    const SRC = join(SRC_DIR, file)
+    if (!originals.has(SRC)) originals.set(SRC, readFileSync(SRC, 'utf8'))
+    const original = originals.get(SRC)
+    if (!original.includes(from)) throw new Error(`mutant "${name}": text not found in ${file}`)
+    // A function, so that `$` in a mutant's text is not read as a replacement pattern ("$`" is).
+    writeFileSync(SRC, original.replace(from, () => to))
     let killed = false
     let failed = ''
     const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
     const out = join(dir, 'report.json')
     try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`, '--fsModuleCachePath', join(dir, 'cache')], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
     } catch {
       // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
       // report gave no result: reported as such and counted as not killed (rerun it).
@@ -121,12 +150,13 @@ try {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
+      writeFileSync(SRC, original)
     }
     results.push({ name, killed, failed })
     console.log(`${killed ? 'killed  ' : 'SURVIVED'} ${name}${failed ? ` — ${failed}` : ''}`)
   }
 } finally {
-  writeFileSync(SRC, original)
+  for (const [src, text] of originals) writeFileSync(src, text)
 }
 const survived = results.filter((r) => !r.killed)
 console.log(`${results.length - survived.length} of ${results.length} killed`)
