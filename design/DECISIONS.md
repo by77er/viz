@@ -6228,3 +6228,96 @@ returns (the floors keep every Worker that reads it; a rollback below them is re
 is rewritten); production's span rate approaches a third of the measured ceiling (then `spread` 4
 for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
 cut by time, or split execution).
+
+## D93. Public read mode: on a stage only, the gateway lends an anonymous read the Authorization of one read-only key, on an explicit allowlist, behind a per-client limit and a deployment budget with a lifetime total
+
+(Written 2026-12-09 for the `demo` stage, `demo/README.md`. The owner asked for the demo to be
+readable by anyone with its address, without a key.)
+
+**Decision.** A deployment may run in *public read mode*, off by default:
+
+- **Where it is decided.** In the gateway only (`deploy/gateway/src/public.ts`). For a request with
+  **no Authorization header** whose method and path are on `PUBLIC_READ_ROUTES`
+  (`contracts/public.ts`: the Prometheus, Tempo and Loki read paths, control's `whoami` and
+  dashboard reads, the ruler's rule, alert and monitor reads; POST only where the read API takes a
+  form body), the gateway adds the Authorization of one read-only key (the Worker secret
+  `VIZ_PUBLIC_READ_KEY`) and hands the request on. Every backend authenticates it as it would any
+  key; the tenant is that key's. Nothing else changes: a request that brings its own Authorization
+  is passed on untouched, and an anonymous request to anything off the list (ingest, `/mcp`,
+  `/api/v1/agent`, `/oauth/*`, `/.well-known/*`, bootstrap, `/api/v1/plan`, control's keys,
+  settings, audit and every write, the ruler's notifier, silences, detectors, backtests and every
+  write) gets what it got before: 401 from its backend, or the 404.
+- **The key** holds `read`, `dashboards:read` and `monitors:read` only (`PUBLIC_READ_SCOPES`). The
+  gateway cannot check a key's scopes; the operator makes the key with exactly those and checks them
+  with `whoami` on Cloudflare (`demo/README.md`).
+- **Only a stage, only until it expires.** `deploy/configure.mjs --public-read <tenant>` sets the var
+  `VIZ_PUBLIC_READ` (`{ tenant, expiresAt, perMinute, total }`) for a stage with `--expires` only;
+  production is refused there, by `deploy.sh`, and by `release.mjs` (a production config carrying
+  the var, the budget class or the limiter, or a stage config carrying them without its manifest
+  saying so, is refused; the release record says `publicRead`). The mode is on only while all of
+  these hold: the var parses and its `expiresAt` is ahead, the secret has the shape of a viz key, and
+  the limiter and the budget are bound. Deleting the secret is the kill switch: the next request
+  is served without it.
+- **Cost bounds**, in the order a request meets them: the allowlist; `PUBLIC_RATE`, a Workers Rate
+  Limiting binding keyed by `CF-Connecting-IP` (per Cloudflare location, so a client spread over
+  locations gets more); then `PUBLIC_BUDGET`, one Durable Object for the deployment that grants at
+  most `perMinute` injected requests a minute and at most `total` over the mode's life, handed to
+  isolates in leases of 5. A refusal is 429 with `Retry-After`, and nothing reaches a backend.
+  Either failing (the limiter or the object throwing) refuses: fail closed. `total` is what bounds
+  the money: the most the mode can cost is `total` times the most one allowlisted read can cost,
+  which the query engine's own limits cap (`demo/README.md`, "Public read mode: cost").
+- **The app** asks `GET /api/v1/public` (no credential; 404 when the mode is off). In the mode it
+  opens on the tenant's data without the sign-in form, shows a quiet note ("Public demo · read only ·
+  data is synthetic"), and offers no write: the scope checks it already makes hide them (managing keys
+  needs `admin`, acknowledging and silencing a monitor `monitors:ack`; the app creates no dashboard or
+  monitor). Settings says there is no key and until when; "Sign in with a key" stays available.
+
+**Alternatives.**
+
+1. *The key in a share link* (`…/#key=viz_…`, read by the app). No gateway change, but the key is
+   then a bearer secret in every copy of the link, browser history, screenshots and chat logs; it
+   works on every path its scopes allow (MCP and the agent API included, not only what the app
+   reads); and there is no per-client limit or deployment budget other than the tenant's quotas, so
+   the cost of a leaked link is not bounded. Revoking it breaks every copy at once.
+2. *An anonymous identity in control* (a tenant setting "readable without a key", resolved by each
+   backend). The right shape for a production feature, but it changes the authentication of every
+   backend and control's key model and contracts, so it is a production code path in every Worker
+   with its own review, for a stage that lives a week.
+3. *A static snapshot* (pre-rendered pages). Bounded cost and nothing to secure, but not live: the
+   monitors would not fire and resolve as people watch, which is the point of the demo.
+
+**Why this one.** It is one place (the gateway, which already routes by path), off by default, never
+in production, ends by itself, and every backend keeps authenticating a real key with real scopes,
+so what an anonymous visitor can do is exactly what that key can do on the listed paths. Its cost
+has a hard ceiling that does not depend on the per-location limiter.
+
+**Verified** with the gateway's tests and 23 mutants on a copy (`deploy/README.md`, "Public read
+mode (D93)"), and on Cloudflare with no key (`demo/README.md`).
+
+**Would change if.** Anonymous reading is wanted in production (then alternative 2, with per-tenant
+quotas, and this mode retired); a backend needs to know a request is anonymous, e.g. to cap its
+query cost lower (then a header the gateway sets and strips from what clients send); the lifetime
+total is spent too early in real use (then a larger total with a cheaper worst read, e.g. lower
+query limits for the public key's tenant, not a larger budget alone).
+
+## D94. The demo stage is served at demo.viz.bitcru.sh, a Workers Custom Domain of its gateway, by owner decision; no other stage holds a hostname
+
+(Owner decision 2026-12-09. `viz-demo.bitcru.sh` was accepted as a fallback and is not used.)
+
+**Decision.** `deploy/workers.json` `stage_hostnames` names, per stage, the one hostname it may hold,
+and holds one entry: `demo` → `demo.viz.bitcru.sh`. That stage's gateway gets it as its only route
+(`custom_domain: true`), its public origin (`PUBLIC_URL`, `APP_URL`) is `https://demo.viz.bitcru.sh`,
+and its workers.dev URL keeps working. `deploy/lib/domains.mjs` refuses any other route of any stage,
+and any other custom domain of that stage. Cloudflare creates the DNS record and the certificate of
+a Workers Custom Domain; no record is made by hand, and nothing else in the zone is changed
+(`viz.bitcru.sh` and `vis.bitcru.sh` untouched). `resources.mjs destroy --stage demo` detaches it,
+which deletes its DNS record. Before it was created, the account was checked to hold no custom domain
+for either name and public DNS to answer NXDOMAIN for both.
+
+**Alternatives.** workers.dev only (the account's subdomain in a public URL, and a long, unfamiliar
+name); a path under `viz.bitcru.sh` (would mix a stage into production's Worker and routes);
+`viz-demo.bitcru.sh` (accepted by the owner as a fallback; `demo.viz.bitcru.sh` worked, so it was not
+needed).
+
+**Would change if.** The demo stage is deleted (then the entry is removed from `workers.json` and this
+entry says so); another stage needs a hostname (then an owner decision for it, added to the same map).

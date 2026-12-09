@@ -133,6 +133,9 @@ also holds unrelated Workers, buckets and KV namespaces.
   (there is an unrelated KV namespace called `CONFIG`).
 - The product is served under **`viz.bitcru.sh`** (`vis.bitcru.sh` is kept as an alias during the
   transition, D75). Do not change DNS or routes for any other hostname in that zone.
+- **`demo.viz.bitcru.sh`** is the `demo` stage's hostname, by owner decision (2026-12-09, D94): a
+  Workers Custom Domain of `viz-demo-gateway` only, removed with the stage. It is the one exception
+  for a stage; no other stage gets a hostname without the owner's decision.
 - Never print, log or commit the token, an API key, or a Worker secret. Generate secrets at
   deploy time and set them with `wrangler secret put`.
 - **The owner allows stage deploys** (2026-11-28, standing): a stage (`deploy/deploy.sh --stage
