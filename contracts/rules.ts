@@ -720,6 +720,8 @@ export interface RulerConfig {
    * alert state only on transitions. A rule's health, error and no-data flag are persisted when
    * they change, in the transaction of that evaluation (D95), so `health` survives a restart; after
    * one, `lastEvaluationMs` may be up to this much older than the last evaluation, until the next.
+   * An error whose text changes only in its numbers (a count, a size) is not a change: after a
+   * restart `lastError` may carry the numbers of an earlier evaluation, until the next.
    */
   heartbeatMs: number
   /** How long a resolved alert is kept (Prometheus: 15m). */
