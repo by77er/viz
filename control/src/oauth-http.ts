@@ -1,4 +1,4 @@
-import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential } from '../../contracts/oauth'
+import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential, redirectUriMatches } from '../../contracts/oauth'
 import { clientDocument, signDocument } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
@@ -283,8 +283,11 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   if (clientId === undefined || redirectUri === undefined) return cannotReturn('client_id or redirect_uri was sent more than once.')
   const reg = await authzClient(env, cfg, clientId)
   if (reg instanceof Response) return reg
-  // Exact match with a registered URI (OAuth 2.1 §4.1.1; MCP "Open Redirection").
-  if (redirectUri === null || !reg.uris.includes(redirectUri)) return cannotReturn('redirect_uri is missing or is not exactly one the application registered.')
+  // Exact match with a registered URI (OAuth 2.1 §4.1.1; MCP "Open Redirection"), except that a
+  // registered loopback URI matches on any port (RFC 8252 §7.3; D100).
+  if (redirectUri === null || redirectProblem(redirectUri) !== null || !redirectUriMatches(reg.uris, redirectUri)) {
+    return cannotReturn('redirect_uri is missing or is not one the application registered (exactly, or a registered loopback address on another port).')
+  }
 
   const state = one('state')
   if (state === undefined) return cannotReturn('state was sent more than once.')

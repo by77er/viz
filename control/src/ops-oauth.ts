@@ -9,6 +9,7 @@ import {
   type OAuthScope,
   isClientIdUrl,
   parseCredential,
+  redirectUriMatches,
   type TokenErrorCode,
   type TokenRequest,
   type TokenResult,
@@ -272,7 +273,7 @@ const approve: Op = (t, c) => {
   // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now.
   const uris = client && !byDocument ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
-  if (!uris.includes(req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
+  if (!redirectUriMatches(uris, req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
 
   // Scopes: what was asked, narrowed by the person if they wish, and never more than their own key holds.
   let wanted: OAuthScope[] = req.scope
