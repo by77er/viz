@@ -271,9 +271,10 @@ async function verify(a) {
   out.monitors = { status: mons.status, list: (mons.json?.monitors ?? []).map((m) => ({ name: m.name, state: m.state, health: m.health })) }
   const alerts = await api(base, key, 'GET', '/api/v1/alerts')
   out.alerts = { status: alerts.status, firing: (alerts.json?.data?.alerts ?? []).map((x) => `${x.labels?.alertname} ${x.state}`) }
-  const search = await api(base, key, 'GET', `/api/search?q=${encodeURIComponent('{ status = error }')}&start=${now - 6 * 3600}&end=${now}&limit=5`)
+  // One hour: a search holds every span of the window, and 6 hours of this shop is over query's max_spans (18,000).
+  const search = await api(base, key, 'GET', `/api/search?q=${encodeURIComponent('{ status = error }')}&start=${now - 3600}&end=${now}&limit=5`)
   const traceId = search.json?.traces?.[0]?.traceID
-  out.traceSearch = { status: search.status, found: search.json?.traces?.length ?? null }
+  out.traceSearch = { status: search.status, found: search.json?.traces?.length ?? null, error: search.json?.error ?? (search.status === 200 ? undefined : search.text.slice(0, 200)) }
   if (traceId) {
     const t = await api(base, key, 'GET', `/api/traces/${traceId}`)
     const spans = (t.json?.batches ?? t.json?.resourceSpans ?? []).flatMap((b) => (b.scopeSpans ?? b.instrumentationLibrarySpans ?? []).flatMap((s) => s.spans ?? []))
