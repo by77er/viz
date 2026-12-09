@@ -117,7 +117,7 @@ describe('the authorization request: exact redirect URIs, PKCE S256 only, and ne
     const cases: [string, string][] = [
       [client, 'https://evil.example/cb'],
       [client, `${REDIRECT}/`],
-      [client, REDIRECT.replace('33418', '33419')],
+      // Another port of the registered loopback URI is the same redirect (D100): test/loopback.test.ts.
       [client, `${REDIRECT}?next=https://evil.example`],
       [client, REDIRECT.replace('127.0.0.1', 'localhost')],
       [client, REDIRECT.toUpperCase()],
@@ -253,6 +253,49 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     expect((await approve(dana, forged)).status).toBe(422)
   })
 
+  it('D101: at the client bound, the least recently used client with no live grant gives way; one with a live grant, or a revoked or expired one, is judged by liveness', async () => {
+    const u = await newTenant('evict')
+    const dana = await personKey(u.admin)
+    const { challenge } = await pkce()
+    const now = Date.now()
+    await runInDurableObject(stubOf(u.tenant), (_i, s) => {
+      for (let i = 0; i < 50; i++) {
+        // c_fill0 is the least recently used but holds a live grant; c_fill1 has only a revoked one,
+        // c_fill2 only an expired one; the rest are younger.
+        s.storage.sql.exec("INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, 'x', '[]', 0, 0, '{}', ?)", u.tenant, `c_fill${i}`, `fill${i}`, 1000 + i)
+      }
+      s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, 'g_a', 'c_fill0', '[]', ?, NULL, 0, '{}', ?)", u.tenant, RESOURCE, now + 86_400_000)
+      s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at, revoked_at) VALUES (?, 'g_b', 'c_fill1', '[]', ?, NULL, 0, '{}', ?, 1)", u.tenant, RESOURCE, now + 86_400_000)
+      s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, 'g_c', 'c_fill2', '[]', ?, NULL, 0, '{}', ?)", u.tenant, RESOURCE, now - 1000)
+    })
+    const ids = async () => (await sql(u.tenant, 'SELECT id FROM oauth_clients WHERE tenant = ? ORDER BY id', u.tenant)).map((r) => r.id as string)
+    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    let now1 = await ids()
+    expect(now1).toHaveLength(50)
+    expect(now1).toContain('c_fill0')
+    expect(now1).not.toContain('c_fill1')
+    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    now1 = await ids()
+    expect(now1).toHaveLength(50)
+    expect(now1).toContain('c_fill0')
+    expect(now1).not.toContain('c_fill2')
+    const evicted = (await auditOf(u.admin)).filter((a) => a.action === 'oauth.grant.approve' && a.after.evictedClient).map((a) => a.after.evictedClient.id)
+    expect(evicted.sort()).toEqual(['c_fill1', 'c_fill2'])
+  })
+
+  it('D101: a client that registers anew on every connection (as Claude does) connects 60 times in a row; the tenant holds at most 50 clients', async () => {
+    const u = await newTenant('rereg')
+    const dana = await personKey(u.admin)
+    for (let i = 0; i < 60; i++) {
+      const c = await connect(dana, { scope: 'read' })
+      expect((await revokeAtServer(c.clientId, c.refresh)).status).toBe(200)
+      // Each approval is counted against the hourly bound; this test is about clients, so forget it.
+      await runInDurableObject(stubOf(u.tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_grants SET created_at = 0 WHERE tenant = ?', u.tenant))
+    }
+    const n = (await sql(u.tenant, 'SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', u.tenant))[0]!.n
+    expect(n).toBe(50)
+  })
+
   it('a registration nobody approved within 24 h is refused; a forged handle is checked again in full', async () => {
     const t = await newTenant('aged')
     const dana = await personKey(t.admin)
@@ -286,12 +329,18 @@ describe('consent: a person approves, with a key that holds admin, and never gra
 
     const u = await newTenant('bounds2')
     const dana2 = await personKey(u.admin)
+    // Fifty clients, each holding a live grant (D101: only those count against new clients).
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
-      for (let i = 0; i < 50; i++) s.storage.sql.exec("INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, 'x', '[]', 0, 0, '{}', 0)", u.tenant, `c_fill${i}`, `fill${i}`)
+      for (let i = 0; i < 50; i++) {
+        s.storage.sql.exec("INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, 'x', '[]', 0, 0, '{}', 0)", u.tenant, `c_fill${i}`, `fill${i}`)
+        s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_live${i}`, `c_fill${i}`, RESOURCE, Date.now() + 86_400_000)
+      }
     })
     const tooManyClients = await approve(dana2, (await authorize(await newClient(), challenge)).handle!)
+    expect(tooManyClients.status).toBe(409)
     expect(tooManyClients.body.code).toBe('too-many-clients')
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
+      s.storage.sql.exec("DELETE FROM oauth_grants WHERE tenant = ? AND id LIKE 'g_live%'", u.tenant)
       s.storage.sql.exec("DELETE FROM oauth_clients WHERE tenant = ? AND id LIKE 'c_fill%'", u.tenant)
       for (let i = 0; i < 50; i++) s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, 'c_x', '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_fill${i}`, RESOURCE, Date.now() + 86_400_000)
     })

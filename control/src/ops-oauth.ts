@@ -253,6 +253,7 @@ const approve: Op = (t, c) => {
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
   // document may have changed since it was bound, and the approval follows what it says now.
   let client = t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
+  let evicted: ClientRow | null = null
   const reg = p.registration
   const byDocument = isClientIdUrl(req.client_id)
   if (byDocument) {
@@ -266,8 +267,12 @@ const approve: Op = (t, c) => {
     if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {
       throw new Problem(422, 'registration-expired', 'The application registered more than 24 hours ago and nobody approved it since.', 'Ask the application to connect again: it registers itself anew.')
     }
-    if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant) {
-      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients.`, 'Revoke grants of applications no longer used; a client with no live grant is removed after 30 days.')
+    // The bound (D101): a client that cannot act (no live grant) gives way, least recently used
+    // first, as the alarm would remove it after `clientIdleDays` anyway. Clients that re-register on
+    // every connection (dynamic registration, a new client id each time) then cost one row each only
+    // while they hold a grant. Refused only when every bound client holds a live grant.
+    if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant && !(evicted = inertClient(t, c.now))) {
+      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant.`, 'Revoke grants of applications no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.')
     }
   }
   // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now.
@@ -303,6 +308,9 @@ const approve: Op = (t, c) => {
   }
 
   if (!client) {
+    // The client that gives way at the bound (D101) goes in the same transaction, recorded in the
+    // approval's own audit row (one row per mutation).
+    if (evicted) t.run('DELETE FROM oauth_clients WHERE tenant = ? AND id = ?', t.tenant, evicted.id)
     const id = `c_${randomId(22)}`
     t.run(
       'INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -328,7 +336,7 @@ const approve: Op = (t, c) => {
     t.tenant, hashCredential(p.code!), p.grantId, req.code_challenge, req.redirect_uri, codeExpires, p.sealed,
   )
   const view = grantView(t, loadGrant(t, p.grantId)!, c.now)
-  t.audit(c.actor, c.now, 'oauth.grant.approve', 'oauth-grant', p.grantId, null, view)
+  t.audit(c.actor, c.now, 'oauth.grant.approve', 'oauth-grant', p.grantId, null, evicted ? { ...view, evictedClient: { id: evicted.id, name: evicted.name, redirectUris: JSON.parse(evicted.redirect_uris) as string[], lastUsedAt: iso(evicted.last_used_at) } } : view)
 
   const host = new URL(req.redirect_uri).host
   const warnings = [`The application's name ("${client.name}") is what it says about itself; viz has not verified it.`]
@@ -598,6 +606,14 @@ export async function introspect(t: Tenant, token: string, resource: string, now
     expiresAt: row.expires_at,
     credential: `viz_${k.key_id}_${secret}`,
   }
+}
+
+/** The least recently used client of the tenant with no live grant, which gives way at the bound (D101), or null. */
+function inertClient(t: Tenant, now: number): ClientRow | null {
+  return t.one<ClientRow>(
+    `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ? AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?) ORDER BY c.last_used_at ASC, c.id ASC LIMIT 1`,
+    t.tenant, now,
+  ) ?? null
 }
 
 // ---- the alarm ----
