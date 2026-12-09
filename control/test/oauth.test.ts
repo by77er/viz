@@ -46,7 +46,7 @@ describe('metadata and registration', () => {
       revocation_endpoint_auth_methods_supported: ['none'],
       scopes_supported: ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'],
       authorization_response_iss_parameter_supported: true,
-      client_id_metadata_document_supported: false,
+      client_id_metadata_document_supported: true, // D99
     })
     expect(r.headers.get('Access-Control-Allow-Origin')).toBe('*')
   })

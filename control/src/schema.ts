@@ -154,8 +154,14 @@ export const FORMATS = {
   'credential.oauth': 1,
   /** A client id from registration: `vzk1.<base64url JSON registration>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */
   'id.oauth-client': 1,
-  /** The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource }`. */
+  /**
+   * The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource, client_doc? }`.
+   * `client_doc` (D99) is optional and additive: a release from before it ignores the field, and then
+   * refuses a client id URL as an unknown client rather than approving it unread.
+   */
   'oauth.request': 1,
+  /** The snapshot of a client metadata document the authorization page read (D99): `vzd1.<base64url JSON ClientDocument>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */
+  'id.oauth-client-document': 1,
   /** The grant key's secret sealed under a credential, as stored: `s1.<base64url(iv ‖ AES-256-GCM ciphertext and tag)>`. */
   'oauth.sealed': 1,
   /** `Tenant.oauthToken`, `oauthRevoke`, `introspectAccessToken` results (contracts/oauth.ts): `v` 1. */

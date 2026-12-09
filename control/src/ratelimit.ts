@@ -306,6 +306,18 @@ export const LISTED = 'listed' as const
 export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
 
 /**
+ * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per target host: the
+ * `OAUTH_RL_SOURCE` binding with a key of its own (`d:<host>`, a host name of at most 253
+ * characters the URL rules already checked), so no new binding. The authorization page has already
+ * counted the request against its network; this bounds how often control can be made to fetch from any
+ * one host, from every network together, per Cloudflare location. Fails open, as every check here.
+ */
+export const limitDocumentFetch = async (env: RateLimitEnv, host: string): Promise<Refusal | null> => {
+  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE', `d:${host}`]])
+  return r === null ? null : { limit: 'OAUTH_RL_SOURCE', retryAfterS: RATE_PERIOD_S, why: 'Too many fetches of client metadata from this host.' }
+}
+
+/**
  * `/oauth/token` and `/oauth/revoke`, after the credential's tag and expiry: the credential, then
  * (`listed`) the list of dead credentials, then its tenant. `LISTED` when the list holds it.
  */

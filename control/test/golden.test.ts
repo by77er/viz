@@ -11,6 +11,7 @@ import { FORMATS } from '../src/schema'
 import { OAUTH_SCOPES, credentialExpiresAt } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { decodeRequest, encodeRequest, seal, signRegistration, unseal, verifyClientId } from '../src/oauth'
+import { signDocument, verifyDocument } from '../src/cimd'
 import { RESOURCE, approve, authorize, codeOf, connect, newClient, pkce, revokeAtServer } from './oauth'
 import { goldenFile } from './golden'
 import { decodeCursor, encodeCursor } from '../src/util'
@@ -132,6 +133,17 @@ describe('golden formats: every format this component writes has a golden file f
     const g2 = goldenFile(file('oauth.sealed')) as { sealed: string }
     expect(await unseal(credential, g2.sealed, aad)).toBe(plaintext)
     expect(await unseal(credential, g2.sealed, 'golden/g_other')).toBeNull()
+  })
+
+  it('id.oauth-client-document: a fixed snapshot gives fixed bytes, the verifier reads the checked-in one, and a request carrying it decodes (D99)', async () => {
+    const key = 'golden-registration-key-0123456789abcdef'
+    const doc = { v: 1 as const, cid: 'https://client.example.com/oauth/metadata.json', name: 'Golden document client', uris: ['http://127.0.0.1/callback', 'https://client.example.com/cb'], iat: 1_800_000_000 }
+    expectGolden(file('id.oauth-client-document'), { format: 'id.oauth-client-document', version: FORMATS['id.oauth-client-document'], key, document: doc, snapshot: await signDocument(key, doc) })
+    const g = goldenFile(file('id.oauth-client-document')) as { snapshot: string }
+    expect(await verifyDocument(key, g.snapshot)).toEqual(doc)
+    expect(await verifyDocument('golden-registration-key-0123456789abcdeX', g.snapshot)).toBeNull()
+    const request = { v: 1 as const, client_id: doc.cid, redirect_uri: 'http://127.0.0.1:50123/callback', scope: ['read' as const], code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', state: null, resource: 'https://viz.bitcru.sh/mcp', client_doc: g.snapshot }
+    expect(decodeRequest(encodeRequest(request))).toEqual(request)
   })
 
   it('rpc.oauth: the token, introspection and revocation results, as the endpoints and the agent surface read them', async () => {

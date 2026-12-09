@@ -70,7 +70,14 @@ describe('house rules, read from the source', () => {
     expect([...oauthHttp.matchAll(/tenantStub\(env, ([a-z.]+)\)/g)].map((m) => m[1])).toEqual(['cred.tenant', 'cred.tenant'])
     expect(oauthHttp).not.toMatch(/searchParams\.get\('tenant'\)|form\.tenant|headers\.get\('X-/i)
     // nothing OAuth logs a request's parameters: the one log line names the path and the error's class
-    for (const src of [oauthOps, oauthHttp, oauthLib]) expect([...src.matchAll(/console\.(log|error|warn|info)\(([^)]*)\)/g)].map((m) => m[2])).toEqual(src === oauthHttp ? ["'control: oauth endpoint failed', path, e instanceof Error ? e.name : 'error'"] : [])
+    for (const src of [oauthOps, oauthHttp, oauthLib]) expect([...src.matchAll(/console\.(log|error|warn|info)\(([^)]*)\)/g)].map((m) => m[2])).toEqual(
+      src === oauthHttp
+        ? ["'control: oauth endpoint failed', path, e instanceof Error ? e.name : 'error'"]
+        : // ... except a fixed line, once per isolate, when the deployment's alias list is unreadable (D102)
+          src === oauthLib
+          ? ["'control: VIZ_HOST_ALIASES is not a list of { host, deprecated }; no alias is served'"]
+          : [],
+    )
     // ... and the rate limits and the list of dead credentials log fixed messages once per isolate,
     // with an error's message at most: never a key, which holds an address, a tenant or a hash.
     for (const src of [ratelimit, deadlist, introspection]) expect([...src.matchAll(/console\.(log|error|warn|info)\(([^)]*)\)/g)].map((m) => m[2])).toEqual(src === introspection ? [] : ['message', 'message, detail'])

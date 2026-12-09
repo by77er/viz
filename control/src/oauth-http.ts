@@ -1,4 +1,5 @@
-import { CLIENT_ID, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, parseCredential } from '../../contracts/oauth'
+import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential } from '../../contracts/oauth'
+import { clientDocument, signDocument } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
 import { LISTED, type RateLimitEnv, type Refusal, limitCredential, limitSource } from './ratelimit'
@@ -12,7 +13,9 @@ import { randomId } from './util'
  *
  *   GET  /.well-known/oauth-authorization-server   RFC 8414 metadata
  *   POST /oauth/register                           RFC 7591; stores nothing (the client id is the signed registration)
- *   GET  /oauth/authorize                          validates the request and answers a plain-text page:
+ *   GET  /oauth/authorize                          validates the request (for a client id that is a URL, after
+ *                                                  fetching its metadata document: src/cimd.ts, D99) and
+ *                                                  answers a plain-text page:
  *                                                  what is asked, and how a person approves it through the
  *                                                  control API. It never redirects by itself.
  *   POST /oauth/token                              authorization_code (PKCE S256) and refresh_token
@@ -97,7 +100,9 @@ export function metadata(cfg: OAuthConfig): Record<string, unknown> {
     revocation_endpoint_auth_methods_supported: ['none'],
     scopes_supported: [...OAUTH_SCOPES],
     authorization_response_iss_parameter_supported: true,
-    client_id_metadata_document_supported: false,
+    // D99: a client id may be the https URL of its metadata document. Advertised only when this
+    // deployment can sign the snapshot the approval checks (the same key as registration).
+    client_id_metadata_document_supported: cfg.clientKey !== null,
   }
 }
 
@@ -245,7 +250,28 @@ function toClient(redirectUri: string, state: string | null, issuer: string, err
   return page(400, `viz: the application asked for something this server does not grant.\n\n${error}: ${description}\n\nNothing was stored. To tell the application, open:\n\n  ${link}\n\nor close this page.\n`)
 }
 
-async function authorize(req: Request, cfg: OAuthConfig): Promise<Response> {
+/** A metadata document that could not be fetched for a moment (D99, the draft §6.1: transient): nothing stored, retry. */
+const documentUnavailable = (why: string, retryAfterS: number): Response =>
+  new Response(`viz: the application's description could not be read just now.\n\n${why}\n\nNothing was stored. Go back to the application and connect again in a minute.\n`, { status: 503, headers: { ...PAGE_HEADERS, 'Retry-After': String(retryAfterS) } })
+
+/** The client an authorization request names: a registration this server signed, or a metadata document it fetched (D99). */
+type AuthzClient = { name: string; uris: string[]; document: string | null } | Response
+
+async function authzClient(env: OAuthHttpEnv, cfg: OAuthConfig, clientId: string | null): Promise<AuthzClient> {
+  if (clientId !== null && isClientIdUrl(clientId)) {
+    // The snapshot the approval relies on is signed with the registration key: without it, nothing.
+    if (!cfg.clientKey) return cannotReturn('This server cannot accept applications identified by a URL: OAuth is not configured on this deployment.')
+    const got = await clientDocument(env, clientId, cfg.hosts)
+    // Never redirected (the draft §6.1): the person is told, and nothing is stored.
+    if (!got.ok) return got.transient ? documentUnavailable(got.why, got.retryAfterS ?? 60) : cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but ${got.why.charAt(0).toLowerCase()}${got.why.slice(1)}`)
+    return { name: got.name, uris: got.uris, document: clientId }
+  }
+  const reg = clientId === null ? null : await verifyClientId(cfg.clientKey, clientId)
+  if (!reg) return cannotReturn('The application is not registered with this server, or its registration is damaged or from another deployment.')
+  return { name: reg.name, uris: reg.uris, document: null }
+}
+
+async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return page(405, 'viz: open this address in a browser (GET).\n')
   const q = new URL(req.url).searchParams
   const one = (name: string): string | null | undefined => {
@@ -255,8 +281,8 @@ async function authorize(req: Request, cfg: OAuthConfig): Promise<Response> {
   const clientId = one('client_id')
   const redirectUri = one('redirect_uri')
   if (clientId === undefined || redirectUri === undefined) return cannotReturn('client_id or redirect_uri was sent more than once.')
-  const reg = clientId === null ? null : await verifyClientId(cfg.clientKey, clientId)
-  if (!reg) return cannotReturn('The application is not registered with this server, or its registration is damaged or from another deployment.')
+  const reg = await authzClient(env, cfg, clientId)
+  if (reg instanceof Response) return reg
   // Exact match with a registered URI (OAuth 2.1 §4.1.1; MCP "Open Redirection").
   if (redirectUri === null || !reg.uris.includes(redirectUri)) return cannotReturn('redirect_uri is missing or is not exactly one the application registered.')
 
@@ -278,6 +304,8 @@ async function authorize(req: Request, cfg: OAuthConfig): Promise<Response> {
   }
 
   const request: AuthzRequest = { v: 1, client_id: clientId!, redirect_uri: redirectUri, scope: scope.ok, code_challenge: challenge, state, resource: cfg.resource }
+  // D99: what the document said, signed, for the approval to check without fetching it again.
+  if (reg.document !== null) request.client_doc = await signDocument(cfg.clientKey!, { v: 1, cid: reg.document, name: reg.name, uris: reg.uris, iat: Math.floor(Date.now() / 1000) })
   const handle = encodeRequest(request)
   const host = new URL(redirectUri).host
   const pad = Math.max(...scope.ok.map((s) => s.length))
@@ -286,6 +314,10 @@ async function authorize(req: Request, cfg: OAuthConfig): Promise<Response> {
     '',
     `Application:  ${displayName(reg.name)}`,
     '              (the application\'s own description of itself; viz has not verified it)',
+    // The draft §10.6: the client id's host is the one thing about the application that is verified.
+    ...(reg.document !== null
+      ? [`Published at: ${reg.document}`, `              (viz fetched the application's description from ${new URL(reg.document).hostname}: that address is verified)`]
+      : []),
     `Returns to:   ${host}`,
     `              ${redirectUri}`,
     ...(isLoopback(redirectUri) ? ['              WARNING: a program on the computer that opens the approval link. Any program listening', '              there can receive the code.'] : []),
@@ -308,6 +340,7 @@ async function authorize(req: Request, cfg: OAuthConfig): Promise<Response> {
     '  With "dryRun": true it shows exactly what would be granted and changes nothing.',
     '  With "scopes": [...] it grants fewer than asked.',
     '',
+    ...(reg.document !== null ? [`Approve within ${CLIENT_METADATA.snapshotSeconds / 60} minutes: after that, open the application's link again so that viz reads its description anew.`] : []),
     `The answer's "redirect" is a link for this browser: open it within ${OAUTH_LIFETIMES.codeSeconds / 60} minutes to hand the application its code.`,
     'To refuse, close this page: nothing has been stored.',
     '',
@@ -340,7 +373,9 @@ async function token(req: Request, env: OAuthHttpEnv, later: Later): Promise<Res
   if (form instanceof Response) return refusedHere(req, env, form)
   if (form.client_secret !== undefined || form.client_assertion !== undefined) return refusedHere(req, env, oauthError(401, 'invalid_client', 'This server issues no client secrets.', { 'WWW-Authenticate': 'Basic realm="viz-oauth"' }))
   if (form.client_id === undefined) return refusedHere(req, env, oauthError(400, 'invalid_request', 'client_id is required.'))
-  if (!CLIENT_ID.test(form.client_id)) return refusedHere(req, env, oauthError(401, 'invalid_client', 'client_id is not one this server issued.', { 'WWW-Authenticate': 'Basic realm="viz-oauth"' }))
+  // A client id this server signed, or a metadata document URL (D99). Nothing is fetched here: the
+  // code and the grant are bound to the client id as approved, compared as a string in the object.
+  if (!CLIENT_ID.test(form.client_id) && !(isClientIdUrl(form.client_id) && form.client_id.length <= CLIENT_METADATA.maxUrlLength)) return refusedHere(req, env, oauthError(401, 'invalid_client', 'client_id is not one this server issued.', { 'WWW-Authenticate': 'Basic realm="viz-oauth"' }))
   const grantType = form.grant_type
   if (grantType !== 'authorization_code' && grantType !== 'refresh_token') return refusedHere(req, env, oauthError(400, 'unsupported_grant_type', 'grant_type must be authorization_code or refresh_token.'))
   const presented = grantType === 'authorization_code' ? form.code : form.refresh_token
@@ -424,7 +459,7 @@ export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: Executio
       if (limited) return path === '/oauth/authorize' ? pageTooMany(limited) : tooMany(limited.why, limited.retryAfterS, 'Nothing was read or changed.')
     }
     if (path === '/oauth/register') return await register(req, cfg)
-    if (path === '/oauth/authorize') return await authorize(req, cfg)
+    if (path === '/oauth/authorize') return await authorize(req, env, cfg)
     if (path === '/oauth/token') return await token(req, env, laterOf(ctx))
     if (path === '/oauth/revoke') return await revoke(req, env, laterOf(ctx))
     return oauthError(404, 'invalid_request', 'No such OAuth endpoint.')

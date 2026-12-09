@@ -1,5 +1,5 @@
 import {
-  type ClientRegistration,
+  CLIENT_METADATA,
   GRANT_KEY_PREFIX,
   type GrantStatus,
   type IntrospectionResult,
@@ -7,6 +7,7 @@ import {
   OAUTH_LIMITS,
   type OAuthGrantView,
   type OAuthScope,
+  isClientIdUrl,
   parseCredential,
   type TokenErrorCode,
   type TokenRequest,
@@ -14,6 +15,7 @@ import {
 } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
+import { verifyDocument } from './cimd'
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { mayApply } from './ops-dashboards'
@@ -156,7 +158,13 @@ export function grantView(t: Tenant, g: GrantRow, now: number): OAuthGrantView {
   return {
     id: g.id,
     status: status(t, g, now),
-    client: { name: client?.name ?? 'unknown application', redirectUris: client ? (JSON.parse(client.redirect_uris) as string[]) : [], registeredAt: iso(client?.registered_at ?? 0)! },
+    client: {
+      name: client?.name ?? 'unknown application',
+      redirectUris: client ? (JSON.parse(client.redirect_uris) as string[]) : [],
+      registeredAt: iso(client?.registered_at ?? 0)!,
+      // D99: the one verified thing about a client identified by its metadata document's URL.
+      documentUrl: client && isClientIdUrl(client.client_id) ? client.client_id : null,
+    },
     scopes: JSON.parse(g.scopes) as OAuthScope[],
     resource: g.resource,
     approvedBy: JSON.parse(g.created_by) as Actor,
@@ -195,8 +203,12 @@ export function revokeGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, r
 /** Made before the approval's transaction: WebCrypto is asynchronous, a transaction is not. Nothing here depends on stored state. */
 export interface ApprovePrep {
   request: AuthzRequest | null
-  /** The client id's registration when its signature holds; its age is checked in the transaction. */
-  registration: ClientRegistration | null
+  /**
+   * The client as the request's client id describes it, when that holds: a registration this server
+   * signed (`document: false`), or, for a client id URL, the signed snapshot of its metadata document
+   * the authorization page made (`document: true`, D99). Its age is checked in the transaction.
+   */
+  registration: { name: string; uris: string[]; iat: number; document: boolean } | null
   grantId: string
   /** Null when this deployment has no `OAUTH_CLIENT_KEY`: nothing can be issued. */
   code: string | null
@@ -206,7 +218,14 @@ export interface ApprovePrep {
 
 export async function prepareApprove(t: Tenant, body: unknown): Promise<ApprovePrep> {
   const request = decodeRequest(isRecord(body) ? body.request : undefined)
-  const registration = request ? await verifyClientId(t.oauth.clientKey, request.client_id) : null
+  let registration: ApprovePrep['registration'] = null
+  if (request && isClientIdUrl(request.client_id)) {
+    const d = await verifyDocument(t.oauth.clientKey, request.client_doc)
+    if (d && d.cid === request.client_id) registration = { name: d.name, uris: d.uris, iat: d.iat, document: true }
+  } else if (request) {
+    const r = await verifyClientId(t.oauth.clientKey, request.client_id)
+    if (r) registration = { name: r.name, uris: r.uris, iat: r.iat, document: false }
+  }
   const grantId = `g_${randomId(22)}`
   const clientKey = t.oauth.clientKey
   // The code's expiry as its body carries it (D70): from now; the row's, from the approval's own clock a moment later, is the same or later.
@@ -229,19 +248,29 @@ const approve: Op = (t, c) => {
   const cfg = t.oauth
   if (!sameResource(req.resource, cfg.resource)) throw invalid('The request is for a resource this server does not issue tokens for.', `Tokens are issued for ${cfg.resource} only. Ask the application to connect to that address.`, { field: 'request' })
 
-  // The client: bound in this tenant already, or a signed registration young enough to bind now.
+  // The client: bound in this tenant already, or a signed registration young enough to bind now. A
+  // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
+  // document may have changed since it was bound, and the approval follows what it says now.
   let client = t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
   const reg = p.registration
+  const byDocument = isClientIdUrl(req.client_id)
+  if (byDocument) {
+    if (!reg || !reg.document) throw new Problem(422, 'client-unknown', 'The description of the application that the authorization page read is missing from the request, or it is damaged or from another deployment.', 'Open the application\'s authorization link again and copy "request" exactly from the page.')
+    if (c.now - reg.iat * 1000 > CLIENT_METADATA.snapshotSeconds * 1000) {
+      throw new Problem(422, 'registration-expired', `The authorization page read the application's description more than ${CLIENT_METADATA.snapshotSeconds / 60} minutes ago.`, 'Open the application\'s authorization link again, so that viz reads its description anew, and approve the new request.')
+    }
+  }
   if (!client) {
     if (!reg) throw new Problem(422, 'client-unknown', 'The application\'s registration is not one this server issued, or it is damaged.', 'Ask the application to connect again: it registers itself anew.')
-    if (c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {
+    if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {
       throw new Problem(422, 'registration-expired', 'The application registered more than 24 hours ago and nobody approved it since.', 'Ask the application to connect again: it registers itself anew.')
     }
     if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant) {
       throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients.`, 'Revoke grants of applications no longer used; a client with no live grant is removed after 30 days.')
     }
   }
-  const uris = client ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
+  // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now.
+  const uris = client && !byDocument ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
   if (!uris.includes(req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
 
@@ -279,6 +308,10 @@ const approve: Op = (t, c) => {
       t.tenant, id, req.client_id, reg!.name, JSON.stringify(reg!.uris), reg!.iat * 1000, c.now, JSON.stringify(c.actor), c.now,
     )
     client = loadClient(t, id)!
+  } else if (byDocument) {
+    // The document as read for this approval (D99): its name and redirect URIs replace the bound ones.
+    t.run('UPDATE oauth_clients SET name = ?, redirect_uris = ?, last_used_at = ? WHERE tenant = ? AND id = ?', reg!.name, JSON.stringify(reg!.uris), c.now, t.tenant, client.id)
+    client = loadClient(t, client.id)!
   } else {
     t.run('UPDATE oauth_clients SET last_used_at = ? WHERE tenant = ? AND id = ?', c.now, t.tenant, client.id)
   }
