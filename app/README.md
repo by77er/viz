@@ -287,25 +287,32 @@ keeps two. The title is never blank. Below 640 px a head whose title block holds
 puts its actions under it. A list page's filters are a `vz-controls vz-filters` row under the head,
 a labelled control tall at either pointer. In the app:
 
-- **Monitors list** (`src/monitors/MonitorsListPage.tsx`): the sub-line keeps two lines; it waits while
-  the list is first asked for and is not rendered in a first run or an error. The "Show" filter
-  (needs attention, silenced, all) moved out of the head's actions into the filters row, labelled.
+- **Monitors list** (`src/monitors/MonitorsListPage.tsx`): the sub-line is two short lines, the count
+  ("7 monitors, 2 firing.") and how fresh ("Evaluated 9 s ago."), each one line down to 320 px; it
+  waits while the list is first asked for and is not rendered in a first run or an error. The "Show"
+  filter (needs attention, silenced, all) moved out of the head's actions into the filters row,
+  labelled. The caption on "All" says the order only ("Attention first.").
 - **Dashboards list** (`src/dashboards/DashboardsListPage.tsx`): a sub-line as on Monitors ("4
-  dashboards. Read 12 s ago."), and the Tag select is drawn in every state but the first run,
-  disabled until there are tags to choose from.
+  dashboards." / "Read 12 s ago."); the caption says "By name." unless a filter narrows the list, and
+  "nothing matched" no longer repeats the count. The Tag select is drawn in every state but the first
+  run, disabled until there are tags to choose from.
 - **A monitor or a dashboard opened by address** (`MonitorPage.tsx`, `DashboardsPage.tsx`): the title is
   "Monitor" or "Dashboard" until the name is known; the state line waits; the sub-line (a monitor's
-  notifications, a dashboard's intent) keeps two lines; a monitor's Refresh is drawn while it loads.
+  notifications, a dashboard's intent) keeps two lines; a monitor's row of actions is reserved empty
+  while it loads (a Refresh drawn there stood where Acknowledge landed at 400 and 320 px).
 
 - **The top bar** (reported from the demo stage, on main too): at 400 px it cut "Settings" at the edge
-  (the tenant and Settings lay at 340–473 px in a 398 px scrolling strip). Below 640 px it now wraps
-  into rows of its own height: the sections on the first row, the tenant and Settings at the right of
-  the second (design system, Nav). Every page's title is 48 px lower at 400 px as a result.
+  (the tenant and Settings lay at 340–473 px in a 398 px scrolling strip). Below 640 px it is now two
+  rows of its own height: the four sections on the first, never split; the name, the tenant and
+  Settings on the second (design system, Nav). Every page's title is 48 px lower below 640 px.
 
 So the two lists' first run, nothing matched, error, wait and populated states have the same
-regions at the same heights, and neither list moves when it loads. A monitor or a dashboard opened
-by address moves nothing when it arrives at 1440 px; at 400 px its sub-line or intent takes three
-lines where two are kept, and what is under the head moves 20 px (measured). Decision D92 (extended).
+regions at the same heights, and neither list moves when it loads, at 1440, 400, 360 and 320 px. A
+monitor or a dashboard opened by address moves nothing when it arrives at 1440 px; on phones its
+sub-line or intent takes three lines where two are kept, and what is under the head moves 20 px
+(measured); a monitor at 320 px moves 98 px (its state line and its actions also take a second
+row). No control drawn while a page loads lies where a different one lands. Decision D92 (extended
+twice: the review and the second review).
 
 **Not implemented.** A dashboard's facts line ("Revision …, 12 panels, all answered") is a region of
 its own, where a monitor's equivalent is its head's sub-line. Reserving a third line at 400 px for a
@@ -315,12 +322,13 @@ sentence of free length (above). No guard for head lines in the design system's 
 **How it was verified.**
 
 ```sh
-node e2e/spacing.cjs                                   # 23 page states x 2 widths: gutter, regions, head lines, steady loads, same heights; needs `npm run build`
+node e2e/spacing.cjs                                   # 23 page states at 1440 and 400 px, 17 also at 400, 360 and 320 px with a finger: gutter, regions, head lines, top bar, steady loads, taps, same heights; needs `npm run build`
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs   # its mutants, each on a copy outside the tree
 node e2e/spacing-shots.cjs <before app> <after app> <work dir> ../design-system/reviews/page-spacing   # before/after and composed images
 ```
 
-`e2e/spacing.cjs` passes on this build (46 page states measured) and fails on the build before.
+`e2e/spacing.cjs` passes on this build (97 page states, and 16 loads read before and after their
+data arrives) and fails on the build before.
 Its mutants, the other end-to-end suites and the unit tests are listed with their results in
 `../design-system/reviews/page-spacing/README.md`.
 
