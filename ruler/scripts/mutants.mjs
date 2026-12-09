@@ -1147,7 +1147,9 @@ function run(tests) {
   const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
   const report = join(dir, 'report.json')
   try {
-    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+    // A module cache of this run's own (AGENTS.md, Shared machine): node_modules is a link to the
+    // shared tree's, whose cache could otherwise serve the previous mutant's transformed code.
+    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
     // Only a failing test counts as a kill. A file that did not even load says the mutant
     // broke the build, which proves nothing about the tests: it is reported, not counted.
     let failed = []
