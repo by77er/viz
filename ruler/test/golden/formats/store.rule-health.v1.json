@@ -1,0 +1,11 @@
+{
+ "format": "store.rule-health",
+ "version": 1,
+ "rows": [
+  {
+   "grp": "health",
+   "chunk": 0,
+   "body": "{\"v\":1,\"rules\":{\"9b95f237bb3d1814\":{\"health\":\"err\",\"lastError\":\"1:1: parse error: unknown function \\\"nope\\\"\",\"lastEvaluationMs\":4102444809424,\"lastDurationMs\":null,\"noData\":false},\"5c7a19bbd63da59c\":{\"health\":\"ok\",\"lastError\":null,\"lastEvaluationMs\":4102444809424,\"lastDurationMs\":null,\"noData\":true},\"79e6e631bebfb35a\":{\"health\":\"ok\",\"lastError\":null,\"lastEvaluationMs\":4102444809424,\"lastDurationMs\":null,\"noData\":false}}}"
+  }
+ ]
+}

@@ -6228,3 +6228,63 @@ returns (the floors keep every Worker that reads it; a rollback below them is re
 is rewritten); production's span rate approaches a third of the measured ceiling (then `spread` 4
 for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
 cut by time, or split execution).
+
+## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
+
+(Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
+this was written; if another entry takes D95 first, this one is renumbered at merge.)
+
+**What was wrong.** A rule's health (`ok`, `err` and the error, data missing) and its last
+evaluation lived only in the `Ruler` object's memory (`GroupRt.rules`, set by `setHealth` in
+`evalGroup`, `ruler/src/ruler.ts`). An object rebuilt from storage (eviction between alarms, a
+deploy, a reset) answered every rule as `unknown` until its group's next tick, so about half of the
+30-second polls of `GET /api/v1/monitors` showed monitors as "not evaluated yet"; `/api/v1/rules`
+did the same. The firing state was not lost: alerts are stored on transitions. `heartbeatMs` in
+`contracts/rules.ts` said health was persisted with the cursors; it never was. Two more paths gave
+the same symptom: a save of a group carried a kept rule's health only if the rule had an entry in
+the group's alert map, which a recording rule and a rule that had only ever failed do not, so any
+save of the group made them `unknown`; and a group moved to another shard (`exportGroup` /
+`importGroup`) arrived without health. All three are fixed.
+
+**Decision.** (1) A new table, `rule_health` (Ruler schema version 4, additive, `readableFrom` 1):
+one row per (group, chunk of 200 rules in evaluation order), holding each evaluated rule's health,
+error, no-data flag, evaluation time and duration (format `store.rule-health` v1; a body of another
+version reads as nothing). (2) A tick stages health apart from memory, writes the chunks in which
+some rule's health, error or no-data flag changed in the same transaction as its alert transitions
+and hand-off rows, and adopts the staged health only after the commit. A tick that changes none of
+them writes nothing. Errors are cut to 500 characters in memory and storage alike. (3) The
+constructor reads the rows back; a restored rule's evaluation time is the later of its row's and
+its group's heartbeat cursor (every rule a completed tick evaluates carries that tick's time), and
+the group's duration rides in the cursor. (4) A save rewrites the group's rows from the health it
+carries for every kept rule, so a rule that left loses its entry; deleting or releasing a group
+deletes them; a group bundle carries them (`GroupBundle.health`). (5) Rows are trusted only under a
+cursor written by a release that keeps them (`ruleHealth: 1`): a release before this one evaluates
+without updating them and rewrites the cursor without the flag, so after a rollback and roll
+forward the rows read as `unknown` until the next tick, never as stale health. The first tick after
+an upgrade writes the cursor at once.
+
+**Alternatives.** (a) Write each group's health every tick, batched per tick: exact evaluation
+times after a restart, but one more row per group per tick (43,200 a month per 1-minute group, about
+$0.04, as much again as `setAlarm`; a shard of 64 one-minute groups, about $2.8 a month) and the end
+of "a steady tick writes no rows", which tests and the cost model rely on. (b) A row per rule: no
+positional chunks, but an engine outage that fails a 1,000-rule group writes 1,000 rows at each edge,
+and a flapping engine writes that every minute. (c) One row per group without chunks: a 1,000-rule
+group of long multibyte errors approaches SQLite's 2 MB value cap, and `maxRulesPerGroup` can be
+raised. (d) Persist health only at the heartbeat, as the contract text said: `unknown` replaced by
+health up to five minutes stale, the error included. (e) Mark restored times approximate in the API:
+a contract change for a lag bounded by one heartbeat and cleared by the next tick.
+
+**Why.** Health is state a reader acts on, and storage is the only source of truth; but its time
+moves every tick while what it says rarely does, and DESIGN §7 writes state only on transitions.
+Storing it on change keeps the steady tick free and makes what the API shows after a restart true:
+the health and error exactly, the time one at which the rule was evaluated, at most one heartbeat
+old (5 minutes by default), until the next tick. **Measured here** (`ruler/test/health.test.ts`):
+0 rows for a tick without a change; 1 row when one rule's health, error or no-data flag changes;
+3 rows when an engine outage fails all of a 450-rule group, and 3 when it ends; the first evaluation
+of a group writes one row per chunk.
+
+**Would change if.** A reader needs exact evaluation times after a restart (then (a), whose cost is
+stated above, or `heartbeatMs: 0`, which makes the cursor exact for one row per tick per object);
+errors that differ at every tick (a request id in the message) become common, since each such tick
+then writes a row (bounded by (a)'s cost); or the detector status of anomaly and SLO rules, still
+memory-only (`status`, `scored`), is needed after a restart.

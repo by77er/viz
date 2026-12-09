@@ -55,6 +55,7 @@ import { remoteWriteSink } from './remote'
 import { stageExpired } from './util'
 import { indexName } from './registry'
 import { ruleFileDocument } from './rulefile'
+import { healthBody, MAX_ERROR_CHARS, readHealthBody, readHealthEntry, RULE_HEALTH_CHUNK, sameHealth, UNKNOWN, type RuleHealth } from './health'
 import { ANOMALY_STATE_WRITE, RULER_SCHEMA } from './schema'
 import { compileAlertRule, DEADMAN_ALERT, DEADMAN_GROUP, deadmanGroup, parseRuleFile, type CompiledAlertRule } from './rules'
 import { evalAlertingRule, evalRecordingRule, isNoDataAlert, toSeries, type AlertEvalResult, type Series } from './statemachine'
@@ -72,10 +73,15 @@ import { alignedTick, backoffMs, byteLength, formatDuration, hash64, mapLimit, p
  *   rule_group   one row per group (the whole group as JSON)          on save
  *   alert        one row per pending / firing / retained alert        on a state transition
  *   handoff      alert transitions not yet accepted by the Notifier   same transaction as the transition
+ *   rule_health  each rule's health, error, no-data flag and last     same transaction as the tick's transitions,
+ *                evaluation, one row per chunk of a group's rules      and only for a chunk in which one changed (D95)
  *   meta/cursor  per-group last evaluation time and counters          at the heartbeat only
  *
- * A tick in which no alert changes state writes no rows. The sample value and annotations
- * of a steady alert are refreshed in memory only.
+ * A tick in which no alert changes state and no rule's health changes writes no rows. The
+ * sample value and annotations of a steady alert, and the evaluation time and duration of a
+ * rule whose health did not change, are refreshed in memory only: after a restart a rule's
+ * last evaluation time is the later of its row's and its group's cursor (at most one heartbeat
+ * old) until the next tick.
  *
  * Why replays are safe: an evaluation is a pure function of (stored alert state, query
  * result, evaluation time), see `statemachine.ts`. A transition and its hand-off row commit
@@ -168,14 +174,8 @@ const SINK_ATTEMPTS = 3
 const SINK_MAX_WAIT_MS = 5_000
 const MAX_TICK_RETRIES = 5
 
-interface RuleRt {
-  health: 'ok' | 'err' | 'unknown'
-  lastError: string | null
-  lastEvaluationMs: number | null
-  lastDurationMs: number | null
-  /** The last successful evaluation found the rule's data missing (its no-data policy applied). */
-  noData: boolean
-}
+/** A rule's health and last evaluation: in memory exactly what `rule_health` holds, apart from the times (`health.ts`). */
+type RuleRt = RuleHealth
 
 /** The id a rule without monitor metadata is addressed by in the monitors API. */
 export function bareRuleId(group: string, key: string): string {
@@ -234,7 +234,14 @@ const stateRules = (spec: RuleGroup): (AnomalyRule | SloRule)[] => [...((spec.an
  */
 const asAlerting = (r: AnomalyRule | SloRule): AlertingRule => r as unknown as AlertingRule
 
-type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number]> }
+/**
+ * The heartbeat row. A group's tuple is [last evaluation, skipped, unobserved, evaluations, evaluator
+ * errors, last duration]; the duration was added with `rule_health` (D95) and a release before it
+ * reads the first five. `ruleHealth: 1` says the release that wrote the row keeps `rule_health`
+ * current; a release before it rewrites the row without it, so a row without it means the rule
+ * health rows may be older than evaluations made since, and they are not trusted (`load`).
+ */
+type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: 1 }
 
 const EMPTY: ReadonlyMap<string, Alert> = new Map()
 
@@ -255,6 +262,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
   private handoffRetryAt: number | null = null
   private lastHandoffError: string | null = null
   private lastHeartbeatMs = 0
+  /** The stored cursor says rule health rows are current (`Cursor.ruleHealth`); until it does, the next tick writes the heartbeat. */
+  private cursorKeepsHealth = true
   private samplesDropped = 0
   private ticking = false
   private tickFailures = 0
@@ -456,6 +465,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     this.registered = meta.get('registered') === 'true'
     const cursor = meta.has('cursor') ? (JSON.parse(meta.get('cursor') as string) as Cursor) : null
     this.lastHeartbeatMs = cursor?.at ?? 0
+    this.cursorKeepsHealth = cursor === null || cursor.ruleHealth === 1
     this.samplesDropped = cursor?.samplesDropped ?? 0
 
     for (const row of this.exec<{ name: string; spec: string; not_before: number }>(`SELECT name, spec, not_before FROM rule_group WHERE tenant = ?`, t)) {
@@ -521,8 +531,25 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         const g = this.groups.get(name)
         if (!g) continue
         ;[g.lastEvalMs, g.skipped, g.unobserved, g.evaluations, g.evaluatorErrors] = c
+        g.lastDurationMs = c[5] ?? null
         if (g.lastEvalMs !== null && g.lastEvalMs < g.notBefore) g.lastEvalMs = null
         g.cursorApprox = g.lastEvalMs !== null && this.cfg.heartbeatMs > 0
+      }
+    }
+    // Rule health (D95). Rows are trusted only if the cursor was last written by a release that keeps
+    // them: a release before them evaluates without updating them (`Cursor.ruleHealth`).
+    if (this.cursorKeepsHealth) {
+      for (const row of this.exec<{ grp: string; body: string }>(`SELECT grp, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`, t)) {
+        const g = this.groups.get(row.grp)
+        if (!g) continue
+        for (const [key, h] of readHealthBody(row.body)) {
+          // Only rules the group has now: a rule's row entry is removed with the rule (`rewriteHealth`).
+          if (!g.rules.has(key)) continue
+          // Every rule a completed tick evaluated has that tick's time, so a rule evaluated before the
+          // group's cursor was evaluated at the cursor too: the later of the two, never a time it was not.
+          if (h.lastEvaluationMs !== null && g.lastEvalMs !== null && g.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g.lastEvalMs
+          g.rules.set(key, h)
+        }
       }
     }
     const h = this.exec<{ n: number; oldest: number | null; top: number | null }>(
@@ -561,7 +588,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       slo: new Map(((spec.sloRules ?? []) as SloRule[]).map((r) => [r.key, newSloRt(r)])),
       warmup: new Map(),
       alerts: new Map(),
-      rules: new Map(allRules(spec).map((r) => [r.key, { health: 'unknown', lastError: null, lastEvaluationMs: null, lastDurationMs: null, noData: false }])),
+      rules: new Map(allRules(spec).map((r) => [r.key, { ...UNKNOWN }])),
       lastEvalMs: null,
       cursorApprox: false,
       lastDurationMs: null,
@@ -578,7 +605,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     const have = this.groups.get(DEADMAN_GROUP)
     if (want && (!have || have.spec.intervalMs !== this.cfg.deadmanIntervalMs)) {
       const g = this.newGroup(deadmanGroup(this.cfg), have ? this.now() : (this.activatedAt as number))
-      if (have) g.alerts = have.alerts
+      if (have) {
+        g.alerts = have.alerts
+        for (const [key, rt] of have.rules) if (g.rules.has(key)) g.rules.set(key, rt)
+      }
       this.groups.set(DEADMAN_GROUP, g)
     } else if (!want && have) {
       this.groups.delete(DEADMAN_GROUP)
@@ -734,8 +764,11 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     })
     timeout.catch(() => {})
 
-    const setHealth = (rule: AnyRule, error: string | null, durationMs: number | null = g.rules.get(rule.key)?.lastDurationMs ?? null, noData = g.rules.get(rule.key)?.noData ?? false) => {
-      g.rules.set(rule.key, { health: error === null ? 'ok' : 'err', lastError: error, lastEvaluationMs: ts, lastDurationMs: durationMs, noData })
+    // This tick's health of each rule it evaluates: adopted with the alerts, after the commit that stores it.
+    const health = new Map<string, RuleRt>()
+    const healthOf = (rule: AnyRule) => health.get(rule.key) ?? g.rules.get(rule.key)
+    const setHealth = (rule: AnyRule, error: string | null, durationMs: number | null = healthOf(rule)?.lastDurationMs ?? null, noData = healthOf(rule)?.noData ?? false) => {
+      health.set(rule.key, { health: error === null ? 'ok' : 'err', lastError: error === null ? null : error.slice(0, MAX_ERROR_CHARS), lastEvaluationMs: ts, lastDurationMs: durationMs, noData })
     }
     const flushSink = async () => {
       if (pending.length === 0) return
@@ -882,16 +915,26 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     }
     if (!current()) return
     // From here to the end there is no await: commit, then swap memory, then move the cursor.
-    this.commit(g, ts, staged)
+    this.commit(g, ts, staged, health)
     g.lastEvalMs = ts
     g.cursorApprox = false
     g.evaluations++
     g.lastDurationMs = Date.now() - started
   }
 
-  /** Persist the tick's transitions and their hand-off rows in one transaction, then adopt the new state. */
-  private commit(g: GroupRt, ts: number, staged: Staged[]): void {
-    if (staged.some((s) => s.result.dirty.size > 0 || s.anomaly?.changed === true || s.slo?.ev.changed === true)) {
+  /**
+   * Persist the tick's transitions, their hand-off rows and the rule health that changed in one
+   * transaction, then adopt the new state.
+   */
+  private commit(g: GroupRt, ts: number, staged: Staged[], health: Map<string, RuleRt>): void {
+    // The chunks of `rule_health` holding a rule whose health, error or no-data flag changed (D95).
+    const chunks = new Set<number>()
+    allRules(g.spec).forEach((r, i) => {
+      const h = health.get(r.key)
+      if (h && !sameHealth(h, g.rules.get(r.key))) chunks.add(Math.floor(i / RULE_HEALTH_CHUNK))
+    })
+    const transitioned = staged.some((s) => s.result.dirty.size > 0 || s.anomaly?.changed === true || s.slo?.ev.changed === true)
+    if (transitioned || chunks.size > 0) {
       const t = this.tenant
       const updates: AlertUpdate[] = []
       this.ctx.storage.transactionSync(() => {
@@ -919,11 +962,14 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         for (const { rule, anomaly } of staged) if (anomaly?.changed && anomaly.write) this.writeAnomalyState(g.spec.name, rule.key, anomaly.write)
         // SLO rings likewise: the head and the current block of each ring, as whole batches.
         for (const { rule, slo } of staged) if (slo?.ev.changed) this.writeSloTick(g, rule as SloRule, slo.rt)
+        // Rule health: a changed chunk is written whole, with this tick's values for the rules it evaluated.
+        for (const c of chunks) this.putHealth(g, c, (key) => health.get(key) ?? g.rules.get(key))
         this.enqueueHandoff(updates, ts)
         this.fault('commit')
       })
       this.noteHandoff(updates, ts)
     }
+    for (const [key, h] of health) g.rules.set(key, h)
     for (const { rule, result, anomaly, slo } of staged) {
       g.alerts.set(rule.key, result.alerts)
       if (anomaly) {
@@ -958,6 +1004,28 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     }
     for (const c of w.deletes) this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ? AND rule_key = ? AND chunk = ?`, t, group, key, c)
     if (w.deleteFrom !== null) this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ? AND rule_key = ? AND chunk >= ?`, t, group, key, w.deleteFrom)
+  }
+
+  /**
+   * Inside a transaction: one `rule_health` row, chunk `c` of the group's rules in evaluation order,
+   * from `of`. A chunk without an evaluated rule has no row.
+   */
+  private putHealth(g: GroupRt, c: number, of: (key: string) => RuleRt | undefined): void {
+    const rules = allRules(g.spec).slice(c * RULE_HEALTH_CHUNK, (c + 1) * RULE_HEALTH_CHUNK)
+    const body = healthBody(rules.map((r) => [r.key, of(r.key)]))
+    if (body === null) this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ? AND chunk = ?`, this.tenant, g.spec.name, c)
+    else this.exec(`INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, ?, ?, ?) ON CONFLICT (tenant, grp, chunk) DO UPDATE SET body = excluded.body`, this.tenant, g.spec.name, c, body)
+  }
+
+  /**
+   * Inside a transaction: every `rule_health` row of a group whose rules were saved (added, removed,
+   * reordered), from memory. Rows past the group's last chunk are deleted, and with them the health
+   * of a rule that left, so a rule saved again later starts `unknown`.
+   */
+  private rewriteHealth(g: GroupRt): void {
+    const n = Math.ceil(allRules(g.spec).length / RULE_HEALTH_CHUNK)
+    for (let c = 0; c < n; c++) this.putHealth(g, c, (key) => g.rules.get(key))
+    this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ? AND chunk >= ?`, this.tenant, g.spec.name, n)
   }
 
   /** The version gate of `store.anomaly-state` (`ANOMALY_STATE_WRITE`); the test harness sets it per world. */
@@ -1173,9 +1241,10 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
    * the dead-man's switch so the notifier can tell a live ruler from a dead one.
    */
   private heartbeat(now: number): void {
-    if (this.groups.size === 0 || now - this.lastHeartbeatMs < this.cfg.heartbeatMs) return
-    const cursor: Cursor = { at: now, samplesDropped: this.samplesDropped, groups: {} }
-    for (const [name, g] of this.groups) cursor.groups[name] = [g.lastEvalMs, g.skipped, g.unobserved, g.evaluations, g.evaluatorErrors]
+    // A cursor an earlier release wrote is replaced at once, so the rule health rows are trusted from here on.
+    if (this.groups.size === 0 || (now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return
+    const cursor: Cursor = { at: now, samplesDropped: this.samplesDropped, groups: {}, ruleHealth: 1 }
+    for (const [name, g] of this.groups) cursor.groups[name] = [g.lastEvalMs, g.skipped, g.unobserved, g.evaluations, g.evaluatorErrors, g.lastDurationMs]
     const updates: AlertUpdate[] = []
     const dm = this.groups.get(DEADMAN_GROUP)
     if (dm && dm.lastEvalMs !== null && this.lastHeartbeatMs !== 0) {
@@ -1190,6 +1259,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     })
     this.noteHandoff(updates, now)
     this.lastHeartbeatMs = now
+    this.cursorKeepsHealth = true
     this.registrationDue = true
   }
 
@@ -1236,6 +1306,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       this.cfg = next
       this.activate(now)
       this.putMeta('config', next)
+      // The dead-man's switch turned off: its rule's health goes with it, as a deleted group's does.
+      if (!next.deadman) this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, DEADMAN_GROUP)
       if (reclassify) {
         for (const g of this.groups.values()) {
           if (g.spec.name === DEADMAN_GROUP) continue
@@ -1406,15 +1478,13 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
           g.evaluatorErrors = old.evaluatorErrors
           const kept = new Set(allRules(spec).map((r) => r.key))
           for (const [key, alerts] of old.alerts) {
-            if (kept.has(key)) {
-              // Same name, expression and labels: the rule's alerts and health carry over.
-              g.alerts.set(key, alerts)
-              const rt = old.rules.get(key)
-              if (rt) g.rules.set(key, rt)
-            } else {
-              this.dropRuleAlerts(old, key, alerts, now, updates)
-            }
+            // Same name, expression and labels: the rule's alerts carry over.
+            if (kept.has(key)) g.alerts.set(key, alerts)
+            else this.dropRuleAlerts(old, key, alerts, now, updates)
           }
+          // And its health, whether or not it has alerts: a recording rule, or one that has only
+          // ever failed, has none, and would otherwise read as `unknown` after any save of its group.
+          for (const [key, rt] of old.rules) if (kept.has(key)) g.rules.set(key, rt)
           // Same key (detector and parameters too) and the same interval (the detector's step): the
           // detector state carries over; otherwise it describes another rule and is deleted.
           const sameStep = old.spec.intervalMs === spec.intervalMs
@@ -1431,11 +1501,14 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
             if (kept.has(key) && sameStep) g.warmup.set(key, w)
             else this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ? AND rule_key = ?`, t, spec.name, key)
           }
+          // Rule health as carried over above, at the rules' new positions; a rule that left loses its entry.
+          this.rewriteHealth(g)
         } else {
           // A new group: no state may be inherited from a group of the same name that is gone.
           this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ?`, t, spec.name)
           this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, t, spec.name)
           this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, t, spec.name)
+          this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, t, spec.name)
         }
         // A new anomaly or SLO rule (no state carried over) is warmed from history before its first
         // evaluation: a pending job, one row, run by the next tick (contract version 4).
@@ -1553,6 +1626,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)
+      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)
       for (const [key, alerts] of g.alerts) this.dropRuleAlerts(g, key, alerts, now, updates)
       this.enqueueHandoff(updates, now)
     })
@@ -1759,6 +1833,9 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       }
     }
     if (g.warmup.size > 0) bundle.warmup = Object.fromEntries(g.warmup)
+    // Health and last evaluation of every rule evaluated here (D95).
+    const health = [...g.rules].filter(([, h]) => h.health !== 'unknown')
+    if (health.length > 0) bundle.health = Object.fromEntries(health.map(([k, h]) => [k, { ...h }]))
     return { status: 'ok' as const, bundle }
   }
 
@@ -1836,6 +1913,12 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         this.putWarmup(spec.name, r.key, w)
         g.warmup.set(r.key, w)
       }
+      // Health and last evaluation from the shard it leaves (D95); an older bundle has none: `unknown`.
+      for (const [key, v] of Object.entries(bundle.health ?? {})) {
+        const h = keys.has(key) ? readHealthEntry(v) : null
+        if (h) g.rules.set(key, h)
+      }
+      this.rewriteHealth(g)
     })
     this.groups.set(spec.name, g)
     this.syncDeadman()
@@ -1855,6 +1938,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       this.exec(`DELETE FROM anomaly_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, this.tenant, name)
       this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)
+      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)
       for (const r of allRules(g.spec)) if (r.kind !== 'record' && r.monitor) this.exec(`DELETE FROM timeline WHERE tenant = ? AND monitor = ?`, this.tenant, r.monitor.id)
     })
     this.groups.delete(name)
