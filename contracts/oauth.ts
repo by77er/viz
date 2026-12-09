@@ -25,7 +25,9 @@
  *   redirect URI   matched exactly against the client's registered or published ones, except that a
  *                  registered loopback URI matches the same URI with any port (`redirectUriMatches`,
  *                  RFC 8252 §7.3; D100).
- *   grant          what a person approved: one client, scopes, one resource (audience), an
+ *   grant          what a person approved: one client, scopes, one resource (audience: one of
+ *                  `oauthResources`, the agent surface's `/mcp` on the public origin or on a host
+ *                  alias, D102), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
  *                  with exactly the grant's scopes, which the agent surface uses for its own
  *                  downstream calls (never the client's token: the spec forbids token
@@ -136,6 +138,49 @@ export interface RateLimited {
   v: 1
   status: 'rate_limited'
   retryAfterMs: number
+}
+
+// ---- resources (D102) ----
+
+/**
+ * The hosts a deployment keeps as aliases of its public origin, from `VIZ_HOST_ALIASES` (the
+ * gateway's variable, D75: JSON `[{ "host": "vis.bitcru.sh", "deprecated": <unix s> }]`, written by
+ * deploy/configure.mjs): the host names, or null when the value is set but is not such a list (the
+ * caller then accepts no alias: it fails closed). Absent or empty: none.
+ */
+export function hostAliases(raw: string | undefined): string[] | null {
+  if (raw === undefined || raw.trim() === '') return []
+  try {
+    const v = JSON.parse(raw) as unknown
+    if (!Array.isArray(v)) return null
+    const out: string[] = []
+    for (const a of v as { host?: unknown; deprecated?: unknown }[]) {
+      if (typeof a !== 'object' || a === null || typeof a.host !== 'string' || !/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(a.host) || !a.host.includes('.')) return null
+      if (!Number.isSafeInteger(a.deprecated) || (a.deprecated as number) < 0) return null
+      out.push(a.host)
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The resources tokens are issued for (D102): the agent surface's MCP endpoint at the public origin,
+ * `<origin>/mcp`, first, then `https://<alias>/mcp` for each host alias. A grant is for exactly one;
+ * the authorization server takes the one the client names (RFC 8707 `resource`; the first when it
+ * names none); the agent surface names, at introspection, the one it was reached at (by the request's
+ * host, when that host is an alias; otherwise the first), so a token is good only at the address it
+ * was issued for. One issuer for all of them: the public origin.
+ */
+export function oauthResources(origin: string, aliases: readonly string[]): string[] {
+  const base = origin.replace(/\/+$/, '')
+  const out = [`${base}/mcp`]
+  for (const h of aliases) {
+    const r = `https://${h}/mcp`
+    if (!out.includes(r)) out.push(r)
+  }
+  return out
 }
 
 // ---- credentials ----
