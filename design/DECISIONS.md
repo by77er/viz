@@ -6228,3 +6228,17 @@ returns (the floors keep every Worker that reads it; a rollback below them is re
 is rewritten); production's span rate approaches a third of the measured ceiling (then `spread` 4
 for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
 cut by time, or split execution).
+
+## D92. A page head's line takes room only as a line: one waiting for its words keeps its line, one with nothing to say takes none
+
+Entered 2026-12-09 from `design-system/reviews/page-spacing/`, after the owner saw that the empty
+Monitors and Dashboards pages were "slightly different". Measured here (Chromium, the mock, 1440 and
+400 px): the Monitors list's first run, its error at 1440 px and its first wait started 4 px lower under
+the title than the Dashboards list's (62 against 58 px), because its sub-line held a plain space when it
+had nothing to say: a line of no height whose `space-1` margin still counted. A monitor opened by its
+address drew a head 8 px tall while it loaded (its title, state line and sub-line held a plain space),
+where a dashboard's head held its two lines with a no-break space.
+
+| Decision | Alternatives | Why | Would change if |
+|---|---|---|---|
+| In the design system, every line of `vz-page-head` (title, state line, sub-line) is at least one line tall (`min-height: 1lh`) and a state line or sub-line with no text at all is not drawn (`:empty`); the Monitors list leaves its sub-line empty when it has nothing to say. Checked as rendered on 23 page states at 1440 and 400 px by `app/e2e/spacing.cjs` | Reserve the sub-line on every list page (the Dashboards list has none, so its first region would then start 24 px higher than Monitors'); patch the Monitors list alone (the monitor page's 8 px head while loading would stay, and the next page to write a space would repeat it); a no-break space in every waiting line (works, but leaves the rule in each page's source, not in the system) | One rule in the component, so every page and state starts its first region `space-6` under the last line its head draws; a waiting head keeps its place (at 1440 px a monitor's head grows 20 px when it arrives instead of 104 px; at 400 px, where its actions drop below it, 84 px instead of 168 px) | A head line needs to be drawn shorter than one line; or a page wants a reserved line that is empty, not white space (then it writes a no-break space, as the dashboard page does) |
