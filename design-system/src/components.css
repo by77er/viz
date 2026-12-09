@@ -480,14 +480,23 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 @media (max-width: 639px) { .vz-page { padding: var(--space-4); } }
 .vz-page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-6); min-width: 0; }
 .vz-page-head > :first-child { flex: 1 1 var(--overlay-min); min-width: 0; } /* the actions stay beside the title while it keeps this much room, then drop below it, left-aligned */
+/* Below breakpoint-narrow a head whose words hold more than the title puts its actions under them: the words keep the screen's width, and
+   the actions do not change sides when the words arrive (a monitor opened by address had Refresh beside "Monitor", then under the name;
+   page-spacing, review m1). A head of a title alone keeps its actions beside it while they fit. */
+@media (max-width: 639px) { .vz-page-head > :first-child:has(> :is(.vz-page-state, .vz-page-sub)) { flex-basis: 100%; } }
 .vz-page-title { font: var(--text-title); letter-spacing: var(--text-title-track); margin: 0; overflow-wrap: anywhere; }
 /* The state line: one run of text that starts with a mark, so a second line wraps under the words, never leaving the mark alone. */
 .vz-page-state { --mark-size: var(--space-3); display: block; font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: var(--space-2) 0 0; }
 .vz-page-state > .vz-mark:first-child { margin-right: var(--space-2); vertical-align: middle; }
 .vz-page-sub { color: var(--ink-secondary); margin: var(--space-1) 0 0; max-width: var(--measure); }
-/* The head's lines take room only as lines: one waiting for its words (a space, or nothing but white space) keeps a whole line, and one left empty, with no text at all, has nothing to say and takes none, its margin included. So a page's first region is space-6 under the last line its head draws, on every page and in every state (page-spacing: an empty sub-line's margin put the Monitors list's first run 4 px lower than the Dashboards list's, and a monitor's head was 8 px tall while it loaded). */
-.vz-page-head :is(.vz-page-title, .vz-page-state, .vz-page-sub) { min-height: 1lh; }
-.vz-page-head :is(.vz-page-state, .vz-page-sub):empty { display: none; }
+/* The head's lines take room only as lines, and say so in their markup (page-spacing, review n1). A line with nothing to say is not rendered; one left empty by mistake takes no room, its margin included. A line waiting for its words is marked data-waiting and keeps one line; data-lines="2" keeps two, whatever the line says, so what is under the head stands at its final height while the words arrive and when their length changes (a list page's count and age: review M1, m3). So a page's first region is space-6 under the head's final last line, on every page and in every state. */
+.vz-page-head :is(.vz-page-state, .vz-page-sub):empty:not([data-waiting]) { display: none; }
+.vz-page-head :is(.vz-page-state, .vz-page-sub)[data-waiting] { min-height: 1lh; }
+.vz-page-head :is(.vz-page-state, .vz-page-sub)[data-lines="2"] { min-height: calc(2 * 1lh); }
+/* A list page's filters: one row under the head (not the head's actions, which act on the page), each a labelled field. The row is a labelled control tall from the first frame, at either pointer, so every list's region starts at one height whatever its filters are; the first field, a search, takes overlay-min and gives way before the row wraps (page-spacing, review m3). */
+.vz-filters { align-items: flex-end; min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-md)); }
+.vz-filters > .vz-field:first-child:has(> .vz-input) { flex: 0 1 var(--overlay-min); }
+.vz-filters > .vz-field > .vz-input { width: 100%; }
 .vz-section-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: 0; }
 /* A section: its heading and its content, space-3 apart; sections are space-8 apart, so a heading belongs to what is under it. */
 .vz-section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
@@ -671,6 +680,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   .vz-menu [role^="menuitem"] { height: var(--control-touch); }
   .vz-details > summary { min-height: var(--control-touch); }
   .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-body-size); }
+  .vz-filters { min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-touch)); } /* its fields are control-touch tall with a finger: the row reserves that */
   textarea.vz-input { height: auto; }
   .vz-query { display: flex; align-items: center; min-height: var(--control-touch); font-size: var(--text-body-size); } /* an editor inside it inherits the size */
   .vz-query > * { flex: 1; min-width: 0; font-size: inherit; }
