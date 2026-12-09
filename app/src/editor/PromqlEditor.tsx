@@ -33,15 +33,18 @@ const theme = EditorView.theme({
     backgroundColor: 'var(--rule)',
   },
   '&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket': { backgroundColor: 'var(--rule)', color: 'inherit' },
+  // The suggestions, their details and an error's tooltip open from the editor and belong to it: the popover layer (design system,
+  // Layers), over the page and a floating notice, under a scrim. They are drawn in the document's body, fixed to the window (below),
+  // so no box round the editor clips them. Nothing is clipped here either: the details stand beside the list, outside its box.
   '.cm-tooltip': {
+    zIndex: 'var(--layer-popover)',
     border: 'none',
     borderRadius: 'var(--radius-3)',
     backgroundColor: 'var(--raised)',
     color: 'var(--ink)',
     boxShadow: 'var(--shadow-overlay)',
-    overflow: 'hidden',
   },
-  '.cm-tooltip.cm-tooltip-autocomplete > ul': { font: 'var(--text-data)', maxHeight: 'calc(var(--row) * 8)', padding: 'var(--space-1)' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': { font: 'var(--text-data)', maxHeight: 'calc(var(--row) * 8)', padding: 'var(--space-1)', boxSizing: 'border-box' },
   '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '0 var(--space-2)', lineHeight: 'var(--row)', borderRadius: 'var(--radius-2)' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--hover)', color: 'var(--ink)' },
   '.cm-completionDetail': { color: 'var(--ink-muted)', fontStyle: 'normal', marginLeft: 'var(--space-3)' },
@@ -130,7 +133,9 @@ export default memo(function PromqlEditor({ value, onRun, client, handleRef, ran
           // the rendered window, so every option stays reachable.
           autocompletion({ icons: false, maxRenderedOptions: 40 }),
           theme,
-          tooltips({ position: 'absolute' }),
+          // In the body, fixed to the window: the query well clips what overflows it (it scrolls the editor sideways, not itself), so
+          // a tooltip placed inside the editor was cut to the well's one line (D96). CodeMirror moves a fixed tooltip with the page.
+          tooltips({ parent: document.body, position: 'fixed' }),
           placeholderExt('rate(http_requests_total[5m])'),
           // tabindex: the well scrolls sideways, and a scrolling region must hold something focusable.
           EditorView.contentAttributes.of({ 'aria-label': 'PromQL query', 'aria-multiline': 'true', spellcheck: 'false', tabindex: '0' }),
