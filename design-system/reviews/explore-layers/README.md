@@ -20,8 +20,8 @@ Each situation runs in both themes, at 1440 x 900 with a fine pointer and at 400
 coarse pointer and touch. The same script runs on both builds:
 
 ```sh
-VIZ_DIST=<main's dist> VIZ_JSON=before.json VIZ_SHOTS=<dir> node e2e/layers.cjs   # main: 80 passed, 60 failed
-VIZ_JSON=after.json VIZ_SHOTS=<dir> node e2e/layers.cjs                           # this branch: 140 passed, 0 failed
+VIZ_DIST=<main's dist> VIZ_JSON=before.json VIZ_SHOTS=<dir> node e2e/layers.cjs   # main: 82 passed, 74 failed
+VIZ_JSON=after.json VIZ_SHOTS=<dir> node e2e/layers.cjs                           # this branch: 156 passed, 0 failed
 ```
 
 Ports: `VIZ_E2E_APP_PORT=18890 VIZ_E2E_MOCK_PORT=18892`, which keeps every port of the four
@@ -38,12 +38,12 @@ Measured here (mock, Chromium), at both widths and in both themes unless the row
 | 2 | Label names (`http_requests_total{`) | **Cut off**, the same way (160 px cut) | Whole, on top |
 | 3 | Label values (`service="`) | **Cut off.** At 400 px CodeMirror had also moved the list to y = −9765, which is how it hides a tooltip whose anchor it judges to be out of view. | Whole, on top |
 | 4 | Functions (`rat`) | **Cut off** (248 px cut); covered by the From field, the panel and the page | Whole, on top |
-| 5 | The selected function's details | **Cut off twice**: by the tooltip box's own `overflow: hidden` (the details stand beside the list, outside its box) and by the well. 16/16 points covered. | Whole, on top. At 400 px the narrow details cover the next option (finding 19). |
+| 5 | The selected function's details | **Cut off twice**: by the tooltip box's own `overflow: hidden` (the details stand beside the list, outside its box) and by the well. 16/16 points covered. | Whole, on top: beside the list at 1440, under the whole list at 400 (finding 19) |
 | 6 | Lint tooltip (hover on the error in `rate(http_requests_total)`) | **Cut off**: 12/16 points covered by the page and the title, 19–32 px cut by the well | Whole, on top |
 | 7 | Result as a table | **Cut off**, as row 1 | Whole, on top |
 | 8 | The list placed over the table's sticky first column and head | **Covered** by `th.vz-label`, the sort button and the table caption. Clipped by the well. | Whole, on top of the sticky cells |
 | 9 | Page scrolled (the well 12 px from the top) | **Cut off** | Whole, on top |
-| 10 | List open while the page scrolls by 60 px | Moves with the editor (gap to the well −8 px before and after), but it is cut off | The same −8 px gap; whole |
+| 10 | List open while the page scrolls by 60 px | Moves with the editor (gap to the well −8 px before and after), but it is cut off | Moves with it, 8 px clear of the well before and after (finding 18); whole |
 | 11 | Editor near the bottom of the window | Flips above (`cm-tooltip-above`), then **cut off**: covered by the banner, the page title and the page | Flips above; whole, on top |
 | 12 | Chart hovered (crosshair and readout showing) | **Cut off** | Whole, on top of the chart's hover |
 | 13 | The page made a container (`container-type: inline-size` on `.vz-page`, which holds fixed descendants) | **Cut off** | Whole. A fixed tooltip under a container is placed against it; with `body` as the tooltip's parent, no such box is in the chain. |
@@ -52,12 +52,12 @@ Measured here (mock, Chromium), at both widths and in both themes unless the row
 | 15 | Command palette (native modal `dialog`) with the list open | Passed: the list closes on blur | Passed: closed; the palette is whole |
 | 16 | A scrim and its dialog over the open list | Passed, but only because the list was already clipped. Its z 500 was above the scrim's 10. | Passed: the scrim (30) covers the list (20) at every point |
 | 17 | Other overlays: the Silence menu (and a notice under it), a key's Actions menu over the keys table (top layer), a panel's progress line over a table, the skip link, and a menu over the sticky column, a notice under a menu, a scrim over a menu and over a notice | All passed. The values were literals: menu 6, notice 5, progress 2, the sticky column 1 (the same as the parts raised inside a component), scrim 10, skip 20. | All pass on the tokens: menu 20, notice 10, progress 3, sticky 2, scrim 30, skip 40 |
-| 18 | The list overlaps the well's bottom edge | 8 px (the list's top sits 8 px above the well's bottom, over its padding and focus ring) | The same 8 px. **Not fixed**: CodeMirror anchors to the line box, and there is no offset option. |
-| 19 | 400 px, coarse: the narrow details panel | (never visible) | Covers the option below the selected one ("irate"). **Not fixed**: this is CodeMirror's narrow layout. |
-| 20 | 400 px, coarse: completion rows are 32 px (`row`) | (never visible) | Still 32 px, not `control-touch` 44 px as the menu rules ask. **Not fixed**: this is outside the layers change. |
+| 18 | The list overlaps the well's bottom edge | 8 px at 1440 fine, 12 px at 400 coarse: the list's top sat over the well's padding and its focus ring | **Fixed in round 2**: the list opens 8 px clear of the well (its 4 px ring plus `space-1`), below it and, when it flips, above it, at both widths |
+| 19 | 400 px, coarse: the narrow details panel | (never visible) | Round 1: it covered the option below the selected one ("irate"), in CodeMirror's narrow layout. **Fixed in round 2**: it stands under the whole list (over it when the list opens above the editor), covering no option and not the query |
+| 20 | 400 px, coarse: completion rows are 32 px (`row`) | (never visible) | Round 1: still 32 px. **Fixed in round 2**: 44 px (`control-touch`) with a coarse pointer, six rows shown (about the height of eight fine rows). Fine rows stay 32 px. |
 
 The audit's full output is `layers.cjs`'s log. Every failure on `main` is a tooltip situation:
-15 situations x 4 contexts = 60. Every overlay pair outside the editor already stacked correctly.
+15 situations x 4 contexts = 60. The other 14 are round 2's checks of findings 18–20, which `main` fails too. Every overlay pair outside the editor already stacked correctly.
 
 ## Root cause
 
@@ -103,6 +103,33 @@ The audit's full output is `layers.cjs`'s log. Every failure on `main` is a tool
   - **Rejected alternatives.** The top layer would put the list over a `vz-scrim` and needs a
     full-window popover. Removing the well's clip is the spacing branch's layout, and would leave
     the list exposed to every future box round the editor.
+- **Round 2, the three findings the first round left** (`app/src/editor/PromqlEditor.tsx`):
+  - **Touch rows (20).** Under `@media (pointer: coarse)`, each row is `control-touch` high and
+    the list's height is six rows plus its padding. That is about the height of the eight fine
+    rows, so the list does not take more of a phone's window. Fine rows are unchanged.
+  - **Details that cover nothing (19).** Autocompletion's `positionInfo` is `placeDetails`.
+    - Where the details fit beside the list, they go there, level with the selected option, as
+      CodeMirror places them.
+    - Where they do not fit, they stand under the whole list: `top: calc(100% + var(--space-1))`,
+      at least as wide as the list. When the list has opened above the editor, they stand over it
+      instead, so they never cover the query.
+    - Their height is capped to the room the window leaves, and they scroll within it.
+    - Nothing is hidden, so nothing needs another way in.
+  - **Clear of the well (18).**
+    - A margin or a transform on the list was tried on paper and rejected. Either moves the box
+      after CodeMirror has measured it, so CodeMirror's below-or-above choice and its fit to the
+      window would be off by that amount.
+    - The overlap was also not a token: 8 px fine and 12 px coarse, made of the well's padding
+      (the spacing branch's CSS) and the gap between the code font's glyph box and its line box.
+    - The list's own tooltip view is given `getCoords`, the documented hook for where a tooltip
+      is anchored. The anchor keeps the cursor's left edge and grows to the well's box
+      (`vz-query`), plus its focus ring (read from the well) and `space-1`, at both ends.
+    - CodeMirror then makes its own choices against the well: below or above, the fit to the
+      window, and following on scroll. The list opens 8 px clear, below or above, fine or
+      coarse.
+    - Horizontally nothing moves.
+    - The completion package creates the view, so an update listener sets the hook. The listener
+      runs before the measure CodeMirror schedules.
 - **The check.**
   - `tools/lib/lint.mjs` fails any `z-index` that is not `var(--layer-…)` (or `auto` or a global
     keyword). This covers CSS, `style` attributes, CSS written by script, and `zIndex` or
@@ -119,13 +146,13 @@ Commands run in this worktree, all with `env -u CLOUDFLARE_API_TOKEN -u CLOUDFLA
 | Command | Result |
 |---|---|
 | `node design-system/tools/check.mjs design-system/src/components.css design-system/project design-system/tools design-system/README.md app/src/editor/PromqlEditor.tsx app/README.md` (with the rendered audit) | Rendered audit: 30 previews, 0 failures. Contrast and structure: 887/887. Literals: 86, all in `design-system/tools/`. That is tooling, not UI: `main` has 83 there, and the 3 new ones are the literals that corpus mutant L6 plants on purpose (`zIndex: 500` and `z-index: 7`). |
-| `node design-system/tools/check.mjs --no-render design-system/src/components.css design-system/project design-system/README.md app/src app/README.md` (the changed UI paths) | 773/773; literal values: 0 in 131 files |
+| `node design-system/tools/check.mjs --no-render design-system/src/components.css design-system/project design-system/README.md app/src app/README.md` (the changed UI paths) | 773/773; literal values: 0 in 130 files (round 2; 131 in round 1) |
 | `npm run check:tokens` (app) | 773/773; 0 literals in 100 files |
 | `npm test` (design-system: the mutant corpus, now 185 entries) | 206 tests: 146 pass, 0 fail, 60 skipped (the browser-only mutants, `VIZ_SLOW=1`). L1–L6 caught, H5 passes. |
 | `npx tsc --noEmit` (app) | passes |
 | `npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>` (app `npm test`, under the machine lock) | 33 files, 297 tests pass |
-| `node e2e/layers.cjs` on `main`'s build | 80 passed, **60 failed** (every tooltip situation, x 4) |
-| `node e2e/layers.cjs` on this branch's build | **140 passed, 0 failed** |
+| `node e2e/layers.cjs` on `main`'s build | 82 passed, **74 failed** (60: every tooltip situation, x 4; 14: the round-2 checks of findings 18–20) |
+| `node e2e/layers.cjs` on this branch's build | **156 passed, 0 failed** |
 
 ## Mutants
 
@@ -144,6 +171,9 @@ and `e2e/layers.cjs` on that build (light theme, both layouts, the sections name
 | `swap-popover-notice` | `layer-popover` and `layer-notice` swapped in `tokens.json` | fails (order) | fails (order) | fails 5: a floating notice over the list and over menus | yes, all three |
 | `literal-menu` | a literal `z-index: 6` back on the menu, as on `main` | fails (lint) | fails (lint) | fails 3: a floating notice over the menu | yes, all three |
 | `literal-editor` | a literal `zIndex: 500` in the editor's theme | passes (it does not read the app) | fails (lint, style object) | fails 2: the list over a scrim | yes, token check and e2e |
+| `coarse-rows-dropped` (round 2) | the rows keep the fine 32 px height with a coarse pointer | passes | passes | fails 1: at 400, rows 32 px, below `control-touch` 44 | yes, e2e |
+| `details-over-options` (round 2) | `positionInfo` removed: CodeMirror's narrow placement again | passes | passes | fails 1: at 400, an option under the details (`cm-completionInfo-right-narrow`) | yes, e2e |
+| `list-on-line` (round 2) | the anchor on the well never set: the list anchored on the line again | passes | passes | fails 4: the list's top 8 px over the well's bottom edge (1440); opened above, over its top edge | yes, e2e |
 
 `tooltip-fixed-in-editor` **survived the first run**. A fixed tooltip left inside the editor escapes
 the well's clip, because the well is not its containing block, and the e2e's container case had
@@ -156,6 +186,10 @@ The first run of all eight also failed to build any copy, because the app import
 `../../dashboard/src`, and the runner then counted a copy that failed to build as caught. Both are
 fixed: siblings are linked into the copy, and a copy that does not build stops the run. All eight
 were then rerun.
+
+**Round 2.** All eleven mutants were run again on the final code, under the machine lock, and all eleven were caught.
+
+An earlier attempt in round 2 stopped at `list-on-line`. That mutant's first edit left the copy failing the type check, and the runner now stops rather than count a copy that does not build. The edit was changed so the copy builds, and every mutant was rerun.
 
 Run: `VIZ_MUTANT_DIR=<scratch> VIZ_E2E_APP_PORT=18890 VIZ_E2E_MOCK_PORT=18892 node app/e2e/mutants-layers.cjs`.
 
@@ -186,8 +220,24 @@ or on Cloudflare. The script is `node app/e2e/measure-layers.cjs <main's dist> a
 - Each key is timed from its `keydown`'s `timeStamp` to the end of the first frame after it (a
   `requestAnimationFrame`, then a message), the way `e2e/measure.cjs` times typing. The list was
   checked open after every key, in every run, in both builds.
-- A run that started with the 1-minute load average above the core count is not judged. The load
-  was 2.5–4.4 throughout, because other builders were working on the machine.
+- A run that started with the 1-minute load average above the core count is not judged. In round 1
+  the load was 2.5–4.4 throughout, because other builders were working on the machine.
+
+**Round 2** (21:03–21:07 UTC, on the build with the touch rows, the details placement and the
+anchor on the well; `main` measured again alongside it):
+
+| Layout | Build | Judged runs | Keys | p75 | Median | Worst | Keys over 50 ms |
+|---|---|---|---|---|---|---|---|
+| 1440 x 900, fine | `main` | 11 | 154 | 28.4 ms | 24.2 ms | 53.4 ms | 1 |
+| 1440 x 900, fine | after | 11 | 154 | 28.9 ms | 23.0 ms | 70.5 ms | 3 |
+| 400 x 800, coarse | `main` | 19 | 266 | 28.0 ms | 24.6 ms | 88.5 ms | 1 |
+| 400 x 800, coarse | after | 19 | 266 | 28.3 ms | 24.2 ms | 57.5 ms | 1 |
+
+At 1440 only 11 of 20 runs per build were judged: other builders' jobs kept the load at 3.1–4.8.
+The new anchor reads the well's box and style on each of CodeMirror's measures. That shows no cost
+here: the differences are again under 1 ms at p75 and the median.
+
+**Round 1** (20:31–20:34 UTC):
 
 | Layout | Build | Judged runs | Keys | p75 | Median | Worst | Keys over 50 ms |
 |---|---|---|---|---|---|---|---|
@@ -237,6 +287,5 @@ Made with `node app/e2e/layers-shots.cjs <main's dist> app/dist <work dir> desig
 
 - No expert design review yet (AGENTS.md, Design changes 5). It is for someone who did not write
   this.
-- Findings 18–20 above are left as they are.
 - `design/artifact/viz-design.html` and the published design-system reference are not updated:
   the status changes at merge.

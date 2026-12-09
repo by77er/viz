@@ -19,6 +19,13 @@ placed inside a box that clips.
 - **App: the editor's tooltips are placed in the body and fixed to the window, on `layer-popover`.**
   - `tooltips({ parent: document.body, position: 'fixed' })`.
   - The tooltip box no longer clips its details.
+  - Round 2 fixes the three findings the first round left:
+    - With a coarse pointer, rows are `control-touch` (44 px) high and six are shown. Fine rows are
+      unchanged.
+    - At 400 px the details stand under the whole list (over it when the list opens above the
+      editor), and cover no option.
+    - The list is anchored on the well's box (`getCoords`), so it opens 8 px clear of the well
+      and its focus ring instead of 8–12 px over it.
 - **Decision D96** in `design/DECISIONS.md` covers the alternatives (removing the well's clip, the
   top layer, literals, tokens without a check) and what would change it.
 
@@ -31,12 +38,13 @@ All commands were run with `env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID
 Cloudflare was touched.
 
 - `node app/e2e/layers.cjs` (new) samples each overlay's box with `elementFromPoint` and walks its
-  clip chain. It covers 19 situations, in both themes, at 1440 fine and 400 coarse. **`main`: 80
-  passed, 60 failed** (every tooltip situation). **This branch: 140 passed, 0 failed.**
+  clip chain. It covers 19 situations, in both themes, at 1440 fine and 400 coarse. **`main`: 82
+  passed, 74 failed** (every tooltip situation, plus the round-2 checks). **This branch: 156 passed, 0
+  failed.**
 - `node design-system/tools/check.mjs <changed paths>`, with the rendered audit:
   - 887/887 checks pass;
   - 0 rendered failures;
-  - 0 literals in the changed design and app paths (131 files). `design-system/tools/` is tooling and
+  - 0 literals in the changed design and app paths (130 files). `design-system/tools/` is tooling and
     holds 86 literals: `main` has 83, and the 3 new ones are planted on purpose by corpus mutant L6.
 - `npm run check:tokens` (app): 0 literals in 100 files.
 - `npx tsc --noEmit` (app): passes.
@@ -44,7 +52,7 @@ Cloudflare was touched.
 - design-system `npm test` (the corpus): 146 pass, 0 fail, 60 skipped (browser-only, `VIZ_SLOW=1`).
 - Mutants on copies outside the tree (`app/e2e/mutants-layers.cjs`). The table is in the review
   README:
-  - all eight are caught: dropping the tooltip's layer, reverting to `position: 'absolute'`, fixed but left in the editor, the box clipping its details, swapping popover with overlay, swapping popover with notice, a literal on the menu, and a literal in the editor theme;
+  - all eleven are caught. Round 2 added three: touch rows dropped, the details placed by CodeMirror's default, and the list anchored on the line again. The first round's eight are dropping the tooltip's layer, reverting to `position: 'absolute'`, fixed but left in the editor, the box clipping its details, swapping popover with overlay, swapping popover with notice, a literal on the menu, and a literal in the editor theme;
   - `tooltip-fixed-in-editor` survived the first run, until the e2e made the well itself a container.
 
 **Not tested:** a real screen reader reading the list from its new place in the DOM. The ARIA
@@ -96,7 +104,7 @@ No new components.
 **Speed** (typing with the list open; before and after, alternating; how it was measured is in the
 review README):
 
-Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. View change and first paint were not touched and not measured.
+Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. Round 2, measured again on the final build: p75 28.4 ms before and 28.9 ms after at 1440 (11 judged runs each, because of load); 28.0 ms and 28.3 ms at 400 (19 judged runs each). View change and first paint were not touched and not measured.
 
 **Token check** (`node design-system/tools/check.mjs <paths>`): passes (above).
 
@@ -106,10 +114,7 @@ get the images, the running view and the design system, and the verdict goes her
 
 **Known, not fixed:**
 
-- The list overlaps the well's bottom edge by 8 px. CodeMirror anchors the list to the line box.
-- At 400 px coarse:
-  - the narrow details panel covers the next option;
-  - completion rows are 32 px, not 44.
+- The lint tooltip is anchored on the hovered text, as a hover is, not on the well.
 - `design/artifact/viz-design.html` and the published reference are not updated.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -6262,8 +6262,17 @@ attribute, CSS written by script and a style object in script (an editor theme's
 fails the tokens unless each is a whole number above the one before it in that order, with no layer
 outside it. (2) The editor's tooltips are placed in the document's body and fixed to the window
 (`tooltips({ parent: document.body, position: 'fixed' })`), with `z-index: var(--layer-popover)` and
-no `overflow: hidden` on the tooltip box, so no box round the editor clips them, the details stand
-beside the list, and a scrim covers them.
+no `overflow: hidden` on the tooltip box. So no box round the editor clips them, the details stand
+beside the list, and a scrim covers them. The list is anchored on the query well's box, through its
+tooltip view's `getCoords`, CodeMirror's documented anchor hook. It therefore opens clear of the
+well and its focus ring, not over the well's lower edge.
+
+A margin or a transform on the list was rejected: either moves the box after CodeMirror has
+measured it, which puts its below-or-above choice and its fit to the window out by that amount.
+Where the details do not fit beside the list (a phone), they stand under it, or over it when it has
+opened above the editor, and cover no option.
+
+(These last two points were added in the review's second round.)
 
 **Alternatives.** (a) Remove `overflow: hidden` from the query well and keep the tooltips inside the
 editor: the well then scrolls, or grows with a long query, unless something else holds it, and the
