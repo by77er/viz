@@ -339,7 +339,7 @@ The design system's layer scale and this fix are D96. The measurements, images a
   - the Silence menu, and a key's Actions menu;
   - the layers in pairs.
 
-  Results (round 3): on `main`'s build, 102 passed and 110 failed (every tooltip situation, in both themes and both layouts, and the checks added in rounds 2 and 3). On this branch's build, 212 passed and 0 failed.
+  Results (round 3, after merging `main` at `60dc3ac`): on that `main`'s build, 102 passed and 110 failed (every tooltip situation, in both themes and both layouts, and the checks added in rounds 2 and 3). On this branch's build, 212 passed and 0 failed.
 - The design-system check, the app token check, `npx tsc --noEmit`, `npm test` and the
   design-system corpus: see the review README, "Checks".
 
@@ -360,7 +360,7 @@ All sixteen are caught. The table, and the one that survived a first run until t
 
 ### Speed (layers)
 
-Measured here: the table, with how it was taken, is in `design-system/reviews/explore-layers/README.md`, "Speed". Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. Round 2, measured again on the final build: p75 28.4 ms before and 28.9 ms after at 1440 (11 judged runs each, because of load); 28.0 ms and 28.3 ms at 400 (19 judged runs each). Round 3, on the final build (20 judged runs each): p75 26.7 ms before and 27.2 ms after at 1440, 27.7 ms and 27.8 ms at 400; the list's opening (first key to the list painted, including the fetch from the mock) has a median of 377 and 378 ms at 1440, 380 and 384 ms at 400. View change and first paint were not touched and not measured.
+Measured here: the table, with how it was taken, is in `design-system/reviews/explore-layers/README.md`, "Speed". Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. Round 2, measured again on the final build: p75 28.4 ms before and 28.9 ms after at 1440 (11 judged runs each, because of load); 28.0 ms and 28.3 ms at 400 (19 judged runs each). Round 3, on the build merged with `main` at `60dc3ac`, against that `main` (20 judged runs each): p75 28.1 ms before and 28.9 ms after at 1440, 26.2 ms and 27.3 ms at 400, no key over 50 ms in either build; the list's opening (first key to the list painted, including the fetch from the mock) has a median of 395 and 396 ms at 1440, 383 and 383 ms at 400. View change and first paint were not touched and not measured.
 
 ### Known risks (layers)
 

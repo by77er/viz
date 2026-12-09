@@ -939,7 +939,8 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   waterfall. Arrow IPC for large results. Coarse data first, refined in place. What floats stacks
   by one scale of the design system's layer tokens. The query editor's suggestions, their details
   and its error tooltip are drawn in the document's body, fixed to the window, so that no box
-  round the editor clips them (D96).
+  round the editor clips them; they open clear of the query well, inside the visual viewport less
+  the page gutter (D96).
 - **Serving, as built (D74, 2026-11-26; on `main` with the web app).** `app/serve.json` says how the
   build is served and the gateway serves by it: files under `/assets/` (content-hashed, kept
   for good) and the icon are viz-gateway's static assets, answered by Cloudflare by exact path

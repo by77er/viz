@@ -1,9 +1,50 @@
 # Explore: the suggestions' depth, and one layer scale (D96)
 
 The owner asked to inspect Explore's suggestions and make sure their depth (z) is right. This
-directory holds what was measured, the images before (`main`, `54ca474`) and after, and the
-composed set for the design review. It does not judge the change. No expert review has been made
-yet: the reviewer gets this directory, the running view and the design system.
+directory holds what was measured, the images before (`main`; since round 3, `main` at `60dc3ac`, which this branch has merged) and after, and the
+composed set for the design review. It does not judge the change. The independent design review
+(`review.md`) returned **approve with changes**; the third round below answers each finding.
+
+## Response to review
+
+The review is `review.md`, copied unchanged. Each finding, what was done, and the evidence. The
+e2e results are from `app/e2e/layers.cjs` on this branch's build (**212 passed, 0 failed**) and on `main`'s
+at `60dc3ac` (102 passed, 110 failed); the mutants are run on copies outside the tree.
+
+| Finding | Response | Evidence |
+|---|---|---|
+| **M1** (major): the lint tooltip covers the well and its ring at 1440, and Run query at 400 coarse | **Fixed.** The error's tooltip is anchored on the well like the list (its view's `getCoords`), clear of the well's ring by `space-1`, starting at the well's left edge, and no wider than the well or the room. It opens above the well (below it when there is no room above). | e2e, both themes, both layouts: "Run query can still be pressed and the well is clear": 0 of 25 points of Run query's hit area (`control-touch` high with a coarse pointer) on the tooltip, the tooltip does not meet that hit area, nor the well plus its ring (1440: tooltip y 166–192, Run query 200–232; 400: tooltip y 221–265, x 16–281, Run query's hit area 273–317). "The error's tooltip lies over no control": no button, link, field or tab under it, with touch-sized hit areas. Mutants `error-on-line` (anchor removed) and `error-wide` (width cap removed) are caught; `error-wide` first survived, because a tooltip above or below the well never reaches Run query, which is level with the well, whatever its width. Uncapped, it reached Copy link above the well's right end at 400 px, so the e2e gained the "over no control" check, which catches it. Images: `compare/tooltip-lint-*`, `compose/error-explore-lint-*`. |
+| **m1**: lists and tooltips meet the window edge at 400 px | **Fixed.** `tooltips({ tooltipSpace: tooltipRoom })`: the room is the visual viewport less the page gutter (`space-4` below `breakpoint-narrow`, `space-6` above), read from the tokens at run time. The list is no wider than that room. | e2e "stays inside the window less the page gutter", for the label-value list, the function list and its details, the error's tooltip, the flipped list, the short window and the keyboard case, at both widths. On `main`'s build it fails (the list ran to x = 400). Mutant `room-is-window` is caught. Images: `compare/list-value-*-400`, `list-function-*-400`, `list-bottom-*-400`. |
+| **m2**: the details vanish when the list opens above and fills a phone's room | **Fixed.** Before CodeMirror measures, `fitToRoom` shortens the list when the larger side of the well cannot hold the list, `space-1` and at least two touch rows of details (or half that side, if less). `placeDetails` then puts the details past the list, or past the well, wherever they fit whole, else on the side with more room, scrolling. | e2e situation `cramped` (the window ends 30 px under the well, as the reviewer's case): the details are drawn, at least a line tall, inside the room, over no option and not over the query, at both widths and in both themes. Mutant `list-not-shortened` is caught (the details 6 px tall again). Images: `compare/list-cramped-*`, `list-keyboard-*`. |
+| **m3**: no image of the list over a table's sticky column | **Answered both ways.** In the real layout the overlap cannot happen: the e2e measures the gap from the bottom of the function list and its details to the table's top, 167 px at 1440 x 900, 407 px at 720 x 450 (1440 at 200 % zoom), 481 px at 400 x 800. The table is off-screen below the list in the zoomed window, and the list follows the editor when the page scrolls, so the gap holds. The scripted case (the list moved over the sticky column and head) is now imaged. | `compare/list-over-sticky-*` (before: `main`'s list is clipped and does not show; after: the list over the sticky cells), and the INFO lines of `audit-after.log`. |
+| **m4**: a phone's keyboard can hide the list | **Fixed, checked by emulation.** The room is `window.visualViewport` (offset, width, height) where it exists, and the tooltips are fitted and placed again on its `resize` and `scroll`. Playwright cannot open a real on-screen keyboard, so the e2e's `keyboard` situation installs a stub `visualViewport` before the page loads and shrinks it to 450 px, firing `resize`, as Chrome on Android does. | e2e at 400 coarse, both themes: the list (opened above the well, y 108–265) and the details (over it, y 62–104) inside the 450 px visual viewport less the gutter, and the details cover no option. Mutant `layout-viewport` (the room taken from the layout viewport) is caught. Image: `compare/list-keyboard-*-400`. **Not tested on a real phone.** |
+| **n1**: the check accepts a layer that does not exist | **Fixed.** `lint.mjs` checks the name in `var(--layer-…)` against the layer tokens in `tokens.json`, in CSS and in script style objects. | Corpus mutants L7 (`z-index: var(--layer-popup)` in CSS) and L8 (`zIndex: 'var(--layer-popup)'` in a script) are caught: "layer-popup is not a layer token". Design-system `npm test`: 148 pass, 0 fail, 60 skipped. |
+| Out of scope: "4 of 4 sWaiting for the query." on `progress-table` | **Fixed** (a one-line layout fix, not a layer). The design system starts the waiting line right of the value axis whenever a chart is in the panel body; in table view the chart is parked and draws no axis, so the table's caption showed through on the left. `app.css` starts the line at 0 when the chart is parked. | `compare/progress-table-*`: "Waiting for the query." alone. At 400 px the caption's second line still shows a sliver under the waiting strip, before and after: the strip's height, not a layer ("Not done here"). |
+| Speed: not given the author's measurements | **Attached here** (and in "Speed" below). Measured again in round 3 on the final build, with the list's opening timed as well. | The table below. |
+
+**Speed, round 3** (measured here, 23:31–23:35 UTC, on the build merged with `main` at `60dc3ac`, against that `main`; shared 4-core machine, Chromium headless shell,
+4x CPU, 20 runs per build alternating, all 20 judged: load at or below the core count). Typing is
+keydown to the end of the next frame, with the list open, over every key of every run. List open is
+from the first key of `http_` to the end of the first frame in which the list shows an option
+inside the window: it includes the 30 ms between typed keys, CodeMirror's typing delay and the fetch
+from the local mock, so it is not a budget figure; it is the same path before and after.
+
+| Layout | Build | Keys | Typing p75 | Median | Worst | Keys over 50 ms | List open, median | Worst |
+|---|---|---|---|---|---|---|---|---|
+| 1440 x 900, fine | `main` | 280 | 28.1 ms | 24.5 ms | 41.0 ms | 0 | 395 ms | 426 ms |
+| 1440 x 900, fine | after | 280 | 28.9 ms | 25.5 ms | 49.1 ms | 0 | 396 ms | 424 ms |
+| 400 x 800, coarse | `main` | 280 | 26.2 ms | 22.7 ms | 42.0 ms | 0 | 383 ms | 426 ms |
+| 400 x 800, coarse | after | 280 | 27.3 ms | 23.1 ms | 42.3 ms | 0 | 383 ms | 413 ms |
+
+The typing budget (at most 50 ms, `project/README.md`, "Presses, types") holds for every key of
+every run in both builds (the worst, 49.1 ms after at 1440, is within it). The differences at p75
+(0.8 and 1.1 ms) are within the spread between sessions: at 1440 each build's p75 moved by 1.4–1.7 ms
+between the session before the merge and this one, an hour apart (`main` 26.7 then 28.1 ms, this
+branch 27.2 then 28.9 ms). An earlier round-3 session, before the merge,
+had one key of 280 over the budget after at 1440 (61 ms) and none before; rounds 1 and 2 had such keys
+in both builds at the same rate. `main`'s list does the same work (it is
+rendered and measured, then clipped), so the comparison isolates the placement, not the cost of a
+visible list.
 
 ## How it was inspected
 
@@ -20,8 +61,8 @@ Each situation runs in both themes, at 1440 x 900 with a fine pointer and at 400
 coarse pointer and touch. The same script runs on both builds:
 
 ```sh
-VIZ_DIST=<main's dist> VIZ_JSON=before.json VIZ_SHOTS=<dir> node e2e/layers.cjs   # main: 82 passed, 74 failed
-VIZ_JSON=after.json VIZ_SHOTS=<dir> node e2e/layers.cjs                           # this branch: 156 passed, 0 failed
+VIZ_DIST=<main's dist> VIZ_JSON=before.json VIZ_SHOTS=<dir> node e2e/layers.cjs   # main (60dc3ac): 102 passed, 110 failed
+VIZ_JSON=after.json VIZ_SHOTS=<dir> node e2e/layers.cjs                           # this branch: 212 passed, 0 failed
 ```
 
 Ports: `VIZ_E2E_APP_PORT=18890 VIZ_E2E_MOCK_PORT=18892`, which keeps every port of the four
@@ -130,6 +171,13 @@ The audit's full output is `layers.cjs`'s log. Every failure on `main` is a tool
     - Horizontally nothing moves.
     - The completion package creates the view, so an update listener sets the hook. The listener
       runs before the measure CodeMirror schedules.
+- **Round 3, the design review's findings** (`review.md`; each with its evidence in "Response to
+  review"): the error's tooltip is anchored on the well and capped to its width (`anchorOnWell`,
+  `fitToRoom`); `tooltipSpace` is `tooltipRoom`, the visual viewport less the page gutter, and a
+  view plugin fits and places the tooltips again on the visual viewport's `resize` and `scroll`;
+  in a short window the list gives up rows before CodeMirror measures it, so its details keep room;
+  `lint.mjs` rejects a layer name that is not a token; `app.css` starts the waiting line at 0 while
+  the chart is parked.
 - **The check.**
   - `tools/lib/lint.mjs` fails any `z-index` that is not `var(--layer-…)` (or `auto` or a global
     keyword). This covers CSS, `style` attributes, CSS written by script, and `zIndex` or
@@ -145,14 +193,14 @@ Commands run in this worktree, all with `env -u CLOUDFLARE_API_TOKEN -u CLOUDFLA
 
 | Command | Result |
 |---|---|
-| `node design-system/tools/check.mjs design-system/src/components.css design-system/project design-system/tools design-system/README.md app/src/editor/PromqlEditor.tsx app/README.md` (with the rendered audit) | Rendered audit: 30 previews, 0 failures. Contrast and structure: 887/887. Literals: 86, all in `design-system/tools/`. That is tooling, not UI: `main` has 83 there, and the 3 new ones are the literals that corpus mutant L6 plants on purpose (`zIndex: 500` and `z-index: 7`). |
-| `node design-system/tools/check.mjs --no-render design-system/src/components.css design-system/project design-system/README.md app/src app/README.md` (the changed UI paths) | 773/773; literal values: 0 in 130 files (round 2; 131 in round 1) |
-| `npm run check:tokens` (app) | 773/773; 0 literals in 100 files |
-| `npm test` (design-system: the mutant corpus, now 185 entries) | 206 tests: 146 pass, 0 fail, 60 skipped (the browser-only mutants, `VIZ_SLOW=1`). L1–L6 caught, H5 passes. |
-| `npx tsc --noEmit` (app) | passes |
-| `npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>` (app `npm test`, under the machine lock) | 33 files, 297 tests pass |
-| `node e2e/layers.cjs` on `main`'s build | 82 passed, **74 failed** (60: every tooltip situation, x 4; 14: the round-2 checks of findings 18–20) |
-| `node e2e/layers.cjs` on this branch's build | **156 passed, 0 failed** |
+| `node design-system/tools/check.mjs design-system/src/components.css design-system/project design-system/tools design-system/README.md app/src/editor/PromqlEditor.tsx app/src/app.css app/README.md` (with the rendered audit; round 3, before the merge) | Rendered audit: 30 previews, 0 failures. Contrast and structure: 887/887. Literals: 88, all in `design-system/tools/`. That is tooling, not UI: `main` has 83 there, and the 5 new ones are the literals that corpus mutants L6–L8 plant on purpose (`zIndex: 500`, `z-index: 7`, `var(--layer-popup)`). |
+| `node design-system/tools/check.mjs --no-render design-system/src/components.css design-system/project design-system/README.md app/src app/README.md` (the changed UI paths; after the merge) | 773/773; literal values: 0 in 130 files. The page-spacing change merged from `main` adds no `z-index`. |
+| `npm run check:tokens` (app, after the merge) | 0 literals in 100 files |
+| `npm test` (design-system: the mutant corpus, now 187 entries) | 208 tests: 148 pass, 0 fail, 60 skipped (the browser-only mutants, `VIZ_SLOW=1`). L1–L8 caught, H5 passes. |
+| `npx tsc --noEmit` (app, after the merge) | passes |
+| `npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>` (app `npm test`, under the machine lock, after the merge) | 33 files, 297 tests pass |
+| `node e2e/layers.cjs` on `main`'s build (`60dc3ac`) | 102 passed, **110 failed** (every tooltip situation in both themes and layouts, and the checks of rounds 2 and 3) |
+| `node e2e/layers.cjs` on this branch's build (after the merge) | **212 passed, 0 failed** |
 
 ## Mutants
 
@@ -174,6 +222,11 @@ and `e2e/layers.cjs` on that build (light theme, both layouts, the sections name
 | `coarse-rows-dropped` (round 2) | the rows keep the fine 32 px height with a coarse pointer | passes | passes | fails 1: at 400, rows 32 px, below `control-touch` 44 | yes, e2e |
 | `details-over-options` (round 2) | `positionInfo` removed: CodeMirror's narrow placement again | passes | passes | fails 1: at 400, an option under the details (`cm-completionInfo-right-narrow`) | yes, e2e |
 | `list-on-line` (round 2) | the anchor on the well never set: the list anchored on the line again | passes | passes | fails 4: the list's top 8 px over the well's bottom edge (1440); opened above, over its top edge | yes, e2e |
+| `error-on-line` (round 3) | the error's tooltip anchored on the line again (CodeMirror's hover anchor) | passes | passes | fails 3: the tooltip over the well and its ring (1440: y 181–207 over the well's top) | yes, e2e |
+| `error-wide` (round 3) | the error's tooltip no longer capped to the well's width | passes | passes | fails 1: at 400, the tooltip (x 16–366) over Copy link | yes, e2e (see below) |
+| `room-is-window` (round 3) | `tooltipSpace` removed: CodeMirror's room is the whole window again | passes | passes | fails 3: at 400, the label-value list 16 px past the gutter at the right | yes, e2e |
+| `list-not-shortened` (round 3) | the list keeps all its rows in a short window | passes | passes | fails 1: at 400, the details 6 px tall in a window ending under the well | yes, e2e |
+| `layout-viewport` (round 3) | the room taken from the layout viewport, not the visual one | passes | passes | fails 2: with a keyboard open, the list 114 px past the visual viewport's bottom gutter | yes, e2e |
 
 `tooltip-fixed-in-editor` **survived the first run**. A fixed tooltip left inside the editor escapes
 the well's clip, because the well is not its containing block, and the e2e's container case had
@@ -191,6 +244,13 @@ were then rerun.
 
 An earlier attempt in round 2 stopped at `list-on-line`. That mutant's first edit left the copy failing the type check, and the runner now stops rather than count a copy that does not build. The edit was changed so the copy builds, and every mutant was rerun.
 
+**Round 3.** Five mutants were added for the review's findings. `error-wide` **survived its first
+run**: the tooltip opens above or below the well, and Run query is level with the well, so no width
+puts the tooltip over Run query. Uncapped, the tooltip reached Copy link above the well's right end
+at 400 px. The e2e gained a check that the error's tooltip lies over no control (button, link,
+field, tab, with touch-sized hit areas), and the rerun caught it. All sixteen were then run on the
+code merged with `main` at `60dc3ac`, under the machine lock, and all sixteen were caught.
+
 Run: `VIZ_MUTANT_DIR=<scratch> VIZ_E2E_APP_PORT=18890 VIZ_E2E_MOCK_PORT=18892 node app/e2e/mutants-layers.cjs`.
 
 The design-system corpus (`tools/mutants-corpus.mjs`, run by `npm test`) adds these, each caught by
@@ -204,6 +264,8 @@ the check it names:
 | L4 | `layer-popover` and `layer-notice` swapped | tokens, order |
 | L5 | an extra `layer-tooltip` outside the order | tokens, order |
 | L6 | `{ zIndex: 500 }` and `setAttribute('style', 'z-index: 7')` in a preview's script | lint, `z-index` (script) |
+| L7 (round 3) | `z-index: var(--layer-popup)`, a layer that does not exist, in CSS | lint, `z-index`: "layer-popup is not a layer token" |
+| L8 (round 3) | `{ zIndex: 'var(--layer-popup)' }` in a preview's script | lint, `z-index` (script) |
 | H5 | harmless: a new rule on `var(--layer-raised)` | passes, as it should |
 
 ## Speed
@@ -222,6 +284,8 @@ or on Cloudflare. The script is `node app/e2e/measure-layers.cjs <main's dist> a
   checked open after every key, in every run, in both builds.
 - A run that started with the 1-minute load average above the core count is not judged. In round 1
   the load was 2.5–4.4 throughout, because other builders were working on the machine.
+
+**Round 3**: the table is in "Response to review", above, with the list's opening timed as well.
 
 **Round 2** (21:03–21:07 UTC, on the build with the touch rows, the details placement and the
 anchor on the well; `main` measured again alongside it):
@@ -266,10 +330,13 @@ and were not measured.
 
 - **`compare/`**: before (`main`) on the left, after on the right, for every situation the e2e
   checks. Both themes, 1440 px (fine pointer) and 400 px (coarse pointer), with the same mock,
-  data and steps. 68 images, 2.9 MB, stored as palette PNGs that hold every token colour exactly
+  data and steps. 78 images, 3.2 MB, stored as palette PNGs that hold every token colour exactly
   (`app/e2e/encode-review-images.py --flat`).
   - `list-metric`, `list-label`, `list-value`, `list-function` (with its details), `list-table`,
     `list-scrolled`, `list-bottom`, `list-chart-hover`, `list-notice`, `list-palette`, `list-scrim`
+  - round 3: `list-cramped` (the window ends 30 px under the well), `list-keyboard` (400 only: the
+    visual viewport shrunk to 450 px), `list-over-sticky` (the list moved by script over the
+    table's sticky column and head; on `main` it is clipped and does not show)
   - `tooltip-lint`
   - `menu-silence`, `menu-key`, `pairs-scrim`, `progress-table`, `skip-link`
 - **`compose/`**: the composed screens the method asks for before judging, on the build after
@@ -285,7 +352,12 @@ Made with `node app/e2e/layers-shots.cjs <main's dist> app/dist <work dir> desig
 
 ## Not done here
 
-- No expert design review yet (AGENTS.md, Design changes 5). It is for someone who did not write
-  this.
+- The independent review returned approve with changes (`review.md`). The third round's changes
+  are for the reviewer to confirm; the author has not re-reviewed them.
+- No real phone, so no real on-screen keyboard (m4 is checked by a stubbed `visualViewport`).
+- `progress-table` at 400 px: the table's caption takes two lines there, and the waiting line covers
+  only its strip (`strip` high), so a sliver of the caption's second line shows under it, before and
+  after. The caption overlap of one line ("4 of 4 sWaiting") is fixed; the strip's height against a
+  two-line caption is the Panel component's, not a layer, and is left for its own change.
 - `design/artifact/viz-design.html` and the published design-system reference are not updated:
   the status changes at merge.

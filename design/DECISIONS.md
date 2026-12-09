@@ -6302,6 +6302,16 @@ opened above the editor, and cover no option.
 
 (These last two points were added in the review's second round.)
 
+The design review (`design-system/reviews/explore-layers/review.md`) returned "approve with
+changes", and the third round answers it. The error's tooltip is anchored on the well too, from the
+well's left edge, and is no wider than the well, so it never reaches Run query beside it (M1).
+CodeMirror places every tooltip in a room (`tooltipSpace`) that is the visual viewport, not the
+layout one, less the page gutter (`space-4` below `breakpoint-narrow`, `space-6` above), and places
+them again when the visual viewport changes, as when a phone's keyboard opens (m1, m4). Where the
+window is too short for the list and its details on one side of the well, the list gives up rows
+so the details keep at least two touch rows' height (or half the room, if that is less) (m2). The
+token check rejects a `var(--layer-…)` that names no layer token (n1).
+
 **Alternatives.** (a) Remove `overflow: hidden` from the query well and keep the tooltips inside the
 editor: the well then scrolls, or grows with a long query, unless something else holds it, and the
 tooltip stays at the mercy of every box and stacking context round the editor (a panel that scrolls,
