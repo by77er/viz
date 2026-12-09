@@ -539,7 +539,13 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-nav a[aria-current="page"] { color: var(--ink); font: var(--text-ui-strong); }
 .vz-nav .vz-nav-end { margin-left: auto; } /* the first item of the group at the right: the tenant, settings */
 
-@media (max-width: 639px) { .vz-nav { padding-inline: var(--space-4); gap: var(--space-4); } }
+/* Below breakpoint-narrow the navigation wraps instead of scrolling: every item stays whole on screen (at 400 px "Settings" was cut at
+   the edge, and the tenant with it; page-spacing, from the demo stage). Each row is the bar's own height, so a second row is the first
+   one again; the group at the right keeps its margin and stands at the right of the row it lands on. */
+@media (max-width: 639px) {
+  .vz-nav { padding-inline: var(--space-4); column-gap: var(--space-4); row-gap: 0; flex-wrap: wrap; height: auto; }
+  .vz-nav > * { min-height: calc(var(--control-md) + var(--space-4)); display: inline-flex; align-items: center; }
+}
 
 /* Page: gutter, header, sections, the two-column split. */
 .vz-page { display: flex; flex-direction: column; gap: var(--space-6); padding: var(--space-6); min-width: 0; container-type: inline-size; }
