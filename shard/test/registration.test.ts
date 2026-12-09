@@ -132,7 +132,11 @@ describe('spec test 1 (R1_safety, the shard half): nothing is acknowledged befor
 
 describe('review M-1: the registration is off the append path', () => {
   it('a tenant whose ledger hangs is refused at once and holds nothing; another tenant of the same shard is not slowed; one call per stream at a time', async () => {
-    const { s } = await setup({ registerTimeoutMs: 4_000 })
+    // The slow tenant's ledger answers only when the test opens its gate, after every append has
+    // been answered, so an append that waited for it would never be answered. (Until 2026-12-09 the
+    // ledger slept 3 s and the test timed the appends against 1.5 s and 2.5 s, which a loaded runner
+    // can exceed.) The registration timeout is longer than any run: the gate alone decides.
+    const { s } = await setup({ registerTimeoutMs: 600_000 })
     const slow = `slow-${id()}`
     const fast = `fast-${id()}`
     // `fast` is registered before the slow ledger appears.
@@ -142,33 +146,40 @@ describe('review M-1: the registration is off the append path', () => {
     await registered(s, fast)
     let calls = 0
     let hanging = 0
+    let open = () => {}
+    const gate = new Promise<void>((resolve) => { open = resolve })
     await useLedgers(s, wrappedLedgers((tenant, real) => (tenant === slow
-      ? { registerStream: async (ref) => { calls++; hanging++; await sleep(3_000); hanging--; return real.registerStream(ref) } }
+      ? { registerStream: async (ref) => { calls++; hanging++; await gate; hanging--; return real.registerStream(ref) } }
       : {})))
-    const t0 = Date.now()
-    const timed = async (tenant: string, fp: string) => {
-      const t = Date.now()
-      const r = await put(s, tenant, fp, 50_000)
-      return { r, ms: Date.now() - t }
+    /** `p`, or a failure after `ms`: only a detector of an append that waits for the gate, which never opens before the end. */
+    const answered = <T>(p: Promise<T>, ms = 20_000) =>
+      Promise.race([p, sleep(ms).then(() => { throw new Error(`not answered within ${ms} ms: an append waited for the hanging ledger`) })])
+    try {
+      // Every append of the slow tenant: refused, without waiting for its ledger.
+      const slowOnes = await answered(Promise.all(Array.from({ length: 40 }, (_, i) => put(s, slow, `s${i}`, 50_000))))
+      for (const r of slowOnes) expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
+      // Its one registration call is made in the background and hangs.
+      for (let i = 0; hanging === 0; i++) {
+        expect(i, 'the slow registration call never started').toBeLessThan(2_000)
+        await sleep(10)
+      }
+      // Every append of the other tenant (and more of the slow one's): answered while that call hangs.
+      const [fastOnes, more] = await answered(Promise.all([
+        Promise.all(Array.from({ length: 40 }, (_, i) => put(s, fast, `f${i}`, 50_000))),
+        Promise.all(Array.from({ length: 10 }, (_, i) => put(s, slow, `t${i}`, 50_000))),
+      ]))
+      for (const r of fastOnes) expect(r).toMatchObject({ status: 'ok' })
+      for (const r of more) expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
+      expect(hanging).toBe(1)
+      expect(calls).toBe(1) // single-flight: 50 appends, one call
+      // Nothing of the refused appends is held: not in flight, not pending, not stored.
+      const st = await s.stats()
+      expect([st.inFlight, st.pendingBytes]).toEqual([0, 0])
+      expect(st.refusedRegistering).toBeGreaterThanOrEqual(50)
+      expect(await stored(s, slow)).toEqual([])
+    } finally {
+      open()
     }
-    const [slowOnes, fastOnes] = await Promise.all([
-      Promise.all(Array.from({ length: 40 }, (_, i) => timed(slow, `s${i}`))),
-      (async () => { await sleep(50); return Promise.all(Array.from({ length: 40 }, (_, i) => timed(fast, `f${i}`))) })(),
-    ])
-    const elapsed = Date.now() - t0
-    // Every append of the slow tenant: refused, without waiting for its ledger (3 s per call).
-    for (const x of slowOnes) expect(x.r).toMatchObject({ status: 'backpressure', scope: 'registering' })
-    expect(Math.max(...slowOnes.map((x) => x.ms))).toBeLessThan(1_500)
-    // Every append of the other tenant: accepted, while the slow call is still hanging.
-    for (const x of fastOnes) expect(x.r).toMatchObject({ status: 'ok' })
-    expect(elapsed).toBeLessThan(2_500)
-    expect(hanging).toBe(1)
-    expect(calls).toBe(1) // single-flight: 40 appends, one call
-    // Nothing of the refused appends is held: not in flight, not pending, not stored.
-    const st = await s.stats()
-    expect([st.inFlight, st.pendingBytes]).toEqual([0, 0])
-    expect(st.refusedRegistering).toBeGreaterThanOrEqual(40)
-    expect(await stored(s, slow)).toEqual([])
   })
 
   it('concurrent reads after a loss and concurrent ensureStream calls of one stream share one ledger call', async () => {
@@ -183,12 +194,20 @@ describe('review M-1: the registration is off the append path', () => {
     expect(calls).toBe(2)
   })
 
-  it('with the default backoff, a sender that hammers a new stream makes one or two ledger calls, not one per append', async () => {
+  it('with the default backoff, a sender that hammers a new stream makes one ledger call per backoff, not one per append', async () => {
     const { s, tenant } = await setup({ registerBackoffMs: 250, registerBackoffMaxMs: 30_000 })
     let calls = 0
     await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: (ref) => { calls++; return real.registerStream(ref) } })))
+    const t0 = Date.now()
     for (let i = 0; i < 100; i++) expect(await put(s, tenant, `h${i}`)).toMatchObject({ scope: 'registering' })
-    expect(calls).toBeLessThanOrEqual(2)
+    const made = calls
+    const elapsed = Date.now() - t0
+    // Call k + 1 starts at least 250 x 2^(k-1) ms after call k (the backoff doubles), so within
+    // `elapsed` at most 1 + log2(1 + elapsed / 250) calls: 2 within 0.75 s, 3 within 1.75 s,
+    // however slow the runner; one per append would be 100. (Until 2026-12-09 the bound was 2,
+    // which held only while the 100 appends took less than 0.75 s.)
+    expect(made).toBeGreaterThanOrEqual(1)
+    expect(made).toBeLessThanOrEqual(1 + Math.floor(Math.log2(1 + elapsed / 250)))
   })
 })
 

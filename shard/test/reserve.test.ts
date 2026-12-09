@@ -11,6 +11,16 @@ import type { Shard } from '../src/shard'
 
 let n = 0
 const fresh = () => env.SHARD.get(env.SHARD.idFromName(`rsv-${Date.now().toString(36)}/${n++}`))
+/**
+ * A shard on a clock the test holds still and steps (`Shard.clock`, the time a request is admitted
+ * at), for the tests of a grant's lifetime: with timers, an RPC slower than the margin failed them.
+ */
+const clocked = async () => {
+  const s = fresh()
+  const clock = { now: Date.now() }
+  await runInDurableObject(s, (i: Shard) => { (i as unknown as { clock: () => number }).clock = () => clock.now })
+  return { s, clock }
+}
 const payload = (size: number, tag = 0) => {
   const p = new Uint8Array(size)
   new DataView(p.buffer).setUint32(0, tag, true)
@@ -116,10 +126,12 @@ describe('reserve', () => {
   })
 
   it('a grant expires after reservationTtlMs: its room is free again and its token admits nothing', async () => {
-    const s = fresh()
+    const { s, clock } = await clocked()
     await s.configure({ tenantMaxBytes: 1000, reservationTtlMs: 20 })
     const token = tokenOf(await s.reserve({ tenant: 'a', epoch: 1, batches: [{ fingerprint: 'f', bytes: 900 }] }))
-    await new Promise((r) => setTimeout(r, 40))
+    clock.now += 19
+    expect(await s.stats()).toMatchObject({ reservations: 1, reservedBytes: 900, reservationsExpired: 0 })
+    clock.now += 1
     expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0, reservationsExpired: 1 })
     expect(await append(s, 'b', 'x', 10)).toMatchObject({ status: 'ok' })
     await s.configure({ tenantMaxBytes: 500 })
@@ -311,24 +323,24 @@ describe('reserve', () => {
     })
 
     it('m-3: a grant lives reservationTtlMs from its last use, not from reserve', async () => {
-      // Margins of 600 ms on a 1.5 s TTL (review of D82, m-6): with 300 ms and waits of 200 the
-      // test failed once in four runs on a loaded machine, a timer and an RPC taking over 100 ms.
-      // The waits can only run long, so "after reserve" is always over the TTL; each use must come
-      // within 1.5 s of the one before, which leaves 600 ms for the RPC.
-      const s = fresh()
+      // On the test's clock (review of D82, m-6, then 2026-12-09): with timers, waits of 900 ms on a
+      // 1.5 s TTL left 600 ms for an RPC, and a loaded runner could take more.
+      const { s, clock } = await clocked()
       await s.configure({ tenantMaxBytes: 1000, reservationTtlMs: 1500 })
       const batches = [{ fingerprint: 'f1', bytes: 300 }, { fingerprint: 'f2', bytes: 300 }, { fingerprint: 'f3', bytes: 300 }]
       const t = tokenOf(await s.reserve({ tenant: 'a', epoch: 1, batches }))
       await s.configure({ tenantMaxBytes: 100 }) // without the grant, none of these fits
       expect(await append(s, 'a', 'f1', 300, t)).toMatchObject({ status: 'ok' })
-      await new Promise((r) => setTimeout(r, 900))
+      clock.now += 900
       expect(await append(s, 'a', 'f2', 300, t)).toMatchObject({ status: 'ok' })
-      await new Promise((r) => setTimeout(r, 900)) // over 1.8 s after reserve, 0.9 s after the last use
+      clock.now += 1499 // 2.399 s after reserve, 1.499 s after the last use
       expect(await append(s, 'a', 'f3', 300, t)).toMatchObject({ status: 'ok' })
       expect(await rows(s, 'a')).toBe(3)
-      // And unused, it still expires.
+      // And unused, it still expires, reservationTtlMs after reserve.
       const u = tokenOf(await s.reserve({ tenant: 'b', epoch: 1, batches: [{ fingerprint: 'g1', bytes: 50 }, { fingerprint: 'g2', bytes: 50 }] }))
-      await new Promise((r) => setTimeout(r, 1600))
+      clock.now += 1499
+      expect(await s.stats()).toMatchObject({ reservations: 1, reservedBytes: 100 })
+      clock.now += 1
       expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0 })
       await s.configure({ tenantMaxBytes: 10 })
       expect(await append(s, 'b', 'g1', 50, u)).toMatchObject({ status: 'backpressure', scope: 'tenant' })
