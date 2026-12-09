@@ -551,6 +551,9 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-page-state { --mark-size: var(--space-3); display: block; font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: var(--space-2) 0 0; }
 .vz-page-state > .vz-mark:first-child { margin-right: var(--space-2); vertical-align: middle; }
 .vz-page-sub { color: var(--ink-secondary); margin: var(--space-1) 0 0; max-width: var(--measure); }
+/* The head's lines take room only as lines: one waiting for its words (a space, or nothing but white space) keeps a whole line, and one left empty, with no text at all, has nothing to say and takes none, its margin included. So a page's first region is space-6 under the last line its head draws, on every page and in every state (page-spacing: an empty sub-line's margin put the Monitors list's first run 4 px lower than the Dashboards list's, and a monitor's head was 8 px tall while it loaded). */
+.vz-page-head :is(.vz-page-title, .vz-page-state, .vz-page-sub) { min-height: 1lh; }
+.vz-page-head :is(.vz-page-state, .vz-page-sub):empty { display: none; }
 .vz-section-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: 0; }
 /* A section: its heading and its content, space-3 apart; sections are space-8 apart, so a heading belongs to what is under it. */
 .vz-section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
