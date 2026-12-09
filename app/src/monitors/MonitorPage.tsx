@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, recordingAdvice } from '../api/errors'
 import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
@@ -16,6 +16,7 @@ import { useSession } from '../shell/session'
 import { NoMonitorPermission } from './MonitorsListPage'
 import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { Ago, Status, Words } from './Status'
+import { isFrozen, now as clockNow } from '../lib/clock'
 
 type Action = 'acknowledge' | 'unacknowledge' | 'silence' | 'undo'
 const ACTION_WORDS: Record<Action, string> = { acknowledge: 'acknowledge the monitor', unacknowledge: 'take the acknowledgement back', silence: 'silence the monitor', undo: 'undo the silence' }
@@ -54,7 +55,7 @@ function useMonitorDocument(id: string) {
     try {
       const d = await getMonitor(client, id)
       if (!live.current || !guard.current(stamp)) return false
-      setDoc({ ...d, receivedAt: Date.now() })
+      setDoc({ ...d, receivedAt: clockNow() })
       setError(null)
       // Asked only when there is a message to show: a template, and an alert that fired.
       if (d.monitor.message.includes('{{') && d.history.entries.some((e) => e.kind === 'firing')) {
@@ -74,6 +75,8 @@ function useMonitorDocument(id: string) {
   useEffect(() => {
     void read()
     // Kept fresh while open, without a waiting state (Automatic refresh never shows progress).
+    // A recording (D97) never changes: nothing to keep fresh.
+    if (isFrozen()) return
     const t = setInterval(() => void read(), 30_000)
     return () => clearInterval(t)
   }, [read])
@@ -83,7 +86,7 @@ function useMonitorDocument(id: string) {
 export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { client, connectionId, session, signOut } = useSession()
+  const { client, connectionId, session, signOut, publicSession } = useSession()
   const { doc, error, rendered, reading, read, guard } = useMonitorDocument(id)
   const identity = session.status === 'in' ? session.identity : null
   const me = identity?.subject ?? null
@@ -112,7 +115,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const [refused, setRefused] = useState<string | null>(null)
   const [closedUndo, setClosedUndo] = useState<{ at: number; until: number | null } | null>(null)
   const [focusTo, setFocusTo] = useState<string | null>(null)
-  const [tick, setTick] = useState(() => Date.now())
+  const [tick, setTick] = useState(() => clockNow())
   const [textOpen, setTextOpen] = useState(false)
   const allowed = refused !== null ? false : mayAct(identity?.scopes ?? null)
 
@@ -129,7 +132,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   useEffect(() => {
     const t = setInterval(
       () => {
-        const n = Date.now()
+        const n = clockNow()
         setTick(n)
         if (undo && !undoOpen(undo, id, n)) {
           setClosedUndo({ at: undo.undoUntil - undo.skewMs, until: undo.until })
@@ -165,7 +168,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
     async (action: Action, duration?: string) => {
       // Never sent: a key that may not act, an action already running, nothing to act on.
       if (allowed === false || busy !== null || !monitor) return
-      if (action === 'undo' && !undoOpen(undo, monitor.id, Date.now())) return
+      if (action === 'undo' && !undoOpen(undo, monitor.id, clockNow())) return
       setBusy(action)
       setFailure(null)
       // A read in flight now describes the monitor before this write: it is not painted.
@@ -208,9 +211,9 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   useCommands(
     'monitor',
     [
-      ...(allowed !== false && firing.length > 0 && !monitor?.acknowledged ? [{ id: 'mon-ack', group: 'View' as const, title: 'Acknowledge this monitor', keywords: 'take ack', run: () => void act('acknowledge') }] : []),
-      ...(allowed !== false && firing.length > 0 && monitor?.silencedUntil == null ? [{ id: 'mon-silence', group: 'View' as const, title: 'Silence this monitor for 1 h', keywords: 'mute snooze', run: () => void act('silence', '1h') }] : []),
-      { id: 'mon-refresh', group: 'View', title: 'Read this monitor again', keywords: 'refresh reload', run: () => void read() },
+      ...(!publicSession && allowed !== false && firing.length > 0 && !monitor?.acknowledged ? [{ id: 'mon-ack', group: 'View' as const, title: 'Acknowledge this monitor', keywords: 'take ack', run: () => void act('acknowledge') }] : []),
+      ...(!publicSession && allowed !== false && firing.length > 0 && monitor?.silencedUntil == null ? [{ id: 'mon-silence', group: 'View' as const, title: 'Silence this monitor for 1 h', keywords: 'mute snooze', run: () => void act('silence', '1h') }] : []),
+      ...(publicSession?.frozenAt ? [] : [{ id: 'mon-refresh', group: 'View' as const, title: 'Read this monitor again', keywords: 'refresh reload', run: () => void read() }]),
       { id: 'mon-list', group: 'Navigation', title: 'Go to the list of monitors', run: () => void navigate({ to: '/monitors', search: {} }) },
     ],
     `${allowed}/${firing.length}/${!!monitor?.acknowledged}/${monitor?.silencedUntil ?? ''}/${busy}`,
@@ -250,11 +253,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             </p>
             {!missing && (
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
             )}
             <div className="vz-controls">
-              {!missing && errorKind(error) !== 'auth' && (
+              {!missing && errorKind(error) !== 'auth' && errorKind(error) !== 'recording' && (
                 <button className="vz-button" data-size="sm" onClick={() => void read()} aria-busy={reading} data-testid="monitor-retry">
                   Ask again
                 </button>
@@ -302,7 +305,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
           <p className="vz-page-sub" data-testid="monitor-sub">
             {monitor ? (
               <>
-                {firing.length > 0 && !monitor.acknowledged ? 'Not acknowledged. ' : ''}
+                {firing.length > 0 && !monitor.acknowledged && !publicSession ? 'Not acknowledged. ' : ''}
                 {notified.length ? (
                   <>
                     Notified {receiverWords(monitor)} at <time className="vz-qty">{when(Math.min(...notified), now)}</time>
@@ -321,7 +324,8 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 ) : (
                   <>Notifies {receiverWords(monitor)}. </>
                 )}
-                {doc || cachedList ? (
+                {/* A recording (D97) is never read again: when it was read is the banner's instant, so it is not said here. */}
+                {(doc || cachedList) && !isFrozen() ? (
                   <>
                     Read <Ago ms={doc ? doc.receivedAt : cachedList!.at} />.
                   </>
@@ -332,7 +336,8 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             )}
           </p>
         </div>
-        {monitor && (
+        {/* The public demo and a recording (D93, D97) write nothing: no action row, and no words about a key the visitor does not have (review M3). */}
+        {monitor && !publicSession && (
           <div className="vz-notice-group" data-testid="monitor-actions">
             <div className="vz-controls">
               {firing.length > 0 && (
@@ -472,9 +477,12 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                           <th role="columnheader" className="vz-label">
                             Value
                           </th>
-                          <th role="columnheader" className="vz-label">
-                            Acknowledged
-                          </th>
+                          {/* Nobody can acknowledge on a public demo (review M3): the column is not shown. */}
+                          {publicSession ? null : (
+                            <th role="columnheader" className="vz-label">
+                              Acknowledged
+                            </th>
+                          )}
                         </tr>
                       </thead>
                       <tbody>
@@ -497,9 +505,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                             <td role="cell" data-label="Value">
                               {a.noData ? 'no data' : valueWords(a.value, monitor)}
                             </td>
-                            <td role="cell" data-label="Acknowledged" data-testid="alert-ack">
-                              {a.acknowledged ? `By ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'Nobody yet' : 'Not firing yet'}
-                            </td>
+                            {publicSession ? null : (
+                              <td role="cell" data-label="Acknowledged" data-testid="alert-ack">
+                                {a.acknowledged ? `By ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, now)}` : a.state === 'firing' ? 'Nobody yet' : 'Not firing yet'}
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -553,7 +563,8 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 </dd>
                 <dt>Threshold</dt>
                 <dd data-testid="threshold-text">
-                  <span className="vz-qty">{thresholdWords(monitor, false) ?? 'none: the query is the condition'}</span>
+                  {/* A condition is a quantity; a detector's own words (thresholdText, e.g. robust_z's) are a sentence and wrap like one. */}
+                  {monitor.condition ? <span className="vz-qty">{thresholdWords(monitor, false)}</span> : (thresholdWords(monitor, false) ?? 'none: the query is the condition')}
                 </dd>
                 <dt>For</dt>
                 <dd>{monitor.forMs ? lasted(monitor.forMs) : 'at once'}</dd>
@@ -615,7 +626,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 {/* Written when opened: a closed disclosure holds no well to scroll or focus. */}
                 {textOpen && (
                   <pre className="vz-query code-scroll is-prose" tabIndex={0} aria-label="Text form of this monitor" data-testid="monitor-digest">
-                    {monitorText({ ...doc, monitor }, me, now, doneText)}
+                    {monitorText({ ...doc, monitor }, me, now, doneText, publicSession !== null)}
                   </pre>
                 )}
               </details>
@@ -732,8 +743,8 @@ function SilenceMenu({ disabled, busy, now, onSilence }: { disabled: boolean; bu
 const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: { monitor: Monitor; from: TimeSpec; to: TimeSpec; onRange: (f: TimeSpec, t: TimeSpec) => void }) {
   const { client, connectionId } = useSession()
   const query = monitor.query ?? monitor.expr
-  const [asked, setAsked] = useState(() => Date.now())
-  useEffect(() => setAsked(Date.now()), [from, to])
+  const [asked, setAsked] = useState(() => clockNow())
+  useEffect(() => setAsked(clockNow()), [from, to])
   const w = useMemo(() => windowOf(from, to, asked / 1000), [from, to, asked])
   const result = useQuery({
     queryKey: ['monitor-chart', connectionId, monitor.id, query, w?.start, w?.end, w?.step],
@@ -760,7 +771,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
     const aligned = alignSeries(d.series, d.window.start, d.window.end, d.window.step)
     const shiftMs = zoneShiftMs(LOCAL, d.window.end * 1000)
     const { spec, unit: u } = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit, query: monitor.name, shiftMs })
-    const nowMs = Date.now()
+    const nowMs = clockNow()
     const markers = [
       ...(activeAt !== null ? [{ t: activeAt + shiftMs, label: `Above ${when(activeAt, nowMs)}` }] : []),
       ...(firingSince !== null ? [{ t: firingSince + shiftMs, label: `Fired ${when(firingSince, nowMs)}` }] : []),

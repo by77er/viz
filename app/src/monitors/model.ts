@@ -404,7 +404,8 @@ export function listText(list: readonly Monitor[], filter: MonitorFilter, total:
 }
 
 /** One monitor as text: the head, the definition, the alerts and the history, in that order. */
-export function monitorText(doc: MonitorDocument, me: string | null, nowMs: number, done: string | null): string {
+/** `readOnly`: on a public demo nobody can acknowledge, so an alert nobody acknowledged is not said to be unacknowledged (review M3). */
+export function monitorText(doc: MonitorDocument, me: string | null, nowMs: number, done: string | null, readOnly = false): string {
   const m = doc.monitor
   const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true))}.${done ? ` ${done}.` : ''}`]
   if (m.message) lines.push(`${m.message.includes('{{') ? 'Message template' : 'Message'}: ${m.message}`)
@@ -416,7 +417,7 @@ export function monitorText(doc: MonitorDocument, me: string | null, nowMs: numb
   lines.push(m.alerts.length ? `${m.alerts.length} alert${m.alerts.length === 1 ? '' : 's'}:` : 'No alerts.')
   for (const a of m.alerts) {
     const labels = Object.entries(a.labels).map(([k, v]) => `${k}=${v}`).join(', ')
-    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, nowMs)}.` : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
+    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, nowMs)}.` : readOnly ? '' : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
   }
   const hist = historyLines(doc, me)
   lines.push(`History, newest first${doc.history.dropped ? ` (${doc.history.dropped} older entries were dropped by the API)` : ''}:`)

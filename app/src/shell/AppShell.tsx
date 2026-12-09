@@ -1,4 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
+import type { PublicSession } from '../api/public'
+import { LOCAL, momentText, zoneName } from '../lib/timeInput'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { PromApiError } from '../api/client'
@@ -37,14 +39,53 @@ function MockBanner() {
   )
 }
 
-/** Public read mode (D93): the tenant's data, shown to a tab without a key, read-only. Quiet: a note, not a warning. */
-function PublicBanner({ notice }: { notice: string }) {
+/**
+ * "A recording of the demo shop as of 9 Dec 20:28 UTC" (D97), in the app's date style and the
+ * reader's zone; the descriptor's notice alone for public read mode (D93). Pure.
+ */
+export function noticeText(mode: PublicSession): string {
+  if (!mode.frozenAt) return mode.notice
+  const ms = Date.parse(mode.frozenAt)
+  return `${mode.notice} as of ${momentText(ms / 1000, ms)} ${zoneName(LOCAL, ms)}.`
+}
+
+/**
+ * Public read mode (D93) or a recording (D97): the tenant's data, shown to a tab without a key,
+ * read-only. A note, not a state that needs attention: no mark (review n1).
+ */
+function PublicBanner({ mode }: { mode: PublicSession }) {
   return (
     <div role="note" data-testid="public-banner" className="vz-banner">
-      <span className="vz-mark" data-state="info" />
-      <p>{notice}</p>
+      <p>{noticeText(mode)}</p>
     </div>
   )
+}
+
+/**
+ * A page that shows nothing of a tenant's but is still framed by the session (Help, Settings):
+ * nothing until the session check has settled, so the notice that comes with its answer is there
+ * from the first frame and nothing moves (review B1). Signed out, the page shows as it is.
+ */
+export function AfterCheck({ children }: { children: ReactNode }) {
+  const { session } = useSession()
+  return session.status === 'checking' ? null : <>{children}</>
+}
+
+/**
+ * `/`: the page the deployment names (a recording lands on its overview dashboard, review M5),
+ * or Explore. Waits for the session check, which says which.
+ */
+export function Landing() {
+  const navigate = useNavigate()
+  const { session, publicSession } = useSession()
+  const settled = session.status !== 'checking'
+  const to = publicSession?.landing
+  useEffect(() => {
+    if (!settled) return
+    if (to) void navigate({ href: to, replace: true })
+    else void navigate({ to: '/explore', replace: true })
+  }, [settled, to, navigate])
+  return null
 }
 
 /** A page that shows a tenant's data: the sign-in form until the API has said who the key is. */
@@ -113,7 +154,8 @@ export function AppShell() {
       { id: 'theme-light', group: 'Settings', title: 'Use the light theme', run: () => setPref('light') },
       { id: 'theme-dark', group: 'Settings', title: 'Use the dark theme', run: () => setPref('dark') },
       { id: 'theme-system', group: 'Settings', title: 'Follow the system theme', run: () => setPref('system') },
-      ...(signedIn && session.unchecked !== 'no-control'
+      // A recording (D97) has no sign-in and no sign-out.
+      ...(signedIn && session.unchecked !== 'no-control' && !publicSession?.frozenAt
         ? [publicSession ? { id: 'sign-in', group: 'Settings' as const, title: 'Sign in with a key', keywords: 'api key public demo', run: () => signOut('sign-in') } : { id: 'sign-out', group: 'Settings' as const, title: 'Sign out', keywords: 'api key forget', run: () => signOut('left') }]
         : []),
     ],
@@ -140,7 +182,7 @@ export function AppShell() {
         {isReleased('help') && <Link to="/help">Help</Link>}
         {/* The tenant is the key's, never a choice: text, not a link. */}
         {tenant && (
-          <span className="vz-nav-end vz-secondary" data-testid="tenant" title={`Signed in to the tenant ${tenant}`}>
+          <span className="vz-nav-end vz-secondary" data-testid="tenant" title={publicSession?.frozenAt ? `A recording of the tenant ${tenant}` : publicSession ? `Public demo of the tenant ${tenant}` : `Signed in to the tenant ${tenant}`}>
             {tenant}
           </span>
         )}
@@ -154,7 +196,7 @@ export function AppShell() {
       {(mock || unreachable || publicSession) && (
         <div className="vz-page app-notices">
           {mock && <MockBanner />}
-          {publicSession && <PublicBanner notice={publicSession.notice} />}
+          {publicSession && <PublicBanner mode={publicSession} />}
           {unreachable && (
             <div role="alert" className="vz-banner" data-testid="offline-banner">
               <span className="vz-mark" data-state="critical" />

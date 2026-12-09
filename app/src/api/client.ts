@@ -49,6 +49,13 @@ export class ControlApiError extends PromApiError {
   }
 }
 
+/** `{"status":"error","errorType":…,"error":…}`, the Prometheus error envelope, or null. */
+export function envelopeError(body: unknown): { errorType: string; error: string } | null {
+  if (body === null || typeof body !== 'object') return null
+  const b = body as Record<string, unknown>
+  return b.status === 'error' && typeof b.errorType === 'string' && typeof b.error === 'string' ? { errorType: b.errorType, error: b.error } : null
+}
+
 /** `Retry-After` as milliseconds: a number of seconds, or an HTTP date (RFC 9110 §10.2.3). Null when absent or unreadable. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
   if (value === null) return null
@@ -303,6 +310,9 @@ export class PromClient {
       const p = (body ?? {}) as { code?: unknown; detail?: unknown; fix?: unknown }
       const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
       if (typeof p.code === 'string' && typeof p.detail === 'string') throw new ControlApiError(p.code, p.detail, res.status, typeof p.fix === 'string' ? p.fix : '', retryAfter)
+      // The Prometheus envelope, which a recording (D97) answers every path with.
+      const env = envelopeError(body)
+      if (env) throw new PromApiError(env.errorType, env.error, res.status, retryAfter)
       throw new PromApiError('http', `HTTP ${res.status} ${res.statusText}`.trim(), res.status, retryAfter)
     }
     if (body === undefined || body === null || typeof body !== 'object') throw new PromApiError('parse', 'The answer is not JSON', res.status)

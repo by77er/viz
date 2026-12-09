@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { ControlApiError, PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, recordingAdvice } from '../api/errors'
 import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
 import { useSession } from '../shell/session'
 import type { DashboardsSearch } from './model'
+import { now as clockNow } from '../lib/clock'
 
 /** How long after the last keystroke the list is asked for again, in ms. A wait, not a motion. */
 const SEARCH_DELAY = 250
@@ -109,7 +110,7 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
   // Every dashboard is here: in order of name. Some are not: in the API's order (by id), and the caption says so.
   const whole = !!data && data.items.length === data.total
   const rows = useMemo(() => (data ? (data.items.length === data.total ? [...data.items].sort((a, b) => a.name.localeCompare(b.name, 'en')) : data.items) : []), [data])
-  const now = Date.now()
+  const now = clockNow()
   const forbidden = error instanceof PromApiError && error.status === 403
   const firstRun = !!data && data.total === 0 && !filtered && !list.isPlaceholderData
 
@@ -178,10 +179,10 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
               </p>
               <p data-testid="list-error-message">{error.message}</p>
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
               <div className="vz-controls">
-                {errorKind(error) === 'auth' ? (
+                {errorKind(error) === 'recording' ? null : errorKind(error) === 'auth' ? (
                   <button className="vz-button" data-size="sm" onClick={() => signOut('refused')}>
                     Sign in again
                   </button>

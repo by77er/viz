@@ -15,6 +15,7 @@ import type { SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import type { ResolvedDashboard } from './model'
 import { Limiter, Loader, type PanelOutcome, type PanelRequest } from './scheduler'
+import { now as clockNow } from '../lib/clock'
 
 /** A panel's answer, with what it answers: the dashboard as it was resolved (queries, variables) and the window. Everything a panel says about its data comes from here. */
 export interface PanelResult {
@@ -199,7 +200,7 @@ export class DashboardStore {
     const old = this.states.get(id)
     if (!now || !old) return
     if (outcome.status === 'done') {
-      this.set(id, { waiting: false, since: 0, result: { data: outcome.data, resolved: now.resolved, window: now.window, receivedAt: Date.now() }, stale: false, error: null, halted: null })
+      this.set(id, { waiting: false, since: 0, result: { data: outcome.data, resolved: now.resolved, window: now.window, receivedAt: clockNow() }, stale: false, error: null, halted: null })
     } else {
       const reason = this.panelControllers.get(id)?.signal.reason as unknown
       const halted = reason === 'cancelled' || reason === 'stopped' ? reason : null

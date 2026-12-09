@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
-import { fetchPublicSession, type PublicSession } from '../api/public'
+import { fetchPublicSession, frozenAtMs, type PublicSession } from '../api/public'
+import { setFrozenNow } from '../lib/clock'
 import type { Identity } from '../api/types'
 
 /**
@@ -14,6 +15,9 @@ import type { Identity } from '../api/types'
  * - The page shows data only once the API has said who the key is, or cannot be asked.
  * - A deployment in public read mode (D93, `../api/public.ts`) answers a tab without a key as
  *   its public tenant: the tab is then in, holds no key, and `publicSession` says so.
+ * - A recording (D97: the descriptor carries `frozenAt`) has no sign-in behind it at all: every
+ *   tab is in, as the recording's tenant, with no key (one the tab held is forgotten), and the
+ *   app's clock stands at the recording's instant (`../lib/clock.ts`) before any page renders.
  */
 
 /** Where the key is kept: `sessionStorage`, this tab only. */
@@ -105,6 +109,14 @@ export function signInResult(outcome: WhoamiOutcome): SignInResult {
  */
 export function publicView(hasKey: boolean, session: Session, mode: PublicSession | null): PublicSession | null {
   return !hasKey && session.status === 'in' && session.identity !== null ? mode : null
+}
+
+/** The scopes a recording answers for (contracts/public.ts `PUBLIC_READ_SCOPES`): reads only. */
+export const RECORDING_SCOPES = ['read', 'dashboards:read', 'monitors:read']
+
+/** Who a tab is on a recording (D97): its tenant, no key, read scopes. Pure. */
+export function recordingIdentity(mode: PublicSession): Identity {
+  return { tenant: mode.tenant, subject: '', kind: 'recording', name: null, scopes: [...RECORDING_SCOPES] }
 }
 
 /** A key as it is shown after sign-in: its public part, `viz_<keyId>`, never the secret. */
@@ -213,8 +225,23 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
     checked.current = checkId
     const first = new PromClient({ baseUrl: BASE_URL, token: readKey() })
     const hasKey = readKey() !== ''
-    void Promise.all([ask(first), hasKey ? null : fetchPublicSession(BASE_URL)]).then(([outcome, pub]) => {
-      setPublicMode(pub)
+    void Promise.all([ask(first), fetchPublicSession(BASE_URL)]).then(([outcome, pub]) => {
+      // A recording (D97): no sign-in behind it. The clock is set before the session lets any page render.
+      const frozen = frozenAtMs(pub)
+      setFrozenNow(frozen)
+      if (pub && frozen !== null) {
+        if (hasKey) {
+          writeKey('')
+          setKey('')
+          setVersion((v) => v + 1)
+        }
+        writeIdentity(null)
+        setPublicMode(pub)
+        setSession({ status: 'in', identity: recordingIdentity(pub) })
+        return
+      }
+      // Public read mode (D93) is for a tab without a key only.
+      setPublicMode(hasKey ? null : pub)
       const next = sessionAfter(hasKey, outcome)
       if (next.status === 'out' && hasKey) {
         writeKey('')

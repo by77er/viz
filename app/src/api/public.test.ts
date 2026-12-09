@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PUBLIC_PATH, fetchPublicSession, parsePublicSession } from './public'
+import { NOT_RECORDED, PUBLIC_PATH, READ_ONLY, RECORDING_ENDED, fetchPublicSession, frozenAtMs, parsePublicSession } from './public'
 
 const good = { readOnly: true, tenant: 'demo', expiresAt: '2026-12-16T00:00:00.000Z', notice: 'Public demo · read only · data is synthetic' }
+const frozen = { ...good, notice: 'A recording of the demo shop', frozenAt: '2026-12-09T20:28:00Z', landing: '/dashboards?id=shop_overview' }
 
 describe('public read mode (D93)', () => {
   // The app mirrors the contract (it cannot import contracts/: its build exports only what it needs).
@@ -12,8 +13,9 @@ describe('public read mode (D93)', () => {
     const text = readFileSync(contract, 'utf8')
     expect(text).toContain(`export const PUBLIC_PATH = '${PUBLIC_PATH}'`)
     const body = /export interface PublicSession \{([\s\S]*?)\n\}/.exec(text)?.[1] ?? ''
-    const fields = [...body.matchAll(/^\s+(\w+): /gm)].map((m) => m[1]).sort()
-    expect(fields).toEqual(Object.keys(good).sort())
+    const fields = [...body.matchAll(/^\s+(\w+)\??: /gm)].map((m) => m[1]).sort()
+    expect(fields).toEqual(Object.keys(frozen).sort())
+    for (const name of [NOT_RECORDED, READ_ONLY, RECORDING_ENDED]) expect(text).toContain(`'${name}'`)
   })
 
   it('takes a session only when it is exactly one', () => {
@@ -21,6 +23,15 @@ describe('public read mode (D93)', () => {
     for (const bad of [null, 'x', {}, { ...good, readOnly: false }, { ...good, readOnly: 'true' }, { ...good, tenant: '' }, { ...good, expiresAt: 'soon' }, { ...good, notice: 1 }]) {
       expect(parsePublicSession(bad)).toBeNull()
     }
+  })
+
+  it('takes a recording\'s instant and landing page (D97), and only a path of this app as the landing', () => {
+    expect(parsePublicSession(frozen)).toEqual(frozen)
+    expect(frozenAtMs(parsePublicSession(frozen))).toBe(Date.parse('2026-12-09T20:28:00Z'))
+    expect(frozenAtMs(parsePublicSession(good))).toBeNull()
+    expect(parsePublicSession({ ...frozen, frozenAt: 'then' })).toBeNull()
+    expect(parsePublicSession({ ...frozen, frozenAt: 1 })).toBeNull()
+    for (const landing of ['//evil.example/x', 'https://evil.example/', 'dashboards', '/a b', '/\\evil']) expect(parsePublicSession({ ...frozen, landing })?.landing).toBeUndefined()
   })
 
   afterEach(() => vi.unstubAllGlobals())

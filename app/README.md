@@ -4860,3 +4860,90 @@ themes, 1440 and 400 px; the definition's first row reads "Message, as the ruler
 HH:MM". In the mock the checkout alert stays firing after its incident's 12 minutes, so the ruler's
 rendering at the last evaluation can read a value under the threshold (0.4135% in `03`): that is
 what the ruler would send now, which is the row's claim.
+
+## A recording: the public demo (D97, 2026-12-09)
+
+The public demo is a recording of one instant (`demo/frozen/`, D97). The app learns it from the
+deployment's descriptor, `GET /api/v1/public` (`contracts/public.ts`): a recording carries
+`frozenAt` (and `landing`). Public read mode (D93) was not adopted; its app changes stay, and a
+descriptor without `frozenAt` is still read as before.
+
+### What exists
+
+- **A frozen clock** (`src/lib/clock.ts`). Every "what time is it" in the app goes through
+  `now()`: the wall clock on a live deployment, the recording's instant on a recording. Default
+  ranges end at it, ages are measured from it, and nothing that waits for the clock fires (the
+  monitor page's 30 s read, the dashboard's Refresh). Elapsed times (how long a query has taken)
+  still use the real clock. The session sets the clock before it lets any page render.
+- **No sign-in** (`src/shell/session.tsx`). On a recording every tab is in as the recording's
+  tenant with read scopes (`RECORDING_SCOPES`), and holds no key: one the tab held is forgotten
+  (`sessionStorage` cleared). There is no sign-in or sign-out anywhere (commands, Settings, Help).
+- **What it says.** The notice reads "A recording of the demo shop as of 9 Dec 20:28 UTC." in the
+  app's date style and the reader's zone (`noticeText`), with no mark (review n1). Settings' Access
+  section has the tenant, "Key: none (a recording, read-only)", the scopes, Recorded and Shown
+  until. Help has a section "This demo" in place of the keys section, and no key, ack or Sign out
+  wording (review M3). The nav's tenant says "A recording of the tenant demo".
+- **Where it lands** (review M5): `/` goes to the descriptor's `landing` (Shop overview), which
+  must be a path of this app (`/x`, never `//host` or a URL).
+- **Nothing it cannot do is offered** (review M3): no acknowledge or silence row or command on a
+  monitor page, no Refresh on a dashboard, no "Read just now" on a monitor. A panel's or a
+  result's age says "as recorded" instead of "updated just now"; the hold for the words keeps its
+  width, so nothing moves.
+- **Time ranges end at the instant.** Show later stops at it and is disabled when the range
+  already ends there (`shiftedRange`); a To typed after it is refused with "This recording ends
+  at 9 Dec 20:28. Set To at or before it, or "now"." (`afterRecording`).
+- **Its refusals read as what they are** (`src/api/errors.ts`, kind `recording`): `not_recorded`
+  (404), `read_only` (405) and `recording_ended` (410) are never retried, never "report it", and
+  offer no "Ask again"; the line under them says what the recording holds. Control's and the
+  ruler's clients now read the Prometheus error envelope these come in (`envelopeError`), which
+  they did not before (they showed "HTTP 404").
+
+### Not implemented (recording)
+
+- No page for traces or logs: the recording's trace and log answers are for the API only.
+- The pages do not say which time ranges hold data: the snapshot covers the 24 hours before the
+  instant, and a range before that is drawn empty, as a live tenant with no older data would be.
+- A key the tab already held is still sent on that tab's first load, with the two requests that
+  start at the same time as the descriptor's read (`whoami` and `buildinfo`; measured on
+  Cloudflare with a dummy key: two requests, then none after the key was forgotten). That keeps
+  the first paint as fast as before. The frozen Worker ignores the header and logs nothing
+  (observability is off); a tab on the demo's address holds a key only if it signed in to the
+  earlier live stage in the same tab session.
+
+### Verification (recording)
+
+Measured here, Cloudflare credentials removed, vitest with a fresh module cache per run, the
+suites under the machine lock:
+
+| What | Result |
+|---|---|
+| `npx tsc --noEmit` | exit 0 |
+| `npm test` | 35 files, 309 tests (new: `src/shell/recording.test.ts`, the recording cases in `src/api/public.test.ts`) |
+| `node ../design-system/tools/check.mjs` on the changed files | 0 literal values in 23 files; 759 of 759 contrast and structure checks |
+| `node e2e/dashboards.cjs`, `node e2e/monitors.cjs` (against the mock, one at a time) | 129 of 129 and 88 of 88 checks pass. The `[key]` checks exempt `GET /api/v1/public`, which every load now asks first, and assert that it carries no key. The first run, before that change, failed only those checks |
+| the app against the frozen Worker (`wrangler dev --local`) | every page in both themes at 1440 and 400 px (`../design-system/reviews/public-demo-frozen/`) |
+
+### Mutants (recording)
+
+`scripts/recording-mutants.mjs` applied each to a copy of `app/` outside the
+work tree, running the whole unit suite with a fresh module cache each, under the machine lock: **13 of 13 killed**.
+
+| Mutant | Caught by (one of) |
+|---|---|
+| clock: "now" is the wall clock on a recording | `shell/recording.test.ts`: stands the clock at the recording's instant, and only then |
+| clock: a recording is never frozen | `shell/recording.test.ts`: stands the clock at the recording's instant, and only then |
+| age: a recorded result says "updated just now" | `shell/recording.test.ts`: never says a recorded result was updated just now |
+| identity: a recording may acknowledge | `shell/recording.test.ts`: lets every tab in as its tenant, read-only, with no key |
+| errors: a recording's refusal is a fault | `shell/recording.test.ts`: reads its refusals as what they are: not a fault, and never asked again |
+| errors: not_recorded reads as a fault to report | `shell/recording.test.ts`: reads its refusals as what they are: not a fault, and never asked again |
+| descriptor: any landing is taken, another site's too | `api/public.test.ts`: takes a recording's instant and landing page (D97), and only a path of this app as the landing |
+| descriptor: an unreadable instant is taken | `api/public.test.ts`: takes a recording's instant and landing page (D97), and only a path of this app as the landing |
+| notice: the instant is left out | `shell/recording.test.ts`: says what it is and as of when, in the app's date style and the reader's zone |
+| range: Show later moves past the instant | `shell/recording.test.ts`: ends every time range at the recording's instant |
+| range: Show later is not held at the instant | `shell/recording.test.ts`: ends every time range at the recording's instant |
+| range: a To after the instant is taken | `shell/recording.test.ts`: ends every time range at the recording's instant |
+| monitor text: "Not acknowledged" on a demo | `monitors/model.test.ts`: the history is newest first, in sentences with who did what; the text form carries the head's facts |
+
+Not covered by a unit test, and checked in the browser instead (the frozen Worker's tour, demo/README.md):
+the session forgetting a held key, the hidden acknowledge column and action row, the missing Refresh and
+"Ask again", and the landing redirect.

@@ -17,14 +17,33 @@ export interface PublicSession {
   tenant: string
   expiresAt: string
   notice: string
+  /** A recording (D97): the instant every answer is as of, which the app takes as now. */
+  frozenAt?: string
+  /** The app path `/` opens (a path of this app, starting with one slash). */
+  landing?: string
 }
+
+/** contracts/public.ts: what a recording answers for a request it holds nothing for, for a write, and after it ends. */
+export const NOT_RECORDED = 'not_recorded'
+export const READ_ONLY = 'read_only'
+export const RECORDING_ENDED = 'recording_ended'
+
+/** The frozen instant of a recording, in Unix ms, or null for a live deployment. */
+export const frozenAtMs = (s: PublicSession | null): number | null => (s?.frozenAt ? Date.parse(s.frozenAt) : null)
 
 /** The session from the answer's body, or null when it is not one (then the app behaves as without the mode). */
 export function parsePublicSession(v: unknown): PublicSession | null {
   if (v === null || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
   if (o.readOnly !== true || typeof o.tenant !== 'string' || o.tenant === '' || typeof o.expiresAt !== 'string' || !Number.isFinite(Date.parse(o.expiresAt)) || typeof o.notice !== 'string') return null
-  return { readOnly: true, tenant: o.tenant, expiresAt: o.expiresAt, notice: o.notice.slice(0, 200) }
+  const out: PublicSession = { readOnly: true, tenant: o.tenant, expiresAt: o.expiresAt, notice: o.notice.slice(0, 200) }
+  if (o.frozenAt !== undefined) {
+    if (typeof o.frozenAt !== 'string' || !Number.isFinite(Date.parse(o.frozenAt))) return null
+    out.frozenAt = o.frozenAt
+  }
+  // Only a path of this app: one leading slash, never another origin (`//host`) or a scheme.
+  if (typeof o.landing === 'string' && /^\/(?!\/)[^\s\\]*$/.test(o.landing)) out.landing = o.landing
+  return out
 }
 
 /**

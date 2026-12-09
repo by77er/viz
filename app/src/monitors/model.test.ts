@@ -58,6 +58,10 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(text.split('\n')[0]).toMatch(/^Catalog p99 latency\. Firing since \d\d:\d\d \(\d+ min\)\. Acknowledged by you at 08:41\.$/)
     expect(text).toContain('Threshold: > 80 ms for 5 min.')
     expect(text).toContain('Notifies catalog-team (Slack #catalog)')
+    // On a public demo nobody can acknowledge: an alert nobody acknowledged is not said to be unacknowledged (review M3).
+    const bare = { ...doc, monitor: { ...doc.monitor, acknowledged: null, alerts: doc.monitor.alerts.map((a) => ({ ...a, acknowledged: null })) } }
+    expect(monitorText(bare, null, NOW, null)).toContain('Not acknowledged.')
+    expect(monitorText(bare, null, NOW, null, true)).not.toContain('Not acknowledged')
     expect(listText([firing], 'silenced', 7, NOW)).toMatch(/^1 of 7 monitors are silenced\.\nCatalog p99 latency: Silenced until \d\d:\d\d, firing since \d\d:\d\d\./)
   })
 

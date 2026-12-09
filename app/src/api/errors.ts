@@ -14,15 +14,21 @@
  *   400 bad_data, 422 execution (other)       the query or a parameter is wrong
  *   500 internal                              the API failed
  *   0 (no response)                           the network
+ *   404 not_recorded, 405 read_only, 410 recording_ended
+ *                                             a recording (D97, contracts/public.ts): not a fault
  */
 import { PromApiError } from './client'
 
-export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response'
+export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response' | 'recording'
+
+/** A recording's refusals (contracts/public.ts): what it holds no answer for, a write, and its end. */
+const RECORDING_TYPES = ['not_recorded', 'read_only', 'recording_ended']
 
 export function errorKind(error: unknown): ErrorKind {
   if (!(error instanceof PromApiError)) return 'response'
   const { status, errorType, message } = error
   if (errorType === 'network' || status === 0) return 'network'
+  if (RECORDING_TYPES.includes(errorType)) return 'recording'
   if (status === 401) return 'auth'
   if (status === 403) return 'scope'
   if (errorType === 'timeout') return 'timeout'
@@ -157,5 +163,15 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
       return 'The answer was not an API response: something between this page and the API answered in its place. Run the query again.'
     case 'query':
       return `Change the query and press ${mod} Enter to run it again.`
+    case 'recording':
+      return recordingAdvice(error)
   }
+}
+
+/** A recording's refusal, in its terms: nothing failed. */
+export function recordingAdvice(error: unknown): string {
+  const type = error instanceof PromApiError ? error.errorType : ''
+  if (type === 'recording_ended') return 'This demo was a recording, and it has ended: it no longer answers.'
+  if (type === 'read_only') return 'This demo is a recording: nothing in it can be changed.'
+  return 'This demo is a recording of one instant, and it holds no answer for this request. Nothing failed. It answers any metric query over the 24 hours before that instant, the dashboards, and the monitors as they stood.'
 }

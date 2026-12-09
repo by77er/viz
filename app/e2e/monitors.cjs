@@ -466,7 +466,10 @@ async function main() {
       await page.waitForSelector('[data-testid=undo]')
       await page.click('[data-testid=undo]')
       await page.waitForSelector('[data-testid=silence]')
-      const api = w.sent
+      // The deployment's descriptor (/api/v1/public, D97) is asked at start with no key, whatever the tab holds: it must never carry one.
+      const isPublic = (r) => new URL(r.url).pathname === '/api/v1/public'
+      if (!w.sent.filter(isPublic).every((r) => !r.auth)) check('[key] the public descriptor is asked without the key', false, 'it carried one')
+      const api = w.sent.filter((r) => !isPublic(r))
       const inUrl = api.filter((r) => r.url.includes(ONCALL) || r.url.includes('oncallSecret') || r.body.includes('oncallSecret'))
       check('[key] the key is in the Authorization header of every monitors request and in no address or body', api.length >= 8 && api.every((r) => r.auth === `Bearer ${ONCALL}`) && inUrl.length === 0 && !page.url().includes('oncallSecret'), `${api.length} requests, ${inUrl.length} with the key elsewhere`)
       check('dryRun is sent nowhere', api.every((r) => !/dryRun/i.test(r.url + r.body)))

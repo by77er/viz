@@ -671,8 +671,10 @@ async function main() {
         return { ssWithKey: Object.keys(ss).filter((k) => ss[k].includes(key)), ls: JSON.stringify(localStorage), cookie: document.cookie, html: document.documentElement.outerHTML.includes(key), url: location.href, history: history.length }
       }, secret)
       const withKey = w.sent.filter((r) => r.auth === `Bearer ${DASH}`)
-      const apiSent = w.sent.filter((r) => new URL(r.url).pathname.startsWith('/api/'))
-      check('[key] on the dashboards views every API request carries the key as an Authorization header, to this origin\'s API only', apiSent.length > 20 && withKey.length === apiSent.length && apiSent.every((r) => r.url.startsWith(`${KEYED}/api/`)) && apiSent.some((r) => r.url.includes('/api/v1/control/dashboards/service_red')), `${withKey.length} of ${apiSent.length} API requests`)
+      // The deployment's descriptor (/api/v1/public, D97) is asked at start with no key, whatever the tab holds: it must never carry one.
+      const isPublic = (r) => new URL(r.url).pathname === '/api/v1/public'
+      const apiSent = w.sent.filter((r) => new URL(r.url).pathname.startsWith('/api/') && !isPublic(r))
+      check('[key] on the dashboards views every API request carries the key as an Authorization header, to this origin\'s API only (the public descriptor never)', apiSent.length > 20 && withKey.length === apiSent.length && w.sent.filter(isPublic).every((r) => !r.auth) && apiSent.every((r) => r.url.startsWith(`${KEYED}/api/`)) && apiSent.some((r) => r.url.includes('/api/v1/control/dashboards/service_red')), `${withKey.length} of ${apiSent.length} API requests`)
       check('[key] the key is in no address (of the page or of any request) and in no request body', all.every((u) => !u.includes(secret) && !u.includes('viz_e2eDashKey')) && w.sent.every((r) => !r.body.includes(secret)) && !state.url.includes(secret), `${all.length} requests`)
       check('[key] the key is kept where it was before this change and nowhere else: sessionStorage\'s viz.key only; not localStorage, a cookie or the page', state.ssWithKey.join(',') === 'viz.key' && !state.ls.includes(secret) && state.cookie === '' && state.html === false, JSON.stringify({ ss: state.ssWithKey, ls: state.ls.length, cookie: state.cookie }))
       await ctx.close()

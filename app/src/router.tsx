@@ -1,5 +1,5 @@
-import { createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect } from '@tanstack/react-router'
-import { AppShell, RequireKey } from './shell/AppShell'
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
+import { AfterCheck, AppShell, Landing, RequireKey } from './shell/AppShell'
 import { HelpPage } from './shell/HelpPage'
 import { SettingsPage } from './shell/SettingsPage'
 import { ExplorePage } from './explore/ExplorePage'
@@ -9,12 +9,11 @@ import { parseExploreSearch, parseSearchString, stringifySearch, withoutDefaults
 
 const rootRoute = createRootRoute({ component: AppShell })
 
+/** `/` opens Explore, or the page a public deployment names (`Landing`, after the session check). */
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  beforeLoad: () => {
-    throw redirect({ to: '/explore' })
-  },
+  component: Landing,
 })
 
 export const exploreRoute = createRoute({
@@ -57,8 +56,25 @@ export const monitorsRoute = createRoute({
   component: lazyRouteComponent(() => import('./monitors/MonitorsPage'), 'MonitorsPage'),
 })
 
-const helpRoute = createRoute({ getParentRoute: () => rootRoute, path: '/help', component: HelpPage })
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage })
+// Not behind a key, but after the session check, so a notice that arrives with it moves nothing (review B1).
+const helpRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/help',
+  component: () => (
+    <AfterCheck>
+      <HelpPage />
+    </AfterCheck>
+  ),
+})
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings',
+  component: () => (
+    <AfterCheck>
+      <SettingsPage />
+    </AfterCheck>
+  ),
+})
 
 export const router = createRouter({
   routeTree: rootRoute.addChildren([indexRoute, exploreRoute, dashboardsRoute, monitorsRoute, helpRoute, settingsRoute]),

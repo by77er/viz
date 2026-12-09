@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 import { flushSync } from 'react-dom'
 import { Link } from '@tanstack/react-router'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, recordingAdvice } from '../api/errors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
@@ -15,6 +15,7 @@ import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
 import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
+import { now as clockNow } from '../lib/clock'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
 const STAT_FIGURES = 4
@@ -71,7 +72,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 
   // The model's structured digest: every series (the text form leaves none out), computed for a figure, a table, a kind not drawn, or an open text form.
   const digest = useMemo(() => (result && (textOpen || !drawn || panel.kind !== 'timeseries') ? digestOf(result.resolved, id, result.data, result.window, 100_000) : null), [result, textOpen, drawn, panel.kind, id])
-  const sentences = useMemo(() => (result && digest && textOpen ? panelSentences(result.resolved, id, digest, result.window, Date.now(), agent) : null), [result, digest, textOpen, id, agent])
+  const sentences = useMemo(() => (result && digest && textOpen ? panelSentences(result.resolved, id, digest, result.window, clockNow(), agent) : null), [result, digest, textOpen, id, agent])
   const sectionRef = useRef<HTMLElement>(null)
   const seriesCount = useMemo(() => (result ? Object.values(result.data).reduce((n, s) => n + s.length, 0) : 0), [result])
   const hasQueries = current.kind !== 'text' && current.queries.length > 0
@@ -90,7 +91,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
     if (aligned) colours.seed(view, aligned, query)
     else if ((failed && !state.waiting) || empty) colours.settle(view)
   }
-  const now = Date.now()
+  const now = clockNow()
 
   const progress = wait.shown ? (
     <div className="vz-progress" data-unmeasured="" data-testid="panel-progress">
@@ -616,6 +617,8 @@ function advice(error: unknown): string {
       return 'The dashboard\'s query needs changing, which this app cannot do yet. Open it in Explore to see what the API refuses.'
     case 'server':
       return 'The API failed on its side. Run the panel again; if it keeps failing, note the time and report it.'
+    case 'recording':
+      return recordingAdvice(error)
     default:
       return 'The answer was not an API response. Run the panel again.'
   }

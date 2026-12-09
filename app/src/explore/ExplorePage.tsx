@@ -27,6 +27,7 @@ import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
 import { PRESETS, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { now as clockNow } from '../lib/clock'
 
 const exploreRoute = getRouteApi('/explore')
 const PromqlEditor = lazy(() => import('../editor/PromqlEditor'))
@@ -186,7 +187,7 @@ export function ExplorePage() {
 
   const window_ = useMemo<QueryWindow | null>(() => {
     if (widthBucket === null) return null
-    const now = Date.now() / 1000
+    const now = clockNow() / 1000
     const start = resolveTimeSpec(search.from, now)
     const end = resolveTimeSpec(search.to, now)
     if (!(end > start)) return null
@@ -223,7 +224,7 @@ export function ExplorePage() {
       const t0 = performance.now()
       const res = await client.queryRangeMatrix(request.q, w.start, w.end, w.step, { signal })
       // The result takes its own description with it: the request, the window, the unit, the time.
-      return { ...identify(request, w, Date.now()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
+      return { ...identify(request, w, clockNow()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
     },
     // A result is new every time and never edited: comparing it with the last one, field by
     // field, is work for nothing.
@@ -313,7 +314,7 @@ export function ExplorePage() {
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
   // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
-  const day = result ? dayPrefix(result.window.start, result.window.end, Date.now()) : ''
+  const day = result ? dayPrefix(result.window.start, result.window.end, clockNow()) : ''
   const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
@@ -499,7 +500,7 @@ export function ExplorePage() {
     />
   ) : null
   const chartError = useMemo(() => (error && errorNode ? { title: error.message, node: errorNode } : null), [error, errorNode])
-  const now = Date.now()
+  const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
   const progress =

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { useBackendInfo } from './AppShell'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
+import { LOCAL, momentText, zoneName } from '../lib/timeInput'
 
 /** The tenant's keys (src/keys/): a chunk of its own, fetched when the section is first rendered. */
 const KeysSection = lazy(() => import('../keys/KeysSection'))
@@ -36,6 +37,16 @@ const THEMES: [ThemePref, string][] = [
   ['dark', 'Dark'],
 ]
 
+/** An instant as the app writes one: "16 Dec 00:00 UTC", in the reader's zone. */
+function Moment({ iso }: { iso: string }) {
+  const ms = Date.parse(iso)
+  return (
+    <time className="vz-qty" dateTime={iso}>
+      {momentText(ms / 1000, ms)} {zoneName(LOCAL, ms)}
+    </time>
+  )
+}
+
 /** What this browser holds for viz: the key it is signed in with, and the theme; and, for a key with the admin scope, the tenant's keys (their dialogs are the page's only ones). */
 export function SettingsPage() {
   const { session, keyLabel, signOut, publicSession } = useSession()
@@ -56,7 +67,7 @@ export function SettingsPage() {
       <div className="vz-sections">
         <section className="vz-section" aria-labelledby="set-key" data-testid="settings-key">
           <h2 className="vz-section-title" id="set-key">
-            This tab&apos;s key
+            {publicSession ? 'Access' : <>This tab&apos;s key</>}
           </h2>
           {session.status === 'in' && identity && publicSession ? (
             <>
@@ -64,21 +75,30 @@ export function SettingsPage() {
                 <dt>Tenant</dt>
                 <dd className="vz-num">{identity.tenant}</dd>
                 <dt>Key</dt>
-                <dd>none: this is the public demo, read only</dd>
+                <dd>{publicSession.frozenAt ? 'none (a recording, read-only)' : 'none (public demo, read-only)'}</dd>
                 <dt>Scopes</dt>
                 <dd className="vz-num">{identity.scopes.length ? identity.scopes.join(', ') : 'none'}</dd>
-                <dt>Until</dt>
+                {publicSession.frozenAt && (
+                  <>
+                    <dt>Recorded</dt>
+                    <dd>
+                      <Moment iso={publicSession.frozenAt} />
+                    </dd>
+                  </>
+                )}
+                <dt>{publicSession.frozenAt ? 'Shown until' : 'Demo ends'}</dt>
                 <dd>
-                  <time className="vz-qty" dateTime={publicSession.expiresAt}>
-                    {publicSession.expiresAt.slice(0, 16).replace('T', ' ')} UTC
-                  </time>
+                  <Moment iso={publicSession.expiresAt} />
                 </dd>
               </dl>
-              <div className="vz-controls">
-                <button className="vz-button" onClick={() => signOut('sign-in')} data-testid="sign-in-public">
-                  Sign in with a key
-                </button>
-              </div>
+              {/* A recording (D97) has nothing behind it to sign in to. */}
+              {!publicSession.frozenAt && (
+                <div className="vz-controls">
+                  <button className="vz-button" onClick={() => signOut('sign-in')} data-testid="sign-in-public">
+                    Sign in with a key
+                  </button>
+                </div>
+              )}
             </>
           ) : session.status === 'in' && identity ? (
             <>

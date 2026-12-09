@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { substitute } from '../../../dashboard/src/index.ts'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind } from '../api/errors'
+import { answerLine, errorKind, recordingAdvice } from '../api/errors'
 import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/types'
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -19,6 +19,7 @@ import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf,
 import { PanelView, viewName } from './PanelView'
 import { DashboardStore } from './store'
 import { panelSentences, type AgentName } from './textForm'
+import { isFrozen, now as clockNow } from '../lib/clock'
 
 const route = getRouteApi('/dashboards')
 
@@ -78,7 +79,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const [runId, setRunId] = useState(0)
   const revision = doc.data?.revision ?? ''
   const window_ = useMemo<QueryWindow | null>(
-    () => (spec ? windowOf(from, to, Date.now() / 1000) : null),
+    () => (spec ? windowOf(from, to, clockNow() / 1000) : null),
     // runId re-resolves "now" for a relative range; the variables and the revision do too, so a panel's data and the range it states are one moment's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [spec, from, to, runId, variablesKey, revision],
@@ -107,7 +108,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const askFor = useCallback(
     (f: TimeSpec, t: TimeSpec, values: Record<string, string>) => {
       if (!spec) return
-      const w = windowOf(f, t, Date.now() / 1000)
+      const w = windowOf(f, t, clockNow() / 1000)
       const vk = keyOfVariables(values)
       if (w) store.load(resolveFor(spec, values, w), w, JSON.stringify([revision, f, t, vk]), loadKey(revision, f, t, vk, runId, w))
     },
@@ -134,7 +135,8 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   useCommands(
     'dashboard',
     [
-      { id: 'd-refresh', group: 'View', title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh },
+      // A recording (D97) has nothing newer to show: no Refresh, as on the monitor page.
+      ...(isFrozen() ? [] : [{ id: 'd-refresh', group: 'View' as const, title: 'Refresh this dashboard', keywords: 'reload run again now', run: refresh }]),
       { id: 'd-text', group: 'View', title: 'Switch between the panels and the text form', keywords: 'digest accessible agent', run: () => setForm((f) => (f === 'panels' ? 'text' : 'panels')) },
       { id: 'd-list', group: 'Navigation', title: 'Go to the list of dashboards', run: () => void navigate({ to: '/dashboards', search: {} }) },
     ],
@@ -147,7 +149,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
     if (resolved) colours.setOrder(sections.flatMap((x) => x.items).filter((p) => resolved.panels[p.panel]?.kind === 'timeseries').map((p) => viewName(resolved, p.panel)))
   }, [colours, resolved, sections])
   const wait = useWaiting(doc.isFetching && !doc.data)
-  const now = Date.now()
+  const now = clockNow()
   const loading = summary.waiting > 0
   const rangeNow = window_ ? rangeWords(window_.start, window_.end, now) : ''
 
@@ -181,11 +183,11 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
             </p>
             {!missing && (
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
             )}
             <div className="vz-controls">
-              {!missing && errorKind(error) !== 'auth' && (
+              {!missing && errorKind(error) !== 'auth' && errorKind(error) !== 'recording' && (
                 <button className="vz-button" data-size="sm" onClick={() => void doc.refetch()} aria-busy={doc.isFetching}>
                   Ask again
                 </button>
@@ -226,9 +228,11 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
               Text
             </button>
           </div>
-          <button className="vz-button" onClick={refresh} aria-busy={loading} data-testid="refresh">
-            Refresh
-          </button>
+          {isFrozen() ? null : (
+            <button className="vz-button" onClick={refresh} aria-busy={loading} data-testid="refresh">
+              Refresh
+            </button>
+          )}
         </div>
       </header>
 
@@ -368,7 +372,7 @@ function ChangedAt({ iso, now }: { iso: string; now: number }) {
  */
 function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved: ResolvedDashboard; store: DashboardStore; summaryKey: string; agent: AgentName; facts: string | null }) {
   const { panels, digest } = useMemo(() => {
-    const now = Date.now()
+    const now = clockNow()
     const digests: ReturnType<typeof digestOf>[] = []
     let w: QueryWindow | null = null
     const panels = resolved.order.map((id) => {
