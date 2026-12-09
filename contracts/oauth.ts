@@ -20,6 +20,9 @@
  *                  `clientIdleDays`. An unbound registration expires after
  *                  `unboundRegistrationSeconds`, a document snapshot after
  *                  `CLIENT_METADATA.snapshotSeconds`.
+ *   redirect URI   matched exactly against the client's registered or published ones, except that a
+ *                  registered loopback URI matches the same URI with any port (`redirectUriMatches`,
+ *                  RFC 8252 §7.3; D100).
  *   grant          what a person approved: one client, scopes, one resource (audience), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
  *                  with exactly the grant's scopes, which the agent surface uses for its own
@@ -215,6 +218,31 @@ export interface ClientRegistration {
   /** Exact redirect URIs: https, or http on localhost, 127.0.0.1 or [::1]; no fragment, no user info. */
   uris: string[]
 }
+
+/**
+ * Whether `requested` (from an authorization request) is one of `registered` (D100):
+ * - equal to one of them, character for character (OAuth 2.1 §4.1.1; RFC 9700 §4.1.3); or
+ * - a loopback redirect (RFC 8252 §7.3, which names `127.0.0.1` and `[::1]`; `localhost`, which §8.3
+ *   advises against but which Claude Code and others register, is matched the same way): one of
+ *   `registered` is `http://<host>[:<port>]<rest>` with `<host>` one of `localhost`, `127.0.0.1`,
+ *   `[::1]`, and `requested` is `http://<the same host>[:<any port>]<the same rest>` (path and query
+ *   character for character). The port may differ or be absent on either side; nothing else may.
+ * A non-loopback URI never matches on another port. `requested` must itself be an acceptable redirect
+ * URI; the caller checks that first.
+ */
+export function redirectUriMatches(registered: readonly string[], requested: string): boolean {
+  if (typeof requested !== 'string') return false
+  if (registered.includes(requested)) return true
+  const r = LOOPBACK_REDIRECT.exec(requested)
+  if (!r) return false
+  return registered.some((u) => {
+    const m = LOOPBACK_REDIRECT.exec(u)
+    return m !== null && m[1] === r[1] && m[3] === r[3]
+  })
+}
+
+/** `http://<loopback host>[:<port>]<path and query>`, the host as written (lower case), the port 1 to 5 digits. */
+const LOOPBACK_REDIRECT = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?([/?][^#]*|)$/
 
 // ---- Client ID Metadata Documents (D99) ----
 
