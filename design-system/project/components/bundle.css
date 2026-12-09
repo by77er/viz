@@ -540,11 +540,14 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-nav .vz-nav-end { margin-left: auto; } /* the first item of the group at the right: the tenant, settings */
 
 /* Below breakpoint-narrow the navigation wraps instead of scrolling: every item stays whole on screen (at 400 px "Settings" was cut at
-   the edge, and the tenant with it; page-spacing, from the demo stage). Each row is the bar's own height, so a second row is the first
-   one again; the group at the right keeps its margin and stands at the right of the row it lands on. */
+   the edge, and the tenant with it; page-spacing, from the demo stage). Two rows of the bar's own height: the sections on the first,
+   never split (they fit 320 px without the name); the name, the tenant and Settings on the second, the group at the right where its
+   margin puts it (second review, N5). The name is not focusable, so the order of focus is the order on screen. */
 @media (max-width: 639px) {
   .vz-nav { padding-inline: var(--space-4); column-gap: var(--space-4); row-gap: 0; flex-wrap: wrap; height: auto; }
   .vz-nav > * { min-height: calc(var(--control-md) + var(--space-4)); display: inline-flex; align-items: center; }
+  .vz-nav::after { content: ""; order: 1; flex-basis: 100%; } /* the break between the two rows */
+  .vz-nav > :is(.vz-nav-name, .vz-nav-end, .vz-nav-end ~ *) { order: 2; }
 }
 
 /* Page: gutter, header, sections, the two-column split. */
@@ -566,9 +569,13 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-page-head :is(.vz-page-state, .vz-page-sub)[data-waiting] { min-height: 1lh; }
 .vz-page-head :is(.vz-page-state, .vz-page-sub)[data-lines="2"] { min-height: calc(2 * 1lh); }
 /* A list page's filters: one row under the head (not the head's actions, which act on the page), each a labelled field. The row is a labelled control tall from the first frame, at either pointer, so every list's region starts at one height whatever its filters are; the first field, a search, takes overlay-min and gives way before the row wraps (page-spacing, review m3). */
+/* A row of controls whose controls are not known yet keeps a control's height and holds nothing (a monitor's actions while it is asked
+   for: a button drawn there would stand where another lands; second review, N1). */
+.vz-controls[data-waiting] { min-height: var(--control-md); }
 .vz-filters { align-items: flex-end; min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-md)); }
-.vz-filters > .vz-field:first-child:has(> .vz-input) { flex: 0 1 var(--overlay-min); }
+.vz-filters > .vz-field:first-child:has(> .vz-input) { flex: 1 1 0; min-width: 0; max-width: var(--overlay-min); } /* a search takes what the row leaves, up to overlay-min, so the row stays one row down to 320 px (second review, m3 at 320) */
 .vz-filters > .vz-field > .vz-input { width: 100%; }
+.vz-filters > .vz-field > .vz-select { width: calc(var(--overlay-min) / 2); } /* a select there is one width whatever its options, so a search beside it does not narrow when they arrive (second review, at 320 px) */
 .vz-section-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: 0; }
 /* A section: its heading and its content, space-3 apart; sections are space-8 apart, so a heading belongs to what is under it. */
 .vz-section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
