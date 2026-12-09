@@ -69,6 +69,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Monitors</h1>
+          {/* With nothing to say (no monitors yet, an error, the first wait) the line is left empty and takes no room (PageHeader), so the region starts where it does on Dashboards. */}
           <p className="vz-page-sub" data-testid="monitors-sub">
             {data && data.total > 0 ? (
               <>
@@ -79,9 +80,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
                   </>
                 ) : null}
               </>
-            ) : (
-              ' '
-            )}
+            ) : null}
           </p>
         </div>
         {!forbidden && !firstRun && (

@@ -116,7 +116,7 @@ npm run build         # design system if needed, tsc --noEmit, vite build  -> di
 npm test              # vitest unit tests (two workers at most)
 npx tsc --noEmit      # typecheck
 npm run check:tokens  # no literal colours, lengths, durations or opacity in src/ and index.html
-npm run e2e           # e2e/app.cjs, errors.cjs, dashboards.cjs, monitors.cjs, prod.cjs (Playwright + axe); needs `npm run build`
+npm run e2e           # e2e/app.cjs, errors.cjs, dashboards.cjs, monitors.cjs, keys.cjs, prod.cjs, spacing.cjs (Playwright + axe); needs `npm run build`
 node e2e/monitors.cjs                       # the monitors views alone (VIZ_ONLY=list,states,monitor,ack,silence,failure,noack,superseded,key,touch)
 node e2e/measure-monitors.cjs [--phone]     # the speed budgets on the monitors views (20 runs)
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-monitors.cjs            # the monitors views' mutants, on a copy outside the tree
@@ -132,6 +132,9 @@ node e2e/measure-dashboards.cjs [--phone] --compare <app dir of the build before
 SET=rereview VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs            # the mutants of the third review's fixes
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs          # the dashboards views' mutants, on a copy outside the tree
 node e2e/dashboards-shots.cjs               # the design-review images of the dashboards views
+node e2e/spacing.cjs                        # the page layout rule on every page and state at 1440 and 400 px ("Page spacing")
+VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs            # its mutants, on copies outside the tree
+node e2e/spacing-shots.cjs <before app> <after app> <work dir> <review dir>   # the page-spacing review's images
 VIZ_SLOW=1 node e2e/app.cjs                 # also the 10 s and 60 s rows of the waiting table
 node e2e/prod.cjs                           # the build served as the gateway is to serve it, under the policy
 SET=review2 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants.cjs   # the mutants of the second review's fixes
@@ -234,6 +237,7 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `e2e/measure.cjs`, `summarise.cjs` | The speed budgets, desktop or phone, for 4, 36 and 200 series, on either build; tables with the load of every column |
 | `e2e/mutants.cjs` | Breaks one property at a time, on a copy outside the tree, and records which check catches it |
 | `e2e/v9-shots.cjs` | Before/after images for design review |
+| `e2e/spacing.cjs`, `mutants-spacing.cjs`, `spacing-shots.cjs` | The page layout rule as rendered on every page and state (gutter, regions `space-6` apart, head lines, the same heights across pages); its mutants on a copy; the page-spacing review's images |
 | `e2e/measure-review2.cjs` | One timing of "Show 50 more" and "Copy link" at both layouts (the second review's fixes) |
 | `src/lib/scrollKeeper.ts` | A reload lands where the page was scrolled to |
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
@@ -258,6 +262,55 @@ There is no logs or traces view and no editing of dashboards or monitors ("Not i
 `/dashboards`, `/monitors`, `/help`, `/settings`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
+
+## Page spacing (2026-12-09)
+
+The owner saw that the empty Monitors and Dashboards pages were "slightly different". Every page
+and state was measured as rendered (Chromium, the mock, 1440 and 400 px); the full table and the
+images are in `../design-system/reviews/page-spacing/`.
+
+**What was different.** The Monitors list's sub-line held a plain space when it had nothing to say
+(no monitors yet, an error, the first wait). A space draws a line of no height, but the line's
+`space-1` margin still counted, so the first run, the error and the waiting region started 4 px
+lower under the title than on Dashboards (62 against 58 px at both widths). A monitor opened by its
+address drew a head 8 px tall while it loaded (title, state line and sub-line each held a plain space,
+so none was drawn), where a dashboard's head kept its two lines with a no-break space. Every other
+measure was already the same on every page: the gutter (24 px, 16 px below 640 px, both sides), the
+title 94 px under the navigation at 1440 px (118 px at 400, under the mock's banner), and 24 px between
+the head and each region.
+
+**What is implemented.** One rule in the design system's PageHeader (`src/components.css`): every
+line of `vz-page-head` is at least one line tall, so a line waiting for its words keeps its place;
+a state line or sub-line with no text at all is not drawn, its margin included. The Monitors list
+now leaves its sub-line empty when it has nothing to say (`src/monitors/MonitorsListPage.tsx`, the
+one change in the app's source). The monitor page needed no change: its waiting lines now keep
+their place by the rule. Decision D92.
+
+**Not implemented.** The Dashboards list's search row is a region under the head, where the
+Monitors list's filter is in the head's actions, so their "nothing matched" states start at
+different heights (134 and 82 px under the title at 1440 px) although both follow the rule; a
+dashboard's facts line ("Revision …, 12 panels, all answered") is a region of its own, where a
+monitor's equivalent is its head's sub-line. Both are differences of structure, left for the
+review. No guard for head lines in the design system's own audit (`tools/audit.mjs`); the guard
+is the app's.
+
+**How it was verified.**
+
+```sh
+node e2e/spacing.cjs                                   # 23 page states x 2 widths: gutter, regions, head lines, same heights; needs `npm run build`
+VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs   # its mutants, each on a copy outside the tree
+node e2e/spacing-shots.cjs <before app> <after app> <work dir> ../design-system/reviews/page-spacing   # before/after and composed images
+```
+
+`e2e/spacing.cjs` passes on this build (46 page states measured) and fails on the build before
+(11 failures: the head lines of the Monitors list's first run, error and wait and of a loading
+monitor, and the list pages' first runs and errors at different heights). Its mutants are listed
+in `../design-system/reviews/page-spacing/README.md`. `npm test` (297 tests) and `npx tsc --noEmit`
+pass; `node ../design-system/tools/check.mjs` passes on the changed files.
+
+**Known risks.** The rule reads "no text at all" from CSS `:empty`, which a single space defeats: a page that writes `' '` into a sub-line to mean "nothing" now reserves a
+line (24 px) instead of 4 px, which `e2e/spacing.cjs` catches for the pages it visits (mutant M1),
+not for a page added later.
 
 ## Keys in Settings
 
