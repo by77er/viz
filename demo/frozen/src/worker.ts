@@ -3,7 +3,8 @@
  * from one Worker with no binding to anything but its own files. See ../README.md.
  *
  * The files are served by app/serve.json's rules, as the gateway serves them (and as spike S14
- * did). After `EXPIRES_AT` every path is 410.
+ * did). After `EXPIRES_AT` every path is 410: the API's as JSON, everything else as the ended page
+ * (ended.ts), which loads only the system's sans.
  */
 import serve from '../../../app/serve.json'
 import { createQueryEngine } from '../../../engine/wasm-query/js/index'
@@ -11,6 +12,7 @@ import wasm from '../../../engine/wasm-query/js/viz_query.wasm'
 import { files, manifest } from '../data/files'
 import recording from '../recording/recording.json'
 import { api, endedText, failure, type Frozen, type Recording } from './api'
+import { ENDED_FONT_PATH, ENDED_HEADERS, endedPage } from './ended'
 import { RECORDING_ENDED } from '../../../contracts/public'
 
 export interface Env {
@@ -43,7 +45,7 @@ export function frozenOf(env: Env): Frozen {
   if (!Number.isFinite(at) || Date.parse(rec.frozenAt) !== at || manifest.frozenAt !== at) throw new Error(`frozen: FROZEN_AT ${env.FROZEN_AT} is not the instant of the recording (${rec.frozenAt}) and of the snapshot (${new Date(manifest.frozenAt).toISOString()})`)
   // No expiry is no answer at all: a deployment without one would never stop.
   if (!Number.isFinite(expiresAt)) throw new Error(`frozen: EXPIRES_AT ${env.EXPIRES_AT} is not a time`)
-  const f = { engine, input, recording: rec, frozenAt: at, expiresAt }
+  const f = { engine, input, recording: rec, frozenAt: at, heldFrom: manifest.from, expiresAt }
   frozen = { key, f }
   return f
 }
@@ -74,13 +76,18 @@ export default {
       if (now < f.expiresAt && env.QUERY_RATE && ENGINE_PATHS.test(path)) {
         const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
         const { success } = await env.QUERY_RATE.limit({ key: ip })
-        if (!success) return failure('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each. Try again in a minute.', { 'Retry-After': '60', ...NO_INDEX })
+        if (!success) return failure('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', { 'Retry-After': '60', ...NO_INDEX })
       }
       const res = await api(f, request, now)
       for (const [k, v] of Object.entries(NO_INDEX)) res.headers.set(k, v)
       return res
     }
-    if (now >= f.expiresAt) return text(410, `${endedText(f.expiresAt)}\n`, { 'X-Viz-Error': RECORDING_ENDED })
+    if (now >= f.expiresAt) {
+      // The ended page's font is the one file still served; every other path is the page itself.
+      if (path === ENDED_FONT_PATH && (request.method === 'GET' || request.method === 'HEAD')) return file(env, request, path, serve.headers.asset)
+      const page = endedPage(endedText(f.expiresAt))
+      return new Response(request.method === 'HEAD' ? null : page, { status: 410, headers: { ...ENDED_HEADERS, 'Cache-Control': 'no-store', 'X-Viz-Error': RECORDING_ENDED, ...NO_INDEX } })
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'method not allowed\n', { Allow: 'GET, HEAD' })
     if (serve.documents.includes(path)) return file(env, request, '/index.html', serve.headers.document)
     if (path.startsWith(serve.assetsPrefix) && !path.includes('..')) return file(env, request, path, serve.headers.asset)

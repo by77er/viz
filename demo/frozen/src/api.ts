@@ -38,11 +38,13 @@ export interface Frozen {
   input: () => ScanInput
   recording: Recording
   frozenAt: number
+  /** Where the snapshot's metrics begin (Unix ms): the descriptor's `heldFrom`. */
+  heldFrom: number
   expiresAt: number
 }
 
 /** What the descriptor says; the app adds "as of" and the date in its own style. */
-export const NOTICE = 'A recording of the demo shop'
+export const NOTICE = 'A recording of the synthetic demo shop'
 /** The page a visitor opens on: the on-call overview, mid-incident (demo/src/catalog.ts). */
 export const LANDING = '/dashboards?id=shop_overview'
 
@@ -223,14 +225,15 @@ function rules(f: Frozen, url: URL): Response {
 
 /** The descriptor (contracts/public.ts) with the frozen instant. */
 export function descriptor(f: Frozen): PublicSession {
-  return { readOnly: true, tenant: 'demo', expiresAt: new Date(f.expiresAt).toISOString(), notice: NOTICE, frozenAt: new Date(f.frozenAt).toISOString().replace(/\.000Z$/, 'Z'), landing: LANDING }
+  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+  return { readOnly: true, tenant: 'demo', expiresAt: new Date(f.expiresAt).toISOString(), notice: NOTICE, frozenAt: iso(f.frozenAt), heldFrom: iso(f.heldFrom), landing: LANDING }
 }
 
 /** Every path under `/api/` and `/loki/`. Anything else is the files' (worker.ts). */
 export async function api(f: Frozen, req: Request, now: number): Promise<Response> {
   const url = new URL(req.url)
   const path = url.pathname
-  if (now >= f.expiresAt) return failure(RECORDING_ENDED, endedText(f.expiresAt))
+  if (now >= f.expiresAt) return failure(RECORDING_ENDED, endedText(f.expiresAt), { 'X-Viz-Error': RECORDING_ENDED })
   const engine = await engineRoute(f, path, req)
   if (engine) return engine
   if (req.method !== 'GET' && req.method !== 'HEAD') return readOnly()

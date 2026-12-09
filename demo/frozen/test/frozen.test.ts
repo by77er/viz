@@ -5,6 +5,7 @@ import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import worker, { frozenOf, type Env } from '../src/worker'
 import { api, canonical, LANDING, NOTICE } from '../src/api'
+import tokens from '../../../design-system/project/tokens.json'
 import recording from '../recording/recording.json'
 import live from '../recording/live-queries.json'
 
@@ -15,11 +16,12 @@ const get = (path: string, init?: RequestInit) => exports.default.fetch(new Requ
 const q = encodeURIComponent
 
 describe('the descriptor', () => {
-  it('says this is a recording, of when, until when, and where to land', async () => {
+  it('says this is a recording of synthetic data, of when, from when, until when, and where to land', async () => {
     const r = await get('/api/v1/public')
     expect(r.status).toBe(200)
     expect(r.headers.get('Cache-Control')).toBe('no-store')
-    expect(await r.json()).toEqual({ readOnly: true, tenant: 'demo', expiresAt: '2026-12-16T00:00:00.000Z', notice: NOTICE, frozenAt: '2026-12-09T20:28:00Z', landing: LANDING })
+    expect(await r.json()).toEqual({ readOnly: true, tenant: 'demo', expiresAt: '2026-12-16T00:00:00.000Z', notice: NOTICE, frozenAt: '2026-12-09T20:28:00Z', heldFrom: '2026-12-08T20:28:00Z', landing: LANDING })
+    expect(NOTICE).toMatch(/synthetic/)
   })
 })
 
@@ -167,17 +169,51 @@ describe('what a recording cannot answer', () => {
 
   it('ends: after the expiry every path is 410 recording_ended', async () => {
     const ended = { ...testEnv, EXPIRES_AT: '2026-12-01T00:00:00Z' }
-    for (const path of ['/api/v1/public', '/api/v1/query?query=up', '/api/v1/monitors?filter=all', '/', '/explore', '/assets/app-test.js']) {
+    for (const path of ['/api/v1/public', '/api/v1/query?query=up', '/api/v1/monitors?filter=all', '/', '/explore', '/assets/app-test.js', '/nowhere']) {
       const r = await worker.fetch(new Request(`${BASE}${path}`), ended)
       expect(r.status, path).toBe(410)
+      expect(r.headers.get('X-Viz-Error'), path).toBe('recording_ended')
+      // The API's paths keep their JSON envelope; everything else is the ended page.
+      expect(r.headers.get('Content-Type'), path).toMatch(path.startsWith('/api/') ? /^application\/json/ : /^text\/html/)
     }
-    // A person who opens it reads what happened, with the date in the app's style.
-    expect(await (await worker.fetch(new Request(`${BASE}/`), ended)).text()).toBe('This demo was a recording of the demo shop, and it ended on 1 Dec 2026, 00:00 UTC. Nothing is served here any more.\n')
     const r = await api(frozenOf(testEnv), new Request(`${BASE}/api/v1/query?query=up`), Date.parse('2026-12-16T00:00:00Z'))
     expect(r.status).toBe(410)
     expect(((await r.json()) as { errorType: string }).errorType).toBe('recording_ended')
     // One millisecond before, it still answers.
     expect((await api(frozenOf(testEnv), new Request(`${BASE}/api/v1/query?query=up`), Date.parse('2026-12-16T00:00:00Z') - 1)).status).toBe(200)
+  })
+
+  it('ends with a page a phone can read: its width, the system sans at body size, the tokens in both themes (review 2 B1)', async () => {
+    const ended = { ...testEnv, EXPIRES_AT: '2026-12-01T00:00:00Z' }
+    const r = await worker.fetch(new Request(`${BASE}/dashboards?id=shop_overview`), ended)
+    const html = await r.text()
+    expect(r.headers.get('Content-Security-Policy')).toMatch(/default-src 'none'/)
+    expect(r.headers.get('Content-Security-Policy')).not.toMatch(/script-src/)
+    expect(html).toMatch(/^<!doctype html>/)
+    expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    // The sentence, with the date in the app's style.
+    expect(html).toContain('This demo was a recording of the demo shop, and it ended on 1 Dec 2026, 00:00 UTC. Nothing is served here any more.')
+    // Every value is the design system's: the sans and the body style, ground and ink in each theme.
+    const body = tokens.type.groups.flatMap((g) => g.styles).find((x) => x.name === 'body')!
+    const colour = (n: string) => tokens.color.tokens.find((x) => x.name === n)!.value as { light: string; dark: string }
+    expect(html).toContain(`font-family:${tokens.type.families.sans}`)
+    expect(html).toContain(`font-size:${body.fontSize};line-height:${body.lineHeight}`)
+    const [light, dark] = html.split('@media (prefers-color-scheme:dark)')
+    for (const n of ['ground', 'ink']) {
+      expect(light, n).toContain(`--${n}:${colour(n).light}`)
+      expect(dark, n).toContain(`--${n}:${colour(n).dark}`)
+    }
+    expect(html).toContain('background:var(--ground);color:var(--ink)')
+    // Its font is the one file still served after the end, and only after it.
+    const font = await worker.fetch(new Request(`${BASE}/ended/sans.woff2`), ended)
+    expect(font.status).toBe(200)
+    expect(font.headers.get('Content-Type')).toBe('font/woff2')
+    expect(html).toContain('url(/ended/sans.woff2)')
+    expect((await get('/ended/sans.woff2')).status).toBe(404)
+    // HEAD: the status and headers, no body.
+    const head = await worker.fetch(new Request(`${BASE}/`, { method: 'HEAD' }), ended)
+    expect(head.status).toBe(410)
+    expect(await head.text()).toBe('')
   })
 
   it('refuses a configuration whose instant is not the recording\'s and the snapshot\'s', () => {

@@ -7,7 +7,8 @@
 // Worker imports beside it at the same relative paths (AGENTS.md: a mutant caught in a commit ships):
 //
 //   mkdir -p /tmp/x && cd <repo> && cp -a --parents demo/{src,frozen,package.json,tsconfig.json} contracts \
-//     edge/src engine/wasm-query query/src shard/src app/serve.json /tmp/x/ && ln -s <repo>/demo/node_modules /tmp/x/demo/
+//     edge/src engine/wasm-query query/src shard/src app/serve.json design-system/project/tokens.json /tmp/x/ && \
+//     ln -s <repo>/demo/node_modules /tmp/x/demo/
 //   cd /tmp/x/demo/frozen && node scripts/mutants.mjs [name filter]
 //
 // Each run gets a module cache of its own, so no run is served the previous mutant's code.
@@ -23,20 +24,30 @@ const FROZEN = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MUTANTS = [
   ['expiry: the API never ends', '  if (now >= f.expiresAt) return failure(RECORDING_ENDED', '  if (false) return failure(RECORDING_ENDED', 'api.ts'],
   ['expiry: the instant of expiry still answers (> for >=)', '  if (now >= f.expiresAt) return failure(RECORDING_ENDED', '  if (now > f.expiresAt) return failure(RECORDING_ENDED', 'api.ts'],
-  ['expiry: the app\'s files are served after it', '    if (now >= f.expiresAt) return text(410', '    if (false) return text(410', 'worker.ts'],
+  ['expiry: the app\'s files are served after it', '    if (now >= f.expiresAt) {', '    if (false) {', 'worker.ts'],
   ['expiry: a deployment without a readable EXPIRES_AT runs for ever', "  if (!Number.isFinite(expiresAt)) throw new Error", "  if (false) throw new Error", 'worker.ts'],
   ['read-only: a write reaches the recorded answers', "  if (req.method !== 'GET' && req.method !== 'HEAD') return readOnly()", '', 'api.ts'],
   ['read-only: the engine routes take any method', "  const methods = kind === 'values' ? ['GET', 'HEAD'] : ['GET', 'HEAD', 'POST']", "  const methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE']", 'api.ts'],
   ['truthful: an unrecorded read is a fault (500)', '  [NOT_RECORDED]: 404,', '  [NOT_RECORDED]: 500,', 'api.ts'],
   ['truthful: an unrecorded read is an empty success', 'const notRecorded = (path: string) => failure(', 'const notRecorded = (path: string) => (void path, json(200, \'{"status":"success","data":[]}\')) || failure(', 'api.ts'],
   ['frozen: an instant query with no time is evaluated now', '      const time = t === null || t === \'\' ? f.frozenAt : parseTime', '      const time = t === null || t === \'\' ? Date.now() : parseTime', 'api.ts'],
-  ['frozen: the descriptor drops the instant', "frozenAt: new Date(f.frozenAt).toISOString().replace(/\\.000Z$/, 'Z'), landing: LANDING", 'landing: LANDING', 'api.ts'],
+  ['frozen: the descriptor drops the instant', 'frozenAt: iso(f.frozenAt), ', '', 'api.ts'],
   ['frozen: a build whose instants disagree is served', '  if (!Number.isFinite(at) || Date.parse(rec.frozenAt) !== at || manifest.frozenAt !== at) throw', '  if (!Number.isFinite(at)) throw', 'worker.ts'],
   ['recording: parameters are looked up in the order sent', '  params.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : a.i - b.i))\n', '', 'api.ts'],
   ['recording: the rules filter ignores the type', "(type === null || r.type === (type === 'alert' ? 'alerting' : 'recording'))", 'true', 'api.ts'],
   ['recording: the dashboards filter ignores the tag', '  if (tag) items = items.filter(', '  if (false) items = items.filter(', 'api.ts'],
   ['cost: the engine routes are not limited', '      if (now < f.expiresAt && env.QUERY_RATE && ENGINE_PATHS.test(path)) {', '      if (false) {', 'worker.ts'],
   ['truthful: the end is said as an ISO timestamp', '  return `This demo was a recording of the demo shop, and it ended on ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC.', '  return `This demo was a recording of the demo shop, and it ended on ${d.toISOString()}.', 'api.ts'],
+  // Review 2 (D97): the ended page (B1), where the metrics begin (M2), and the notice (n2).
+  ['ended: the page has no viewport, so a phone shrinks it (B1)', '<meta name="viewport" content="width=device-width, initial-scale=1">', '', 'ended.ts'],
+  ['ended: the page is plain text (B1)', "  'Content-Type': 'text/html; charset=utf-8',", "  'Content-Type': 'text/plain; charset=utf-8',", 'ended.ts'],
+  ['ended: a colour is typed by hand, not the token (B1)', '--ink:${ink[t]}', '--ink:#000000', 'ended.ts'],
+  ['ended: the dark theme gets the light colours (B1)', '`@media (prefers-color-scheme:dark){:root{${vars(\'dark\')}}}`', '`@media (prefers-color-scheme:dark){:root{${vars(\'light\')}}}`', 'ended.ts'],
+  ['ended: the text is not at body size (B1)', "${font(typeStyle('body'))}", "${font(typeStyle('small'))}", 'ended.ts'],
+  ['ended: its font is not served after the end (B1)', '      if (path === ENDED_FONT_PATH && (request.method === \'GET\' || request.method === \'HEAD\')) return file(env, request, path, serve.headers.asset)\n', '', 'worker.ts'],
+  ['ended: the API\'s paths get the page, not their JSON (B1)', "    if (path.startsWith('/api/') || path.startsWith('/loki/')) {", "    if (now < f.expiresAt && (path.startsWith('/api/') || path.startsWith('/loki/'))) {", 'worker.ts'],
+  ['descriptor: where the metrics begin is left out (M2)', 'heldFrom: iso(f.heldFrom), ', '', 'api.ts'],
+  ['notice: the data is not said to be synthetic (n2)', "export const NOTICE = 'A recording of the synthetic demo shop'", "export const NOTICE = 'A recording of the demo shop'", 'api.ts'],
   ['files: a document is served without the robots header', "  for (const [k, v] of Object.entries(NO_INDEX)) out.set(k, v)\n", '', 'worker.ts'],
 ]
 

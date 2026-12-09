@@ -98,7 +98,12 @@ function assets() {
   if (!existsSync(join(dist, 'index.html'))) throw new Error('assets: app/dist has no build (npm run build in app/)')
   rmSync(join(HERE, 'public'), { recursive: true, force: true })
   cpSync(dist, join(HERE, 'public'), { recursive: true })
-  log(`assets: public/ is app/dist (${readdirSync(join(HERE, 'public', 'assets')).length} assets)`)
+  // The ended page's sans (src/ended.ts): the design system's own file, at a name that does not change with a build.
+  const tokens = JSON.parse(readFileSync(join(REPO, 'design-system', 'project', 'tokens.json'), 'utf8'))
+  const sans = tokens.type.fonts.find((f) => f.family === 'Schibsted Grotesk')
+  mkdirSync(join(HERE, 'public', 'ended'), { recursive: true })
+  cpSync(join(REPO, 'design-system', 'project', sans.file), join(HERE, 'public', 'ended', 'sans.woff2'))
+  log(`assets: public/ is app/dist (${readdirSync(join(HERE, 'public', 'assets')).length} assets) and the ended page's font`)
 }
 
 function config() {
@@ -138,6 +143,10 @@ async function verify(base) {
   const check = (name, ok, detail) => out.push({ name, ok: Boolean(ok), detail })
   const pub = await get('/api/v1/public')
   check('descriptor has frozenAt', pub.status === 200 && pub.json?.frozenAt === new Date(T * 1000).toISOString().replace('.000Z', 'Z'), pub.json)
+  check('descriptor has heldFrom, 24 h before it', pub.json?.heldFrom === new Date((T - 86400) * 1000).toISOString().replace('.000Z', 'Z'), pub.json?.heldFrom)
+  const font = await fetch(new URL('/ended/sans.woff2', base), { redirect: 'manual' })
+  await font.body?.cancel()
+  check('the ended page\'s font is not served before the end', font.status === 404, font.status)
   for (const doc of ['/', '/explore', '/dashboards', '/monitors', '/help', '/settings']) {
     const r = await get(doc)
     check(`document ${doc}`, r.status === 200 && r.type.startsWith('text/html'), r.status)
