@@ -26,8 +26,8 @@ import { CopyButton } from './CopyButton'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
-import { PRESETS, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
-import { now as clockNow } from '../lib/clock'
+import { beforeRecording, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 
 const exploreRoute = getRouteApi('/explore')
 const PromqlEditor = lazy(() => import('../editor/PromqlEditor'))
@@ -442,7 +442,7 @@ export function ExplorePage() {
       { id: 'v-text', group: 'View', title: 'Switch between the chart and the text form', shortcut: 'T', keywords: 'toggle digest accessible agent show', run: toggleView },
       { id: 'v-table', group: 'View', title: 'Show the result as a table', run: () => setView('table') },
       { id: 'v-json', group: 'View', title: 'Show the raw JSON', run: () => setView('json') },
-      ...PRESETS.map((p) => ({
+      ...presetsFor(clockNow(), isFrozen() ? recordingStart() : null).map((p) => ({
         id: `t-${p}`,
         group: 'Time range' as const,
         title: `Show the last ${presetWords(p)}`,
@@ -481,6 +481,9 @@ export function ExplorePage() {
     }
   }, [backendDown, backendUp])
   const widest = search.to === 'now' && search.from === 'now-24h'
+  // A recording's range wholly before its metrics: the empty result says where the recording starts (review 2 M2).
+  const held = isFrozen() ? recordingStart() : null
+  const outside = result && held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, clockNow(), held) : null
   const alternative = window_ ? shorterRange(window_.end - window_.start) : null
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
@@ -670,9 +673,11 @@ export function ExplorePage() {
                   <p className="vz-empty-title">No series matched</p>
                   <p>
                     Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
-                    <span className="vz-qty">{momentText(result.window.end, now)}</span>. Check the metric name and the label matchers, or widen the time range.
+                    <span className="vz-qty">{momentText(result.window.end, now)}</span>.{' '}
+                    {/* On a recording, a range wholly before it is empty because of where it is, not because of the query (review 2 M2). */}
+                    {outside ?? 'Check the metric name and the label matchers, or widen the time range.'}
                   </p>
-                  {!widest && (
+                  {(!widest || outside) && (
                     <div className="vz-controls">
                       <button className="vz-button" data-size="sm" onClick={() => onRange('now-24h', 'now')} data-focus-after="[data-testid=time-from]">
                         Show the last 24 h

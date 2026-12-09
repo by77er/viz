@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { answerLine, errorKind, recordingAdvice } from '../api/errors'
+import { answerLine, errorKind } from '../api/errors'
 import { listMonitors, READ_SCOPE, type Monitor, type MonitorFilter, type MonitorList } from '../api/monitors'
 import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { filterOf, listText, receiverWords, sentence, sortMonitors, stateWords, thresholdWords, valueWords, type MonitorsSearch } from './model'
 import { Ago, Status } from './Status'
 import { now as clockNow } from '../lib/clock'
@@ -112,6 +113,12 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
         {error ? (
           forbidden ? (
             <NoMonitorPermission error={error} onSignIn={() => signOut('left')} />
+          ) : errorKind(error) === 'recording' ? (
+            <RecordingRefusal error={error} what="monitors" testId="monitors-refused">
+              <Link to="/monitors" search={{}} className="vz-link" data-testid="monitors-refused-back">
+                See every monitor
+              </Link>
+            </RecordingRefusal>
           ) : (
             <div className="vz-empty" role="alert" data-testid="monitors-error">
               <p className="vz-empty-title">
@@ -120,10 +127,10 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
               </p>
               <p data-testid="monitors-error-message">{sentence(error.message)}</p>
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
               <div className="vz-controls">
-                {errorKind(error) === 'recording' ? null : errorKind(error) === 'auth' ? (
+                {errorKind(error) === 'auth' ? (
                   <button className="vz-button" data-size="sm" onClick={() => signOut('refused')}>
                     Sign in again
                   </button>

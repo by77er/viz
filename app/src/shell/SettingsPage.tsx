@@ -76,8 +76,13 @@ export function SettingsPage() {
                 <dd className="vz-num">{identity.tenant}</dd>
                 <dt>Key</dt>
                 <dd>{publicSession.frozenAt ? 'none (a recording, read-only)' : 'none (public demo, read-only)'}</dd>
-                <dt>Scopes</dt>
-                <dd className="vz-num">{identity.scopes.length ? identity.scopes.join(', ') : 'none'}</dd>
+                {/* A recording has no key whose scopes a visitor could need to know (review 2 n3). */}
+                {!publicSession.frozenAt && (
+                  <>
+                    <dt>Scopes</dt>
+                    <dd className="vz-num">{identity.scopes.length ? identity.scopes.join(', ') : 'none'}</dd>
+                  </>
+                )}
                 {publicSession.frozenAt && (
                   <>
                     <dt>Recorded</dt>

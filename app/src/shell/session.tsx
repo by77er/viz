@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PromApiError, PromClient } from '../api/client'
-import { fetchPublicSession, frozenAtMs, type PublicSession } from '../api/public'
+import { fetchPublicSession, frozenAtMs, heldFromMs, type PublicSession } from '../api/public'
 import { setFrozenNow } from '../lib/clock'
 import type { Identity } from '../api/types'
 
@@ -18,6 +18,7 @@ import type { Identity } from '../api/types'
  * - A recording (D97: the descriptor carries `frozenAt`) has no sign-in behind it at all: every
  *   tab is in, as the recording's tenant, with no key (one the tab held is forgotten), and the
  *   app's clock stands at the recording's instant (`../lib/clock.ts`) before any page renders.
+ *   The descriptor is asked before whoami, and on a recording whoami is not asked at all.
  */
 
 /** Where the key is kept: `sessionStorage`, this tab only. */
@@ -202,6 +203,16 @@ interface SessionContextValue {
 
 const SessionContext = createContext<SessionContextValue | null>(null)
 
+/**
+ * The questions a tab asks on start, in order: the descriptor, then who the key is, except on a recording, which has no
+ * sign-in behind it (`whoami` is then not asked, and `outcome` is null).
+ */
+export async function firstQuestions<T>(descriptor: () => Promise<PublicSession | null>, whoami: () => Promise<T>): Promise<{ pub: PublicSession | null; outcome: T | null }> {
+  const pub = await descriptor()
+  if (pub && frozenAtMs(pub) !== null) return { pub, outcome: null }
+  return { pub, outcome: await whoami() }
+}
+
 export function SessionProvider({ children, onChange }: { children: ReactNode; onChange?: () => void }) {
   const [key, setKey] = useState(() => {
     forgetLegacy()
@@ -213,7 +224,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
   const client = useMemo(() => new PromClient({ baseUrl: BASE_URL, token: key }), [key])
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
-  // Asked only by a tab without a key, beside whoami (D93).
+  // Asked before whoami; kept only for a tab without a key (D93).
   const [publicMode, setPublicMode] = useState<PublicSession | null>(null)
 
   // On start, and again when asked: who is this tab's key? (Without a key the answer says
@@ -225,10 +236,13 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
     checked.current = checkId
     const first = new PromClient({ baseUrl: BASE_URL, token: readKey() })
     const hasKey = readKey() !== ''
-    void Promise.all([ask(first), fetchPublicSession(BASE_URL)]).then(([outcome, pub]) => {
-      // A recording (D97): no sign-in behind it. The clock is set before the session lets any page render.
+    // The descriptor first: a recording (D97) has no sign-in behind it, so whoami is not asked there at all
+    // (review 2 m4: it was a 404 in the console on every load, and sent a held key). Elsewhere it costs one
+    // round trip of a small answer before whoami.
+    void firstQuestions(() => fetchPublicSession(BASE_URL), () => ask(first)).then(({ pub, outcome }) => {
+      // The clock is set before the session lets any page render.
       const frozen = frozenAtMs(pub)
-      setFrozenNow(frozen)
+      setFrozenNow(frozen, heldFromMs(pub))
       if (pub && frozen !== null) {
         if (hasKey) {
           writeKey('')
@@ -240,6 +254,7 @@ export function SessionProvider({ children, onChange }: { children: ReactNode; o
         setSession({ status: 'in', identity: recordingIdentity(pub) })
         return
       }
+      if (outcome === null) return
       // Public read mode (D93) is for a tab without a key only.
       setPublicMode(hasKey ? null : pub)
       const next = sessionAfter(hasKey, outcome)

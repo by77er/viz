@@ -141,6 +141,8 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
     case 'scope':
       return 'The key this tab signed in with cannot read metrics. Sign in again with a key that has the read scope.'
     case 'busy':
+      // A limit names its own wait (Retry-After): no "busy", no "in a moment" (review 2 m3).
+      if (error instanceof PromApiError && error.status === 429) return `Run the query again in ${seconds(error.retryAfterMs ?? 60_000)}.`
       return tries > 1
         ? `The API stayed busy: the query was sent ${tries} times over ${seconds(elapsedMs)}. Run it again in a moment.`
         : 'The API was busy. Run the query again in a moment.'

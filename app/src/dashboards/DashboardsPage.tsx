@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { substitute } from '../../../dashboard/src/index.ts'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind, recordingAdvice } from '../api/errors'
+import { answerLine, errorKind } from '../api/errors'
 import type { DashboardDocument, DashboardList, DashboardSummary } from '../api/types'
 import { CopyButton } from '../explore/CopyButton'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -13,11 +13,12 @@ import type { TimeSpec } from '../lib/time'
 import { momentText } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
-import { actorWords, agentOf, AgentBy, DashboardsListPage, NoPermission } from './DashboardsListPage'
+import { actorWords, agentOf, AgentBy, DashboardsListPage, listKey, NoPermission, PAGE } from './DashboardsListPage'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
 import { PanelView, viewName } from './PanelView'
-import { DashboardStore } from './store'
+import { DashboardStore, type Limited } from './store'
 import { panelSentences, type AgentName } from './textForm'
 import { isFrozen, now as clockNow } from '../lib/clock'
 
@@ -60,6 +61,9 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
     queryFn: ({ signal }) => client.dashboard(id, { signal }),
     staleTime: 30_000,
   })
+  // A recording refused this dashboard: how many it holds, for the sentence that says so (the list's own query, shared).
+  const refused = doc.isError && !doc.data && errorKind(doc.error) === 'recording'
+  const recordedList = useQuery<DashboardList, Error>({ queryKey: listKey(connectionId, '', ''), queryFn: ({ signal }) => client.dashboards({ limit: PAGE }, { signal }), enabled: refused, staleTime: 30_000 })
   const known = useMemo(() => doc.data?.dashboard ?? cachedSummary(queryClient.getQueriesData<DashboardList>({ queryKey: ['dashboards', connectionId] }), id), [doc.data, queryClient, connectionId, id])
   const read = useMemo(() => (doc.data ? readSpec(doc.data.spec) : null), [doc.data])
   const spec: Dashboard | null = read?.ok ? read.spec : null
@@ -164,7 +168,13 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
             <h1 className="vz-page-title">{title ?? 'Dashboard'}</h1>
           </div>
         </header>
-        {error instanceof PromApiError && error.status === 403 ? (
+        {refused ? (
+          <RecordingRefusal error={error} what="dashboard" count={recordedList.data?.total ?? null} testId="dashboard-refused">
+            <Link to="/dashboards" search={{}} className="vz-link" data-testid="to-list">
+              See every dashboard
+            </Link>
+          </RecordingRefusal>
+        ) : error instanceof PromApiError && error.status === 403 ? (
           <NoPermission error={error} onSignIn={() => signOut('left')} />
         ) : (
           <div className="vz-empty" role="alert" data-testid="dashboard-error">
@@ -183,11 +193,11 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
             </p>
             {!missing && (
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
             )}
             <div className="vz-controls">
-              {!missing && errorKind(error) !== 'auth' && errorKind(error) !== 'recording' && (
+              {!missing && errorKind(error) !== 'auth' && (
                 <button className="vz-button" data-size="sm" onClick={() => void doc.refetch()} aria-busy={doc.isFetching}>
                   Ask again
                 </button>
@@ -287,6 +297,7 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
                 ', all answered.'
               )}
             </span>
+            {summary.limited && <LimitedLine limited={summary.limited} />}
           </p>
 
           <div className="vz-stack">
@@ -370,6 +381,33 @@ function ChangedAt({ iso, now }: { iso: string; now: number }) {
  * sentences wrapped at the measure, in the page's units and dates. The model's compact digest is
  * not shown: it is what "Copy the digest for an agent" copies, and says so.
  */
+/**
+ * Panels refused with a 429, said once for the page (review 2 m3): the API's own words, how many panels, and when they are
+ * asked again (the store does it), counted down on the real clock: the wait is real even on a recording.
+ */
+function LimitedLine({ limited }: { limited: Limited }) {
+  const [left, setLeft] = useState(() => limited.retryAt - performance.now())
+  useEffect(() => {
+    setLeft(limited.retryAt - performance.now())
+    const tick = setInterval(() => setLeft(limited.retryAt - performance.now()), 1000)
+    return () => clearInterval(tick)
+  }, [limited])
+  const n = limited.panels
+  return (
+    <span data-testid="limited-line">
+      {' '}
+      {limited.error.message} {n === 1 ? 'The panel it refused is' : `The ${n} panels it refused are`} asked again{' '}
+      {left > 500 ? (
+        <>
+          in <span className="vz-qty">{Math.ceil(left / 1000)} s</span>.
+        </>
+      ) : (
+        'now.'
+      )}
+    </span>
+  )
+}
+
 function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved: ResolvedDashboard; store: DashboardStore; summaryKey: string; agent: AgentName; facts: string | null }) {
   const { panels, digest } = useMemo(() => {
     const now = clockNow()

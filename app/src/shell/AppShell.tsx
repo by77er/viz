@@ -46,7 +46,8 @@ function MockBanner() {
 export function noticeText(mode: PublicSession): string {
   if (!mode.frozenAt) return mode.notice
   const ms = Date.parse(mode.frozenAt)
-  return `${mode.notice} as of ${momentText(ms / 1000, ms)} ${zoneName(LOCAL, ms)}.`
+  // The time and its zone are one unit: a no-break space keeps "UTC" with the time on a narrow screen (review 2 n1).
+  return `${mode.notice} as of ${momentText(ms / 1000, ms)}\u00a0${zoneName(LOCAL, ms)}.`
 }
 
 /**

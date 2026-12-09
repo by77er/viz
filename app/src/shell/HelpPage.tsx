@@ -3,6 +3,8 @@ import { MOD, useCommandsControl } from './commands'
 import { isReleased } from './released'
 import { useSession } from './session'
 import { noticeText } from './AppShell'
+import { now as clockNow, recordingStart } from '../lib/clock'
+import { momentText } from '../lib/timeInput'
 
 const SHORTCUTS: [string[], string][] = [
   [[MOD, 'Enter'], 'Run the query, from the editor or anywhere on Explore'],
@@ -134,7 +136,8 @@ export function HelpPage() {
             </h2>
             <p className="vz-text">
               {noticeText(publicSession)} Every page answers as of that moment: a range that ends &ldquo;now&rdquo; ends there, and nothing refreshes. Explore runs any
-              PromQL query over the 24 hours of metrics before it. The dashboards and the monitors are as they stood at that moment. Nothing can be changed, and there is
+              PromQL query over its metrics
+              {recordingStart() !== null ? <>, which begin at {momentText(recordingStart()! / 1000, clockNow())}; a range before that is empty</> : ''}. The dashboards and the monitors are as they stood at that moment. Nothing can be changed, and there is
               no sign-in: there is no live service behind the recording.
             </p>
           </section>

@@ -60,9 +60,9 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const store = new DashboardStore(h.client)
     const r = resolveFor(spec('services_overview'), {}, W)
     store.load(r, W, 'a')
-    expect(store.summary()).toEqual({ total: 12, answered: 0, failed: 0, waiting: 12 })
+    expect(store.summary()).toEqual({ total: 12, answered: 0, failed: 0, waiting: 12, limited: null })
     await settle(store)
-    expect(store.summary()).toEqual({ total: 12, answered: 12, failed: 0, waiting: 0 })
+    expect(store.summary()).toEqual({ total: 12, answered: 12, failed: 0, waiting: 0, limited: null })
     expect(h.seen).toHaveLength(14)
     expect(h.most()).toBe(6)
     expect(store.limiter.peak).toBe(6)
@@ -94,7 +94,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     const r = resolveFor(spec('pod_capacity'), {}, W)
     store.load(r, W, 'a')
     await settle(store)
-    expect(store.summary()).toEqual({ total: 6, answered: 5, failed: 1, waiting: 0 })
+    expect(store.summary()).toEqual({ total: 6, answered: 5, failed: 1, waiting: 0, limited: null })
     const failed = store.get('sample')
     expect(failed.error).toBeInstanceOf(PromApiError)
     expect(failed.error).toMatchObject({ status: 422, errorType: 'unsupported' })
@@ -148,7 +148,7 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
       expect(s.result!.window, id).toEqual(W2)
       expect(s).toMatchObject({ waiting: false, stale: false, error: null })
     }
-    expect(store.summary()).toEqual({ total: 2, answered: 2, failed: 0, waiting: 0 })
+    expect(store.summary()).toEqual({ total: 2, answered: 2, failed: 0, waiting: 0, limited: null })
     // And the other order: range A's answers arrive first, while range B still waits. Nothing of A is drawn as B's.
     const h2 = harness({ hold: true, deaf: true })
     const store2 = new DashboardStore(h2.client)
@@ -213,12 +213,43 @@ describe('a dashboard\'s panels, loaded through the app\'s client', () => {
     expect(store.get('orders.rate').waiting).toBe(true)
     h.release()
     await settle(store)
-    expect(store.summary()).toEqual({ total: 4, answered: 3, failed: 1, waiting: 0 })
+    expect(store.summary()).toEqual({ total: 4, answered: 3, failed: 1, waiting: 0, limited: null })
     store.reload('checkout.rate')
     await new Promise((res) => setTimeout(res, 5))
     h.release()
     await settle(store)
     expect(store.get('checkout.rate')).toMatchObject({ halted: null, error: null })
     expect(store.get('checkout.rate').result).not.toBeNull()
+  })
+
+  it('a 429 is said once for the page, and every panel it refused is asked again once, when Retry-After is up (review 2 m3)', async () => {
+    const api = createMockApi({ requireToken: 'r', dashboardsToken: KEY })
+    let refuse = true
+    let asked = 0
+    const fetchFn: typeof fetch = async (input, init) => {
+      asked++
+      if (refuse) return new Response(JSON.stringify({ status: 'error', errorType: 'rate_limited', error: 'Too many queries from this address: the demo answers 120 a minute to each.' }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } })
+      return api.fetch(input, { ...init, signal: undefined })
+    }
+    const store = new DashboardStore(new PromClient({ token: KEY, fetch: fetchFn }))
+    store.load(resolveFor(spec('checkout_path'), {}, W), W, 'a')
+    await settle(store)
+    const first = store.summary()
+    expect(first).toMatchObject({ total: 4, answered: 0, failed: 4, waiting: 0 })
+    expect(first.limited?.panels).toBe(4)
+    expect(first.limited?.error.message).toMatch(/120 a minute/)
+    const sent = asked
+    refuse = false
+    // Not before the wait the API named.
+    await new Promise((res) => setTimeout(res, 500))
+    expect(asked).toBe(sent)
+    await new Promise((res) => setTimeout(res, 700))
+    await settle(store)
+    expect(store.summary()).toEqual({ total: 4, answered: 4, failed: 0, waiting: 0, limited: null })
+    // Once each: one request per query of the refused panels, and none after.
+    expect(asked).toBe(sent * 2)
+    await new Promise((res) => setTimeout(res, 50))
+    expect(asked).toBe(sent * 2)
+    store.dispose()
   })
 })

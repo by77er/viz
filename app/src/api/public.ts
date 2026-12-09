@@ -19,6 +19,8 @@ export interface PublicSession {
   notice: string
   /** A recording (D97): the instant every answer is as of, which the app takes as now. */
   frozenAt?: string
+  /** A recording: where its metrics begin. Before it a range is empty, and the app says so. */
+  heldFrom?: string
   /** The app path `/` opens (a path of this app, starting with one slash). */
   landing?: string
 }
@@ -31,6 +33,9 @@ export const RECORDING_ENDED = 'recording_ended'
 /** The frozen instant of a recording, in Unix ms, or null for a live deployment. */
 export const frozenAtMs = (s: PublicSession | null): number | null => (s?.frozenAt ? Date.parse(s.frozenAt) : null)
 
+/** Where a recording's metrics begin, in Unix ms, or null. */
+export const heldFromMs = (s: PublicSession | null): number | null => (s?.frozenAt && s.heldFrom ? Date.parse(s.heldFrom) : null)
+
 /** The session from the answer's body, or null when it is not one (then the app behaves as without the mode). */
 export function parsePublicSession(v: unknown): PublicSession | null {
   if (v === null || typeof v !== 'object') return null
@@ -40,6 +45,8 @@ export function parsePublicSession(v: unknown): PublicSession | null {
   if (o.frozenAt !== undefined) {
     if (typeof o.frozenAt !== 'string' || !Number.isFinite(Date.parse(o.frozenAt))) return null
     out.frozenAt = o.frozenAt
+    // Taken only before the instant; anything else is left out, not refused.
+    if (typeof o.heldFrom === 'string' && Date.parse(o.heldFrom) < Date.parse(o.frozenAt)) out.heldFrom = o.heldFrom
   }
   // Only a path of this app: one leading slash, never another origin (`//host`) or a scheme.
   if (typeof o.landing === 'string' && /^\/(?!\/)[^\s\\]*$/.test(o.landing)) out.landing = o.landing

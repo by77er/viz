@@ -1,11 +1,17 @@
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import { absoluteSpec, parseDuration, resolveTimeSpec, stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, parseSpan, parseTime, readRange, spanSpec, spanWords, timeText, type Zone } from '../lib/timeInput'
-import { isFrozen, now as clockNow } from '../lib/clock'
+import { LOCAL, momentText, parseSpan, parseTime, readRange, spanSpec, spanWords, timeText, type Zone } from '../lib/timeInput'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 
 /** The ranges one press away, as Prometheus durations (the URL's form) and as they are read. */
 export const PRESETS = ['15m', '1h', '6h', '24h', '7d'] as const
 export const presetWords = (p: string) => p.replace(/^(\d+)([a-z]+)$/, '$1 $2').replace(/ m$/, ' min')
+
+/** The presets a recording can fill: none longer than what it holds (review 2 M2). Live, or a recording that does not say, all of them. */
+export function presetsFor(nowMs: number, heldFromMs: number | null): string[] {
+  if (heldFromMs === null) return [...PRESETS]
+  return PRESETS.filter((p) => (parseDuration(p) ?? 0) * 1000 <= nowMs - heldFromMs + 500)
+}
 
 /** Whether two specs name the same time: the same text, or the same length before now ("now-24h" and "now-1d"). */
 export function sameSpec(a: TimeSpec, b: TimeSpec): boolean {
@@ -16,9 +22,10 @@ export function sameSpec(a: TimeSpec, b: TimeSpec): boolean {
 /**
  * Where "Show later" (dir 1) or "Show earlier" (dir -1) moves a range: by half its length. On a recording (D97) nothing
  * lies after its instant, so a range moved later stops there, ending at "now", and one that already ends there does not move
- * (null). Pure: `nowMs` is the app's now, `frozen` whether it stands still.
+ * (null). Nothing lies before where its metrics begin (`heldFromMs`) either, so a range moved earlier stops there in the
+ * same way (review 2 M2). Pure: `nowMs` is the app's now, `frozen` whether it stands still.
  */
-export function shiftedRange(from: TimeSpec, to: TimeSpec, dir: -1 | 1, nowMs: number, frozen: boolean): [TimeSpec, TimeSpec] | null {
+export function shiftedRange(from: TimeSpec, to: TimeSpec, dir: -1 | 1, nowMs: number, frozen: boolean, heldFromMs: number | null = null): [TimeSpec, TimeSpec] | null {
   const now = nowMs / 1000
   const start = resolveTimeSpec(from, now)
   const end = resolveTimeSpec(to, now)
@@ -27,7 +34,25 @@ export function shiftedRange(from: TimeSpec, to: TimeSpec, dir: -1 | 1, nowMs: n
     if (end >= now - 0.5) return null
     if (end + half >= now) return [absoluteSpec(now - (end - start)), 'now']
   }
+  if (frozen && dir < 0 && heldFromMs !== null) {
+    const first = heldFromMs / 1000
+    if (start <= first + 0.5) return null
+    if (start - half < first) return [absoluteSpec(first), absoluteSpec(first + (end - start))]
+  }
   return [absoluteSpec(start + dir * half), absoluteSpec(end + dir * half)]
+}
+
+/**
+ * On a recording, what a range that reaches before its metrics says about it (review 2 M2): that the earlier part is empty,
+ * or, when all of it is earlier, that the range is before the recording. Null when the range is inside it, or live.
+ */
+export function beforeRecording(startSec: number, endSec: number, nowMs: number, heldFromMs: number | null, zone: Zone = LOCAL): string | null {
+  if (heldFromMs === null) return null
+  const first = heldFromMs / 1000
+  if (startSec >= first - 0.5) return null
+  const begins = momentText(first, nowMs, zone)
+  if (endSec <= first + 0.5) return `This range is before the recording, which starts ${begins}.`
+  return `The recording holds ${begins} to ${momentText(nowMs / 1000, nowMs, zone)}; earlier is empty.`
 }
 
 /** On a recording (D97), a To later than its instant is refused with this sentence; null when To is allowed. */
@@ -101,6 +126,7 @@ export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange,
     </label>
   )
   const read = readRange(from, to, now, zone)
+  const held = isFrozen() ? beforeRecording(read.startSec, read.endSec, now, recordingStart(), zone) : null
   return (
     <fieldset className="vz-field" data-span="6" data-testid="time-range">
       {/* From and To are the labels a person reads; the group's name is for a reader who cannot see that they sit together. */}
@@ -117,6 +143,12 @@ export const TimeRangeField = memo(function TimeRangeField({ from, to, onChange,
       ) : (
         <span className="vz-help" id={`${id}-help`} data-testid="time-read">
           Read as {read.text}.
+          {held && (
+            <>
+              {' '}
+              <span data-testid="time-held">{held}</span>
+            </>
+          )}
         </span>
       )}
     </fieldset>
@@ -141,24 +173,26 @@ export const RangeControls = memo(function RangeControls({ from, to, onChange, s
   const id = useId()
   const current = to === 'now' && from.startsWith('now-') ? from : null
   const shift = (dir: -1 | 1) => {
-    const next = shiftedRange(from, to, dir, clockNow(), isFrozen())
+    const next = shiftedRange(from, to, dir, clockNow(), isFrozen(), recordingStart())
     if (next) onChange(next[0], next[1])
   }
-  // A recording's range ends at its instant at the latest: from there, nothing is later.
+  // A recording's range ends at its instant at the latest, and starts where its metrics begin at the earliest.
   const atEnd = shiftedRange(from, to, 1, clockNow(), isFrozen()) === null
+  const atStart = shiftedRange(from, to, -1, clockNow(), isFrozen(), recordingStart()) === null
+  const presets = presetsFor(clockNow(), isFrozen() ? recordingStart() : null)
   return (
     <div className="vz-controls" data-testid="range-controls">
       <span className="vz-label" id={`${id}-last`}>
         Last
       </span>
       <div className="vz-segmented" role="group" aria-labelledby={`${id}-last`}>
-        {PRESETS.map((p) => (
+        {presets.map((p) => (
           <button key={p} aria-pressed={current !== null && sameSpec(current, `now-${p}`)} onClick={() => onChange(`now-${p}`, 'now')} data-testid={`preset-${p}`}>
             {presetWords(p)}
           </button>
         ))}
       </div>
-      <button className="vz-button" data-size="sm" onClick={() => shift(-1)} aria-label="Show earlier: move the time range back by half its length" data-testid="earlier">
+      <button className="vz-button" data-size="sm" onClick={() => shift(-1)} disabled={atStart} aria-label="Show earlier: move the time range back by half its length" data-testid="earlier">
         Show earlier
       </button>
       <button className="vz-button" data-size="sm" onClick={() => shift(1)} disabled={atEnd} aria-label="Show later: move the time range forward by half its length" data-testid="later">

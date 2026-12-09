@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { answerLine, errorKind, recordingAdvice } from '../api/errors'
-import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
+import { answerLine, errorKind } from '../api/errors'
+import { getMonitor, getRenderedAlerts, listMonitors, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { windowOf } from '../dashboards/model'
@@ -13,7 +13,8 @@ import { stepWords, type TimeSpec } from '../lib/time'
 import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
-import { NoMonitorPermission } from './MonitorsListPage'
+import { listKey, NoMonitorPermission } from './MonitorsListPage'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { Ago, Status, Words } from './Status'
 import { isFrozen, now as clockNow } from '../lib/clock'
@@ -88,6 +89,9 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
   const queryClient = useQueryClient()
   const { client, connectionId, session, signOut, publicSession } = useSession()
   const { doc, error, rendered, reading, read, guard } = useMonitorDocument(id)
+  // A recording refused this monitor: how many it holds, for the sentence that says so (the list's own query, shared).
+  const notHeld = !!error && !doc && errorKind(error) === 'recording'
+  const recordedList = useQuery<MonitorList, Error>({ queryKey: listKey(connectionId, 'all'), queryFn: ({ signal }) => listMonitors(client, 'all', { signal }), enabled: notHeld, staleTime: 15_000 })
   const identity = session.status === 'in' ? session.identity : null
   const me = identity?.subject ?? null
 
@@ -234,7 +238,13 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             <h1 className="vz-page-title">{monitor?.name ?? 'Monitor'}</h1>
           </div>
         </header>
-        {errorKind(error) === 'scope' ? (
+        {notHeld ? (
+          <RecordingRefusal error={error} what="monitor" count={recordedList.data?.total ?? null} testId="monitor-refused">
+            <Link to="/monitors" search={{}} className="vz-link" data-testid="to-list">
+              See every monitor
+            </Link>
+          </RecordingRefusal>
+        ) : errorKind(error) === 'scope' ? (
           <NoMonitorPermission error={error} onSignIn={() => signOut('left')} />
         ) : (
           <div className="vz-empty" role="alert" data-testid="monitor-error">
@@ -253,11 +263,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             </p>
             {!missing && (
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'Sign in again with a key that is valid now.' : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
             )}
             <div className="vz-controls">
-              {!missing && errorKind(error) !== 'auth' && errorKind(error) !== 'recording' && (
+              {!missing && errorKind(error) !== 'auth' && (
                 <button className="vz-button" data-size="sm" onClick={() => void read()} aria-busy={reading} data-testid="monitor-retry">
                   Ask again
                 </button>

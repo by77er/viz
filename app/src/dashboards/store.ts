@@ -9,7 +9,7 @@
  * A panel's state is an immutable object, replaced when it changes, and each panel subscribes
  * to its own: an answer for one panel renders that panel and nothing else.
  */
-import type { PromClient } from '../api/client'
+import { PromApiError, type PromClient } from '../api/client'
 import type { PromQueryData } from '../api/types'
 import type { SampleColumns } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
@@ -46,7 +46,21 @@ export interface LoadSummary {
   answered: number
   failed: number
   waiting: number
+  /** Panels refused with a 429, which the page says once and asks again when the API's `Retry-After` is up (review 2 m3). */
+  limited: Limited | null
 }
+
+/** The refusal the limited panels share: the API's own words, how many panels, and when they are asked again (`performance.now()`). */
+export interface Limited {
+  error: PromApiError
+  panels: number
+  retryAt: number
+}
+
+/** A 429: the API asks for a wait before more (on a recording, the demo's limit per address). */
+export const isLimited = (e: unknown): e is PromApiError => e instanceof PromApiError && e.status === 429
+/** Without a `Retry-After`, a limited panel is asked again after this long. */
+export const LIMITED_RETRY_MS = 60_000
 
 const IDLE: PanelState = { waiting: false, since: 0, result: null, stale: false, error: null, halted: null }
 /** The waiting table's last row: stop, keep what arrived, and say so. */
@@ -72,7 +86,8 @@ export class DashboardStore {
   private readonly summaryListeners = new Set<() => void>()
   private readonly panelControllers = new Map<string, AbortController>()
   private current: { resolved: ResolvedDashboard; window: QueryWindow; question: string } | null = null
-  private summaryNow: LoadSummary = { total: 0, answered: 0, failed: 0, waiting: 0 }
+  private summaryNow: LoadSummary = { total: 0, answered: 0, failed: 0, waiting: 0, limited: null }
+  private limit: { error: PromApiError; retryAt: number; timer: ReturnType<typeof setTimeout> } | null = null
   private stopTimer: ReturnType<typeof setTimeout> | null = null
   private loadKey: string | null = null
 
@@ -147,6 +162,8 @@ export class DashboardStore {
   dispose(): void {
     if (this.stopTimer !== null) clearTimeout(this.stopTimer)
     this.stopTimer = null
+    if (this.limit) clearTimeout(this.limit.timer)
+    this.limit = null
     this.loader.cancel()
   }
 
@@ -206,7 +223,23 @@ export class DashboardStore {
       const halted = reason === 'cancelled' || reason === 'stopped' ? reason : null
       // A failure is this panel's: what it drew before stays its own, marked as the earlier answer it is.
       this.set(id, { waiting: false, since: 0, result: old.result, stale: old.result !== null, error: halted ? null : outcome.error, halted })
+      if (!halted && isLimited(outcome.error)) this.limited(outcome.error)
     }
+    this.summarise()
+  }
+
+  /** A 429: every panel it refused is asked again once, together, when the API said to (the latest wait it named). */
+  private limited(error: PromApiError): void {
+    const wait = error.retryAfterMs ?? LIMITED_RETRY_MS
+    const retryAt = performance.now() + wait
+    if (this.limit && this.limit.retryAt >= retryAt) return
+    if (this.limit) clearTimeout(this.limit.timer)
+    this.limit = { error, retryAt, timer: setTimeout(() => this.retryLimited(), wait) }
+  }
+
+  private retryLimited(): void {
+    this.limit = null
+    for (const [id, s] of [...this.states]) if (!s.waiting && isLimited(s.error)) this.reload(id)
     this.summarise()
   }
 
@@ -227,15 +260,18 @@ export class DashboardStore {
   }
 
   private summarise(): void {
-    const s: LoadSummary = { total: 0, answered: 0, failed: 0, waiting: 0 }
+    const s: LoadSummary = { total: 0, answered: 0, failed: 0, waiting: 0, limited: null }
+    let limited = 0
     for (const state of this.states.values()) {
       s.total++
       if (state.waiting) s.waiting++
       else if (state.error || state.halted) s.failed++
       else s.answered++
+      if (!state.waiting && isLimited(state.error)) limited++
     }
     const old = this.summaryNow
-    if (old.total === s.total && old.answered === s.answered && old.failed === s.failed && old.waiting === s.waiting) return
+    if (limited > 0 && this.limit) s.limited = old.limited && old.limited.error === this.limit.error && old.limited.panels === limited && old.limited.retryAt === this.limit.retryAt ? old.limited : { error: this.limit.error, panels: limited, retryAt: this.limit.retryAt }
+    if (old.total === s.total && old.answered === s.answered && old.failed === s.failed && old.waiting === s.waiting && old.limited === s.limited) return
     this.summaryNow = s
     for (const fn of [...this.summaryListeners]) fn()
   }

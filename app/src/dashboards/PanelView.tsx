@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 import { flushSync } from 'react-dom'
 import { Link } from '@tanstack/react-router'
 import { PromApiError } from '../api/client'
-import { answerLine, errorKind, recordingAdvice } from '../api/errors'
+import { answerLine, errorKind } from '../api/errors'
 import { Chart, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
@@ -13,9 +13,11 @@ import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
-import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
+import { isLimited, NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
+import { beforeRecording } from '../explore/TimeRangeField'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
-import { now as clockNow } from '../lib/clock'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
 const STAT_FIGURES = 4
@@ -583,12 +585,16 @@ function NotDrawn({ panel, digest, result, now, level, agent }: { panel: Resolve
 function Empty({ result, now, chart }: { result: PanelResult; now: number; chart: boolean }) {
   // In a chart's place, at the chart's height (Empty): the panel is as tall with nothing in it as with something.
   // One sentence (d7): what was asked and over which range. What nothing means is the panel's own explanation, above; Explore is linked below.
+  // On a recording, a range wholly before it is empty because of where it is, and says so (review 2 M2).
+  const held = isFrozen() ? recordingStart() : null
+  const outside = held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, now, held) : null
   return (
     <div className={chart ? 'vz-chart' : undefined}>
       <div className="vz-empty" role="status" data-testid="panel-empty">
         <p className="vz-empty-title">No series matched</p>
         <p>
           Nothing matched this panel's {Object.keys(result.data).length > 1 ? 'queries' : 'query'} from {rangeWords(result.window.start, result.window.end, now)}.
+          {outside && <> {outside}</>}
         </p>
       </div>
     </div>
@@ -617,8 +623,6 @@ function advice(error: unknown): string {
       return 'The dashboard\'s query needs changing, which this app cannot do yet. Open it in Explore to see what the API refuses.'
     case 'server':
       return 'The API failed on its side. Run the panel again; if it keeps failing, note the time and report it.'
-    case 'recording':
-      return recordingAdvice(error)
     default:
       return 'The answer was not an API response. Run the panel again.'
   }
@@ -642,9 +646,27 @@ function PanelError({ error, halted, kind, retryId, onRetry, onSignIn }: { error
         </div>
       </div>
     )
+  const box = kind === 'timeseries' ? 'vz-chart' : undefined
+  // A recording's refusal: nothing failed (review 2 M1).
+  if (k === 'recording')
+    return (
+      <div className={box}>
+        <RecordingRefusal error={error} what="panel" testId="panel-refused" />
+      </div>
+    )
+  // Limited: the page says why once, and asks every such panel again when the API said to (review 2 m3).
+  if (isLimited(error))
+    return (
+      <div className={box}>
+        <div className="vz-empty" role="status" data-testid="panel-limited">
+          <p className="vz-empty-title">Waiting to ask again</p>
+          <p>Asked again with the other panels, as the line above them says.</p>
+        </div>
+      </div>
+    )
   const api = error instanceof PromApiError ? error : null
   return (
-    <div className={kind === 'timeseries' ? 'vz-chart' : undefined}>
+    <div className={box}>
       <div className="vz-empty" role="alert" data-testid="panel-error" data-kind={error instanceof NotSent ? 'not-sent' : k}>
         <p className="vz-empty-title">
           <span className="vz-mark" data-state="critical" />

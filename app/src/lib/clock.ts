@@ -7,10 +7,15 @@
  * wait) is still measured with the real clock.
  */
 let frozenAt: number | null = null
+let heldFrom: number | null = null
 
-/** Set once the session knows whether this is a recording; null for a live deployment. */
-export function setFrozenNow(ms: number | null): void {
+/**
+ * Set once the session knows whether this is a recording; null for a live deployment. `fromMs`
+ * is where the recording's metrics begin (the descriptor's `heldFrom`), when it says.
+ */
+export function setFrozenNow(ms: number | null, fromMs: number | null = null): void {
   frozenAt = ms !== null && Number.isFinite(ms) ? ms : null
+  heldFrom = frozenAt !== null && fromMs !== null && Number.isFinite(fromMs) && fromMs < frozenAt ? fromMs : null
 }
 
 /** Unix ms: the recording's instant, or the wall clock. */
@@ -18,3 +23,6 @@ export const now = (): number => frozenAt ?? Date.now()
 
 /** Whether the app is showing a recording. */
 export const isFrozen = (): boolean => frozenAt !== null
+
+/** Unix ms where a recording's metrics begin; null for a live deployment, or a recording that does not say. */
+export const recordingStart = (): number | null => heldFrom

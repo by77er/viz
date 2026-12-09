@@ -2,17 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { ControlApiError, PromApiError } from '../api/client'
-import { answerLine, errorKind, recordingAdvice } from '../api/errors'
+import { answerLine, errorKind } from '../api/errors'
 import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
 import { useSession } from '../shell/session'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import type { DashboardsSearch } from './model'
 import { now as clockNow } from '../lib/clock'
 
 /** How long after the last keystroke the list is asked for again, in ms. A wait, not a motion. */
 const SEARCH_DELAY = 250
 /** The most dashboards one request returns (control's limit). */
-const PAGE = 200
+export const PAGE = 200
 
 /** The key of the list as the query cache holds it; the dashboard page reads a name from it before its own answer arrives. */
 export const listKey = (connectionId: string, q: string, tag: string) => ['dashboards', connectionId, q, tag] as const
@@ -171,6 +172,12 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
         {error ? (
           forbidden ? (
             <NoPermission error={error} onSignIn={() => signOut('left')} />
+          ) : errorKind(error) === 'recording' ? (
+            <RecordingRefusal error={error} what="dashboards" testId="list-refused">
+              <Link to="/dashboards" search={{}} className="vz-link" data-testid="list-refused-back">
+                See every dashboard
+              </Link>
+            </RecordingRefusal>
           ) : (
             <div className="vz-empty" role="alert" data-testid="list-error">
               <p className="vz-empty-title">
@@ -179,10 +186,10 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
               </p>
               <p data-testid="list-error-message">{error.message}</p>
               <p>
-                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : errorKind(error) === 'recording' ? recordingAdvice(error) : 'Ask again; if it keeps failing, note the time and report it.'}
+                {answerLine(error)} {errorKind(error) === 'auth' ? 'The API no longer accepts the key this tab signed in with. Sign in again.' : 'Ask again; if it keeps failing, note the time and report it.'}
               </p>
               <div className="vz-controls">
-                {errorKind(error) === 'recording' ? null : errorKind(error) === 'auth' ? (
+                {errorKind(error) === 'auth' ? (
                   <button className="vz-button" data-size="sm" onClick={() => signOut('refused')}>
                     Sign in again
                   </button>
