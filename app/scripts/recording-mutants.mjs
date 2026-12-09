@@ -1,6 +1,6 @@
 // App mutants for the recording mode (D97), applied one at a time to a copy of app/ outside the
 // work tree (AGENTS.md: never in place). Each run gets a fresh vitest module cache.
-//   node scripts/recording-mutants.mjs <copy of app/>   (the copy's node_modules may be a symlink; dashboard/,
+//   node scripts/recording-mutants.mjs <copy of app/> [name filter]   (the copy's node_modules may be a symlink; dashboard/,
 //   design-system/ and contracts/ beside it). Temporary files go under VIZ_SCRATCH, or the system's temp directory.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -42,8 +42,10 @@ const M = [
   ['range: a To after the instant is taken', 'src/explore/TimeRangeField.tsx', '  if (!frozen || resolveTimeSpec(to, nowMs / 1000) <= nowMs / 1000 + 0.5) return null', '  return null'],
   ['monitor text: "Not acknowledged" on a demo', 'src/monitors/model.ts', ": readOnly ? '' : 'Not acknowledged.'}", ": 'Not acknowledged.'}"],
 ]
+const only = process.argv[3]
+const run = only ? M.filter(([name]) => name.includes(only)) : M
 let killed = 0
-for (const [name, file, from, to] of M) {
+for (const [name, file, from, to] of run) {
   const p = join(APP, file), orig = readFileSync(p, 'utf8')
   if (!orig.includes(from)) { console.log(`MISSING  ${name}`); continue }
   writeFileSync(p, orig.replace(from, to))
@@ -60,4 +62,4 @@ for (const [name, file, from, to] of M) {
   if (failed.length && !failed[0].startsWith('(')) killed++
   console.log(`${failed.length && !failed[0].startsWith('(') ? 'killed  ' : 'SURVIVED'} ${name} — ${failed.length} failed${failed.length ? `, e.g. ${failed[0]}` : ''}`)
 }
-console.log(`${killed} of ${M.length} killed`)
+console.log(`${killed} of ${run.length} killed`)

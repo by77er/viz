@@ -111,6 +111,8 @@ describe('a recording (D97)', () => {
     // Show earlier stops where the metrics begin, as Show later stops at the instant.
     expect(shiftedRange('now-24h', 'now', -1, T, true, FROM)).toBeNull()
     expect(shiftedRange(String(FROM + 3600_000), String(FROM + 3 * 3600_000), -1, T, true, FROM)).toEqual([String(FROM), String(FROM + 2 * 3600_000)])
+    // A step that would cross the start is held there, the range's length kept (half of 4 h is more than the 1 h left).
+    expect(shiftedRange(String(FROM + 3600_000), String(FROM + 5 * 3600_000), -1, T, true, FROM)).toEqual([String(FROM), String(FROM + 4 * 3600_000)])
     expect(shiftedRange('now-3h', 'now', -1, T, true, FROM)).toEqual([String(T - 4.5 * 3600_000), String(T - 1.5 * 3600_000)])
     // Live it moves on, whatever it is given.
     expect(shiftedRange('now-24h', 'now', -1, T, false, FROM)).toEqual([String(T - 36 * 3600_000), String(T - 12 * 3600_000)])
