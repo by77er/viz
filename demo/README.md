@@ -1,14 +1,246 @@
-# demo: a live, synthetic viz stage
+# demo: the demo shop, live and recorded
 
 A fictional shop (`frontend`, `checkout`, `payments`, `inventory`, `database`) whose metrics, traces
-and logs are made up deterministically and pushed into a viz stage every minute, with dashboards
-and monitors seeded through the real APIs, and an incident on a schedule so the monitors go
-pending, firing and resolved by themselves. The `demo` stage serves it, read-only and without a
-key, to anyone with its URL (public read mode, D93), at `https://demo.viz.bitcru.sh` (D94).
+and logs are made up deterministically, with dashboards and monitors seeded through the real APIs and
+an incident on a schedule.
+
+**The public demo is a recording** (D97): `viz-demo-frozen`, one Worker that serves the web app and a
+read-only API answering as of one instant, T = 2026-12-09T20:28:00Z, eight minutes into a payments
+incident with three monitors firing. It is at `https://demo.viz.bitcru.sh` (D94) until
+2026-12-16T00:00:00Z, and answers 410 after. It was recorded from the live `demo` stage, which ran
+from 18:40 UTC to 21:33 UTC on 2026-12-09, was public read-only for part of that time (D93, not
+adopted), and was then deleted (the second half of this file).
 
 Everything here is viz's own code (Apache-2.0). No third-party code, data or tests.
 
-## What is implemented
+## The public demo: a recording (D97)
+
+### How to read it
+
+Open the address: the app lands on **Shop overview** with the notice "A recording of the demo shop
+as of 9 Dec 20:28 UTC." (in the reader's zone). Every page answers as of T: a range that ends "now"
+ends at 20:28, Show later stops there, and nothing refreshes. **Explore** runs any PromQL over the
+24 hours before T with the real query engine. **Monitors** shows the five monitors as the ruler had
+them at T: Payments p99, Order queue and Checkout error ratio firing; the storefront anomaly and the
+Postgres pool "not evaluated yet" (the ruler issue under Known risks, recorded as it was). There is no
+sign-in and nothing can be changed. A request the recording holds no answer for says so: "Not in this
+recording" (404 `not_recorded`), never a fault.
+
+### What is implemented
+
+| File | What it does |
+|---|---|
+| `frozen/src/worker.ts` | The Worker. Serves the app's build by `app/serve.json`'s rules (documents, hashed assets, files; spike S14's pattern) with `X-Robots-Tag: noindex`; sends `/api/*` and `/loki/*` to `api.ts`; limits the engine routes to 120 a minute per client address (a Rate Limiting binding); refuses to start if `FROZEN_AT` is not the recording's and the snapshot's instant, or `EXPIRES_AT` is not a time; 410 on every path from `EXPIRES_AT`. |
+| `frozen/src/api.ts` | The API as of T. `query`, `query_range`, `labels`, `series` and `label/<name>/values` go to the query engine (`engine/wasm-query`, the module viz-query runs) over the snapshot, with viz-query's own parameter parsing (`query/src/params.ts`) and limits; an instant query without `time` is evaluated at T. `/api/v1/public` is the descriptor (`contracts/public.ts`: `readOnly`, `frozenAt`, `landing`, `expiresAt`, `notice`). Dashboards and rules are filtered as control and the ruler filter them (`q`, `tag`, `owner`; `type`, `rule_group[]`, `rule_name[]`). Every other read is answered from the recording by its canonical request (parameters sorted by name), or `not_recorded`; any write is `read_only` (405). |
+| `frozen/scripts/snapshot.ts` | The snapshot: the 24 hours of the shop's 347 series up to T, made by `src/metrics.ts` with the feeder's seed and put through the path the stage's data took (Remote Write body → edge's `decodeRemoteWrite` and `Collector` → VZB1 batches → the storage engine's `encodeSegment`) into `metric_series` and `metric_samples` Parquet per UTC day, with `manifest.json` and the `files.ts` that imports them. |
+| `frozen/scripts/frozen.mjs` | The operator script: `snapshot`, `recording` (assembles `recording/recording.json` from what was read off the stage; refuses a key-shaped string or a non-200 answer; names the seed key "demo seed" in monitor history, as control names it on dashboards), `assets`, `config --rate-id <n> [--domain]`, `rate-id`, `verify <url>` (22 checks with no key) and `destroy`. |
+| `frozen/scripts/mutants.mjs` | Breaks the Worker's properties one at a time on a copy outside the work tree. |
+| `frozen/recording/recording.json` | 38 answers read off the stage at T with its read-only key: the monitors (three lists, five monitors), rules, alerts, the three dashboards and their list, build information, Tempo searches over the hour before T and the 13 traces they list, Tempo tag names, and Loki labels, values and three queries. |
+| `frozen/recording/live-queries.json` | 13 metric reads answered by the live stage after T (range and instant queries, label names and values, over windows the stage held), which the tests hold the snapshot's answers to, byte for byte. |
+| `frozen/test/frozen.test.ts` | 19 tests in the Workers runtime (`@cloudflare/vitest-plugin`) against the real snapshot. |
+
+### What is not implemented
+
+- **Traces and logs answer only the requests recorded.** The app has no page for them; any other
+  Tempo or Loki read is `not_recorded`.
+- **24 hours of metrics.** A range before 2026-12-08T20:28Z is drawn empty (the 7 d preset shows one
+  day of data).
+- **The monitors are as recorded**, including two in "not evaluated yet" (Known risks); their
+  charts are drawn by the engine from the snapshot and agree with the recorded states.
+- **No new recording without a stage.** Recording again needs a running stage of the release and its
+  read-only key (How to record it again).
+
+### What is deployed (from 2026-12-09, expires 2026-12-16T00:00:00Z)
+
+Created on the account, measured on Cloudflare (the deploy's output and the API):
+
+| Kind | Name |
+|---|---|
+| Worker | `viz-demo-frozen` (static assets: the app's 11 files; deployed 20:57 UTC on workers.dev only, then 21:00 UTC with the domain) |
+| Hostname | `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` (moved from `viz-demo-gateway` at 21:00 UTC, D94); its workers.dev address also answers |
+| Rate Limiting id | 7075 (`viz-demo-frozen/QUERY_RATE`, 120 a minute per address, allocated by `frozen.mjs rate-id` from the 7000+ range) |
+| Variables | `FROZEN_AT` = 2026-12-09T20:28:00Z, `EXPIRES_AT` = 2026-12-16T00:00:00Z |
+
+No secret, Durable Object, R2 bucket, KV namespace, queue or cron. The upload is 8,282.71 KiB,
+3,954.18 KiB compressed; the Worker starts in 1 ms (wrangler's report).
+
+
+### How it was verified
+
+Every number says what kind it is: measured here (this machine), measured on Cloudflare, or modelled.
+
+**Here** (2026-12-09, Cloudflare credentials removed, vitest with a fresh module cache per run, the
+suites under the machine lock):
+
+- `npm test` in `demo/`: the generator's 3 files, 28 tests, and the frozen Worker's 19 tests, pass;
+  `npm run typecheck` passes (both projects).
+- **The snapshot answers as the stage did**: the 13 live reads in `live-queries.json` compared with
+  the Worker's answers on `data`, byte for byte (test "gives the stage's own answers").
+- **It fits the Worker's limits**: the upload is 8.28 MB, **3.95 MB compressed** (wrangler's dry
+  run; the limit is 10 MB): the engine about 1.5 MB, the snapshot 3.4 MB raw (2.1 MB compressed).
+  A dashboard's queries took **2 to 225 ms of CPU** each and the engine's memory peaked near **18 MB**
+  (measured here, in Node; `limits.cpu_ms` is 1,000, and the engine is started afresh past 48 MiB).
+- `frozen.mjs verify http://127.0.0.1:18960` against `wrangler dev --local`: **22 of 22**.
+- The app in both themes at 1440 and 400 px on every page and state, against this Worker
+  (`design-system/reviews/public-demo-frozen/`).
+
+**On Cloudflare** (2026-12-09, with no key, from this machine):
+
+- `frozen.mjs verify` on workers.dev (20:58 UTC) and on `https://demo.viz.bitcru.sh` (21:01 UTC):
+  **22 of 22** each. They cover:
+  - the descriptor with `frozenAt`;
+  - the six documents;
+  - an Explore query through the engine;
+  - an instant query at T with the order queue backed up;
+  - the three dashboards and each one;
+  - a monitor firing;
+  - the rules;
+  - a trace search, a trace and logs, as recorded;
+  - an unrecorded request (404 `not_recorded`);
+  - a write (405 `read_only`);
+  - whoami not recorded (no sign-in behind it);
+  - no key-shaped string in any answer.
+
+  The first run on the hostname, 40 s after the move, failed 5 checks while edges still answered
+  from the gateway. Ten reads in a row then all came from the frozen Worker, and the rerun passed.
+- **A browser tour of every page on both addresses** (Chromium, no key). It found:
+  - the notice on every page;
+  - Shop overview "10 panels, all answered", Service drilldown 8 and Infrastructure 9;
+  - Explore drawn with 4 series;
+  - the firing monitor;
+  - "Not in this recording" for an unknown monitor;
+  - no sign-in or sign-out anywhere;
+  - no console error on workers.dev.
+
+  On the hostname there is one console error per page: Cloudflare Web Analytics, which the zone
+  injects and the app's CSP blocks (Known risks).
+- **The key is never involved.**
+  - A tab given a dummy key in `sessionStorage` loses it on the first load.
+  - The only requests that carried it were that load's `whoami` and `buildinfo`, sent with the
+    descriptor's read; none after.
+  - No answer holds a key-shaped string.
+- **Speed** (Chromium from this machine, 7 runs, fresh context each, measured on Cloudflare):
+  - the landing's first panel answered: median 1,066 ms;
+  - all 10 panels: 1,156 ms (warm reload: 894 ms);
+  - an Explore chart: 555 ms.
+- **TLS on `demo.viz.bitcru.sh`:** TLS 1.3, a Google Trust Services certificate (WE1, valid to
+  2027-03-09), the hostname verified by curl.
+- **The account's custom domains before and after the move:** 15 both times. Only
+  `demo.viz.bitcru.sh` changed service (`viz-demo-gateway` to `viz-demo-frozen`); every other
+  hostname's service and id is unchanged.
+
+- **The first hour on Cloudflare** (measured on Cloudflare: `workersInvocationsAdaptive` for
+  `viz-demo-frozen`, 2026-12-09 20:57 to 21:57 UTC, read at 22:03 with
+  `spikes/s10-signals-trial/analytics.mjs --only workers`). Almost all of it is this work's own
+  verification (verify twice, the browser tour, the speed runs, the CLS reloads):
+
+  | Invocations | Errors | CPU | CPU per invocation | Wall time | Memory |
+  |---|---|---|---|---|---|
+  | 897 | 0 | 7.27 s | p50 0.7 ms, p90 21 ms, p99 98 ms, max 161 ms | p50 5 ms, p99 163 ms, max 340 ms | p99 25 MB (WASM 15 MB) |
+
+  Cost at list rates, with no included allowance: **US$0.0004** (US$0.00027 for requests and
+  US$0.00015 for CPU). No Durable Object, R2, KV or queue use, as the Worker has no binding. Static
+  files that Cloudflare serves without invoking the Worker are not in this dataset; they are not
+  billed. For 20:57 to 21:38 the dataset first labelled the rows `__unknown__` and later
+  `viz-demo-frozen`. The filter is by script name either way.
+
+
+### Mutants
+
+On a copy of `demo/` (with the `contracts/`, `edge/src`, `engine/wasm-query`, `query/src`, `shard/src` and
+`app/serve.json` it imports) outside the work tree, each run with its own module cache, under the machine
+lock (2026-12-09): `node frozen/scripts/mutants.mjs` → **17 of 17 killed**:
+
+| Mutant | Caught by (one of) |
+|---|---|
+| expiry: the API never ends | ends: after the expiry every path is 410 recording_ended |
+| expiry: the instant of expiry still answers (> for >=) | ends: after the expiry every path is 410 recording_ended |
+| expiry: the app's files are served after it | ends: after the expiry every path is 410 recording_ended |
+| expiry: a deployment without a readable EXPIRES_AT runs for ever | refuses a configuration whose instant is not the recording's and the snapshot's |
+| read-only: a write reaches the recorded answers | refuses every write as read_only (405), whatever the path |
+| read-only: the engine routes take any method | refuses every write as read_only (405), whatever the path |
+| truthful: an unrecorded read is a fault (500) | says "not in this recording" for a read it did not capture, as 404 not_recorded |
+| truthful: an unrecorded read is an empty success | says "not in this recording" for a read it did not capture, as 404 not_recorded |
+| frozen: an instant query with no time is evaluated now | evaluates an instant query with no time at the frozen instant |
+| frozen: the descriptor drops the instant | says this is a recording, of when, until when, and where to land |
+| frozen: a build whose instants disagree is served | refuses a configuration whose instant is not the recording's and the snapshot's |
+| recording: parameters are looked up in the order sent | answers a trace and its logs as recorded |
+| recording: the rules filter ignores the type | filters the rules as the ruler does |
+| recording: the dashboards filter ignores the tag | filters the dashboards as control does |
+| cost: the engine routes are not limited | is limited per address on the engine routes only |
+| truthful: the end is said as an ISO timestamp | ends: after the expiry every path is 410 recording_ended |
+| files: a document is served without the robots header | serves the documents by app/serve.json, and nothing else |
+
+The app's mutants for the recording mode are in `app/README.md` ("A recording: the public demo").
+
+### Known risks
+
+- **Two monitors read "not evaluated yet"** in the recording (the storefront anomaly and the Postgres
+  pool). That is what the live ruler answered at T: it keeps each rule's health in memory only and
+  answers `unknown` after a group's runtime is rebuilt (the live stage's Known risks, below). It is
+  recorded faithfully, not fixed here.
+- **Cost is per request, with no total bound.** A public Worker can be called by anyone; the
+  rate limit bounds one address, not many (Worst-case cost). Deleting the Worker ends it at once.
+- **The recorded answers belong to this release.** A later app that reads a different shape from
+  control or the ruler would show errors here; the demo is re-recorded from a stage of that release.
+- **The zone injects Cloudflare Web Analytics** on `demo.viz.bitcru.sh` (not on workers.dev). The
+  app's Content Security Policy blocks it, which leaves one console error per page. It is a zone
+  setting for `bitcru.sh`, outside `viz-`, so it was not changed.
+- **The engine path runs a query engine on visitors' queries.** Its own limits apply (series,
+  samples, 1 s of CPU); a query it refuses costs at most that.
+
+### Worst-case cost, stated before it was deployed
+
+Modelled, at Workers Paid list rates (training knowledge: US$0.30 per million requests, US$0.02 per
+million CPU-ms), **with no included allowance**. The Worker has no other binding: no Durable Object,
+R2, KV, queue, cron or secret, so it costs nothing while nobody calls it.
+
+| | Bound | Cost |
+|---|---|---|
+| A static file, a recorded answer, the descriptor | a request and about 1 ms of CPU | US$0.0000003 |
+| An engine query (Explore, a panel) | a request and at most 1,000 ms of CPU (`limits.cpu_ms`); 2 to 225 ms measured here | at most US$0.00002 |
+| One visitor's tour (every page, a few Explore queries; about 150 requests, 10 s of CPU) | modelled | about US$0.0003 |
+| One address flooding the engine: 120 queries a minute (the rate limit, per Cloudflare location) at the CPU cap | 7,200 an hour | **at most US$0.15 an hour per address and location** |
+| One address flooding everything else (no limit) | requests at about 1 ms | US$0.30 per million |
+
+**Stated worst case: about US$0.15 an hour for each address that floods the engine, plus US$0.30 per
+million other requests; there is no ceiling across many addresses**, as for any public Worker
+(Cloudflare's DDoS protection is in front of it). Expected for a week of visitors: well under US$1.
+The rate limit is kept because an engine query can cost up to 66 times a plain request; without it
+one address could spend about US$1.20 an hour. To stop it at once: `frozen.mjs destroy`.
+
+### How to delete it
+
+With the Cloudflare credentials, from `demo/`:
+
+```
+node frozen/scripts/frozen.mjs destroy
+```
+
+It deletes the custom domain `demo.viz.bitcru.sh` only if its service is `viz-demo-frozen` (so it
+never takes another Worker's name), then the Worker. Then check: `GET
+/accounts/<id>/workers/domains` lists no `demo.viz.bitcru.sh`, and `GET
+/accounts/<id>/workers/scripts` no `viz-demo-frozen`. Its Rate Limiting namespace id is free once the
+Worker is gone. Until it is deleted, it answers 410 on every path from 2026-12-16T00:00:00Z, at the
+price of a request each.
+
+### How to record it again
+
+1. Deploy a stage of the release (`deploy/deploy.sh --stage demo`), seed it, backfill and run the
+   feeder (`scripts/demo.mjs`), and wait until it holds the hours you want.
+2. At the instant T, read every answer the app reads with the stage's read-only key
+   (`frozen/recording/` says which: one `curl -H @<key file>` per request, into a state directory
+   and a `rest/` directory with an `index.tsv` of `n, status, type, path`), and the metric reads to
+   compare after T.
+3. Set `FROZEN_AT` in `frozen/wrangler.jsonc`, then `frozen.mjs recording --state <dir> --rest
+   <dir>`, `frozen.mjs snapshot`, `npm test`, and deploy as above.
+
+## The live stage it was recorded from (2026-12-09, deleted)
+
+What follows is the live stage: the generator and feeder (still the source of the snapshot), how it
+was deployed, verified and measured, and its deletion.
+
+### Live stage: what is implemented
 
 | File | What it does |
 |---|---|
@@ -25,7 +257,7 @@ Everything here is viz's own code (Apache-2.0). No third-party code, data or tes
 | `scripts/demo.mjs` | The operator script: `keys`, `seed`, `backfill`, `feeder-up`, `feeder-down`, `verify`, `probe` (public read mode with no key: what must be refused is, and the key is in no answer) (header of the file). |
 | `scripts/mutants.mjs` | Breaks the deadline, the minute sent, determinism and the schedule one at a time, on a copy of `demo/` outside the work tree, and reports which test caught each. |
 
-### What the owner sees
+#### What the owner sees
 
 Dashboards (viz.dashboard/v1, through control's dashboards API):
 
@@ -56,7 +288,7 @@ Incident schedule (UTC, every day):
   13:45, 16:45, 19:45 and 22:45. Inventory gets up to ten times slower, the connection pool fills,
   locks wait, and Postgres logs `ShareLock` waits.
 
-## What is not implemented
+### Live stage: what is not implemented
 
 - **Older history.** Ingest accepts samples up to 60 minutes old (5 ahead), spans and log records
   up to 24 hours old (`edge/src/limits.ts`, `DEFAULT_LIMITS`). So the backfill gives the last 55
@@ -69,7 +301,7 @@ Incident schedule (UTC, every day):
 - **The feeder's walk from midnight.** Counters are computed from 00:00 UTC each time, so late in
   the day a run takes longer (about 190 ms of CPU for the minute at 17:25, measured here in Node).
 
-## What is deployed (stage `demo`, from 2026-12-09, expires 2026-12-16T00:00:00Z)
+### What was deployed (stage `demo`, 2026-12-09, deleted at 21:33 UTC the same day)
 
 Created on the account, every name starting `viz-demo-`:
 
@@ -87,7 +319,7 @@ Public read mode: tenant `demo`, 60 a minute per client address, 300 a minute fo
 the ruler stops evaluating (`VIZ_STAGE_EXPIRES_AT`), and the gateway lends no key. The resources stay
 (and cost only their storage, a few MB of R2) until they are deleted.
 
-### How to read it
+#### How to read it (while it ran)
 
 Open the stage's address: the app opens on Explore with the note "Public demo · read only · data is
 synthetic". Dashboards → Shop overview is the place to start; Monitors shows the five monitors. At
@@ -97,24 +329,40 @@ minutes after :32. Every third hour from 01:45 (04:45, 07:45, …, 22:45 UTC) th
 trips the connection pool monitor. The owner signs in with the owner key (Settings → Sign in with a
 key) to acknowledge or silence; reloading the page without a key goes back to the public view.
 
-### How to delete it
+#### How it was deleted (2026-12-09, 21:27 to 21:33 UTC)
 
-With the Cloudflare credentials, from a checkout of this branch whose `deploy/resources.json` holds
-the stage's ids (the one that deployed it):
+From the checkout that deployed it, with the Cloudflare credentials:
 
 ```
-node --experimental-strip-types demo/scripts/demo.mjs feeder-down --state <keys dir>
-node deploy/resources.mjs destroy --stage demo
+node --experimental-strip-types demo/scripts/demo.mjs feeder-down --state <keys dir>   # 21:27:01
+node deploy/resources.mjs destroy --stage demo                                          # 21:28:31 to 21:32:56
 ```
 
-`destroy` deletes the stage's Workers (and with the gateway its Durable Objects and secrets), the
-bucket, the KV namespace and the queues, detaches the custom domain (Cloudflare deletes its DNS
-record), and frees the Rate Limiting ids. Then check that the name is gone: a DNS-over-HTTPS query for
-`demo.viz.bitcru.sh` answers NXDOMAIN, and `GET /accounts/<id>/workers/domains` lists no
-`demo.viz.bitcru.sh`. To end only the public access sooner: `wrangler secret delete
-VIZ_PUBLIC_READ_KEY --name viz-demo-gateway`.
+Before either, `GET /accounts/<id>/workers/domains?hostname=demo.viz.bitcru.sh` answered
+`viz-demo-frozen`, and `resources.mjs list --stage demo` showed no domain of the stage's own Workers,
+so `destroy` could not detach the hostname the recording now serves (it detaches only a domain whose
+service is one of the stage's Workers).
 
-## How it was verified
+| Deleted | How |
+|---|---|
+| `viz-demo-feeder` and its `INGEST_KEY` secret, cron trigger | `feeder-down` |
+| the queue consumers of `viz-demo-flush`, `-flush-dlq`, `-maint`, `-maint-dlq` (all `viz-demo-ingest`) | `destroy` |
+| Workers `viz-demo-gateway`, `-mcp`, `-ruler`, `-query`, `-control`, `-ingest`, `-publisher`, with their Durable Object namespaces and data and their secrets (`OAUTH_CLIENT_KEY`, `VIZ_PUBLIC_READ_KEY`) | `destroy` |
+| queues `viz-demo-flush`, `-flush-dlq`, `-maint`, `-maint-dlq` | `destroy` |
+| KV namespace `viz-demo-config` | `destroy` |
+| R2 bucket `viz-demo-lake` (569 objects) | `destroy` |
+| the Rate Limiting ids of 7 bindings (7006–7011 and the gateway's `PUBLIC_RATE`) | `destroy`, in `deploy/resources.json` |
+
+`destroy` ended with exit 1, as expected: its leftovers check lists everything named `viz-demo-…`,
+and found `viz-demo-frozen` and its domain `demo.viz.bitcru.sh`, and nothing else. Checked again
+afterwards through the API (21:33 UTC): of Workers scripts, R2 buckets, KV namespaces, queues,
+Durable Object namespaces and Workers custom domains, the only names starting `viz-demo` are the
+Worker `viz-demo-frozen` and the domain `demo.viz.bitcru.sh` → `viz-demo-frozen`. The deploying
+checkout's `deploy/resources.json` holds no stage, KV namespace or Rate Limiting id any more (it is
+again identical to the committed file). `https://demo.viz.bitcru.sh/` still answers 200 from the
+recording.
+
+### Live stage: how it was verified
 
 Every number says what kind it is: *measured here* (this machine), *measured on Cloudflare* (the
 `demo` stage, read from outside through the public API or from Cloudflare's analytics API), or
@@ -213,7 +461,7 @@ Every number says what kind it is: *measured here* (this machine), *measured on 
   Nothing else in the zone was created or changed; `viz.bitcru.sh` and `vis.bitcru.sh` were not
   touched.
 
-## Known risks
+### Live stage: known risks
 
 - The incident is periodic, and a monitor's `for` may make a short incident minute miss; the
   schedule is longer than every `for` plus the 5-minute rate windows.
@@ -240,7 +488,7 @@ Every number says what kind it is: *measured here* (this machine), *measured on 
 - The newest minute of a chart dips: the feeder sends a minute after it ends, so the last minute of a
   `rate()` window is not there yet.
 
-## Worst-case cost, stated before anything was deployed
+### Live stage: worst-case cost, stated before anything was deployed
 
 Modelled, at Workers Paid list rates (training knowledge: Workers $0.30 per million requests and
 $0.02 per million CPU-ms; Durable Objects $0.15 per million requests, $12.50 per million GB-s,
@@ -269,7 +517,7 @@ KV $0.50 per million reads), **with no included allowance**, for one week (the s
 expected (modelled) well under US$2. Public read mode is turned on only after the base cost is
 measured on Cloudflare and a budget is chosen that keeps the whole week under US$10 (below).
 
-## Public read mode: cost, stated before it was turned on
+### Public read mode: cost, stated before it was turned on
 
 Written 2026-12-09 at 19:15 UTC, after the stage had run 30 minutes without the mode and before the
 key secret that turns it on was put.

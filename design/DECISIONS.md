@@ -6229,95 +6229,135 @@ is rewritten); production's span rate approaches a third of the measured ceiling
 for the tenant); searches of recent windows are needed at high write rates (then the tail's batches
 cut by time, or split execution).
 
-## D93. Public read mode: on a stage only, the gateway lends an anonymous read the Authorization of one read-only key, on an explicit allowlist, behind a per-client limit and a deployment budget with a lifetime total
+## D93. Public read mode for a stage: not adopted, replaced by the frozen demo (D97)
 
-(Written 2026-12-09 for the `demo` stage, `demo/README.md`. The owner asked for the demo to be
-readable by anyone with its address, without a key.)
+(Written 2026-12-09 for the `demo` stage. **Rewritten the same day: the owner chose a frozen
+recording instead (D97), so this entry no longer records a decision in force.** What follows says
+what was built, why it was set aside, and what is left of it.)
 
-**Decision.** A deployment may run in *public read mode*, off by default:
+**What it was.** The owner asked for the demo to be readable by anyone with its address, without a
+key. The answer built first was *public read mode*: on a stage only, the gateway lent a request with
+no Authorization header, to a read path on an explicit allowlist (`contracts/public.ts`
+`PUBLIC_READ_ROUTES`), the Authorization of one read-only key (a gateway secret; `read`,
+`dashboards:read`, `monitors:read`). Every backend authenticated it as any key. A per-client Rate
+Limiting binding and one budget Durable Object (per minute, and a lifetime total that bounded the
+cost) refused with 429 before anything reached a backend; the mode ended at the stage's expiry, and
+deleting the secret ended it at once. The app asked `GET /api/v1/public` and opened on the tenant's
+data with a note. It ran on the `demo` stage on 2026-12-09 from about 19:00 to 20:30 UTC, measured on
+Cloudflare at about US$0.0022 for its first 12 minutes (`demo/README.md`, "The live stage").
 
-- **Where it is decided.** In the gateway only (`deploy/gateway/src/public.ts`). For a request with
-  **no Authorization header** whose method and path are on `PUBLIC_READ_ROUTES`
-  (`contracts/public.ts`: the Prometheus, Tempo and Loki read paths, control's `whoami` and
-  dashboard reads, the ruler's rule, alert and monitor reads; POST only where the read API takes a
-  form body), the gateway adds the Authorization of one read-only key (the Worker secret
-  `VIZ_PUBLIC_READ_KEY`) and hands the request on. Every backend authenticates it as it would any
-  key; the tenant is that key's. Nothing else changes: a request that brings its own Authorization
-  is passed on untouched, and an anonymous request to anything off the list (ingest, `/mcp`,
-  `/api/v1/agent`, `/oauth/*`, `/.well-known/*`, bootstrap, `/api/v1/plan`, control's keys,
-  settings, audit and every write, the ruler's notifier, silences, detectors, backtests and every
-  write) gets what it got before: 401 from its backend, or the 404.
-- **The key** holds `read`, `dashboards:read` and `monitors:read` only (`PUBLIC_READ_SCOPES`). The
-  gateway cannot check a key's scopes; the operator makes the key with exactly those and checks them
-  with `whoami` on Cloudflare (`demo/README.md`).
-- **Only a stage, only until it expires.** `deploy/configure.mjs --public-read <tenant>` sets the var
-  `VIZ_PUBLIC_READ` (`{ tenant, expiresAt, perMinute, total }`) for a stage with `--expires` only;
-  production is refused there, by `deploy.sh`, and by `release.mjs` (a production config carrying
-  the var, the budget class or the limiter, or a stage config carrying them without its manifest
-  saying so, is refused; the release record says `publicRead`). The mode is on only while all of
-  these hold: the var parses and its `expiresAt` is ahead, the secret has the shape of a viz key, and
-  the limiter and the budget are bound. Deleting the secret is the kill switch: the next request
-  is served without it.
-- **Cost bounds**, in the order a request meets them: the allowlist; `PUBLIC_RATE`, a Workers Rate
-  Limiting binding keyed by `CF-Connecting-IP` (per Cloudflare location, so a client spread over
-  locations gets more); then `PUBLIC_BUDGET`, one Durable Object for the deployment that grants at
-  most `perMinute` injected requests a minute and at most `total` over the mode's life, handed to
-  isolates in leases of 5. A refusal is 429 with `Retry-After`, and nothing reaches a backend.
-  Either failing (the limiter or the object throwing) refuses: fail closed. `total` is what bounds
-  the money: the most the mode can cost is `total` times the most one allowlisted read can cost,
-  which the query engine's own limits cap (`demo/README.md`, "Public read mode: cost").
-- **The app** asks `GET /api/v1/public` (no credential; 404 when the mode is off). In the mode it
-  opens on the tenant's data without the sign-in form, shows a quiet note ("Public demo · read only ·
-  data is synthetic"), and offers no write: the scope checks it already makes hide them (managing keys
-  needs `admin`, acknowledging and silencing a monitor `monitors:ack`; the app creates no dashboard or
-  monitor). Settings says there is no key and until when; "Sign in with a key" stays available.
+**Why it was not adopted.** A live public stage costs money for as long as it runs (seven Workers,
+Durable Objects, R2 and a feeder every minute: about US$1.85 a week measured, US$8.70 stated as the
+worst case) and needs a security review of a new way into the gateway, for a demo whose point (a
+payments incident with monitors firing) is shown just as well by one instant of it. The design review
+of the public UI also found that rate refusals at load and in panels needed their own pages
+(`design-system/reviews/public-demo/review-1.md`, B2 and M4); a recording has no rate budget to
+explain. The owner's call (2026-12-09): "Frozen demo is fine."
 
-**Alternatives.**
+**What is left.** The commits stay on branch `claude/cloudflare-observability-platform-ibaqya-demo`
+(the gateway's `deploy/gateway/src/public.ts` with its tests and 23 mutants, configure, deploy and
+release support, the app's public session). They are not deployed again, the stage that ran them is
+deleted, and their security review was stopped before it reported; none of it may reach `main`
+without that review. `contracts/public.ts` keeps `PublicSession`, which the frozen demo answers too.
 
-1. *The key in a share link* (`…/#key=viz_…`, read by the app). No gateway change, but the key is
-   then a bearer secret in every copy of the link, browser history, screenshots and chat logs; it
-   works on every path its scopes allow (MCP and the agent API included, not only what the app
-   reads); and there is no per-client limit or deployment budget other than the tenant's quotas, so
-   the cost of a leaked link is not bounded. Revoking it breaks every copy at once.
-2. *An anonymous identity in control* (a tenant setting "readable without a key", resolved by each
-   backend). The right shape for a production feature, but it changes the authentication of every
-   backend and control's key model and contracts, so it is a production code path in every Worker
-   with its own review, for a stage that lives a week.
-3. *A static snapshot* (pre-rendered pages). Bounded cost and nothing to secure, but not live: the
-   monitors would not fire and resolve as people watch, which is the point of the demo.
+**Would change if.** Anonymous reading of live data is wanted again (then this entry's design, with the
+review it never had, or an anonymous identity in control for production, which this entry's
+alternatives weighed).
 
-**Why this one.** It is one place (the gateway, which already routes by path), off by default, never
-in production, ends by itself, and every backend keeps authenticating a real key with real scopes,
-so what an anonymous visitor can do is exactly what that key can do on the listed paths. Its cost
-has a hard ceiling that does not depend on the per-location limiter.
+## D94. The public demo is served at demo.viz.bitcru.sh, a Workers Custom Domain: first of the demo stage's gateway, now of the frozen demo's Worker (D97), by owner decision
 
-**Verified** with the gateway's tests and 23 mutants on a copy (`deploy/README.md`, "Public read
-mode (D93)"), and on Cloudflare with no key (`demo/README.md`).
+(Owner decision 2026-12-09. `viz-demo.bitcru.sh` was accepted as a fallback and is not used.
+**Updated the same day** when the demo became a recording (D97): the hostname moved from the stage's
+gateway to `viz-demo-frozen`; this replaces the entry's earlier text, which named the gateway.)
 
-**Would change if.** Anonymous reading is wanted in production (then alternative 2, with per-tenant
-quotas, and this mode retired); a backend needs to know a request is anonymous, e.g. to cap its
-query cost lower (then a header the gateway sets and strips from what clients send); the lifetime
-total is spent too early in real use (then a larger total with a cheaper worst read, e.g. lower
-query limits for the public key's tenant, not a larger budget alone).
-
-## D94. The demo stage is served at demo.viz.bitcru.sh, a Workers Custom Domain of its gateway, by owner decision; no other stage holds a hostname
-
-(Owner decision 2026-12-09. `viz-demo.bitcru.sh` was accepted as a fallback and is not used.)
-
-**Decision.** `deploy/workers.json` `stage_hostnames` names, per stage, the one hostname it may hold,
-and holds one entry: `demo` → `demo.viz.bitcru.sh`. That stage's gateway gets it as its only route
-(`custom_domain: true`), its public origin (`PUBLIC_URL`, `APP_URL`) is `https://demo.viz.bitcru.sh`,
-and its workers.dev URL keeps working. `deploy/lib/domains.mjs` refuses any other route of any stage,
-and any other custom domain of that stage. Cloudflare creates the DNS record and the certificate of
+**Decision.** `demo.viz.bitcru.sh` is the public demo's one hostname. It is a Workers Custom Domain
+of `viz-demo-frozen` (D97), and nothing else holds it. It was first the `demo` stage's gateway's:
+`deploy/workers.json` `stage_hostnames` names `demo` → `demo.viz.bitcru.sh`, configure gives that
+stage's gateway the route (`custom_domain: true`) and its public origin, and `deploy/lib/domains.mjs`
+refuses any other route of any stage, any other custom domain of that stage, and a hostname that is
+another Worker's custom domain. So the entry stays: a `demo` stage deployed again would be refused
+the hostname while the frozen Worker holds it, instead of taking it over. The move to the frozen
+Worker was one `wrangler deploy` of its config with the route (the same PUT that created it, on the
+same zone), checked before and after against the account's custom-domain list (no other hostname
+changed) and over TLS (`demo/README.md`). Cloudflare creates the DNS record and the certificate of
 a Workers Custom Domain; no record is made by hand, and nothing else in the zone is changed
-(`viz.bitcru.sh` and `vis.bitcru.sh` untouched). `resources.mjs destroy --stage demo` detaches it,
-which deletes its DNS record. Before it was created, the account was checked to hold no custom domain
-for either name and public DNS to answer NXDOMAIN for both.
+(`viz.bitcru.sh` and `vis.bitcru.sh` untouched). `node demo/frozen/scripts/frozen.mjs destroy`
+detaches it (Cloudflare deletes its DNS record) and deletes the Worker. Before it was first created,
+the account was checked to hold no custom domain for either name and public DNS to answer NXDOMAIN
+for both.
 
 **Alternatives.** workers.dev only (the account's subdomain in a public URL, and a long, unfamiliar
-name); a path under `viz.bitcru.sh` (would mix a stage into production's Worker and routes);
+name); a path under `viz.bitcru.sh` (would mix the demo into production's Worker and routes);
 `viz-demo.bitcru.sh` (accepted by the owner as a fallback; `demo.viz.bitcru.sh` worked, so it was not
 needed).
 
-**Would change if.** The demo stage is deleted (then the entry is removed from `workers.json` and this
-entry says so); another stage needs a hostname (then an owner decision for it, added to the same map).
+**Would change if.** The frozen demo is deleted (then `stage_hostnames` loses its entry and this entry
+says so); another stage or demo needs a hostname (then an owner decision for it).
+
+
+## D97. The public demo is a recording of one instant: one Worker serves the app and a read-only API that answers as of it, metrics through the real query engine over a bundled snapshot, everything else as recorded from the running stage
+
+(Owner decision 2026-12-09: "Frozen demo is fine". It replaces D93 for the public demo.)
+
+**Decision.** The public demo at `demo.viz.bitcru.sh` (D94) is `viz-demo-frozen` (`demo/frozen/`): one
+Worker with the web app's build as static assets and a small handler, and no binding to anything
+else: no Durable Object, R2, KV, queue, cron or secret. It answers as of one instant, T =
+2026-12-09T20:28:00Z, eight minutes into a payments incident with monitors firing.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query
+  runs) over a snapshot bundled into the Worker: the 24 hours of the shop's 347 series up to T, made
+  by the same generator with the feeder's seed and put through the path the stage's data took
+  (Remote Write body → edge's decoder and collector → VZB1 batches → the storage engine's
+  `encodeSegment` → `metric_series` and `metric_samples` Parquet, 3.5 MB). So any PromQL over the
+  window works, in Explore and on every dashboard and range. An instant query without `time` is
+  evaluated at T.
+- **Everything else the app reads** (the dashboards, the monitors list and each monitor, rules,
+  alerts) and a set of trace and log reads (Tempo searches over the hour before T and the traces they
+  list, Loki queries) were recorded from the running `demo` stage at T with its read-only key, and
+  are answered as recorded. Dashboards and rules are filtered the way control and the ruler filter
+  them; trace and log reads are answered only for the requests recorded.
+- **What it cannot answer it says so** (`contracts/public.ts`): a read it holds nothing for is
+  `not_recorded` (404, with "Not in this recording"), any write is `read_only` (405), and after
+  `EXPIRES_AT` (2026-12-16T00:00:00Z) every path is 410 (`recording_ended`). The app reads these
+  as what they are, never as a fault or something to retry.
+- **The app** learns it is a recording from `GET /api/v1/public` (`frozenAt`, `landing`): every
+  "now" in it is T (`app/src/lib/clock.ts`), so ranges end at T (Show later stops there, a To after
+  it is refused) and nothing refreshes (no Refresh; an age reads "as recorded"); it says "A
+  recording of the demo shop as of 9 Dec 20:28 UTC" (in the reader's zone); it lands on the Shop
+  overview dashboard; it offers no sign-in, sign-out or monitor action, and no "Ask again" on a
+  refusal. The recording names the seed key "demo seed" in monitor history, the name control gives
+  it on dashboards, so no key id is shown.
+- **Cost bound.** Engine queries are tens of milliseconds of CPU; each request is capped at 1 s
+  (`limits.cpu_ms`), and engine routes are limited to 120 a minute per client address (a Rate
+  Limiting binding, which needs no resource). Static files and recorded answers cost a Worker
+  request and about no CPU.
+
+**Alternatives.**
+
+1. *Keep the live stage public* (D93). Live monitors, but a running cost for a week, a security
+   review of a new way into the gateway, and rate-limit states for visitors to understand.
+2. *Record every answer the tour needs, nothing else* (the owner's fallback). Smaller and simpler,
+   but Explore would answer only the queries recorded, and every other time range or query would be
+   "not in this recording". The engine fitted the Worker's limits (below), so it was not needed for
+   metrics; it is what traces and logs got, because the app does not show them.
+3. *Export the stage's stored files* instead of regenerating them. The same bytes in principle, but
+   it reads the stage's R2 with the account's credentials, and the stage held only about 2.5 hours of
+   metrics. The generator is deterministic, so the snapshot is regenerated and then held to the
+   stage's own answers (below).
+
+**Why this one.** It fits: the Worker is 3.95 MB compressed in wrangler's dry run (the engine about
+1.5 MB, the snapshot 2.1 MB) against the 10 MB limit; a query takes 2 to 225 ms of CPU and the engine's
+memory peaks near 18 MB, measured here (Node, this machine); and it is the product's own engine
+answering, not a picture of it. Its cost is requests and CPU only, and nothing runs when nobody looks.
+
+**Verified.** The snapshot gives the same answers as the running stage: 13 metric reads recorded from
+the stage after T (range and instant queries, label names and values, over windows the stage held)
+are compared byte for byte in `demo/frozen/test/frozen.test.ts`. Tests and mutants, the deploy, the
+move of the hostname and the deletion of the stage are in `demo/README.md`.
+
+**Would change if.** The demo should be live again (then D93's design with its review, or an
+anonymous identity in control); the recording is to move to another instant (then re-record and
+regenerate the snapshot; `demo/README.md` says how); the engine or the app's API changes so that the
+recorded answers no longer match what the app reads (then re-record from a stage of that release);
+the cost of engine queries becomes meaningful (then a lower `cpu_ms`, or cache the answers, which
+never change).

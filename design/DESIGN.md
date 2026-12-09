@@ -991,17 +991,13 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   method of every object of the class; today the ruler and the gateway still hold control's.
 - **Isolation:** tenant id comes only from the credential; files are tenant-pure; the ledger
   is per tenant. Cross-tenant reads are an invariant with its own fuzz suite.
-- **Public read mode (D93), a stage only.** A stage deployed with `--public-read <tenant>` (never
-  production: configure, deploy and release refuse it) lets a request with no Authorization header,
-  to a read path on `contracts/public.ts`'s allowlist, borrow the Authorization of one read-only key
-  (`read`, `dashboards:read`, `monitors:read`; a gateway secret) at the gateway; every backend
-  authenticates it as any key, so the tenant still comes from the credential. Anything else
-  anonymous is answered as before (401 or 404), and a request with its own Authorization is
-  untouched. A per-client Rate Limiting binding and one budget Durable Object (per minute, and a
-  lifetime total that bounds the cost) refuse with 429 before anything reaches a backend; the mode
-  ends at the stage's expiry, and deleting the secret ends it at once. The app asks
-  `GET /api/v1/public` and opens on the tenant's data with a "read only" note. The `demo` stage
-  (`demo/`) runs it, at `demo.viz.bitcru.sh`, the one hostname a stage holds (D94).
+- **The public demo is a recording (D97; public read mode, D93, was not adopted).** Nothing in
+  production answers without a key. The demo at `demo.viz.bitcru.sh` (D94) is one Worker,
+  `viz-demo-frozen`, with no binding to any viz component, store or secret: it serves the app and
+  answers as of one instant, metrics through the query engine over a snapshot bundled into it, and
+  everything else as recorded from a running stage at that instant. `GET /api/v1/public` carries the
+  instant (`frozenAt`) and the app takes it as now. What it holds no answer for is `not_recorded`
+  (404), a write `read_only` (405), and after its expiry every path is 410.
 - **Quotas:** enforced in the shard, per tenant; rejection reasons are visible. Byte budgets
   are exact. The active-series limit is not (D21): each shard enforces an even share of the
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a

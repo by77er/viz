@@ -331,6 +331,13 @@ hostname held as a Workers Custom Domain of its gateway: today only `demo` → `
 Configure gives that gateway the route `{ pattern, custom_domain: true }` and makes
 `https://<hostname>` its public origin; `lib/domains.mjs` refuses any other route of a stage.
 `resources.mjs destroy --stage demo` detaches it (Cloudflare deletes the DNS record with it).
+Since 2026-12-09 21:00 UTC the hostname belongs to `viz-demo-frozen`, the recorded demo (D97,
+`demo/README.md`), not to a stage's gateway. The entry stays in `stage_hostnames`, so a stage
+`demo` deployed again is refused by `lib/domains.mjs` while another Worker holds the name, and
+cannot take it back. `destroy` detaches only a domain whose service is one of the stage's Workers.
+On Cloudflare, 2026-12-09: `destroy --stage demo` (21:28 to 21:33 UTC) deleted the stage and left
+`demo.viz.bitcru.sh` with `viz-demo-frozen`. Its leftovers check named exactly that Worker and that
+domain, and the hostname still answered 200 afterwards.
 
 **Verified** (measured here, 2026-12-09): `npx vitest run` in `deploy/` (gateway, `test/public.test.ts`
 among 453 tests) and `node --test 'test/*.test.mjs'` (244, `test/public-read.test.mjs` among them) pass;
