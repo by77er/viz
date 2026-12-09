@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run --maxWorkers=2",
-    "typecheck": "tsc --noEmit"
+    "test": "vitest run --maxWorkers=2 && npm run test:frozen",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p frozen",
+    "test:frozen": "node frozen/scripts/frozen.mjs snapshot --if-missing && vitest run --config frozen/vitest.config.ts --maxWorkers=2"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.8.4",

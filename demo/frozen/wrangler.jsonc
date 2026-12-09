@@ -1,0 +1,18 @@
+// viz-demo-frozen (D97): the web app and a read-only API answering as of FROZEN_AT, from one Worker.
+// No binding but its own files and a per-address rate limit; no Durable Object, R2, KV, queue, cron
+// or secret. scripts/frozen.mjs `config` writes the deployed copy (.build/wrangler.jsonc) with the
+// rate limit's namespace id and, for the move (D94), the custom domain. Answers 410 after EXPIRES_AT.
+{
+  "name": "viz-demo-frozen",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./public", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none", "run_worker_first": true },
+  "rules": [{ "type": "Data", "globs": ["**/*.parquet"], "fallthrough": true }],
+  "vars": { "FROZEN_AT": "2026-12-09T20:28:00Z", "EXPIRES_AT": "2026-12-16T00:00:00Z" },
+  // An engine query is tens of milliseconds; the cap bounds what one request can cost.
+  "limits": { "cpu_ms": 1000 },
+  "ratelimits": [{ "name": "QUERY_RATE", "namespace_id": "0", "simple": { "limit": 120, "period": 60 } }],
+  "observability": { "enabled": false }
+}

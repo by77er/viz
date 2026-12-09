@@ -1,0 +1,11 @@
+// Tests only (vitest.config.ts): the frozen Worker with a stand-in build (test/public) and a small
+// rate limit. The deployed config is wrangler.jsonc, through scripts/frozen.mjs `config`.
+{
+  "name": "viz-demo-frozen-test",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "./test/public", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none", "run_worker_first": true },
+  "rules": [{ "type": "Data", "globs": ["**/*.parquet"], "fallthrough": true }],
+  "vars": { "FROZEN_AT": "2026-12-09T20:28:00Z", "EXPIRES_AT": "2026-12-16T00:00:00Z" },
+  "ratelimits": [{ "name": "QUERY_RATE", "namespace_id": "9301", "simple": { "limit": 400, "period": 60 } }]
+}
