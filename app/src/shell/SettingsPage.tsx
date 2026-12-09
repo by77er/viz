@@ -158,8 +158,9 @@ export function SettingsPage() {
             </dd>
           </dl>
         </section>
-        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. */}
-        {session.status === 'in' && keysNow && (
+        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does.
+            Not in the public demo (D93): the tab holds no key to sign out of, and the section above offers the sign-in. */}
+        {session.status === 'in' && keysNow && !publicSession && (
           <Suspense fallback={null}>
             <KeysSection />
           </Suspense>
