@@ -5,12 +5,21 @@
  *
  * The objects are the control plane's (control/), kept in each tenant's `Tenant` Durable Object:
  *
- *   client         a dynamically registered public client (RFC 7591). Registration stores
- *                  nothing: the client id is the registration, signed by control
- *                  (`ClientRegistration`). A client is stored in a tenant (bound) when a person
- *                  of that tenant first approves it, and deleted once it has had no live grant
- *                  for `clientIdleDays`. An unbound registration expires after
- *                  `unboundRegistrationSeconds`.
+ *   client         a public client, known in one of two ways:
+ *                  - by its Client ID Metadata Document (draft-ietf-oauth-client-id-metadata-document;
+ *                    MCP 2026-07-28 "Client Registration", the preferred way; decision D99): the
+ *                    client id is an https URL (`CLIENT_ID_URL_RULES`) where the client publishes
+ *                    its metadata. Control fetches it when the authorization page is asked for,
+ *                    under `CLIENT_METADATA`'s bounds, and hands the person a signed snapshot of what
+ *                    it found (`ClientDocument`) with the request;
+ *                  - by dynamic registration (RFC 7591; deprecated by MCP 2026-07-28, kept as the
+ *                    fallback). Registration stores nothing: the client id is the registration,
+ *                    signed by control (`ClientRegistration`).
+ *                  Either way a client is stored in a tenant (bound) when a person of that tenant
+ *                  first approves it, and deleted once it has had no live grant for
+ *                  `clientIdleDays`. An unbound registration expires after
+ *                  `unboundRegistrationSeconds`, a document snapshot after
+ *                  `CLIENT_METADATA.snapshotSeconds`.
  *   grant          what a person approved: one client, scopes, one resource (audience), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
  *                  with exactly the grant's scopes, which the agent surface uses for its own
@@ -207,6 +216,73 @@ export interface ClientRegistration {
   uris: string[]
 }
 
+// ---- Client ID Metadata Documents (D99) ----
+
+/**
+ * What control accepts as a client id that is a URL (draft-ietf-oauth-client-id-metadata-document-03
+ * §3, plus control's own policy, which the draft allows: §10.2, §10.8). Checked before anything is
+ * fetched; a client id that breaks one is refused (`invalid_client`, or a page that says why), never
+ * fetched:
+ * - `https:`, no user information, no port (policy: a fetch can only reach port 443), a path other
+ *   than `/`, no query (the draft: SHOULD NOT), no fragment, ASCII, at most `CLIENT_METADATA.maxUrlLength`;
+ * - already normalized: `new URL(id).href === id`, so no dot segments, no default port, no upper case
+ *   host and no IPv4 written in another notation (`https://0x7f.1/`) survive, and the string that
+ *   is compared (simple string comparison, §3) is the one that is fetched;
+ * - the host is a DNS name of at least two labels, not an IP literal, not a special-use name
+ *   (`localhost` and `*.localhost`, `*.local`, `*.internal`, `*.arpa`, `*.test`, `*.invalid`,
+ *   `*.example`, `*.onion`, `*.lan`, `*.home`, `*.corp`), and not a host of this deployment (its
+ *   public origin or an alias: §10.1, and no fetch of itself).
+ * What cannot be checked in a Worker is where a name resolves: the runtime resolves and connects, and
+ * offers no hook between the two (D99, "What a Worker cannot enforce").
+ */
+export const CLIENT_ID_URL_RULES = 'https, no user info, no port, a path other than /, no query or fragment, normalized, a public DNS name that is not this deployment'
+
+/** Whether a client id is meant as a Client ID Metadata Document URL (the draft §9.1): control's own client ids begin `vzk1.`, never `https://`. */
+export const isClientIdUrl = (clientId: string): boolean => typeof clientId === 'string' && clientId.startsWith('https://')
+
+export const CLIENT_METADATA = {
+  /** A client id URL, in characters. */
+  maxUrlLength: 512,
+  /** The document is read from the stream up to this many bytes, then refused (the draft §10.11 recommends 5 kB). */
+  maxDocumentBytes: 5_120,
+  /** The fetch (headers and body together) is abandoned after this long: a transient failure. */
+  fetchTimeoutMs: 5_000,
+  /** Without a usable `Cache-Control` max-age a valid document is kept this long (the draft §6.2: a minimum when none is indicated). */
+  cacheDefaultSeconds: 300,
+  /** Never kept longer than this, whatever the document's headers say (§6.2: a maximum). */
+  cacheMaxSeconds: 3_600,
+  /** Documents kept per isolate; the least recently used goes first. Errors and invalid documents are never kept (§6.2). */
+  cacheEntries: 256,
+  /** Redirect URIs a document may list. */
+  maxRedirectUris: 10,
+  /** How long after the authorization page fetched the document a person may approve the request (the snapshot's age). */
+  snapshotSeconds: 3_600,
+} as const
+
+/**
+ * What control found in a client's metadata document when the authorization page fetched it, signed
+ * so that the approval (in the tenant's object, which fetches nothing) can rely on it: format
+ * `id.oauth-client-document` 1, `vzd1.<payload>.<mac>`, payload = base64url of this JSON, mac =
+ * base64url HMAC-SHA-256 of the payload under a key derived (HKDF-SHA-256, salt
+ * `CLIENT_DOCUMENT_SALT`) from control's `OAUTH_CLIENT_KEY`. Its own key and prefix, so a snapshot is
+ * never accepted as a client id or the other way round. It travels inside the request handle a person
+ * approves and is checked again there: signature, age (`CLIENT_METADATA.snapshotSeconds`), and that
+ * `cid` is the request's client id.
+ */
+export interface ClientDocument {
+  v: 1
+  /** The client id: the URL the document was fetched from, equal to the document's `client_id`. */
+  cid: string
+  /** `client_name` as published: untrusted text, shown cleaned and marked unverified. */
+  name: string
+  /** `redirect_uris` as published, each acceptable to control (https, or http on a loopback host). */
+  uris: string[]
+  /** When it was fetched, Unix seconds. */
+  iat: number
+}
+export const CLIENT_DOCUMENT = /^vzd1\.([A-Za-z0-9_-]{16,8000})\.([A-Za-z0-9_-]{43})$/
+export const CLIENT_DOCUMENT_SALT = 'viz.oauth.client-document/v1'
+
 // ---- what a person sees ----
 
 export interface OAuthActor {
@@ -221,7 +297,12 @@ export type GrantStatus = 'live' | 'suspended' | 'revoked' | 'expired'
 export interface OAuthGrantView {
   id: string
   status: GrantStatus
-  client: { name: string; redirectUris: string[]; registeredAt: string }
+  /**
+   * `documentUrl`: the client id when it is a Client ID Metadata Document URL (D99), whose host is
+   * the one thing about the client control has verified (it fetched the document from there); null
+   * for a registered client. Added within version 1 (a new response field, COMPATIBILITY.md §4).
+   */
+  client: { name: string; redirectUris: string[]; registeredAt: string; documentUrl: string | null }
   scopes: OAuthScope[]
   /** The audience: the resource the tokens are for. */
   resource: string
