@@ -210,11 +210,12 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
       <header className="vz-page-head">
         <div className={agent ? 'vz-agent' : undefined} data-testid="dashboard-words">
           {agent && <AgentBy name={agent} what="dashboard" />}
+          {/* While the dashboard is asked for, the head keeps its final shape (PageHeader): its kind as the title and two lines of intent waiting; an intent takes at least two lines, so one arriving moves nothing below it (review m1). */}
           <h1 className="vz-page-title" data-testid="dashboard-title">
-            {title ?? ' '}
+            {title ?? 'Dashboard'}
           </h1>
-          <p className="vz-page-sub" data-testid="dashboard-intent">
-            {intent ?? ' '}
+          <p className="vz-page-sub" data-lines="2" data-waiting={intent === null ? '' : undefined} data-testid="dashboard-intent">
+            {intent}
           </p>
         </div>
         <div className="vz-controls">

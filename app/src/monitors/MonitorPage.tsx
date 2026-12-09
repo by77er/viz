@@ -287,19 +287,18 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title" data-testid="monitor-title">
-            {monitor?.name ?? ' '}
+            {monitor?.name ?? 'Monitor'}
           </h1>
-          <p className="vz-page-state" data-testid="monitor-state" data-state={monitor?.state}>
+          {/* While the monitor is asked for, the head keeps its final shape (PageHeader): its kind as the title, the state line and two lines of sub-line waiting, and Refresh (review m1). */}
+          <p className="vz-page-state" data-testid="monitor-state" data-state={monitor?.state} data-waiting={stateLine ? undefined : ''}>
             {stateLine ? (
               <>
                 <span className="vz-mark" data-state={stateLine.mark || undefined} data-testid="monitor-mark" />
                 <Words words={stateLine} />
               </>
-            ) : (
-              ' '
-            )}
+            ) : null}
           </p>
-          <p className="vz-page-sub" data-testid="monitor-sub">
+          <p className="vz-page-sub" data-lines="2" data-waiting={monitor ? undefined : ''} data-testid="monitor-sub">
             {monitor ? (
               <>
                 {firing.length > 0 && !monitor.acknowledged ? 'Not acknowledged. ' : ''}
@@ -327,11 +326,18 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                   </>
                 ) : null}
               </>
-            ) : (
-              ' '
-            )}
+            ) : null}
           </p>
         </div>
+        {!monitor && (
+          <div className="vz-notice-group" data-testid="monitor-actions">
+            <div className="vz-controls">
+              <button className="vz-button" onClick={() => void read()} aria-busy={reading} data-testid="refresh">
+                Refresh
+              </button>
+            </div>
+          </div>
+        )}
         {monitor && (
           <div className="vz-notice-group" data-testid="monitor-actions">
             <div className="vz-controls">

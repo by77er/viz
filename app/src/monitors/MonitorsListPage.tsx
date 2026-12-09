@@ -69,23 +69,29 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Monitors</h1>
-          {/* With nothing to say (no monitors yet, an error, the first wait) the line is left empty and takes no room (PageHeader), so the region starts where it does on Dashboards. */}
-          <p className="vz-page-sub" data-testid="monitors-sub">
-            {data && data.total > 0 ? (
-              <>
-                <span className="vz-qty">{data.total}</span> monitors: {counts.join(', ')}.{' '}
-                {data.lastEvaluationMs ? (
-                  <>
-                    Evaluated <Ago ms={data.lastEvaluationMs} />.
-                  </>
-                ) : null}
-              </>
-            ) : null}
-          </p>
+          {/* The count and how fresh the list is, in two lines kept from the first frame (PageHeader, "List pages"): waiting while the list is first asked for, not drawn in a first run or an error, where there is nothing to count. */}
+          {data && data.total > 0 ? (
+            <p className="vz-page-sub" data-lines="2" data-testid="monitors-sub">
+              <span className="vz-qty">{data.total}</span> monitors: {counts.join(', ')}.{' '}
+              {data.lastEvaluationMs ? (
+                <>
+                  Evaluated <Ago ms={data.lastEvaluationMs} />.
+                </>
+              ) : null}
+            </p>
+          ) : !data && !error ? (
+            <p className="vz-page-sub" data-lines="2" data-waiting="" data-testid="monitors-sub" />
+          ) : null}
         </div>
-        {!forbidden && !firstRun && (
-          <div className="vz-controls">
-            <div className="vz-segmented" role="group" aria-label="Which monitors" data-testid="monitors-filter">
+      </header>
+
+      {!forbidden && !firstRun && (
+        <div className="vz-controls vz-filters" data-testid="monitors-filters">
+          <div className="vz-field">
+            <span className="vz-label" id="monitors-filter-label">
+              Show
+            </span>
+            <div className="vz-segmented" role="group" aria-labelledby="monitors-filter-label" data-testid="monitors-filter">
               {(['attention', 'silenced', 'all'] as const).map((f) => (
                 <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)} data-filter={f}>
                   {FILTER_WORDS[f]}
@@ -93,8 +99,8 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
               ))}
             </div>
           </div>
-        )}
-      </header>
+        </div>
+      )}
 
       <section className="vz-panel-body" aria-label="Monitors" aria-busy={waiting} data-testid="monitors-region">
         {wait.shown && (
