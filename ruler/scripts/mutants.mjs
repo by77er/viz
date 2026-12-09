@@ -1117,7 +1117,7 @@ export const MUTANTS = [
   },
   {
     name: 'D95: the constructor does not read rule_health back',
-    edits: one('src/ruler.ts', '    if (this.cursorKeepsHealth) {\n      for (const row of', '    if (false) {\n      for (const row of'),
+    edits: one('src/ruler.ts', '    } else {\n      const left: { grp: string; chunk: number }[] = []', '    } else if (false) {\n      const left: { grp: string; chunk: number }[] = []'),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1127,7 +1127,7 @@ export const MUTANTS = [
   },
   {
     name: 'D95: a restored rule keeps its row\'s evaluation time though its group\'s cursor is later',
-    edits: one('src/ruler.ts', 'g.lastEvalMs !== null && g.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g.lastEvalMs', 'g.lastEvalMs !== null && false) h.lastEvaluationMs = g.lastEvalMs'),
+    edits: one('src/ruler.ts', 'g!.lastEvalMs !== null && g!.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g!.lastEvalMs', 'g!.lastEvalMs !== null && false) h.lastEvaluationMs = g!.lastEvalMs'),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1136,12 +1136,12 @@ export const MUTANTS = [
     tests: ['test/health.test.ts'],
   },
   {
-    name: 'D95: rows are trusted under a cursor a release before them wrote (a roll forward shows stale health)',
-    edits: one('src/ruler.ts', 'this.cursorKeepsHealth = cursor === null || cursor.ruleHealth === 1', 'this.cursorKeepsHealth = true'),
+    name: 'D95 (review H-1): a load under a cursor a release before them wrote keeps the rows (a roll forward shows stale health)',
+    edits: one('src/ruler.ts', "      this.exec(`DELETE FROM rule_health WHERE tenant = ?`, t)\n", ''),
     tests: ['test/health.test.ts'],
   },
   {
-    name: 'D95: the first tick after an upgrade keeps the previous release\'s cursor until its heartbeat period is up',
+    name: 'D95 (review M3): the heartbeat is not forced after a distrusted load (every restart until the regular heartbeat deletes what this release wrote)',
     edits: one('src/ruler.ts', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs)) return'),
     tests: ['test/health.test.ts'],
   },
@@ -1182,7 +1182,7 @@ export const MUTANTS = [
   },
   {
     name: 'D95: loading rule health without naming the tenant',
-    edits: one('src/ruler.ts', '`SELECT grp, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`', '`SELECT grp, body FROM rule_health WHERE tenant = ? OR 1 ORDER BY grp, chunk`'),
+    edits: one('src/ruler.ts', '`SELECT grp, chunk, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`', '`SELECT grp, chunk, body FROM rule_health WHERE tenant = ? OR 1 ORDER BY grp, chunk`'),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1192,12 +1192,12 @@ export const MUTANTS = [
   },
   {
     name: 'D95: another error message is not a change',
-    edits: one('src/health.ts', 'a.health === b.health && a.lastError === b.lastError && a.noData === b.noData', 'a.health === b.health && a.noData === b.noData'),
+    edits: one('src/health.ts', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError) && a.noData === b.noData', 'a.health === b.health && a.noData === b.noData'),
     tests: ['test/health.test.ts'],
   },
   {
     name: 'D95: data going missing (the no-data flag) is not a change',
-    edits: one('src/health.ts', 'a.health === b.health && a.lastError === b.lastError && a.noData === b.noData', 'a.health === b.health && a.lastError === b.lastError'),
+    edits: one('src/health.ts', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError) && a.noData === b.noData', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError)'),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1209,6 +1209,57 @@ export const MUTANTS = [
     name: 'D95: the stored body changes shape without a new format version',
     edits: one('src/health.ts', '    rules[key] = { health: h.health, lastError: h.lastError, lastEvaluationMs: h.lastEvaluationMs, lastDurationMs: h.lastDurationMs, noData: h.noData }', '    rules[key] = { health: h.health, lastError: h.lastError, lastEvaluationMs: h.lastEvaluationMs, lastDurationMs: h.lastDurationMs, noData: h.noData, v: 1 } as RuleHealth'),
     tests: ['test/golden.test.ts'],
+  },
+  // ───────────── review of D95 (H-1 to H-6, and the reviewer's surviving mutants M5, M7, M8, M9, M11, M17) ─────────────
+  {
+    name: 'D95 (review H-4): an error compared as raw text (a count that moves every tick writes a row every tick)',
+    edits: one('src/health.ts', "return e === null ? null : e.replace(/[0-9]+/g, '#')", 'return e'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2): load reads an entry from any chunk, for any key (no positional check)',
+    edits: one('src/ruler.ts', '          if (!inChunk.has(key)) continue\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2, M9): load reads an entry from any chunk if the group has the rule (the check before the review)',
+    edits: one('src/ruler.ts', '          if (!inChunk.has(key)) continue\n', '          if (!g!.rules.has(key)) continue\n'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2, H-6): load leaves rows of gone groups and past a group\'s last chunk',
+    edits: one('src/ruler.ts', '      if (left.length > 0) {', '      if (false) {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M5): a save keeps the rows past the group\'s new last chunk',
+    edits: one('src/ruler.ts', '    this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ? AND chunk >= ?`, this.tenant, g.spec.name, n)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M7): releasing a group keeps its rows',
+    edits: one('src/ruler.ts', '      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const r of allRules(g.spec))', '      for (const r of allRules(g.spec))'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M8): turning the dead-man\'s switch off keeps its row',
+    edits: one('src/ruler.ts', '      if (!next.deadman) this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, DEADMAN_GROUP)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M11): a change of the dead-man\'s interval drops its rule\'s health',
+    edits: one('src/ruler.ts', '        for (const [key, rt] of have.rules) if (g.rules.has(key)) g.rules.set(key, rt)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M17): a new group keeps the rows of a gone group of the same name',
+    edits: one('src/ruler.ts', '          this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, t, spec.name)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M1): the heartbeat writes the cursor without the flag (every load deletes the rows)',
+    edits: one('src/ruler.ts', 'groups: {}, ruleHealth: 1 }', 'groups: {} }'),
+    tests: ['test/health.test.ts'],
   },
 ]
 

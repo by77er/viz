@@ -10,6 +10,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { describe, expect, it } from 'vitest'
 import type { GroupBundle, MonitorView } from '../contracts-proposal/rules.v2'
 import { MAX_ERROR_CHARS, RULE_HEALTH_CHUNK } from '../src/health'
+import { DEADMAN_ALERT, DEADMAN_GROUP } from '../src/rules'
 import { RULER_SCHEMA } from '../src/schema'
 import { apiKey, call } from './api'
 import { tenantWorld, world, T0, type TestRuler } from './harness'
@@ -99,6 +100,13 @@ const asPreviousReleaseCursor = (stub: Stub, tenant: string) =>
     s.storage.sql.exec(`UPDATE meta SET v = ? WHERE tenant = ? AND k = 'cursor'`, JSON.stringify(c), tenant)
   })
 
+/** Put back rows as they were before a write by a release that does not know them. */
+const restoreRows = (stub: Stub, tenant: string, rows: { grp: string; chunk: number; body: string }[]) =>
+  runInDurableObject(stub, (_i, s) => {
+    s.storage.sql.exec('DELETE FROM rule_health WHERE tenant = ?', tenant)
+    for (const r of rows) s.storage.sql.exec('INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, ?, ?, ?)', tenant, r.grp, r.chunk, r.body)
+  })
+const groupTimes = async (stub: Stub, tenant: string) => Object.fromEntries(ok(await stub.health(tenant)).groups.map((g) => [g.name, g.lastEvaluationMs]))
 const twoRules = (extra: unknown[] = []) => ({ groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'Fine', expr: 'up == 0' }, { alert: 'Broken', expr: 'nope(x) > 1' }, ...extra] }] })
 const failNope = (q: string) => {
   if (q.startsWith('nope')) throw new Error('1:1: parse error: unknown function "nope"')
@@ -232,6 +240,35 @@ describe('what is written, and when', () => {
     expect([after.Failing!.health, after.Failing!.lastError, after.Quiet!.health, after.Quiet!.noData]).toEqual(['err', 'second failure', 'ok', true])
   })
 
+  it('review H-4 (the reviewer\'s F4, extended): an error whose numbers move every tick (over the group limit) is no change: 0 rows a tick; memory shows the latest text, a restart the stored one until the next tick', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 60 * MIN })
+    let n = 2
+    w.evaluate = () => vec(...Array.from({ length: n }, (_, i) => [{ i: String(i) }, 1] as [Record<string, string>, number]))
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', limit: 1, rules: [{ alert: 'Many', expr: 'm > 0' }] }] }))
+    await nextTick(stub, tenant)
+    expect((await healthOf(stub, tenant)).Many!.lastError).toBe('exceeded limit of 1 with 2 alerts')
+    const perTick: number[] = []
+    for (let i = 0; i < 5; i++) {
+      n++
+      const before = await sqlWrites(stub, tenant)
+      await nextTick(stub, tenant)
+      perTick.push((await sqlWrites(stub, tenant)) - before)
+    }
+    expect(perTick).toEqual([0, 0, 0, 0, 0])
+    expect((await healthOf(stub, tenant)).Many!.lastError).toBe('exceeded limit of 1 with 7 alerts')
+    await evictDurableObject(stub)
+    expect((await healthOf(stub, tenant)).Many).toMatchObject({ health: 'err', lastError: 'exceeded limit of 1 with 2 alerts' })
+    await nextTick(stub, tenant)
+    expect((await healthOf(stub, tenant)).Many!.lastError).toBe('exceeded limit of 1 with 7 alerts')
+    // Another error (not only other numbers) is a change.
+    w.evaluate = () => {
+      throw new Error('engine: unknown function "m"')
+    }
+    const before = await sqlWrites(stub, tenant)
+    await nextTick(stub, tenant)
+    expect(await sqlWrites(stub, tenant) - before).toBe(1)
+  })
+
   it(`an error is kept to ${MAX_ERROR_CHARS} characters, in memory as in storage`, async () => {
     const { tenant, stub, w } = await setup()
     w.batch = true
@@ -324,6 +361,8 @@ describe('storage from before rule health, and rows that may be stale', () => {
     // Forward-safe: unknown, as release 3 served after a restart; the group's cursor is read as before.
     expect(await healthOf(stub, tenant)).toEqual({ Fine: { health: 'unknown', lastError: null, lastEvaluationMs: null }, Broken: { health: 'unknown', lastError: null, lastEvaluationMs: null } })
     expect(ok(await stub.health(tenant)).groups[0]!.lastEvaluationMs).toBe(t1)
+    // Opening release 3's storage changes no row: its cursor is as it wrote it.
+    expect((await cursorOf(stub, tenant))!.ruleHealth).toBeUndefined()
     const t2 = await nextTick(stub, tenant)
     expect(await healthRows(stub, tenant)).toHaveLength(1)
     // The cursor release 3 wrote is replaced at this first tick, before its heartbeat period is up.
@@ -332,7 +371,7 @@ describe('storage from before rule health, and rows that may be stale', () => {
     expect(await healthOf(stub, tenant)).toEqual({ Fine: { health: 'ok', lastError: null, lastEvaluationMs: t2 }, Broken: { health: 'err', lastError: NOPE, lastEvaluationMs: t2 } })
   })
 
-  it('rows are not trusted under a cursor a release before them wrote (a rollback and roll forward): unknown until the next tick, never the stale health', async () => {
+  it('rows are not trusted under a cursor a release before them wrote (a rollback and roll forward): the load deletes them; unknown until the next tick, whose heartbeat sets the flag', async () => {
     const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
     w.evaluate = failNope
     ok(await stub.saveGroups(tenant, twoRules()))
@@ -342,11 +381,139 @@ describe('storage from before rule health, and rows that may be stale', () => {
     await asPreviousReleaseCursor(stub, tenant)
     await evictDurableObject(stub)
     expect((await healthOf(stub, tenant)).Broken).toEqual({ health: 'unknown', lastError: null, lastEvaluationMs: null })
+    expect(await healthRows(stub, tenant)).toEqual([])
+    expect((await cursorOf(stub, tenant))!.ruleHealth).toBeUndefined()
+    // A restart before any tick finds nothing to trust either.
+    await evictDurableObject(stub)
+    expect((await healthOf(stub, tenant)).Broken).toEqual({ health: 'unknown', lastError: null, lastEvaluationMs: null })
     w.evaluate = () => vec()
     const t = await nextTick(stub, tenant)
     expect((await healthOf(stub, tenant)).Broken).toEqual({ health: 'ok', lastError: null, lastEvaluationMs: t })
     await evictDurableObject(stub)
     expect((await healthOf(stub, tenant)).Broken).toEqual({ health: 'ok', lastError: null, lastEvaluationMs: t })
+  })
+
+  // The review's reproductions (design/reviews/d95-rule-health.md, F1, F2, F4) are ported here from
+  // the reviewer's scratch test, with credit; the others were written for its findings.
+  it('review H-1 (the reviewer\'s F1): after a roll forward, a tick that evaluates only the fast group does not make the slow group\'s stale rows current again', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 0 })
+    w.evaluate = (q) => {
+      if (q.startsWith('nope')) throw new Error('broken')
+      return vec()
+    }
+    ok(await stub.saveGroups(tenant, { groups: [
+      { name: 'fast', interval: '1m', rules: [{ alert: 'FastFine', expr: 'up == 0' }] },
+      { name: 'slow', interval: '1h', rules: [{ alert: 'SlowBroken', expr: 'nope(x) > 1' }] },
+    ] }))
+    for (let i = 0; i < 200; i++) {
+      const g = await groupTimes(stub, tenant)
+      if (g.fast !== null && g.slow !== null) break
+      await nextTick(stub, tenant)
+    }
+    expect((await healthOf(stub, tenant)).SlowBroken!.health).toBe('err')
+    // Rollback: the previous release evaluates `slow` (ok there), never touches rule_health, and
+    // writes its heartbeat without the flag. Roll forward.
+    await asPreviousReleaseCursor(stub, tenant)
+    await evictDurableObject(stub)
+    w.evaluate = () => vec()
+    expect((await healthOf(stub, tenant)).SlowBroken!.health).toBe('unknown')
+    const slowBefore = (await groupTimes(stub, tenant)).slow
+    await nextTick(stub, tenant) // only `fast` is due
+    expect((await groupTimes(stub, tenant)).slow).toBe(slowBefore)
+    expect((await cursorOf(stub, tenant))!.ruleHealth).toBe(1)
+    await evictDurableObject(stub)
+    // Not the 'err' from before the rollback: `slow` has not been evaluated by this release since.
+    expect((await healthOf(stub, tenant)).SlowBroken).toEqual({ health: 'unknown', lastError: null, lastEvaluationMs: null })
+    expect((await healthOf(stub, tenant)).FastFine!.health).toBe('ok')
+    expect((await healthRows(stub, tenant)).map((r) => r.grp)).toEqual(['fast'])
+  })
+
+  it('review H-2 (the reviewer\'s F2, as written): a group a release before rule_health shrank across a chunk boundary, then a roll forward: the stale chunk is never read', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    w.batch = true
+    let failing = true
+    w.evaluate = (q) => {
+      const n = Number(q.slice(1, q.indexOf(' ')))
+      if (failing && n >= 250) throw new Error('old failure')
+      return vec()
+    }
+    const rules = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ alert: `R${from + i}`, expr: `m${from + i} > 1` }))
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'big', interval: '1m', rules: rules(0, 300) }] }))
+    await nextTick(stub, tenant)
+    expect((await healthRows(stub, tenant)).map((r) => r.chunk)).toEqual([0, 1])
+    const snapshot = await healthRows(stub, tenant)
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'big', interval: '1m', rules: rules(150, 300) }] }))
+    await restoreRows(stub, tenant, snapshot)
+    await asPreviousReleaseCursor(stub, tenant)
+    await evictDurableObject(stub)
+    failing = false // the previous release saw R250..R299 recover
+    await nextTick(stub, tenant)
+    expect((await healthOf(stub, tenant)).R260!.health).toBe('ok')
+    await evictDurableObject(stub)
+    const first = (await healthOf(stub, tenant)).R260!
+    await nextTick(stub, tenant)
+    await evictDurableObject(stub)
+    const second = (await healthOf(stub, tenant)).R260!
+    expect([first.health, second.health]).toEqual(['ok', 'ok'])
+    expect((await healthRows(stub, tenant)).map((r) => r.chunk)).toEqual([0])
+  })
+
+  it('review H-2: an entry is read only from the chunk its rule\'s position puts it in; a group reordered by a writer that did not move the rows reads those rules as unknown', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    w.batch = true
+    w.evaluate = (q) => {
+      if (Number(q.slice(1, q.indexOf(' '))) >= 250) throw new Error('old failure')
+      return vec()
+    }
+    const rule = (i: number) => ({ alert: `R${i}`, expr: `m${i} > 1` })
+    const order = (ids: number[]) => ({ groups: [{ name: 'big', interval: '1m', rules: ids.map(rule) }] })
+    const range = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i)
+    ok(await stub.saveGroups(tenant, order(range(0, 300))))
+    await nextTick(stub, tenant)
+    const snapshot = await healthRows(stub, tenant)
+    expect(snapshot.map((r) => r.chunk)).toEqual([0, 1])
+    // A writer that does not know the layout (a release before rule_health, within one heartbeat of
+    // this release's last, so the cursor keeps its flag) saves the group with R250..R299 first and
+    // leaves the rows as they were: R250..R299's entries are in chunk 1, their positions in chunk 0.
+    ok(await stub.saveGroups(tenant, order([...range(250, 300), ...range(0, 250)])))
+    await restoreRows(stub, tenant, snapshot)
+    await evictDurableObject(stub)
+    const h = await healthOf(stub, tenant)
+    // R260: entry in chunk 1, position 10 (chunk 0). R160: entry in chunk 0, position 210 (chunk 1).
+    // R0 and R210 are where their entries are.
+    expect([h.R260!.health, h.R160!.health, h.R0!.health, h.R210!.health]).toEqual(['unknown', 'unknown', 'ok', 'ok'])
+  })
+
+  it('review H-2, H-6: rows of a group that no longer exists, or past a group\'s last chunk, are deleted at load and never read; another tenant\'s are not touched', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    w.batch = true
+    w.evaluate = (q) => {
+      if (Number(q.slice(1, q.indexOf(' '))) >= 250) throw new Error('old failure')
+      return vec()
+    }
+    const rules = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => ({ alert: `R${a + i}`, expr: `m${a + i} > 1` }))
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'big', interval: '1m', rules: rules(0, 300) }, { name: 'gone', interval: '1m', rules: rules(250, 251) }] }))
+    // Each group has its own offset in the minute: tick until both have been evaluated.
+    for (let i = 0; i < 5 && (await healthRows(stub, tenant)).length < 3; i++) await nextTick(stub, tenant)
+    const snapshot = await healthRows(stub, tenant)
+    expect(snapshot.map((r) => [r.grp, r.chunk])).toEqual([['big', 0], ['big', 1], ['gone', 0]])
+    // This release shrinking `big` to one chunk deletes the chunk past its end in the save.
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'big', interval: '1m', rules: rules(150, 300) }] }))
+    expect((await healthRows(stub, tenant)).map((r) => [r.grp, r.chunk])).toEqual([['big', 0], ['gone', 0]])
+    ok(await stub.deleteGroup(tenant, 'gone'))
+    // Within one heartbeat, a writer that does not know rule_health did the same and left every row.
+    await restoreRows(stub, tenant, snapshot)
+    const theirs = snapshot.map((r) => ({ ...r }))
+    await runInDurableObject(stub, (_i, s) => { for (const r of theirs) s.storage.sql.exec('INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, ?, ?, ?)', 'someone-else', r.grp, r.chunk, r.body) })
+    await evictDurableObject(stub)
+    // R250..R299 are now at positions 100..149 (chunk 0), and chunk 0's row holds no entry for them.
+    expect((await healthOf(stub, tenant)).R260!.health).toBe('unknown')
+    expect((await healthOf(stub, tenant)).R160!.health).toBe('ok')
+    expect((await healthRows(stub, tenant)).map((r) => [r.grp, r.chunk])).toEqual([['big', 0]])
+    expect(await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('SELECT COUNT(*) AS n FROM rule_health WHERE tenant = ?', 'someone-else').one().n)).toBe(3)
+    // Nothing left to delete: the next load writes nothing (the counter starts at construction).
+    await evictDurableObject(stub)
+    expect(await sqlWrites(stub, tenant)).toBe(0)
   })
 
   it('a row of another version is read as nothing and rewritten by the next change; an entry for a rule the group no longer has is ignored', async () => {
@@ -364,14 +531,19 @@ describe('storage from before rule health, and rows that may be stale', () => {
     await runInDurableObject(stub, (_i, s) => s.storage.sql.exec(`UPDATE rule_health SET body = ? WHERE tenant = ?`, JSON.stringify(body), tenant))
     await evictDurableObject(stub)
     expect(ok(await stub.rules(tenant)).rules.map((r) => [r.name, r.health])).toEqual([['Fine', 'ok'], ['Broken', 'err']])
-    // Another tenant's row under the same group name, naming the same rules, is neither read nor touched.
+    // Another tenant's row under the same group name and chunk, naming the same rules, is neither
+    // read nor touched (this tenant's row deleted, so it is the only one a load could find).
     const keys = ok(await stub.rules(tenant)).rules.map((r) => r.key)
     const theirs = JSON.stringify({ v: 1, rules: Object.fromEntries(keys.map((k) => [k, { health: 'err', lastError: 'theirs', lastEvaluationMs: 1, lastDurationMs: null, noData: false }])) })
-    await runInDurableObject(stub, (_i, s) => s.storage.sql.exec(`INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, 'g', 1, ?)`, 'someone-else', theirs))
+    await runInDurableObject(stub, (_i, s) => {
+      s.storage.sql.exec(`DELETE FROM rule_health WHERE tenant = ?`, tenant)
+      s.storage.sql.exec(`INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, 'g', 0, ?)`, 'someone-else', theirs)
+    })
     await evictDurableObject(stub)
-    expect(ok(await stub.rules(tenant)).rules.map((r) => [r.name, r.health, r.lastError])).toEqual([['Fine', 'ok', null], ['Broken', 'err', NOPE]])
+    expect(ok(await stub.rules(tenant)).rules.map((r) => [r.name, r.health, r.lastError])).toEqual([['Fine', 'unknown', null], ['Broken', 'unknown', null]])
     w.evaluate = () => vec()
     await nextTick(stub, tenant)
+    expect((await healthRows(stub, tenant)).map((r) => r.grp)).toEqual(['g'])
     expect(await runInDurableObject(stub, (_i, s) => s.storage.sql.exec(`SELECT body FROM rule_health WHERE tenant = ?`, 'someone-else').toArray())).toEqual([{ body: theirs }])
   })
 })
@@ -426,6 +598,42 @@ describe('rules that were never evaluated, or have left', () => {
   })
 })
 
+describe('the dead-man\'s switch, and a group saved under a gone group\'s name', () => {
+  const deadman = async (stub: Stub, tenant: string) => (await healthOf(stub, tenant))[DEADMAN_ALERT]
+  const deadmanRows = async (stub: Stub, tenant: string) => (await healthRows(stub, tenant)).filter((r) => r.grp === DEADMAN_GROUP)
+
+  it('the switch\'s rule keeps its health when its interval changes, and loses its row when the switch is turned off', async () => {
+    const { tenant, stub } = await setup({ deadman: true, heartbeatMs: 30 * MIN })
+    ok(await stub.saveGroups(tenant, twoRules()))
+    for (let i = 0; i < 10 && (await deadman(stub, tenant))?.health !== 'ok'; i++) await nextTick(stub, tenant)
+    const before = (await deadman(stub, tenant))!
+    expect(before.health).toBe('ok')
+    expect(await deadmanRows(stub, tenant)).toHaveLength(1)
+    // Another interval: the same rule, a new group runtime; its health is carried.
+    ok(await stub.configure(tenant, { deadmanIntervalMs: 120_000 }))
+    expect(await deadman(stub, tenant)).toEqual(before)
+    // Turned off: the row goes in the configure transaction, as a deleted group's does.
+    ok(await stub.configure(tenant, { deadman: false }))
+    expect(await deadmanRows(stub, tenant)).toEqual([])
+  })
+
+  it('a group saved under the name of one whose rows are still there (left by a writer that did not know them) starts unknown', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    w.evaluate = failNope
+    ok(await stub.saveGroups(tenant, twoRules()))
+    await nextTick(stub, tenant)
+    const rows = await healthRows(stub, tenant)
+    ok(await stub.deleteGroup(tenant, 'g'))
+    // The group `g` is gone, but its row is back, as a release before rule_health would have left it
+    // (a load deletes such a row too; this is the save's own guard, with no load in between).
+    await runInDurableObject(stub, (_i, s) => { for (const r of rows) s.storage.sql.exec('INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, ?, ?, ?)', tenant, r.grp, r.chunk, r.body) })
+    ok(await stub.saveGroups(tenant, twoRules()))
+    expect(await healthRows(stub, tenant)).toEqual([])
+    await evictDurableObject(stub)
+    expect(Object.values(await healthOf(stub, tenant)).filter((h) => h.health !== 'unknown')).toEqual([])
+  })
+})
+
 describe('a group moved to another shard', () => {
   it('keeps its rules\' health and last evaluation, durably; a bundle without them reads as unknown', async () => {
     const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
@@ -442,6 +650,10 @@ describe('a group moved to another shard', () => {
     expect(await healthOf(target, tenant)).toEqual(before)
     await evictDurableObject(target)
     expect(await healthOf(target, tenant)).toEqual(before)
+    // The source releases the group: its rows go in the release's transaction (not at a later load).
+    expect(await healthRows(stub, tenant)).toHaveLength(1)
+    expect(await stub.releaseGroup(tenant, 'g')).toMatchObject({ status: 'ok' })
+    expect(await healthRows(stub, tenant)).toEqual([])
 
     const old: GroupBundle = { ...exported.bundle, health: undefined }
     const other = rulerStub(tenant, '2')

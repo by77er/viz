@@ -4,14 +4,15 @@
  * What a rule's last evaluation found (`ok`, `err` with the error, data missing) is durable, so an
  * object rebuilt from storage serves the monitors list and `/api/v1/rules` as the object that
  * evaluated did (D95). It is written in the transaction that commits the tick's alert transitions,
- * and only when it changed: a tick in which no rule's health, error or no-data flag changes writes
- * nothing, as a tick in which no alert changes state writes nothing.
+ * and only when it changed: a tick in which no rule's health, error (`errorKey`) or no-data flag
+ * changes writes nothing, as a tick in which no alert changes state writes nothing.
  *
  * One row per (group, chunk) of `RULE_HEALTH_CHUNK` rules, in the group's evaluation order: whole
  * batches of rules per row, never a row per rule, so an engine outage that fails every rule of a
- * group costs one row per chunk, not one per rule. A row names the rules it holds by key, so a
- * reader does not depend on the positions the writer used. Rules never evaluated (`unknown`) are
- * not stored; a chunk with none evaluated has no row.
+ * group costs one row per chunk, not one per rule. A row names the rules it holds by key; the reader
+ * takes an entry only from the chunk its rule's current position puts it in (`Ruler.load`), so a row
+ * a writer left behind cannot override the current one. Rules never evaluated (`unknown`) are not
+ * stored; a chunk with none evaluated has no row.
  *
  *   {"v":1,"rules":{"<rule key>":{"health":"ok"|"err","lastError":string|null,
  *     "lastEvaluationMs":number|null,"lastDurationMs":number|null,"noData":boolean}}}
@@ -30,10 +31,22 @@ export const RULE_HEALTH_VERSION = 1
 
 export const UNKNOWN: Readonly<RuleHealth> = Object.freeze({ health: 'unknown', lastError: null, lastEvaluationMs: null, lastDurationMs: null, noData: false })
 
+/**
+ * An error with every run of digits masked: what decides whether a change of error text is a change.
+ * Messages carry counts that move every tick while the error stays the same (the ruler's own
+ * "exceeded limit of 1 with 7 alerts", `state_limit_exceeded` with its bytes and series; an engine
+ * message may carry a position or a value), and a steadily failing rule writes nothing (review of D95,
+ * H-4). Memory keeps the latest text; storage keeps the text of the last write, which an object
+ * rebuilt from storage shows until the rule's next evaluation: the same error, with older numbers.
+ */
+export function errorKey(e: string | null): string | null {
+  return e === null ? null : e.replace(/[0-9]+/g, '#')
+}
+
 /** What decides whether a row is written: the state a reader acts on, not the times, which move every tick. */
 export function sameHealth(a: RuleHealth | undefined, b: RuleHealth | undefined): boolean {
   if (a === undefined || b === undefined) return a === b
-  return a.health === b.health && a.lastError === b.lastError && a.noData === b.noData
+  return a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError) && a.noData === b.noData
 }
 
 /** The body of one row: the evaluated rules among `entries`, or null when none was evaluated (no row). */

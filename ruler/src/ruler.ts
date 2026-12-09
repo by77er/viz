@@ -238,8 +238,13 @@ const asAlerting = (r: AnomalyRule | SloRule): AlertingRule => r as unknown as A
  * The heartbeat row. A group's tuple is [last evaluation, skipped, unobserved, evaluations, evaluator
  * errors, last duration]; the duration was added with `rule_health` (D95) and a release before it
  * reads the first five. `ruleHealth: 1` says the release that wrote the row keeps `rule_health`
- * current; a release before it rewrites the row without it, so a row without it means the rule
- * health rows may be older than evaluations made since, and they are not trusted (`load`).
+ * current; a release before it rewrites the row without it. A load that finds a row without it
+ * deletes every `rule_health` row (`load`), and the first tick writes the heartbeat with the flag
+ * whatever its period: rows a release before them may have outdated are never read, every row
+ * there is when the flag is set was written by this release since that load, and a group has rows
+ * only once this release has evaluated, saved or imported it. A release before them that evaluates
+ * and is rolled forward before its own heartbeat leaves no trace: that window is the one place
+ * stale health can show (until the group's next evaluation; D95, review H-3).
  */
 type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: 1 }
 
@@ -262,7 +267,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
   private handoffRetryAt: number | null = null
   private lastHandoffError: string | null = null
   private lastHeartbeatMs = 0
-  /** The stored cursor says rule health rows are current (`Cursor.ruleHealth`); until it does, the next tick writes the heartbeat. */
+  /** The stored cursor has `Cursor.ruleHealth`; until it does, the next tick writes the heartbeat (after `load` deleted the rows). */
   private cursorKeepsHealth = true
   private samplesDropped = 0
   private ticking = false
@@ -536,20 +541,38 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
         g.cursorApprox = g.lastEvalMs !== null && this.cfg.heartbeatMs > 0
       }
     }
-    // Rule health (D95). Rows are trusted only if the cursor was last written by a release that keeps
-    // them: a release before them evaluates without updating them (`Cursor.ruleHealth`).
-    if (this.cursorKeepsHealth) {
-      for (const row of this.exec<{ grp: string; body: string }>(`SELECT grp, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`, t)) {
+    // Rule health (D95). A cursor a release before `rule_health` wrote means the rows may be older
+    // than evaluations it made (`Cursor.ruleHealth`): delete them all, so no row of a group this
+    // release has not evaluated since is ever read, whatever restarts follow (review of D95, H-1).
+    // The flag is set by the first tick's heartbeat, when every row there is is this release's.
+    // Local SQLite only, as the rest of `load`; with no rows (storage from before them) it writes nothing.
+    if (!this.cursorKeepsHealth) {
+      this.exec(`DELETE FROM rule_health WHERE tenant = ?`, t)
+    } else {
+      const left: { grp: string; chunk: number }[] = []
+      for (const row of this.exec<{ grp: string; chunk: number; body: string }>(`SELECT grp, chunk, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`, t)) {
         const g = this.groups.get(row.grp)
-        if (!g) continue
+        const keys = g ? allRules(g.spec).map((r) => r.key) : []
+        // A row of a group that no longer exists, or past the group's last chunk, is one a writer left
+        // behind (a release before them deleted or shrank the group): deleted, never read (H-2, H-6).
+        if (!g || row.chunk >= Math.ceil(keys.length / RULE_HEALTH_CHUNK)) {
+          left.push(row)
+          continue
+        }
+        const inChunk = new Set(keys.slice(row.chunk * RULE_HEALTH_CHUNK, (row.chunk + 1) * RULE_HEALTH_CHUNK))
         for (const [key, h] of readHealthBody(row.body)) {
-          // Only rules the group has now: a rule's row entry is removed with the rule (`rewriteHealth`).
-          if (!g.rules.has(key)) continue
+          // Only a rule the group has now, from the chunk its position puts it in (H-2).
+          if (!inChunk.has(key)) continue
           // Every rule a completed tick evaluated has that tick's time, so a rule evaluated before the
           // group's cursor was evaluated at the cursor too: the later of the two, never a time it was not.
-          if (h.lastEvaluationMs !== null && g.lastEvalMs !== null && g.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g.lastEvalMs
-          g.rules.set(key, h)
+          if (h.lastEvaluationMs !== null && g!.lastEvalMs !== null && g!.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g!.lastEvalMs
+          g!.rules.set(key, h)
         }
+      }
+      if (left.length > 0) {
+        this.ctx.storage.transactionSync(() => {
+          for (const r of left) this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ? AND chunk = ?`, t, r.grp, r.chunk)
+        })
       }
     }
     const h = this.exec<{ n: number; oldest: number | null; top: number | null }>(
@@ -1241,7 +1264,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
    * the dead-man's switch so the notifier can tell a live ruler from a dead one.
    */
   private heartbeat(now: number): void {
-    // A cursor an earlier release wrote is replaced at once, so the rule health rows are trusted from here on.
+    // After a load that distrusted the rows (and deleted them), at once: every row there is now was
+    // written by this release since, so they are trusted from here on.
     if (this.groups.size === 0 || (now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return
     const cursor: Cursor = { at: now, samplesDropped: this.samplesDropped, groups: {}, ruleHealth: 1 }
     for (const [name, g] of this.groups) cursor.groups[name] = [g.lastEvalMs, g.skipped, g.unobserved, g.evaluations, g.evaluatorErrors, g.lastDurationMs]

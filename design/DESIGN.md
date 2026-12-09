@@ -789,7 +789,8 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   transitions. A rule's health (ok or failing, the error, data missing) counts as state: it is
   stored when it changes, in the transaction of that tick, a batch of rules per row, so an object
   rebuilt from storage serves what the last evaluation found; only its evaluation time and
-  duration stay in memory between heartbeats (D95).
+  duration stay in memory between heartbeats. After a roll forward from a release that does not
+  keep these rows, they are dropped at the first load and rebuilt from new evaluations (D95).
 - **Each rule is classified when it is saved**: *tail* (its window fits inside what shards
   hold), *recent* (reads flush files) or *rollup*. The class and its estimated cost are
   shown to the author. For small tenants, which seal every 10–15 minutes, most rules are
