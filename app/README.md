@@ -237,7 +237,7 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `e2e/measure.cjs`, `summarise.cjs` | The speed budgets, desktop or phone, for 4, 36 and 200 series, on either build; tables with the load of every column |
 | `e2e/mutants.cjs` | Breaks one property at a time, on a copy outside the tree, and records which check catches it |
 | `e2e/v9-shots.cjs` | Before/after images for design review |
-| `e2e/spacing.cjs`, `mutants-spacing.cjs`, `spacing-shots.cjs` | The page layout rule as rendered on every page and state (gutter, regions `space-6` apart, head lines, the same heights across pages); its mutants on a copy; the page-spacing review's images |
+| `e2e/spacing.cjs`, `mutants-spacing.cjs`, `spacing-shots.cjs` | The page layout rule as rendered on every page and state (gutter, regions `space-6` apart, head lines, loads that do not move, the same heights across pages and between the two lists); its mutants on a copy; the page-spacing review's images |
 | `e2e/measure-review2.cjs` | One timing of "Show 50 more" and "Copy link" at both layouts (the second review's fixes) |
 | `src/lib/scrollKeeper.ts` | A reload lands where the page was scrolled to |
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
@@ -279,38 +279,53 @@ measure was already the same on every page: the gutter (24 px, 16 px below 640 p
 title 94 px under the navigation at 1440 px (118 px at 400, under the mock's banner), and 24 px between
 the head and each region.
 
-**What is implemented.** One rule in the design system's PageHeader (`src/components.css`): every
-line of `vz-page-head` is at least one line tall, so a line waiting for its words keeps its place;
-a state line or sub-line with no text at all is not drawn, its margin included. The Monitors list
-now leaves its sub-line empty when it has nothing to say (`src/monitors/MonitorsListPage.tsx`, the
-one change in the app's source). The monitor page needed no change: its waiting lines now keep
-their place by the rule. Decision D92.
+**What is implemented** (first round, then the design review's findings, `review.md`: approve with
+changes). In the design system's PageHeader (`src/components.css`): a state line or sub-line with
+nothing to say is not rendered (an unmarked empty one takes no room, its margin included); one
+waiting for its words is rendered empty with `data-waiting` and keeps one line; `data-lines="2"`
+keeps two. The title is never blank. Below 640 px a head whose title block holds a state or sub-line
+puts its actions under it. A list page's filters are a `vz-controls vz-filters` row under the head,
+a labelled control tall at either pointer. In the app:
 
-**Not implemented.** The Dashboards list's search row is a region under the head, where the
-Monitors list's filter is in the head's actions, so their "nothing matched" states start at
-different heights (134 and 82 px under the title at 1440 px) although both follow the rule; a
-dashboard's facts line ("Revision …, 12 panels, all answered") is a region of its own, where a
-monitor's equivalent is its head's sub-line. Both are differences of structure, left for the
-review. No guard for head lines in the design system's own audit (`tools/audit.mjs`); the guard
-is the app's.
+- **Monitors list** (`src/monitors/MonitorsListPage.tsx`): the sub-line keeps two lines; it waits while
+  the list is first asked for and is not rendered in a first run or an error. The "Show" filter
+  (needs attention, silenced, all) moved out of the head's actions into the filters row, labelled.
+- **Dashboards list** (`src/dashboards/DashboardsListPage.tsx`): a sub-line as on Monitors ("4
+  dashboards. Read 12 s ago."), and the Tag select is drawn in every state but the first run,
+  disabled until there are tags to choose from.
+- **A monitor or a dashboard opened by address** (`MonitorPage.tsx`, `DashboardsPage.tsx`): the title is
+  "Monitor" or "Dashboard" until the name is known; the state line waits; the sub-line (a monitor's
+  notifications, a dashboard's intent) keeps two lines; a monitor's Refresh is drawn while it loads.
+
+- **The top bar** (reported from the demo stage, on main too): at 400 px it cut "Settings" at the edge
+  (the tenant and Settings lay at 340–473 px in a 398 px scrolling strip). Below 640 px it now wraps
+  into rows of its own height: the sections on the first row, the tenant and Settings at the right of
+  the second (design system, Nav). Every page's title is 48 px lower at 400 px as a result.
+
+So the two lists' first run, nothing matched, error, wait and populated states have the same
+regions at the same heights, and neither list moves when it loads. A monitor or a dashboard opened
+by address moves nothing when it arrives at 1440 px; at 400 px its sub-line or intent takes three
+lines where two are kept, and what is under the head moves 20 px (measured). Decision D92 (extended).
+
+**Not implemented.** A dashboard's facts line ("Revision …, 12 panels, all answered") is a region of
+its own, where a monitor's equivalent is its head's sub-line. Reserving a third line at 400 px for a
+sentence of free length (above). No guard for head lines in the design system's own audit
+(`tools/audit.mjs`); the guard is the app's.
 
 **How it was verified.**
 
 ```sh
-node e2e/spacing.cjs                                   # 23 page states x 2 widths: gutter, regions, head lines, same heights; needs `npm run build`
+node e2e/spacing.cjs                                   # 23 page states x 2 widths: gutter, regions, head lines, steady loads, same heights; needs `npm run build`
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs   # its mutants, each on a copy outside the tree
 node e2e/spacing-shots.cjs <before app> <after app> <work dir> ../design-system/reviews/page-spacing   # before/after and composed images
 ```
 
-`e2e/spacing.cjs` passes on this build (46 page states measured) and fails on the build before
-(11 failures: the head lines of the Monitors list's first run, error and wait and of a loading
-monitor, and the list pages' first runs and errors at different heights). Its mutants are listed
-in `../design-system/reviews/page-spacing/README.md`. `npm test` (297 tests) and `npx tsc --noEmit`
-pass; `node ../design-system/tools/check.mjs` passes on the changed files.
+`e2e/spacing.cjs` passes on this build (46 page states measured) and fails on the build before.
+Its mutants, the other end-to-end suites and the unit tests are listed with their results in
+`../design-system/reviews/page-spacing/README.md`.
 
-**Known risks.** The rule reads "no text at all" from CSS `:empty`, which a single space defeats: a page that writes `' '` into a sub-line to mean "nothing" now reserves a
-line (24 px) instead of 4 px, which `e2e/spacing.cjs` catches for the pages it visits (mutant M1),
-not for a page added later.
+**Known risks.** `spacing.cjs` checks the pages and states it visits, not a page added later. The
+Monitors filter's accessible name changed from "Which monitors" to "Show" (its visible label).
 
 ## Keys in Settings
 
