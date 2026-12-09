@@ -18,7 +18,7 @@ const lib = require('./lib.cjs')
 const [beforeDir, afterDir, work, review, onlyArg] = process.argv.slice(2).map((p, i) => (i < 4 ? path.resolve(p) : p))
 const only = (onlyArg || '').split(',').filter(Boolean)
 const SHOTS = path.resolve(lib.ROOT, '../design-system/tools/shots.mjs')
-const PORT = Number(process.env.VIZ_SHOTS_PORT || 18990)
+const PORT = Number(process.env.VIZ_SHOTS_PORT || 19100)
 const MOCK = `http://127.0.0.1:${PORT + 2}`
 const KEYED = `http://127.0.0.1:${PORT + 3}`
 const KEY = 'viz_e2eReadKey0000000_goodSecret'
@@ -33,6 +33,8 @@ const NEVER = 'new Promise(() => {})'
 const PROBLEM = reply({ status: 'error', errorType: 'unavailable', error: 'the control plane did not answer' }, 503)
 const go = (href) => [{ click: `.vz-nav a[href="${href}"]` }, { wait: 1200 }]
 const settle = { wait: 1200 }
+/** Opens an address in the running app without a link or a reload (as a pasted address does, but keeping the page's answer overrides). */
+const byAddress = (href) => ({ eval: `history.pushState({}, '', ${JSON.stringify(href)}); dispatchEvent(new PopStateEvent('popstate'))` })
 
 /** name; url, or `monitor` for the first monitor's page; steps; keyed: on the mock that needs a key (sign-in). */
 const states = (monitor) => [
@@ -46,7 +48,8 @@ const states = (monitor) => [
   { name: 'dashboards-error', url: '/help', steps: [settle, answer('/api/v1/control/dashboards', PROBLEM), ...go('/dashboards')] },
   { name: 'dashboards-loading', url: '/help', steps: [settle, answer('/api/v1/control/dashboards', NEVER), ...go('/dashboards')] },
   { name: 'dashboard', url: '/dashboards?id=services_overview', steps: [{ wait: 2500 }] },
-  { name: 'dashboard-loading', url: '/dashboards', steps: [settle, answer('/api/v1/control/dashboards/services_overview', NEVER), { click: '[data-testid=open-services_overview]' }, settle] },
+  // Opened by address (review m1): no list has been read, so the page knows nothing of the dashboard but its id.
+  { name: 'dashboard-loading', url: '/help', steps: [settle, answer('/api/v1/control/dashboards/services_overview', NEVER), byAddress('/dashboards?id=services_overview'), settle] },
   { name: 'dashboard-missing', url: '/dashboards?id=no_such_dashboard', steps: [settle] },
   { name: 'monitors', url: '/help', steps: [...reset, ...go('/monitors')] },
   { name: 'monitors-empty', url: '/help', steps: [...reset, answer('/api/v1/monitors?filter=', reply({ monitors: [], total: 7, counts: { ok: 7 }, lastEvaluationMs: Date.UTC(2026, 10, 18, 12, 29), nowMs: Date.UTC(2026, 10, 18, 12, 30) })), ...go('/monitors')] },
@@ -73,6 +76,12 @@ const composed = (monitor) => [
   ['first-run-dashboards', '/help', states(monitor).find((s) => s.name === 'dashboards-first-run').steps, { 1500: 900, 400: 1000 }],
   ['error-monitors', '/help', states(monitor).find((s) => s.name === 'monitors-error').steps, { 1500: 900, 400: 1000 }],
   ['error-dashboards', '/help', states(monitor).find((s) => s.name === 'dashboards-error').steps, { 1500: 900, 400: 1000 }],
+  ['loading-monitors', '/help', states(monitor).find((s) => s.name === 'monitors-loading').steps, { 1500: 900, 400: 1000 }],
+  ['loading-dashboards', '/help', states(monitor).find((s) => s.name === 'dashboards-loading').steps, { 1500: 900, 400: 1000 }],
+  ['full-monitors', '/help', states(monitor).find((s) => s.name === 'monitors').steps, { 1500: 1300, 400: 2000 }],
+  ['full-dashboards', '/dashboards', [settle], { 1500: 900, 400: 1400 }],
+  ['loading-monitor', `/monitors?id=${monitor}`, states(monitor).find((s) => s.name === 'monitor-loading').steps, { 1500: 900, 400: 1000 }],
+  ['loading-dashboard', '/help', states(monitor).find((s) => s.name === 'dashboard-loading').steps, { 1500: 900, 400: 1000 }],
   ['long-table-36', explore(lib.Q_MANY, '&view=table'), [{ wait: 1500 }], { 1500: 1800, 400: 2600 }],
   ['sign-in', '/explore', [settle], { 1500: 900, 400: 1000 }, true],
 ]
