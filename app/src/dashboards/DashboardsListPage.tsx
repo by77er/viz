@@ -5,6 +5,7 @@ import { ControlApiError, PromApiError } from '../api/client'
 import { answerLine, errorKind } from '../api/errors'
 import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
+import { Ago } from '../monitors/Status'
 import { useSession } from '../shell/session'
 import type { DashboardsSearch } from './model'
 
@@ -118,11 +119,20 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Dashboards</h1>
+          {/* As on Monitors (PageHeader, "List pages"): how many dashboards the tenant has and when the list was read, one line each, kept from the first frame; waiting while it is first asked for, not drawn in a first run or an error. */}
+          {data && all.data && all.data.total > 0 ? (
+            <p className="vz-page-sub" data-lines="2" data-testid="dashboards-sub">
+              <span className="vz-qty">{all.data.total}</span> {all.data.total === 1 ? 'dashboard' : 'dashboards'}.<br />
+              Read <Ago ms={list.dataUpdatedAt} />.
+            </p>
+          ) : !error && !firstRun && !(data && all.data) ? (
+            <p className="vz-page-sub" data-lines="2" data-waiting="" data-testid="dashboards-sub" />
+          ) : null}
         </div>
       </header>
 
       {!forbidden && !firstRun && (
-        <div className="vz-controls" role="search">
+        <div className="vz-controls vz-filters" role="search" data-testid="dashboards-filters">
           <label className="vz-field">
             <span className="vz-label">Search</span>
             <input
@@ -137,19 +147,18 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
               data-testid="dashboards-search"
             />
           </label>
-          {tags.length > 1 && (
-            <label className="vz-field">
-              <span className="vz-label">Tag</span>
-              <select className="vz-select" value={tag} onChange={(e) => setTag(e.target.value)} data-testid="dashboards-tag">
-                <option value="">Any tag</option>
-                {tags.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          {/* Drawn in every state, so the row has its final size from the first frame (review m2); it offers a choice once there are tags to choose from. */}
+          <label className="vz-field">
+            <span className="vz-label">Tag</span>
+            <select className="vz-select" value={tag} onChange={(e) => setTag(e.target.value)} disabled={tags.length < 2 && tag === ''} data-testid="dashboards-tag">
+              <option value="">Any tag</option>
+              {(tag !== '' && !tags.includes(tag) ? [...tags, tag].sort() : tags).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
           <span className="vz-sr" id="search-help">
             Searches names, ids, intents, owners and tags.
           </span>
@@ -216,7 +225,7 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
                   the tag <span className="vz-qty">{tag}</span>
                 </>
               ) : null}
-              . {all.data ? `There ${all.data.total === 1 ? 'is 1 dashboard' : `are ${all.data.total} dashboards`} in all.` : ''}
+              .
             </p>
             <div className="vz-controls">
               <button className="vz-button" data-size="sm" onClick={clear} data-focus-after="[data-testid=dashboards-search]" data-testid="list-clear">
@@ -229,7 +238,14 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
             <p className="vz-table-caption" data-testid="list-caption">
               {whole ? (
                 <>
-                  <span className="vz-qty">{rows.length}</span> {filtered ? `of ${all.data?.total ?? rows.length} dashboards match` : rows.length === 1 ? 'dashboard' : 'dashboards'}, by name
+                  {/* The count is the head's (second review, N4); filtered, how many of them match. */}
+                  {filtered ? (
+                    <>
+                      <span className="vz-qty">{rows.length}</span> of {all.data?.total ?? rows.length} dashboards match, by name
+                    </>
+                  ) : (
+                    'By name'
+                  )}
                 </>
               ) : (
                 <>
