@@ -107,7 +107,12 @@ function lintProperty(prop, value, ctx, report) {
   const text = csstree.generate(value).trim(), id = text.toLowerCase()
   if (prop === 'opacity') report('opacity', `opacity: ${text}`)
   // v10: the stacking order is the layer tokens' (project/README.md, Layers); a number, an offset from a layer or another token is a literal
-  if (prop === 'z-index' && !/^(auto|inherit|initial|unset|revert|revert-layer|var\(--layer-[a-z]+\))$/.test(id.replace(/\s+/g, ''))) report('z-index', `${text}: a number or another value where a layer token belongs, var(--layer-…) (Layers)`)
+  if (prop === 'z-index') {
+    const z = id.replace(/\s+/g, ''), layer = z.match(/^var\(--(layer-[a-z]+)\)$/)
+    if (!/^(auto|inherit|initial|unset|revert|revert-layer)$/.test(z) && !layer) report('z-index', `${text}: a number or another value where a layer token belongs, var(--layer-…) (Layers)`)
+    // a misspelt or made-up layer computes to auto, the depth bug the scale exists to prevent (design review of explore-layers, n1)
+    else if (layer && TOKEN_NAMES.size && !TOKEN_NAMES.has(layer[1])) report('z-index', `${text}: ${layer[1]} is not a layer token (Layers: ${[...TOKEN_NAMES].filter((n) => n.startsWith('layer-')).join(', ')})`)
+  }
   if (/^(filter|backdrop-filter|-webkit-backdrop-filter)$/.test(prop) && id !== 'none') report('filter', `${prop}: ${text}`)
   if (prop === 'mix-blend-mode' && id !== 'normal') report('blend', `${prop}: ${text}`)
   if (prop === 'text-shadow' && id !== 'none') report('shadow', `text-shadow: ${text}`)

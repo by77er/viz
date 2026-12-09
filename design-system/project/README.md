@@ -47,7 +47,7 @@
 
 ## Layers
 
-What floats is drawn over what it floats on, whole: nothing round it clips it and nothing beside it covers it. The order is one scale of `layer` tokens, and every `z-index` is one of them (`check.mjs` fails a number, an offset from a layer or any other value; and fails the tokens if they are not in this order):
+What floats is drawn over what it floats on, whole: nothing round it clips it and nothing beside it covers it. The order is one scale of `layer` tokens, and every `z-index` is one of them (`check.mjs` fails a number, an offset from a layer, a layer name that is not one of these, or any other value; and fails the tokens if they are not in this order):
 
 | Token | Value | What sits there |
 |---|---|---|
