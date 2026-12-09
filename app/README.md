@@ -139,6 +139,10 @@ node e2e/measure-review2.cjs                # one 20-run timing of the two paths
 npm run measure -- --series 4,36,200        # the speed budgets on the built app (--phone; --ui v4 --root <dir> for the app before v9)
 node e2e/summarise.cjs --before v9-before --after v9-after            # before/after tables from e2e/measurements
 VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants.cjs                     # this change's mutants, on a copy outside the tree
+node e2e/layers.cjs                         # overlays: the editor's suggestions everywhere they open, and the layers in pairs (VIZ_ONLY=metric,label,value,function,lint,table,scrolled,follow,bottom,chart,contained,palette,notice,scrim,progress,skip,monitor,pairs,keys; VIZ_DIST, VIZ_THEMES, VIZ_LAYOUTS, VIZ_JSON, VIZ_SHOTS)
+VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-layers.cjs              # the layers change's mutants, on a copy outside the tree
+node e2e/measure-layers.cjs <before dist> <after dist> [--phone]       # typing with the suggestions open, before and after, alternating (20 runs)
+node e2e/layers-shots.cjs <before dist> <after dist> <work dir> ../design-system/reviews/explore-layers   # its design-review images
 
 # the real viz API, locally (no Cloudflare account is used; see "The real viz API, locally")
 node real/stack.mjs start && node real/stack.mjs seed
@@ -239,6 +243,7 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
 | `mock/keys.ts` | control's key routes over keys kept in memory (the mock's own keys and those made through it), with test hooks (`/__mock/keys`) |
 | `e2e/keys.cjs`, `measure-keys.cjs`, `mutants-keys.cjs`, `keys-shots.cjs` | Keys end to end; their speed; their mutants on a copy; their review images |
+| `e2e/layers.cjs`, `measure-layers.cjs`, `mutants-layers.cjs`, `layers-shots.cjs` | Overlays (D96): the editor's suggestions and every layer pair, checked by `elementFromPoint` and the clip chain; typing with the list open; their mutants on a copy; their review images |
 
 ## The views that exist
 
@@ -258,6 +263,86 @@ There is no logs or traces view and no editing of dashboards or monitors ("Not i
 `/dashboards`, `/monitors`, `/help`, `/settings`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
+
+## Layers: the editor's suggestions and every overlay (D96)
+
+The Explore editor's suggestions (metric names, label names, label values, functions), a
+function's details beside them and the tooltip of a syntax error were cut to the editor's one line
+on `main`: CodeMirror placed them inside the editor, and the query well clips what overflows it.
+The design system's layer scale and this fix are D96. The measurements, images and findings are in
+`design-system/reviews/explore-layers/`.
+
+### What is implemented (layers)
+
+- `src/editor/PromqlEditor.tsx`: the editor's tooltips are placed in the document's body and fixed
+  to the window (`tooltips({ parent: document.body, position: 'fixed' })`). They sit on
+  `z-index: var(--layer-popover)`, and the tooltip box no longer clips, so the details stand whole
+  beside the list. CodeMirror moves the list with the editor as the page scrolls. When the window
+  has no room below, the list opens above the editor.
+- Every `z-index` in the app comes from the design system's layer tokens, through its stylesheet
+  and the editor theme. `npm run check:tokens` fails any other value, including a `zIndex` in a
+  style object.
+
+### Not implemented (layers)
+
+- The list overlaps the well's bottom edge by 8 px, because CodeMirror anchors it to the line box
+  and has no offset option.
+- At 400 px with a coarse pointer, the narrow details panel covers the option below the selected
+  one.
+- At 400 px with a coarse pointer, completion rows are 32 px (`row`), not `control-touch`.
+- No screen reader has been run against the list in its new place. Its `role`, `aria-controls` and
+  `aria-activedescendant` are by id. The e2e checks them in the DOM, and checks that focus stays
+  in the editor; it does not run a screen reader.
+
+### Verification (layers)
+
+- `node e2e/layers.cjs` checks each overlay in both themes, at 1440 px with a fine pointer and at
+  400 px with a coarse pointer and touch. For every overlay it asks `elementFromPoint` what is
+  topmost over a grid of points across the overlay's box, and walks the containing-block chain for
+  boxes that clip it. It checks these situations:
+  - the four kinds of suggestion list, and the function details;
+  - focus staying in the editor, and its `aria-controls` and `aria-activedescendant` naming the
+    list and its selected option;
+  - the lint tooltip;
+  - a chart, and a table with its sticky first column and head, below the editor;
+  - the page scrolled, and the list following the editor while the page scrolls;
+  - the editor near the bottom of the window;
+  - a hovered chart;
+  - the page, or the well itself, made a container;
+  - the command palette, a floating notice, and a scrim;
+  - a panel's progress line, and the skip link;
+  - the Silence menu, and a key's Actions menu;
+  - the layers in pairs.
+
+  Results: on `main`'s build, 80 passed and 60 failed (every tooltip situation, in both themes and both layouts). On this branch's build, 140 passed and 0 failed.
+- The design-system check, the app token check, `npx tsc --noEmit`, `npm test` and the
+  design-system corpus: see the review README, "Checks".
+
+### Mutants (layers)
+
+`VIZ_MUTANT_DIR=<scratch> node e2e/mutants-layers.cjs` applies each mutant to a copy of `app/` and
+`design-system/` outside the tree. Sibling directories are linked into the copy, read-only. Each
+mutant is then checked by the design-system check, the token check, a build and the e2e on that
+build.
+
+All eight are caught. The table, and the one that survived a first run until the e2e gained the case that kills it, are in `design-system/reviews/explore-layers/README.md`, "Mutants":
+
+- `tooltip-layer-dropped`, `tooltip-absolute`, `tooltip-fixed-in-editor` and `tooltip-clips-details` are caught by the e2e.
+- `swap-popover-overlay`, `swap-popover-notice` and `literal-menu` are caught by both checks and by the e2e.
+- `literal-editor` is caught by the token check and by the e2e.
+
+### Speed (layers)
+
+Measured here: the table, with how it was taken, is in `design-system/reviews/explore-layers/README.md`, "Speed". Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. View change and first paint were not touched and not measured.
+
+### Known risks (layers)
+
+- The list is a child of `body`, not of the editor. CSS that targets it through `.cm-editor`
+  (for example `.cm-editor .cm-tooltip`) no longer reaches it: the editor's theme reaches it
+  through the theme class that CodeMirror puts on the tooltip container.
+- A `transform`, `filter` or `container-type` on `body` or `html` would make that element the
+  containing block of the fixed list. The e2e's container cases cover the page and the well, not
+  `body`.
 
 ## Keys in Settings
 
