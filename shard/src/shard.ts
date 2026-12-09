@@ -721,6 +721,17 @@ export class Shard extends DurableObject<ShardEnv> {
   private rearm = false
   /** The tenants' ledgers (`env.LEDGER`). A field so that a test can put an older release's ledger behind it. */
   protected ledgerNs: DurableObjectNamespace<Ledger> | undefined
+  /**
+   * The time a request is admitted at, in ms since the epoch: what `append`, `reserve` and `stats`
+   * read, so the ingest byte rate's level (D85), a grant's expiry and what an append stamps (a
+   * batch's `at`). `Date.now` in production. A field, like `ledgerNs`, so that a test can hold it
+   * still and step it (assigned on the instance through `runInDurableObject`): the level drains with
+   * time, and tests that read the wall clock passed or failed with the speed of their runner. Not
+   * reachable from a request: Workers RPC exposes the class's methods, not an instance's fields
+   * (test/rate.test.ts checks it), and `configure` takes only configuration fields. A new instance
+   * (an eviction) reads the wall clock again. The alarm and registrations read `Date.now` themselves.
+   */
+  private clock: () => number = () => Date.now()
   /** Registrations not yet answered as logged, by tenant (a schedule, rebuilt in `load`). */
   private regs = new Map<string, Registration>()
   /** Registration calls in flight, and calls waiting for one of the `maxRegistrations` slots. */
@@ -918,7 +929,7 @@ export class Shard extends DurableObject<ShardEnv> {
     const now = Date.now()
     let longest = 0
     for (const r of this.regs.values()) longest = Math.max(longest, now - r.since)
-    this.sweepGrants(now)
+    this.sweepGrants(this.clock())
     return {
       ...this.counters, inFlight: this.inFlight, pendingBytes: this.pendingBytes, registering: this.regs.size, registeringForMs: longest,
       reservations: this.grants.size, reservedBytes: this.grantedBytes,
@@ -1194,7 +1205,7 @@ export class Shard extends DurableObject<ShardEnv> {
       if (typeof b?.fingerprint !== 'string' || !Number.isSafeInteger(b.bytes) || b.bytes < 0) throw new Error('shard: reserve: each batch needs a fingerprint and a byte count')
     }
     if (req.bytesPerSecond !== undefined && !validRate(req.bytesPerSecond)) throw new Error('shard: reserve: bytesPerSecond must be a positive safe integer')
-    const now = Date.now()
+    const now = this.clock()
     this.sweepGrants(now)
     const known = this.streams.get(req.tenant)
     if (known && req.epoch < known.epoch) return { status: 'stale_epoch', epoch: known.epoch }
@@ -1260,7 +1271,7 @@ export class Shard extends DurableObject<ShardEnv> {
   }
 
   async append(req: AppendRequest): Promise<AppendResult> {
-    const now = Date.now()
+    const now = this.clock()
     this.sweepGrants(now)
     // Admitted at `reserve` (D77): not refused for load or room. Memory only, no await.
     const granted = this.takeGrant(req, now)
