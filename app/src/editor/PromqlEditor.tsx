@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from 'react'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
-import { EditorView, getTooltip, keymap, placeholder as placeholderExt, showTooltip, tooltips, type Rect } from '@codemirror/view'
+import { EditorView, getTooltip, keymap, placeholder as placeholderExt, repositionTooltips, showTooltip, tooltips, ViewPlugin, type Rect, type TooltipView } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { bracketMatching, ensureSyntaxTree } from '@codemirror/language'
@@ -50,10 +50,11 @@ const theme = EditorView.theme({
   '.cm-completionDetail': { color: 'var(--ink-muted)', fontStyle: 'normal', marginLeft: 'var(--space-3)' },
   '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: 'var(--text-data-strong-weight)' },
   '.cm-completionInfo': { padding: 'var(--space-1) var(--space-2)', font: 'var(--text-small)', maxWidth: 'calc(var(--overlay-min) * 2)' },
-  // Where the details do not fit beside the list (a phone), they stand under it, or over it when the list opens above the editor: never
-  // over the options, never over the query (placeDetails, below)
+  // Where the details do not fit beside the list (a phone), they stand past its far edge, or past the well when there is no room there:
+  // never over the options, never over the query (placeDetails, below)
   '.cm-tooltip.cm-completionInfo.cm-completionInfo-below': { top: 'calc(100% + var(--space-1))', left: '0', minWidth: '100%', overflowY: 'auto' },
   '.cm-tooltip.cm-completionInfo.cm-completionInfo-above': { bottom: 'calc(100% + var(--space-1))', left: '0', minWidth: '100%', overflowY: 'auto' },
+  '.cm-tooltip.cm-completionInfo.cm-completionInfo-past-well': { left: '0', minWidth: '100%', overflowY: 'auto' },
   // A finger needs a touch-sized row (design system, Menu): the rows grow to control-touch, and the list shows six of them, about the
   // height the eight fine rows take
   '@media (pointer: coarse)': {
@@ -66,47 +67,125 @@ const theme = EditorView.theme({
   '.cm-lintPoint:after': { borderBottomColor: critical },
 })
 
+/** The query well round the editor (`vz-query`), and how far a tooltip stays from it: its focus ring, then space-1. */
+function wellOf(view: EditorView): { box: DOMRect; clear: number } {
+  const host = view.dom.closest('.vz-query') ?? view.dom, css = getComputedStyle(host)
+  const clear = (parseFloat(css.outlineWidth) || 0) + (parseFloat(css.outlineOffset) || 0) + (parseFloat(css.getPropertyValue('--space-1')) || 0)
+  return { box: host.getBoundingClientRect(), clear }
+}
+
+/**
+ * The room CodeMirror places the editor's tooltips in: the visual viewport, which a phone's on-screen keyboard shrinks while the layout
+ * viewport stays as it was, less the page gutter on every side (space-4 below breakpoint-narrow, space-6 above, as `vz-page`), so a
+ * tooltip's corners and shadow are never cut at the window's edge.
+ */
+export function tooltipRoom(view: EditorView): Rect {
+  const win = view.dom.ownerDocument.defaultView ?? window, vv = win.visualViewport
+  const root = getComputedStyle(view.dom.ownerDocument.documentElement), px = (name: string) => parseFloat(root.getPropertyValue(name)) || 0
+  const left = vv ? vv.offsetLeft : 0, top = vv ? vv.offsetTop : 0, width = vv ? vv.width : win.innerWidth, height = vv ? vv.height : win.innerHeight
+  const gutter = width < px('--breakpoint-narrow') ? px('--space-4') : px('--space-6')
+  return { left: left + gutter, top: top + gutter, right: left + width - gutter, bottom: top + height - gutter }
+}
+
 /**
  * Where a suggestion's details go. Beside the list when they fit, level with the selected option (as CodeMirror places them). Where they
- * do not (a phone), CodeMirror would lay them over the options below the selected one; here they stand under the whole list instead, or
- * over it when the list has opened above the editor, so they cover neither an option nor the query, and they scroll inside the room the
- * window leaves. `tooltip` is the list's own box, which CodeMirror passes after the documented arguments.
+ * do not (a phone), CodeMirror would lay them over the options below the selected one. Here they stand past the list's far edge (under it,
+ * or over it when the list has opened above the editor), or past the well, on the list's other side and clear of the well's ring, when
+ * only that side has room for them whole. When neither has, they take the side with more room and scroll in it; fitToRoom has kept room
+ * on the list's side by shortening the list. Either way they cover neither an option nor the query. `tooltip` is the list's own box,
+ * which CodeMirror passes after the documented arguments.
  */
-export function placeDetails(_view: EditorView, list: Rect, option: Rect, info: Rect, space: Rect, tooltip?: HTMLElement): { style?: string; class?: string } {
-  const width = info.right - info.left, height = info.bottom - info.top
+export function placeDetails(view: EditorView, list: Rect, option: Rect, info: Rect, space: Rect, tooltip?: HTMLElement): { style?: string; class?: string } {
+  const width = info.right - info.left, box = tooltip?.querySelector<HTMLElement>('.cm-completionInfo')
+  const height = box ? box.scrollHeight : info.bottom - info.top
   const onRight = space.right - list.right, onLeft = list.left - space.left
   if (width <= onRight || width <= onLeft) {
     const right = width <= onRight
     const top = Math.max(space.top, Math.min(option.top, space.bottom - height)) - list.top
     return { style: `top: ${top}px; max-width: ${right ? onRight : onLeft}px`, class: right ? 'cm-completionInfo-right' : 'cm-completionInfo-left' }
   }
-  const above = !!tooltip?.classList.contains('cm-tooltip-above')
-  const room = above ? list.top - space.top : space.bottom - list.bottom
-  return {
-    style: `max-width: min(calc(var(--overlay-min) * 2), ${space.right - list.left}px); max-height: calc(${room}px - var(--space-2))`,
-    class: above ? 'cm-completionInfo-above' : 'cm-completionInfo-below',
-  }
+  const above = !!tooltip?.classList.contains('cm-tooltip-above'), { box: well, clear } = wellOf(view)
+  const gap = rootPx(view, '--space-1')
+  const far = (above ? list.top - space.top : space.bottom - list.bottom) - gap
+  const pastWell = above ? space.bottom - (well.bottom + clear) : well.top - clear - space.top
+  const maxWidth = `max-width: min(calc(var(--overlay-min) * 2), ${space.right - list.left}px)`
+  if (far >= height || (pastWell < height && far >= pastWell)) return { style: `${maxWidth}; max-height: ${Math.max(0, far)}px`, class: above ? 'cm-completionInfo-above' : 'cm-completionInfo-below' }
+  // past the well, placed from the list's own box (the details are inside it)
+  const edge = above ? `top: ${well.bottom + clear - list.top}px` : `bottom: ${list.bottom - (well.top - clear)}px`
+  return { style: `${edge}; ${maxWidth}; max-height: ${pastWell}px`, class: 'cm-completionInfo-past-well' }
+}
+
+/** A length token's value in pixels, read from the document's root. */
+function rootPx(view: EditorView, name: string): number {
+  return parseFloat(getComputedStyle(view.dom.ownerDocument.documentElement).getPropertyValue(name)) || 0
 }
 
 /**
- * The suggestions open from the box the editor sits in (the query well, `vz-query`), clear of its focus ring by space-1, not from the line inside it:
- * anchored on the line, the list's top edge lay over the well's padding and ring. CodeMirror lets a tooltip view say where it is
- * anchored (`getCoords`); the completion package makes the list's view, so it is given one once that view exists, before it is first
- * measured (an update listener runs before the measure CodeMirror schedules). The anchor keeps the cursor's left edge and grows to the
- * well's box, so CodeMirror's own choice of below or above, and its fit to the window, are made against the well.
+ * The editor's tooltips open from the box the editor sits in (the query well), clear of its focus ring by space-1, not from the line inside
+ * it: anchored on the line, the list's top edge lay over the well's padding and ring, and an error's tooltip over the well and, on a phone,
+ * over Run query beside it (design review, M1). CodeMirror lets a tooltip view say where it is anchored (`getCoords`); the completion and
+ * hover packages make the views, so each is given one once it exists, before it is first measured (an update listener runs before the
+ * measure CodeMirror schedules). The anchor grows to the well's box, so CodeMirror's choice of below or above, and its fit to the window,
+ * are made against the well. The list keeps the cursor's left edge. An error's tooltip starts at the well's left edge (its anchor keeps the
+ * error's right edge, inside the editor, or CodeMirror takes it for scrolled away and hides it) and is no wider than the well, so it lies
+ * over or under the well alone, never over a control beside it.
  */
-function anchorOnWell(view: EditorView, pos: number): Rect | null {
-  const at = view.coordsAtPos(pos), host = view.dom.closest('.vz-query') ?? view.dom
-  if (!at || !host) return at
-  const box = host.getBoundingClientRect(), css = getComputedStyle(host)
-  const clear = (parseFloat(css.outlineWidth) || 0) + (parseFloat(css.outlineOffset) || 0) + (parseFloat(css.getPropertyValue('--space-1')) || 0)
-  return { left: at.left, right: at.right, top: Math.min(at.top, box.top - clear), bottom: Math.max(at.bottom, box.bottom + clear) }
+function anchorOnWell(view: EditorView, pos: number, fromWellEdge: boolean): Rect {
+  const at = view.coordsAtPos(pos), { box, clear } = wellOf(view)
+  const left = fromWellEdge || !at ? box.left : at.left
+  return { left, right: at ? at.right : box.right, top: Math.min(at?.top ?? box.top, box.top - clear), bottom: Math.max(at?.bottom ?? box.bottom, box.bottom + clear) }
 }
-const listClearOfWell = EditorView.updateListener.of((u) => {
+
+/**
+ * Fits a tooltip to the room (tooltipRoom): no wider than the room (an error's tooltip no wider than the well either), and, for the list,
+ * short enough that its details have room on the same side of the well (design review, m2): where the larger side cannot hold the list,
+ * space-1 and at least two touch rows' height of details (or half the side, if that is less), the list gives up rows for them. Run at
+ * every update, before CodeMirror measures, and when the visual viewport changes.
+ */
+function fitToRoom(view: EditorView, tv: TooltipView) {
+  const room = tooltipRoom(view), { dom } = tv
+  if (dom.classList.contains('cm-tooltip-hover')) {
+    dom.style.maxWidth = `${Math.min(wellOf(view).box.width, room.right - room.left)}px`
+    return
+  }
+  if (!dom.classList.contains('cm-tooltip-autocomplete')) return
+  dom.style.maxWidth = `${room.right - room.left}px`
+  const ul = dom.querySelector<HTMLElement>(':scope > ul')
+  dom.style.maxHeight = ''
+  if (!ul) return
+  ul.style.maxHeight = ''
+  const { box, clear } = wellOf(view), gap = rootPx(view, '--space-1')
+  const side = Math.max(box.top - clear - room.top, room.bottom - (box.bottom + clear))
+  const reserve = Math.min(rootPx(view, '--control-touch') * 2, (side - gap) / 2)
+  const cap = Math.floor(side - gap - reserve)
+  if (parseFloat(getComputedStyle(ul).maxHeight) > cap && cap > 0) ul.style.maxHeight = dom.style.maxHeight = `${cap}px`
+}
+
+const tooltipsClearOfWell = EditorView.updateListener.of((u) => {
   for (const t of u.state.facet(showTooltip)) {
     const tv = t && getTooltip(u.view, t)
-    if (tv && !tv.getCoords && tv.dom.classList.contains('cm-tooltip-autocomplete')) tv.getCoords = (pos) => anchorOnWell(u.view, pos) ?? u.view.coordsAtPos(pos)!
+    if (!tv) continue
+    fitToRoom(u.view, tv)
+    if (tv.getCoords) continue
+    if (tv.dom.classList.contains('cm-tooltip-autocomplete')) tv.getCoords = (pos) => anchorOnWell(u.view, pos, false)
+    // the hover host passes getCoords on from what it holds, through a getter: the anchor is set on this view itself
+    else if (tv.dom.classList.contains('cm-tooltip-hover')) Object.defineProperty(tv, 'getCoords', { value: (pos: number) => anchorOnWell(u.view, pos, true), configurable: true })
   }
+})
+
+/** A phone's keyboard opening or closing changes the visual viewport alone: the tooltips are placed again in the room it leaves. */
+const followVisualViewport = ViewPlugin.define((view) => {
+  const vv = (view.dom.ownerDocument.defaultView ?? window).visualViewport
+  const again = () => {
+    for (const t of view.state.facet(showTooltip)) {
+      const tv = t && getTooltip(view, t)
+      if (tv) fitToRoom(view, tv)
+    }
+    repositionTooltips(view)
+  }
+  vv?.addEventListener('resize', again)
+  vv?.addEventListener('scroll', again)
+  return { destroy: () => { vv?.removeEventListener('resize', again); vv?.removeEventListener('scroll', again) } }
 })
 
 export interface PromqlEditorHandle {
@@ -188,8 +267,9 @@ export default memo(function PromqlEditor({ value, onRun, client, handleRef, ran
           theme,
           // In the body, fixed to the window: the query well clips what overflows it (it scrolls the editor sideways, not itself), so
           // a tooltip placed inside the editor was cut to the well's one line (D96). CodeMirror moves a fixed tooltip with the page.
-          tooltips({ parent: document.body, position: 'fixed' }),
-          listClearOfWell,
+          tooltips({ parent: document.body, position: 'fixed', tooltipSpace: tooltipRoom }),
+          tooltipsClearOfWell,
+          followVisualViewport,
           placeholderExt('rate(http_requests_total[5m])'),
           // tabindex: the well scrolls sideways, and a scrolling region must hold something focusable.
           EditorView.contentAttributes.of({ 'aria-label': 'PromQL query', 'aria-multiline': 'true', spellcheck: 'false', tabindex: '0' }),
