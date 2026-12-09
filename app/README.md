@@ -279,17 +279,21 @@ The design system's layer scale and this fix are D96. The measurements, images a
   `z-index: var(--layer-popover)`, and the tooltip box no longer clips, so the details stand whole
   beside the list. CodeMirror moves the list with the editor as the page scrolls. When the window
   has no room below, the list opens above the editor.
+- The list opens 8 px clear of the well, below it or above it. Its tooltip view's `getCoords`
+  anchors it on the well's box, plus the well's focus ring and `space-1`, instead of on the line
+  inside the well.
+- With a coarse pointer, suggestion rows are `control-touch` high, and six are shown.
+- Where a suggestion's details do not fit beside the list, `placeDetails` puts them under the
+  whole list, or over it when the list opened above the editor. They cover no option and not the
+  query, and they scroll within the room the window leaves.
 - Every `z-index` in the app comes from the design system's layer tokens, through its stylesheet
   and the editor theme. `npm run check:tokens` fails any other value, including a `zIndex` in a
   style object.
 
 ### Not implemented (layers)
 
-- The list overlaps the well's bottom edge by 8 px, because CodeMirror anchors it to the line box
-  and has no offset option.
-- At 400 px with a coarse pointer, the narrow details panel covers the option below the selected
-  one.
-- At 400 px with a coarse pointer, completion rows are 32 px (`row`), not `control-touch`.
+- The lint tooltip is still anchored on the hovered text, not on the well. It opens under the
+  pointer, as a hover does.
 - No screen reader has been run against the list in its new place. Its `role`, `aria-controls` and
   `aria-activedescendant` are by id. The e2e checks them in the DOM, and checks that focus stays
   in the editor; it does not run a screen reader.
@@ -301,6 +305,9 @@ The design system's layer scale and this fix are D96. The measurements, images a
   topmost over a grid of points across the overlay's box, and walks the containing-block chain for
   boxes that clip it. It checks these situations:
   - the four kinds of suggestion list, and the function details;
+  - the details covering no option and not the query, rows `control-touch` high with a coarse
+    pointer (and the `row` token with a fine one), and the list opening clear of the well and its
+    focus ring, below it and above it;
   - focus staying in the editor, and its `aria-controls` and `aria-activedescendant` naming the
     list and its selected option;
   - the lint tooltip;
@@ -314,7 +321,7 @@ The design system's layer scale and this fix are D96. The measurements, images a
   - the Silence menu, and a key's Actions menu;
   - the layers in pairs.
 
-  Results: on `main`'s build, 80 passed and 60 failed (every tooltip situation, in both themes and both layouts). On this branch's build, 140 passed and 0 failed.
+  Results: on `main`'s build, 82 passed and 74 failed (60: every tooltip situation, in both themes and both layouts; 14: the round-2 checks of the details, the touch rows and the list's clearance of the well). On this branch's build, 156 passed and 0 failed.
 - The design-system check, the app token check, `npx tsc --noEmit`, `npm test` and the
   design-system corpus: see the review README, "Checks".
 
@@ -325,15 +332,16 @@ The design system's layer scale and this fix are D96. The measurements, images a
 mutant is then checked by the design-system check, the token check, a build and the e2e on that
 build.
 
-All eight are caught. The table, and the one that survived a first run until the e2e gained the case that kills it, are in `design-system/reviews/explore-layers/README.md`, "Mutants":
+All eleven are caught. The table, and the one that survived a first run until the e2e gained the case that kills it, are in `design-system/reviews/explore-layers/README.md`, "Mutants":
 
 - `tooltip-layer-dropped`, `tooltip-absolute`, `tooltip-fixed-in-editor` and `tooltip-clips-details` are caught by the e2e.
 - `swap-popover-overlay`, `swap-popover-notice` and `literal-menu` are caught by both checks and by the e2e.
 - `literal-editor` is caught by the token check and by the e2e.
+- Round 2: `coarse-rows-dropped`, `details-over-options` and `list-on-line` are caught by the e2e.
 
 ### Speed (layers)
 
-Measured here: the table, with how it was taken, is in `design-system/reviews/explore-layers/README.md`, "Speed". Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. View change and first paint were not touched and not measured.
+Measured here: the table, with how it was taken, is in `design-system/reviews/explore-layers/README.md`, "Speed". Typing with the list open, at the 75th percentile of keydown to the next frame (4x CPU, 20 runs alternating, measured here on a shared machine with load 2.5–4.4): 1440 fine, 32.9 ms before and 33.8 ms after; 400 coarse, 31.9 ms before and 31.5 ms after. The budget is at most 50 ms: the 75th percentile meets it in both builds. Some keys miss it in both builds at the same rate (13 and 10 of 252 at 1440; 5 of 252 and 6 of 266 at 400), so this change does not affect it either way. Round 2, measured again on the final build: p75 28.4 ms before and 28.9 ms after at 1440 (11 judged runs each, because of load); 28.0 ms and 28.3 ms at 400 (19 judged runs each). View change and first paint were not touched and not measured.
 
 ### Known risks (layers)
 

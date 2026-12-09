@@ -28,6 +28,9 @@ const MUTANTS = [
   { name: 'swap-popover-overlay', what: 'layer-popover and layer-overlay swapped in tokens.json (the list and menus over a scrim)', edits: [[TOK, swap('layer-popover', 'layer-overlay')]], only: 'scrim,pairs' },
   { name: 'swap-popover-notice', what: 'layer-popover and layer-notice swapped in tokens.json (a floating notice over the list and menus)', edits: [[TOK, swap('layer-popover', 'layer-notice')]], only: 'notice,monitor,pairs' },
   { name: 'literal-menu', what: 'a literal z-index back on the menu (z-index: 6, as on main)', edits: [[CSS, '.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--layer-popover); }', '.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: 6; }']], only: 'monitor,pairs' },
+  { name: 'coarse-rows-dropped', what: 'the suggestion rows keep the fine row height (32 px) with a coarse pointer', edits: [[E, "    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { lineHeight: 'var(--control-touch)' },\n", '']], only: 'rows' },
+  { name: 'details-over-options', what: "the details placed by CodeMirror's default again: at 400 px over the options below the selected one", edits: [[E, ', positionInfo: placeDetails }', ' }']], only: 'function' },
+  { name: 'list-on-line', what: "the list anchored on the editor's line again, over the well's lower edge and focus ring", edits: [[E, "tv.dom.classList.contains('cm-tooltip-autocomplete')) tv.getCoords", "tv.dom.classList.contains('cm-tooltip-none')) tv.getCoords"]], only: 'metric,bottom' },
   { name: 'literal-editor', what: "a literal z-index in the editor's theme (zIndex: 500)", edits: [[E, "    zIndex: 'var(--layer-popover)',\n", '    zIndex: 500,\n']], only: 'scrim' },
 ]
 

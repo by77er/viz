@@ -8,7 +8,7 @@
 //   VIZ_DIST=<dir> node e2e/layers.cjs           another build, served the same way (the audit of main: design-system/reviews/explore-layers)
 //   VIZ_SHOTS=<dir> node e2e/layers.cjs          also an image of each situation, both themes, 1440 and 400 px (e2e/layers-shots.cjs)
 //   VIZ_JSON=<file> node e2e/layers.cjs          every finding as JSON (what covered or clipped each overlay, and what lay under it)
-//   VIZ_ONLY=metric,label,value,function,lint,table,scrolled,follow,bottom,chart,contained,palette,notice,scrim,progress,monitor,keys,skip,pairs
+//   VIZ_ONLY=metric,label,value,function,rows,lint,table,scrolled,follow,bottom,chart,contained,palette,notice,scrim,progress,monitor,keys,skip,pairs
 //   VIZ_LAYOUTS=desk,phone  VIZ_THEMES=light,dark
 //
 // Situations of the suggestions (each at 1440 px with a fine pointer and at 400 px with a coarse one, in both themes): metric names, label
@@ -204,6 +204,13 @@ async function inContexts(browser, fn) {
         await typeQuery(page, 'http_req')
         await whole(page, { ...c, situation: 'metric' }, 'the suggestions (metric names, a chart below)', LIST)
         await shot(page, c.tag, 'list-metric')
+        // The list opens clear of the well and its focus ring, not over the well's lower edge
+        const clear = await page.evaluate(() => {
+          const l = document.querySelector('.cm-tooltip-autocomplete').getBoundingClientRect(), well = document.querySelector('[data-testid=query-well]'), w = well.getBoundingClientRect(), cs = getComputedStyle(well)
+          const ring = parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset)
+          return { gap: Math.round(l.top - w.bottom), ring, above: document.querySelector('.cm-tooltip-autocomplete').classList.contains('cm-tooltip-above') }
+        })
+        check(`[layer] ${c.tag}: the list opens below the well, clear of its focus ring`, !clear.above && clear.gap > clear.ring, `list top ${clear.gap} px from the well's bottom; ring ${clear.ring} px`)
         // Wherever the list is placed, a screen reader still finds it from the editor: the editor keeps focus, and its aria-controls and
         // aria-activedescendant name the listbox and the selected option by id, also after moving down the list
         await page.keyboard.press('ArrowDown')
@@ -235,7 +242,29 @@ async function inContexts(browser, fn) {
         await settle(page)
         await whole(page, { ...c, situation: 'function' }, 'the suggestions (functions)', LIST)
         await whole(page, { ...c, situation: 'function' }, "the selected function's details", '.cm-completionInfo', 4)
+        // The details cover no option of the list and not the query: beside the list where they fit, under (or over) it where they do not
+        const apart = await page.evaluate(() => {
+          const info = document.querySelector('.cm-completionInfo'), well = document.querySelector('[data-testid=query-well]'), ul = document.querySelector('.cm-tooltip-autocomplete > ul')
+          if (!info || !well || !ul) return { ok: false, why: 'no details, well or list' }
+          const r = info.getBoundingClientRect(), u = ul.getBoundingClientRect(), meets = (a) => a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top
+          const shown = [...ul.querySelectorAll('li')].map((li) => li.getBoundingClientRect()).map((b) => ({ left: b.left, right: b.right, top: Math.max(b.top, u.top), bottom: Math.min(b.bottom, u.bottom) })).filter((b) => b.bottom > b.top) // the part the list shows
+          const over = shown.filter(meets).length
+          return { ok: r.height > 0 && r.top > -1000 && over === 0 && !meets(well.getBoundingClientRect()), why: `${over} of ${shown.length} options under the details; over the query: ${meets(well.getBoundingClientRect())}; ${info.className.replace('cm-tooltip cm-completionInfo ', '')}` }
+        })
+        check(`[layer] ${c.tag}: the details cover no option and not the query`, apart.ok, apart.why)
         await shot(page, c.tag, 'list-function')
+      }
+      // 4b. rows a finger can hit: control-touch with a coarse pointer, the row token with a fine one
+      if (want('rows')) {
+        await openExplore(page)
+        await typeQuery(page, 'http_')
+        const rows = await page.evaluate(() => {
+          const px = (n) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n))
+          const hs = [...document.querySelectorAll('.cm-tooltip-autocomplete li')].map((li) => li.getBoundingClientRect().height)
+          return { coarse: matchMedia('(pointer: coarse)').matches, min: Math.min(...hs), max: Math.max(...hs), n: hs.length, touch: px('--control-touch'), row: px('--row'), list: document.querySelector('.cm-tooltip-autocomplete > ul')?.getBoundingClientRect().height }
+        })
+        const sized = rows.coarse ? rows.min >= rows.touch : rows.min === rows.row && rows.max === rows.row
+        check(`[layer] ${c.tag}: suggestion rows are ${rows.coarse ? 'at least control-touch' : 'the row token'} high`, rows.n > 0 && sized, `${rows.n} rows, ${rows.min}–${rows.max} px; control-touch ${rows.touch}, row ${rows.row}; list ${Math.round(rows.list)} px`)
       }
       // 5. the lint tooltip of a syntax error, under the pointer
       if (want('lint')) {
@@ -312,6 +341,11 @@ async function inContexts(browser, fn) {
         const r = await whole(page, { ...c, situation: 'bottom' }, 'the suggestions (the editor near the bottom of the window)', LIST)
         const above = await page.evaluate(() => document.querySelector('.cm-tooltip-autocomplete')?.classList.contains('cm-tooltip-above') ?? null)
         check(`[layer] ${c.tag}: near the bottom of the window, the list opens above the editor`, above === true, `cm-tooltip-above: ${above}`)
+        const clearAbove = await page.evaluate(() => {
+          const l = document.querySelector('.cm-tooltip-autocomplete').getBoundingClientRect(), well = document.querySelector('[data-testid=query-well]'), cs = getComputedStyle(well)
+          return { gap: Math.round(well.getBoundingClientRect().top - l.bottom), ring: parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset) }
+        })
+        check(`[layer] ${c.tag}: opened above, the list ends clear of the well's focus ring`, clearAbove.gap > clearAbove.ring, `list bottom ${clearAbove.gap} px above the well's top; ring ${clearAbove.ring} px`)
         await shot(page, c.tag, 'list-bottom')
         await page.setViewportSize(LAYOUT[c.layout].viewport)
       }
