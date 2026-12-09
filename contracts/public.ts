@@ -7,8 +7,14 @@
  * then authenticates as always; the tenant is that credential's. Everything else is unchanged:
  * a request with its own Authorization passes through untouched, and an anonymous request to
  * any other path or method gets what it got before (401 from the backend, or the 404).
+ * D93 was not adopted for the public demo; the gateway code stays on its branch.
  *
- * The web app asks `GET /api/v1/public` (no credential) whether the deployment is in this mode,
+ * The frozen demo (D95) answers the same descriptor with `frozenAt`: one Worker, no backend,
+ * serving the app and a read-only API that answers as of one instant. Its metrics are a snapshot
+ * the query engine reads; everything else it answers was recorded from a running stage at that
+ * instant, and a request it holds no answer for is `NOT_RECORDED`.
+ *
+ * The web app asks `GET /api/v1/public` (no credential) whether the deployment is in either mode,
  * and if it is, shows the tenant's data without a sign-in, says so, and offers nothing that writes.
  */
 
@@ -25,7 +31,32 @@ export interface PublicSession {
   expiresAt: string
   /** One sentence for the page to show, e.g. "Public demo · read only · data is synthetic". */
   notice: string
+  /**
+   * Present only on a recording (D95): the instant every answer is as of (ISO 8601, UTC, whole
+   * seconds). The app takes it as "now" everywhere: default ranges end at it, relative times are
+   * measured from it, and nothing refreshes. There is no backend behind a recording, so the app
+   * offers no sign-in.
+   */
+  frozenAt?: string
+  /**
+   * The app path a visitor lands on at `/` (for example `/dashboards?id=shop_overview`), so the
+   * first screen holds data. Absent: the app's own default (Explore).
+   */
+  landing?: string
 }
+
+/**
+ * A recording's answer to a request it holds nothing for (D95): HTTP 404 with the Prometheus
+ * error envelope, `{"status":"error","errorType":"not_recorded","error":"…"}`. Not a fault: the
+ * request is valid, the recording simply did not capture it.
+ */
+export const NOT_RECORDED = 'not_recorded'
+
+/** A recording's answer to anything that would write (D95): HTTP 405 with the envelope and this type. */
+export const READ_ONLY = 'read_only'
+
+/** A recording's answer after it expires (D95): HTTP 410 on every path. */
+export const RECORDING_ENDED = 'recording_ended'
 
 /**
  * The scopes the injected key may hold, and must hold to be useful: reads of metrics, traces and
