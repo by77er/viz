@@ -6,321 +6,401 @@
    "layout": "desktop",
    "run": 0,
    "build": "before",
-   "load": 1.54,
+   "load": 2.96,
    "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0017250316143689983
   },
   {
    "layout": "desktop",
    "run": 0,
    "build": "after",
-   "load": 1.53,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
+   "load": 3.38,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0016096766760973936
   },
   {
    "layout": "desktop",
    "run": 1,
    "build": "before",
-   "load": 1.75,
+   "load": 4.63,
    "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0014697557656035665
   },
   {
    "layout": "desktop",
    "run": 1,
    "build": "after",
-   "load": 2.34,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
+   "load": 3.97,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0013544008273319614
   },
   {
    "layout": "desktop",
    "run": 2,
    "build": "before",
-   "load": 2.55,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
+   "load": 3.92,
+   "list": 0.0017392404312950103,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0017392136059670783
   },
   {
    "layout": "desktop",
    "run": 2,
    "build": "after",
-   "load": 3.53,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
+   "load": 3.44,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0016096766760973933
   },
   {
    "layout": "desktop",
    "run": 3,
+   "build": "before",
+   "load": 3.04,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0014697557656035665
+  },
+  {
+   "layout": "desktop",
+   "run": 3,
+   "build": "after",
+   "load": 2.81,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0013544008273319616
+  },
+  {
+   "layout": "desktop",
+   "run": 4,
+   "build": "before",
+   "load": 3.66,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0017250316143689985
+  },
+  {
+   "layout": "desktop",
+   "run": 4,
+   "build": "after",
+   "load": 3.22,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0016096766760973936
+  },
+  {
+   "layout": "desktop",
+   "run": 5,
+   "build": "before",
+   "load": 3.16,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0014697557656035665
+  },
+  {
+   "layout": "desktop",
+   "run": 5,
+   "build": "after",
+   "load": 4.93,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0016238586676954733
+  },
+  {
+   "layout": "desktop",
+   "run": 6,
+   "build": "before",
+   "load": 5.03,
+   "list": 0.0017388018823945473,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0017250316143689985
+  },
+  {
+   "layout": "desktop",
+   "run": 6,
+   "build": "after",
+   "load": 4.8,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.001368582818930041
+  },
+  {
+   "layout": "desktop",
+   "run": 7,
+   "build": "before",
+   "load": 4.57,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0014697557656035665
+  },
+  {
+   "layout": "desktop",
+   "run": 7,
+   "build": "after",
+   "load": 4.16,
+   "list": 0,
+   "monitor": 0.005408853028013546,
+   "dashboards": 0,
+   "dashboard": 0.0016238586676954733
+  },
+  {
+   "layout": "desktop",
+   "run": 8,
+   "build": "before",
+   "load": 4.13,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005477800215942215,
+   "dashboards": 0,
+   "dashboard": 0.0017250316143689983
+  },
+  {
+   "layout": "desktop",
+   "run": 8,
+   "build": "after",
+   "load": 3.6,
+   "list": 0,
+   "monitor": 0.005477800215942215,
+   "dashboards": 0,
+   "dashboard": 0.0013544008273319614
+  },
+  {
+   "layout": "desktop",
+   "run": 9,
+   "build": "before",
+   "load": 3.32,
+   "list": 0.0016954732510288065,
+   "monitor": 0.005477800215942215,
+   "dashboards": 0,
+   "dashboard": 0.0014697557656035663
+  },
+  {
+   "layout": "desktop",
+   "run": 9,
+   "build": "after",
+   "load": 3.11,
+   "list": 0,
+   "monitor": 0.005477800215942215,
+   "dashboards": 0,
+   "dashboard": 0.0016096766760973933
+  },
+  {
+   "layout": "phone",
+   "run": 0,
+   "build": "before",
+   "load": 2.94,
+   "list": 0.0069671484375,
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
+  },
+  {
+   "layout": "phone",
+   "run": 0,
+   "build": "after",
+   "load": 2.73,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
+  },
+  {
+   "layout": "phone",
+   "run": 1,
+   "build": "before",
+   "load": 2.86,
+   "list": 0.006765,
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
+  },
+  {
+   "layout": "phone",
+   "run": 1,
+   "build": "after",
+   "load": 4.03,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
+  },
+  {
+   "layout": "phone",
+   "run": 2,
+   "build": "before",
+   "load": 3.96,
+   "list": 0.006765,
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
+  },
+  {
+   "layout": "phone",
+   "run": 2,
+   "build": "after",
+   "load": 3.6,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
+  },
+  {
+   "layout": "phone",
+   "run": 3,
+   "build": "before",
+   "load": 3.46,
+   "list": 0.006765,
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
+  },
+  {
+   "layout": "phone",
+   "run": 3,
+   "build": "after",
+   "load": 3.14,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
+  },
+  {
+   "layout": "phone",
+   "run": 4,
    "build": "before",
    "load": 3.52,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 3,
-   "build": "after",
-   "load": 3.66,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 4,
-   "build": "before",
-   "load": 4.49,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 4,
-   "build": "after",
-   "load": 4.89,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 5,
-   "build": "before",
-   "load": 4.6,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 5,
-   "build": "after",
-   "load": 4.39,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 6,
-   "build": "before",
-   "load": 4.5,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 6,
-   "build": "after",
-   "load": 4.27,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 7,
-   "build": "before",
-   "load": 4.09,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 7,
-   "build": "after",
-   "load": 3.77,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 8,
-   "build": "before",
-   "load": 3.42,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 8,
-   "build": "after",
-   "load": 3.36,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 9,
-   "build": "before",
-   "load": 3.17,
-   "list": 0.0016954732510288065,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "desktop",
-   "run": 9,
-   "build": "after",
-   "load": 2.84,
-   "list": 0.0018408779149519888,
-   "monitor": 0.005408853028013546
-  },
-  {
-   "layout": "phone",
-   "run": 0,
-   "build": "before",
-   "load": 2.48,
    "list": 0.006765,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 0,
-   "build": "after",
-   "load": 2.36,
-   "list": 0.0075171249999999995,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 1,
-   "build": "before",
-   "load": 2.39,
-   "list": 0.006765,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 1,
-   "build": "after",
-   "load": 2.1,
-   "list": 0.0075171249999999995,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 2,
-   "build": "before",
-   "load": 1.93,
-   "list": 0.006765,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 2,
-   "build": "after",
-   "load": 1.87,
-   "list": 0.007716847656249999,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 3,
-   "build": "before",
-   "load": 1.74,
-   "list": 0.006765,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 3,
-   "build": "after",
-   "load": 1.68,
-   "list": 0.0075171249999999995,
-   "monitor": 0
-  },
-  {
-   "layout": "phone",
-   "run": 4,
-   "build": "before",
-   "load": 1.65,
-   "list": 0.006765,
-   "monitor": 0
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 4,
    "build": "after",
-   "load": 1.47,
-   "list": 0.0075171249999999995,
-   "monitor": 0
+   "load": 3.76,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   },
   {
    "layout": "phone",
    "run": 5,
    "build": "before",
-   "load": 1.51,
+   "load": 4.42,
    "list": 0.006765,
-   "monitor": 0
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 5,
    "build": "after",
-   "load": 1.36,
-   "list": 0.0075171249999999995,
-   "monitor": 0
+   "load": 5.21,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   },
   {
    "layout": "phone",
    "run": 6,
    "build": "before",
-   "load": 1.31,
-   "list": 0.00696472265625,
-   "monitor": 0
+   "load": 6.21,
+   "list": 0.006765,
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 6,
    "build": "after",
-   "load": 1.26,
-   "list": 0.0075171249999999995,
-   "monitor": 0
+   "load": 6.44,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   },
   {
    "layout": "phone",
    "run": 7,
    "build": "before",
-   "load": 1.16,
+   "load": 5.83,
    "list": 0.006765,
-   "monitor": 0
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 7,
    "build": "after",
-   "load": 1.13,
-   "list": 0.0075171249999999995,
-   "monitor": 0
+   "load": 7.72,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   },
   {
    "layout": "phone",
    "run": 8,
    "build": "before",
-   "load": 1.19,
+   "load": 7.43,
    "list": 0.006765,
-   "monitor": 0
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 8,
    "build": "after",
-   "load": 1.1,
-   "list": 0.0075171249999999995,
-   "monitor": 0
+   "load": 6.84,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   },
   {
    "layout": "phone",
    "run": 9,
    "build": "before",
-   "load": 1.24,
+   "load": 6.86,
    "list": 0.006765,
-   "monitor": 0
+   "monitor": 0,
+   "dashboards": 0.010626,
+   "dashboard": 0.0020700000000000002
   },
   {
    "layout": "phone",
    "run": 9,
    "build": "after",
-   "load": 1.2,
-   "list": 0.007716847656249999,
-   "monitor": 0
+   "load": 7.44,
+   "list": 0,
+   "monitor": 0,
+   "dashboards": 0,
+   "dashboard": 0.0008409375000000001
   }
  ],
  "summary": [
@@ -331,18 +411,18 @@
    "p75": 0.0017,
    "median": 0.0017,
    "worst": 0.0017,
-   "loadMedian": 3.42,
-   "loadMax": 4.6
+   "loadMedian": 3.66,
+   "loadMax": 5.03
   },
   {
    "layout": "desktop",
    "what": "list",
    "build": "after",
-   "p75": 0.0018,
-   "median": 0.0018,
-   "worst": 0.0018,
-   "loadMedian": 3.53,
-   "loadMax": 4.89
+   "p75": 0,
+   "median": 0,
+   "worst": 0,
+   "loadMedian": 3.44,
+   "loadMax": 4.93
   },
   {
    "layout": "desktop",
@@ -350,9 +430,9 @@
    "build": "before",
    "p75": 0.0054,
    "median": 0.0054,
-   "worst": 0.0054,
-   "loadMedian": 3.42,
-   "loadMax": 4.6
+   "worst": 0.0055,
+   "loadMedian": 3.66,
+   "loadMax": 5.03
   },
   {
    "layout": "desktop",
@@ -360,9 +440,49 @@
    "build": "after",
    "p75": 0.0054,
    "median": 0.0054,
-   "worst": 0.0054,
-   "loadMedian": 3.53,
-   "loadMax": 4.89
+   "worst": 0.0055,
+   "loadMedian": 3.44,
+   "loadMax": 4.93
+  },
+  {
+   "layout": "desktop",
+   "what": "dashboards",
+   "build": "before",
+   "p75": 0,
+   "median": 0,
+   "worst": 0,
+   "loadMedian": 3.66,
+   "loadMax": 5.03
+  },
+  {
+   "layout": "desktop",
+   "what": "dashboards",
+   "build": "after",
+   "p75": 0,
+   "median": 0,
+   "worst": 0,
+   "loadMedian": 3.44,
+   "loadMax": 4.93
+  },
+  {
+   "layout": "desktop",
+   "what": "dashboard",
+   "build": "before",
+   "p75": 0.0017,
+   "median": 0.0015,
+   "worst": 0.0017,
+   "loadMedian": 3.66,
+   "loadMax": 5.03
+  },
+  {
+   "layout": "desktop",
+   "what": "dashboard",
+   "build": "after",
+   "p75": 0.0016,
+   "median": 0.0016,
+   "worst": 0.0016,
+   "loadMedian": 3.44,
+   "loadMax": 4.93
   },
   {
    "layout": "phone",
@@ -371,18 +491,18 @@
    "p75": 0.0068,
    "median": 0.0068,
    "worst": 0.007,
-   "loadMedian": 1.51,
-   "loadMax": 2.48
+   "loadMedian": 3.96,
+   "loadMax": 7.43
   },
   {
    "layout": "phone",
    "what": "list",
    "build": "after",
-   "p75": 0.0075,
-   "median": 0.0075,
-   "worst": 0.0077,
-   "loadMedian": 1.36,
-   "loadMax": 2.36
+   "p75": 0,
+   "median": 0,
+   "worst": 0,
+   "loadMedian": 4.03,
+   "loadMax": 7.72
   },
   {
    "layout": "phone",
@@ -391,8 +511,8 @@
    "p75": 0,
    "median": 0,
    "worst": 0,
-   "loadMedian": 1.51,
-   "loadMax": 2.48
+   "loadMedian": 3.96,
+   "loadMax": 7.43
   },
   {
    "layout": "phone",
@@ -401,8 +521,48 @@
    "p75": 0,
    "median": 0,
    "worst": 0,
-   "loadMedian": 1.36,
-   "loadMax": 2.36
+   "loadMedian": 4.03,
+   "loadMax": 7.72
+  },
+  {
+   "layout": "phone",
+   "what": "dashboards",
+   "build": "before",
+   "p75": 0.0106,
+   "median": 0.0106,
+   "worst": 0.0106,
+   "loadMedian": 3.96,
+   "loadMax": 7.43
+  },
+  {
+   "layout": "phone",
+   "what": "dashboards",
+   "build": "after",
+   "p75": 0,
+   "median": 0,
+   "worst": 0,
+   "loadMedian": 4.03,
+   "loadMax": 7.72
+  },
+  {
+   "layout": "phone",
+   "what": "dashboard",
+   "build": "before",
+   "p75": 0.0021,
+   "median": 0.0021,
+   "worst": 0.0021,
+   "loadMedian": 3.96,
+   "loadMax": 7.43
+  },
+  {
+   "layout": "phone",
+   "what": "dashboard",
+   "build": "after",
+   "p75": 0.0008,
+   "median": 0.0008,
+   "worst": 0.0008,
+   "loadMedian": 4.03,
+   "loadMax": 7.72
   }
  ]
 }

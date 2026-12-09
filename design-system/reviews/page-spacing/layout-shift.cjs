@@ -1,23 +1,27 @@
-/* Layout shift of the two loads this change moves (the Monitors list, a monitor opened by its address), before and after, alternating run
- * by run, desktop (1440 x 900, mouse) and phone (400 x 800, touch), CPU 4x, every layout-shift entry counted.
+/* Layout shift of the loads this change moves (the Monitors and Dashboards lists, a monitor and a dashboard opened by address; the second
+ * pair added for the review, m1/m2), before and after, alternating run by run, each answer held 600 ms (past the 400 ms after which the
+ * waiting line shows), desktop (1440 x 900, mouse) and phone (400 x 800, touch), CPU 4x, every layout-shift entry counted.
  *   node design-system/reviews/page-spacing/layout-shift.cjs <before app> <after app> <runs> <out.json> */
 const os = require('node:os')
 const fs = require('node:fs')
 const lib = require(require('node:path').resolve(__dirname, '../../../app/e2e/lib.cjs'))
 const [beforeDir, afterDir, runsArg, out] = process.argv.slice(2)
 const RUNS = Number(runsArg || 10)
-const PORT = 19010
+const PORT = Number(process.env.VIZ_SHIFT_PORT || 19010)
 const MOCK = `http://127.0.0.1:${PORT + 2}`
 const hook = (q) => fetch(`${MOCK}/__mock/monitors?${q}`)
 
-async function one(browser, origin, layout, address, ready, delayGet) {
+const held = (ms) => async (r) => { await new Promise((ok) => setTimeout(ok, ms)); await r.continue().catch(() => {}) }
+
+async function one(browser, origin, layout, address, ready, delayGet, route) {
   const ctx = await browser.newContext(layout === 'phone' ? { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } })
   await ctx.addInitScript(() => { window.__s = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__s.push({ v: e.value, input: e.hadRecentInput }) }).observe({ type: 'layout-shift', buffered: true }) })
   const page = await ctx.newPage()
   const cdp = await ctx.newCDPSession(page)
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
   await hook('reset=1')
-  if (delayGet) await hook('delay=600&route=get&count=1')
+  if (route) await page.route(route, held(600))
+  else if (delayGet) await hook('delay=600&route=get&count=1')
   else await hook('delay=600&route=list&count=1')
   await page.goto(origin + address)
   await page.waitForSelector(ready, { timeout: 20000 })
@@ -38,7 +42,9 @@ async function main() {
       const load = os.loadavg()[0]
       const list = await one(browser, origin, layout, '/monitors', '[data-testid=monitor-row]', false)
       const mon = await one(browser, origin, layout, `/monitors?id=${monitor}`, '[data-testid=monitor-title]', true)
-      rows.push({ layout, run: i, build, load, list: list.all, monitor: mon.all })
+      const dlist = await one(browser, origin, layout, '/dashboards', '[data-testid=dashboard-row]', false, (u) => u.pathname === '/api/v1/control/dashboards')
+      const dash = await one(browser, origin, layout, '/dashboards?id=services_overview', '[data-testid=dashboard-title]', false, '**/api/v1/control/dashboards/services_overview*')
+      rows.push({ layout, run: i, build, load, list: list.all, monitor: mon.all, dashboards: dlist.all, dashboard: dash.all })
     }
     await hook('reset=1')
   } finally {
@@ -47,7 +53,7 @@ async function main() {
   }
   const q = (xs, p) => { const a = [...xs].sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.ceil(p * a.length) - 1)] }
   const summary = []
-  for (const layout of ['desktop', 'phone']) for (const what of ['list', 'monitor']) for (const build of ['before', 'after']) {
+  for (const layout of ['desktop', 'phone']) for (const what of ['list', 'monitor', 'dashboards', 'dashboard']) for (const build of ['before', 'after']) {
     const xs = rows.filter((r) => r.layout === layout && r.build === build).map((r) => r[what])
     const loads = rows.filter((r) => r.layout === layout && r.build === build).map((r) => r.load)
     summary.push({ layout, what, build, p75: +q(xs, 0.75).toFixed(4), median: +q(xs, 0.5).toFixed(4), worst: +Math.max(...xs).toFixed(4), loadMedian: +q(loads, 0.5).toFixed(2), loadMax: +Math.max(...loads).toFixed(2) })
