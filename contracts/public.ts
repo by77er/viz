@@ -39,6 +39,12 @@ export interface PublicSession {
    */
   frozenAt?: string
   /**
+   * Present only on a recording (D97): the earliest instant its metrics hold (ISO 8601, UTC, whole
+   * seconds); they run from here to `frozenAt`. A range that starts before it is empty there, and
+   * the app says so rather than letting the gap read as missing data or a wrong query.
+   */
+  heldFrom?: string
+  /**
    * The app path a visitor lands on at `/` (for example `/dashboards?id=shop_overview`), so the
    * first screen holds data. Absent: the app's own default (Explore).
    */
