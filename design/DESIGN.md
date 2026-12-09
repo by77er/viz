@@ -996,8 +996,9 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   `viz-demo-frozen`, with no binding to any viz component, store or secret: it serves the app and
   answers as of one instant, metrics through the query engine over a snapshot bundled into it, and
   everything else as recorded from a running stage at that instant. `GET /api/v1/public` carries the
-  instant (`frozenAt`) and the app takes it as now. What it holds no answer for is `not_recorded`
-  (404), a write `read_only` (405), and after its expiry every path is 410.
+  instant (`frozenAt`) and where its metrics begin (`heldFrom`); the app takes the instant as now
+  and keeps ranges inside the two. What it holds no answer for is `not_recorded` (404), a write
+  `read_only` (405), and after its expiry every path is 410 (the API's as JSON, the rest as a page).
 - **Quotas:** enforced in the shard, per tenant; rejection reasons are visible. Byte budgets
   are exact. The active-series limit is not (D21): each shard enforces an even share of the
   tenant's limit, counting exactly up to 4,096 series per half-hour bucket and with a

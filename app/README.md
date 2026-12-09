@@ -4865,7 +4865,8 @@ what the ruler would send now, which is the row's claim.
 
 The public demo is a recording of one instant (`demo/frozen/`, D97). The app learns it from the
 deployment's descriptor, `GET /api/v1/public` (`contracts/public.ts`): a recording carries
-`frozenAt` (and `landing`). Public read mode (D93) was not adopted; its app changes stay, and a
+`frozenAt` (and `heldFrom`, `landing`). Design review 2 (`../design-system/reviews/public-demo-frozen/`)
+changed what is marked "(review 2)" below. Public read mode (D93) was not adopted; its app changes stay, and a
 descriptor without `frozenAt` is still read as before.
 
 ### What exists
@@ -4878,10 +4879,15 @@ descriptor without `frozenAt` is still read as before.
 - **No sign-in** (`src/shell/session.tsx`). On a recording every tab is in as the recording's
   tenant with read scopes (`RECORDING_SCOPES`), and holds no key: one the tab held is forgotten
   (`sessionStorage` cleared). There is no sign-in or sign-out anywhere (commands, Settings, Help).
-- **What it says.** The notice reads "A recording of the demo shop as of 9 Dec 20:28 UTC." in the
-  app's date style and the reader's zone (`noticeText`), with no mark (review n1). Settings' Access
-  section has the tenant, "Key: none (a recording, read-only)", the scopes, Recorded and Shown
-  until. Help has a section "This demo" in place of the keys section, and no key, ack or Sign out
+- **The descriptor is asked first, then whoami, and a recording is never asked whoami**
+  (`firstQuestions`, review 2 m4: it was a 404 in the console on every load). On a live deployment
+  this puts one round trip of a small answer (the descriptor, or its 404) before whoami, where the
+  two used to go together.
+- **What it says.** The notice reads "A recording of the synthetic demo shop as of 9 Dec 20:28 UTC."
+  in the app's date style and the reader's zone (`noticeText`), with no mark, and the time and zone
+  joined by a no-break space so "UTC." never wraps alone (review 2 n1, n2). Settings' Access section
+  has the tenant, "Key: none (a recording, read-only)", Recorded and Shown until, and no Scopes
+  (review 2 n3). Help has a section "This demo" in place of the keys section, and no key, ack or Sign out
   wording (review M3). The nav's tenant says "A recording of the tenant demo".
 - **Where it lands** (review M5): `/` goes to the descriptor's `landing` (Shop overview), which
   must be a path of this app (`/x`, never `//host` or a URL).
@@ -4891,22 +4897,42 @@ descriptor without `frozenAt` is still read as before.
   width, so nothing moves.
 - **Time ranges end at the instant.** Show later stops at it and is disabled when the range
   already ends there (`shiftedRange`); a To typed after it is refused with "This recording ends
-  at 9 Dec 20:28. Set To at or before it, or "now"." (`afterRecording`).
+  at 9 Dec 20:28. Set To at or before it, or "now"." (`afterRecording`). A range's reading says
+  "(the recording's end)" in place of "(now)" (review 2 m1).
+- **And start no earlier than the recording** (review 2 M2). The clock holds `heldFrom`
+  (`recordingStart()`), taken only when it is before the instant. No preset is longer than the
+  recording (`presetsFor`, in the palette too); Show earlier stops at the start and is disabled
+  there; a range that reaches before it says "The recording holds 8 Dec 20:28 to 9 Dec 20:28;
+  earlier is empty." under the range, and one wholly before it says "This range is before the
+  recording, which starts 8 Dec 20:28." in Explore's empty state (in place of "Check the metric
+  name…") and in a panel's (`beforeRecording`). Help says where the metrics begin.
+- **Nothing reads as live** (review 2 m1). A monitor's age reads "Evaluated 51 s before the
+  recording" (or "at the recording's instant") and does not tick (`agoWords`).
 - **Its refusals read as what they are** (`src/api/errors.ts`, kind `recording`): `not_recorded`
   (404), `read_only` (405) and `recording_ended` (410) are never retried, never "report it", and
-  offer no "Ask again"; the line under them says what the recording holds. Control's and the
+  offer no "Ask again". Where a page or a panel would show an error they are an empty state
+  (`src/shell/RecordingRefusal.tsx`, review 2 M1, m2): no mark, "Not in this recording", one
+  sentence in the reader's terms ("This demo recorded five monitors; this link names another.",
+  "This recording has three dashboards; this link names another.", the count read from the
+  recorded list), and a way back ("See every monitor", "See every dashboard"). The API's path,
+  type and status are not shown.
+- **A rate limit is said once** (`src/dashboards/store.ts`, review 2 m3). When panels are refused
+  with 429, the dashboard's facts line says the API's sentence and "The 9 panels it refused are
+  asked again in 57 s.", counting down to `Retry-After` (60 s without one); at that time each is
+  asked again, once. Each refused panel says only "Waiting to ask again", with no mark. In Explore,
+  a 429 says "Run the query again in 1 min." in place of "The API was busy". Control's and the
   ruler's clients now read the Prometheus error envelope these come in (`envelopeError`), which
   they did not before (they showed "HTTP 404").
 
 ### Not implemented (recording)
 
 - No page for traces or logs: the recording's trace and log answers are for the API only.
-- The pages do not say which time ranges hold data: the snapshot covers the 24 hours before the
-  instant, and a range before that is drawn empty, as a live tenant with no older data would be.
-- A key the tab already held is still sent on that tab's first load, with the two requests that
-  start at the same time as the descriptor's read (`whoami` and `buildinfo`; measured on
-  Cloudflare with a dummy key: two requests, then none after the key was forgotten). That keeps
-  the first paint as fast as before. The frozen Worker ignores the header and logs nothing
+- A link may still ask for a range longer than the recording (`from=now-7d`): it is drawn with the
+  day the recording holds, and the note says so; the preset is only not offered.
+- A key the tab already held is still sent on that tab's first load by the requests that start
+  before the descriptor's answer (round 1, measured on Cloudflare with a dummy key: `whoami` and
+  `buildinfo`, then none after the key was forgotten). `whoami` is no longer asked on a recording;
+  this was not measured again in round 2. That keeps the first paint as fast as before. The frozen Worker ignores the header and logs nothing
   (observability is off); a tab on the demo's address holds a key only if it signed in to the
   earlier live stage in the same tab session.
 
@@ -4917,16 +4943,21 @@ suites under the machine lock:
 
 | What | Result |
 |---|---|
-| `npx tsc --noEmit` | exit 0 |
-| `npm test` | 35 files, 309 tests (new: `src/shell/recording.test.ts`, the recording cases in `src/api/public.test.ts`) |
-| `node ../design-system/tools/check.mjs` on the changed files | 0 literal values in 23 files; 759 of 759 contrast and structure checks |
-| `node e2e/dashboards.cjs`, `node e2e/monitors.cjs` (against the mock, one at a time) | 129 of 129 and 88 of 88 checks pass. The `[key]` checks exempt `GET /api/v1/public`, which every load now asks first, and assert that it carries no key. The first run, before that change, failed only those checks |
+| `npx tsc --noEmit` | exit 0 (round 1 and after review 2) |
+| `npm test` | round 1: 35 files, 309 tests (new: `src/shell/recording.test.ts`, the recording cases in `src/api/public.test.ts`). After review 2 (2026-12-09 23:00 UTC): 35 files, **315 tests** pass; then one assertion was added to `recording.test.ts` (Show earlier held at the start, for the surviving mutant below) and that file was rerun: 10 of 10 |
+| `node ../design-system/tools/check.mjs` on the changed files | round 1: 0 literal values in 23 files. After review 2: 0 literal values in 22 files (the app's and the frozen Worker's changed sources); 759 of 759 contrast and structure checks |
+| `node e2e/dashboards.cjs`, `node e2e/monitors.cjs` (against the mock, one at a time) | round 1: 129 of 129 and 88 of 88. The `[key]` checks exempt `GET /api/v1/public`, which every load now asks first, and assert that it carries no key. After review 2 (23:00 UTC): dashboards **129 of 129**; monitors **84 of 88**. The four failures are the e2e's own clock: run at 23:02 UTC, a one-hour silence ends after midnight, so the app writes "10 Dec 00:02" where the checks expect a bare "HH:MM". The round-1 build (1aff813) run at 23:03 fails the same four. Rerun at 23:22 UTC with the process in `TZ=America/Los_Angeles` (15:22 there, so nothing crosses midnight): **88 of 88** |
 | the app against the frozen Worker (`wrangler dev --local`) | every page in both themes at 1440 and 400 px (`../design-system/reviews/public-demo-frozen/`) |
 
 ### Mutants (recording)
 
 `scripts/recording-mutants.mjs` applied each to a copy of `app/` outside the
-work tree, running the whole unit suite with a fresh module cache each, under the machine lock: **13 of 13 killed**.
+work tree, running the whole unit suite with a fresh module cache each, under the machine lock. Round 1:
+**13 of 13 killed**. After review 2 (2026-12-09 23:11 UTC), with 19 more: **31 of 32 killed**. The survivor
+was "range: Show earlier is not held at the start": the test's only case stepped back exactly to the
+start, so holding there and not holding gave the same range. A case where a step would cross the start
+was added, and the mutant rerun alone (`recording-mutants.mjs <copy> "Show earlier is not held"`) was
+killed: **32 of 32**.
 
 | Mutant | Caught by (one of) |
 |---|---|
@@ -4943,7 +4974,27 @@ work tree, running the whole unit suite with a fresh module cache each, under th
 | range: Show later is not held at the instant | `shell/recording.test.ts`: ends every time range at the recording's instant |
 | range: a To after the instant is taken | `shell/recording.test.ts`: ends every time range at the recording's instant |
 | monitor text: "Not acknowledged" on a demo | `monitors/model.test.ts`: the history is newest first, in sentences with who did what; the text form carries the head's facts |
+| notice: the zone may wrap away from its time (n1) | `shell/recording.test.ts`: says what it is and as of when, in the app's date style and the reader's zone |
+| refusal: it carries the critical mark (M1) | `shell/recording.test.ts`: reads its refusals as what they are: not a fault, and never asked again |
+| refusal: it shows the API's path and type (M1) | the same |
+| refusal: an unknown dashboard guesses deletion (m2) | the same |
+| refusal: the count is left out (M1) | the same |
+| presets: 7 d offered on a recording (M2) | `shell/recording.test.ts`: holds a range to what it recorded: presets, Show earlier, and the words for a range before it (review 2 M2) |
+| range: Show earlier moves past the recording's start (M2) | the same |
+| range: Show earlier is not held at the start (M2) | the same, after a case was added (it survived the first run) |
+| range: a range before the recording is not said (M2) | the same |
+| range: a range wholly before reads as partial (M2) | the same |
+| clock: a start after the instant is taken (M2) | `shell/recording.test.ts`: stands the clock at the recording's instant, and only then |
+| descriptor: a heldFrom after the instant is taken (M2) | `api/public.test.ts`: takes where a recording's metrics begin, only before its instant and only on a recording (review 2 M2) |
+| range text: "(now)" on a recording (m1) | `shell/recording.test.ts`: reads nothing as live: "now" is the recording's end, and ages count back from it (review 2 m1) |
+| age: monitors "evaluated … ago" on a recording (m1) | the same |
+| session: whoami asked of a recording (m4) | `shell/recording.test.ts`: asks no whoami of a recording: the descriptor first, then whoami only elsewhere (review 2 m4) |
+| limit: refused panels are never asked again (m3) | `dashboards/store.test.ts`: a 429 is said once for the page, and every panel it refused is asked again once, when Retry-After is up (review 2 m3) |
+| limit: asked again before Retry-After (m3) | the same |
+| limit: not said once for the page (m3) | the same |
+| limit: Explore calls a limit "busy" (m3) | `shell/recording.test.ts`: gives a limit its own wait, not "busy" (review 2 m3) |
 
 Not covered by a unit test, and checked in the browser instead (the frozen Worker's tour, demo/README.md):
 the session forgetting a held key, the hidden acknowledge column and action row, the missing Refresh and
-"Ask again", and the landing redirect.
+"Ask again", the landing redirect, the hidden Scopes row, the dashboard's countdown and the refusals'
+links back.

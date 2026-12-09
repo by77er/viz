@@ -7,7 +7,7 @@ an incident on a schedule.
 **The public demo is a recording** (D97): `viz-demo-frozen`, one Worker that serves the web app and a
 read-only API answering as of one instant, T = 2026-12-09T20:28:00Z, eight minutes into a payments
 incident with three monitors firing. It is at `https://demo.viz.bitcru.sh` (D94) until
-2026-12-16T00:00:00Z, and answers 410 after. It was recorded from the live `demo` stage, which ran
+2026-12-16T00:00:00Z, and answers 410 after (a page that says the demo has ended). It was recorded from the live `demo` stage, which ran
 from 18:40 UTC to 21:33 UTC on 2026-12-09, was public read-only for part of that time (D93, not
 adopted), and was then deleted (the second half of this file).
 
@@ -17,34 +17,37 @@ Everything here is viz's own code (Apache-2.0). No third-party code, data or tes
 
 ### How to read it
 
-Open the address: the app lands on **Shop overview** with the notice "A recording of the demo shop
-as of 9 Dec 20:28 UTC." (in the reader's zone). Every page answers as of T: a range that ends "now"
-ends at 20:28, Show later stops there, and nothing refreshes. **Explore** runs any PromQL over the
-24 hours before T with the real query engine. **Monitors** shows the five monitors as the ruler had
+Open the address: the app lands on **Shop overview** with the notice "A recording of the synthetic
+demo shop as of 9 Dec 20:28 UTC." (in the reader's zone). Every page answers as of T: a range that
+ends "now" ends at 20:28, Show later stops there, and nothing refreshes. **Explore** runs any PromQL
+over the 24 hours before T with the real query engine; no preset is longer, Show earlier stops at
+the start, and a range that reaches before it says so. **Monitors** shows the five monitors as the ruler had
 them at T: Payments p99, Order queue and Checkout error ratio firing; the storefront anomaly and the
 Postgres pool "not evaluated yet" (the ruler issue under Known risks, recorded as it was). There is no
 sign-in and nothing can be changed. A request the recording holds no answer for says so: "Not in this
-recording" (404 `not_recorded`), never a fault.
+recording" (404 `not_recorded`), as an empty state with a way back, never a fault.
 
 ### What is implemented
 
 | File | What it does |
 |---|---|
-| `frozen/src/worker.ts` | The Worker. Serves the app's build by `app/serve.json`'s rules (documents, hashed assets, files; spike S14's pattern) with `X-Robots-Tag: noindex`; sends `/api/*` and `/loki/*` to `api.ts`; limits the engine routes to 120 a minute per client address (a Rate Limiting binding); refuses to start if `FROZEN_AT` is not the recording's and the snapshot's instant, or `EXPIRES_AT` is not a time; 410 on every path from `EXPIRES_AT`. |
-| `frozen/src/api.ts` | The API as of T. `query`, `query_range`, `labels`, `series` and `label/<name>/values` go to the query engine (`engine/wasm-query`, the module viz-query runs) over the snapshot, with viz-query's own parameter parsing (`query/src/params.ts`) and limits; an instant query without `time` is evaluated at T. `/api/v1/public` is the descriptor (`contracts/public.ts`: `readOnly`, `frozenAt`, `landing`, `expiresAt`, `notice`). Dashboards and rules are filtered as control and the ruler filter them (`q`, `tag`, `owner`; `type`, `rule_group[]`, `rule_name[]`). Every other read is answered from the recording by its canonical request (parameters sorted by name), or `not_recorded`; any write is `read_only` (405). |
+| `frozen/src/worker.ts` | The Worker. Serves the app's build by `app/serve.json`'s rules (documents, hashed assets, files; spike S14's pattern) with `X-Robots-Tag: noindex`; sends `/api/*` and `/loki/*` to `api.ts`; limits the engine routes to 120 a minute per client address (a Rate Limiting binding); refuses to start if `FROZEN_AT` is not the recording's and the snapshot's instant, or `EXPIRES_AT` is not a time; 410 on every path from `EXPIRES_AT`: the API's as JSON, every other path as the ended page, whose font it serves only then. |
+| `frozen/src/ended.ts` | The ended page (design review 2, B1): a minimal HTML document with a viewport meta, the system's sans at body size, and the ground and ink colours of both themes, its CSS generated from `design-system/project/tokens.json` when the Worker is built. |
+| `frozen/src/api.ts` | The API as of T. `query`, `query_range`, `labels`, `series` and `label/<name>/values` go to the query engine (`engine/wasm-query`, the module viz-query runs) over the snapshot, with viz-query's own parameter parsing (`query/src/params.ts`) and limits; an instant query without `time` is evaluated at T. `/api/v1/public` is the descriptor (`contracts/public.ts`: `readOnly`, `frozenAt`, `heldFrom` (where the snapshot begins), `landing`, `expiresAt`, `notice`). Dashboards and rules are filtered as control and the ruler filter them (`q`, `tag`, `owner`; `type`, `rule_group[]`, `rule_name[]`). Every other read is answered from the recording by its canonical request (parameters sorted by name), or `not_recorded`; any write is `read_only` (405). |
 | `frozen/scripts/snapshot.ts` | The snapshot: the 24 hours of the shop's 347 series up to T, made by `src/metrics.ts` with the feeder's seed and put through the path the stage's data took (Remote Write body → edge's `decodeRemoteWrite` and `Collector` → VZB1 batches → the storage engine's `encodeSegment`) into `metric_series` and `metric_samples` Parquet per UTC day, with `manifest.json` and the `files.ts` that imports them. |
-| `frozen/scripts/frozen.mjs` | The operator script: `snapshot`, `recording` (assembles `recording/recording.json` from what was read off the stage; refuses a key-shaped string or a non-200 answer; names the seed key "demo seed" in monitor history, as control names it on dashboards), `assets`, `config --rate-id <n> [--domain]`, `rate-id`, `verify <url>` (22 checks with no key) and `destroy`. |
+| `frozen/scripts/frozen.mjs` | The operator script: `snapshot`, `recording` (assembles `recording/recording.json` from what was read off the stage; refuses a key-shaped string or a non-200 answer; names the seed key "demo seed" in monitor history, as control names it on dashboards), `assets` (the app's build and the ended page's font), `config --rate-id <n> [--domain]`, `rate-id`, `verify <url>` (24 checks with no key) and `destroy`. |
 | `frozen/scripts/mutants.mjs` | Breaks the Worker's properties one at a time on a copy outside the work tree. |
 | `frozen/recording/recording.json` | 38 answers read off the stage at T with its read-only key: the monitors (three lists, five monitors), rules, alerts, the three dashboards and their list, build information, Tempo searches over the hour before T and the 13 traces they list, Tempo tag names, and Loki labels, values and three queries. |
 | `frozen/recording/live-queries.json` | 13 metric reads answered by the live stage after T (range and instant queries, label names and values, over windows the stage held), which the tests hold the snapshot's answers to, byte for byte. |
-| `frozen/test/frozen.test.ts` | 19 tests in the Workers runtime (`@cloudflare/vitest-plugin`) against the real snapshot. |
+| `frozen/test/frozen.test.ts` | 20 tests in the Workers runtime (`@cloudflare/vitest-plugin`) against the real snapshot. |
 
 ### What is not implemented
 
 - **Traces and logs answer only the requests recorded.** The app has no page for them; any other
   Tempo or Loki read is `not_recorded`.
-- **24 hours of metrics.** A range before 2026-12-08T20:28Z is drawn empty (the 7 d preset shows one
-  day of data).
+- **24 hours of metrics.** A range before 2026-12-08T20:28Z is drawn empty. The app says so (the
+  descriptor's `heldFrom`) and offers no preset longer than the recording, but a link may still
+  ask for one (`from=now-7d`): it is drawn with one day of data and the note.
 - **The monitors are as recorded**, including two in "not evaluated yet" (Known risks); their
   charts are drawn by the engine from the snapshot and agree with the recorded states.
 - **No new recording without a stage.** Recording again needs a running stage of the release and its
@@ -56,13 +59,20 @@ Created on the account, measured on Cloudflare (the deploy's output and the API)
 
 | Kind | Name |
 |---|---|
-| Worker | `viz-demo-frozen` (static assets: the app's 11 files; deployed 20:57 UTC on workers.dev only, then 21:00 UTC with the domain) |
+| Worker | `viz-demo-frozen` (static assets: the app's 11 files and the ended page's font; deployed 20:57 UTC on workers.dev only, then 21:00 UTC with the domain, then 23:04 UTC with design review 2's fixes, version 9619fbda) |
 | Hostname | `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` (moved from `viz-demo-gateway` at 21:00 UTC, D94); its workers.dev address also answers |
 | Rate Limiting id | 7075 (`viz-demo-frozen/QUERY_RATE`, 120 a minute per address, allocated by `frozen.mjs rate-id` from the 7000+ range) |
 | Variables | `FROZEN_AT` = 2026-12-09T20:28:00Z, `EXPIRES_AT` = 2026-12-16T00:00:00Z |
 
-No secret, Durable Object, R2 bucket, KV namespace, queue or cron. The upload is 8,282.71 KiB,
-3,954.18 KiB compressed; the Worker starts in 1 ms (wrangler's report).
+No secret, Durable Object, R2 bucket, KV namespace, queue or cron. The upload is 8,306.68 KiB,
+3,960.81 KiB compressed (8,282.71 and 3,954.18 KiB before review 2); the Worker starts in 1 ms
+(wrangler's report).
+
+The redeploy of 23:04 UTC was stated first at the same worst case (below: about US$0.15 an hour per
+address flooding the engine, plus US$0.30 per million other requests) and changed nothing else on
+the account: the 15 custom domains are identical before and after (hostname, service, id), and of
+the account's Workers only `viz-demo-frozen`'s modification time changed (the API's lists, read
+before and after).
 
 
 ### How it was verified
@@ -73,16 +83,37 @@ Every number says what kind it is: measured here (this machine), measured on Clo
 suites under the machine lock):
 
 - `npm test` in `demo/`: the generator's 3 files, 28 tests, and the frozen Worker's 19 tests, pass;
-  `npm run typecheck` passes (both projects).
+  `npm run typecheck` passes (both projects). After design review 2 (23:00 UTC): the frozen Worker's
+  suite, **20 of 20** (`npx vitest run --config frozen/vitest.config.ts`); typecheck passes. The
+  generator was not changed and not rerun.
 - **The snapshot answers as the stage did**: the 13 live reads in `live-queries.json` compared with
   the Worker's answers on `data`, byte for byte (test "gives the stage's own answers").
 - **It fits the Worker's limits**: the upload is 8.28 MB, **3.95 MB compressed** (wrangler's dry
   run; the limit is 10 MB): the engine about 1.5 MB, the snapshot 3.4 MB raw (2.1 MB compressed).
   A dashboard's queries took **2 to 225 ms of CPU** each and the engine's memory peaked near **18 MB**
   (measured here, in Node; `limits.cpu_ms` is 1,000, and the engine is started afresh past 48 MiB).
-- `frozen.mjs verify http://127.0.0.1:18960` against `wrangler dev --local`: **22 of 22**.
+- `frozen.mjs verify http://127.0.0.1:18960` against `wrangler dev --local`: **22 of 22** (24 checks
+  since review 2).
+- **The ended page** (`wrangler dev --local` with a past `EXPIRES_AT`): a document path answers 410
+  `text/html` with the viewport meta, the system's sans at 15/24 px and both themes' colours; an API
+  path answers 410 JSON; the font is served then and is 404 before (test "ends with a page a phone
+  can read"; images `ended-*` in the review).
 - The app in both themes at 1440 and 400 px on every page and state, against this Worker
   (`design-system/reviews/public-demo-frozen/`).
+
+**On Cloudflare after design review 2** (2026-12-09, 23:05 UTC, with no key, from this machine):
+
+- `frozen.mjs verify` on workers.dev and on `https://demo.viz.bitcru.sh`: **24 of 24** each (the 22
+  below, `heldFrom` 24 h before T, and the ended font 404 before the end).
+- **A browser tour at 400 px on both addresses** (Chromium, no key): the notice reads "A recording
+  of the synthetic demo shop as of 9 Dec 20:28 UTC."; an unknown monitor reads "Not in this
+  recording. This demo recorded five monitors; this link names another. See every monitor", and an
+  unknown dashboard "This recording has three dashboards; this link names another."; Explore over
+  7 d says "The recording holds 8 Dec 20:28 to 9 Dec 20:28; earlier is empty."; no page asks
+  whoami; Settings has no Scopes; no "ago" or "(now)" anywhere. Console: on workers.dev, only the
+  unknown monitor's and dashboard's own 404 (the browser logs any 404); on the hostname also the
+  zone's Web Analytics (Known risks).
+- The ended page cannot be seen on Cloudflare before 16 Dec; it is checked locally (above).
 
 **On Cloudflare** (2026-12-09, with no key, from this machine):
 
@@ -147,9 +178,10 @@ suites under the machine lock):
 
 ### Mutants
 
-On a copy of `demo/` (with the `contracts/`, `edge/src`, `engine/wasm-query`, `query/src`, `shard/src` and
-`app/serve.json` it imports) outside the work tree, each run with its own module cache, under the machine
-lock (2026-12-09): `node frozen/scripts/mutants.mjs` → **17 of 17 killed**:
+On a copy of `demo/` (with the `contracts/`, `edge/src`, `engine/wasm-query`, `query/src`, `shard/src`,
+`app/serve.json` and `design-system/project/tokens.json` it imports) outside the work tree, each run with
+its own module cache, under the machine lock (2026-12-09, after design review 2, 23:08 UTC):
+`node frozen/scripts/mutants.mjs` → **26 of 26 killed** (17 before review 2, nine added for it):
 
 | Mutant | Caught by (one of) |
 |---|---|
@@ -162,14 +194,23 @@ lock (2026-12-09): `node frozen/scripts/mutants.mjs` → **17 of 17 killed**:
 | truthful: an unrecorded read is a fault (500) | says "not in this recording" for a read it did not capture, as 404 not_recorded |
 | truthful: an unrecorded read is an empty success | says "not in this recording" for a read it did not capture, as 404 not_recorded |
 | frozen: an instant query with no time is evaluated now | evaluates an instant query with no time at the frozen instant |
-| frozen: the descriptor drops the instant | says this is a recording, of when, until when, and where to land |
+| frozen: the descriptor drops the instant | says this is a recording of synthetic data, of when, from when, until when, and where to land |
 | frozen: a build whose instants disagree is served | refuses a configuration whose instant is not the recording's and the snapshot's |
 | recording: parameters are looked up in the order sent | answers a trace and its logs as recorded |
 | recording: the rules filter ignores the type | filters the rules as the ruler does |
 | recording: the dashboards filter ignores the tag | filters the dashboards as control does |
 | cost: the engine routes are not limited | is limited per address on the engine routes only |
-| truthful: the end is said as an ISO timestamp | ends: after the expiry every path is 410 recording_ended |
+| truthful: the end is said as an ISO timestamp | ends with a page a phone can read: its width, the system sans at body size, the tokens in both themes (review 2 B1) |
 | files: a document is served without the robots header | serves the documents by app/serve.json, and nothing else |
+| ended: the page has no viewport, so a phone shrinks it (B1) | ends with a page a phone can read … |
+| ended: the page is plain text (B1) | ends: after the expiry every path is 410 recording_ended |
+| ended: a colour is typed by hand, not the token (B1) | ends with a page a phone can read … |
+| ended: the dark theme gets the light colours (B1) | ends with a page a phone can read … |
+| ended: the text is not at body size (B1) | ends with a page a phone can read … |
+| ended: its font is not served after the end (B1) | ends with a page a phone can read … |
+| ended: the API's paths get the page, not their JSON (B1) | ends: after the expiry every path is 410 recording_ended |
+| descriptor: where the metrics begin is left out (M2) | says this is a recording of synthetic data, of when, from when, until when, and where to land |
+| notice: the data is not said to be synthetic (n2) | says this is a recording of synthetic data, … |
 
 The app's mutants for the recording mode are in `app/README.md` ("A recording: the public demo").
 

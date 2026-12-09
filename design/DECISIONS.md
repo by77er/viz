@@ -6318,12 +6318,17 @@ else: no Durable Object, R2, KV, queue, cron or secret. It answers as of one ins
   them; trace and log reads are answered only for the requests recorded.
 - **What it cannot answer it says so** (`contracts/public.ts`): a read it holds nothing for is
   `not_recorded` (404, with "Not in this recording"), any write is `read_only` (405), and after
-  `EXPIRES_AT` (2026-12-16T00:00:00Z) every path is 410 (`recording_ended`). The app reads these
-  as what they are, never as a fault or something to retry.
-- **The app** learns it is a recording from `GET /api/v1/public` (`frozenAt`, `landing`): every
-  "now" in it is T (`app/src/lib/clock.ts`), so ranges end at T (Show later stops there, a To after
-  it is refused) and nothing refreshes (no Refresh; an age reads "as recorded"); it says "A
-  recording of the demo shop as of 9 Dec 20:28 UTC" (in the reader's zone); it lands on the Shop
+  `EXPIRES_AT` (2026-12-16T00:00:00Z) every path is 410 (`recording_ended`): the API's as its JSON
+  envelope, every other path as a small page a phone can read (the system's sans and colours, from
+  `tokens.json`). The app reads these as what they are, never as a fault or something to retry:
+  a refusal is an empty state, "Not in this recording", with a way back (design review 2).
+- **The app** learns it is a recording from `GET /api/v1/public` (`frozenAt`, `heldFrom`,
+  `landing`), asked before whoami, which a recording is never asked: every "now" in it is T
+  (`app/src/lib/clock.ts`), so ranges end at T (Show later stops there, a To after it is refused)
+  and start no earlier than `heldFrom` (Show earlier stops there, no preset is longer than the
+  recording, and a range that reaches before it says so), and nothing refreshes or reads as live
+  (no Refresh; an age reads "as recorded" or "before the recording"); it says "A recording of the
+  synthetic demo shop as of 9 Dec 20:28 UTC" (in the reader's zone); it lands on the Shop
   overview dashboard; it offers no sign-in, sign-out or monitor action, and no "Ask again" on a
   refusal. The recording names the seed key "demo seed" in monitor history, the name control gives
   it on dashboards, so no key id is shown.

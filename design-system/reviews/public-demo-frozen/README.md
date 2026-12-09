@@ -141,7 +141,8 @@ Worker under `wrangler dev --local` with the page's clock fixed at 20:28:30 UTC,
 - **Before** is the build review 2 judged (1aff813). For the 68 images of round 1 it is that round's
   After. For the new states it was rebuilt from 1aff813 in a separate work tree and captured the
   same way.
-- **After** is this change's build, the one deployed.
+- **After** is this change's build. It is the one deployed (23:04 UTC on 9 Dec), so the live URL
+  shows it, except the ended page, which shows from 16 Dec.
 - The Settings images show `http://127.0.0.1:…/api/v1`, the local Worker's address.
 
 New states, added for this review:
@@ -188,5 +189,9 @@ Measured here with `tools/shots.mjs` against the local Worker.
 - **Tokens and contrast:** `node design-system/tools/check.mjs` on the changed app and Worker
   files (the generated ended page's source included): 0 literal values in 22 files, and 759 of 759
   contrast and structure checks pass.
+
+Tests and mutants for these changes: `app/README.md` ("A recording: the public demo") and
+`demo/README.md` ("Mutants"): app 32 of 32 mutants killed (one after a test was strengthened),
+frozen Worker 26 of 26.
 
 **Expert review 3:** not done yet.
