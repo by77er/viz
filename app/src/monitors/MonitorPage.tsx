@@ -289,7 +289,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
           <h1 className="vz-page-title" data-testid="monitor-title">
             {monitor?.name ?? 'Monitor'}
           </h1>
-          {/* While the monitor is asked for, the head keeps its final shape (PageHeader): its kind as the title, the state line and two lines of sub-line waiting, and Refresh (review m1). */}
+          {/* While the monitor is asked for, the head keeps its final shape (PageHeader): its kind as the title, the state line and two lines of sub-line waiting, and a row for its actions (review m1). */}
           <p className="vz-page-state" data-testid="monitor-state" data-state={monitor?.state} data-waiting={stateLine ? undefined : ''}>
             {stateLine ? (
               <>
@@ -329,13 +329,11 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
             ) : null}
           </p>
         </div>
+        {/* While it is asked for, the row of actions is reserved and holds no button: which actions the monitor has is not known yet, and a
+            button drawn now would stand where Acknowledge lands when it arrives (second review, N1). */}
         {!monitor && (
           <div className="vz-notice-group" data-testid="monitor-actions">
-            <div className="vz-controls">
-              <button className="vz-button" onClick={() => void read()} aria-busy={reading} data-testid="refresh">
-                Refresh
-              </button>
-            </div>
+            <div className="vz-controls" data-waiting="" />
           </div>
         )}
         {monitor && (
