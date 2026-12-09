@@ -17,7 +17,9 @@
  *                    signed by control (`ClientRegistration`).
  *                  Either way a client is stored in a tenant (bound) when a person of that tenant
  *                  first approves it, and deleted once it has had no live grant for
- *                  `clientIdleDays`. An unbound registration expires after
+ *                  `clientIdleDays`; at `OAUTH_LIMITS.clientsPerTenant` the least recently used
+ *                  bound client with no live grant gives way to a new one (D101). An unbound
+ *                  registration expires after
  *                  `unboundRegistrationSeconds`, a document snapshot after
  *                  `CLIENT_METADATA.snapshotSeconds`.
  *   redirect URI   matched exactly against the client's registered or published ones, except that a
@@ -97,7 +99,12 @@ export const OAUTH_LIFETIMES = {
 } as const
 
 export const OAUTH_LIMITS = {
-  /** Bound clients per tenant. */
+  /**
+   * Bound clients per tenant. At the bound, approving a new client first deletes the least recently
+   * used bound client with no live grant (it can obtain nothing: no code, no token); the approval is
+   * refused only when every bound client has a live grant (D101). A client that registers anew on
+   * every connection (Claude does, by its documentation) therefore never fills the tenant.
+   */
   clientsPerTenant: 50,
   /** Live grants per tenant. */
   liveGrantsPerTenant: 50,
