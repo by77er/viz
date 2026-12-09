@@ -1,15 +1,18 @@
 // Mutation check for the shard's newer safety properties (early refusal, group commit, review
 // fixes R-6, R-10, R-11(a), R-12, spec F12, names, versioned storage and messages, tail reads,
-// registration before writes, time bounds of span and log batches and their reviews): break one at
-// a time, run the tests that should notice, expect them to FAIL, restore the file. The older
-// trigger and limit mutants are in stack/scripts/mutants.mjs.
+// registration before writes, time bounds of span and log batches and their reviews, the ingest
+// byte rate of D85 and its test clock): break one at a time, run the tests that should notice,
+// expect them to FAIL, restore the file. The older trigger and limit mutants are in
+// stack/scripts/mutants.mjs. Each run gets a module cache of its own (AGENTS.md, Shared machine).
 //   node scripts/mutants.mjs [substring of a mutant name]       (from shard/, in a COPY)
 //   node scripts/mutants.mjs --check                             only check that every pattern applies
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
 // a git checkout. Copy `contracts/` and `shard/` (with a link to `shard/node_modules`) elsewhere.
 import { execSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -36,6 +39,8 @@ const T = {
   recheck: `npx vitest run ${W} test/bounds.recheck.test.ts`,
   boundsRecheck: `npx vitest run ${W} test/bounds.test.ts test/bounds.recheck.test.ts`,
   reserve: `npx vitest run ${W} test/reserve.test.ts`,
+  rate: `npx vitest run ${W} test/rate.test.ts`,
+  rateCompat: `npx vitest run ${W} test/rate.test.ts test/compat.test.ts`,
   all: `npx vitest run ${W}`,
 }
 const TT = 'src/tail.ts'
@@ -44,6 +49,14 @@ const SKIP = '(t.max_ts < ? OR t.min_ts > ?))`'
 const NOT_SKIPPED = 'AND NOT ${SKIPPED_BY_BOUNDS} ORDER BY b.seq`'
 // Which reads decide by bounds at all (re-check of D72, r2-m-2): src/tail.ts compileFilter.
 const BY_BOUNDS = '  const byBounds = timed && (!signals || signals.has(2) || signals.has(3))'
+// The rate level (D85): src/shard.ts rateLevel, charge, rateRefusal, commitGroup, admit, alarm.
+const RATE_ROWS = "      for (const r of this.ctx.storage.sql.exec(`SELECT at, bytes, rate FROM batch WHERE tenant = ? AND rate IS NOT NULL ORDER BY seq DESC`, tenant)) {\n        const at = r.at as number\n        const rate = r.rate as number"
+const RATE_REACH = '        if (at + this.cfg.rateWindowMs + (this.cfg.tenantMaxBytes * 1000) / rate <= next) break'
+const REPLAY = '      for (let i = rows.length - 1; i >= 0; i--) this.charge(b, rows[i]!.at, rows[i]!.bytes, rows[i]!.rate)'
+const RATE_RETRY = "    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(used - window) + 1) }"
+const COMMIT_CHARGE = "      if (r.status !== 'ok' || r.duplicate || p.req.bytesPerSecond === undefined) return\n      const b = this.rates.get(p.req.tenant)\n      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)"
+const APPEND_RATE = "      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n      if (rate) return rate\n      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if ('refusal' in plan) return plan.refusal\n      through = plan.through"
+const FP_EXPIRY = '      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {\n        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)'
 // [name, file, from, to, tests]
 const mutants = [
   // ── early refusal ──
@@ -170,6 +183,44 @@ const mutants = [
   ['reserve (D77 review): S20 a tenant holding only a grant is not a sharer (m-2)', F, '    for (const g of this.grants.values()) holding.add(g.tenant)\n', '', T.reserve],
   ['reserve (D77 review): S21 a probe of an unknown tenant creates its stream (n-1)', F, "(known !== undefined || req.hold !== false)", 'true', T.reserve],
   ['reserve (D77): S12 a granted append skips room checks without a grant (room never checked)', F, '    if (!granted) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', '    if (false) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', T.reserve],
+  // ── the ingest byte rate (D85; shard/README.md "Ingest byte rate of spans and logs"), on the test clock (2026-12-09).
+  //    The README's mutants of D85 and its reviews, written down here; H7 and S9 are B2/B7 and B5. ──
+  ['D85 B1: the row does not record its rate (column always NULL)', F, 'p.bounds?.maxTs ?? null, req.bytesPerSecond ?? null,', 'p.bounds?.maxTs ?? null, null,', T.rate],
+  ['D85 B2: the rebuild replays rows without a rate (at 1,024 B/s)', F, RATE_ROWS, RATE_ROWS.replace(' AND rate IS NOT NULL', '').replace('const rate = r.rate as number', 'const rate = (r.rate as number | null) ?? 1024'), T.rate],
+  ['D85 B3: the rebuild prices every row at the newest rate (history re-priced)', F, REPLAY, REPLAY.replace('rows[i]!.bytes, rows[i]!.rate)', 'rows[i]!.bytes, rows[0]!.rate)'), T.rate],
+  ['D85 B4: a batch is charged at one fixed rate, not the one it was sent with', F, '    b.level += (bytes * 1000) / rate', '    b.level += (bytes * 1000) / 1024', T.rate],
+  ['D85 B5 (S9): the cache is not charged at commit (only a rebuild counts)', F, COMMIT_CHARGE, '      void this.rates', T.rate],
+  ['D85 B6: the rebuild stops one window after a row (an overdraft forgotten)', F, RATE_REACH, '        if (at + this.cfg.rateWindowMs <= next) break', T.rate],
+  ['D85 B7 (H7): the cache counts batches sent without a rate (the rebuild does not)', F, COMMIT_CHARGE, COMMIT_CHARGE.replace(" || p.req.bytesPerSecond === undefined) return", ') return').replace('p.bytes, p.req.bytesPerSecond)', 'p.bytes, p.req.bytesPerSecond ?? 1024)'), T.rate],
+  ['D85 H1: an overdraft counted only up to one window (held off one window)', F, '    b.level += (bytes * 1000) / rate', '    b.level = Math.min(b.level + (bytes * 1000) / rate, 2 * this.cfg.rateWindowMs)', T.rate],
+  ['D85 H2: admitted only into an empty bucket (starvation)', F, '    if (used < window) return null', '    if (used <= 0) return null', T.rate],
+  ['D85 H3: the level never drains', F, '    return now <= b.t ? b.level : Math.max(0, b.level - (now - b.t))', '    return b.level', T.rate],
+  ['D85 H4: the replay does not drain between rows (summed, drained once from the oldest)', F, REPLAY, '      for (let i = rows.length - 1; i >= 0; i--) b.level += (rows[i]!.bytes * 1000) / rows[i]!.rate', T.rate],
+  ['D85 H5: the replay goes newest first', F, REPLAY, REPLAY.replace('for (let i = rows.length - 1; i >= 0; i--)', 'for (let i = 0; i < rows.length; i++)'), T.rate],
+  ['D85 H6: the replay looks back one window only', F, RATE_REACH, '        if (at + this.cfg.rateWindowMs <= now) break', T.rate],
+  ['D85 H8: Retry-After ignores waiting and granted bytes', F, RATE_RETRY, RATE_RETRY.replace('Math.ceil(used - window)', 'Math.ceil(used - (held * 1000) / bytesPerSecond - window)'), T.rate],
+  ['D85 N3: refused only above the allowance', F, '    if (used < window) return null', '    if (used <= window) return null', T.rate],
+  ['D85 K2: open-group bytes of every tenant counted', F, '    for (const p of this.group) if (p.req.tenant === tenant) held += p.bytes', '    for (const p of this.group) held += p.bytes', T.rate],
+  ['D85 K3: grants of every tenant counted', F, '    let held = this.grantedTo(tenant)', '    let held = this.grantedBytes', T.rate],
+  ['D85 K6: append: rate checked after the room plan, which reclaims first', F, APPEND_RATE, '      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if (\'refusal\' in plan) return plan.refusal\n      this.reclaim(plan.through)\n      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n      if (rate) return rate', T.rate],
+  ['D85 S1: the rate not checked at append', F, '      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n      if (rate) return rate\n', '', T.rate],
+  ['D85 S2: the rate not checked at reserve', F, '    const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n    if (rate) {', '    const rate = null\n    if (rate) {', T.rate],
+  ['D85 S3: the replay reads every tenant\'s rows', F, 'FROM batch WHERE tenant = ? AND rate IS NOT NULL ORDER BY seq DESC', 'FROM batch WHERE (? IS NOT NULL) AND rate IS NOT NULL ORDER BY seq DESC', T.rate],
+  ['D85 S4b: stored bytes counted in every tenant\'s level', F, '      const b = this.rates.get(p.req.tenant)\n      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)', '      for (const b of this.rates.values()) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)', T.rate],
+  ['D85 S7: the level not rebuilt from the rows', F, REPLAY + '\n', '', T.rate],
+  ['D85 S8: the alarm drops payload-gone rows at once', F, FP_EXPIRY, FP_EXPIRY.replaceAll('this.cfg.fingerprintTtlMs', '0'), T.rate],
+  ['D85 S12: a rate of 0 accepted', F, '&& Number.isSafeInteger(n) && n >= 1', '&& Number.isSafeInteger(n) && n >= 0', T.rate],
+  ['D85 S13: a rate refusal not retryable (invalid)', F, RATE_RETRY, "    return { status: 'invalid', reason: 'over the rate' } as never", T.rate],
+  ['D85 C7: configure does not check that a grant lives less than the window', F, '    if (pair !== null) throw new Error(`shard: configure: ${pair}; nothing was changed`)', '    void pair', T.rate],
+  ['D85 C8: a stored pair that breaks the rule is kept', F, '  if (pairFault(cfg as unknown as ShardConfig) !== null) {', '  if (false) {', T.rate],
+  ['D85 C9: the rule allows a grant as long as the window', F, 'cfg.reservationTtlMs < cfg.rateWindowMs ? null', 'cfg.reservationTtlMs <= cfg.rateWindowMs ? null', T.rate],
+  ['D85 V1: the migration adds `rate` as REAL (the schema is not the golden version 4)', F, 'ADD COLUMN rate INTEGER`', 'ADD COLUMN rate REAL`', T.rateCompat],
+  // the test clock (2026-12-09): production reads the wall clock, and no caller of a stub reaches the clock
+  ['clock: production does not read the wall clock', F, '  private clock: () => number = () => Date.now()', '  private clock: () => number = () => 0', T.rate],
+  ['clock: a method of the class (reachable over RPC), not an instance field', F, '  private clock: () => number = () => Date.now()', '  clock(): number {\n    return Date.now()\n  }', T.rate],
+  ['clock: append reads the wall clock, not the shard\'s clock', F, '  async append(req: AppendRequest): Promise<AppendResult> {\n    const now = this.clock()', '  async append(req: AppendRequest): Promise<AppendResult> {\n    const now = Date.now()', T.rate],
+  ['clock: reserve reads the wall clock, not the shard\'s clock', F, "bytesPerSecond must be a positive safe integer')\n    const now = this.clock()", "bytesPerSecond must be a positive safe integer')\n    const now = Date.now()", T.reserve],
+  ['clock: stats sweeps grants by the wall clock', F, '    this.sweepGrants(this.clock())', '    this.sweepGrants(Date.now())', T.reserve],
 ]
 
 const only = check ? undefined : process.argv[2]
@@ -188,14 +239,17 @@ for (const [name, file, from, to, tests] of mutants) {
   writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
+  // A module cache of this run's own: a shared one may serve the previous mutant's code.
+  const cache = mkdtempSync(join(tmpdir(), 'shard-mutant-cache-'))
   try {
-    execSync(tests, { cwd: `${ROOT}shard`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    execSync(`${tests} --fsModuleCachePath ${cache}`, { cwd: `${ROOT}shard`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
   } catch (e) {
     failed = true
     const out = String(e.stdout) + String(e.stderr)
     detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
+    rmSync(cache, { recursive: true, force: true })
   }
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
