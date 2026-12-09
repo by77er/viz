@@ -22,8 +22,8 @@ const swap = (a, b) => (s) => { const j = JSON.parse(s), t = (n) => j.layer.toke
 
 const MUTANTS = [
   { name: 'tooltip-layer-dropped', what: "the editor's tooltips lose their layer (CodeMirror's own z-index 500 again)", edits: [[E, "    zIndex: 'var(--layer-popover)',\n", '']], only: 'metric,scrim,notice,palette' },
-  { name: 'tooltip-absolute', what: "the editor's tooltips placed inside the editor again (position: 'absolute', as on main)", edits: [[E, "tooltips({ parent: document.body, position: 'fixed' })", "tooltips({ position: 'absolute' })"]], only: 'metric,label,function,lint,bottom' },
-  { name: 'tooltip-fixed-in-editor', what: "the editor's tooltips fixed but left inside the editor (no parent: CodeMirror's default)", edits: [[E, "tooltips({ parent: document.body, position: 'fixed' })", "tooltips({ position: 'fixed' })"]], only: 'metric,contained' },
+  { name: 'tooltip-absolute', what: "the editor's tooltips placed inside the editor again (position: 'absolute', as on main)", edits: [[E, "tooltips({ parent: document.body, position: 'fixed', tooltipSpace: tooltipRoom })", "tooltips({ position: 'absolute', tooltipSpace: tooltipRoom })"]], only: 'metric,label,function,lint,bottom' },
+  { name: 'tooltip-fixed-in-editor', what: "the editor's tooltips fixed but left inside the editor (no parent: CodeMirror's default)", edits: [[E, "tooltips({ parent: document.body, position: 'fixed', tooltipSpace: tooltipRoom })", "tooltips({ position: 'fixed', tooltipSpace: tooltipRoom })"]], only: 'metric,contained' },
   { name: 'tooltip-clips-details', what: "the tooltip box clips again (overflow: 'hidden'), cutting the function details beside the list", edits: [[E, "    boxShadow: 'var(--shadow-overlay)',\n  },", "    boxShadow: 'var(--shadow-overlay)',\n    overflow: 'hidden',\n  },"]], only: 'function' },
   { name: 'swap-popover-overlay', what: 'layer-popover and layer-overlay swapped in tokens.json (the list and menus over a scrim)', edits: [[TOK, swap('layer-popover', 'layer-overlay')]], only: 'scrim,pairs' },
   { name: 'swap-popover-notice', what: 'layer-popover and layer-notice swapped in tokens.json (a floating notice over the list and menus)', edits: [[TOK, swap('layer-popover', 'layer-notice')]], only: 'notice,monitor,pairs' },
@@ -31,6 +31,11 @@ const MUTANTS = [
   { name: 'coarse-rows-dropped', what: 'the suggestion rows keep the fine row height (32 px) with a coarse pointer', edits: [[E, "    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { lineHeight: 'var(--control-touch)' },\n", '']], only: 'rows' },
   { name: 'details-over-options', what: "the details placed by CodeMirror's default again: at 400 px over the options below the selected one", edits: [[E, ', positionInfo: placeDetails }', ' }']], only: 'function' },
   { name: 'list-on-line', what: "the list anchored on the editor's line again, over the well's lower edge and focus ring", edits: [[E, "tv.dom.classList.contains('cm-tooltip-autocomplete')) tv.getCoords", "tv.dom.classList.contains('cm-tooltip-none')) tv.getCoords"]], only: 'metric,bottom' },
+  { name: 'error-on-line', what: "the error's tooltip anchored on the line again (CodeMirror's hover anchor), over the well and its ring", edits: [[E, "else if (tv.dom.classList.contains('cm-tooltip-hover')) Object", "else if (tv.dom.classList.contains('cm-tooltip-none')) Object"]], only: 'lint' },
+  { name: 'error-wide', what: "the error's tooltip no longer capped to the well's width (it may reach Run query beside the well)", edits: [[E, "dom.style.maxWidth = `${Math.min(wellOf(view).box.width, room.right - room.left)}px`", "dom.style.maxWidth = ''"]], only: 'lint' },
+  { name: 'room-is-window', what: "the tooltips placed in CodeMirror's default room again (the whole window, no page gutter)", edits: [[E, ", tooltipSpace: tooltipRoom })", ' })']], only: 'function,value,bottom' },
+  { name: 'list-not-shortened', what: 'the list keeps all its rows in a short window, leaving its details no room', edits: [[E, 'if (parseFloat(getComputedStyle(ul).maxHeight) > cap && cap > 0)', 'if (cap < 0 && cap > 0)']], only: 'cramped' },
+  { name: 'layout-viewport', what: 'the room taken from the layout viewport, not the visual one (a keyboard covers the list)', edits: [[E, 'vv = win.visualViewport', 'vv = null as VisualViewport | null']], only: 'keyboard' },
   { name: 'literal-editor', what: "a literal z-index in the editor's theme (zIndex: 500)", edits: [[E, "    zIndex: 'var(--layer-popover)',\n", '    zIndex: 500,\n']], only: 'scrim' },
 ]
 

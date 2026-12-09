@@ -8,7 +8,7 @@
 //   VIZ_DIST=<dir> node e2e/layers.cjs           another build, served the same way (the audit of main: design-system/reviews/explore-layers)
 //   VIZ_SHOTS=<dir> node e2e/layers.cjs          also an image of each situation, both themes, 1440 and 400 px (e2e/layers-shots.cjs)
 //   VIZ_JSON=<file> node e2e/layers.cjs          every finding as JSON (what covered or clipped each overlay, and what lay under it)
-//   VIZ_ONLY=metric,label,value,function,rows,lint,table,scrolled,follow,bottom,chart,contained,palette,notice,scrim,progress,monitor,keys,skip,pairs
+//   VIZ_ONLY=metric,label,value,function,rows,cramped,keyboard,lint,table,scrolled,follow,bottom,chart,contained,palette,notice,scrim,progress,monitor,keys,skip,pairs
 //   VIZ_LAYOUTS=desk,phone  VIZ_THEMES=light,dark
 //
 // Situations of the suggestions (each at 1440 px with a fine pointer and at 400 px with a coarse one, in both themes): metric names, label
@@ -139,6 +139,35 @@ async function beneath(page, ctx, what, sel, topSel) {
   findings.push({ ...ctx, what, sel, beneath: topSel, ...r })
   check(`[layer] ${ctx.tag}: ${what}`, r.gone || r.bad.length === 0, r.gone ? 'closed' : r.bad.length ? `on top at ${r.bad.length} point(s): ${[...new Set(r.bad)].join(', ')}` : 'covered at every point')
 }
+/** An overlay stays inside the visual viewport less the page gutter (space-4 below breakpoint-narrow, space-6 above), so its corners and
+ *  shadow are not cut at the window's edge (design review, m1); with a phone's keyboard, inside what the keyboard leaves (m4). */
+async function inRoom(page, ctx, what, sel) {
+  const r = await page.evaluate((sel) => {
+    const el = [...document.querySelectorAll(sel)].find((e) => e.getClientRects().length)
+    if (!el) return { missing: true }
+    const css = getComputedStyle(document.documentElement), px = (n) => parseFloat(css.getPropertyValue(n)) || 0, vv = window.visualViewport
+    const room = vv ? { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height } : { left: 0, top: 0, width: innerWidth, height: innerHeight }
+    const g = room.width < px('--breakpoint-narrow') ? px('--space-4') : px('--space-6'), b = el.getBoundingClientRect()
+    const over = { left: room.left + g - b.left, top: room.top + g - b.top, right: b.right - (room.left + room.width - g), bottom: b.bottom - (room.top + room.height - g) }
+    return { box: [b.left, b.top, b.right, b.bottom].map(Math.round), room: [room.left, room.top, room.width, room.height].map(Math.round), g, over }
+  }, sel)
+  const bad = r.missing ? [] : Object.entries(r.over).filter(([, v]) => v > 1).map(([k, v]) => `${Math.round(v)} px past the gutter at the ${k}`)
+  check(`[layer] ${ctx.tag}: ${what} stays inside the window less the page gutter`, !r.missing && bad.length === 0, r.missing ? 'not drawn' : `box ${r.box.join(',')}; room ${r.room.join(',')}, gutter ${r.g}; ${bad.join('; ') || 'inside'}`)
+}
+/** The selected option's details are drawn, cover no option the list shows and not the query (well and ring). */
+async function detailsApart(page, ctx, what) {
+  const apart = await page.evaluate(() => {
+    const info = document.querySelector('.cm-completionInfo'), well = document.querySelector('[data-testid=query-well]'), ul = document.querySelector('.cm-tooltip-autocomplete > ul')
+    if (!info || !well || !ul) return { ok: false, why: 'no details, well or list' }
+    const r = info.getBoundingClientRect(), u = ul.getBoundingClientRect(), meets = (a) => a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top
+    const shown = [...ul.querySelectorAll('li')].map((li) => li.getBoundingClientRect()).map((b) => ({ left: b.left, right: b.right, top: Math.max(b.top, u.top), bottom: Math.min(b.bottom, u.bottom) })).filter((b) => b.bottom > b.top) // the part the list shows
+    const cs = getComputedStyle(well), ring = (parseFloat(cs.outlineWidth) || 0) + (parseFloat(cs.outlineOffset) || 0), w = well.getBoundingClientRect()
+    const wellRing = { left: w.left - ring, right: w.right + ring, top: w.top - ring, bottom: w.bottom + ring }
+    const over = shown.filter(meets).length, line = parseFloat(getComputedStyle(info).lineHeight) || 16
+    return { ok: r.height >= line && r.top > -1000 && r.bottom <= innerHeight && r.top >= 0 && over === 0 && !meets(wellRing), why: `${Math.round(r.height)} px tall at y ${Math.round(r.top)}; ${over} of ${shown.length} options under the details; over the query and its ring: ${meets(wellRing)}; ${info.className.replace('cm-tooltip cm-completionInfo ', '')}` }
+  })
+  check(`[layer] ${ctx.tag}: ${what}`, apart.ok, apart.why)
+}
 
 // ---- the query editor
 const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))))
@@ -232,6 +261,7 @@ async function inContexts(browser, fn) {
         await openExplore(page)
         await typeQuery(page, 'http_requests_total{service="')
         await whole(page, { ...c, situation: 'value' }, 'the suggestions (label values)', LIST)
+        await inRoom(page, c, 'the suggestions (label values)', LIST)
         await shot(page, c.tag, 'list-value')
       }
       // 4. functions, with the selected one's details beside the list
@@ -243,15 +273,9 @@ async function inContexts(browser, fn) {
         await whole(page, { ...c, situation: 'function' }, 'the suggestions (functions)', LIST)
         await whole(page, { ...c, situation: 'function' }, "the selected function's details", '.cm-completionInfo', 4)
         // The details cover no option of the list and not the query: beside the list where they fit, under (or over) it where they do not
-        const apart = await page.evaluate(() => {
-          const info = document.querySelector('.cm-completionInfo'), well = document.querySelector('[data-testid=query-well]'), ul = document.querySelector('.cm-tooltip-autocomplete > ul')
-          if (!info || !well || !ul) return { ok: false, why: 'no details, well or list' }
-          const r = info.getBoundingClientRect(), u = ul.getBoundingClientRect(), meets = (a) => a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top
-          const shown = [...ul.querySelectorAll('li')].map((li) => li.getBoundingClientRect()).map((b) => ({ left: b.left, right: b.right, top: Math.max(b.top, u.top), bottom: Math.min(b.bottom, u.bottom) })).filter((b) => b.bottom > b.top) // the part the list shows
-          const over = shown.filter(meets).length
-          return { ok: r.height > 0 && r.top > -1000 && over === 0 && !meets(well.getBoundingClientRect()), why: `${over} of ${shown.length} options under the details; over the query: ${meets(well.getBoundingClientRect())}; ${info.className.replace('cm-tooltip cm-completionInfo ', '')}` }
-        })
-        check(`[layer] ${c.tag}: the details cover no option and not the query`, apart.ok, apart.why)
+        await detailsApart(page, c, 'the details cover no option and not the query')
+        await inRoom(page, c, 'the suggestions (functions)', LIST)
+        await inRoom(page, c, "the selected function's details", '.cm-completionInfo')
         await shot(page, c.tag, 'list-function')
       }
       // 4b. rows a finger can hit: control-touch with a coarse pointer, the row token with a fine one
@@ -280,6 +304,38 @@ async function inContexts(browser, fn) {
         await page.waitForSelector('.cm-tooltip-lint', { timeout: 3000 }).catch(() => {})
         await settle(page)
         await whole(page, { ...c, situation: 'lint' }, "the syntax error's tooltip", '.cm-tooltip-lint', 4)
+        await inRoom(page, c, "the syntax error's tooltip", '.cm-tooltip-hover')
+        // Run query stays pressable while the error's tooltip is open: no point of its hit area (control-touch high with a coarse pointer)
+        // reaches the tooltip, and the tooltip keeps clear of the well and its ring (design review, M1)
+        const tap = await page.evaluate(() => {
+          const tip = document.querySelector('.cm-tooltip-hover'), run = document.querySelector('[data-testid=run]'), well = document.querySelector('[data-testid=query-well]')
+          if (!tip || !run || !well) return { ok: false, why: 'no tooltip, Run query or well' }
+          const t = tip.getBoundingClientRect(), b = run.getBoundingClientRect(), w = well.getBoundingClientRect(), cs = getComputedStyle(well)
+          const ring = (parseFloat(cs.outlineWidth) || 0) + (parseFloat(cs.outlineOffset) || 0), touch = matchMedia('(pointer: coarse)').matches ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-touch')) : 0
+          const hit = { left: b.left, right: b.right, top: Math.min(b.top, b.top + b.height / 2 - touch / 2), bottom: Math.max(b.bottom, b.top + b.height / 2 + touch / 2) }
+          const meets = (a) => a.left < t.right && a.right > t.left && a.top < t.bottom && a.bottom > t.top
+          let onTip = 0
+          for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) { const e = document.elementFromPoint(hit.left + 1 + ((hit.right - hit.left - 2) * i) / 4, hit.top + 1 + ((hit.bottom - hit.top - 2) * j) / 4); if (e && tip.contains(e)) onTip++ }
+          const overWell = meets({ left: w.left - ring, right: w.right + ring, top: w.top - ring, bottom: w.bottom + ring })
+          return { ok: onTip === 0 && !meets(hit) && !overWell, why: `${onTip} of 25 points of Run query's hit area (${Math.round(hit.top)}–${Math.round(hit.bottom)}) on the tooltip (${Math.round(t.top)}–${Math.round(t.bottom)}, x ${Math.round(t.left)}–${Math.round(t.right)}); over the well and its ring: ${overWell}` }
+        })
+        check(`[layer] ${c.tag}: with the error's tooltip open, Run query can still be pressed and the well is clear`, tap.ok, tap.why)
+        // nor does it lie over any other control on the page (Copy link sits above the well's right end at 400 px)
+        const controls = await page.evaluate(() => {
+          const tip = document.querySelector('.cm-tooltip-hover')
+          if (!tip) return { ok: false, why: 'no tooltip' }
+          const t = tip.getBoundingClientRect(), touch = matchMedia('(pointer: coarse)').matches ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-touch')) : 0
+          const under = []
+          for (const e of document.querySelectorAll('button, a[href], input, select, textarea, [role=button], [role=tab], [tabindex]:not([tabindex="-1"])')) {
+            if (tip.contains(e) || e.closest('.cm-editor')) continue
+            const b = e.getBoundingClientRect()
+            if (!b.width || !b.height || getComputedStyle(e).visibility === 'hidden') continue
+            const cy = b.top + b.height / 2, top = Math.min(b.top, cy - touch / 2), bottom = Math.max(b.bottom, cy + touch / 2)
+            if (b.left < t.right && b.right > t.left && top < t.bottom && bottom > t.top) under.push(`${e.tagName.toLowerCase()} "${(e.textContent || e.getAttribute('aria-label') || '').trim().slice(0, 20)}"`)
+          }
+          return { ok: under.length === 0, why: `tooltip x ${Math.round(t.left)}–${Math.round(t.right)}, y ${Math.round(t.top)}–${Math.round(t.bottom)}; controls under it: ${under.join(', ') || 'none'}` }
+        })
+        check(`[layer] ${c.tag}: the error's tooltip lies over no control`, controls.ok, controls.why)
         await shot(page, c.tag, 'tooltip-lint')
         await page.mouse.move(1, 1)
       }
@@ -301,8 +357,24 @@ async function inContexts(browser, fn) {
           return box.height > 0
         })
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r()))) // no settle: CodeMirror would place it again on its next measure
-        if (moved) await whole(page, { ...c, situation: 'table' }, "the suggestions placed over the table's sticky first column and head", LIST)
+        if (moved) { await whole(page, { ...c, situation: 'table' }, "the suggestions placed over the table's sticky first column and head", LIST); await shot(page, c.tag, 'list-over-sticky') }
         else check(`[layer] ${c.tag}: the list could be placed over the table`, false, 'no list or no table')
+        // Can the list reach the table by itself? The tallest list (functions, with its details) against the table's top, in this window
+        // and, at 1440, in the window 200 % zoom leaves (720 x 450 CSS px): the gap is reported, as evidence for the review (m3)
+        for (const vp of c.layout === 'desk' ? [null, { width: 720, height: 450 }] : [null]) {
+          if (vp) await page.setViewportSize(vp)
+          await openExplore(page, '&view=table', Q_MANY)
+          await typeQuery(page, 'rat')
+          await page.waitForSelector('.cm-completionInfo', { timeout: 3000 }).catch(() => {})
+          await settle(page)
+          const gap = await page.evaluate(() => {
+            const t = document.querySelector('[data-testid=result] .vz-table')?.getBoundingClientRect(), boxes = [...document.querySelectorAll('.cm-tooltip-autocomplete, .cm-completionInfo')].map((e) => e.getBoundingClientRect())
+            return t && boxes.length ? Math.round(t.top - Math.max(...boxes.map((b) => b.bottom))) : null
+          })
+          console.log(`INFO  [layer] ${c.tag}${vp ? ' at 200 % zoom (720 x 450)' : ''}: the table's top lies ${gap} px under the function list and its details`)
+          findings.push({ ...c, situation: 'table', what: 'gap from the list and details to the table', zoom: vp ? 2 : 1, gap })
+          if (vp) await page.setViewportSize(LAYOUT[c.layout].viewport)
+        }
       }
       // 7. the page scrolled, the editor near the top of the window
       if (want('scrolled')) {
@@ -346,8 +418,54 @@ async function inContexts(browser, fn) {
           return { gap: Math.round(well.getBoundingClientRect().top - l.bottom), ring: parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset) }
         })
         check(`[layer] ${c.tag}: opened above, the list ends clear of the well's focus ring`, clearAbove.gap > clearAbove.ring, `list bottom ${clearAbove.gap} px above the well's top; ring ${clearAbove.ring} px`)
+        await inRoom(page, c, 'the suggestions (opened above the editor)', LIST)
         await shot(page, c.tag, 'list-bottom')
         await page.setViewportSize(LAYOUT[c.layout].viewport)
+      }
+      // 9b. the window ends just under the well: the list opens above it and fills the room there; the details must still be drawn whole,
+      // over no option and not over the query (design review, m2)
+      if (want('cramped')) {
+        await openExplore(page)
+        const wb = await page.evaluate(() => Math.ceil(document.querySelector('[data-testid=query-well]').getBoundingClientRect().bottom))
+        await page.setViewportSize({ width: c.width, height: wb + 30 })
+        await settle(page)
+        await typeQuery(page, 'rat')
+        await page.waitForSelector('.cm-completionInfo', { timeout: 3000 }).catch(() => {})
+        await settle(page)
+        await whole(page, { ...c, situation: 'cramped' }, 'the suggestions (a window ending under the well)', LIST)
+        await whole(page, { ...c, situation: 'cramped' }, "the selected function's details (a window ending under the well)", '.cm-completionInfo', 4)
+        await detailsApart(page, c, 'in a window ending under the well, the details are drawn and cover no option and not the query')
+        await inRoom(page, c, 'the suggestions (a window ending under the well)', LIST)
+        await inRoom(page, c, 'the details (a window ending under the well)', '.cm-completionInfo')
+        await shot(page, c.tag, 'list-cramped')
+        await page.setViewportSize(LAYOUT[c.layout].viewport)
+      }
+      // 9c. a phone's keyboard open: it shrinks the visual viewport, not the layout viewport. Emulated by standing in for
+      // window.visualViewport (Chromium has no switch for it): 450 px of the window's 800 left above the keyboard, announced by a resize
+      // event as the browser does. The list and its details must stay in what the keyboard leaves (design review, m4).
+      if (want('keyboard') && c.layout === 'phone') {
+        const kb = await page.context().newPage()
+        await kb.addInitScript(() => {
+          const vv = new EventTarget(), real = window.visualViewport
+          window.__kbHeight = null
+          for (const k of ['offsetLeft', 'offsetTop', 'pageLeft', 'pageTop', 'scale']) Object.defineProperty(vv, k, { get: () => (real ? real[k] : k === 'scale' ? 1 : 0) })
+          Object.defineProperty(vv, 'width', { get: () => (real ? real.width : innerWidth) })
+          Object.defineProperty(vv, 'height', { get: () => window.__kbHeight ?? (real ? real.height : innerHeight) })
+          Object.defineProperty(window, 'visualViewport', { get: () => vv, configurable: true })
+          window.__kb = (h) => { window.__kbHeight = h; vv.dispatchEvent(new Event('resize')) }
+        })
+        try {
+          await openExplore(kb)
+          await typeQuery(kb, 'rat')
+          await kb.waitForSelector('.cm-completionInfo', { timeout: 3000 }).catch(() => {})
+          await kb.evaluate(() => window.__kb(450))
+          await settle(kb)
+          await whole(kb, { ...c, situation: 'keyboard' }, 'the suggestions (a keyboard open)', LIST)
+          await inRoom(kb, c, 'the suggestions (a keyboard open)', LIST)
+          await inRoom(kb, c, 'the details (a keyboard open)', '.cm-completionInfo')
+          await detailsApart(kb, c, 'with a keyboard open, the details are drawn and cover no option and not the query')
+          if (SHOTS) await kb.screenshot({ path: path.join(SHOTS, `list-keyboard-${c.tag}.png`) })
+        } finally { await kb.close() }
       }
       // 10. a chart under the pointer (its crosshair drawn) while the list is open
       if (want('chart')) {
