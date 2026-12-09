@@ -715,7 +715,12 @@ export interface RulerLimits {
 export interface RulerConfig {
   limits: RulerLimits
   defaultIntervalMs: number
-  /** Group cursors and health are persisted this often; alert state only on transitions. */
+  /**
+   * Group cursors (each group's last evaluation time and counters) are persisted this often;
+   * alert state only on transitions. A rule's health, error and no-data flag are persisted when
+   * they change, in the transaction of that evaluation (D95), so `health` survives a restart; after
+   * one, `lastEvaluationMs` may be up to this much older than the last evaluation, until the next.
+   */
   heartbeatMs: number
   /** How long a resolved alert is kept (Prometheus: 15m). */
   resolvedRetentionMs: number
