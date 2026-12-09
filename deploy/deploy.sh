@@ -29,6 +29,9 @@
 #   VIZ_APP_NO_CARRY=1     keep no file of earlier app builds in this release (a page opened before
 #                          it then gets 404 for a chunk it has not loaded yet). This is how a known-bad
 #                          build's files stop being served; the workflow's app_drop_kept_files input
+#   VIZ_PUBLIC_READ_TENANT a stage only, with VIZ_STAGE_EXPIRES_AT: public read mode for that tenant (D93;
+#                          configure.mjs --public-read; VIZ_PUBLIC_PER_MINUTE, VIZ_PUBLIC_PER_IP, VIZ_PUBLIC_TOTAL its limits).
+#                          The gateway serves it only once its secret VIZ_PUBLIC_READ_KEY is put (deploy/README.md)
 #   VIZ_STAGE_EXPIRES_AT   a stage only: ISO time after which its ruler stops evaluating by itself
 #   VIZ_OAUTH_WITHOUT_RATE_LIMITS=1   a stage only: viz-control without D70's rate limits (recorded in the
 #                          release record; the key is then put without them); production never
@@ -192,7 +195,7 @@ else
 fi
 
 step "resources"
-node deploy/resources.mjs ensure ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
+node deploy/resources.mjs ensure ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} $( [ -n "${VIZ_PUBLIC_READ_TENANT:-}" ] && echo --public-read )
 note "resources: present"
 
 step "configure"
@@ -201,6 +204,13 @@ if [ -n "${VIZ_STAGE_EXPIRES_AT:-}" ]; then CONFIGURE_ARGS=(--expires "$VIZ_STAG
 if [ "${VIZ_OAUTH_WITHOUT_RATE_LIMITS:-0}" = 1 ]; then CONFIGURE_ARGS+=(--oauth-without-rate-limits); fi
 if [ "${VIZ_OAUTH_PUBLIC:-0}" = 1 ]; then CONFIGURE_ARGS+=(--oauth-public); fi
 if [ "${VIZ_WITHOUT_APP:-0}" = 1 ]; then CONFIGURE_ARGS+=(--without-app); fi
+if [ -n "${VIZ_PUBLIC_READ_TENANT:-}" ]; then
+  [ -n "$STAGE" ] || { echo "VIZ_PUBLIC_READ_TENANT is for a stage only: production never answers a request without a key (D93)" >&2; exit 1; }
+  CONFIGURE_ARGS+=(--public-read "$VIZ_PUBLIC_READ_TENANT")
+  if [ -n "${VIZ_PUBLIC_PER_MINUTE:-}" ]; then CONFIGURE_ARGS+=(--public-per-minute "$VIZ_PUBLIC_PER_MINUTE"); fi
+  if [ -n "${VIZ_PUBLIC_PER_IP:-}" ]; then CONFIGURE_ARGS+=(--public-per-ip "$VIZ_PUBLIC_PER_IP"); fi
+  if [ -n "${VIZ_PUBLIC_TOTAL:-}" ]; then CONFIGURE_ARGS+=(--public-total "$VIZ_PUBLIC_TOTAL"); fi
+fi
 node deploy/configure.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} ${CONFIGURE_ARGS[@]+"${CONFIGURE_ARGS[@]}"} --release "$VIZ_RELEASE_SHA" > /dev/null
 note "configure: deploy/generated/$TARGET"
 

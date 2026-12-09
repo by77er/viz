@@ -30,15 +30,19 @@ export function customDomainProblems(manifest, configOf, domains) {
     const hosts = customDomainsOf(cfg)
     const routes = (cfg.routes ?? []).length + (cfg.route ? 1 : 0)
     if (manifest.stage) {
-      if (routes > 0) problems.push(`${w.name}: a stage's generated config has routes (${hosts.join(', ') || 'zone routes'}); a stage is served on workers.dev only and touches no hostname`)
-      continue
+      // A stage holds no hostname, except the one deploy/workers.json stage_hostnames names for it
+      // (D94), as the only custom domain of its public Worker.
+      const own = manifest.stageHostname ?? null
+      const allowed = own !== null && w.public && routes === 1 && hosts.length === 1 && hosts[0] === own
+      if (routes > 0 && !allowed) problems.push(`${w.name}: a stage's generated config has routes (${hosts.join(', ') || 'zone routes'}); a stage is served on workers.dev only and touches no hostname${own ? `, except its public Worker's ${own} (D94)` : ''}`)
+      if (!allowed || domains === null) continue
     }
     if (!w.public) {
       if (routes > 0) problems.push(`${w.name}: only the public Worker holds a hostname, and its generated config has routes (${hosts.join(', ') || 'zone routes'})`)
       continue
     }
     if (routes !== hosts.length) problems.push(`${w.name}: its generated config has a zone route; the public Worker holds custom domains only`)
-    const planned = manifest.domain ? [manifest.domain, ...(manifest.domainAliases ?? [])] : null
+    const planned = manifest.stage ? [manifest.stageHostname] : manifest.domain ? [manifest.domain, ...(manifest.domainAliases ?? [])] : null
     if (planned && JSON.stringify(planned) !== JSON.stringify(hosts)) {
       problems.push(`${w.name}: its generated config gives it the custom domains [${hosts.join(', ')}], not the manifest's [${planned.join(', ')}] (deploy/workers.json domain, then domain_aliases): run deploy/configure.mjs again; never edit a generated config`)
     }
@@ -55,9 +59,9 @@ export function customDomainProblems(manifest, configOf, domains) {
   return problems
 }
 
-/** The account's custom domains when this manifest deploys any (production), else null. */
+/** The account's custom domains when this manifest deploys any (production, or a stage with its hostname, D94), else null. */
 export async function domainsNow(manifest, list) {
-  if (manifest.stage) return null
+  if (manifest.stage && !manifest.stageHostname) return null
   if (!manifest.workers.some((w) => w.public && w.deploy !== false)) return null
   return list()
 }

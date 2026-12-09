@@ -137,6 +137,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
 | `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. The ruler's and mcp's say 503 when a binding they need is missing |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
+| `GET`, `HEAD` `/api/v1/public` (exactly) | the gateway | public read mode only (D93, below): the `PublicSession` of `contracts/public.ts`, no credential needed; otherwise the 404 |
 | `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
 | anything else | the gateway | 404, JSON listing the entry points, `Cache-Control: no-store`. Also an unknown API path opened in a browser, a hashed asset this version does not hold, `/index.html`, `/explore/`: never the document |
@@ -279,6 +280,97 @@ request's six with everything it calls: `read_dashboard` runs up to six queries 
 (`MCP_LIMITS.maxParallel`), and their own fan-out then queues inside the platform rather than
 failing (the measured behaviour of spike S1 is waiting, not errors). Not measured for mcp; see
 "Known risks".
+
+## Public read mode (D93) and a stage's hostname (D94)
+
+**What it is.** A stage deployed with `VIZ_PUBLIC_READ_TENANT=<tenant>` (and `VIZ_STAGE_EXPIRES_AT`,
+which is also the mode's end) lets anyone read that tenant without a key. The gateway lends a
+request that has **no Authorization header**, on a method and path of `PUBLIC_READ_ROUTES`
+(`contracts/public.ts`), the Authorization of a read-only key, and passes everything else on as
+before. `deploy/gateway/src/public.ts` has the rules; design/DECISIONS.md D93 the reasons.
+
+| Setting | Where | Default |
+|---|---|---|
+| `VIZ_PUBLIC_READ_TENANT` | `deploy.sh` → `configure.mjs --public-read` | off |
+| `VIZ_PUBLIC_PER_MINUTE` | `--public-per-minute`: injected requests a minute, whole deployment (budget object) | 600 (at most 6,000) |
+| `VIZ_PUBLIC_TOTAL` | `--public-total`: injected requests over the mode's life (budget object); **what bounds its cost** | 50,000 (at most 10,000,000) |
+| `VIZ_PUBLIC_PER_IP` | `--public-per-ip`: a minute per client address (`PUBLIC_RATE`, per Cloudflare location) | 120 |
+
+What configure adds to the stage's gateway: the var `VIZ_PUBLIC_READ` (`{ tenant, expiresAt,
+perMinute, total }`), the Rate Limiting binding `PUBLIC_RATE` (namespace id allocated by
+`resources.mjs ensure --public-read` as `<gateway>/PUBLIC_RATE`, freed by `destroy`), the Durable
+Object binding `PUBLIC_BUDGET` (class `PublicBudget`, migration tag `public-read-v1`, which a first
+deploy acknowledges with `VIZ_ACK_MIGRATIONS=… viz-gateway@public-read-v1`). Refused: production
+(configure, `deploy.sh`, and `release.mjs`, which also refuses a stage config that carries any of these
+without its manifest saying `publicRead`), and `VIZ_PUBLIC_READ` set by a component or
+`VIZ_STAGE_VARS`. The release record has `publicRead` and `stageHostname`.
+
+**Turning it on.** The mode stays off until the key secret is put, so a deploy alone never opens a
+stage. Make a key of the tenant with exactly `read`, `dashboards:read` and `monitors:read`, check its
+scopes with `GET /api/v1/control/whoami` on the stage, then put it from a file, never on a command
+line:
+
+```
+wrangler secret put VIZ_PUBLIC_READ_KEY --name viz-<stage>-gateway < <file holding only the key>
+```
+
+**Kill switch.** `wrangler secret delete VIZ_PUBLIC_READ_KEY --name viz-<stage>-gateway`: the next
+request is served without it (an anonymous read is then 401 again, and `/api/v1/public` 404). The
+mode also ends by itself at `expiresAt`.
+
+**What a visitor gets.** Allowlisted anonymous reads are answered with `x-viz-public: read`. A client
+over its per-address limit, or any request once the deployment's minute or lifetime budget is
+spent, gets 429 with `Retry-After` and reaches no backend. Ingest, `/mcp`, `/api/v1/agent`,
+`/oauth/*`, `/.well-known/*`, bootstrap, `/api/v1/plan`, control's keys, settings and writes, and the
+ruler's writes and reserved paths are answered as without the mode (401 from the backend, or 404).
+The budget counts tokens granted to isolates (leases of 5), so a lease's unused rest counts as spent:
+the total is reached with at most 4 fewer forwarded requests per isolate a minute, never more.
+
+**A stage's hostname (D94).** `workers.json` `stage_hostnames` gives a stage, by owner decision, one
+hostname held as a Workers Custom Domain of its gateway: today only `demo` → `demo.viz.bitcru.sh`.
+Configure gives that gateway the route `{ pattern, custom_domain: true }` and makes
+`https://<hostname>` its public origin; `lib/domains.mjs` refuses any other route of a stage.
+`resources.mjs destroy --stage demo` detaches it (Cloudflare deletes the DNS record with it).
+
+**Verified** (measured here, 2026-12-09): `npx vitest run` in `deploy/` (gateway, `test/public.test.ts`
+among 453 tests) and `node --test 'test/*.test.mjs'` (244, `test/public-read.test.mjs` among them) pass;
+`npx tsc --noEmit` passes. Mutants on a copy of the tree (`node gateway/scripts/mutants.mjs D93`, each run
+with its own module cache): **23 of 23 killed**
+(the run before this one reported one as surviving, "a `{}` segment matches across slashes", because the
+suite did not load: the harness passed the mutant's text to `String.replace` as a replacement
+pattern, where its `` $` `` inserted the file's head. The harness now replaces with a function, and that
+mutant is killed by "anonymous GET /api/v1/control/dashboards/shop_overview/x/y is passed on without a
+key"):
+
+| Mutant (`gateway/scripts/mutants.mjs`, D93) | Caught by (`gateway/test/public.test.ts`, one of) |
+|---|---|
+| a request with its own Authorization is given the public key | a request that brings its own Authorization is passed on exactly as it came, on any path |
+| a POST that is not a form gets the key | anonymous POST /api/v1/query (JSON) is passed on without a key |
+| the reserved names under /monitors/ get the key | anonymous GET /api/v1/monitors/backtest is passed on without a key (6) |
+| the method of an allowlisted path is not compared | anonymous PUT /api/v1/control/dashboards/shop_overview is passed on without a key (7) |
+| an allowlisted path matches as a prefix | anonymous GET …/dashboards/shop_overview/x/y is passed on without a key (9) |
+| a `{}` segment matches across slashes | the same (2) |
+| the expiry is ignored | off when expired (now at the expiry) |
+| a key secret of any shape is used | off when a key secret that is not a viz key |
+| the mode is on without its limiter and budget bound | off when no per-IP limiter bound |
+| a budget above the ceiling is accepted | off when VIZ_PUBLIC_READ with a budget above the ceiling |
+| a lease outlives its minute | a lease is for its minute only |
+| a budget object that cannot be asked lets the request through | a budget object that cannot be asked refuses (fail closed) |
+| the budget grants what is asked, whatever was granted before | the deployment-wide budget grants perMinute requests a minute, then 429 (4) |
+| the lifetime total is not enforced | the lifetime total: once spent, every minute after is refused, across evictions |
+| the lifetime total is not kept (only the minute) | the same (3) |
+| the budget is kept in memory only (a grant is not written) | the deployment-wide budget … (3) |
+| the session document carries the key | GET /api/v1/public describes the public session and carries no key |
+| the per-IP limit is not enforced | the per-IP limit refuses with 429 and Retry-After, and nothing reaches a backend |
+| a limiter that fails lets the request through | a limiter that throws refuses (fail closed) |
+| the budget is not enforced | the deployment-wide budget … (4) |
+| the limiter counts per path, not per client | the limiter is asked with the client address as its key |
+| /api/v1/public answers while the mode is off | without VIZ_PUBLIC_READ, an anonymous read reaches its backend without any Authorization (13) |
+| answers given the key are not marked | an anonymous GET on the allowlist reaches its backend with the public key, marked x-viz-public |
+
+Not run: the gateway's other mutants (the D93 change adds a branch before `forward` and a route;
+whether every older mutant's text still applies was not checked). Configure, release and resources refusals are tested in `test/public-read.test.mjs` without
+mutants.
 
 ## Releases: upload, then promote
 

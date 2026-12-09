@@ -8,6 +8,7 @@
 //
 //   node deploy/configure.mjs [--stage <name>] [--release <sha>] [--expires <ISO time>] [--ids-optional] [--quiet]
 //                             [--oauth-without-rate-limits] [--oauth-public] [--without-app]      (a stage only)
+//                             [--public-read <tenant> [--public-per-minute <n>] [--public-per-ip <n>] [--public-total <n>]]   (a stage only, with --expires)
 //
 // --expires (a stage only): sets VIZ_STAGE_EXPIRES_AT in every Worker; the ruler's alarms and
 // cron stop at that time by themselves (AGENTS.md: anything on a timer stops at a deadline).
@@ -71,6 +72,21 @@
 // written into the repository). The public Worker also gets PUBLIC_URL and VIZ_HOST_ALIASES (the
 // aliases with their deprecation dates; `[]` in a stage), which decide what it serves on which host.
 //
+// Public read mode (D93; deploy/gateway/src/public.ts): with --public-read <tenant> (a stage only,
+// and only with --expires, which is also the mode's end), the public Worker gets the var
+// VIZ_PUBLIC_READ (`{ tenant, expiresAt, perMinute, total }`: `--public-total` is what the mode may
+// forward in its whole life, which is what bounds its cost), the per-client Rate Limiting binding
+// PUBLIC_RATE (`--public-per-ip` a minute; its namespace id allocated by deploy/resources.mjs as
+// `<deployed gateway>/PUBLIC_RATE`, for every stage) and the budget object PUBLIC_BUDGET (class
+// PublicBudget, migration `public-read-v1`, schema gateway.PublicBudget). The read-only key itself
+// is a secret put by hand (VIZ_PUBLIC_READ_KEY, deploy/README.md). Production is refused, and no
+// component or VIZ_STAGE_VARS may set VIZ_PUBLIC_READ. Recorded in the manifest and the release record.
+//
+// A stage's hostname (D94): `stage_hostnames` in workers.json names, by owner decision, the one
+// hostname a stage may hold as a Workers Custom Domain of its public Worker (the demo stage's).
+// That stage's gateway gets it as its only route, and its public origin (PUBLIC_URL, APP_URL) is
+// `https://<hostname>`; its workers.dev URL keeps working. Every other stage holds none.
+//
 // Writes deploy/generated/<production|stage-NAME>/<worker>.jsonc and manifest.json there.
 // Anything it does not understand (a binding kind, a resource not named viz-…, a script_name
 // that is no Worker of ours, a placeholder id left behind) is an error, not a guess.
@@ -97,6 +113,48 @@ const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0
 const WORKERS_SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** Vars that hold the deployment's public origin, wherever a component declares them. */
 export const ORIGIN_VARS = ['PUBLIC_URL', 'APP_URL']
+/** What public read mode (D93) adds to a stage's public Worker; set by configure only. */
+export const PUBLIC_READ = Object.freeze({
+  var: 'VIZ_PUBLIC_READ',
+  secret: 'VIZ_PUBLIC_READ_KEY',
+  ratelimit: 'PUBLIC_RATE',
+  budget: 'PUBLIC_BUDGET',
+  class: 'PublicBudget',
+  migration: 'public-read-v1',
+  schema: { module: 'deploy/gateway/src/public.ts', name: 'PUBLIC_BUDGET_SCHEMA' },
+  /** gateway/src/public.ts MAX_PER_MINUTE */
+  maxPerMinute: 6000,
+  /** gateway/src/public.ts MAX_TOTAL */
+  maxTotal: 10_000_000,
+})
+
+/**
+ * The checked public read options of a stage (D93), or null without --public-read. `expires` is the
+ * stage's --expires: the mode ends with the stage.
+ */
+export function publicReadOf({ tenant, perMinute = 600, perIp = 120, total = 50_000 } = {}, stage, expires) {
+  if (tenant === undefined || tenant === null) return null
+  if (!stage) throw new Error('--public-read is for a stage only: production never answers a request without a key (D93)')
+  if (expires === null || expires === undefined) throw new Error('--public-read needs --expires: the mode ends with the stage (D93)')
+  if (typeof tenant !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(tenant)) throw new Error(`--public-read: ${JSON.stringify(tenant)} is not a tenant id`)
+  const n = (v, name, max) => {
+    const x = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v
+    if (!Number.isSafeInteger(x) || x < 1 || x > max) throw new Error(`--${name} must be an integer from 1 to ${max}, not ${JSON.stringify(v)}`)
+    return x
+  }
+  return { tenant, expiresAt: new Date(Date.parse(expires)).toISOString(), perMinute: n(perMinute, 'public-per-minute', PUBLIC_READ.maxPerMinute), perIp: n(perIp, 'public-per-ip', 10_000), total: n(total, 'public-total', PUBLIC_READ.maxTotal) }
+}
+
+/** The hostname deploy/workers.json `stage_hostnames` gives a stage (D94), or null. */
+export function stageHostOf(plan, stage) {
+  if (!stage) return null
+  const host = plan.stage_hostnames?.[stage]
+  if (host === undefined) return null
+  if (typeof host !== 'string' || !HOSTNAME.test(host)) throw new Error(`deploy/workers.json stage_hostnames.${stage}: ${JSON.stringify(host)} is not a hostname (lowercase, no wildcard)`)
+  if (hostsOf(plan).some((h) => h.host === host)) throw new Error(`deploy/workers.json stage_hostnames.${stage}: ${host} is production's`)
+  return host
+}
+
 /** Stands in for the workers.dev subdomain in a stage configured with --ids-optional (never deployed: release.mjs refuses it). */
 export const UNKNOWN_SUBDOMAIN = 'workers-subdomain-unknown'
 
@@ -125,6 +183,8 @@ export function hostsOf(plan) {
 /** The public origin of a deployment: production's `https://<domain>`; a stage's gateway on workers.dev (S13-1). */
 export function publicOrigin(plan, stage, workersSubdomain) {
   if (!stage) return `https://${hostsOf(plan)[0].host}`
+  const own = stageHostOf(plan, stage)
+  if (own) return `https://${own}`
   const gw = plan.workers.filter((w) => w.public)
   if (gw.length !== 1) throw new Error(`deploy/workers.json: exactly one Worker is "public" (the gateway), not ${gw.length}`)
   if (typeof workersSubdomain !== 'string' || !WORKERS_SUBDOMAIN.test(workersSubdomain)) {
@@ -299,7 +359,7 @@ export function stageVars(raw, stage) {
  * formats, `floors` the rollback floors its code is stamped at (lib/floors.mjs). Pure: no I/O, so
  * the tests can call it with any component config.
  */
-export function generateWorker({ worker, cfg, componentDir, plan, stage, release, ids, outDir, idsOptional = false, expires = null, schemas = [], formats = [], formatsDeclared = worker.formats !== undefined || formats.length > 0, floors = [], extraVars = {}, gate = null, ratelimitIds = {}, oauthWithoutRateLimits = false, oauthPublic = false, publicUrl = stage ? undefined : publicOrigin(plan, stage), app = null }) {
+export function generateWorker({ worker, cfg, componentDir, plan, stage, release, ids, outDir, idsOptional = false, expires = null, schemas = [], formats = [], formatsDeclared = worker.formats !== undefined || formats.length > 0, floors = [], extraVars = {}, gate = null, ratelimitIds = {}, oauthWithoutRateLimits = false, oauthPublic = false, publicUrl = stage ? undefined : publicOrigin(plan, stage), app = null, publicRead = null }) {
   const where = `${worker.component}/wrangler.jsonc`
   const warnings = []
   for (const k of Object.keys(cfg)) if (!KNOWN_KEYS.has(k)) throw new Error(`${where}: "${k}" is not something configure.mjs knows how to deploy; extend it rather than drop it`)
@@ -311,6 +371,9 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   if (worker.app !== undefined && app === null) throw new Error(`${where}: ${worker.name} declares "app" in deploy/workers.json, and no app build, --without-app or --ids-optional says what it serves`)
   // The switch of the oauth-public floor means "this config passed the gate": only configure sets it.
   if (gate && (Object.hasOwn(cfg.vars ?? {}, gate.publicVar) || Object.hasOwn(extraVars, gate.publicVar))) throw new Error(`${where}: ${gate.publicVar} is set by deploy/configure.mjs only (every production ${worker.name} that passes the rate-limit gate; a stage with --oauth-public), never by a component or VIZ_STAGE_VARS`)
+  // Public read mode (D93) is configure's to set, on a stage's public Worker only.
+  if (Object.hasOwn(cfg.vars ?? {}, PUBLIC_READ.var) || Object.hasOwn(extraVars, PUBLIC_READ.var)) throw new Error(`${where}: ${PUBLIC_READ.var} is set by deploy/configure.mjs only (a stage with --public-read, D93), never by a component or VIZ_STAGE_VARS`)
+  if (publicRead !== null && !stage) throw new Error('--public-read is for a stage only: production never answers a request without a key (D93)')
   // Measurement knobs a stage sets through VIZ_STAGE_VARS; a component's committed config could
   // otherwise carry one into production (review of D90, m-4).
   for (const k of STAGE_ONLY_VARS) if (!stage && Object.hasOwn(cfg.vars ?? {}, k)) throw new Error(`${where}: ${k} is for a stage only (VIZ_STAGE_VARS); production runs the component's defaults`)
@@ -336,6 +399,9 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   // Every hostname the public Worker holds, in one list, domain first: wrangler replaces the
   // Worker's set of custom domains with this list, so a host left out would be detached (D75).
   if (!stage && worker.public) out.routes = hostsOf(plan).map((h) => ({ pattern: h.host, custom_domain: true }))
+  // A stage holds a hostname only where workers.json names one for it, by owner decision (D94).
+  const stageHost = stageHostOf(plan, stage)
+  if (stage && worker.public && stageHost) out.routes = [{ pattern: stageHost, custom_domain: true }]
   out.observability = structuredClone(plan.observability)
   out.upload_source_maps = true
 
@@ -391,6 +457,23 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   // Rate Limiting bindings (D70): checked, given this deployment's ids, and required where the gate says.
   const oauth = configureRateLimits({ out, worker, gate, stage, ids: ratelimitIds, range: plan.resources.ratelimit_ids ?? { from: 1, to: 0 }, idsOptional, withoutRateLimits: oauthWithoutRateLimits, where })
   if (oauthPublic && !stage) throw new Error('--oauth-public is for a stage only: every production viz-control that passes the gate sets it')
+  // Public read mode (D93): the budget object, its migration, the per-client limit.
+  let publicReadSummary = null
+  if (publicRead !== null && worker.public) {
+    if ((out.durable_objects?.bindings ?? []).some((b) => b.name === PUBLIC_READ.budget || b.class_name === PUBLIC_READ.class) || (out.ratelimits ?? []).some((r) => r.name === PUBLIC_READ.ratelimit)) {
+      throw new Error(`${where}: binds ${PUBLIC_READ.budget}, ${PUBLIC_READ.class} or ${PUBLIC_READ.ratelimit} itself; those are configure's (--public-read, D93)`)
+    }
+    if (!schemas.some((sc) => sc.class === PUBLIC_READ.class)) throw new Error(`${where}: --public-read, and no schema for ${PUBLIC_READ.class} was read (${PUBLIC_READ.schema.module}#${PUBLIC_READ.schema.name})`)
+    const key = `${out.name}/${PUBLIC_READ.ratelimit}`
+    const range = plan.resources.ratelimit_ids ?? { from: 1, to: 0 }
+    const id = ratelimitIds[key]
+    const usable = typeof id === 'string' && ALLOCATED_ID.test(id) && Number(id) >= range.from && Number(id) <= range.to
+    if (!usable && !idsOptional) throw new Error(`no usable Rate Limiting namespace id recorded for ${key} (${JSON.stringify(id ?? null)}): run deploy/resources.mjs ensure --stage ${stage} first`)
+    out.durable_objects = { ...(out.durable_objects ?? {}), bindings: [...(out.durable_objects?.bindings ?? []), { name: PUBLIC_READ.budget, class_name: PUBLIC_READ.class }] }
+    out.migrations = [...(out.migrations ?? []), { tag: PUBLIC_READ.migration, new_sqlite_classes: [PUBLIC_READ.class] }]
+    out.ratelimits = [...(out.ratelimits ?? []), { name: PUBLIC_READ.ratelimit, namespace_id: usable ? id : '0', simple: { limit: publicRead.perIp, period: 60 } }]
+    publicReadSummary = { ...publicRead, ratelimitId: usable ? id : null }
+  }
   if (oauthPublic && oauth?.withoutRateLimits) throw new Error(`--oauth-public and --oauth-without-rate-limits together: ${gate.publicVar} says the config passed the rate-limit gate`)
 
   // vars: deployment-wide values where the component declares them; the release; the stage.
@@ -454,12 +537,14 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
     if (!stage) throw new Error('--expires is for a stage only: production does not stop by itself')
     vars.VIZ_STAGE_EXPIRES_AT = expires
   }
+  if (publicReadSummary) vars[PUBLIC_READ.var] = JSON.stringify({ tenant: publicRead.tenant, expiresAt: publicRead.expiresAt, perMinute: publicRead.perMinute, total: publicRead.total })
   out.vars = vars
 
   const text = JSON.stringify(out, null, 2)
   if (/"id":\s*"0{32}"/.test(text) && !idsOptional) throw new Error(`${where}: a placeholder KV id survived`)
   for (const id of (out.kv_namespaces ?? []).map((k) => k.id)) if (PLACEHOLDER_ID.test(id) && !idsOptional) throw new Error(`${where}: placeholder KV id`)
-  const dobj = durableObjectsOf(cfg)
+  // What is deployed: the component's classes and migrations, and --public-read's.
+  const dobj = durableObjectsOf(out)
   return {
     config: out,
     text,
@@ -480,6 +565,10 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
       formats: formatsDeclared ? formats.map(({ format, writes, reads }) => ({ format, writes, reads })) : null,
       floors,
       oauth,
+      // D93: public read mode on this Worker (a stage's gateway with --public-read), or null.
+      publicRead: publicReadSummary,
+      // D94: the hostname this stage's public Worker holds, or null.
+      stageHostname: stage && worker.public ? stageHost : null,
       // null: the Worker serves no app. { withoutApp }: a stage configured without it. { notBuilt }: left out of a manifest that is never deployed.
       app: app === null ? null : app.stamp ? appSummary(app.stamp) : { ...(app.withoutApp ? { withoutApp: true } : { notBuilt: true, why: app.why ?? null }) },
       crossScript,
@@ -528,8 +617,9 @@ export function checkEntrypoints(workerName, entrypoints, mains) {
  * `plan` replaces deploy/workers.json and `resources` deploy/resources.json (the tests' way to
  * configure a plan that must be refused, or a deployment with ids of its own).
  */
-export function configure({ stage, release = releaseId(), idsOptional = false, quiet = false, expires = null, plan: planOverride, resources: resourcesOverride, oauthWithoutRateLimits = false, oauthPublic = false, workersSubdomain = process.env.VIZ_WORKERS_SUBDOMAIN || undefined, withoutApp = false, repoRoot = REPO_ROOT } = {}) {
+export function configure({ stage, release = releaseId(), idsOptional = false, quiet = false, expires = null, plan: planOverride, resources: resourcesOverride, oauthWithoutRateLimits = false, oauthPublic = false, workersSubdomain = process.env.VIZ_WORKERS_SUBDOMAIN || undefined, withoutApp = false, repoRoot = REPO_ROOT, publicRead: publicReadAsked = {} } = {}) {
   checkStage(stage)
+  const publicRead = publicReadOf(publicReadAsked, stage, expires)
   if (expires !== null && !(Number.isFinite(Date.parse(expires)) && /^\d{4}-\d{2}-\d{2}T/.test(expires))) throw new Error(`--expires must be an ISO 8601 time: ${expires}`)
   if ((oauthWithoutRateLimits || oauthPublic) && !stage) throw new Error(`${oauthWithoutRateLimits ? '--oauth-without-rate-limits' : '--oauth-public'} is for a stage only: a production viz-control always has its rate limits and OAUTH_PUBLIC (D70)`)
   const loaded = resourcesOverride ? { plan: planOverride ?? loadPlan().plan, resources: resourcesOverride } : loadPlan()
@@ -562,7 +652,8 @@ export function configure({ stage, release = releaseId(), idsOptional = false, q
   }
   // The schemas of every class, read once for all Workers whose component is in this checkout.
   const present = plan.workers.filter((w) => existsSync(join(REPO_ROOT, w.component, 'wrangler.jsonc')))
-  const schemas = readSchemas(schemaSources(present))
+  const publicWorker = plan.workers.find((w) => w.public)
+  const schemas = readSchemas([...schemaSources(present), ...(publicRead && publicWorker ? [{ worker: publicWorker.name, class: PUBLIC_READ.class, ...PUBLIC_READ.schema }] : [])])
   const formats = readFormats(formatSources(present))
   const rules = floorRules(plan, stage)
   checkFloorSchemas(rules, schemas)
@@ -596,6 +687,7 @@ export function configure({ stage, release = releaseId(), idsOptional = false, q
       oauthPublic,
       publicUrl,
       app: appBuildFor(worker),
+      publicRead,
     })
     // Two bindings of one deployment with one id would share a counter: refused within the Worker
     // (configureRateLimits). Only a Worker with an `oauth` block may carry ratelimits (viz-control
@@ -621,6 +713,10 @@ export function configure({ stage, release = releaseId(), idsOptional = false, q
     oauthWithoutRateLimits,
     // --without-app (a stage only), carried into the release record.
     withoutApp,
+    // D93: public read mode (a stage with --public-read), carried into the release record.
+    publicRead: publicRead ? workers.find((w) => w.publicRead)?.publicRead ?? null : null,
+    // D94: the one hostname this stage holds (deploy/workers.json stage_hostnames), or null.
+    stageHostname: stageHostOf(plan, stage),
     domain: stage ? null : hosts[0].host,
     // Further hostnames the public Worker holds (D75), each still served for the data paths.
     domainAliases: stage ? [] : hosts.slice(1).map((h) => h.host),
@@ -645,6 +741,8 @@ export function configure({ stage, release = releaseId(), idsOptional = false, q
       if (w.formats?.length) log(`         formats: ${w.formats.length}${split.length ? `; ${split.map((f) => `${f.format} writes ${f.writes ?? '-'}, reads ${f.reads.join(',')}`).join('; ')}` : ''}`)
       for (const f of w.floors ?? []) log(`         at the rollback floor of ${f} (${FLOORS_VAR})`)
       if (w.oauth) log(`         OAuth: ${w.oauth.withoutRateLimits ? 'WITHOUT rate limits, as asked (--oauth-without-rate-limits)' : `rate limits ${Object.entries(w.oauth.ratelimits).map(([n, id]) => `${n}=${id ?? 'placeholder'}`).join(', ')}`}${w.oauth.public ? '; OAUTH_PUBLIC=1' : ''}`)
+      if (w.publicRead) log(`         PUBLIC READ (D93): tenant ${w.publicRead.tenant} without a key until ${w.publicRead.expiresAt}; ${w.publicRead.perMinute}/min and ${w.publicRead.total} in all for the deployment, ${w.publicRead.perIp}/min per client (PUBLIC_RATE=${w.publicRead.ratelimitId ?? 'placeholder'}); needs the secret ${PUBLIC_READ.secret}`)
+      if (w.stageHostname) log(`         hostname (D94): ${w.stageHostname}, a Workers Custom Domain, and workers.dev`)
       if (w.app) log(`         web app: ${w.app.withoutApp ? 'NONE, as asked (--without-app)' : w.app.notBuilt ? `not built (${w.app.why}); left out of this manifest, which is never deployed` : `build ${w.app.build.slice(0, 12)} (${w.app.files} files, ${w.app.bytes} bytes${w.app.kept.length ? `; ${w.app.kept.length} kept from earlier builds` : ''}${w.app.via === 'prebuilt' ? '; PREBUILT' : w.app.via === 'handover' ? '; handed over and verified' : ''}${w.app.install === 'linked' ? '; dependencies LINKED, not installed' : ''}${w.app.filesNamed === false ? '; ITS FILE LIST DOES NOT FIT VIZ_APP_FILES' : ''}), documents ${w.app.serve.documents.join(' ')}`}`)
       for (const warn of w.warnings ?? []) log(`         note: ${warn}`)
     }
@@ -654,14 +752,14 @@ export function configure({ stage, release = releaseId(), idsOptional = false, q
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const args = parseArgs(process.argv.slice(2), { flags: ['ids-optional', 'quiet', 'oauth-without-rate-limits', 'oauth-public', 'without-app'], options: ['stage', 'release', 'expires'] })
+    const args = parseArgs(process.argv.slice(2), { flags: ['ids-optional', 'quiet', 'oauth-without-rate-limits', 'oauth-public', 'without-app'], options: ['stage', 'release', 'expires', 'public-read', 'public-per-minute', 'public-per-ip', 'public-total'] })
     // A stage's public origin is its gateway's workers.dev URL: the subdomain is read from the account (as smoke.mjs does), never stored.
     let workersSubdomain = process.env.VIZ_WORKERS_SUBDOMAIN || undefined
     if (args.stage && workersSubdomain === undefined && !args['ids-optional']) {
       const { workersSubdomain: read } = await import('./lib/cf.mjs')
       workersSubdomain = await read()
     }
-    const m = configure({ stage: args.stage, release: args.release, idsOptional: args['ids-optional'], quiet: args.quiet, expires: args.expires ?? null, oauthWithoutRateLimits: Boolean(args['oauth-without-rate-limits']), oauthPublic: Boolean(args['oauth-public']), workersSubdomain, withoutApp: Boolean(args['without-app']) })
+    const m = configure({ stage: args.stage, release: args.release, idsOptional: args['ids-optional'], quiet: args.quiet, expires: args.expires ?? null, oauthWithoutRateLimits: Boolean(args['oauth-without-rate-limits']), oauthPublic: Boolean(args['oauth-public']), workersSubdomain, withoutApp: Boolean(args['without-app']), publicRead: { tenant: args['public-read'], perMinute: args['public-per-minute'], perIp: args['public-per-ip'], total: args['public-total'] } })
     console.log(join(GENERATED_DIR, m.target, 'manifest.json'))
   } catch (e) {
     log(`configure: ${e.message}`)

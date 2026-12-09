@@ -137,6 +137,24 @@ export function recordedFormats(release) {
 export const appOfVersion = (info) => parseAppFiles(plainVarOf(info, APP_FILES_VAR))?.build ?? null
 
 /**
+ * Why this manifest may not be released for public read mode (D93): production never carries it, in
+ * its manifest or in any generated config, whatever configure.mjs checked; a stage carries it only on
+ * the Worker its manifest says, as configure wrote it.
+ */
+export function publicReadProblems(manifest, configOf) {
+  const out = []
+  for (const w of manifest.workers.filter((x) => x.deploy !== false && x.config)) {
+    const cfg = configOf(w)
+    const has = Object.hasOwn(cfg.vars ?? {}, 'VIZ_PUBLIC_READ') || (cfg.durable_objects?.bindings ?? []).some((b) => b.class_name === 'PublicBudget') || (cfg.ratelimits ?? []).some((r) => r.name === 'PUBLIC_RATE')
+    if (!has) continue
+    if (!manifest.stage) out.push(`${w.name}: a production config carries public read mode (VIZ_PUBLIC_READ, PublicBudget or PUBLIC_RATE); production never answers a request without a key (D93)`)
+    else if (!w.public || !w.publicRead || !manifest.publicRead) out.push(`${w.name}: its generated config carries public read mode, and its manifest entry does not say so (configure.mjs --public-read): run deploy/configure.mjs again; never edit a generated config`)
+  }
+  if (!manifest.stage && manifest.publicRead) out.push('a production manifest with publicRead; production never answers a request without a key (D93)')
+  return out
+}
+
+/**
  * Why this manifest's web app may not be released (D74); empty when it may. `plan` is
  * deploy/workers.json. Checked before anything is uploaded, whatever configure.mjs checked: the
  * generated directory may be from another run, and the sources may have changed since.
@@ -705,6 +723,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]
   // The web app (D74): the build staged for this release, judged again here, whatever configure.mjs judged.
   refusals.push(...appProblems(manifest, loadWorkersPlan()))
+  refusals.push(...publicReadProblems(manifest, configOfGenerated))
   // The first production release with the app: a stage went before it, or the owner says why not (review of D74, M-2).
   const appStage = appStageProblems(manifest, before, loadWorkersPlan(), { override: appStageOverride, evidenceFile: appStageEvidence })
   for (const n of appStage.notes) log(`  ${n}`)
@@ -828,6 +847,9 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
     // D74: the web app's build (its hash, its document, its files and those kept from earlier builds), or that a stage went without it (--without-app).
     app: appOfManifest(manifest),
     withoutApp: manifest.withoutApp === true,
+    // D93: public read mode of a stage (tenant, expiry, limits), or null; D94: the stage's hostname, or null.
+    publicRead: manifest.stage ? manifest.publicRead ?? null : null,
+    stageHostname: manifest.stage ? manifest.stageHostname ?? null : null,
     // M-2 of the review of D74: for the first production release with the app, the stage that went before it, or the owner's override.
     appStage: appStage.record,
   })
@@ -943,7 +965,7 @@ export async function planOnly({ stage, ackText = '', rotateText = '', appStageO
   const floors = await floorDeployProblems(rules, manifest, live, FLOOR_API, varsOfGenerated)
   const forwardOnly = [...forwardOnlyReasons(manifest, live), ...floors.forwardOnly]
   const domains = customDomainProblems(manifest, configOfGenerated, await domainsNow(manifest, listCustomDomains))
-  const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(keyGateProblems(manifest, configOfGenerated), secrets), ...domains, ...appProblems(manifest, loadWorkersPlan())]
+  const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(keyGateProblems(manifest, configOfGenerated), secrets), ...domains, ...appProblems(manifest, loadWorkersPlan()), ...publicReadProblems(manifest, configOfGenerated)]
   const appStage = appStageProblems(manifest, live, loadWorkersPlan(), { override: appStageOverride, evidenceFile: appStageEvidence })
   problems.push(...appStage.problems)
   printPlan(manifest, plan, secrets, live)

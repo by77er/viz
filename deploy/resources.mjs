@@ -4,7 +4,7 @@
 // from deploy/workers.json and the component configs, so they always match what
 // configure.mjs binds.
 //
-//   node deploy/resources.mjs ensure  [--stage <name>]   create what is missing; record KV ids
+//   node deploy/resources.mjs ensure  [--stage <name> [--public-read]]   create what is missing; record KV ids
 //   node deploy/resources.mjs list    [--stage <name>]   what exists, and what is missing
 //   node deploy/resources.mjs destroy --stage <name>     delete EVERYTHING that stage created
 //
@@ -53,10 +53,18 @@ export function wanted(stage) {
 /**
  * The Rate Limiting bindings this target needs ids for: `[{ key: "<deployed worker>/<binding>", worker,
  * name }]`, from the `ratelimits` of each Worker's component config that workers.json gives an `oauth`
- * gate (configure.mjs checks the names against the component's source).
+ * gate (configure.mjs checks the names against the component's source), and, for a stage with
+ * `publicRead` (ensure --public-read; deploy.sh with VIZ_PUBLIC_READ_TENANT), the public Worker's
+ * PUBLIC_RATE, which configure.mjs binds with --public-read (D93).
  */
-export function wantedRateLimits(stage, plan = readJson(join(DEPLOY_DIR, 'workers.json'))) {
+export function wantedRateLimits(stage, plan = readJson(join(DEPLOY_DIR, 'workers.json')), { publicRead = false } = {}) {
   const out = []
+  if (stage && publicRead) {
+    for (const w of plan.workers.filter((x) => x.public && x.deploy !== false)) {
+      const worker = stagedName(w.name, stage)
+      out.push({ key: `${worker}/PUBLIC_RATE`, worker, name: 'PUBLIC_RATE' })
+    }
+  }
   for (const w of plan.workers) {
     if (w.oauth === undefined || w.deploy === false) continue
     const cfgPath = join(REPO_ROOT, w.component, 'wrangler.jsonc')
@@ -234,7 +242,9 @@ function recordRateLimits(keys, ids) {
 /** A stage's Rate Limiting ids, removed from resources.json (nothing to delete on Cloudflare). Returns the keys freed. */
 export function freeRateLimitIds(stage, plan) {
   if (!stage) throw new Error('only a stage frees its rate-limit ids: production keeps its own')
-  const keys = wantedRateLimits(stage, plan).map((x) => x.key)
+  // Also PUBLIC_RATE (D93), when it was allocated: only what is recorded is freed.
+  const recorded = JSON.parse(readFileSync(RESOURCES_FILE, 'utf8'))[RATELIMIT_RECORD] ?? {}
+  const keys = wantedRateLimits(stage, plan, { publicRead: true }).map((x) => x.key).filter((k) => Object.hasOwn(recorded, k))
   if (keys.length) recordRateLimits(keys, {})
   return keys
 }
@@ -242,8 +252,8 @@ export function freeRateLimitIds(stage, plan) {
 const CF_READ = { listScripts, currentDeployment, listVersions, versionInfo }
 
 /** Allocates (or keeps) this target's Rate Limiting namespace ids and records them; reads the account only. */
-export async function ensureRateLimitIds(stage, api = CF_READ, plan = readJson(join(DEPLOY_DIR, 'workers.json'))) {
-  const wanted = wantedRateLimits(stage, plan)
+export async function ensureRateLimitIds(stage, api = CF_READ, plan = readJson(join(DEPLOY_DIR, 'workers.json')), { publicRead = false } = {}) {
+  const wanted = wantedRateLimits(stage, plan, { publicRead })
   if (wanted.length === 0) return { ids: {}, notes: [] }
   const recorded = JSON.parse(readFileSync(RESOURCES_FILE, 'utf8'))[RATELIMIT_RECORD] ?? {}
   const r = allocateRateLimitIds({ wanted, range: plan.resources.ratelimit_ids, inUse: await rateLimitIdsInUse(api), recorded })
@@ -264,7 +274,8 @@ function recordKv(title, id) {
   writeFileSync(RESOURCES_FILE, JSON.stringify(r, null, 2) + '\n')
 }
 
-export async function ensure(stage) {
+export async function ensure(stage, { publicRead = false } = {}) {
+  if (publicRead && !stage) throw new Error('--public-read is for a stage only (D93)')
   const w = wanted(stage)
   const created = []
   const buckets = new Set((await listBuckets()).map((b) => b.name))
@@ -290,7 +301,7 @@ export async function ensure(stage) {
   }
   log(`resources: ${created.length ? `created ${created.join(', ')}` : 'all present'} (${[...w.r2, ...w.kv, ...w.queues].join(', ')})`)
   // Rate Limiting namespace ids: no resource on Cloudflare, only ids (the account's bindings read, not changed).
-  await ensureRateLimitIds(stage)
+  await ensureRateLimitIds(stage, CF_READ, undefined, { publicRead })
   return created
 }
 
@@ -392,10 +403,10 @@ export async function leftovers(stage) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const args = parseArgs(process.argv.slice(2), { options: ['stage'] })
+    const args = parseArgs(process.argv.slice(2), { flags: ['public-read'], options: ['stage'] })
     checkStage(args.stage)
     const cmd = args._[0]
-    if (cmd === 'ensure') await ensure(args.stage)
+    if (cmd === 'ensure') await ensure(args.stage, { publicRead: Boolean(args['public-read']) })
     else if (cmd === 'list') console.log(JSON.stringify({ wanted: wanted(args.stage), present: await present(args.stage) }, null, 2))
     else if (cmd === 'destroy') {
       await destroy(args.stage)
