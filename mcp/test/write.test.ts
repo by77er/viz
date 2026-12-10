@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { type Harness, type Key, controlCall, controlFetcher, createDashboard, example, harness, makeKey, newTenant, reset, rest, setAgentsMayApply, snapshot, telemetry, type TestTenant } from './helpers'
 import { httpControlClient } from '../src/clients'
+import { applyDashboardChange, previewDashboardChange, proposeDashboardChange } from '../src/tools/write'
 
 /**
  * preview_dashboard_change, propose_dashboard_change and apply_dashboard_change (D105) against the REAL control plane: dry runs write nothing and preview the
@@ -201,6 +202,15 @@ describe('writers do not page (review A6)', () => {
       expect(await snapshot(t), tool).toBe(snap)
     }
     expect(await open()).toBe(before + 1)
+  })
+
+  it('the writers do not advertise cursor; the preview does (round 2, B6)', () => {
+    const props = (t: { input: unknown }) => Object.keys((t.input as { properties: Record<string, unknown> }).properties)
+    expect(props(previewDashboardChange)).toContain('cursor')
+    for (const t of [proposeDashboardChange, applyDashboardChange]) {
+      expect(props(t), t.name).not.toContain('cursor')
+      expect(props(t), t.name).toContain('max_tokens')
+    }
   })
 })
 

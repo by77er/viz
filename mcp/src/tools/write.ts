@@ -111,6 +111,10 @@ const INPUT = {
   },
 } as const
 
+/** The writers' input: the preview's without `cursor`, since a writer does not page (review A6; round 2, B6). */
+const { cursor: _cursor, ...WRITE_PROPERTIES } = INPUT.properties
+const WRITE_INPUT = { ...INPUT, properties: WRITE_PROPERTIES } as const
+
 const GIVE = 'Give one of: spec (a whole new dashboard, or a replacement for id), ops (RFC 6902 against base_revision) or changes (named groups of ops with reasons). Get base_revision from get_dashboard view "spec".'
 const CHECKS = 'It validates against viz.dashboard/v1, lints, summarises the diff, and runs the queries of every new or changed panel over the range, reporting "no data", failed queries and metric names this tenant does not have (with near names) as warnings.'
 
@@ -118,7 +122,7 @@ const CHECKS = 'It validates against viz.dashboard/v1, lints, summarises the dif
 export const CHANGE_TOOLS: Record<Mode, string> = { dry_run: 'preview_dashboard_change', propose: 'propose_dashboard_change', apply: 'apply_dashboard_change' }
 
 function changeTool(mode: Mode): ToolDef {
-  const base = { scopes: ['dashboards:write', 'read'] as const, defaultTokens: 2000, input: INPUT, openWorld: false }
+  const base = { scopes: ['dashboards:write', 'read'] as const, defaultTokens: 2000, input: mode === 'dry_run' ? INPUT : WRITE_INPUT, openWorld: false }
   const head =
     mode === 'dry_run'
       ? {
