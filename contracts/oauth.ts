@@ -103,11 +103,17 @@ export const OAUTH_LIFETIMES = {
 export const OAUTH_LIMITS = {
   /**
    * Bound clients per tenant. At the bound, approving a new client first deletes the least recently
-   * used bound client with no live grant (it can obtain nothing: no code, no token); the approval is
-   * refused only when every bound client has a live grant (D101). A client that registers anew on
-   * every connection (Claude does, by its documentation) therefore never fills the tenant.
+   * used bound client that can be bound again unchanged: one with no live grant (it can obtain
+   * nothing: no code, no token) that is identified by a metadata document, or was registered less
+   * than `unboundRegistrationSeconds` ago, or whose last grant ended more than
+   * `clientEvictableAfterDays` ago. The approval is refused only when no client qualifies (D101). A
+   * client that registers anew on every connection (Claude's fallback) therefore never fills the
+   * tenant, and a registered client that keeps its id is not evicted while it may still come back
+   * (an evicted registration older than 24 hours could not be approved again).
    */
   clientsPerTenant: 50,
+  /** D101: a registered client older than 24 hours gives way at the bound only this long after its last grant ended. */
+  clientEvictableAfterDays: 7,
   /** Live grants per tenant. */
   liveGrantsPerTenant: 50,
   /** Approvals per tenant in any hour. */
@@ -182,6 +188,15 @@ export function oauthResources(origin: string, aliases: readonly string[]): stri
   }
   return out
 }
+
+/**
+ * D102, review A5: a grant for an alias resource is honoured only when it was created at or after
+ * this instant. Before D75 (released 2026-11-28) `https://vis.bitcru.sh/mcp` was the public origin's
+ * resource; from D75 until D102 no grant for it could be created (authorization refused it). Grants
+ * from before D75 therefore stay refused (`invalid_grant` at the token endpoint, `audience` at
+ * introspection) instead of coming back to life when D102 serves the resource again.
+ */
+export const ALIAS_GRANTS_NOT_BEFORE_MS = Date.UTC(2026, 11, 10)
 
 // ---- credentials ----
 
