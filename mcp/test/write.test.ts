@@ -168,6 +168,42 @@ describe('propose', () => {
   })
 })
 
+describe('writers do not page (review A6)', () => {
+  it('a long proposal result has no cursor, says the preview pages, and a cursor sent to a writer writes nothing', async () => {
+    const changes = Array.from({ length: 6 }, (_, i) => ({
+      name: `add_p${i}`,
+      reason: `Panel ${i}, which on-call asked for, with a reason long enough to take room on the page.`,
+      ops: [
+        { op: 'add', path: `/queries/p${i}`, value: { lang: 'promql', expr: GOOD } },
+        { op: 'add', path: `/panels/p${i}`, value: { ...panel(GOOD), title: `Checkout 5xx/s, view ${i}`, queries: [`p${i}`] } },
+        { op: 'add', path: '/layout/rows/0/items/-', value: `p${i}` },
+      ],
+    }))
+    const open = async () => (await controlCall(t.admin, 'GET', '/proposals?limit=200')).body.items.filter((p: any) => p.status === 'open').length
+    const before = await open()
+    const args = { id: 'service_red', base_revision: await revisionOf('service_red'), message: 'many', changes, max_tokens: 200 }
+    const r = await rest(h, agent.key, 'propose_dashboard_change', args)
+    expect(r.status).toBe(200)
+    expect(r.structured.truncated).toBe(true)
+    expect(r.structured.cursor).toBeNull()
+    expect(r.text).toMatch(/This tool does not page .*preview_dashboard_change with the same arguments lists every item/)
+    expect(r.text).not.toMatch(/Call again with cursor/)
+    expect(await open()).toBe(before + 1)
+    // The preview of the same change pages; its cursor, or any cursor, sent to a writer is refused before anything is written.
+    const pv = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', changes, max_tokens: 200 })
+    expect(pv.structured.cursor).toEqual(expect.any(String))
+    for (const tool of ['propose_dashboard_change', 'apply_dashboard_change']) {
+      const k = tool === 'apply_dashboard_change' ? person.key : agent.key
+      const snap = await snapshot(t)
+      const again = await rest(h, k, tool, { ...args, base_revision: await revisionOf('service_red'), cursor: pv.structured.cursor })
+      expect(again.status, tool).toBe(400)
+      expect(again.structured.error.code, tool).toBe('invalid-arguments')
+      expect(await snapshot(t), tool).toBe(snap)
+    }
+    expect(await open()).toBe(before + 1)
+  })
+})
+
 describe('apply', () => {
   it('agent identities cannot apply: refused, nothing written, propose offered', async () => {
     for (const k of [agent, agentApply]) {

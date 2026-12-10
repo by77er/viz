@@ -40,6 +40,11 @@ export interface PageSpec {
   footer?: (p: { next: number | null; shown: number; total: number }) => string
   /** Encodes the cursor for a next offset. */
   cursorFor: (next: number) => string
+  /**
+   * A result that must not be paged (a writer's: calling again would write again, review A6): the
+   * line shown instead of the cursor when items are left out, and no cursor is issued.
+   */
+  unpaged?: (left: number, total: number) => string
 }
 
 export interface Page {
@@ -64,9 +69,10 @@ export function page(spec: PageSpec): Page {
   const prelude = spec.prelude ?? ''
   // The footer is reserved at its largest: with a cursor for the last possible offset.
   const worstCursor = spec.cursorFor(total)
+  const stopLine = (next: number) => (spec.unpaged ? spec.unpaged(total - next, total) : continueLine(spec.cursorFor(next), total - next, total))
   const footerFor = (next: number | null, shown: number) =>
-    (next !== null ? continueLine(spec.cursorFor(next), total - next, total) : '') + (spec.footer?.({ next, shown, total }) ?? '')
-  const reserve = Math.max(footerFor(null, 0).length, continueLine(worstCursor, total, total).length + (spec.footer?.({ next: total, shown: 0, total }) ?? '').length)
+    (next !== null ? stopLine(next) : '') + (spec.footer?.({ next, shown, total }) ?? '')
+  const reserve = Math.max(footerFor(null, 0).length, (spec.unpaged ? spec.unpaged(total, total) : continueLine(worstCursor, total, total)).length + (spec.footer?.({ next: total, shown: 0, total }) ?? '').length)
   let room = spec.budgetChars - header.length - notice.length - FENCE_OVERHEAD - reserve - prelude.length
 
   const shown: Item[] = []
@@ -93,7 +99,7 @@ export function page(spec: PageSpec): Page {
     break
   }
   const next = i < total ? i : null
-  const cursor = next !== null ? spec.cursorFor(next) : null
+  const cursor = next !== null && !spec.unpaged ? spec.cursorFor(next) : null
   let text = header + notice + fenced(body) + footerFor(next, shown.length)
   if (text.length > spec.budgetChars) {
     // Only reachable when the header and footer alone exceed a tiny budget. Never exceed it.

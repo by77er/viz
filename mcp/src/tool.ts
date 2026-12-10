@@ -112,12 +112,14 @@ export interface PagedSpec {
   meta?: Record<string, unknown>
   /** Untrusted structured fields beside `items`. */
   data?: Record<string, unknown>
+  /** No cursor: the line said instead when items are left out (see `page`). */
+  unpaged?: (left: number, total: number) => string
 }
 
 export function pagedResult(p: PagedSpec): ToolResult {
   const hash = argsHash(p.args)
   const cursorFor = (o: number) => encodeCursor({ t: p.tool, a: hash, o, ...(p.pinned ? { p: p.pinned } : {}) })
-  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor })
+  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor, unpaged: p.unpaged })
   return {
     text: pg.text,
     isError: false,

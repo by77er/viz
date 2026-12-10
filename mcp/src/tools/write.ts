@@ -161,6 +161,9 @@ export const applyDashboardChange: ToolDef = changeTool('apply')
 const PROPOSE_INSTEAD = (what: string) => `Call ${CHANGE_TOOLS.propose} with the same ${what}; a person reviews and applies ${what === 'arguments' || what === 'changes' ? 'them' : 'it'}.`
 
 async function runChange(name: string, mode: Mode, s: Session, args: Record<string, unknown>): Promise<ToolResult> {
+    // A writer does not page its own write (review A6): following a cursor would run it again, storing
+    // another proposal or applying again. Only the preview pages; the writers show what fits.
+    if (mode !== 'dry_run' && args.cursor !== undefined) throw new ToolError('invalid-arguments', `${name} does not page: calling it again would write again, so it issues no cursor and accepts none. Nothing was written.`, `Call ${CHANGE_TOOLS.dry_run} with the same arguments (and its cursor) to read every item, or raise max_tokens.`)
     const c = cursorOf(name, args)
     const id = args.id as string | undefined
     const given = ['spec', 'ops', 'changes'].filter((k) => args[k] !== undefined)
@@ -332,6 +335,7 @@ async function runChange(name: string, mode: Mode, s: Session, args: Record<stri
       items,
       offset: c?.o ?? 0,
       pinned: pinRange(r),
+      ...(mode === 'dry_run' ? {} : { unpaged: (left: number, total: number) => `Truncated: ${left} of ${total} items not shown. This tool does not page (calling it again would write again); ${CHANGE_TOOLS.dry_run} with the same arguments lists every item.\n` }),
       meta: { ...meta, counts, ...(current ? { baseRevision: (base ?? '').replace(/[^0-9a-f]/g, ''), currentRevision: current.revision.replace(/[^0-9a-f]/g, ''), currentNumber: current.number } : {}) },
       data: { changes: changes.map((ch) => ({ name: clean(ch.name, { max: 48 }), reason: clean(ch.reason, { max: MAX.text }), ops: ch.ops.length })) },
     })
