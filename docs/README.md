@@ -177,7 +177,7 @@ what catches them (D11 is the exception: it tests freshness).
   `nosniff` and the body cache's key, and review 2's `site N1` (the 404 names the nearest page by its path). **96 of 96
   killed**, each with a fresh vitest module cache: 95 on 2026-12-10 before review 2, then the 31 whose names hold "site"
   (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it.
-- **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed**, in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
+- **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed** (and, after the production smoke test of `94529bf` failed, the five "smoke docsfix" mutants of the app check's links: 5 of 5 killed, `deploy/README.md`), in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
   suites without `test/app-serve.test.mjs`, then the 9 survivors with it alone (and S9 with its own `smoke.test.mjs`): all killed,
   S9 only after a test was added. S9 (`--no-docs` ignored) survived because the tests called `smoke()` with the option and
   nothing held that the command line's flag reaches it; `smoke.test.mjs` now runs the command line against a gateway from

@@ -20,7 +20,7 @@ import { after, before, test } from 'node:test'
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-serve-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
-const { APP_VAR, appSummary, assetsConfig, readServe } = await import('../lib/app.mjs')
+const { APP_VAR, appSummary, assetsConfig, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
 const { DEPLOY_DIR, REPO_ROOT } = await import('../lib/common.mjs')
 const { WRANGLER } = await import('../lib/wrangler.mjs')
 const { APP_FIXTURE, appBuilt } = await import('./fake-account.mjs')
@@ -245,8 +245,17 @@ const proxy = (change) =>
 
 test('smoke.mjs checkApp passes against this server, and fails against one that breaks a rule', async () => {
   const app = appSummary(built.stamp)
-  const good = await checkApp(`http://127.0.0.1:${PORT}`, app)
+  // The document links to the docs, the discovery files and /mcp, as app/index.html does (the production smoke of 94529bf failed
+  // here: it took each for a file of the build, and asked GET /mcp). Each site path is asked as the site's; /mcp is not asked.
+  const asked = []
+  const fetchImpl = (url, init) => (asked.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}`), fetch(url, init))
+  const good = await checkApp(`http://127.0.0.1:${PORT}`, app, { fetchImpl })
   assert.deepEqual(good.problems, [])
+  for (const p of SERVE.links.filter((l) => underSiteRoot(l))) assert.ok(asked.includes(`GET ${p}`), `the site path ${p} is asked`)
+  // An exact site path under an API root is the site's, and is asked (/.well-known/api-catalog lies under /.well-known/).
+  assert.ok(underApiRoot('/.well-known/api-catalog') && underSiteRoot('/.well-known/api-catalog'))
+  assert.ok(asked.includes('GET /.well-known/api-catalog'), '/.well-known/api-catalog is asked as the site\'s')
+  assert.ok(!asked.some((a) => / \/mcp$/.test(a)), '/mcp is not asked as a file')
   assert.ok(good.checked >= SERVE.documents.length + FILES.length)
 
   // Behind a proxy that breaks one rule: each must be reported.
@@ -265,6 +274,10 @@ test('smoke.mjs checkApp passes against this server, and fails against one that 
     ['POST served for the files only', (req, r) => (req.method === 'POST' && req.url.startsWith(SERVE.assetsPrefix) ? { status: 200, headers: { 'content-type': 'text/javascript; charset=utf-8' }, body: Buffer.from('ok') } : r), /POST \/assets\/\S+: 200; only GET and HEAD are served/],
     ['a 404 that is a page (a not-found page instead of the JSON)', (req, r) => (r.status === 404 && req.method === 'GET' ? { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('<!doctype html><title>not found</title>') } : r), /a hashed asset this version does not hold.*404 text\/html/],
     ['an unknown API path answered 200 with JSON', (req, r) => (req.url.startsWith('/api/') ? { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{"status":"success"}') } : r), /an unknown API path\): 200 application\/json/],
+    // The document's links to the public site (D98): a page it links to that is gone, or that the app answers instead of the site.
+    ['a site page the document links to answered 404', (req, r) => (req.url === '/docs/mcp' ? { status: 404, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{}') } : r), /GET \/docs\/mcp: 404; the document links to it, and the gateway serves it as part of the public site/],
+    ['the API catalog the document links to answered 404 (an exact site path under an API root)', (req, r) => (req.url === '/.well-known/api-catalog' ? { status: 404, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{}') } : r), /GET \/\.well-known\/api-catalog: 404; the document links to it/],
+    ['a site page answered with the app\'s document', (req, r) => (req.url === '/llms.txt' ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: doc } : r), /GET \/llms\.txt: the app's document answered/],
     ['index.html served', (req, r) => (req.url === '/index.html' ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }, body: doc } : r), /index.html itself/],
   ]
   for (const [what, change, expected] of cases) {
@@ -332,4 +345,14 @@ test('smoke.mjs: a release that serves the web app is checked for it after /heal
     bad.close()
     if (savedKey !== undefined) process.env.SMOKE_KEY = savedKey
   }
+})
+
+test('the fixture build\'s document names what the app\'s real document names outside its build (D98\'s links), so the smoke is tested against them', () => {
+  // A fixture that lacked the new links let the smoke's app check pass its tests and fail the production deploy of 94529bf.
+  // Vite rewrites /src/ references into the asset prefix and keeps every other reference as written.
+  const refs = (doc) => new Set([...doc.matchAll(/\b(?:src|href)="([^"]*)"/g)].map((m) => m[1]))
+  const real = [...refs(readFileSync(join(REPO_ROOT, 'app', 'index.html'), 'utf8'))].filter((r) => !r.startsWith('/src/'))
+  const fixture = refs(DOCUMENT)
+  for (const r of real) assert.ok(fixture.has(r), `deploy/test/fixtures/app-build/index.html lacks ${r}, which app/index.html names`)
+  for (const l of SERVE.links) assert.ok(real.includes(l), `app/serve.json lists ${l} under links, which app/index.html does not name`)
 })

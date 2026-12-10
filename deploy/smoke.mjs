@@ -36,6 +36,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { underApiRoot, underSiteRoot } from './lib/app.mjs'
 import { workersSubdomain } from './lib/cf.mjs'
 import { GENERATED_DIR, checkStage, log, parseArgs, targetName } from './lib/common.mjs'
 import { instantQuery, remoteWrite } from './lib/prw.mjs'
@@ -206,6 +207,21 @@ export async function checkApp(base, app, { fetchImpl = fetch } = {}) {
     if (document !== null && !refs.some((p) => p.startsWith(serve.assetsPrefix))) problems.push(`the document asks for nothing under ${serve.assetsPrefix}`)
     for (const path of refs) {
       const isAsset = path.startsWith(serve.assetsPrefix)
+      // The document also links to paths the gateway answers itself (app/serve.json "links", D98), by the same roots the gateway
+      // routes by: the API's (gateway/src/api-roots.json) and the public site's (contracts/site.json). An API path such as /mcp is
+      // not a file to GET (the MCP endpoint answers GET 405; checkDocs asks it as a client does). A site path is a page or file of
+      // the docs, with the site's own headers: it must answer 200, and not with the app's document (the gateway's site routes come
+      // before the app). A file of the build is never under either root (readServe refuses it), so this decides nothing for one.
+      // The site comes first: an exact site path may lie under an API root (/.well-known/api-catalog under /.well-known/,
+      // /mcp/server-card under /mcp) while the API routes it nowhere (contracts/site.json), and it is the site's to answer.
+      if (!isAsset && underSiteRoot(path)) {
+        const r = await ask(path)
+        checked++
+        if (r.status !== 200) problems.push(`GET ${path}: ${r.status}; the document links to it, and the gateway serves it as part of the public site`)
+        else if (createHash('sha256').update(r.body).digest('hex') === app.document.sha256) problems.push(`GET ${path}: the app's document answered; the document links to it as a page of the public site, which the gateway answers before the app`)
+        continue
+      }
+      if (!isAsset && underApiRoot(path)) continue
       const r = await ask(path)
       checked++
       if (r.status !== 200) {
