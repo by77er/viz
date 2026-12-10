@@ -21,7 +21,8 @@ Resource:     https://viz.bitcru.sh/mcp
 If approved:  access tokens last 60 minutes and are renewed for at most 90 days; revocable at any time.
               It never gets a scope the approving key does not hold.
 
-There is no sign-in page yet. To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:
+There is no sign-in page yet.
+To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:
 
   curl -sS -X POST 'https://viz.bitcru.sh/api/v1/control/oauth/approve' \
     -H "Authorization: Bearer $VIZ_ADMIN_KEY" -H 'Content-Type: application/json' \

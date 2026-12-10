@@ -287,3 +287,127 @@ Each set has light and dark at 1500 px, 400 px, and 400 px with a coarse pointer
 - I judged contrast by eye, not by sampling pixels. Both are Chromium's own plain-text styles and well above the floor.
 - I did not measure speed. Nothing on this page is interactive, and the change adds lines of static text.
 - No server was started. Playwright ran only inside `shots.mjs`, which exited.
+
+# Round 2
+
+I reviewed head `343f1f5` against `4e8abf2`: `control/src/oauth-http.ts`, `contracts/oauth.ts` (`OAuthApproveAnswer`,
+`ClientDocument.fetched`, `staleMaxSeconds`), `control/src/ops-oauth.ts` (the approval answer), `control/src/cimd.ts`
+(the stale copy), the new design-system rule, the known risks in `control/README.md`, and every image in
+`design-system/reviews/mcp-consent-a7/`. That is `compare/` (8 scenarios), `compare-main/` (2) and the measurements file.
+I read at least one width and theme of every scenario, and both themes of the loopback, impostor, https-other-host
+and error pages. I read the author's README dispositions but did not take them as fact.
+
+**How I verified the images match the code.** I transcribed the new page template into
+`round2/gen2.mjs`. Its output is **byte-identical** to the author's `text/after/` for all five consent scenarios
+(`claude-code-loopback`, `chatgpt-same-host`, `impostor-github-io`, `https-other-host`, `registered-loopback`), so the
+author's texts and images are what the code prints. The images match those texts.
+
+**The stale state, which the author did not image.** I rendered it from the same transcription: a copy read at
+22:50 UTC, shown 3 h 40 min later, across midnight UTC. That age is possible: a copy can be fresh for up to
+`cacheMaxSeconds` (1 h) and stale for up to `staleMaxSeconds` (3 h). I rendered it in both themes at 1500 px, 400 px,
+and 400 px with a coarse pointer:
+`/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/consent-review/round2/shots/stale-*/`.
+The coarse-pointer measurement found 0 px sideways overflow, 13 px smallest text, and 0 hit areas.
+
+**Not done.** I did not run `check.mjs` or the control tests. The worktree has no `node_modules`, and I did not install
+anything into a read-only tree. I checked by reading that the tests the author cites exist:
+- `cimd.test.ts:599`, "the dry run says what the page says";
+- `cimd.test.ts:617`, "a stale copy is shown as one".
+
+## Verdict: approve with changes
+
+There are no blockers. Two majors remain, and both are small:
+- R2-1: the approval answer omits the stale-copy sentence.
+- R2-2: the stale state is not imaged.
+
+The change may merge once the author agrees to and makes those two fixes. No third review is needed for them.
+
+Every round 1 finding is fixed as proposed, or recorded where I asked for it to be recorded. The impostor page now
+reads correctly at a glance: `Published on: alice-tools.github.io` sits directly under "Claude Code". The normal
+Claude Code page carries two plain sentences where it used to carry two capitalised alarms.
+
+## Round 1 findings, checked
+
+| Finding | Status at `343f1f5` | Evidence |
+|---|---|---|
+| C1 (major) host buried in the URL | **Fixed.** `Published on: <host>`, URL on the line under it, as `Returns to:` does. At 400 px the host line stays whole even where the URL breaks | `compare/impostor-github-io-1500-dark.png`, `compare/https-other-host-400-light.png` |
+| C2 (major) NOTE repeats WARNING for loopback | **Fixed.** One two-sentence statement for loopback (", not <host>" only when there is a document). The different-host sentence appears for https only | `compare/claude-code-loopback-*`, `compare/registered-loopback-1500-light.png`, `compare/https-other-host-*` |
+| C3 (major) dry run carries less than the page | **Fixed for the normal states.** `OAuthApproveAnswer.publishedOn` is in `contracts/` (own commit `9b9b140`), and `warnings` carry the page's sentences in the page's order. **Not** for the stale state: see R2-1 | `ops-oauth.ts:351-366`, `cimd.test.ts:599` |
+| C4 (major) capitals | **Fixed.** No `NOTE:` and no `WARNING:` remain on any page | all `compare/*` after |
+| C5 (minor) words | **Fixed.** "That shows only where it is published", "The name the application gives itself", "approval code" throughout, lines broken only between sentences | `compare/chatgpt-same-host-400-light.png` |
+| C6 (minor) decision rule buried | **Fixed.** It is under the title. A reading order and a presence-test table are in the folder README, and they agree with the images | `compare/*` after |
+| C7 (minor here; major for the page) 400 px label column | **Recorded** as a known risk: `control/README.md` lines 2565–2573, plus the new Words rule. It names the fix (an HTML sign-in page) and says it was not tried on a real phone | — |
+| C8 (minor) no touch path | **Recorded** in the same known-risk entry ("there is no touch path to approve") | — |
+| C9 (minor) error pages not imaged | **Fixed.** Three error pages are imaged before and after, and `compare-main/` shows the branch against `main`. The one exception, "cannot accept applications identified by a URL", is stated with a reason. I accept it: it can only appear on a deployment without `OAUTH_CLIENT_KEY`, and its text is one sentence | `compare/error-*`, `compare-main/*` |
+| C10 (nit) no plain-text rule | **Fixed.** `project/README.md`, Words, "Plain-text pages". The `check.mjs` pass is the author's claim; I did not re-run it | — |
+
+## Remaining findings
+
+### R2-1. Major. Text form (the answer carries less than the page in the stale state)
+
+- **Images:** `round2/shots/stale-claude-code-loopback/*` shows the line on the page. The answer is JSON and has no image.
+- **Problem:** in the stale state the page says "This is the copy viz read at HH:MM UTC. viz could not read the
+  address again just now." The approval answer's `warnings` (`ops-oauth.ts:351-366`) say nothing of it. That is so
+  even though:
+  - the snapshot the answer is built from signs `fetched` (`ClientDocument.fetched`);
+  - the contract's own comment says `warnings` holds "the page's included".
+
+  The approver, who may not have seen the page, would approve a copy up to about 4 hours old without being told. That
+  is the gap C3 was about.
+- **Fix:**
+  1. Sign `stale: true` in the snapshot, or the copy's freshness deadline. `fetched < iat` alone does not separate a
+     fresh cached copy from a stale one.
+  2. When the copy is stale, push the page's stale sentence (with the change in R2-3) into `warnings`.
+  3. Optionally add `publishedOn.readAt` (ISO time).
+  4. Extend the "dry run says what the page says" test with the stale case.
+
+### R2-2. Major. States (a degraded state that is designed but not imaged)
+
+- **Images:** none from the author; mine are in `round2/shots/stale-*`.
+- **Problem:** the folder README says the stale line "needs a document fetch that fails after a held copy goes
+  stale, which the capture scenarios do not stage". But `cimd.test.ts:617-628` stages exactly that: `max-age=1`, a
+  1.2 s wait, then a 503. The author's scratch test, which already calls `authorize` with a stubbed `fetch`, can do the
+  same.
+- **Rendered by me:** the line reads correctly. It sits under the "Published on" block, at the indent, on one line at
+  1500 px. At 400 px it wraps to three lines, like its neighbours, with no sideways overflow.
+- **Fix:** add a `stale-claude-code-loopback` scenario to `compare/`: both themes, 1500 and 400 px, against `091c543`
+  (which has no such line) or shown after-only.
+
+### R2-3. Minor. Words (the stale line: a clock time with no age, and no consequence)
+
+- **Images:** `round2/shots/stale-claude-code-loopback/*-1500-dark.png` and `stale-https-other-host/*-400-light.png`.
+- **Problems:**
+  - "22:50 UTC" asks the reader to know the current UTC time to tell how old the copy is. A copy can be about 4 h old,
+    so the time may be from the previous UTC day, with no date shown. Under a day, `README.md` Words states ages as
+    durations ("3 h 40 min"). The page is generated per request (`no-store`), so an age measured against the page's
+    own time stays true while the page sits open.
+  - The line does not say why the age matters.
+- **Proposed text** (two sentences per line, broken only between sentences, at most 120 characters with the indent):
+  ```
+                viz could not read the address again just now. This is the copy it read 3 h 40 min earlier, at 22:50 UTC.
+                The description may have changed since.
+  ```
+  Use the same sentences in the answer (R2-1).
+
+### R2-4. Nit. System (the page breaks its own new rule)
+
+- **Images:** `compare/claude-code-loopback-1500-light.png` (the joined "There is no sign-in page yet …" line).
+- **Problem:** the new Words rule says "A line may run to about 125 characters". The joined line is 140. It fits at
+  1500 px, so nothing is visibly wrong.
+- **Fix:** break it at its sentence boundary, after "There is no sign-in page yet.", or state the rule's number as
+  what fits at 1500 px.
+
+### R2-5. Nit. Words (error pages; predates, unchanged by this change)
+
+- **Images:** `compare/error-url-rule-*`, `compare/error-not-usable-*`.
+- **Problem:** both pages end "Go back to the application and connect again". For a client id that breaks a URL
+  rule, connecting again fails the same way.
+- **Fix** for the permanent case: "Nothing was stored. Connecting again will fail the same way until the application's
+  publisher fixes its address." Not blocking.
+
+### R2-6. Nit. Narrow (part of C7)
+
+- **Images:** `compare/https-other-host-400-light.png`.
+- **Problem:** at 400 px a hyphenated host breaks at its hyphen inside sentences ("acme-" / "tools.io"). The
+  "Published on" and "Returns to" host lines stay whole, so the fact a person checks is intact.
+- **Fix:** none here; this is covered by the HTML page that C7 records.

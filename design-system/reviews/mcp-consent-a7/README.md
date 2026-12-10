@@ -1,4 +1,4 @@
-# The OAuth consent page and its error pages (security review A7, design review round 1)
+# The OAuth consent page and its error pages (security review A7, design reviews rounds 1 and 2)
 
 The authorization page that `GET /oauth/authorize` shows a person (`control/src/oauth-http.ts`)
 is `text/plain`, and so are its error pages. They have no markup or styles, and no design-system
@@ -15,13 +15,18 @@ in `project/README.md`, Words, "Plain-text pages" (added by this change, C10).
   one line to the page, under the published-on URL when viz shows a copy it read earlier because
   it cannot read the address again (B2): "This is the copy viz read at HH:MM UTC. viz could not
   read the address again just now."
+- **Design review of round 2:** appended to `review.md`, by the same reviewer. Verdict: **approve
+  with changes** (2 majors, R2-1 and R2-2, both small; no third review needed for them).
+- **Round 3** (this folder now): R2-1 to R2-5 made, the stale state imaged (`compare-stale/`), and
+  every other "after" image taken again, since the sign-in sentence is split on every consent
+  page and the URL-rule page's last sentence changed. The dispositions are at the end.
 
 ## Images
 
 All images: both themes; 1500 px (scale 1) and 400 px (scale 2). The data and state are the same
 on both sides. The base64 request handle is replaced by `<handle>`.
 
-- **`compare/`**: before `091c543` (the branch before A7), after round 2. Eight scenarios:
+- **`compare/`**: before `091c543` (the branch before A7), after round 3. Eight scenarios:
 
   | Scenario | What it shows |
   |---|---|
@@ -35,12 +40,19 @@ on both sides. The base64 request handle is replaced by `<handle>`.
   | `error-url-rule` | The 400 page for a client id URL the rules refuse (`https://printer/client.json`) |
 
 - **`compare-main/`**: before `origin/main` (`13bd537`, which accepts no client id URL), after
-  round 2. Two scenarios:
+  round 3. Two scenarios:
   - `registered-loopback`, the one consent page `main` can show;
   - `claude-code-loopback`, where `main` shows its "not registered" page.
 
   `main` shows that same page for every other scenario except `registered-loopback`; its texts
   are in `text/main/`.
+
+- **`compare-stale/`**: before round 2 (`343f1f5`), after round 3, one scenario,
+  `stale-claude-code-loopback`: Claude Code's document read at 22:50:12 UTC with `max-age=3600`,
+  shown at 02:30:40 UTC the next day while the address answers 503. That is 3 h 40 min later,
+  within the hour it is fresh plus the 3 hours it may be served stale, and across midnight UTC,
+  as the reviewer rendered it. `091c543` has no such state. The scratch test stages it with
+  Vitest's fake `Date` and the same `authorize` helper.
 
 | Scenario | Status on `main` | Status at `091c543` | Status after |
 |---|---|---|---|
@@ -58,7 +70,10 @@ coarse pointer in both themes:
 How they were made:
 1. A scratch test, not committed, calls `authorize` from `control/test/oauth.ts` with a stubbed
    `fetch` and prints each page. It ran on a `git archive` of `origin/main`, on one of `091c543`,
-   and on the revision. Its output is `text/main/`, `text/base/` and `text/after/`.
+   on one of `343f1f5` (round 2) and on the revision. Its output is `text/main/`, `text/base/`,
+   `text/r2/` (the stale state only) and `text/after/`. Its round-2 output was byte-identical to
+   the round-2 texts committed before, so the texts and the code agree. The 1500 px states of
+   the consent pages are now 720 px tall (660 before), to hold the longer pages.
 2. `node design-system/tools/shots.mjs scenario scenarios/<side>-<scenario>.json <dir>`, run from
    the repository root. Chromium renders a `.txt` file as plain text, as it renders the page.
 3. `node design-system/tools/shots.mjs compare <before> <after> <out> "<label>" "After (round 2)"`.
@@ -77,7 +92,7 @@ The first three things the eye should reach:
 | The decision rule, two sentences | Should I approve at all? | No (the answer's first warning repeats it for the approver) | A forwarded link is approved by someone who did not start it |
 | `Application:` and its note | What does the application call itself, and is that checked? | No | The person cannot match the request to what they started; the name would read as checked |
 | `Published on:` host, URL, two sentences | Where does the description come from, and what is that worth? | No | The impostor case reads like the real one (C1) |
-| The stale-copy sentence (only when shown) | Is this description current? | No | An old copy reads as current (B2) |
+| The stale-copy sentences (only when shown) | Is this description current, how old is it, and does that matter? | No (the answer's warnings say the same, R2-1) | An old copy reads as current (B2) |
 | `Returns to:` host and URI | Where does the approval code go? | No | The person cannot see a redirect to an unexpected place |
 | The two loopback sentences | Who can receive a code sent to localhost? | No (the NOTE line that repeated them is gone, C2) | A local program's reach is not said |
 | The different-host sentence (https only) | Does the code go somewhere other than the publisher? | No | The draft's recommended call-out is missing |
@@ -105,15 +120,24 @@ The first three things the eye should reach:
 
 ## Checks
 
-`node design-system/tools/check.mjs control/src/oauth-http.ts`:
-- contrast and structure: 773 of 773 checks pass;
+`node design-system/tools/check.mjs control/src/oauth-http.ts` (round 3):
+- contrast and structure: 776 of 776 checks pass;
 - literal values: 0.
 
 ## Not done
 
-- **No second design review yet.** The reviewer asked to see the re-imaged change; that review
-  should read this folder.
+- **No review of round 3.** The round-2 verdict says the two majors need no third review once
+  made as agreed; they were made as the reviewer proposed.
 - **Not tested on a real phone browser** (C7).
-- **The stale-copy line (security round 2, B2) is not imaged**: it needs a document fetch that
-  fails after a held copy goes stale, which the capture scenarios do not stage. Its text is pinned
-  by `control/test/cimd.test.ts`, "a stale copy is shown as one (round 2, B2)".
+
+## Dispositions of the design review, round 2
+
+| Finding | Disposition |
+|---|---|
+| R2-1 (major) the answer omits the stale-copy sentence | **Fixed** as proposed. `contracts/oauth.ts` first, in its own commit (`a0e0494`): `ClientDocument.stale` (signed: `fetched < iat` cannot tell a fresh cached copy from a stale one) and `OAuthApproveAnswer.publishedOn.readAt`. The answer's `warnings` then carry the page's stale sentences, right after the published-on sentence, with the age measured when the answer is made. Test: "the dry run says what the page says" now stages the stale state and checks the page's sentences, the answer's warning and `readAt` against the signed snapshot |
+| R2-2 (major) the stale state not imaged | **Fixed:** `compare-stale/`, both themes, 1500 and 400 px, before round 2 and after round 3; measured at 400 px with a coarse pointer (0 px overflow, 13 px smallest text) |
+| R2-3 (minor) a clock time with no age | **Fixed** with the reviewer's words: "viz could not read the address again just now. This is the copy it read 3 h 40 min earlier, at 22:50 UTC." then "The description may have changed since." The same words in the answer (`staleCopySentences` in `control/src/cimd.ts`, used by both). Ages under a minute say "less than a minute"; whole hours drop "0 min" |
+| R2-4 (nit) a 140-character line | **Fixed:** "There is no sign-in page yet." on its own line; the page test checks that no line other than addresses, the `curl` command and `request:` runs past 125 characters |
+| R2-5 (nit) the URL-rule page invites a retry that fails | **Fixed** for that page only: "Nothing was stored. Connecting again will fail the same way until the application's publisher fixes its address." The other error pages keep "Go back to the application and connect again", which can succeed |
+| R2-6 (nit) a hyphenated host breaks at 400 px | **Not changed**, as the reviewer says: part of C7, which the HTML sign-in page will fix |
+
