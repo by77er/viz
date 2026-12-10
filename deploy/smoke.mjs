@@ -212,7 +212,8 @@ export async function checkApp(base, app, { fetchImpl = fetch } = {}) {
       // not a file to GET (the MCP endpoint answers GET 405; checkDocs asks it as a client does). A site path is a page or file of
       // the docs, with the site's own headers: it must answer 200, and not with the app's document (the gateway's site routes come
       // before the app). A file of the build is never under either root (readServe refuses it), so this decides nothing for one.
-      if (!isAsset && underApiRoot(path)) continue
+      // The site comes first: an exact site path may lie under an API root (/.well-known/api-catalog under /.well-known/,
+      // /mcp/server-card under /mcp) while the API routes it nowhere (contracts/site.json), and it is the site's to answer.
       if (!isAsset && underSiteRoot(path)) {
         const r = await ask(path)
         checked++
@@ -220,6 +221,7 @@ export async function checkApp(base, app, { fetchImpl = fetch } = {}) {
         else if (createHash('sha256').update(r.body).digest('hex') === app.document.sha256) problems.push(`GET ${path}: the app's document answered; the document links to it as a page of the public site, which the gateway answers before the app`)
         continue
       }
+      if (!isAsset && underApiRoot(path)) continue
       const r = await ask(path)
       checked++
       if (r.status !== 200) {

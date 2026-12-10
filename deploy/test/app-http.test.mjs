@@ -117,8 +117,10 @@ test('smoke checkApp: every file of the version is asked for and compared byte f
     assert.deepEqual(good.problems, [])
     for (const p of [...Object.keys(APP.fileHashes), '/assets/index-OLD00001.js']) assert.ok(s.asked.includes(`GET ${p}`), `${p} was asked for`)
     // Each distinct reference once; an API path the document links to (/mcp) is not a file and is not asked (D98).
-    assert.ok(good.checked >= SERVE.documents.length + new Set(NAMED.filter((p) => !A.underApiRoot(p))).size + Object.keys(APP.fileHashes).length + 1 + 5)
+    assert.ok(good.checked >= SERVE.documents.length + new Set(NAMED.filter((p) => A.underSiteRoot(p) || !A.underApiRoot(p))).size + Object.keys(APP.fileHashes).length + 1 + 5)
     assert.ok(!s.asked.includes('GET /mcp'), 'GET /mcp is never asked')
+    // An exact site path under an API root is the site's: asked (the site comes before the API in the check, as in the gateway).
+    assert.ok(s.asked.includes('GET /.well-known/api-catalog'), 'GET /.well-known/api-catalog is asked')
   })
   const body = (path, bytes) => (req, a) => (req.url === path && req.method === 'GET' ? { ...a, body: Buffer.from(bytes) } : a)
   const cases = [

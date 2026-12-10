@@ -20,7 +20,7 @@ import { after, before, test } from 'node:test'
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-serve-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
-const { APP_VAR, appSummary, assetsConfig, readServe, underApiRoot } = await import('../lib/app.mjs')
+const { APP_VAR, appSummary, assetsConfig, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
 const { DEPLOY_DIR, REPO_ROOT } = await import('../lib/common.mjs')
 const { WRANGLER } = await import('../lib/wrangler.mjs')
 const { APP_FIXTURE, appBuilt } = await import('./fake-account.mjs')
@@ -251,7 +251,10 @@ test('smoke.mjs checkApp passes against this server, and fails against one that 
   const fetchImpl = (url, init) => (asked.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}`), fetch(url, init))
   const good = await checkApp(`http://127.0.0.1:${PORT}`, app, { fetchImpl })
   assert.deepEqual(good.problems, [])
-  for (const p of SERVE.links.filter((l) => !underApiRoot(l))) assert.ok(asked.includes(`GET ${p}`), `the site path ${p} is asked`)
+  for (const p of SERVE.links.filter((l) => underSiteRoot(l))) assert.ok(asked.includes(`GET ${p}`), `the site path ${p} is asked`)
+  // An exact site path under an API root is the site's, and is asked (/.well-known/api-catalog lies under /.well-known/).
+  assert.ok(underApiRoot('/.well-known/api-catalog') && underSiteRoot('/.well-known/api-catalog'))
+  assert.ok(asked.includes('GET /.well-known/api-catalog'), '/.well-known/api-catalog is asked as the site\'s')
   assert.ok(!asked.some((a) => / \/mcp$/.test(a)), '/mcp is not asked as a file')
   assert.ok(good.checked >= SERVE.documents.length + FILES.length)
 
@@ -273,6 +276,7 @@ test('smoke.mjs checkApp passes against this server, and fails against one that 
     ['an unknown API path answered 200 with JSON', (req, r) => (req.url.startsWith('/api/') ? { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{"status":"success"}') } : r), /an unknown API path\): 200 application\/json/],
     // The document's links to the public site (D98): a page it links to that is gone, or that the app answers instead of the site.
     ['a site page the document links to answered 404', (req, r) => (req.url === '/docs/mcp' ? { status: 404, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{}') } : r), /GET \/docs\/mcp: 404; the document links to it, and the gateway serves it as part of the public site/],
+    ['the API catalog the document links to answered 404 (an exact site path under an API root)', (req, r) => (req.url === '/.well-known/api-catalog' ? { status: 404, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: Buffer.from('{}') } : r), /GET \/\.well-known\/api-catalog: 404; the document links to it/],
     ['a site page answered with the app\'s document', (req, r) => (req.url === '/llms.txt' ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: doc } : r), /GET \/llms\.txt: the app's document answered/],
     ['index.html served', (req, r) => (req.url === '/index.html' ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }, body: doc } : r), /index.html itself/],
   ]
