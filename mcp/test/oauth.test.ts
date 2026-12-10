@@ -71,12 +71,23 @@ const listTools = async (cred: string): Promise<string[]> => (await list(cred)).
 const callTool = (cred: string, name: string, args: unknown = {}, headers: Record<string, string> = {}) => rpc(h, cred, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: args } }, { ...L, ...headers })
 
 describe('protected resource metadata and the 401 challenge', () => {
-  it('RFC 9728 metadata at the path-inserted and the root well-known URI, public, naming control as the authorization server', async () => {
-    for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
+  it('RFC 9728 metadata at the path-inserted well-known URI, public, naming control as the authorization server; the root form is 404 (D103)', async () => {
+    for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource/mcp/']) {
       const r = await h.fetch(new Request(`${BASE}${path}`, { headers: { Origin: 'https://inspector.example' } }))
       expect(r.status, path).toBe(200)
       expect(r.headers.get('Access-Control-Allow-Origin')).toBe('*')
       expect(await r.json()).toEqual({ resource: SERVER, authorization_servers: [ORIGIN], scopes_supported: ['read', 'dashboards:read', 'monitors:read'], bearer_methods_supported: ['header'], resource_name: 'viz' })
+    }
+    // The root form describes the origin (RFC 9728 §3.3: its resource must be https://viz.bitcru.sh),
+    // which is no protected resource: 404, naming the document a client wants, never /mcp's document.
+    for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/']) {
+      const root = await h.fetch(new Request(`${BASE}${path}`))
+      expect(root.status, path).toBe(404)
+      expect(root.headers.get('Access-Control-Allow-Origin')).toBe('*')
+      const body = (await root.json()) as any
+      expect(body).toMatchObject({ error: 'not_found', resource_metadata: PRM })
+      expect(body.resource).toBeUndefined()
+      expect(body.authorization_servers).toBeUndefined()
     }
     expect((await h.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/mcp`, { method: 'OPTIONS' }))).status).toBe(204)
     expect((await h.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/mcp`, { method: 'POST' }))).status).toBe(405)

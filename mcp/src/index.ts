@@ -2,7 +2,7 @@ import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAu
 import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient } from './clients'
 import type { OAuthIntrospectionRpc } from '../../contracts/oauth'
 import { serveMcp } from './mcp'
-import { PRM_PATHS, type ResourceConfig, challenge401, challenge403, resourceConfig, servePrm } from './oauth'
+import { PRM_PATH, PRM_ROOT, type ResourceConfig, challenge401, challenge403, resourceConfig, servePrm, serveRootPrm } from './oauth'
 import { toolByName } from './registry'
 import { REST_PREFIX, problem, serveRest } from './rest'
 import { type BudgetHook, type Limits, type Session, limitsFrom, namesLoader, newUsage, returnedCounters } from './session'
@@ -17,7 +17,8 @@ export { clearNamesCache } from './session'
  * Bindings (wrangler.jsonc): CONFIG (edge's key store, KV), QUERY (the query service),
  * CONTROL (the tenant control plane), RULER (monitors), OAUTH (control's OAuthIntrospection
  * entrypoint: OAuth token introspection, and nothing else), APP_URL (deep links), PUBLIC_URL (the public origin:
- * this resource is <PUBLIC_URL>/mcp and the authorization server is <PUBLIC_URL>), MCP_LIMITS
+ * this resource is <PUBLIC_URL>/mcp and the authorization server is <PUBLIC_URL>), VIZ_HOST_ALIASES (hosts
+ * where the resource is <alias>/mcp instead, D102), MCP_LIMITS
  * (JSON overrides of the limits), ALLOWED_ORIGINS (browser origins).
  */
 export interface Env {
@@ -28,6 +29,8 @@ export interface Env {
   CONTROL?: Fetcher
   RULER?: Fetcher
   APP_URL?: string
+  /** The gateway's host aliases (D75), as deploy/configure.mjs writes them: reached on one, this resource is https://<alias>/mcp (D102). */
+  VIZ_HOST_ALIASES?: string
   MCP_LIMITS?: string
   ALLOWED_ORIGINS?: string
 }
@@ -163,9 +166,11 @@ export function createWorker(deps: Deps = {}): ExportedHandler<Env> {
       const url = new URL(req.url)
       const path = url.pathname.replace(/\/+$/, '') || '/'
       if (path === '/healthz') return health(req, env)
-      const cfg = resourceConfig(env)
+      // The resource as reached at this host: the public origin's, or a host alias's (D102).
+      const cfg = resourceConfig(env, url.hostname)
       // Public metadata, for any client (browser-based ones included): no Origin check, no credential.
-      if (PRM_PATHS.has(path)) return servePrm(req, cfg)
+      if (path === PRM_PATH) return servePrm(req, cfg)
+      if (path === PRM_ROOT) return serveRootPrm(req, cfg)
       const isMcp = path === MCP_PATH
       if (!isMcp && path !== REST_PREFIX && !path.startsWith(REST_PREFIX + '/')) return problem(404, 'not-found', 'No such route.', `MCP is at ${MCP_PATH}; JSON at ${REST_PREFIX}.`)
       if (!originAllowed(req, env)) return problem(403, 'origin-not-allowed', 'Requests from this browser origin are not accepted.', 'Call from a server, or ask the operator to add the origin to ALLOWED_ORIGINS.')
