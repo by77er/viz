@@ -78,7 +78,7 @@ Every example on the pages is run through the code that would receive it (`test/
 `test/drift.test.mjs`, against the built `site.json` and the live MCP server:
 
 - every route of control, the ruler, the MCP REST mirror and the gateway (ingest, query, Tempo, Loki, `/mcp`, OAuth) is
-  named on some page; every API path a page names is one the gateway routes or the site serves (`/api/v1/query_exemplars`
+  named on some page, and all of them on the Reference page; every API path a page names is one the gateway routes or the site serves (`/api/v1/query_exemplars`
   and `/api/v1/targets` are named only as not supported, and the test fails when either becomes routed);
 - every tool has a catalog entry; every `snake_case` code span is a tool, an argument, a field the code defines or one of a
   short list of other words; every `x:y` span is a scope and every scope is explained; every `kebab-case` span is an error
@@ -97,13 +97,18 @@ deployed site after every deploy (step 5).
 
 ## Verification
 
-Run on 2026-12-09, Node 22.23, this checkout (measured here):
+Run on 2026-12-10, Node 22.23, this checkout (measured here). Each vitest run had a module cache of its own:
 
-- `cd docs && npm test`: 21 tests, 21 pass (drift 8, examples 5, render 8).
+- `cd docs && npm test`: 22 tests, 22 pass (drift 8, examples 5, render 9).
 - `cd docs && npm run check`: `docs/site.json is current`.
-- `cd deploy/gateway`, vitest with its own module cache: see deploy/README.md (site, app and gateway tests).
-- `cd deploy && node --test test/smoke.test.mjs`: 7 pass, including `checkDocs` against a stub that serves this
-  `site.json`, with 14 broken answers each named.
+- `cd deploy && npx vitest run`: 7 files, 406 tests pass (including the gateway's site and app tests).
+- `cd deploy && node --test 'test/*.test.mjs'`: 240 pass. These include `checkDocs` against a stub that serves this
+  `site.json` (14 broken answers, each named), and `checkDocs` against the real gateway in local workerd: the one failure
+  it reports there is the expected `POST /mcp without a credential: 502, not 401`, since no MCP backend runs locally.
+- `cd deploy && npx tsc --noEmit`: exit 0.
+- `cd app`: vitest 297 pass; build, `check:tokens` (774/774, 0 literals) and `deploy/ci/app-build.mjs` pass.
+- `cd design-system && npm test`: 148 pass. `tools/check.mjs` over the changed files: 888/888, 0 literals, 31 previews
+  with 0 failures.
 - `node deploy/ci/matrix.mjs`: `docs` is a CI component (`tsc: false`, installs `mcp/`).
 
 Mutants (applied to a copy of the tree outside git, one at a time, each run with a fresh state; listed with the test that
@@ -111,9 +116,51 @@ caught each) are in the "Mutants" section below.
 
 ## Mutants
 
+Run 2026-12-10 by a harness kept outside the repository, on a copy of the tree. Each mutant replaces one string in one file
+and runs the named suite with a fresh vitest module cache. A mutant whose string is not found is reported as not applied.
+The baseline on the copy was green: docs 22/22, gateway site and app tests 116/116, smoke and workflow 12/12. Mutants that
+change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be what catches them; D11 is
+the exception, because it tests freshness itself.
+
 | Mutant | Caught by |
 |---|---|
-| _filled in below by the mutation run_ | |
+| G1 Markdown preferred whenever `text/markdown` is listed at all | site.test: Accept that prefers Markdown answers the twin; a tie is HTML |
+| G2 negotiation off | site.test: the same, and `prefersMarkdown reads q-values` |
+| G3 the page policy allows inline script | site.test: the policy itself (directives pinned) |
+| G4 the page policy loses `frame-ancestors` | site.test: the policy itself |
+| G5 `underSiteRoot` ignores the exact paths | site.test: serves every exact path of the contract |
+| G6 no `Vary: Accept` on `/` | site.test: `/` for an agent is `/index.md`, for a browser the app's document, varying by Accept |
+| G7 a route table exported as a string (workerd refuses it) | site.test: the main module exports only functions and objects |
+| G8 `parseApp` lets the app claim a site path | site.test: the app may not have a document there |
+| D1 `described()` accepts words for a limit the code dropped | render.test: a generated block that is not described fails the build |
+| D2 `described()` accepts a limit without words | render.test: the same |
+| D3 a `javascript:` link is rendered | render.test: links must be absolute, a path or a fragment |
+| D4 `<` not escaped | render.test: text is escaped everywhere |
+| D5 a page names `/api/v1/query_ranges` | drift.test: every API path a page names is one viz answers |
+| D6 the Reference drops the control routes table | drift.test: every route is on the Reference (survived the first run; see below) |
+| D7 a page names the scope `dashboards:view` | drift.test: every scope a page names is a scope (survived the first run; see below) |
+| D8 the tool catalog drops the last tool | the build: the tool index links to `#annotate`, which no longer exists |
+| D9 a curl example asks `/api/v1/query_rangez` | examples.test: every curl example calls a path viz answers |
+| D10 a tool example with an argument its schema lacks | examples.test: every example is valid for its tool's input schema |
+| D11 a page changed and `site.json` not rebuilt | render.test: freshness |
+| D12 the server card names `/mcp/` | drift.test: the server card and the catalog name the endpoints as they are |
+| S1 `checkDocs` does not ask for `Vary: Accept` on `/` | smoke.test: checkDocs names each thing that is broken |
+| S2 `checkDocs` takes a challenge without `scope` | smoke.test: the same |
+| S3 `checkDocs` accepts the MCP URL anywhere in `llms.txt` | smoke.test: the same |
+| S4 a failed docs check does not fail `smoke()` | smoke.test: `smoke()` fails when the docs fail |
+| S5 the workflow's rollback smoke checks docs a restored release may not have | workflow.test: the rollback job's smoke flags (survived the first run; see below) |
+
+The first run had three survivors, and each led to a fix:
+
+- D7: the scope check read the built `site.json`, and the run did not rebuild it, so the test read the unmutated pages.
+  Because only the drift suite ran, nothing caught it. The harness now rebuilds for page and generator mutants. D5, D6,
+  D8 and D12 had been caught only by freshness for the same reason; they are now caught by the tests named above.
+- D6, after the rebuild: control's route table is also on Dashboards and monitors, so "named on some page" still held.
+  The test now also requires every route on the Reference. That check found two real gaps: the Reference listed no query
+  paths, and nothing named `/.well-known/oauth-protected-resource` on its own (only as part of the `/mcp` path). Both are
+  now on the Reference: the query paths as a generated table, the root metadata path as a row.
+- S5: `deploy.sh`'s rollback smoke flags were pinned, but the workflow's manual rollback step was not. `workflow.test.mjs`
+  now pins that step's exact flags.
 
 ## Not implemented
 
