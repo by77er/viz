@@ -1,0 +1,3 @@
+viz: the application's description could not be read just now.
+
+Nothing was stored. Go back to the application and connect again in a minute.

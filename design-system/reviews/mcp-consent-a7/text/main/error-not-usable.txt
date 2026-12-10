@@ -1,0 +1,5 @@
+viz: this authorization request cannot be completed.
+
+The application is not registered with this server, or its registration is damaged or from another deployment.
+
+Nothing was stored. Go back to the application and connect again.

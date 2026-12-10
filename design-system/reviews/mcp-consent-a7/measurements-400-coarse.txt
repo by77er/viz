@@ -1,0 +1,16 @@
+chatgpt-same-host-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+chatgpt-same-host-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+claude-code-loopback-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+claude-code-loopback-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-document-unavailable-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-document-unavailable-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-not-usable-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-not-usable-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-url-rule-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+error-url-rule-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+https-other-host-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+https-other-host-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+impostor-github-io-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+impostor-github-io-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+registered-loopback-400-coarse-light: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
+registered-loopback-400-coarse-dark: sideways overflow 0px; smallest text 13px; tabular sans 0; 0 hit areas, 0 under 44px, 0 covered, 0 drawn boxes reached by a neighbour, 0 links inside sentences
