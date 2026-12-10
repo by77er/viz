@@ -72,7 +72,7 @@ answered `-32601`: `logging/setLevel` (deprecated in 2026-07-28), `completion/co
 ## Tools
 
 Every tool takes `max_tokens` (200 to 32,000, `backtest_monitor` from 800; text never exceeds
-`max_tokens × 4` characters) and, when its result can be long, `cursor`. Every result is compact text plus
+`max_tokens × 4` characters) and, when its result can be long, `cursor` (not the two writers, which do not page and do not advertise it). Every result is compact text plus
 `structuredContent` with the same page: `{ tool, ok, truncated, cursor, tokens, usage,
 shown, total, cut, …, data }`. Tenant text is only inside ```` ```viz-data ```` blocks in the
 text and only under `data` in the structure (see "Untrusted text"). Tools an API key lacks
@@ -731,6 +731,19 @@ outside git with a fresh module cache each (the suites above, 74 tests): 14 of 1
 | M14 | a writer accepts a cursor | `write.test.ts` (1) |
 
 M1–M12 were killed by the same files as above; M9 by 8 now (7 above).
+
+2026-12-10, the revision after round 2 of the security review (`design/REVIEW.md`, B6): the writers
+have their own input schema, the preview's without `cursor`, so `tools/list` no longer offers them
+an argument they refuse. Test: "the writers do not advertise cursor; the preview does (round 2,
+B6)". `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 250 of 250 in 13 files;
+`tsc` clean. **Mutants**, all rerun on a fresh copy outside git, each with its own module cache (the
+suites above, 75 tests): 14 of 15 killed. New: M15 (the writers given the preview's schema, with
+`cursor`), killed by `write.test.ts` (1). **M14 (a writer accepts a cursor) now survives, and is
+equivalent**: the writers' schema has `additionalProperties: false` and no `cursor`, so the argument
+check refuses a cursor first, with the same `invalid-arguments` and nothing written, and the test
+that killed M14 still passes for that reason. The runtime check is kept (commented as such) so the
+refusal does not rest on the schema alone; nothing tests it apart from the schema. M1–M13 were
+killed by the same files as before.
 
 2026-11-28, D75: the public origin is `https://viz.bitcru.sh` (`DEFAULT_PUBLIC_URL`, `APP_URL`, problem `type` URIs); `deploy/configure.mjs` sets `PUBLIC_URL` and `APP_URL` from the deployment's one origin, a stage's own workers.dev URL included. `npx vitest run --maxWorkers=2` 225 of 225, `tsc` clean. An access token issued for `https://vis.bitcru.sh/mcp` is refused at `/mcp` as issued for another resource (control's introspection, `control/test/moved.test.ts`).
 

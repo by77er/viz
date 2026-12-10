@@ -166,7 +166,9 @@ const PROPOSE_INSTEAD = (what: string) => `Call ${CHANGE_TOOLS.propose} with the
 
 async function runChange(name: string, mode: Mode, s: Session, args: Record<string, unknown>): Promise<ToolResult> {
     // A writer does not page its own write (review A6): following a cursor would run it again, storing
-    // another proposal or applying again. Only the preview pages; the writers show what fits.
+    // another proposal or applying again. Only the preview pages; the writers show what fits. Since the
+    // writers' schema has no `cursor` (round 2, B6), the argument check refuses one first, with the same
+    // code; this check is kept so that the refusal does not rest on the schema alone.
     if (mode !== 'dry_run' && args.cursor !== undefined) throw new ToolError('invalid-arguments', `${name} does not page: calling it again would write again, so it issues no cursor and accepts none. Nothing was written.`, `Call ${CHANGE_TOOLS.dry_run} with the same arguments (and its cursor) to read every item, or raise max_tokens.`)
     const c = cursorOf(name, args)
     const id = args.id as string | undefined
