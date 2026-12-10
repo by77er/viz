@@ -63,7 +63,8 @@ const OAUTH_LIFETIMES = {
   rotatedRefreshKeepSeconds: ['How long a replaced refresh token is remembered, so that its reuse revokes the grant', seconds],
 }
 const OAUTH_LIMITS = {
-  clientsPerTenant: ['Registered clients per tenant', fmt],
+  clientsPerTenant: ['Registered clients per tenant: at the bound, the least recently used one with no live grant gives way to a new one', fmt],
+  clientEvictableAfterDays: ['At the client bound, how long a registered client is kept in preference after its last grant ended', (d) => `${fmt(d)} days`],
   liveGrantsPerTenant: ['Live grants per tenant', fmt],
   approvalsPerHour: ['Approvals per tenant per hour', fmt],
   redirectUrisPerClient: ['Redirect URIs per client', fmt],
@@ -174,10 +175,10 @@ function errorTable(list) {
 /** What each path of MCP's sign-in is. A path the code routes without words here fails the build; words for a path it no longer has are left out. */
 const AUTH_PATHS = {
   '/.well-known/oauth-protected-resource/mcp': ['GET', 'RFC 9728 metadata of the MCP endpoint'],
-  '/.well-known/oauth-protected-resource': ['GET', 'The same document, for a client that looks at the root'],
+  '/.well-known/oauth-protected-resource': ['GET', 'Answers 404 naming the path form (ending /mcp), the only place the metadata is served (D103)'],
   '/.well-known/oauth-authorization-server': ['GET', 'RFC 8414 metadata of the authorization server'],
-  '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591)'],
-  '/oauth/authorize': ['GET', 'The authorization page'],
+  '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591), for a client that does not publish a metadata document'],
+  '/oauth/authorize': ['GET', 'The authorization page; the client id may be the https URL of a client ID metadata document'],
   '/oauth/token': ['POST', 'Codes and refresh tokens for tokens'],
   '/oauth/revoke': ['POST', 'Token revocation (RFC 7009)'],
 }
