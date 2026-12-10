@@ -75,8 +75,8 @@ viz is an observability store and frontend that runs entirely in one Cloudflare 
 
 **Where it runs.** One Cloudflare account, served under `viz.bitcru.sh`; `vis.bitcru.sh`, the
 earlier address, is kept on the gateway during a transition: data senders and data sources are
-served there as before, with `Deprecation` headers, and everything else is redirected to viz with a
-308 (D75). Every resource viz creates there is named `viz-…`.
+served there as before, with `Deprecation` headers, and so is the MCP endpoint, as a resource of
+its own (D102); everything else is redirected to viz with a 308 (D75). Every resource viz creates there is named `viz-…`.
 
 **Deployment model.** The primary target is *deploy to your own account*: one organisation,
 many tenants (teams, environments, customers of that organisation). The same design hosts
@@ -886,8 +886,9 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   also the accessible view.
 - **Agent tools.** A stateless MCP endpoint (its own Worker, `mcp/`; D25, D26) with
   scoped, tenant-bound credentials: API keys, or OAuth 2.1 access tokens (D44) that MCP
-  clients get as the specification describes (protected resource metadata, registration,
-  PKCE S256, resource indicators), from the control plane as authorization server. A person
+  clients get as the specification describes (protected resource metadata, a Client ID Metadata
+  Document fetched under fixed bounds or else dynamic registration, loopback redirects on any port,
+  PKCE S256, resource indicators; D99–D101), from the control plane as authorization server. A person
   approves each client with a key that holds `admin`; the grant never holds a scope that key
   lacks, and is backed by an agent key the MCP server acts with downstream, so the client's
   token never leaves `/mcp`. Control checks the token on every request, so revocation is
@@ -931,8 +932,11 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   structured content; each result returns its usage counters, and budgets per identity are
   the caller's to keep (D28). A JSON API (`/api/v1/agent/…`) serves the same tools through
   the same dispatcher (D27); the in-app assistant, not built yet, is to call them too. Writes
-  by agents are dry runs and proposals, for a new dashboard or a change to one; a person
-  applies them (D29). Rendering a live panel inside an agent host (MCP Apps) comes after
+  by agents are previews and proposals, for a new dashboard or a change to one; a person
+  applies them (D29), unless the tenant lets agents apply. Each effect is its own tool
+  (preview, propose, apply), and every tool says truthfully in its MCP annotations whether it
+  reads, writes or destroys (D105); an OAuth client is offered every tool a person could grant
+  it and steps up for the scopes a call needs (D104). Rendering a live panel inside an agent host (MCP Apps) comes after
   launch.
 - **Compatibility.** The Prometheus and Tempo HTTP APIs are served, so Grafana and existing
   tooling work against viz from day one.
@@ -989,9 +993,12 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   sign-in for people, roles and policies are not built. Until sign-in exists, the control
   plane accepts only API-key identities, and a grant whose approver is not a key ends. The
   authorization server has one issuer, the public origin (`https://viz.bitcru.sh`), and issues
-  tokens for one resource, `<issuer>/mcp`; OAuth is not answered on `vis.bitcru.sh`, which
-  redirects there, and a grant approved for the earlier resource is not refreshed, so its client
-  connects again (D75).
+  tokens for `<issuer>/mcp` and, while `vis.bitcru.sh` is kept, for `https://vis.bitcru.sh/mcp`,
+  which the gateway serves there as a resource of its own: a token is good only at the address it
+  was issued for (D102, amending D75). The authorization server's own pages on vis redirect to
+  viz. The bare protected-resource metadata URL answers 404 naming the `/mcp` form (D103). What a
+  Worker cannot check is where a client document's host name resolves: a public name that points
+  at a private address is reached (D99 says what bounds it).
 - **Service-to-service:** a Worker that needs one answer from another binds a named entrypoint
   that answers only that, with the caller in the binding's `props` (D45; the MCP server's token
   introspection, review of D44). A Durable Object class of another Worker is bound only where
@@ -1140,7 +1147,7 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | Plans grow with file count: 276 ms and 5.8 MB at 7,000 files | Not yet fixed. Index fragments inline only for small plans; consolidated partition indexes; paging |
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |
-| Moving the address to `viz.bitcru.sh` (D75): OAuth clients connected through `vis.bitcru.sh` must reconnect, and scripts calling control, monitors or the agent API on vis must change their base URL (a 308; most clients drop `Authorization` across hosts) | vis keeps the data paths, served with `Deprecation` and a successor `Link`; the deploy refuses to detach vis or touch another hostname; the transition ends only on the owner's word, from analytics, as a change of its own |
+| Moving the address to `viz.bitcru.sh` (D75): OAuth clients connected through `vis.bitcru.sh` before D102 must reconnect (since D102 a client given the vis URL connects there), and scripts calling control, monitors or the agent API on vis must change their base URL (a 308; most clients drop `Authorization` across hosts) | vis keeps the data paths, served with `Deprecation` and a successor `Link`; the deploy refuses to detach vis or touch another hostname; the transition ends only on the owner's word, from analytics, as a change of its own |
 | Spans and logs on Cloudflare (S10, `spikes/s10-signals-trial/`, measured 2026-11-19): a compaction run was killed at the 30 s CPU limit (8 merges at 2.6–3.6 s each; retried successfully); every trace query is refused above about 240,000 spans in an hour (`maxFetchBytes` against one hour's files); a 4 KB body of empty spans costs 1.4–3.4 s of edge CPU to decode; flush throughput bounds span ingest at about 2.5 requests a second of 8,200 spans; a stage's cron and maintenance timers run on after its expiry | **Partly fixed** (compaction priced in CPU and flush pipelined, D82; duplicate flush writes, D90, a re-read that ships off; trace queries, D81); decode CPU open. Both flags are on in production from D91's switch release (#21). Compaction: bound merges per run by CPU spent, or raise `limits.cpu_ms` (D68). Trace queries: bloom filters on `trace_id` and `trace_index` and `spans` read in waves were built by D81 (S17's rerun at default limits, 2026-12-05: trace by ID and 2 s and 10 s searches at 828,200 single-span traces answer; the last hour and span-local `rate()` over 10 s are still refused); smaller row groups not built. Decode CPU: not bounded by D71. D62's second review fixes were re-checked and approved on 2026-11-26 (measured here); S19 (2026-12-05, measured on Cloudflare): the 429s at load are backpressure at the same capacity (about 27,600 spans/s a tenant at floor 0), the flush's duplicate runs understood (D90: the re-read that stops their writes cost throughput at the 5 s floor, so it ships off; nothing acknowledged lost, measured by counting stored rows), logs merges at most 0.40 of their price and priced by rows too, `clientDisconnected` alarms harmless. D91: both flags on in production from #21, the release after S19's fixes, with the ceilings stated for the owner to accept by merging it |
 | Cloudflare ships an overlapping product | Open formats, PromQL/TraceQL, external sources, agent surface |
 | Platform-wide outage | Accepted for a Cloudflare-only product; data remains plain Parquet and Iceberg |
