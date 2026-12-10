@@ -716,6 +716,22 @@ every tool to OAuth whatever its scopes, since no tool needs a scope outside the
 | M11 | MCP `destructiveHint` always false | `annotations.test.ts` (1) |
 | M12 | `propose_dashboard_change` marked idempotent | `annotations.test.ts` (1) |
 
+2026-12-10, the revision after D99–D105's security review (`design/REVIEW.md`, A6): writers do not
+page. `propose_dashboard_change` and `apply_dashboard_change` issue no cursor and refuse one with
+`invalid-arguments` before anything is written; a truncated write result points at
+`preview_dashboard_change`, which pages (`src/page.ts` `unpaged`, `src/tools/write.ts`). New test in
+`write.test.ts`, "writers do not page (review A6)": six changes at `max_tokens: 200` give one
+proposal and no cursor, and the preview's cursor sent to either writer writes nothing (open proposals
+counted, snapshot compared). `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 249 of 249 in 13 files; `tsc` clean. **Mutants**, M1–M12 rerun and two new, on a fresh copy
+outside git with a fresh module cache each (the suites above, 74 tests): 14 of 14 killed.
+
+| | Mutant | Killed by (tests failed) |
+|---|---|---|
+| M13 | a writer issues a cursor | `write.test.ts` (1) |
+| M14 | a writer accepts a cursor | `write.test.ts` (1) |
+
+M1–M12 were killed by the same files as above; M9 by 8 now (7 above).
+
 2026-11-28, D75: the public origin is `https://viz.bitcru.sh` (`DEFAULT_PUBLIC_URL`, `APP_URL`, problem `type` URIs); `deploy/configure.mjs` sets `PUBLIC_URL` and `APP_URL` from the deployment's one origin, a stage's own workers.dev URL included. `npx vitest run --maxWorkers=2` 225 of 225, `tsc` clean. An access token issued for `https://vis.bitcru.sh/mcp` is refused at `/mcp` as issued for another resource (control's introspection, `control/test/moved.test.ts`).
 
 ```
@@ -1146,7 +1162,9 @@ suite ran on the same machine.
   JSON-RPC error messages quote caller input (cleaned here).
 - **Run on Cloudflare once**, in a staged trial since destroyed (`deploy/README.md`, "Trial 2",
   2026-11-19): `tools/list` and five tools over `/mcp` with an agent key, 279–915 ms per call
-  from outside. OAuth has not run on Cloudflare.
+  from outside. (Corrected 2026-12-10: this said OAuth had not run on Cloudflare. Production has
+  served the authorization server (viz-control) since 2026-11-19; `deploy/README.md`,
+  "The first release over the 2026-11-19 production".)
 - **OAuth: one more call per request** (introspection through `OAUTH`, which asks the token's
   tenant object), where an API key costs a KV read and `whoami`. Measured here only (local
   workerd, control/README.md "How it was verified"): a live token's introspection through the

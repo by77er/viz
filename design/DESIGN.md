@@ -995,10 +995,14 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   authorization server has one issuer, the public origin (`https://viz.bitcru.sh`), and issues
   tokens for `<issuer>/mcp` and, while `vis.bitcru.sh` is kept, for `https://vis.bitcru.sh/mcp`,
   which the gateway serves there as a resource of its own: a token is good only at the address it
-  was issued for (D102, amending D75). The authorization server's own pages on vis redirect to
-  viz. The bare protected-resource metadata URL answers 404 naming the `/mcp` form (D103). What a
+  was issued for (D102, amending D75). A grant for the vis resource counts only if it was created
+  after D102's release, so a grant from before D75 (when vis was the origin) stays refused. The
+  authorization server's own pages on vis redirect to viz. The bare protected-resource metadata URL answers 404 naming the `/mcp` form (D103). What a
   Worker cannot check is where a client document's host name resolves: a public name that points
-  at a private address is reached (D99 says what bounds it).
+  at a private address is reached (D99 says what bounds it). Document fetches are limited per
+  document URL, and failed ones also per host, and a document held from an earlier fetch is served
+  for up to a day when a fetch is refused or fails for a while, so failing requests for other paths
+  on a client's host do not stop that client connecting (D99, after its review).
 - **Service-to-service:** a Worker that needs one answer from another binds a named entrypoint
   that answers only that, with the caller in the binding's `props` (D45; the MCP server's token
   introspection, review of D44). A Durable Object class of another Worker is bound only where
