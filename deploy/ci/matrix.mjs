@@ -83,6 +83,10 @@ export const TS = [
   // without its rendered audit. Not run in CI: the rendered audit, tools/audit.mjs, the
   // before-and-after images (tools/shots.mjs) and the speed measurements (tools/speed.mjs).
   { dir: 'design-system', tsc: false, commands: ['node tools/check.mjs --no-render'] },
+  // The public docs (D98): plain Node, no TypeScript of their own. The tests import the TypeScript sources they document
+  // (Node's type stripping) and ask the MCP server for its tools/list, so mcp/'s packages are installed; they fail when
+  // docs/site.json is not what the sources build, or when a page names something the code does not have.
+  { dir: 'docs', tsc: false, needs: ['contracts', 'mcp', 'control', 'ruler', 'edge', 'query', 'design-system'], install: ['mcp'] },
 ]
 
 /** Rust crates: `cargo test -j 2` in each. */

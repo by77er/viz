@@ -151,6 +151,12 @@ const CONTROL_OAUTH_PATHS = new Set(['/.well-known/oauth-authorization-server', 
  * Whether a path is in the API's part of the path space (api-roots.json): under a prefix (or the
  * prefix without its slash), or an exact root or anything under it. The web app has nothing there.
  */
+/**
+ * The route tables, for docs/ (which documents every path from them, D98). One object, not a named export per table: every
+ * named export of a Worker's main module is read by workerd as an entrypoint, and a string or a Set is refused as one.
+ */
+export const ROUTE_TABLES = { INGEST_PATHS, SIGNAL_INGEST_PATHS, QUERY_PATHS, QUERY_PREFIXES, SIGNAL_QUERY_PATHS, SIGNAL_QUERY_PATTERNS, CONTROL_ROOT, RULER_PATHS, MONITORS_ROOT, MCP_PATH, AGENT_ROOT, MCP_OAUTH_PATHS, CONTROL_OAUTH_PATHS }
+
 export function underApiRoot(path: string): boolean {
   return API_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p) || API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))
 }

@@ -1,0 +1,232 @@
+// The parts of the pages that are generated from what the code defines (docs/README.md, "What is generated"): a page writes
+// {{block:<name>}} on a line of its own for a block, and {{n:<path>}} or {{v:<path>}} inside a sentence for one value (a number
+// with thousands separators, or the value as it is), where <path> is a dotted path into lib/sources.mjs's facts. A name or a
+// path that does not exist fails the build, and so does a field of a limit table that has no description here, or a description
+// here for a field the code does not have: the words below are the only hand-written part, and they are held to the code.
+
+/** A number as the pages print it: thousands separated by commas. */
+export const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : String(n))
+
+const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ')
+const code = (s) => '`' + String(s).replace(/`/g, '') + '`'
+const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n')
+const bytes = (n) => (n % 1048576 === 0 ? `${fmt(n / 1048576)} MiB` : n % 1024 === 0 ? `${fmt(n / 1024)} KiB` : `${fmt(n)} bytes`)
+const duration = (ms) => (ms % 3600000 === 0 ? `${fmt(ms / 3600000)} h` : ms % 60000 === 0 ? `${fmt(ms / 60000)} min` : ms % 1000 === 0 ? `${fmt(ms / 1000)} s` : `${fmt(ms)} ms`)
+const seconds = (s) => duration(s * 1000)
+
+/** Each limit's meaning, by field. A field missing here, or one here the code lacks, fails the build. */
+const INGEST_LIMITS = {
+  maxBodyBytes: ['One request body, as sent (compressed)', bytes],
+  maxDecompressedBytes: ['One body after decompression', bytes],
+  maxDecodedBytes: ['What one body decodes to in memory', bytes],
+  maxJsonTokens: ['Tokens in one JSON body (OTLP/JSON, Loki JSON)', fmt],
+  maxSeries: ['Distinct series in one request', fmt],
+  maxSamples: ['Samples in one request', fmt],
+  maxLabelsPerSeries: ['Labels on one series', fmt],
+  maxLabelNameBytes: ['One label name', bytes],
+  maxLabelValueBytes: ['One label value', bytes],
+  acceptBackMs: ['How old a sample may be', duration],
+  acceptAheadMs: ['How far in the future a sample may be', duration],
+  maxBatchBytes: ['One stored batch (a request is split into batches of at most this)', bytes],
+  maxSpans: ['Spans in one request', fmt],
+  maxLogRecords: ['Log records in one request', fmt],
+  spanAcceptBackMs: ['How old a span may be', duration],
+  spanAcceptAheadMs: ['How far in the future a span may start', duration],
+  logAcceptBackMs: ['How old a log record may be', duration],
+  logAcceptAheadMs: ['How far in the future a log record may be', duration],
+}
+const OTEL_LIMITS = {
+  maxAttrs: ['Attributes on one resource, scope, span, event, link or record', fmt],
+  maxKeyBytes: ['One attribute key', bytes],
+  maxValueBytes: ['One attribute value', bytes],
+  maxDepth: ['Nesting of array and map values', fmt],
+}
+const MCP_LIMITS = {
+  maxSeries: ['Series one query may return to a tool', fmt],
+  maxPanels: ['Panels read_dashboard reads in one call', fmt],
+  maxParallel: ['Queries one tool call runs at once', fmt],
+  deadlineMs: ['Time one tool call may take', duration],
+  queryTimeoutMs: ['Time one query inside a tool call may take', duration],
+  maxPoints: ['Points per series one query may return', fmt],
+  maxDescribed: ['Metrics search_telemetry describes in one call', fmt],
+  namesTtlMs: ['How long a tenant\'s metric names are reused before they are read again', duration],
+  backtestTimeoutMs: ['Time backtest_monitor may take', duration],
+}
+const OAUTH_LIFETIMES = {
+  codeSeconds: ['An authorization code', seconds],
+  accessSeconds: ['An access token', seconds],
+  refreshSeconds: ['A refresh token (each use returns a new one)', seconds],
+  grantDays: ['A grant: after this the person approves again', (d) => `${fmt(d)} days`],
+  unboundRegistrationSeconds: ['A registered client no grant has used yet', seconds],
+  clientIdleDays: ['A client without a live grant, before it is deleted', (d) => `${fmt(d)} days`],
+  rotatedRefreshKeepSeconds: ['How long a replaced refresh token is remembered, so that its reuse revokes the grant', seconds],
+}
+const OAUTH_LIMITS = {
+  clientsPerTenant: ['Registered clients per tenant', fmt],
+  liveGrantsPerTenant: ['Live grants per tenant', fmt],
+  approvalsPerHour: ['Approvals per tenant per hour', fmt],
+  redirectUrisPerClient: ['Redirect URIs per client', fmt],
+  redirectUriLength: ['Characters in one redirect URI', fmt],
+  clientNameLength: ['Characters in a client name', fmt],
+  stateLength: ['Characters in the state parameter', fmt],
+  registrationBytes: ['One registration request', bytes],
+  refreshesPerGrantPerMinute: ['Refreshes of one grant per minute', fmt],
+}
+const OAUTH_RATE_LIMITS = {
+  OAUTH_RL_SOURCE: 'Registration and authorization requests from one network (an IPv4 address or an IPv6 /64)',
+  OAUTH_RL_SOURCE_48: 'The same, from one IPv6 /48',
+  OAUTH_RL_CREDENTIAL: 'Token and revocation requests with one code or refresh token',
+  OAUTH_RL_TENANT: 'Token and revocation requests for one tenant',
+  OAUTH_RL_BEARER: 'Calls with one OAuth access token',
+  OAUTH_RL_BEARER_TENANT: 'Calls with the OAuth access tokens of one tenant',
+}
+const TENANT_LIMITS = {
+  active_series: 'Active series. Read by ingest: past it, new series are refused (Remote Write 400, OTLP partial_success) and the series the tenant has keep being written',
+  samples_per_second: 'Samples a second. Stored; nothing reads it yet',
+  query_max_series: 'Series one query may touch. Stored; nothing reads it yet',
+  query_max_samples: 'Samples one query may read. Stored; nothing reads it yet',
+  query_timeout_seconds: 'Time one query may run. Stored; nothing reads it yet',
+  query_max_range_days: 'Range one query may cover. Stored; nothing reads it yet',
+  query_concurrency: 'Queries at once. Stored; nothing reads it yet',
+  trace_ingest_bytes_per_second: 'Trace bytes a second. Read by ingest; absent means not limited',
+  log_ingest_bytes_per_second: 'Log bytes a second. Read by ingest; absent means not limited',
+  trace_query_max_spans: 'Spans one trace query may read (lowers the deployment\'s limit)',
+  trace_query_max_bytes: 'Bytes one trace query may read (lowers the deployment\'s limit)',
+  log_query_max_rows: 'Rows one log query may read (lowers the deployment\'s limit)',
+  log_query_max_bytes: 'Bytes one log query may read (lowers the deployment\'s limit)',
+}
+const RETENTION = {
+  metric_samples_days: 'Raw metric samples',
+  metric_5m_days: '5-minute rollups',
+  metric_1h_days: '1-hour rollups',
+  log_days: 'Log records',
+  trace_days: 'Spans',
+}
+
+function described(name, values, words) {
+  const have = Object.keys(values)
+  const missing = have.filter((k) => !(k in words))
+  const extra = Object.keys(words).filter((k) => !have.includes(k))
+  if (missing.length || extra.length) throw new Error(`docs/lib/generate.mjs ${name}: ${missing.length ? `no words for ${missing.join(', ')}` : ''}${missing.length && extra.length ? '; ' : ''}${extra.length ? `words for ${extra.join(', ')}, which the code does not have` : ''}`)
+}
+
+function limitTable(name, values, words) {
+  described(name, values, words)
+  return table(['Limit', 'Value', 'Field'], Object.entries(words).map(([k, [what, f]]) => [what, f(values[k]), code(k)]))
+}
+
+const schemaType = (s) => {
+  if (!s) return 'any'
+  if (s.enum) return s.enum.map((x) => JSON.stringify(x)).join(', ')
+  if (Array.isArray(s.type)) return s.type.join(' or ')
+  if (s.type === 'array') return `array of ${schemaType(s.items)}`
+  if (s.oneOf || s.anyOf) return (s.oneOf ?? s.anyOf).map(schemaType).join(' or ')
+  return s.type ?? 'any'
+}
+
+const HINTS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']
+
+/** The tool catalog: every tool as tools/list gives it, its scopes from the registry, and the example from docs/examples/tools.json. */
+function toolCatalog(f, live, examples) {
+  const out = []
+  for (const t of live.tools) {
+    const reg = f.mcp.tools.find((x) => x.name === t.name)
+    if (!reg) throw new Error(`tools/list has ${t.name}, which mcp/src/registry.ts does not`)
+    const ex = examples[t.name]
+    if (!ex) throw new Error(`docs/examples/tools.json has no example for ${t.name}`)
+    const props = t.inputSchema.properties ?? {}
+    const required = new Set(t.inputSchema.required ?? [])
+    out.push(`### ${t.title ?? t.name} {#${t.name}}`)
+    out.push(`${code(t.name)}. ${t.description}`)
+    out.push(table(['Needs', 'Annotations', 'Default max_tokens'], [[reg.scopes.length ? reg.scopes.map(code).join(', ') : 'any key or token', HINTS.filter((h) => t.annotations?.[h] !== undefined).map((h) => `${h}: ${t.annotations[h]}`).join(', ') || 'none', fmt(reg.defaultTokens)]]))
+    out.push(table(['Argument', 'Type', 'Required', 'What it is'], Object.entries(props).map(([k, s]) => [code(k), schemaType(s), required.has(k) ? 'yes' : 'no', s.description ?? ''])))
+    out.push(`Example arguments (${ex.why}):`)
+    out.push('```json title=Arguments\n' + JSON.stringify(ex.arguments, null, 2) + '\n```')
+    out.push('```json title=Input_schema\n' + JSON.stringify(t.inputSchema, null, 2) + '\n```')
+  }
+  return out.join('\n\n')
+}
+
+function scopeTable(f, live) {
+  const rows = f.oauth.scopes.map((s) => {
+    const tools = live.tools.filter((t) => f.mcp.tools.find((x) => x.name === t.name).scopes.includes(s)).map((t) => code(t.name))
+    return [code(s), f.oauth.defaultScopes.includes(s) ? 'yes' : 'no', tools.join(', ') || 'none (it lets write_dashboard apply directly)']
+  })
+  return table(['Scope', 'Asked for by default', 'Tools that need it'], rows)
+}
+
+function routeTable(routes, scopeOf) {
+  return table(['Method', 'Path', 'Scope (any one is enough)'], routes.map((r) => [r.method, code(r.path), scopeOf(r)]))
+}
+
+function errorTable(list) {
+  return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.join(', ') : 'a tool result (isError) on MCP']))
+}
+
+/** Every block a page may name, built on demand. */
+export function blocks(f, live, examples) {
+  return {
+    'tool-catalog': () => toolCatalog(f, live, examples),
+    'tool-index': () => table(['Tool', 'What it does', 'Needs'], live.tools.map((t) => [`[${t.name}](/docs/mcp/tools#${t.name})`, t.title, f.mcp.tools.find((x) => x.name === t.name).scopes.map(code).join(', ') || 'any'])),
+    'oauth-scopes': () => scopeTable(f, live),
+    'resources': () => table(['URI', 'What it is'], [...live.resources.map((r) => [code(r.uri), r.description ?? r.title ?? r.name]), ...live.templates.map((r) => [code(r.uriTemplate), r.description ?? r.title])]),
+    'prompts': () => table(['Prompt', 'Arguments', 'What it does'], live.prompts.map((p) => [code(p.name), (p.arguments ?? []).map((a) => code(a.name) + (a.required ? '' : ' (optional)')).join(', '), p.description ?? ''])),
+    'agent-routes': () => table(['Method', 'Path', 'What it does'], f.mcp.restRoutes.map((r) => [r.method, code(r.path), r.what])),
+    'control-routes': () => routeTable(f.control.routes, (r) => r.scopes.length === f.control.scopes.length ? 'any' : r.scopes.map(code).join(', ')),
+    'ruler-routes': () => routeTable(f.ruler.routes, (r) => code(r.scope)),
+    'ingest-limits': () => limitTable('ingest', f.limits.ingest, INGEST_LIMITS),
+    'otel-limits': () => limitTable('otel', f.limits.otel, OTEL_LIMITS),
+    'mcp-limits': () => limitTable('mcp', f.mcp.limits, MCP_LIMITS),
+    'oauth-lifetimes': () => limitTable('oauth lifetimes', f.oauth.lifetimes, OAUTH_LIFETIMES),
+    'oauth-limits': () => limitTable('oauth limits', f.oauth.limits, OAUTH_LIMITS),
+    'oauth-rate-limits': () => {
+      described('oauth rate limits', Object.fromEntries(f.oauth.rateLimits.map((r) => [r.name, r])), OAUTH_RATE_LIMITS)
+      return table(['What is counted', 'Requests', 'Per'], f.oauth.rateLimits.map((r) => [OAUTH_RATE_LIMITS[r.name], fmt(r.limit), `${r.period} s`]))
+    },
+    'tenant-limits': () => {
+      described('tenant limits', f.settings.limitRanges, TENANT_LIMITS)
+      if (f.limits.tenantFields.join() !== Object.keys(f.settings.limitRanges).join()) throw new Error('contracts/limits.mjs LIMIT_FIELDS and control/src/ops-settings.ts LIMIT_KEYS differ')
+      return table(['Field', 'Allowed values', 'What it limits'], Object.entries(TENANT_LIMITS).map(([k, w]) => [code(k), `${fmt(f.settings.limitRanges[k][0])} to ${fmt(f.settings.limitRanges[k][1])}`, w]))
+    },
+    'retention': () => {
+      described('retention', f.settings.retentionWhenAbsent, RETENTION)
+      return table(['Field', 'What it keeps', 'Kept when unset'], Object.entries(RETENTION).map(([k, w]) => [code(k), w, f.settings.retentionWhenAbsent[k] === null ? 'as long as the next finer tier' : `${fmt(f.settings.retentionWhenAbsent[k])} days`]))
+    },
+    'errors-control': () => errorTable(f.errors.control),
+    'errors-mcp': () => errorTable(f.errors.mcp),
+    'errors-query': () => table(['errorType', 'HTTP status'], f.errors.query.map((e) => [code(e.errorType), e.status])),
+    'install-links': () => {
+      const url = `${f.mcp.defaultPublicUrl.replace(/\/$/, '')}${f.mcp.path}`
+      const vscode = `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'viz', type: 'http', url }))}`
+      const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=viz&config=${Buffer.from(JSON.stringify({ url })).toString('base64')}`
+      return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
+    },
+    'ingest-paths': () => table(['Path', 'Signal'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics'])),
+  }
+}
+
+/** A value at a dotted path of the facts; a path that leads nowhere fails the build. */
+export function factAt(f, path) {
+  let v = f
+  for (const k of path.split('.')) {
+    if (v === null || typeof v !== 'object' || !(k in v)) throw new Error(`no fact at ${path}`)
+    v = v[k]
+  }
+  return v
+}
+
+/** A page's Markdown with every {{…}} filled in. */
+export function expand(md, f, all) {
+  return md
+    .replace(/^\{\{block:([a-z-]+)\}\}$/gm, (_, name) => {
+      if (!all[name]) throw new Error(`no generated block ${name}`)
+      return all[name]()
+    })
+    .replace(/\{\{(n|v|bytes|duration|seconds):([A-Za-z0-9_.]+)\}\}/g, (_, kind, path) => {
+      const v = factAt(f, path)
+      return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : String(v)
+    })
+    .replace(/\{\{[^}]*\}\}/g, (m) => {
+      throw new Error(`unknown substitution ${m}`)
+    })
+}
