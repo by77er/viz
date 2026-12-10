@@ -142,20 +142,98 @@ test('smoke() on production: the host checks ask the alias for the web app\'s do
   // The app's own check still ran after the host checks failed (and failed here: the stub serves no app on viz).
   assert.ok(bad.asked.includes(`GET ${VIZ}/explore`))
   assert.notEqual(bad.r.web, 'skipped')
-  // A host failure alone fails the smoke test: here the app is not checked (--no-app) and no key is set,
-  // so the hosts are the only check that can fail (vis answers OAuth itself).
-  const alone = await run({ [`GET https://vis.bitcru.sh${META}`]: () => Response.json({ issuer: 'https://vis.bitcru.sh' }) }, { checkWebApp: false })
+  // A host failure alone fails the smoke test: here the app and the docs are not checked (--no-app --no-docs) and no key
+  // is set, so the hosts are the only check that can fail (vis answers OAuth itself).
+  const alone = await run({ [`GET https://vis.bitcru.sh${META}`]: () => Response.json({ issuer: 'https://vis.bitcru.sh' }) }, { checkWebApp: false, checkTheDocs: false })
   assert.deepEqual([alone.r.hosts.ok, alone.r.web, alone.r.data, alone.r.ok], [false, 'skipped', 'skipped', false])
-  // --no-hosts (after a rollback): nothing is asked of the alias.
+  // --no-hosts --no-docs (after a rollback): nothing is asked of the alias.
   const real = globalThis.fetch
   globalThis.fetch = async (url) => (url === `${VIZ}/healthz` ? Response.json({ status: 'healthy', release: 'rel-s', backends: {} }) : new Response('x', { status: 404 }))
   const write = console.error
   console.error = () => {}
   try {
-    const r = await smoke({ healthTimeoutMs: 0, appTimeoutMs: 0, hosts: false, checkWebApp: false })
+    const r = await smoke({ healthTimeoutMs: 0, appTimeoutMs: 0, hosts: false, checkWebApp: false, checkTheDocs: false })
     assert.deepEqual([r.hosts, r.web, r.ok], ['skipped', 'skipped', true])
   } finally {
     console.error = write
     globalThis.fetch = real
+  }
+})
+
+// Step 5 (D98): the docs and the agents' way in. The stub answers with docs/site.json's own bodies, as the gateway serves them
+// (deploy/gateway/test/site.test.ts holds the gateway to that); each case below breaks one answer, and the check must say so.
+const SITE = JSON.parse((await import('node:fs')).readFileSync(new URL('../../docs/site.json', import.meta.url), 'utf8'))
+const LINK = '</llms.txt>; rel="describedby"; type="text/markdown", </docs/mcp>; rel="service-doc"; type="text/html", </openapi.json>; rel="service-desc"; type="application/json", </.well-known/api-catalog>; rel="api-catalog"'
+const CHALLENGE = `Bearer realm="viz", resource_metadata="${VIZ}/.well-known/oauth-protected-resource/mcp", scope="read dashboards:read monitors:read"`
+const docsSite = (over = {}) => async (url, init = {}) => {
+  assert.equal(init.redirect, 'manual')
+  const path = new URL(url).pathname
+  const key = `${init.method ?? 'GET'} ${path}`
+  if (over[key]) return over[key](init)
+  if (key === 'POST /mcp') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json', 'WWW-Authenticate': CHALLENGE } })
+  const md = path === '/' && /text\/markdown/.test(init.headers?.Accept ?? '')
+  const f = SITE.files[md ? '/index.md' : path]
+  if (!f) return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+  const headers = { 'Content-Type': f.type, Link: f.kind === 'page' ? `<${path}.md>; rel="alternate"; type="text/markdown", ${LINK}` : LINK }
+  if (f.kind === 'page') headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
+  if (path === '/') headers.Vary = 'Accept'
+  return new Response(f.text, { headers })
+}
+
+test('checkDocs passes on the docs as built, and names each thing that is broken', async () => {
+  const { checkDocs } = await import('../smoke.mjs')
+  const good = await checkDocs(VIZ, { fetchImpl: docsSite() })
+  assert.deepEqual(good.problems, [])
+  assert.equal(good.checked, 6)
+  const md = (text, extra = {}) => () => new Response(text, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', ...extra } })
+  const cases = [
+    ['GET /docs', () => new Response('nope', { status: 404 }), /GET \/docs: 404, not 200/],
+    ['GET /docs', () => new Response('<h1>x</h1>', { headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "frame-ancestors 'none'", Link: LINK } }), /no rel="alternate"/],
+    ['GET /docs', () => new Response('<h1>x</h1>', { headers: { 'Content-Type': 'text/html', Link: `</docs.md>; rel="alternate", ${LINK}` } }), /no Content-Security-Policy/],
+    ['GET /docs.md', () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } }), /GET \/docs.md: Content-Type "text\/html"/],
+    ['GET /', md('# viz'), /no Vary: Accept/],
+    ['GET /', () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html', Vary: 'Accept' } }), /GET \/ \(Accept: text\/markdown\): Content-Type "text\/html"/],
+    ['GET /llms.txt', md('# viz\n\n> Observability.\n\n## Docs\n\n- [MCP](https://viz.bitcru.sh/docs/mcp)\n'), /summary does not name the MCP endpoint/],
+    ['GET /llms.txt', md('# Something else'), /does not start with "# viz"/],
+    ['GET /openapi.json', () => Response.json({ openapi: '3.0.3', paths: { '/mcp': {} } }), /not 3.1/],
+    ['GET /openapi.json', () => Response.json({ openapi: '3.1.0', paths: {} }), /no \/mcp/],
+    ['GET /openapi.json', () => new Response('{', { headers: { 'Content-Type': 'application/json' } }), /not JSON/],
+    ['POST /mcp', () => new Response('{}', { status: 200 }), /POST \/mcp without a credential: 200, not 401/],
+    ['POST /mcp', () => new Response('{}', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="viz"' } }), /does not name the resource metadata/],
+    ['POST /mcp', () => new Response('{}', { status: 401, headers: { 'WWW-Authenticate': `Bearer resource_metadata="${VIZ}/.well-known/oauth-protected-resource/mcp"` } }), /and the scopes/],
+  ]
+  for (const [key, answer, pattern] of cases) {
+    const r = await checkDocs(VIZ, { fetchImpl: docsSite({ [key]: answer }) })
+    assert.equal(r.ok, false, `${key} ${pattern}`)
+    assert.match(r.problems.join('\n'), pattern, key)
+  }
+  const down = await checkDocs(VIZ, { fetchImpl: async () => { throw new Error('ENOTFOUND') } })
+  assert.match(down.problems.join('\n'), /no answer/)
+})
+
+test('smoke() fails when the docs fail, and --no-docs (a rollback to a release from before D98) skips them', async () => {
+  const { smoke } = await import('../smoke.mjs')
+  const healthy = (inner) => async (url, init) => (new URL(url).pathname === '/healthz' ? Response.json({ status: 'healthy', release: 'r', backends: {} }) : inner(url, init))
+  const saved = process.env.SMOKE_KEY
+  delete process.env.SMOKE_KEY
+  const write = console.error
+  console.error = () => {}
+  const real = globalThis.fetch
+  try {
+    globalThis.fetch = healthy(docsSite())
+    const ok = await smoke({ url: VIZ, healthTimeoutMs: 0, appTimeoutMs: 0, checkWebApp: false })
+    assert.equal(ok.ok, true, JSON.stringify(ok.docs))
+    const broken = healthy(docsSite({ 'GET /llms.txt': () => new Response('gone', { status: 404 }) }))
+    globalThis.fetch = broken
+    const bad = await smoke({ url: VIZ, healthTimeoutMs: 0, appTimeoutMs: 0, checkWebApp: false })
+    assert.equal(bad.ok, false)
+    assert.match(bad.docs.problems.join('\n'), /GET \/llms.txt: 404/)
+    const skipped = await smoke({ url: VIZ, healthTimeoutMs: 0, appTimeoutMs: 0, checkWebApp: false, checkTheDocs: false })
+    assert.equal(skipped.ok, true)
+    assert.equal(skipped.docs, 'skipped')
+  } finally {
+    globalThis.fetch = real
+    console.error = write
+    if (saved !== undefined) process.env.SMOKE_KEY = saved
   }
 })

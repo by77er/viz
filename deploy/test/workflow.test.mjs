@@ -139,7 +139,7 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then\n {2}\[ -n "\$STAGE" \] \|\| \{ echo "VIZ_WITHOUT_APP=1 is for a stage only/)
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then CONFIGURE_ARGS\+=\(--without-app\); fi/)
   // After an automatic rollback the manifest's app is not what serves: that check is health only.
-  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --health-timeout/)
+  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --no-docs --health-timeout/)
   const yml = readFileSync(WORKFLOW, 'utf8')
   const deployJob = jobsOf(yml).find((j) => j.name === 'deploy').text
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)

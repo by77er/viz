@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The post-deploy smoke test, through the public URL.
 //
-//   node deploy/smoke.mjs [--stage S] [--url https://…] [--health-timeout 180] [--expect-release SHA] [--no-hosts] [--no-app]
+//   node deploy/smoke.mjs [--stage S] [--url https://…] [--health-timeout 180] [--expect-release SHA] [--no-hosts] [--no-app] [--no-docs]
 //
 // 1. GET /healthz until it says healthy (the gateway asks every backend) and, with
 //    --expect-release, until the gateway answering is the release just promoted: right after a
@@ -25,7 +25,11 @@
 //    unknown API path as the JSON 404 (never the document, never stored); nothing but GET and HEAD
 //    served. This is where what was only read in Cloudflare's documentation or seen in local
 //    workerd is checked on Cloudflare, at every deploy.
-// Steps 2, 3 and 4 all run whatever the others found, and every result is reported (m-8).
+// 5. The public docs and the agents' way in (D98), without a key: /docs as a page with its Link header, its Markdown twin,
+//    / asked for Markdown, /llms.txt naming the MCP endpoint, /openapi.json as OpenAPI 3.1, and an unauthenticated POST to
+//    /mcp answered 401 with a challenge that names the protected-resource metadata and the scopes. Not with --no-docs (after
+//    a rollback to a release from before D98).
+// Steps 2 to 5 all run whatever the others found, and every result is reported (m-8).
 // Exit 0 when everything ran and passed; non-zero otherwise. The key is never printed.
 // The result is also written to deploy/generated/<target>/smoke.json (no key, no body).
 import { createHash } from 'node:crypto'
@@ -251,6 +255,59 @@ export async function checkApp(base, app, { fetchImpl = fetch } = {}) {
   return { ok: problems.length === 0, problems, checked }
 }
 
+/** Step 5: the public docs and the discovery files (D98), as an agent with no key finds them. */
+export async function checkDocs(base, { fetchImpl = fetch } = {}) {
+  const problems = []
+  let checked = 0
+  const ask = async (path, init = {}) => {
+    checked++
+    const res = await fetchImpl(`${base}${path}`, { redirect: 'manual', ...init, headers: { 'User-Agent': 'viz-deploy-smoke/1', ...(init.headers ?? {}) } })
+    return { status: res.status, headers: res.headers, text: await res.text() }
+  }
+  const want = (what, r, status, type) => {
+    if (r.status !== status) problems.push(`${what}: ${r.status}, not ${status}`)
+    else if (type && !(r.headers.get('content-type') ?? '').startsWith(type)) problems.push(`${what}: Content-Type ${JSON.stringify(r.headers.get('content-type'))}, not ${type}`)
+    return r.status === status
+  }
+  try {
+    const page = await ask('/docs', { headers: { Accept: 'text/html' } })
+    if (want('GET /docs', page, 200, 'text/html')) {
+      if (!/<h1[^>]*>/.test(page.text)) problems.push('GET /docs: no heading in the page')
+      const link = page.headers.get('link') ?? ''
+      for (const rel of ['alternate', 'describedby', 'service-desc', 'api-catalog']) if (!link.includes(`rel="${rel}"`)) problems.push(`GET /docs: the Link header has no rel="${rel}"`)
+      if (!/frame-ancestors 'none'/.test(page.headers.get('content-security-policy') ?? '')) problems.push('GET /docs: no Content-Security-Policy with frame-ancestors \'none\'')
+    }
+    const twin = await ask('/docs.md')
+    if (want('GET /docs.md', twin, 200, 'text/markdown') && !twin.text.startsWith('# ')) problems.push('GET /docs.md: not Markdown with a title')
+    const root = await ask('/', { headers: { Accept: 'text/markdown' } })
+    if (want('GET / (Accept: text/markdown)', root, 200, 'text/markdown') && !/\bAccept\b/i.test(root.headers.get('vary') ?? '')) problems.push('GET / (Accept: text/markdown): no Vary: Accept, so a cache may give a browser the Markdown')
+    const llms = await ask('/llms.txt')
+    if (want('GET /llms.txt', llms, 200, 'text/markdown')) {
+      if (!llms.text.startsWith('# viz')) problems.push('GET /llms.txt: does not start with "# viz"')
+      if (!/\/mcp\b/.test(llms.text.split('\n## ')[0])) problems.push('GET /llms.txt: its summary does not name the MCP endpoint')
+    }
+    const openapi = await ask('/openapi.json')
+    if (want('GET /openapi.json', openapi, 200, 'application/json')) {
+      try {
+        const doc = JSON.parse(openapi.text)
+        if (!String(doc.openapi).startsWith('3.1')) problems.push(`GET /openapi.json: openapi is ${JSON.stringify(doc.openapi)}, not 3.1`)
+        if (!doc.paths?.['/mcp']) problems.push('GET /openapi.json: no /mcp')
+      } catch {
+        problems.push('GET /openapi.json: not JSON')
+      }
+    }
+    // The MCP endpoint without a credential: the challenge an agent follows to sign in (mcp/; this only reads it).
+    const mcp = await ask('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'viz-deploy-smoke', version: '1' } } }) })
+    if (want('POST /mcp without a credential', mcp, 401)) {
+      const challenge = mcp.headers.get('www-authenticate') ?? ''
+      if (!/^Bearer /.test(challenge) || !/resource_metadata="[^"]+\/\.well-known\/oauth-protected-resource\/mcp"/.test(challenge) || !/scope="[^"]+"/.test(challenge)) problems.push(`POST /mcp without a credential: WWW-Authenticate ${JSON.stringify(challenge)} does not name the resource metadata and the scopes`)
+    }
+  } catch (e) {
+    problems.push(`no answer: ${e.cause?.code ?? e.message}`)
+  }
+  return { ok: problems.length === 0, problems, checked }
+}
+
 /** The manifest's web app (the build its app Worker was configured with), or why there is none to check. */
 export function manifestApp(manifest) {
   const w = (manifest.workers ?? []).find((x) => x.app)
@@ -260,7 +317,7 @@ export function manifestApp(manifest) {
   return { app: w.app }
 }
 
-export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelease, hosts: checkTheHosts = true, appTimeoutMs = 60_000, checkWebApp = true, write = writeAndRead }) {
+export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelease, hosts: checkTheHosts = true, appTimeoutMs = 60_000, checkWebApp = true, checkTheDocs = true, write = writeAndRead, fetchImpl = fetch }) {
   const base = url ?? (await publicUrl(stage))
   log(`smoke: ${base}${expectRelease ? ` (expecting release ${expectRelease})` : ''}`)
   const h = await waitHealthy(base, healthTimeoutMs, expectRelease)
@@ -297,6 +354,22 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
       for (const p of web.problems.slice(0, 20)) log(`  - ${p}`)
     } else log(`smoke: the web app (build ${app.build.slice(0, 12)}) is served as app/serve.json says: ${web.checked} requests, every file with the bytes the release staged`)
   }
+  // The docs (D98), retried like the app: another location may still run the previous gateway.
+  let docs = 'skipped'
+  if (!checkTheDocs) log('smoke: the docs were not checked (--no-docs)')
+  else {
+    const deadline = Date.now() + appTimeoutMs
+    for (;;) {
+      docs = await checkDocs(base, { fetchImpl })
+      if (docs.ok || Date.now() > deadline) break
+      await sleep(3000)
+    }
+    if (!docs.ok) {
+      log(`smoke: FAILED at the docs, ${docs.problems.length} problem(s):`)
+      for (const p of docs.problems.slice(0, 20)) log(`  - ${p}`)
+    } else log(`smoke: the docs, /llms.txt, /openapi.json and the MCP challenge answer as D98 says: ${docs.checked} requests`)
+  }
+  const docsOk = docs === 'skipped' || docs.ok
   // The data check runs whatever the app check found: a broken page must not hide whether writes
   // and reads work, least of all after a release that cannot be rolled back (review of D74, m-8).
   const webOk = web === 'skipped' || web.ok
@@ -314,7 +387,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
     log('  If the release cannot be rolled back as a whole (forward-only), viz-gateway alone can go back: release.mjs rollback --record <previous.json> --only viz-gateway, or the workflow\'s rollback_only.')
     log('  What that costs: the gateway of the previous release comes back WHOLE, not only without this page. Every route the gateway gained since that version answers 404 again (after the first release over the 2026-11-19 production: no web app at all, and routes such as /api/echo), while the backends stay on the new release. Read deploy/README.md, "Rolling viz-gateway back alone", before choosing between that and a fix forward.')
   }
-  return { ok: hostsOk && webOk && dataOk, health: h, hosts, web, data }
+  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data }
 }
 
 /** What a smoke test found, for the record of a stage that went before production (no key, no response body). */
@@ -324,7 +397,8 @@ export function writeSmokeRecord(stage, result, { release = null, base = null, a
   const web = result.web && result.web !== 'skipped' ? { ok: result.web.ok, checked: result.web.checked, problems: result.web.problems.slice(0, 20) } : 'skipped'
   const data = result.data && result.data !== 'skipped' ? { ok: result.data.ok, samples: result.data.samples ?? null } : (result.data ?? null)
   const hosts = result.hosts && result.hosts !== 'skipped' ? { ok: result.hosts.ok, problems: result.hosts.problems.slice(0, 20) } : 'skipped'
-  const record = { v: 1, at, target: targetName(stage), release: result.health?.body?.release ?? release, expected: release, base, ok: result.ok === true, healthy: result.health?.ok === true, hosts, web, data }
+  const docs = result.docs && result.docs !== 'skipped' ? { ok: result.docs.ok, checked: result.docs.checked, problems: result.docs.problems.slice(0, 20) } : 'skipped'
+  const record = { v: 1, at, target: targetName(stage), release: result.health?.body?.release ?? release, expected: release, base, ok: result.ok === true, healthy: result.health?.ok === true, hosts, web, docs, data }
   const file = join(dir, 'smoke.json')
   writeFileSync(file, JSON.stringify(record, null, 2) + '\n')
   return { file, record }
@@ -332,9 +406,9 @@ export function writeSmokeRecord(stage, result, { release = null, base = null, a
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const args = parseArgs(process.argv.slice(2), { flags: ['no-hosts', 'no-app'], options: ['stage', 'url', 'health-timeout', 'expect-release'] })
+    const args = parseArgs(process.argv.slice(2), { flags: ['no-hosts', 'no-app', 'no-docs'], options: ['stage', 'url', 'health-timeout', 'expect-release'] })
     checkStage(args.stage)
-    const r = await smoke({ stage: args.stage, url: args.url, healthTimeoutMs: Number(args['health-timeout'] ?? 180) * 1000, expectRelease: args['expect-release'], hosts: !args['no-hosts'], checkWebApp: !args['no-app'] })
+    const r = await smoke({ stage: args.stage, url: args.url, healthTimeoutMs: Number(args['health-timeout'] ?? 180) * 1000, expectRelease: args['expect-release'], hosts: !args['no-hosts'], checkWebApp: !args['no-app'], checkTheDocs: !args['no-docs'] })
     // Not after a rollback (--no-app): that run describes another release than the manifest's.
     if (!args['no-app']) writeSmokeRecord(args.stage, r, { release: args['expect-release'] ?? null, base: args.url ?? null })
     process.exit(r.ok ? 0 : 1)
