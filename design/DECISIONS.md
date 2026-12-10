@@ -6577,7 +6577,10 @@ the authorization request names one (the origin's when it names none), the grant
 endpoint requires the grant's own, so a token is good only at the address it was issued for. One
 issuer, `https://viz.bitcru.sh`. (4) `deploy/configure.mjs` gives `VIZ_HOST_ALIASES` to every Worker
 that declares it (control, mcp), not only the gateway. When an alias is removed, its grants are refused
-as D75 refuses the old origin's.
+as D75 refuses the old origin's. A consequence: a grant approved for `https://vis.bitcru.sh/mcp`
+before D75 (alive for up to 90 days) is good again, on vis only, since it names a resource that is
+served again; it was refused under D75 because its resource was not served, not because it was
+revoked, and a person can revoke it as any grant.
 
 **Alternatives.** (a) D75 as it was: clients given the old URL cannot connect, and cannot say why.
 (b) Two issuers: rejected in D75 (mix-up attacks; control is built for one). (c) Accept either resource

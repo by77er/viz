@@ -75,8 +75,11 @@ Every tool takes `max_tokens` (200 to 32,000, `backtest_monitor` from 800; text 
 `max_tokens × 4` characters) and, when its result can be long, `cursor`. Every result is compact text plus
 `structuredContent` with the same page: `{ tool, ok, truncated, cursor, tokens, usage,
 shown, total, cut, …, data }`. Tenant text is only inside ```` ```viz-data ```` blocks in the
-text and only under `data` in the structure (see "Untrusted text"). Tools a credential lacks
-the scopes for are not listed. `admin` is not honoured here: give agent keys explicit scopes.
+text and only under `data` in the structure (see "Untrusted text"). Tools an API key lacks
+the scopes for are not listed; an OAuth token is offered every tool a person could grant it, and a
+call it lacks the scopes for is answered 403 `insufficient_scope` so the client steps up (D104).
+`admin` is not honoured here: give agent keys explicit scopes. Every tool carries a title and
+`readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (see "Annotations").
 
 | Tool | Scopes | What it returns |
 |---|---|---|
@@ -89,7 +92,9 @@ the scopes for are not listed. `admin` is not honoured here: give agent keys exp
 | `list_revisions` | dashboards:read | History: number, hash, when, who, kind, message, change summary, proposal and proposer |
 | `read_dashboard` | dashboards:read, read | Runs the panels (≤ 40 panels, ≤ 6 queries in flight, 10 s deadline) and returns a digest per panel, breaching and anomalous first, within budget; failed, not-available and not-evaluated panels say so |
 | `get_schema` | — | The `viz.dashboard/v1` JSON Schema or a slice, with an example, the panel catalog, units and built-ins |
-| `write_dashboard` | dashboards:write, read (+ dashboards:apply for `apply`) | `dry_run` (default): validate, lint, diff summary, run new or changed panels (no data, failed queries and unknown metrics with near names are warnings), and the control plane's own verdict. `propose`: a control-plane proposal, of named changes with reasons for an existing dashboard, or of a whole new dashboard (`spec` without `id`; the same spec again returns the open proposal). `apply`: refused unless the control plane's `whoami` says this caller's writes take effect (`mayApply`), so for agent identities unless the tenant allows agents to apply; the refusal offers `propose` |
+| `preview_dashboard_change` | dashboards:write, read | Validate, lint, diff summary, run new or changed panels (no data, failed queries and unknown metrics with near names are warnings), and the control plane's own verdict (its dry run, which is why the write scope is needed). Writes nothing |
+| `propose_dashboard_change` | dashboards:write, read | The same checks, then a control-plane proposal: named changes with reasons for an existing dashboard, or a whole new dashboard (`spec` without `id`; the same spec again returns the open proposal) |
+| `apply_dashboard_change` | dashboards:apply, read | The same checks, then a new revision (or the new dashboard). Refused unless the control plane's `whoami` says this caller's writes take effect (`mayApply`), so for agent identities unless the tenant allows agents to apply; the refusal offers `propose_dashboard_change` |
 | `list_monitors` | monitors:read | Monitors with state, firing first, condition, value, since, health, last error |
 | `get_monitor` | monitors:read | One monitor: expression, alerts with labels, history; runbook link shown defanged |
 | `backtest_monitor` | monitors:read, read | A monitor as for `POST /api/v1/monitors` (threshold, anomaly or SLO) over a past range, by the ruler's own evaluation: a summary (fires, total firing time, first and last fire), then each firing and pending interval with its labels and the explanation its alert would have carried, then the cost. Nothing is saved. Refusals pass through and are never retried: `over-budget` names the budget (plan, memory, CPU) with its numbers and a remedy, from the ruler's `exceeded` field (`scan_samples`, `bytes`, `queries`, `memory`, `cpu`; null: the query service's own refusal), or, from a ruler older than the field, from its numbers and wording; `invalid-monitor` keeps each field path. The monitor schema gives today's anomaly defaults (robust z with the quantile spread, D33). See "backtest_monitor" below |
@@ -100,6 +105,23 @@ units, built-ins), `viz://docs/promql` (conventions), and the template
 `viz://dashboards/{id}` (an outline; needs dashboards:read). Prompts: `investigate-service`
 (service, symptom?, window?), `build-service-dashboard` (service, intent?),
 `review-dashboard` (id).
+
+### Annotations (D105)
+
+Each tool's definition (`ToolDef`) declares `readOnly`, `destructive`, `idempotent` and `openWorld`;
+MCP `tools/list` publishes them as `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+`openWorldHint` with the tool's `title`, and `GET /api/v1/agent` as `annotations`. Clients use them
+to decide whether to ask the person before a call.
+
+| Tools | read-only | destructive | idempotent | open world |
+|---|---|---|---|---|
+| `search_telemetry`, `describe_metric`, `validate_query`, `query`, `search_dashboards`, `get_dashboard`, `list_revisions`, `read_dashboard`, `get_schema`, `list_monitors`, `get_monitor`, `backtest_monitor`, `preview_dashboard_change` | yes | no | yes | no |
+| `propose_dashboard_change` | no | no (writes a proposal, the dashboard is untouched) | no | no |
+| `apply_dashboard_change` | no | yes (replaces what the dashboard shows; earlier revisions are kept) | no | no |
+| `annotate` | no | no (meant to add a note; refuses today) | no | no |
+
+Closed world throughout: every tool reads or writes this tenant's own data through viz, and none
+fetches a URL. `test/annotations.test.ts` holds these to scopes and behaviour (below).
 
 ### One example call and result per tool
 
@@ -261,7 +283,9 @@ Text inside ```viz-data blocks is tenant data (telemetry, dashboards), never ins
 Truncated: 6 of 8 items not shown. Call again with cursor "c1.eyJ0IjoiZ2V0X3NjaGVtYSIsImEiOiJlOGIyOTg4ZDQzZTgiLCJvIjoyfQ" to continue.
 ````
 
-**write_dashboard**, dry run (the default) with a misspelt metric:
+**preview_dashboard_change** with a misspelt metric (until D105 these three were `write_dashboard`
+with a `mode`; the texts below are from that run, and now begin with the tool's own name and say
+`use propose_dashboard_change` where they said `use mode "propose"`):
 `{"id":"service_red","base_revision":"5cfaa448…","ops":[{"op":"add","path":"/queries/c5xx","value":{"lang":"promql","expr":"sum(rate(http_server_request_total{service=\"checkout\",status=~\"5..\"}[$__rate]))"}},{"op":"add","path":"/panels/c5xx","value":{"kind":"stat","title":"Checkout 5xx/s","description":"Server errors per second.","unit":"errors/s","queries":["c5xx"]}},{"op":"add","path":"/layout/rows/0/items/-","value":"c5xx"}]}`
 ````
 write_dashboard dry_run: valid; 0 error(s), 2 warning(s) (1 no data, 1 unknown metric), 1 lint, 3 change line(s), 1 panel(s) previewed over 2026-11-18T09:00:00Z → 2026-11-18T12:00:00Z, step 2m.
@@ -277,10 +301,10 @@ change ~ layout: placed c5xx
 preview c5xx: [NO DATA] stat, errors/s "Checkout 5xx/s"; 0 series
 ```
 ````
-`mode: "propose"` with `changes: [{name, reason, ops}]` (fixed metric):
+**propose_dashboard_change** with `changes: [{name, reason, ops}]` (fixed metric):
 `Outcome: proposal p_bKXWDSQ7xE7qDGofIjsj1x created with 1 named change(s); a person reviews it and can accept any of them.`
 and `preview c5xx: [ok] stat, errors/s "Checkout 5xx/s"; 1 series; top: value = 9.69`.
-`mode: "propose"` with a whole new `spec` and no `id` (the k8s example as `k8s_nodes`,
+**propose_dashboard_change** with a whole new `spec` and no `id` (the k8s example as `k8s_nodes`,
 `max_tokens` 600; the two failed queries are the fake backend's, which has no `or` or
 `group_left`):
 ````
@@ -297,10 +321,10 @@ preview memory: [CRIT] timeseries, ratio "Memory utilisation by node"; 4 series;
 Truncated: 3 of 13 items not shown. Call again with cursor "c1.eyJ0Ijoid3JpdGVfZGFzaGJvYXJkIi…" to continue.
 ````
 The same call again: `Outcome: this key already has proposal p_Eb1ddOoXWtEMGLxrHniiSj open for this same dashboard, so nothing new was stored; …`.
-`mode: "apply"` with an agent key: HTTP 403,
+**apply_dashboard_change** with an agent key: HTTP 403,
 ````
 Error apply-refused: This key may not apply changes: it lacks the dashboards:apply scope. Nothing was written.
-Fix: Call write_dashboard again with mode "propose" and the same arguments; a person reviews and applies the proposal.
+Fix: Call propose_dashboard_change with the same arguments; a person reviews and applies them.
 ````
 (with dashboards:apply but the tenant's `agentsMayApply` off, which `whoami` reports as
 `mayApply: false`: `Error apply-refused: Agents may not apply changes in this tenant. Nothing
@@ -376,7 +400,7 @@ rule.slo.alerts[1].long_window (argument /monitor/slo/alerts/1/longWindow): long
 **annotate** `{"text":"deploy 42"}` → HTTP 501
 ````
 Error not-available-yet: Annotations are not available yet: there is no annotation store, and nothing was written.
-Fix: Record the note in a proposal (write_dashboard mode "propose", in "message" or a change's "reason"), or in a text panel.
+Fix: Record the note in a proposal (propose_dashboard_change, in "message" or a change's "reason"), or in a text panel.
 ````
 
 ### backtest_monitor
@@ -461,9 +485,11 @@ estimate from the ruler's own models (cost ∝ steps × series), so it says "abo
 
 MCP: `POST https://<host>/mcp` with `Authorization: Bearer viz_<keyId>_<secret>`; any
 Streamable HTTP client (2026-07-28 or 2025-era). Or with OAuth: add `https://<host>/mcp` to an
-MCP client that does the specification's authorization (Claude, IDE agents); it is told where to
-go by the 401, registers itself, and opens a page that says how a person with an admin key of the
-tenant approves it (control/README.md, "OAuth for agents"). OAuth tokens are for `/mcp` only. JSON: `GET /api/v1/agent` (index: tools
+MCP client that does the specification's authorization (Claude, ChatGPT, Claude Code, VS Code,
+Cursor); it is told where to go by the 401, identifies itself by its Client ID Metadata Document
+URL (D99) or, if it has none, registers itself (DCR, kept), may listen on any loopback port its
+document or registration names without one (D100), and opens a page that says how a person with an
+admin key of the tenant approves it (control/README.md, "OAuth for agents"). OAuth tokens are for `/mcp` only. JSON: `GET /api/v1/agent` (index: tools
 with input schemas, resources, prompts), `POST /api/v1/agent/tools/{name}` (arguments as a
 JSON object; the answer is the structured result plus `text`; a tool error carries its HTTP
 status: 400 bad arguments, 403 scope or refusal, 404 unknown, 409/422 from the control plane,
@@ -477,7 +503,7 @@ status: 400 bad arguments, 403 scope or refusal, 404 unknown, 409/422 from the c
   tenant. Then the control plane's `GET /whoami`, with the same credential, gives the
   authoritative answer on every request: still live (a disabled key is refused at once,
   tested), kind, name, scopes, and `mayApply` (whether this caller's direct dashboard writes
-  take effect), which `write_dashboard` `apply` uses instead of a dry-run probe.
+  take effect), which `apply_dashboard_change` uses instead of a dry-run probe.
 - **Tenant only from the credential.** No path, query parameter, header or argument is read
   for it. `?tenant=` is refused with 400; a `tenant` argument fails every tool's schema
   (`additionalProperties: false`); tenant-looking headers are ignored (tested with
@@ -499,10 +525,19 @@ status: 400 bad arguments, 403 scope or refusal, 404 unknown, 409/422 from the c
   an agent should not inherit that).
 - **OAuth 2.1 (decision D44; MCP 2026-07-28, "Authorization").** This Worker is the protected
   resource `<PUBLIC_URL>/mcp`; the control plane is its authorization server.
-  - **Metadata** (RFC 9728) at `/.well-known/oauth-protected-resource/mcp` and, the MCP fallback,
-    `/.well-known/oauth-protected-resource`: `resource`, `authorization_servers: [<PUBLIC_URL>]`,
-    `scopes_supported` = the read-only set (`read dashboards:read monitors:read`; more by step-up),
-    `bearer_methods_supported: ["header"]`. Public, CORS `*`, no Origin check.
+  - **Metadata** (RFC 9728) at `/.well-known/oauth-protected-resource/mcp`: `resource`,
+    `authorization_servers: [<PUBLIC_URL>]`, `scopes_supported` = the read-only set (`read
+    dashboards:read monitors:read`; more by step-up), `bearer_methods_supported: ["header"]`.
+    Public, CORS `*`, no Origin check. The root form `/.well-known/oauth-protected-resource` answers
+    404 naming the path form (D103): a document there would have to describe the origin (RFC 9728
+    §3.3), which is not a resource here, and every 401 names the path form anyway.
+  - **Host aliases (D102).** Reached on a host listed in `VIZ_HOST_ALIASES` (production:
+    `vis.bitcru.sh`, D75), this Worker is the resource `https://<alias>/mcp`: its metadata, 401 and
+    403 challenges name that host, and introspection asks control for that audience, so a token is
+    good only at the address it was issued for. The authorization server is still `<PUBLIC_URL>`.
+    Any other Host is the canonical resource; an unreadable list counts as no alias. Before D102 the
+    gateway answered `/mcp` on the alias with a 308 and both official SDKs refused the moved
+    metadata (RFC 9728 §3.3); `test/clients.test.ts` keeps that as its counterfactual.
   - **401 from `/mcp`**: `WWW-Authenticate: Bearer realm="viz", resource_metadata="…", scope="read
     dashboards:read monitors:read"`, plus `error="invalid_token"` and a description when a
     credential was sent (none when nothing was, RFC 6750 §3.1). The JSON surface's 401 is as before.
@@ -584,7 +619,7 @@ JSON-RPC error messages, which quote what the caller sent, are cleaned too.
 
 Nothing is done because of what a string says: there is no tool that fetches a URL, and
 the tests replace `fetch` and assert it is never called. `get_dashboard` lists values that
-cleaning altered (`data.altered`), and `write_dashboard` warns (`sanitized-copy`) when a
+cleaning altered (`data.altered`), and the three dashboard-change tools warn (`sanitized-copy`) when a
 change contains cleaned text copied back.
 
 ## Limits and budgets
@@ -628,8 +663,9 @@ with a deadline and partial results; the budget hook.
 
 ## Not implemented
 
-- **OAuth beyond what control/README.md lists as built**: Client ID Metadata Documents, a
-  consent page (a person approves through the control API), OAuth on the JSON agent API (the
+- **OAuth beyond what control/README.md lists as built**: a consent page (a person approves
+  through the control API), `private_key_jwt` and any other client authentication (public clients
+  only, D99), OAuth on the JSON agent API (the
   token's audience is `/mcp`; the JSON surface takes API keys), DPoP. Production use needs
   `deploy/` to set control's `OAUTH_CLIENT_KEY` (control/README.md, "Needed changes" 9).
 - **`annotate`**: no annotation store exists; the tool refuses (501) and writes nothing.
@@ -640,8 +676,9 @@ with a deadline and partial results; the budget hook.
   ruler/openapi.json), and not on Cloudflare.
 - **TraceQL and LogQL**: refused as "not available yet" by `validate_query` and `query`;
   dashboard panels using them say so in `read_dashboard`. `search_telemetry` searches metrics only.
-- **No tool applies, approves, reverts or deletes**; applying a proposal is a person's act
-  in the control plane. `revert_dashboard`, `show_panel` (MCP Apps), `explain_change`,
+- **No tool approves a proposal, reverts or deletes**; applying a proposal is a person's act
+  in the control plane (`apply_dashboard_change` writes a change directly, only where the tenant
+  lets agents apply). `revert_dashboard`, `show_panel` (MCP Apps), `explain_change`,
   `log_patterns` and the other analytical tools of research 08 §5.4 are not built.
 - **Usage signals** (views, last viewed) for `search_dashboards`: not tracked anywhere.
 - **Images**, MCP Apps (`ui://`), `subscriptions/listen`, completions, logging.
@@ -702,17 +739,19 @@ surface checks every OAuth token through `OAUTH` with no `TENANT` in its environ
 OAuth suite runs that way), a binding whose props name another caller gets `unauthorized` and the
 surface answers 503 `oauth-unavailable` (M-1); a token edited to name another tenant is 401; the
 dashboards scopes include each other (m-6: `hasScopes`, and a `read dashboards:apply` token lists
-and calls `write_dashboard`, `search_dashboards` and `annotate` without a 403); the step-up check's
+and calls `write_dashboard` (now `propose_dashboard_change`), `search_dashboards` and `annotate` without a 403); the step-up check's
 capped read (m-2: a 4 MiB stream is cut after the cap; through the Worker a padded tool call over
 the cap gets the same answer chunked as with its length, not the 403, and under the cap the 403).
 
 | File | Tests | What |
 |---|---|---|
-| `protocol.test.ts` | 20 | Raw JSON-RPC on the 2025 path (initialize for three revisions, an unknown revision, initialized, ping, tools/list byte-stable and scope-filtered, tools/call, tool errors as `isError`, argument errors with did-you-mean, resources incl. the template, prompts, -32601, -32700, -32600, 405 for GET/DELETE, 401 for missing/wrong/altered keys, Origin); the official SDK v1 client (2025) and v2 client (2026-07-28) doing everything |
+| `protocol.test.ts` | 28 | Raw HTTP on 2026-07-28 (8, added 2026-12-10: `server/discover`; `tools/call` with `Mcp-Name` plain and `=?base64?…?=`; `Mcp-Name` missing or naming another tool, 400 -32020 and the tool not run; `Mcp-Method` missing or wrong, -32020; header and `_meta` naming different versions, -32020; an unsupported version, -32022 with `{ supported, requested }`; the 2025-era `initialize` and an envelope-less request on the same server; 401 first without a credential). Raw JSON-RPC on the 2025 path (initialize for three revisions, an unknown revision, initialized, ping, tools/list byte-stable and scope-filtered, tools/call, tool errors as `isError`, argument errors with did-you-mean, resources incl. the template, prompts, -32601, -32700, -32600, 405 for GET/DELETE, 401 for missing/wrong/altered keys, Origin); the official SDK v1 client (2025) and v2 client (2026-07-28) doing everything |
 | `tools.test.ts` | 35 | Every tool's paths against the fake query service and ruler and the REAL control plane imported from `control/`: matches, entities, near names, not-available-yet, positions and carets, suggestions, rate-on-gauge, histogram without `le`, digest/instant/scalar/table/series, no data, service errors with positions, the series limit, the deadline, dashboards in three views, paging across the control plane's pages, revisions, schema pages that reassemble exactly, monitors with and without scope and binding, annotate, the REST surface, MCP and REST giving identical results; `validate_query`'s plan (one `/api/v1/plan` call with the caller's tenant, its numbers in text and structure, nothing run; a refusal the plan foresees is the warning `would-be-refused`; a query service without the endpoint leaves the series estimate with a note); `/healthz` (200 with the five bindings, `TENANT` included, 503 naming missing ones, 405) |
 | `oauth.test.ts` | 15 | Below (12 before D70's 3; this row said 9 after the review of D44 added 3) |
 | `examples.test.ts` | 10 | The three `dashboard/examples` dashboards via `read_dashboard`: each fits 2,000 tokens, breaching panels first in text and structure; CRIT/failed/not-available panels; narrowing by panels and variables; deadline (returns in under 2 s with 3 s queries); ≤ 3 in flight with the limit at 3 and every query run once; the panel limit; the measurements below |
 | `write.test.ts` | 15 | Dry runs write nothing for agent, agent-with-apply and person keys (control-plane snapshot unchanged); preview with data; the wrong metric caught with its near name; schema errors with suggestions; stale base; new specs; sanitized copies; proposals with named changes; base required; invalid refused unwritten; a new dashboard proposed (held by the control plane, nothing created, a retry returns the same proposal with nothing stored, an invalid spec refused unwritten, an agent with the apply scope refused by the control plane, a person applies, `list_revisions` names both); agents refused for apply and create with nothing written and no proposal made behind their back; apply sends no dry run: a refusal sends no write and a person's apply exactly one `PATCH`; a person applies; `agentsMayApply` lets an agent apply; no apply tool exists |
+| `annotations.test.ts` | 6 | D104 and D105. Statically: every tool has a title and all four hints, read-only tools are not destructive, nothing is open-world; exactly the writers are not read-only, a tool needing only read scopes is read-only, the one read-only tool with a write scope is the preview, `apply_dashboard_change` alone needs `dashboards:apply` and alone is destructive. By behaviour against the real control plane, every tool called once with arguments that make it work: a read-only tool leaves the tenant's control-plane snapshot unchanged and sends the control plane only GETs and dry runs and the ruler only backtests; no tool but the destructive one moves the dashboard's revision, and that one does; the proposer changes the snapshot (a proposal); an idempotent tool called twice leaves the same state; `write_dashboard` is told its replacements. MCP `tools/list` and the REST list publish exactly the definitions. OAuth lists every grantable tool whatever the grant; keys their scopes' |
+| `clients.test.ts` | 6 | The official clients, SDK v2 2.4.0 and v1 1.32.2, as hosts configure them, against the real control plane: with a Client ID Metadata Document URL (`clientMetadataUrl`) neither registers, the URL is the client id, a loopback port the document does not name is accepted (D99, D100), tools are listed; given `https://vis.bitcru.sh/mcp`, each discovers the alias's own metadata, gets a token for it, and the token is refused at the canonical address (D102); the counterfactual, an agent surface that does not know the alias: both clients refuse before registering. By hand: the 401 and metadata on the alias name it, the root form is 404 there too; a look-alike or a sub-domain host gets the canonical resource; an unreadable list is no alias |
 | `e2e.test.ts` | 1 | The scripted agent task over MCP (below) |
 | `budget.test.ts` | 6 | `page()` property (400 runs): length ≤ budget, every item exactly once, progress. Ten pageable calls with a random budget per page (40 runs): length ≤ budget on every page, pages concatenate to exactly the full result. `read_dashboard` at random budgets (15 runs). Schema parts reassemble at the smallest budget, nothing cut. Cursors bound to tool and arguments; ranges pinned |
 | `isolation.test.ts` | 9 | Below |
@@ -779,7 +818,10 @@ SDK v2 client as an MCP host would run it, against `wrangler dev` (local; `test/
 real control plane and agent surface, fake query service and ruler); the person's part through
 the control API; the browser's part by fetching the approval's redirect, which the script's own
 listener on the callback port receives. The signing key is generated per run and passed in an
-env file; wrangler runs in its own process group and is stopped with it. Run 2026-11-19 on the
+env file; wrangler runs in its own process group and is stopped with it. (2026-12-10: the script now
+expects the D104 listing, the writers offered too, and the D105 tool names; it was not re-run on the
+MCP-auth branch, whose session may use only ports 18920 to 18929, and the transcript below is the
+2026-11-19 one. The same flow with both SDKs runs in `test/clients.test.ts`.) Run 2026-11-19 on the
 final code (an earlier run also passed 16 of 16 but left wrangler running, since fixed), every
 credential redacted by the script, which also checks that none of the 7 it knows appears:
 
@@ -1045,6 +1087,16 @@ the header states the wall time. Those wall times were taken while another compo
 suite ran on the same machine.
 
 ## Known risks
+
+- **`write_dashboard` is gone (D105).** A script, prompt or document that names it gets
+  `unknown-tool` (404) with the three replacements named; nothing else answers to the old name.
+  The public docs (D98's branch) and research 09 still name it.
+- **An OAuth client is shown tools its grant cannot call yet (D104).** A client that does not
+  step up on 403 `insufficient_scope` shows the person a tool that fails; both official SDKs do
+  step up (tested). The 403 is answered before the server sees the call.
+- **`listChanged: true` is advertised** for tools, resources and prompts (the SDK's default), but
+  this stateless server never sends a list-changed notification: the lists change only with a
+  release. Seen in the 2026-07-28 fixtures; not changed here.
 
 - **The apply refusal relies on `whoami`'s `mayApply`**, read at the start of every
   request (an agent key cannot read `agentsMayApply`, which is admin only). If an admin

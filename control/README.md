@@ -524,10 +524,10 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 
 | Endpoint | What it does |
 |---|---|
-| `GET /.well-known/oauth-authorization-server` | RFC 8414: issuer `PUBLIC_URL`, the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, the five grantable scopes, `authorization_response_iss_parameter_supported: true` (RFC 9207). `registration_endpoint` only when the signing key is set |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414: issuer `PUBLIC_URL`, the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, the five grantable scopes, `authorization_response_iss_parameter_supported: true` (RFC 9207). `registration_endpoint` and `client_id_metadata_document_supported: true` only when the signing key is set (D99) |
 | `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
-| `GET /oauth/authorize` | Validates the request: the client id's signature, the redirect URI **exactly** equal to a registered one (else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` (scheme and host compared without case). It answers a **plain-text page** (no markup, `no-store`, CSP `default-src 'none'; frame-ancestors 'none'`): what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
-| `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource other than `<PUBLIC_URL>/mcp` (one from before the address moved to viz.bitcru.sh, D75) is `invalid_grant` and nothing is spent, so its client authorizes again |
+| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers a **plain-text page** (no markup, `no-store`, CSP `default-src 'none'; frame-ancestors 'none'`): what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
+| `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
 Every body here (and the control API's own) is read from the stream with a cap: one sent without
@@ -535,7 +535,8 @@ Every body here (and the control API's own) is read from the stream with a cap: 
 registration, 1 MiB for the API; review of D44, m-2).
 
 **The gateway** (`deploy/gateway/src/index.ts`) forwards exactly these five paths here and
-`/.well-known/oauth-protected-resource` and `…/mcp` to viz-mcp; near misses (`/oauth`, `/oauth/x`,
+`/.well-known/oauth-protected-resource` and `…/mcp` to viz-mcp (on an alias host, `/mcp` and both
+metadata paths are served too, with `Deprecation`, and the five here are a 308 to viz; D102); near misses (`/oauth`, `/oauth/x`,
 `/oauth/token/`, `/.well-known/openid-configuration`, `…/oauth-authorization-server/x`,
 `…/oauth-protected-resource/x`, …) are 404 (`gateway.test.ts`, 7 routed paths and 11 near
 misses; the gateway suite passed 95 of 95). Its three OAuth mutants (paths not routed; matched as
@@ -569,7 +570,43 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   review of D44, m-5; a loopback callback can be received by any program on that computer; what
   was withheld). The authorize page says the same for every redirect.
 - Bounds per tenant: 20 approvals in any hour (429 with `Retry-After`), 50 clients, 50 live
-  grants, and each grant's key counts against the 200-key cap.
+  grants, and each grant's key counts against the 200-key cap. At 50 clients, the least recently
+  used client with no live grant is deleted in the approving transaction and named in its audit
+  entry (`after.evictedClient`); 409 `too-many-clients` only when all 50 hold a live grant (D101).
+
+**Client ID Metadata Documents (D99; draft-ietf-oauth-client-id-metadata-document-03).** A client
+whose id is an `https` URL is described by the JSON document at that URL (`src/cimd.ts`; Claude,
+Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
+- The URL is checked before anything is fetched: no IP literal in any notation, no single-label or
+  special-use name (`localhost`, `.local`, `.internal`, `.arpa`, `.test`, `.example`, `.invalid`,
+  `.onion`, `.lan`, `.home`, `.corp`, `.intranet`, `.private`, `.localdomain`), no port, user
+  information, query, fragment or dot segment, a path other than `/`, lower case, not a host of this
+  deployment, at most 512 characters.
+- One GET, no credentials, `redirect: "manual"` with every 3xx refused, 5 s over headers and body,
+  the body read up to 5,120 bytes (a larger `Content-Length` refused before reading), 200 and a JSON
+  media type only. 429, 5xx, network failure and timeout: 503 with `Retry-After`; anything else:
+  400. Neither is cached, and neither redirects to the client.
+- The document must name the URL as its `client_id`, a `client_name` (1 to 400 characters), 1 to 10
+  acceptable `redirect_uris`, no secret and no shared-secret method, `none` among its methods
+  (ChatGPT's names `private_key_jwt` and `none`, and is accepted as a public client), and
+  `authorization_code`/`code` where it lists grant and response types.
+- A valid document is kept in the isolate for its `max-age` (0 for `no-store`, `no-cache`,
+  `private`; at most 3,600 s; 300 s by default), 256 documents, least recently used first out.
+  Fetches per document host are limited with D70's source binding (key `d:<host>`, fail open).
+- What was read is signed into the request handle (HMAC under a key derived from
+  `OAUTH_CLIENT_KEY`, format `id.oauth-client-document` 1). Approval verifies it and does not fetch
+  again: a missing, forged, other-client or over-60-minute snapshot is 422. A client already bound
+  takes the document's current name and redirect URIs. The page and the approval show the
+  document's URL, the one verified fact about such a client.
+
+**What a Worker cannot enforce.** Where the document's host name resolves. `fetch()` resolves and
+connects inside the runtime with no hook between, so a public name whose DNS points at a private,
+loopback or link-local address is fetched; a DNS-over-HTTPS check first would not bind the
+connection to its answer (rebinding). What bounds it: IP literals refused here and by Workers
+themselves, port 443 only, no redirect followed, the size and time caps, a reply that must be a
+JSON client document naming its own URL, nothing of a failed fetch returned to the client, and no
+private network behind Cloudflare's egress for viz to reach. Recorded in D99, with what would
+change it.
 
 **What the UI must later show** (and what this step stands in for until then):
 1. A consent page for a signed-in person, after `/oauth/authorize` validated the request: the
@@ -1071,12 +1108,14 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   destroyed (`deploy/README.md`, "Trial on Cloudflare (2026-11-18)" and "Trial 2", 2026-11-19);
   it is mounted behind the gateway (`deploy/`), not in `app/`. The OAuth endpoints have not run on
   Cloudflare.
-- **OAuth: Client ID Metadata Documents** (the 2026-07-28 revision's preferred registration;
-  dynamic registration is deprecated there): not built, `client_id_metadata_document_supported:
-  false`. Also not built: a consent page and grants screen (above), OpenID Connect discovery, RFC
-  7662 introspection over HTTP (introspection is an RPC only), the RFC 8252 any-port rule for
-  loopback redirect URIs (redirect URIs match exactly; a client on a new port registers again), a
-  grace period for a refresh retried after a lost response (it counts as reuse), and DPoP. (Rate
+- **OAuth, not built:** a consent page and grants screen (above), OpenID Connect discovery, RFC
+  7662 introspection over HTTP (introspection is an RPC only), a grace period for a refresh retried
+  after a lost response (it counts as reuse), DPoP, and client authentication of any kind
+  (`private_key_jwt` from a metadata document's keys included: every client is public, D99).
+  Client ID Metadata Documents (D99) and the any-port loopback rule (D100) are built since
+  2026-12-10. A check of where a document's host name resolves cannot be built on Workers (D99,
+  "What a Worker cannot enforce", above). A document's `logo_uri`, `client_uri`, `policy_uri` and
+  `tos_uri` are not shown: the page is plain text and shows only the URL and the name. (Rate
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
