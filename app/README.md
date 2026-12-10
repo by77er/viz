@@ -4905,7 +4905,9 @@ descriptor without `frozenAt` is still read as before.
   there; a range that reaches before it says "The recording holds 8 Dec 20:28 to 9 Dec 20:28;
   earlier is empty." under the range, and one wholly before it says "This range is before the
   recording, which starts 8 Dec 20:28." in Explore's empty state (in place of "Check the metric
-  name…") and in a panel's (`beforeRecording`). Help says where the metrics begin.
+  name…") (`beforeRecording`). On a dashboard it is said once, by the range's line, and the facts
+  line reads "10 panels; the range is before the recording."; the panels do not repeat it (review 3
+  N3-1). Help says where the metrics begin.
 - **Nothing reads as live** (review 2 m1). A monitor's age reads "Evaluated 51 s before the
   recording" (or "at the recording's instant") and does not tick (`agoWords`).
 - **Its refusals read as what they are** (`src/api/errors.ts`, kind `recording`): `not_recorded`
@@ -4917,10 +4919,11 @@ descriptor without `frozenAt` is still read as before.
   recorded list), and a way back ("See every monitor", "See every dashboard"). The API's path,
   type and status are not shown.
 - **A rate limit is said once** (`src/dashboards/store.ts`, review 2 m3). When panels are refused
-  with 429, the dashboard's facts line says the API's sentence and "The 9 panels it refused are
+  with 429, a neutral banner under the dashboard's facts line (review 3 N3-4,
+  `src/dashboards/LoadSummary.tsx`) says the API's sentence and "The 9 panels it refused are
   asked again in 57 s.", counting down to `Retry-After` (60 s without one); at that time each is
   asked again, once. Each refused panel says only "Waiting to ask again", with no mark. In Explore,
-  a 429 says "Run the query again in 1 min." in place of "The API was busy". Control's and the
+  a 429 says "Run the query again in 60 s." in place of "The API was busy". Control's and the
   ruler's clients now read the Prometheus error envelope these come in (`envelopeError`), which
   they did not before (they showed "HTTP 404").
 
@@ -4957,7 +4960,8 @@ work tree, running the whole unit suite with a fresh module cache each, under th
 was "range: Show earlier is not held at the start": the test's only case stepped back exactly to the
 start, so holding there and not holding gave the same range. A case where a step would cross the start
 was added, and the mutant rerun alone (`recording-mutants.mjs <copy> "Show earlier is not held"`) was
-killed: **32 of 32**.
+killed: **32 of 32**. After review 3 (2026-12-10 00:08 UTC), with three more and the whole suite (316 tests)
+each: **35 of 35 killed**.
 
 | Mutant | Caught by (one of) |
 |---|---|
@@ -4993,6 +4997,9 @@ killed: **32 of 32**.
 | limit: asked again before Retry-After (m3) | the same |
 | limit: not said once for the page (m3) | the same |
 | limit: Explore calls a limit "busy" (m3) | `shell/recording.test.ts`: gives a limit its own wait, not "busy" (review 2 m3) |
+| facts: "all answered" for a range before the recording (N3-1) | `shell/recording.test.ts`: says a range before the recording once, for the page, and a limit in a banner (review 3 N3-1, N3-4) |
+| limit: said in the small facts line, not a banner (N3-4) | the same |
+| limit: the banner carries a status mark (N3-4) | the same |
 
 Not covered by a unit test, and checked in the browser instead (the frozen Worker's tour, demo/README.md):
 the session forgetting a held key, the hidden acknowledge column and action row, the missing Refresh and

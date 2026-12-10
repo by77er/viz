@@ -59,7 +59,7 @@ Created on the account, measured on Cloudflare (the deploy's output and the API)
 
 | Kind | Name |
 |---|---|
-| Worker | `viz-demo-frozen` (static assets: the app's 11 files and the ended page's font; deployed 20:57 UTC on workers.dev only, then 21:00 UTC with the domain, then 23:04 UTC with design review 2's fixes, version 9619fbda) |
+| Worker | `viz-demo-frozen` (static assets: the app's 11 files and the ended page's font; deployed 20:57 UTC on workers.dev only, then 21:00 UTC with the domain, then 23:04 UTC with design review 2's fixes, version 9619fbda, then 00:13 UTC on 10 Dec with review 3's, version c2ffa410) |
 | Hostname | `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` (moved from `viz-demo-gateway` at 21:00 UTC, D94); its workers.dev address also answers |
 | Rate Limiting id | 7075 (`viz-demo-frozen/QUERY_RATE`, 120 a minute per address, allocated by `frozen.mjs rate-id` from the 7000+ range) |
 | Variables | `FROZEN_AT` = 2026-12-09T20:28:00Z, `EXPIRES_AT` = 2026-12-16T00:00:00Z |
@@ -181,7 +181,8 @@ suites under the machine lock):
 On a copy of `demo/` (with the `contracts/`, `edge/src`, `engine/wasm-query`, `query/src`, `shard/src`,
 `app/serve.json` and `design-system/project/tokens.json` it imports) outside the work tree, each run with
 its own module cache, under the machine lock (2026-12-09, after design review 2, 23:08 UTC):
-`node frozen/scripts/mutants.mjs` → **26 of 26 killed** (17 before review 2, nine added for it):
+`node frozen/scripts/mutants.mjs` → **26 of 26 killed** (17 before review 2, nine added for it). After
+review 3 (2026-12-10 00:05 UTC), with three more: **29 of 29 killed**.
 
 | Mutant | Caught by (one of) |
 |---|---|
@@ -211,6 +212,9 @@ its own module cache, under the machine lock (2026-12-09, after design review 2,
 | ended: the API's paths get the page, not their JSON (B1) | ends: after the expiry every path is 410 recording_ended |
 | descriptor: where the metrics begin is left out (M2) | says this is a recording of synthetic data, of when, from when, until when, and where to land |
 | notice: the data is not said to be synthetic (n2) | says this is a recording of synthetic data, … |
+| ended: the wide gutter is the narrow one (N3-3) | ends with a page a phone can read … |
+| ended: the gutter does not narrow on a phone (N3-3) | ends with a page a phone can read … |
+| ended: the sentence says "this demo" again, without "synthetic" (N3-2) | ends with a page a phone can read … |
 
 The app's mutants for the recording mode are in `app/README.md` ("A recording: the public demo").
 

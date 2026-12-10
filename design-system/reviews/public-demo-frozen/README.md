@@ -21,9 +21,10 @@ The change: the public demo is no longer the live stage in public read mode (D93
 - **Fixes one thing that is not about the demo.** On a monitor page, a detector's threshold sentence
   (robust_z's) is set as text that wraps, not as a `vz-qty` quantity that does not. It made the page
   182 px wider than the screen at 400 px.
-- **Ends.** From 16 Dec 00:00 UTC every address answers 410: "This demo was a recording of the
-  demo shop, and it ended on 16 Dec 2026, 00:00 UTC. Nothing is served here any more." The API
-  answers it as its JSON envelope; every other path as a small HTML page (below, B1).
+- **Ends.** From 16 Dec 00:00 UTC every address answers 410: "This demo has ended" and "A
+  recording of the synthetic demo shop, shown until 16 Dec 2026, 00:00 UTC. Nothing is served here
+  any more." (review 3 N3-2). The API answers it as its JSON envelope; every other path as a small
+  HTML page (below, B1).
 
 The app commit is on branch `claude/cloudflare-observability-platform-ibaqya-demo` (see the pull
 request or the report for the hashes). The live URL is in the report.
@@ -169,7 +170,7 @@ reaches them. Their words are tested (`app/src/shell/recording.test.ts`).
 | **M2** a range outside the recorded 24 h | The descriptor gains `heldFrom` (`contracts/public.ts`). On a recording the 7 d preset is not offered (palette too), Show earlier stops at the start and is disabled there, and the range's help line says "The recording holds 8 Dec 20:28 to 9 Dec 20:28; earlier is empty." when the range reaches before it. A range wholly before it reads "This range is before the recording, which starts 8 Dec 20:28.", in Explore's empty state in place of "Check the metric name…" (with "Show the last 24 h") and in a panel's. Help says where the metrics begin. | `explore-7d-*`, `explore-before-*`, `dash-before-*`, `explore-24h-*` |
 | **m1** "Evaluated 51 s ago" and "(now)" | "Evaluated 51 s before the recording", which does not tick; "at the recording's instant" when it is T. A range's reading says "(the recording's end)" in place of "(now)". | `monitors-*`, every range field |
 | **m2** "No such dashboard" guesses a cause | As M1. | `unrecorded-dashboard-*` |
-| **m3** the rate limit in every panel | Said once, in the dashboard's facts line: the Worker's sentence, then "The 9 panels it refused are asked again in 57 s.", counting down to the `Retry-After` time. At that time each refused panel is asked again, once. Each refused panel says only "Waiting to ask again", with no mark. The Worker's sentence no longer says "Try again in a minute". In Explore a 429 says "Run the query again in 1 min." in place of "The API was busy". | `dash-limited-*` |
+| **m3** the rate limit in every panel | Said once, in the dashboard's facts line: the Worker's sentence, then "The 9 panels it refused are asked again in 57 s.", counting down to the `Retry-After` time. At that time each refused panel is asked again, once. Each refused panel says only "Waiting to ask again", with no mark. The Worker's sentence no longer says "Try again in a minute". In Explore a 429 says "Run the query again in 60 s." in place of "The API was busy". | `dash-limited-*` |
 | **m4** whoami asked, and a console 404 | The descriptor is asked first, and whoami is not asked on a recording. On a live deployment this puts one round trip of a small answer before whoami. | — (no request; tested in `recording.test.ts`) |
 | **n1** "UTC." alone on a line at 400 px | The time and zone are joined by a no-break space. | every `*-400-*` |
 | **n2** the banner does not say synthetic | "A recording of the synthetic demo shop as of 9 Dec 20:28 UTC." | every image |
@@ -194,4 +195,24 @@ Tests and mutants for these changes: `app/README.md` ("A recording: the public d
 `demo/README.md` ("Mutants"): app 32 of 32 mutants killed (one after a test was strengthened),
 frozen Worker 26 of 26.
 
-**Expert review 3:** not done yet.
+**Expert review 3:** approve, no blocker or major (`review-3.md`). Its four follow-ups are below.
+
+## Review 3: follow-ups
+
+Done on the same branch; no further review was asked for. The 12 images of the states they change
+in `compare/` are now labelled **Before (review 3)** (the build review 3 judged) and **After**,
+taken as before (fixed clock, both themes, 1440 and 400 px coarse). The other 76 are unchanged.
+
+| Finding | What was done | Images |
+|---|---|---|
+| **N3-1** the before-recording sentence in every panel | Said once: the range's line keeps "This range is before the recording, which starts 8 Dec 20:28.", the facts line says "10 panels; the range is before the recording." in place of "all answered", and each panel says only "Nothing matched this panel's query from …" | `dash-before-*` |
+| **N3-2** the ended page repeats "This demo" and drops "synthetic" | "A recording of the synthetic demo shop, shown until 16 Dec 2026, 00:00 UTC. Nothing is served here any more." under "This demo has ended" (the API's 410 says the same) | `ended-*` |
+| **N3-3** the ended page's narrow gutter at wide widths | The shell's gutter, from the tokens: space-6, and space-4 below breakpoint-narrow | `ended-1440-*` |
+| **N3-4** the rate-limit line is easy to miss | A neutral `vz-banner` (no mark) under the facts line, with the same words; the panels' wording is unchanged | `dash-limited-*` |
+
+Checked: `check.mjs` 0 literal values in the 6 changed files and 759 of 759 checks; app 316 tests
+and the frozen Worker's 20 pass; e2e dashboards 129 of 129; mutants app 35 of 35 and frozen Worker
+29 of 29 (six new). At 400 px: no overflow and no hit area under 44 px on `dash-before` (32 hit
+areas) or `dash-limited` (23). Deployed 00:13 UTC on 10 Dec (version c2ffa410); verify 24 of 24 on
+both addresses; live, the dashboard 30 to 20 days back says the sentence once, and its facts line
+reads "10 panels; the range is before the recording."
