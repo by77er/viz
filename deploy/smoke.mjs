@@ -261,7 +261,8 @@ export async function checkDocs(base, { fetchImpl = fetch } = {}) {
   let checked = 0
   const ask = async (path, init = {}) => {
     checked++
-    const res = await fetchImpl(`${base}${path}`, { redirect: 'manual', ...init, headers: { 'User-Agent': 'viz-deploy-smoke/1', ...(init.headers ?? {}) } })
+    // Never follows a redirect: a docs path that moved is a failure here, not a page somewhere else.
+    const res = await fetchImpl(`${base}${path}`, { ...init, redirect: 'manual', headers: { 'User-Agent': 'viz-deploy-smoke/1', ...(init.headers ?? {}) } })
     return { status: res.status, headers: res.headers, text: await res.text() }
   }
   const want = (what, r, status, type) => {
