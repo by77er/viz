@@ -118,7 +118,7 @@ function limitTable(name, values, words) {
 
 const schemaType = (s) => {
   if (!s) return 'any'
-  if (s.enum) return s.enum.map((x) => JSON.stringify(x)).join(', ')
+  if (s.enum) return s.enum.map((x) => code(JSON.stringify(x))).join(', ') // values a reader copies, in mono (review 2, N13)
   if (Array.isArray(s.type)) return s.type.join(' or ')
   if (s.type === 'array') return `array of ${schemaType(s.items)}`
   if (s.oneOf || s.anyOf) return (s.oneOf ?? s.anyOf).map(schemaType).join(' or ')
@@ -141,12 +141,16 @@ function toolCatalog(f, live, examples) {
     out.push(`### ${t.title ?? t.name} {#${t.name}}`)
     out.push(`${code(t.name)}. ${t.description}`)
     out.push(table(['Needs', 'Annotations', 'Default max_tokens'], [[reg.scopes.length ? reg.scopes.map(code).join(', ') : 'any key or token', HINTS.filter((h) => t.annotations?.[h] !== undefined).map((h) => code(`${h}: ${t.annotations[h]}`)).join(', ') || 'none', fmt(reg.defaultTokens)]]))
-    out.push(table(['Argument', 'Type', 'Required', 'What it is'], Object.entries(props).map(([k, s]) => [code(k), schemaType(s), required.has(k) ? 'yes' : 'no', s.description ?? ''])))
+    // words between the two tables, so the arguments do not run on from the one above (review 2, N10)
+    if (Object.keys(props).length) {
+      out.push('Arguments:')
+      out.push(table(['Argument', 'Type', 'Required', 'What it is'], Object.entries(props).map(([k, s]) => [code(k), schemaType(s), required.has(k) ? 'yes' : 'no', s.description ?? ''])))
+    } else out.push('It takes no arguments.')
     if (ex) {
       out.push(`Example arguments (${ex.why}):`)
       out.push('```json title=Arguments\n' + JSON.stringify(ex.arguments, null, 2) + '\n```')
     }
-    out.push('```json title=Input_schema fold=1\n' + JSON.stringify(t.inputSchema, null, 2) + '\n```')
+    out.push('```json fold=Show_the_input_schema_(JSON)\n' + JSON.stringify(t.inputSchema, null, 2) + '\n```')
   }
   return out.join('\n\n')
 }

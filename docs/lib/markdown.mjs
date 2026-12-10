@@ -80,12 +80,14 @@ export function inline(text, opts = {}) {
 }
 
 /**
- * A code span's text, escaped. A long one (a URL, a path, a JSON fragment) may break after / . ? & , and nowhere else, so it
- * breaks at its joints and never in the middle of a word (design review of D98, R8).
+ * A code span's text, escaped. A long one (a URL, a path, a JSON fragment) may break after / ? & , and nowhere else, so it breaks
+ * at its joints and never in the middle of a word (design review of D98, R8), nor inside a host name (no break after a dot: review
+ * 2, N9). A date (2025-06-18) is kept on one line, so it never breaks at its hyphens; the copied text is unchanged.
  */
 function codeSpan(code) {
   const html = escapeHtml(code)
-  return code.length < 20 ? html : html.replace(/([/.?,]|&amp;)(?=[^\s])/g, '$1<wbr>')
+  const joints = code.length < 20 ? html : html.replace(/([/?,]|&amp;)(?=[^\s])/g, '$1<wbr>')
+  return joints.replace(/\b\d{4}-\d{2}-\d{2}\b/g, '<span class="vz-docs-nowrap">$&</span>')
 }
 
 /** The plain text of inline Markdown (for ids, titles and the contents list). */
@@ -217,15 +219,16 @@ export function parse(md) {
 
 /**
  * One code block as the Docs component draws it: a head with what it is (and, with the script, Copy), then the code. The code is
- * a named region that takes focus, so it can be scrolled with keys (the script drops both where nothing overflows). `fold=1`
- * puts the block in a closed disclosure named after it: a long schema a person rarely needs (the Markdown keeps it open).
+ * a named region that takes focus, so it can be scrolled with keys (the script drops both where nothing overflows).
+ * `fold=Show_the_…` puts the block in a closed disclosure whose summary says that, as an action: a long schema a person rarely
+ * needs (the Markdown keeps it open).
  */
 export function codeBlock(b) {
   const label = escapeHtml(b.attrs.title ? b.attrs.title.replace(/_/g, ' ') : LANGS[b.lang] ?? (b.lang || 'Text'))
   const figure = `<figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">${label}</span><button type="button" class="vz-button" data-size="sm" data-copy hidden>Copy</button></figcaption><pre tabindex="0" role="region" aria-label="${label} code"><code>${escapeHtml(b.text)}</code></pre></figure>`
   if (b.attrs.fold === undefined) return figure
-  if (b.attrs.fold !== '1') throw new Error(`code fence: fold=1 or nothing, not fold=${b.attrs.fold}`)
-  return `<details class="vz-details vz-docs-fold"><summary>${label}</summary>${figure}</details>`
+  if (!/^[A-Z]/.test(b.attrs.fold)) throw new Error(`code fence: fold=<what the summary says, as an action>, not fold=${b.attrs.fold}`)
+  return `<details class="vz-details vz-docs-fold"><summary>${escapeHtml(b.attrs.fold.replace(/_/g, ' '))}</summary>${figure}</details>`
 }
 
 const LANGS = { sh: 'Shell', json: 'JSON', yaml: 'YAML', text: 'Text', http: 'HTTP', promql: 'PromQL', traceql: 'TraceQL', logql: 'LogQL', alloy: 'Alloy', toml: 'TOML', js: 'JavaScript', ts: 'TypeScript' }
@@ -311,7 +314,7 @@ export function render(md, opts = {}) {
       if (open === 0) throw new Error(`### before any ##: ${b.text}`)
       close(2)
       if (opts.tocDepth === 3) toc.push({ id: b.id, text: plain(b.text), level: 3 })
-      html += `<div class="vz-section vz-docs-sub"><h3 class="vz-docs-h3" id="${b.id}">${inline(b.text, opts)}</h3>`
+      html += `<div class="vz-section vz-docs-sub"><h3 class="vz-docs-h3${opts.tocDepth === 3 ? ' vz-docs-item' : ''}" id="${b.id}">${inline(b.text, opts)}</h3>`
       open = 3
       continue
     }

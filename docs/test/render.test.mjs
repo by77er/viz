@@ -77,7 +77,7 @@ test('a substitution that names nothing, and a generated block that is not descr
   const catalog = blocks(f, live, noExample)['tool-catalog']()
   const entry = catalog.split('\n### ').find((x) => x.includes(`{#${firstTool}}`))
   assert.ok(entry, `${firstTool} is in the catalog`)
-  assert.ok(!entry.includes('Example arguments') && entry.includes('title=Input_schema'), `${firstTool} has its schema and no example`)
+  assert.ok(!entry.includes('Example arguments') && entry.includes('fold=Show_the_input_schema'), `${firstTool} has its schema and no example`)
 })
 
 test('docs/site.json is what docs/build.mjs builds from the sources now (run npm run build in docs/ when this fails)', async () => {
@@ -95,6 +95,12 @@ test('every page is the design system and nothing else: one stylesheet, one defe
   const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
   // The pages, and the docs' 404 (served for a browser that asks for no page; the gateway fills in its two marks).
   assert.ok(site.notFound.text.includes('<!--viz:path-->') && site.notFound.text.includes('<!--viz:near-->'), 'the 404 page has its two marks')
+  assert.deepEqual(Object.keys(site.notFound.titles), site.pages, 'the 404 can name every page by its title')
+  // the bar marks the section a page is in (review 2, N11)
+  assert.ok(site.files['/docs/errors-and-limits'].text.includes('<a href="/docs" aria-current="true">Documentation</a><a href="/docs/mcp">MCP</a>'))
+  assert.ok(site.files['/docs/mcp/tools'].text.includes('<a href="/docs">Documentation</a><a href="/docs/mcp" aria-current="true">MCP</a>'))
+  assert.ok(site.files['/docs'].text.includes('<a href="/docs" aria-current="page">Documentation</a>'))
+  assert.ok(/<ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="\/docs">Overview<\/a><\/li><\/ul>/.test(site.notFound.text), 'the ways forward are standalone links (review 2, N1)')
   assert.ok(!site.notFound.text.includes('rel="canonical"') && !site.notFound.text.includes('This page as Markdown'), 'the 404 names no address of its own')
   for (const [path, html] of [...site.pages.map((p) => [p, site.files[p].text]), ['the 404 page', site.notFound.text]]) {
     assert.equal((html.match(/<link rel="stylesheet"/g) ?? []).length, 1, path)
@@ -159,12 +165,18 @@ test('the forms the design review asked for: tables that fold with numbers set a
   assert.equal(url.replace(/<wbr>/g, ''), '<code>https://viz.bitcru.sh/.well-known/oauth-protected-resource/mcp?a=1&amp;b=2</code>', 'the text is unchanged')
   assert.ok(url.includes('/<wbr>mcp?<wbr>a=1&amp;<wbr>b=2'), url)
   assert.ok(!/[a-z]<wbr>[a-z]/.test(url), 'never inside a word')
+  assert.ok(url.includes('viz.bitcru.sh/') && !/\.<wbr>/.test(url), 'never inside a host name (review 2, N9)')
+  const date = inline('`MCP-Protocol-Version: 2025-06-18`')
+  assert.ok(date.includes('<span class="vz-docs-nowrap">2025-06-18</span>'), date)
+  assert.equal(date.replace(/<[^>]+>/g, ''), 'MCP-Protocol-Version: 2025-06-18', 'the copied text is unchanged')
   assert.equal(inline('`/api/v1/query`'), '<code>/api/v1/query</code>', 'a short span is left alone')
-  const fold = render('```json title=Input_schema fold=1\n{}\n```\n').html
-  assert.ok(fold.includes('<details class="vz-details vz-docs-fold"><summary>Input schema</summary><figure class="vz-docs-code">'), fold)
-  assert.ok(fold.includes('<pre tabindex="0" role="region" aria-label="Input schema code">'))
-  assert.throws(() => render('```json fold=yes\n{}\n```\n'), /fold=1 or nothing/)
+  const fold = render('```json fold=Show_the_input_schema_(JSON)\n{}\n```\n').html
+  assert.ok(fold.includes('<details class="vz-details vz-docs-fold"><summary>Show the input schema (JSON)</summary><figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">JSON</span>'), fold)
+  assert.ok(fold.includes('<pre tabindex="0" role="region" aria-label="JSON code">'))
+  assert.throws(() => render('```json fold=1\n{}\n```\n'), /fold=<what the summary says, as an action>/)
   const md = '## Tools\n\n### One {#one}\n\nx\n\n### Two {#two}\n\ny\n'
   assert.deepEqual(render(md).toc.map((x) => x.id), ['tools'])
   assert.deepEqual(render(md, { tocDepth: 3 }).toc.map((x) => [x.id, x.level]), [['tools', 2], ['one', 3], ['two', 3]])
+  assert.ok(render(md, { tocDepth: 3 }).html.includes('<h3 class="vz-docs-h3 vz-docs-item" id="one">'), 'on a page of items each item is a heading (review 2, N10)')
+  assert.ok(render(md).html.includes('<h3 class="vz-docs-h3" id="one">'))
 })

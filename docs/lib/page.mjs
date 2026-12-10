@@ -29,6 +29,9 @@ export function pageHtml(page, pages, assets, opts = {}) {
     })
     .join('')
   const title = opts.notFound ? `${page.title} · viz documentation` : page.path === '/docs' ? 'viz documentation' : `${page.title} · viz documentation`
+  // The bar marks the section the page is in (review 2, N11): MCP for /docs/mcp and its catalog, Documentation for every other page.
+  const mcp = page.path === '/docs/mcp' || page.path.startsWith('/docs/mcp/')
+  const current = (path, href, inSection) => (path === href ? ' aria-current="page"' : inSection ? ' aria-current="true"' : '')
   const twin = opts.notFound ? '' : `<a class="vz-link" href="${e(page.path)}.md">This page as Markdown</a>`
   const links = opts.notFound
     ? ''
@@ -52,7 +55,7 @@ ${links}<link rel="describedby" type="text/markdown" href="/llms.txt">
 </head>
 <body>
 <a href="#main" class="vz-button vz-skip">Skip to the page</a>
-<nav class="vz-nav" aria-label="Site"><a class="vz-nav-name" href="/docs">viz</a><a href="/docs"${page.path === '/docs' ? ' aria-current="page"' : ''}>Documentation</a><a href="/docs/mcp"${page.path === '/docs/mcp' ? ' aria-current="page"' : ''}>MCP</a><a href="/" class="vz-nav-end">Open viz</a></nav>
+<nav class="vz-nav" aria-label="Site"><a class="vz-nav-name" href="/docs">viz</a><a href="/docs"${current(page.path, '/docs', !mcp)}>Documentation</a><a href="/docs/mcp"${current(page.path, '/docs/mcp', mcp)}>MCP</a><a href="/" class="vz-nav-end">Open viz</a></nav>
 <div class="vz-docs">
 <details class="vz-docs-toc"><summary>Contents <span class="vz-docs-toc-count">· ${pages.length} pages</span></summary><nav aria-label="Documentation"><ul>${contents}</ul></nav><button type="button" class="vz-button vz-docs-toc-close" data-size="sm" data-close-contents hidden>Close contents</button></details>
 <main class="vz-page vz-docs-page" id="main">

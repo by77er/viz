@@ -97,8 +97,14 @@ export async function build() {
 
   // The docs' 404, for a browser that asks for an address under /docs/ that is no page (contracts/site.json `htmlNotFound`): the
   // contents, what happened, and where to go. The gateway puts the asked path and the nearest page where the comments mark.
-  const missing = '<div class="vz-section"><p class="vz-text">There is no page at <code><!--viz:path--></code>. It may have moved, or the address may be mistyped.</p><!--viz:near--><p class="vz-text">The contents list every page, and <a class="vz-link" href="/docs">the overview</a> is the place to start.</p></div>'
-  const notFound = { type: 'text/html; charset=utf-8', text: pageHtml({ path: '/docs/404', title: 'No page at this address', description: 'The documentation has no page here.', html: missing, toc: [] }, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }, { notFound: true }) }
+  // The docs' 404 (contracts/site.json htmlNotFound), filled by the gateway: the asked path goes at <!--viz:path--> (the page's sub),
+  // and the nearest page, by its title, at <!--viz:near--> as the first of the ways forward, each a standalone link (review 2, N1, N6).
+  const SUB = 'This address is not a page of the documentation.'
+  const missing = '<div class="vz-section"><p class="vz-text">It may have moved, or the address may be mistyped. The contents list every page.</p><ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="/docs">Overview</a></li></ul></div>'
+  const notFoundText = pageHtml({ path: '/docs/404', title: 'No page at this address', description: SUB, html: missing, toc: [] }, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }, { notFound: true })
+  const sub = `<p class="vz-page-sub">${SUB}</p>`
+  if (notFoundText.split(sub).length !== 2) throw new Error('the 404 page: its sub is not where the path goes')
+  const notFound = { type: 'text/html; charset=utf-8', text: notFoundText.replace(sub, '<p class="vz-page-sub"><code><!--viz:path--></code> is not a page.</p>'), titles: Object.fromEntries(pages.map((p) => [p.path, p.title])) }
 
   // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated").
   const home = expand(readFileSync(join(HERE, 'home.md'), 'utf8'), f, all)
