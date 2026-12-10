@@ -8,6 +8,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { readAnomalyRows } from '../src/anomaly'
+import { readHealthBody } from '../src/health'
 import { indexPartition } from '../src/registry'
 import { exportRuleFile } from '../src/rulefile'
 import { bareRuleId } from '../src/ruler'
@@ -235,6 +236,29 @@ describe('golden formats', () => {
     const firing = w.ingestCalls.flat().find((u) => u.status === 'firing')
     expect(firing, 'the SLO paged').toBeDefined()
     expectGolden(file('annotation.slo-detail'), { format: 'annotation.slo-detail', version: FORMATS['annotation.slo-detail'], labels: firing!.labels, annotations: firing!.annotations })
+  })
+
+  it('store.rule-health: the stored health and last evaluation of a group\'s rules, and what this release reads back from it', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN }, 'goldenhealth')
+    // The batch form without durations, so the stored body is the same on every run.
+    w.batch = true
+    w.evaluate = (q) => {
+      if (q.startsWith('nope')) throw new Error('1:1: parse error: unknown function "nope"')
+      return q === 'gone' ? vec() : vec([{ job: 'api' }, 1])
+    }
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'health', interval: '1m', rules: [
+      { alert: 'Broken', expr: 'nope(x) > 1' },
+      { alert: 'Quiet', expr: '(gone) > 1', no_data: 'keep', no_data_expr: 'gone' },
+      { record: 'job:up:sum', expr: 'sum by (job) (up)' },
+    ] }] }))
+    world.now = Math.max(world.now, ok(await stub.health(tenant)).alarmAtMs!)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const rows = await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('SELECT grp, chunk, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk', tenant).toArray())
+    expectGolden(file('store.rule-health'), { format: 'store.rule-health', version: FORMATS['store.rule-health'], rows })
+    // Read back as stored; a body of another version reads as nothing (its rules unknown until evaluated).
+    const read = readHealthBody(rows[0]!.body as string)
+    expect([...read.values()].map((h) => [h.health, h.noData])).toEqual([['err', false], ['ok', true], ['ok', false]])
+    expect(readHealthBody(JSON.stringify({ v: 2, rules: {} })).size).toBe(0)
   })
 
   it('id.placement: the registry partition of a tenant and the shard of a group', () => {

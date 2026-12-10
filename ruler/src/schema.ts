@@ -70,6 +70,27 @@ CREATE TABLE IF NOT EXISTS warmup (tenant TEXT NOT NULL, grp TEXT NOT NULL, rule
   PRIMARY KEY (tenant, grp, rule_key)) WITHOUT ROWID;
 `),
     },
+    {
+      // Rule health survives a restart (D95). Additive: a new table, which earlier releases neither
+      // read nor need, so they stay valid rollback targets (COMPATIBILITY.md §2.3; `compat` stays 1).
+      // Storage from before it has no rows: every rule reads as `unknown` until its next evaluation,
+      // which is what that release served after a restart.
+      //   rule_health  one row per (group, chunk of `RULE_HEALTH_CHUNK` rules): each evaluated rule's
+      //                health, error, no-data flag and last evaluation (`health.ts`, format
+      //                `store.rule-health`), written when one of them changes; never a row per rule or
+      //                per sample
+      // Rows an earlier release may have left stale (it evaluates without writing them) are not
+      // trusted unless the heartbeat cursor was last written by a release that keeps them
+      // (`Cursor.ruleHealth`, ruler.ts `load`).
+      version: 4,
+      name: 'rule health: per-(group, chunk) health and last evaluation',
+      readableFrom: 1,
+      up: (sql) =>
+        void sql.exec(`
+CREATE TABLE IF NOT EXISTS rule_health (tenant TEXT NOT NULL, grp TEXT NOT NULL, chunk INTEGER NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (tenant, grp, chunk)) WITHOUT ROWID;
+`),
+    },
   ],
 }
 
@@ -170,4 +191,10 @@ export const FORMATS = {
   'annotation.slo-detail': 1,
   /** `warmup.body`: a rule's `WarmupStatus` as stored (`{"v":1,...}`). */
   'store.warmup': 1,
+  /**
+   * `rule_health.body`: each evaluated rule's health and last evaluation (`{"v":1,"rules":{...}}`,
+   * `health.ts`, D95). A body of another version is read as nothing (its rules `unknown` until their
+   * next evaluation rewrites it), so a rollback reads a newer one safely.
+   */
+  'store.rule-health': 1,
 } as const

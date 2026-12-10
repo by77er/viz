@@ -46,6 +46,7 @@ fakes, so they are **ruler overhead only**; part 9's trial is the first run on C
 | `src/monitors.ts` | Monitor document → alerting or anomaly rule, error paths in the monitor's own field names, views, history merge (pure) |
 | `src/anomaly.ts` | Anomaly rules (part 8): the `anomaly` block, defaults and the detector guide, one evaluation (pure), the stored form of detector state (version 1, and which version a tick writes) |
 | `src/anomalystore.ts` | Version 2 of the stored form (part 8, D60): robust z and seasonal windows as Float64 ring blocks on the interval grid; the rows a tick writes, and reading them back (pure) |
+| `src/health.ts` | Part 16 (D95): the stored form of rule health (`rule_health`, `store.rule-health`), what counts as a change, reading it back (pure) |
 | `src/registry.ts` | `RulerIndex` and `sweep()` |
 | `src/schema.ts` | The three classes' storage as versioned migrations, and `FORMATS`: the version of everything the ruler writes for other releases; the version gate of `store.anomaly-state` (`ANOMALY_STATE_WRITE`) and the versions it reads |
 | `src/placement.ts` | Jump-hash assignment of groups to shards (pure) |
@@ -1002,6 +1003,87 @@ same batches (same ids, samples and time), which the write path keeps once (`rec
 A flush given up on (three retryable failures, or one permanent refusal) is lost and counted,
 as before; nothing re-sends it later.
 
+### 16. Rule health survives a restart (D95, 2026-12-09)
+
+**The bug.** Reported from a live stage: about half of the 30-second polls of `GET
+/api/v1/monitors` showed monitors as `unknown` ("not evaluated yet"). A rule's health, error,
+no-data flag and last evaluation lived only in memory (`GroupRt.rules`, written by `setHealth` in
+`evalGroup`); an object rebuilt from storage (an eviction between alarms, a deploy, a reset)
+answered `unknown` for every rule until its group's next tick. Alerts were not affected: they are
+stored on transitions. Reproduced first (`test/health.test.ts`, the first test, run on the
+unchanged code): after one tick and `evictDurableObject`, all three monitors went from `ok`,
+`error` and `no_data` to `unknown`, with `lastEvaluationMs` null, in the monitors list, each
+monitor and `/api/v1/rules`. Why no test caught it: `batch.test.ts` ("… survives a restart of the
+object …") evicts and then runs a tick before it reads, so the tick recomputes what the eviction
+lost; every read in `health.test.ts` after an eviction comes before the next tick.
+
+**Other paths to the same symptom, found by reading the code.** (1) A save of a group carried a
+kept rule's health only if the rule had an entry in the group's alert map (`commitGroups` looped
+over `old.alerts`); a recording rule and a rule that had only ever failed have none, so any save
+of the group (adding a monitor to it, say) made them `unknown`, without an eviction. (2) A group
+moved to another shard (`exportGroup` / `importGroup`) arrived with every rule `unknown`. (3) Not a
+path: every read of a group goes to the object named `<tenant>/<shard>`, the same object whose
+alarm evaluates it, and `RulerIndex` only holds the shard count; a group found on two shards during
+a move is read from its assigned shard, and both copies evaluate. All of (1) and (2) are fixed.
+
+**The fix.** Ruler schema version 4 adds `rule_health` (`src/health.ts`, format
+`store.rule-health` v1): one row per (group, chunk of 200 rules in evaluation order), each
+evaluated rule's health, error (cut to 500 characters, in memory as in storage), no-data flag,
+evaluation time and duration. A tick stages its health apart from memory; `commit` writes the
+chunks in which a rule's health, error (compared exactly, apart from the counts in the ruler's own messages, `errorKey`) or no-data
+flag changed, in the same transaction as the alert transitions, detector state and hand-off rows,
+then adopts the staged health. The constructor reads the rows back (tenant named in the `WHERE`),
+taking an entry only from the chunk its rule's current position puts it in, and deletes rows of
+groups that no longer exist and chunks past a group's end. A
+restored rule's last evaluation time is the later of its row's and its group's heartbeat cursor
+(every rule a completed tick evaluates gets that tick's time); the group's last duration now rides
+in the cursor. A save rewrites the group's rows from the health of every kept rule (a rule that
+left loses its entry, so saved again it starts `unknown`); deleting or releasing a group deletes
+them; group bundles carry them (`GroupBundle.health`, `contracts-proposal/rules.v2.ts`); turning
+the dead-man's switch off deletes its row. A release before this one evaluates without updating the
+rows and rewrites the cursor without its `ruleHealth: 1`; a load that finds such a cursor deletes
+every row of the tenant, and the first tick writes the heartbeat with the flag at once, so a group
+has rows again only once this release has evaluated, saved or imported it. The one case left is a roll forward before
+that release's own heartbeat (Risks, "The rollback window of rule health").
+
+**Write cost, measured here** (`test/health.test.ts`, `counters.sqlRowsWritten`): a tick in which
+no rule's health, error or no-data flag changes writes **0 rows** (the steady-state tests of
+`ruler.test.ts` still pass unchanged); a change writes **1 row per chunk holding a changed rule**:
+1 for a group of up to 200 rules, 3 when an engine outage fails all of a 450-rule group and 3 when
+it ends. A group's first evaluation writes one row per chunk. Modelled from that: a monitor
+whose health changes twice a day writes about 60 rows a month ($0.00006 at $1 per million); the
+alternative of a row per group per tick (D95 (a)) would be 43,200 a month for a 1-minute group.
+
+**What is approximate.** After a restart, a rule's `lastEvaluationMs` (and the group's) is the
+time of the last heartbeat (`heartbeatMs`, 5 minutes by default) or of its last change, whichever
+is later, until the group's next tick; its `lastDurationMs` is that of its last change. Health, the
+no-data flag and the error are exact, except that the ruler's own over-limit, state-size and
+series-cap messages may show the counts of their last write.
+
+**Adversarial review** (`design/reviews/d95-rule-health.md`, merge after fixes; findings and
+dispositions there and in `design/REVIEW.md`). H-1 (major): the first version trusted every row
+again at the first heartbeat after a roll forward, whichever groups that tick evaluated, so a group
+not yet due showed its pre-rollback health as current after the next restart; fixed by deleting the
+rows at a distrusted load (above), with the reviewer's two-group test, which fails on `7ac1da9`.
+H-2: a chunk past a group's end, left by a writer that did not know the rows, overrode the current
+chunk at every load; fixed by the positional check and the deletion at load. H-3: the rollback
+window's text corrected (Risks). H-4: a rule over its group's limit wrote a row every tick (the
+count in its message moves); fixed by `errorKey`, 0 rows a tick, measured. H-5, H-6: tests for the
+surviving mutants and for orphan rows. Round 2 (merge after fixes, no blocker or major): R2-1, masking
+every number hid 429 → 400 after a restart, so only the ruler's own counts are masked now (the
+reviewer's two probes ported); R2-2, a test that the roll-forward delete names the tenant; R2-3, any
+flag from 1 up is a flag.
+
+*Verified (measured here, 2026-12-10, after round 2 of the review):* `health.test.ts` run against
+`c37820e` (round 1's fixes) in a scratch copy: 4 of 27 fail (the reviewer's two mask probes, the
+`errorKey` test, the raised-flag test), all pass now; the whole suite 449 of 449 in 26 files
+(`health.test.ts` 27), `npx tsc --noEmit` clean, mutants 194–227 all killed. *Round 1 (2026-12-09):* the reproduction test failed on
+the unchanged code and passes with the fix; `health.test.ts` run against `7ac1da9` (the first
+version) in a scratch copy: 6 of 23 fail (the reviewer's F1, F2 and F4, the two H-2 and H-6 tests,
+and the roll-forward test), all pass now; the whole suite with `--maxWorkers=2` and a fresh
+`--fsModuleCachePath` 445 of 445 in 26 files (`health.test.ts` 23); `npx tsc --noEmit` clean;
+deploy's script tests 236 of 236; mutants 194–223 all killed (below).
+
 ### Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 
 - **Storage.** `Ruler`, `Notifier` and `RulerIndex` open SQLite in the constructor, inside
@@ -1025,6 +1107,14 @@ as before; nothing re-sends it later.
   keys, alert fingerprints, `hash64`), the notification idempotency key, the registry
   partition and group placement, the webhook body with its `X-Viz-Signature`, and the rule-file
   export. A change to any of them is caught by a golden test (mutants 57–59).
+- **Rule health** (part 16, D95) adds, additively: `Ruler` migration 4 (the table `rule_health`,
+  `readableFrom` 1: `compat` stays 1, so releases knowing migrations 1, 1–2 or 1–3 can open it and
+  stay rollback targets; golden `test/golden/schema/ruler.v4.json`; storage at version 3 upgrades
+  with no health rows, every rule `unknown` until its next tick, `health.test.ts`), the format
+  `store.rule-health` v1 (golden `test/golden/formats/store.rule-health.v1.json`), a sixth number
+  per group in the cursor row (the group's last duration) and its `ruleHealth` flag, which a
+  release before reads past. During a rollback to such a release the rows are not updated, and
+  are distrusted on the roll forward (part 16).
 - **SLO rules and warm-ups** add, additively: `Ruler` migration 3 (tables `slo_state` and `warmup`,
   `readableFrom` 1: `compat` stays 1, so releases knowing migrations 1 or 1–2 can open it and stay
   rollback targets; golden `test/golden/schema/ruler.v3.json`; storage at version 1 or 2 with data
@@ -1083,6 +1173,11 @@ limits on groups, rules, alerts, annotations, silences; every SQL statement on t
 data names the tenant.
 
 ## Not implemented
+
+- **The detector status of anomaly and SLO rules after a restart** (part 16). A rule's health
+  is stored; its detector's own status of the last evaluation (`anomaly.status` and `scored`,
+  `slo.status`) is not, and reads `unknown` until the next tick. The monitors list's state does
+  not depend on it (only `warming`, which comes from the stored warm-up).
 
 - **503 in `openapi.json`.** Every route can answer 503 `schema_too_new` during a rollback
   across a forward-only release; the OpenAPI document does not list it yet.
@@ -1177,11 +1272,12 @@ data names the tenant.
 ## Verification
 
 ```
-npm test                # 419 tests in 24 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-11-19, after the fix of the move test's wait (below)
-TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
-npx tsc --noEmit        # clean
+npm test                # 449 tests in 26 files, in workerd, at most 2 workers (npx vitest run --maxWorkers=2 --fsModuleCachePath=<fresh dir>): all pass (the `*.bench.ts` files run only under `bench:*`); last run 2026-12-10, after round 2 of the review of D95 (part 16)
+TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
+npx tsc --noEmit        # clean (2026-12-09)
+cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
-npm run mutants         # 191 mutants (50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait), on a scratch copy; vitest runs with at most 2 workers
+npm run mutants         # 227 mutants (50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
 VIZ_SCRATCH=<scratch> bash tools/anomaly-default/smd-window.sh        # SMD at window 1,500, post hoc, on a scratch copy of anomaly/ (about 5 minutes; needs anomaly/bench/fetch-smd.sh)
 npm run bench           # the measurements below
@@ -1212,14 +1308,15 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `yaml.test.ts` | 37 | part 5 |
 | `robust.test.ts` | 15 | registry, sweeper, placement, shard splits and moves |
 | `independent.test.ts` | 2 | captures for `tools/promcheck` |
-| `compat.test.ts` | 17 | versioned storage: version 2 storage with anomaly state upgraded to 3 without a row changing, then SLO state surviving eviction; releases knowing 1 or 1–2 still rollback targets; schema goldens per class and version; the pre-versioning dump adopted; refusal and its effects; newer readable storage; version 1 storage with data upgraded to 2; the previous release still a rollback target |
-| `golden.test.ts` | 6 | golden formats, including the stored anomaly rule and key, its state rows (v1 from an EWMA rule, read back; v2 from a robust z rule, read back) and the `anomaly_detail` annotation; the stored SLO rule, its key and per-tick expression, its rows, the warm-up status and the `slo_detail` annotation |
+| `compat.test.ts` | 17 | versioned storage: version 2 storage with anomaly state upgraded to the latest (4) without a row changing, then SLO state surviving eviction; releases knowing 1, 1–2 or 1–3 still rollback targets (of version 4); schema goldens per class and version; the pre-versioning dump adopted; refusal and its effects; newer readable storage; version 1 storage with data upgraded to 2; the previous release still a rollback target |
+| `golden.test.ts` | 7 | golden formats, the stored rule health (`store.rule-health` v1, read back; another version reads as nothing), including the stored anomaly rule and key, its state rows (v1 from an EWMA rule, read back; v2 from a robust z rule, read back) and the `anomaly_detail` annotation; the stored SLO rule, its key and per-tick expression, its rows, the warm-up status and the `slo_detail` annotation |
 | `wiring.test.ts` | 14 | warm-ups and backtests ask `/api/v1/plan` (start, end, step) for every read, and for the series count of a read the rule's bound would cut into windows, before any `/api/v1/query_range`; an SLO warm-up counts its fine read, then reads each read in one window; an over-budget backtest fetches nothing; part 9, against fake query and ingest services behind real service bindings (edge's real `authenticate`, tenant from the key) and control's real `Tenant`: every tick's queries carry the shard's one service key and the tick time; two tenants in one isolate each read only their own data with their own key; a key a person disabled: `unauthorized` within the propagation grace with nothing asked of control, then "disabled" with no new key, then after enabling a new key and the rule `ok` again (two `key.service` audit entries); one engine call in flight with four groups due at once (12 queries); `/api/v1/plan` refuses a parse error with its message and a 503 does not block the save; without a `SINK` binding (a config from before it), recording rules through Remote Write decoded with edge's snappy decoder (labels, `+Inf`, tick time); backtests through `query_range`; `/healthz` (503 naming `SINK` when neither `SINK` nor `INGEST` is bound); notifications to control's destination: the plain JSON body's content and signature, no URL, secret or key in it; the Alertmanager form through a route naming `viz:default`, `viz:default` refused as a tenant receiver, and a URL change in control followed after the refresh; 500, a dropped connection, then 200: three attempts, one key, identical bytes, and no secret in any API answer, outbox, health or console output; a stored delivery error with the URL cut out; two tenants' alerts each at their own destination, each signed with its own secret |
 | `slo.test.ts` | 21 | part 10: a series first evaluated at query time 0 keeping that bucket; a severity label from the group's labels reported at the group; detection within one bucket of the SRE Workbook's formula for 100% to 0.1% error ratios (never where it says never), the library's table (1, 9, 44 and 217 minutes; 865 and 2,161), agreement with the library's own `burnRate.detect` at every point of 7,320 buckets (sentence included), the strict threshold with exactly representable numbers, coverage; the sentence and every number of `slo_detail` against an independent computation; in the object: one query per tick in the batch, page at the first bad minute and ticket at the fifth routed by severity, the page resolving 30 minutes after the outage; three rows a steady tick; evictions and replayed ticks, and a crash in the commit, giving exactly the state of a pure reference run; refusals (series cap, unpaired parts, a newer release's rows) changing nothing; a shard move; another tenant's rows neither loaded nor touched; validation with paths, fixes and warnings |
 | `history.test.ts` | 25 | parts 11–14: which budget each refusal names (`exceeded`: scan samples and bytes, queries, memory, CPU, null for the engine's own refusal; RPC, HTTP and the warm-up status); windows that would take more than 1,000 range queries refused once the counts are read; a week's alerting backtest of three series in two range queries and two plans; a long look-back expression whose windows' plans (each re-reading its look-back and day files) pass the budget though the whole read's plan fits: refused with only the count read, and allowed, a cost equal to what was fetched; past 32 windows, grouped plans at least what is fetched (with a plan that grows with a range's end) and a refusal at one sample less; a count over the rule's bound stopping the run before any window; a window holding more than its count said; a backtest priced over its CPU budget by its counts refused before any window, with the projection the allowed run then costs exactly (RPC and HTTP 422 `cpu`); a read not counted priced at the rule's bound before anything is fetched; a warm-up refused by its CPU budget (also below the model's base) starting cold at once; an SLO backtest's evaluated part priced apart from its warm-up part; two warm-ups in one alarm: the second waits for the next alarm (no attempt, through an eviction), then equals the library's state; two groups in one late alarm do not both spend the budget;  windowed backtests across hundreds of boundaries equal to one window and to live evaluation (anomaly and SLO); the memory refusal before any plan or fetch (an SLO's rings over a small budget; 1,000 series of SLO state at the default budget, over HTTP); a warm-up refused by its memory budget; a window holding more points than sized for; an anomaly warm-up reads exactly the look-back and leaves the library's state; over budget (and through the monitors API), an engine refusal, engine failures retried then given up, a crash in the warm-up's commit; an SLO warm-up's two reads planned before either is fetched; backtests equal to live alerts with their annotations (anomaly and SLO); every kind refused whole past the budget; the monitors API routes, 422 `over_budget`, and tenant isolation of `POST /monitors/{id}/backtest` |
 | `recorded.test.ts` | 7 | part 15, through the production wiring with the entrypoint behind a real service binding (`FakeRecordedSamples`: caller from `props`, tenant and batch ids validated, one value per series and time): two tenants in one isolate each write with their own tenant as the argument and only their own batches, `+Inf` and `NaN` kept as text, no Remote Write; a rule reading the recorded series in the same tick sees it written (the entrypoint takes 60 ms to resolve); a refusal reported on the rule after one call; `unauthorized` (a binding naming `viz-mcp`), `invalid`, `series_limit`: one call each, no retry, no Remote Write, counted; `overloaded` then `backpressure` with a 300 ms hint: three calls at least 280 ms apart, written; `unavailable` once retried at once; three `unavailable`: given up, reported, counted; `too_large`: split by whole batches until each fits, a batch too large alone reported while the others are written; an ingest release without the entrypoint (`OLD_SINK`): the same samples by Remote Write with the service key, one log line without the key, nothing dropped, and after it the entrypoint again with no Remote Write; a crash in the commit after the write: the replay sends the identical batches, one row per series and time, one hand-off |
 | `anomaly.test.ts` | 28 | part 8: alert content against the library run on its own; NaN and pruning; the series cap, state limits per series, rule and object, rows per tick; state across evictions, a replayed tick, a crash in the commit, a newer release's rows and detector names, another tenant's rows; edits, intervals, rule files, `/api/v1/rules`; the monitors API: defaults, errors and warnings, the detectors guide and its evidence kinds, authorisation, tenant isolation, documented schemas; the defaults across the 2026-11-19 change (D33): rules stored by the release before (`test/fixtures/anomaly/`) evaluate as stored (EWMA, the MAD) after the upgrade, saved again they keep their stored defaults, key and state, a renamed monitor stays EWMA, a new rule gets robust z, the 4,000-point configuration nameable, within the per-series limit as ring blocks (22 series) and refused under a lower one with what fits, `PREVIOUS_DEFAULTS` pinned to the fixture, the default window's longest-printing state under the per-series limit |
 | `anomalystore.test.ts` | 25 | part 8, `store.anomaly-state` v2, readers first: this release (the gate as shipped) writes v1, the next (the gate on) reads it and writes v2, and rolled back to this release v2 is read and rewritten as v1, alerts and state as a run that never changed; the suite's gate switch takes effect; Float64 through base64 bit for bit (−0 as 0, not Float32); the library's robust z and seasonal states (six configurations, gaps, missing values, points off the grid) written and read back equal what JSON gives back; the ruler's evaluation from v2 rows equals it from v1 rows at every tick of 700–2,200 (gaps, evictions, replays), two rows a steady tick; one series gone quiet keeps no other's old entries, within the estimates; the caps in effect follow the version written (18 now, 55 with v2; the 4,000-point window within the limit with v2) and the CPU and memory models price robust z by its JSON size either way (D51 unchanged, 4,000 points 921 µs); through the Ruler object, the anomaly fixtures and today's defaults over 1,700 random ticks with evictions and replays: the same alerts, annotations and state as an object writing v1; two rows a tick at 18 and at 100 series;  v3 rows refused, kept and moved; a move carrying v2 rows, continued off the grid (explicit pairs); rows renumbered by a release without v2 read and rewritten whole; **after the review of D60 (m-12), 5 more**: the head lists the blocks the rows hold and their entries in all, and intact rows read whole (240 points); a missing block row (first, middle, last) refused naming it; a partial block (one series' entry gone), an entry cut short, a block the head does not list, a head without the list, and a list naming absurdly many blocks, each refused; 400 incremental ticks with a global gap, a series pruned and returning, every write's rows read back without an error; through the Ruler object (gate on), a block row deleted or cut to one series after 130 ticks: `state_unreadable` with the reason, and the rows kept exactly as they were |
+| `health.test.ts` | 27 | part 16 (D95): the reported bug through HTTP (monitors list, each monitor, `/api/v1/rules`: the same after `evictDurableObject`, and the next tick agrees); rows written per tick (0 steady, 1 for a change of health, of the error text or of the no-data flag, 3 for an outage across a 450-rule group and 3 for its end); a restored time the later of the row's and the cursor's (both directions); exact durations and no-data with `heartbeatMs: 0`; errors cut to 500 characters alike in memory and storage; an alarm replayed before and after eviction writing nothing; a crash inside the commit (nothing stored, memory not ahead) and after it (stored, back without a re-run); storage at version 3 migrated with every rule `unknown` until the next tick, the old cursor replaced at that tick; rows under a cursor without `ruleHealth` (a roll forward) not trusted; a row of another version read as nothing and rewritten; an entry for a rule the group no longer has ignored; another tenant's row neither read nor touched; a rule added since the last tick `unknown`; a removed and re-added rule `unknown`; a deleted group's rows gone; a save keeping a recording rule's and a failing rule's health; a moved group keeping health, and an older bundle `unknown`; the review of D95: the reviewer's F1 (two groups, a roll forward, only the fast group due), F2 and F4 (a rule over its limit: 0 rows a tick), a group reordered under rows a writer did not move, orphan and past-the-end rows deleted at load, release and the dead-man's switch (off, and an interval change), a save under a gone group's name; round 2: the reviewer's mask probes (HTTP 429 → 400, 10.0.0.1 → 10.0.0.2: each a change, shown after a restart), `errorKey` on each of the ruler's own messages, another tenant's row surviving the roll-forward delete, a raised flag (`ruleHealth: 2`) read as a flag |
 
 The first seven files held the 123 tests that existed before this task; all still pass.
 Checked by per-file count (unchanged except `bench.test.ts`, which gained the two
@@ -1520,6 +1617,67 @@ the new "dryRun on every write" test.
 | 191 | review m-12: the writer lists only the blocks this write touched | anomalystore: "results do not change: … robust_z, the default window (1,500 points), 2,200 ticks …" (+9 more, among them the incremental-writes test) |
 | 192 | `for` restarts on the new shard: a moved group's first evaluation there starts from no alerts | robust: "shard splitting through the API moving a group preserves its alert state: pending and firing alerts keep th…" (the final `[name, state, activeAt, firingSince]` check: a new activeAt) |
 | 193 | a moved group waits four intervals on its new shard before its first evaluation (its pending alerts fire late) | robust: "shard splitting through the API moving a group preserves its alert state: pending and firing alerts keep th…" (the same check: still pending at the promised tick) |
+| 194 | D95: a tick does not store the health that changed (memory only, the reported bug) | health: "the monitors list and /api/v1/rules answer the same after an eviction …" (+10 more) |
+| 195 | D95: the constructor does not read `rule_health` back | health: "the monitors list and /api/v1/rules answer the same after an eviction …" (+14 more) |
+| 196 | D95: every evaluation is a change (a row per group per tick) | health: "a change of health writes one row for the group; a tick without one writes none …", "a group's rules are stored 200 to a row …", "an alarm run again for the same evaluation time writes nothing more …" |
+| 197 | D95: a restored rule keeps its row's evaluation time though its group's cursor is later | health: "a change of health writes one row … the later of its row's and its group's cursor …", "with a heartbeat every tick … come back exactly …" |
+| 198 | D95: memory ahead of storage (health adopted before the transaction commits) | health: "a crash inside the tick's transaction stores no health and leaves memory as storage is …" |
+| 199 | D95 (review H-1): a load under a cursor a release before them wrote keeps the rows (a roll forward shows stale health) | health: "rows are not trusted under a cursor a release before them wrote …", "review H-1 (the reviewer's F1) …" |
+| 200 | D95 (review M3): the heartbeat is not forced after a distrusted load (every restart until the regular heartbeat deletes what this release wrote) | health: "storage at version 3 migrates to 4 …", "rows are not trusted under a cursor a release before them wrote …" |
+| 201 | D95: a save does not rewrite the group's health rows (a removed rule's entry stays, and comes back with it) | health: "a rule removed and saved again starts unknown …; a deleted group's rows go with it" |
+| 202 | D95: deleting a group leaves its health rows | health: "a rule removed and saved again starts unknown …; a deleted group's rows go with it" |
+| 203 | D95: a save keeps only the health of rules with alerts (a recording rule's and a failing rule's are lost) | health: "a rule added since the last tick stays unknown after an eviction …", "saving a group keeps the health of every rule it keeps …" |
+| 204 | D95: a group bundle carries no health | health: "a group moved to another shard keeps its rules' health and last evaluation, durably …" |
+| 205 | D95: an imported group ignores the health its bundle carries | health: "a group moved to another shard keeps its rules' health …" |
+| 206 | D95: an error kept whole in memory (cut only when read back from storage) | health: "an error is kept to 500 characters, in memory as in storage" |
+| 207 | D95: every rule of a group under one chunk number (rules past the first chunk never stored) | health: "a group's rules are stored 200 to a row: an engine outage that fails all of 450 rules writes 3 rows …" |
+| 208 | D95: loading rule health without naming the tenant (`OR 1`) | health: "a row of another version is read as nothing …; an entry for a rule the group no longer has is ignored" (its other tenant's row) |
+| 209 | D95: a group's last duration not read back from the cursor | health: "with a heartbeat every tick the group's last evaluation and duration … come back exactly …" |
+| 210 | D95: another error message is not a change | health: "another error message, or data going missing, is a change: one row each …" |
+| 211 | D95: data going missing (the no-data flag) is not a change | health: "another error message, or data going missing, is a change: one row each …" |
+| 212 | D95: migration 4 not readable by releases before it (no rollback target) | compat: "storage written by the pre-versioning release is adopted as version 1 …" (+4 more, among them the newer-storage and upgrade-to-4 tests) |
+| 213 | D95: the stored body changes shape without a new format version | golden: "store.rule-health: the stored health and last evaluation of a group's rules …" |
+| 214 | D95 (review H-4): an error compared as raw text (a count that moves every tick writes a row every tick) | health: "review H-4 (the reviewer's F4, extended) …" |
+| 215 | D95 (review H-2): load reads an entry from any chunk, for any key (no positional check) | health: "review H-2: an entry is read only from the chunk its rule's position puts it in …" |
+| 216 | D95 (review H-2, M9): load reads an entry from any chunk if the group has the rule (the check before the review) | health: "review H-2: an entry is read only from the chunk its rule's position puts it in …" |
+| 217 | D95 (review H-2, H-6): load leaves rows of gone groups and past a group's last chunk | health: "review H-2, H-6: rows of a group that no longer exists, or past a group's last chunk, are deleted at load …" |
+| 218 | D95 (review M5): a save keeps the rows past the group's new last chunk | health: "review H-2, H-6 …" (the rows read right after this release's shrinking save) |
+| 219 | D95 (review M7): releasing a group keeps its rows | health: "a group moved to another shard keeps its rules' health …" (the source's rows after `releaseGroup`) |
+| 220 | D95 (review M8): turning the dead-man's switch off keeps its row | health: "the switch's rule keeps its health when its interval changes, and loses its row when the switch is turned off" |
+| 221 | D95 (review M11): a change of the dead-man's interval drops its rule's health | health: the same |
+| 222 | D95 (review M17): a new group keeps the rows of a gone group of the same name | health: "a group saved under the name of one whose rows are still there … starts unknown" |
+| 223 | D95 (review M1): the heartbeat writes the cursor without the flag (every load deletes the rows) | health: "the monitors list and /api/v1/rules answer the same after an eviction …" (+16 more) |
+| 224 | D95 (review R2-1): every number of an error masked (the round-1 form: 429 → 400 is not stored) | health: the two "review round 2, R2-1 …" tests (the reviewer's probes) |
+| 225 | D95 (review R2-1): the detector and series-cap messages' counts not masked | health: "errorKey masks only the counts of the ruler's own messages …" |
+| 226 | D95 (review R2-2, N2): the distrusted load deletes every tenant's rows | health: "review H-1 (the reviewer's F1) …" (another tenant's row seeded before the load) |
+| 227 | D95 (review R2-3): only a flag of exactly 1 is a flag | health: "review round 2, R2-3: a flag a later release raised (ruleHealth 2) is a flag …" |
+
+**The review of D95, round 2: mutants 224–227, and 194–223, 2, 3, 10, 11, 14, 103 re-run**
+(`VIZ_SCRATCH=<scratch> flock -w 3600 <lock> env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID
+node scripts/mutants.mjs 2 3 10 11 14 103 194 … 227`, on a scratch copy, deleted after, 2026-12-10):
+**40 of 40 killed on the first run**, shared tree unchanged. 214's pattern follows the new
+`errorKey`. The round-1 run follows.
+
+**The review of D95: mutants 214–223, and 194–213, 2, 3, 10, 11, 14, 103 re-run**
+(`VIZ_SCRATCH=<scratch> flock -w 3600 <lock> env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID
+node scripts/mutants.mjs 2 3 10 11 14 103 194 … 223`, on a scratch copy, deleted after, 2026-12-09):
+**36 of 36 killed**, shared tree unchanged. 214–223 are the review's findings and its six surviving
+mutants (M5 → 218, M7 → 219, M8 → 220, M9 → 216, M11 → 221, M17 → 222; M1 → 223, M3 → 200). 199 and
+200 were rewritten for the new roll-forward rule, and 197's and 208's patterns brought up to date
+(the first run of this list reported 197 as not applied; the run above is after the fix). The
+first version's run follows.
+
+**Rule health is durable (D95): mutants 194–213, with 2, 3, 10, 11, 14 and 103 re-run**
+(`VIZ_SCRATCH=<scratch> flock -w 3600 <lock> env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID
+node scripts/mutants.mjs 2 3 10 11 14 103 194 … 213`, on a scratch copy, deleted after, 2026-12-09):
+**26 of 26 killed on the first run**, shared tree unchanged. 194 is the reported bug itself; the
+reproduction test kills it. 2, 3, 10, 11 and 14 are the earlier state mutants nearest the changed
+commit and load; 11's and 103's patterns had gone stale with this change (the commit condition and
+the group delete now carry the health rows) and were brought up to date, and every one of the 213
+patterns was checked to occur once in the source. The runner now gives each vitest run a module
+cache of its own (`--fsModuleCachePath` in the run's temporary directory), since the copy's
+`node_modules` is a link to the shared tree's and its cache could serve the previous mutant's code
+(AGENTS.md, Shared machine). 1, 4–9, 12, 13, 15–102, 104–193 were not re-run.
 
 **The head's block list (review of D60, m-12): mutants 186–191** (`VIZ_SCRATCH=<scratch> node
 scripts/mutants.mjs 186 187 188 189 190 191`, the script's own copy of a copy of the whole tree in
@@ -2283,7 +2441,22 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   and latency grow with the shard count.
 - **Skipped ticks are only known while the object stays in memory** (cursor at the
   heartbeat; `unobservedTicks` after eviction). `heartbeatMs: 0` makes it exact for
-  43,200 more rows a month per object.
+  43,200 more rows a month per object. The same cursor bounds a restored rule's
+  `lastEvaluationMs` (part 16): up to one heartbeat old until the group's next tick.
+- **Rule health is written on every change** (part 16). The counts in the ruler's own messages
+  ("exceeded limit of 1 with 7 alerts", `state_limit_exceeded`'s bytes and series,
+  `series_cap_exceeded`'s series) are masked, so a rule steadily over such a limit writes nothing
+  (review H-4); after a restart those messages show the counts of their last write until the next
+  tick. Every other error is compared exactly (review round 2, R2-1: HTTP 429 against 400 is a
+  change), so an engine or sink whose text differs at every tick (a request id, a timing) makes
+  every tick of a failing group a change, one row per chunk a tick, the cost of writing every tick;
+  not seen in tests.
+- **The rollback window of rule health** (part 16, review H-3). A rollback to a release before D95
+  that evaluates, then a roll forward before that release's own heartbeat (`heartbeatMs`, 5 minutes
+  by default), leaves no trace: its flagged cursor is still the one this release wrote, so the rows
+  are trusted. A rule that recovered there, a group it deleted and saved again, a rule it removed
+  and re-added: the health shown is stale until the group's next evaluation (up to its interval).
+  A roll forward after that release's heartbeat deletes every row at the first load (H-1).
 - **Alarm retry behaviour on Cloudflare is assumed**, not tested; double retries are
   harmless (replay guard, pure state machine).
 - **The undo token is a bearer secret** for 60 s, returned once; anyone holding it and an

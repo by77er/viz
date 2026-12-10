@@ -27,6 +27,8 @@
  *      bundles carry SLO state and warm-up status; `HistoryPlanner` (the engine's plan of a range
  *      read, for budgets); backtests of anomaly and SLO rules, with each alert's annotations and
  *      an `over_budget` refusal; `POST /api/v1/monitors/{id}/backtest`; SLO monitors.
+ *  10. (D95) Group bundles carry each evaluated rule's health and last evaluation (`RuleHealthV2`),
+ *      so a group moved to another shard keeps them.
  */
 import type { PromMatrix, PromScalar, PromVector } from '../../contracts/engine'
 import type {
@@ -339,6 +341,25 @@ export interface GroupBundle {
   sloState?: Record<string, { part: string; block: number; body: string }[]>
   /** EXTENDED (contract version 4). Anomaly and SLO rule key → its warm-up status, so a moved rule is not warmed again. */
   warmup?: Record<string, WarmupStatus>
+  /**
+   * EXTENDED (D95). Rule key → its health and last evaluation on the shard it leaves, for every rule
+   * evaluated there, so a moved monitor is not shown as `unknown` until its first tick on the new
+   * shard. Absent (a bundle from a release before it): the rules are `unknown` until then.
+   */
+  health?: Record<string, RuleHealthV2>
+}
+
+/**
+ * ADDED (D95). A rule's health and last evaluation, as `RuleStatus` and `RuleSnapshot` report them
+ * and as the ruler stores them (`rule_health`, format `store.rule-health`).
+ */
+export interface RuleHealthV2 {
+  health: 'ok' | 'err' | 'unknown'
+  lastError: string | null
+  lastEvaluationMs: number | null
+  lastDurationMs: number | null
+  /** The last successful evaluation found the rule's data missing (its no-data policy applied). */
+  noData: boolean
 }
 
 /** ADDED. A span during which one alert instance would have been pending or firing. */
