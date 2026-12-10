@@ -6515,7 +6515,8 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
    `private`: not kept) and at most 3,600 s, 300 s by default, 256 documents, least recently used
    dropped first.
 6. Fetches are limited per document URL and requesting network with D70's source binding under a key
-   of their own (`d:u:<hash of the URL>:<network>`, 120 a minute), then per URL from every network
+   of their own (`d:u:<hash of the URL>:<network>`, 120 a minute; the network is an IPv4 address, an
+   IPv6 `/48`, or `workers` for Workers egress, `documentNetwork`), then per URL from every network
    with the larger `/48` binding (`d:U:<hash>`, 1,200 a minute per location), and failed fetches per
    target host on the `/48` binding too (`d:f:<host>`); once a host has failed that often, no URL of
    it is fetched for the window unless this isolate holds a copy of that URL. A document past its
@@ -6528,19 +6529,29 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
    Claude Code's real document there, and stopped it connecting at that location. Revised again after
    its second round: keyed by URL alone, one network could spend the budget of VS Code's document,
    which says `no-store` and so is never held (B1); and a URL with a held copy was served it even after
-   its host had failed often, so a withdrawn document could still be approved for 24 hours (B2).)
+   its host had failed often, so a withdrawn document could still be approved for 24 hours (B2).
+   Revised a third time after its third round, C1: the network share was counted per IPv6 `/64`, the
+   unit the page's own source limit counts, so one `/48`, or any ten `/64`s such as a home `/60`, could
+   spend the whole 1,200; now one `/48` or one IPv4 address spends at most 120 of a URL's 1,200 at a
+   location, and refusing a URL to everyone there for a minute takes ten distinct `/48`s or IPv4
+   addresses keeping it up, or a Worker plus nine others.)
 7. What the page read is signed (HMAC-SHA-256 under a key derived from `OAUTH_CLIENT_KEY` with its own
    salt; format `id.oauth-client-document` 1) into the request handle the person approves, so the
    approval does not fetch again and approves exactly what the person saw: it refuses a snapshot that is
    missing, forged, for another client id or signed more than 60 minutes ago (`iat`). The snapshot
-   also signs when its content was fetched (`fetched`, never after `iat`; a stale copy's is earlier).
-   A client bound in the tenant takes the document's current name and redirect URIs at each approval.
+   also signs when its content was fetched (`fetched`, never after `iat`; a fresh copy from the cache
+   keeps its own fetch time too) and whether it was a copy past its freshness (`stale`, since
+   `fetched < iat` cannot tell a cached copy from a stale one; added after the consent page's second
+   design review, R2-1). A client bound in the tenant takes the document's current name and redirect URIs at each approval.
    The page shows the document's URL under "Published on: <host>", the one verified fact about the
    client (the draft §10.6), and says what that is worth: it shows only where the description is
    published, and anyone who can put files on that host could have written it (review A7, and the
    design review of the page, C1); when the redirect URI's host is not the client id's host, the page
    says where the approval code goes instead. The dry-run approval answers the same facts as fields
-   (`publishedOn`, `warnings`; `contracts/oauth.ts` `OAuthApproveAnswer`, C3). A bound client keeps
+   (`publishedOn` with the URL's host, the URL and when it was read, `readAt`; `warnings`;
+   `contracts/oauth.ts` `OAuthApproveAnswer`, C3). For a stale copy both say the same two sentences:
+   viz could not read the address again just now, this is the copy it read a stated time earlier (a
+   duration and the UTC time), and the description may have changed since (R2-1, R2-3). A bound client keeps
    the fetch time of the content it was last bound or updated from; content fetched earlier and
    approved later changes nothing about it, and its redirect URI is checked against the client's
    current ones (review A3; ordered by fetch time, not signing time, after round 2, B3: a stale copy

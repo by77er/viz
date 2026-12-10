@@ -565,10 +565,12 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   like any key) and the code; one audit entry `oauth.grant.approve`. The answer carries
   `redirect`: the client's callback with `code`, `state` and `iss`, which the person opens in
   the browser that started the connection (within 10 minutes), plus `returnsTo` (host and URI)
-  `publishedOn` (host and URL of a client's metadata document, or null) and `warnings`, in the
+  `publishedOn` (host and URL of a client's metadata document and when it was read, `readAt`, or
+  null) and `warnings`, in the
   page's order: approve only a connection you started yourself, since anyone can make an
   authorization link and send it (said for every redirect, review of D44, m-5); the client's name
-  is the one it gives itself, unchecked; where the description was read and what that shows; where
+  is the one it gives itself, unchecked; where the description was read and what that shows; for a
+  copy past its freshness, the page's two stale sentences (design review round 2, R2-1); where
   the approval code goes (for a loopback callback, a program on the computer that opens the link,
   which any program listening on that port can be); what was withheld (`contracts/oauth.ts`
   `OAuthApproveAnswer`; the design review of the page, C3). The authorize page says the same.
@@ -605,25 +607,33 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   `private`, which are not kept; at most 3,600 s; 300 s by default), 256 documents, least recently
   used first out. Past its freshness it is kept as the last valid copy for up to 3 hours more
   (`CLIENT_METADATA.staleMaxSeconds`), and served only when that URL's own fetch is not allowed or
-  fails for a moment; the page then says "This is the copy viz read at HH:MM UTC. viz could not
-  read the address again just now." A fetch that finds it gone or invalid drops it, and so does a
-  valid answer that says `no-store` (review A1; round 2, B2).
-- Limits (fail open): per document URL and requesting network (the network D70 counts: an IPv4
-  address, an IPv6 /64, or `workers` for Workers egress), D70's source binding under
+  fails for a moment; the page then says "viz could not read the address again just now. This is
+  the copy it read 3 h 40 min earlier, at 22:50 UTC." and "The description may have changed
+  since." (the age measured against the page's own time; `staleCopySentences`). A fetch that finds
+  it gone or invalid drops it, and so does a valid answer that says `no-store` (review A1; round 2,
+  B2; the design review's round 2, R2-3).
+- Limits (fail open): per document URL and requesting network (`documentNetwork`: an IPv4
+  address, an IPv6 /48, or `workers` for Workers egress), D70's source binding under
   `d:u:<hash>:<network>` (120 a minute per location); per URL from every network, the `/48` binding
   under `d:U:<hash>` (1,200 a minute); per host, failed fetches only, the `/48` binding under
   `d:f:<host>` (1,200 a minute), after which that host gets no fetch here for the window of a URL
   this isolate holds no copy of. Review A1: a budget per host alone was spent by failures on made-up
   paths, which blocked the real documents on `claude.ai`, `chatgpt.com` and `vscode.dev`. Round 2,
   B1: a budget per URL alone let one network block VS Code's document, which says `no-store` and is
-  fetched at every authorization. Still possible: someone who can send 1,200 failing requests a
-  minute for one host at one location (from many networks, or Workers egress) stops documents from
-  that host that are not held being fetched there; 1,200 requests a minute for one URL from many
-  networks refuse it there for the minute (a held copy is then served stale).
+  fetched at every authorization. Round 3, C1: that network was the IPv6 /64 D70's page limit
+  counts, so one /48, or ten /64s such as a home /60, could spend the whole 1,200; the share is now
+  counted per /48. Still possible: someone who can send 1,200 failing requests a minute for one host
+  at one location (from many networks, or Workers egress) stops documents from that host that are
+  not held being fetched there; one /48 or one IPv4 address spends at most 120 of a URL's 1,200, so
+  refusing one URL to everyone at a location for a minute takes requests from ten distinct /48s or
+  IPv4 addresses (Workers egress counting as one) kept up all minute (a held copy is then served
+  stale, with the notice).
 - What was read is signed into the request handle (HMAC under a key derived from
   `OAUTH_CLIENT_KEY`, format `id.oauth-client-document` 1). Approval verifies it and does not fetch
   again: a missing, forged, other-client or over-60-minute snapshot (by its signing time `iat`) is
-  422. The snapshot also signs when its content was fetched (`fetched`, never after `iat`). A client
+  422. The snapshot also signs when its content was fetched (`fetched`, never after `iat`; a fresh
+  copy from the cache keeps its own) and whether it was a stale copy (`stale`, design review round 2,
+  R2-1). A client
   already bound takes the document's current name and redirect URIs, and that fetch time
   (`registered_at`); content fetched earlier and approved later changes nothing about it and is
   checked against its current URIs (review A3; round 2, B3, which found the signing time let a
@@ -632,7 +642,7 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   shows only where the description is published, and anyone who can put files on that host could
   have written it; when the redirect URI's host differs from the client id's host, the page says
   where the approval code goes instead (review A7; design review C1, C2). The dry-run approval
-  carries the same as `publishedOn` and `warnings` (C3).
+  carries the same as `publishedOn` and `warnings` (C3), the stale sentences included (R2-1).
 
 **What a Worker cannot enforce.** Where the document's host name resolves. `fetch()` resolves and
 connects inside the runtime with no hook between, so a public name whose DNS points at a private,
@@ -1275,6 +1285,47 @@ C1–C36, K10 and K30 were killed by the same files as before (C19 now also by `
 test); the counts differ for C11 (6), C19 (8), C20 (3), C21 (2), C27 (3), C29 (2), C31 (2) and C34
 (2), each by a round-2 test. The gateway's G1 (2) and G2 (8) were
 rerun against `deploy/gateway/test/hosts.test.ts` (103 tests): killed.
+
+2026-12-10, the revision after round 3 of that review and round 2 of the design review of the
+consent page (`design/REVIEW.md`, findings C1–C3 and R2-1–R2-6): `npx vitest run --maxWorkers=2`
+with a fresh `--fsModuleCachePath`: 409 of 409 in 30 files (the first targeted run failed
+`openapi.test.ts`, because `openapi.json` had not been regenerated for `publishedOn.readAt`;
+regenerated and rerun); `tsc` clean. New tests: in `ratelimit.test.ts` `documentNetwork` (an IPv6
+address gives its /48, IPv4 itself, Workers egress `workers`); in `cimd.test.ts` C1 through
+`/oauth/authorize` with `CF-Connecting-IP` and the test limits (one /64 spends its /48's share of a
+`no-store` document, another /64 of that /48 gets 503 with no fetch, an IPv4 address and another /48
+are still served), P14 end to end (a fresh copy from the cache signs its first fetch time and
+`stale: false`, and approving it after newer content changes nothing), P11 and P12 (the B3 test's
+advancing steps sign `iat` 20 s after `fetched` and check `registered_at` is the fetch time), the
+snapshot's `stale` (required, a boolean, round-trips), `staleCopySentences`' ages and UTC time, the
+dry run's stale stage (the page's sentences, the answer's warning right after the published-on one,
+and `readAt` all from the signed snapshot), lines of at most 125 characters, and the URL-rule page's
+last sentence. The golden `id.oauth-client-document.v1.json` was regenerated with `stale` by an HMAC
+computed independently in Node. **Mutants**, all rerun on a fresh copy of `cd09653` outside git, one
+at a time, each with its own module cache, at most 2 workers, under the machine lock, against
+`cimd`, `loopback`, `alias`, `oauth` and `moved` (191 tests): **67 of 67 killed** (C1–C55, K10, K30,
+N3, N5, N20, and the third round's survivors P3, P4, P11, P12 and P14 as the reviewer defined them).
+C40, C42 and C46 moved with the code. New:
+
+| | Mutant | Killed by (tests failed) |
+|---|---|---|
+| P3 | (reviewer's) the page passes the constant network `'none'` | `cimd.test.ts` (1) |
+| P4 | (reviewer's) the page passes no network | `cimd.test.ts` (1) |
+| P11 | (reviewer's) a new bound client stores the signing time | `cimd.test.ts` (1) |
+| P12 | (reviewer's) an update stores the signing time | `cimd.test.ts` (1) |
+| P14 | (reviewer's) a fresh cache hit reports `fetched` as now | `cimd.test.ts` (1) |
+| C48 | C1: the per-URL share counted per IPv6 /64 again | `cimd.test.ts` (1) |
+| C49 | R2-1: the page signs `stale: false` always | `cimd.test.ts` (1) |
+| C50 | R2-1: the answer omits the stale sentences | `cimd.test.ts` (1) |
+| C51 | R2-1: a snapshot without `stale` accepted | `cimd.test.ts` (1) |
+| C52 | R2-1: `readAt` is the approval time | `cimd.test.ts` (1) |
+| C53 | R2-3: the stale line without its age | `cimd.test.ts` (3) |
+| C54 | R2-4: the sign-in sentences on one line again | `cimd.test.ts` (1) |
+| C55 | R2-5: the URL-rule page says to connect again | `cimd.test.ts` (1) |
+
+C41 and N5 are now also killed by the P14 test, C43 by it and the stale test. The gateway's G1 (2)
+and G2 (8), against `deploy/gateway/test/hosts.test.ts` (103 tests): killed. Other suites at this
+head: mcp 250 of 250, deploy 418 of 418 and 245 of 245 (node), docs 24 of 24 and `npm run check`.
 
 2026-11-28, D75 (the address moves to viz.bitcru.sh): `npx vitest run --maxWorkers=2` 227 of 227
 in 24 + 1 files (`test/moved.test.ts`, 4 new: an old access token `inactive`/`audience` at the new
