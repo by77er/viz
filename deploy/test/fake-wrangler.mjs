@@ -26,6 +26,12 @@
 // secrets it inherited for its first n reads, as S9 saw a fresh version shown without a secret it
 // carried) and `keep: n` (Cloudflare keeps only the n newest versions of a Worker, 100 in
 // production, and never drops one serving now).
+// Promotion (measured on Cloudflare, 2026-12-10: deploy/README.md, "Phase 2: a version not found
+// yet"): `versions deploy` of a version still answering 404 (`readLag`) fails as wrangler did, with
+// 100146, and that GET counts as one of its n reads; `deployErrors: { <worker>: [{ code, applied }] }`
+// makes the next promotions (`versions deploy … --config`) of that Worker fail, one entry each, with
+// that Cloudflare code (100146: "The requested Worker version could not be found"), the deployment
+// changed first when `applied` (a deploy that took effect although wrangler reported a failure).
 // Every version keeps its `--message` (the API's `workers/message`), and its config's `ratelimits` (D70).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
@@ -136,6 +142,19 @@ if (a === 'versions' && b === 'upload') {
   const w = state.workers[name]
   if (!w?.versions.some((v) => v.id === id)) fail(`fake wrangler: ${name} has no version ${id}`)
   const target = w.versions.find((v) => v.id === id)
+  const cfError = (code) => fail(`✘ [ERROR] A request to the Cloudflare API (/accounts/x/workers/scripts/${name}/versions/${id}) failed.\n  ${code === 100146 ? 'The requested Worker version could not be found, please check the ID being passed and try again.' : 'fake wrangler: another Cloudflare error.'} [code: ${code}]`)
+  if (target.lag > 0) {
+    target.lag--
+    cfError(100146)
+  }
+  const planned = opt('config') ? state.deployErrors?.[name]?.shift() : undefined
+  if (planned) {
+    if (planned.applied) {
+      w.active = [...new Set([...(w.active ?? []), ...w.deployment.map((d) => d.version_id), id])]
+      w.deployment = [{ version_id: id, percentage: Number.parseFloat(pct) }]
+    }
+    cfError(planned.code)
+  }
   const now = w.versions.find((v) => v.id === w.deployment[0]?.version_id)
   const wasActive = (w.active ?? []).includes(id)
   const changed = wasActive ? Object.keys(target.secrets).filter((k) => now && k in now.secrets && now.secrets[k] !== target.secrets[k]) : []

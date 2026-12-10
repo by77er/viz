@@ -91,21 +91,31 @@ export const freshBudget = () => {
 }
 
 /**
- * Reads `id` of `worker` until `ready(info)`, retrying within the budget; returns the last answer.
- * The budget is wall-clock time from the first read (each read is itself bounded by lib/cf.mjs's
- * timeout and retries), not the sum of the sleeps.
+ * Calls `attempt(n)` until `ready(result)`, with backoff from 250 ms, doubling, until `deadline`
+ * (epoch ms; by default the budget above from the first call); returns the last result. The budget
+ * is wall-clock time (each attempt is itself bounded: lib/cf.mjs's timeout and retries, or one
+ * wrangler run), not the sum of the sleeps. `onWait(result, ms, n)` is called before each sleep, to
+ * log it. An attempt that throws ends it: only what `ready` turns down is tried again.
  */
-export async function readFresh(api, worker, id, ready = (info) => Boolean(info)) {
-  const budget = freshBudget()
-  const deadline = Date.now() + budget
+export async function untilFresh(attempt, ready, { deadline = Date.now() + freshBudget(), onWait = () => {} } = {}) {
   let delay = 250
-  for (;;) {
-    const info = await api.versionInfo(worker, id)
+  for (let n = 1; ; n++) {
+    const result = await attempt(n)
     const left = deadline - Date.now()
-    if (ready(info) || left <= 0) return info
-    await sleep(Math.min(delay, left))
+    if (ready(result) || left <= 0) return result
+    const wait = Math.min(delay, left)
+    onWait(result, wait, n)
+    await sleep(wait)
     delay *= 2
   }
+}
+
+/**
+ * Reads `id` of `worker` until `ready(info)`, retrying within the budget; returns the last answer.
+ * `opts` as untilFresh's: a deadline shared with what follows the read (release.mjs promoteVersion).
+ */
+export function readFresh(api, worker, id, ready = (info) => Boolean(info), opts) {
+  return untilFresh(() => api.versionInfo(worker, id), ready, opts)
 }
 
 /** Replaces every occurrence of `value` in `text`. */

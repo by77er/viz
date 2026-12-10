@@ -7,6 +7,8 @@
 //   (VIZ_FLOORS);
 // - format versions (review of D60, m-13): store.anomaly-state version 2 written by a release, and
 //   a rollback below the release that reads it.
+// - phase 2 on a version Cloudflare does not find yet (100146, measured on Cloudflare 2026-12-10):
+//   read until it shows, deployed again on 100146 only, within the freshness budget.
 //
 // Each release is built here as configure.mjs would build it (its vars written out literally, so
 // this file runs against the release tool from before these checks too, and pins the vars' shape).
@@ -15,7 +17,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
-import { GENERATED_DIR, REPO_ROOT } from '../lib/common.mjs'
+import { GENERATED_DIR, REPO_ROOT, readJsonc } from '../lib/common.mjs'
 import { deploy, planOnly, rollback } from '../release.mjs'
 import { WITHOUT_APP, callsLike, captured, cmd, installFakeAccount, serving } from './fake-account.mjs'
 
@@ -281,4 +283,99 @@ test('a failed promotion after a Worker the release is forward-only for was prom
   assert.match(log, /forward-only for what was promoted .*store\.anomaly-state.*nothing is rolled back/)
   assert.deepEqual(restores(readState()), [], 'nothing restored')
   assert.equal(servingRelease(RULER), 'c', 'the ruler keeps the release that wrote version 2')
+})
+
+// ───────────────────────── phase 2: a version Cloudflare does not find yet (measured on Cloudflare, 2026-12-10) ─────────────────────────
+// The production deploy of 5538e83: viz-ingest's upload reported its version id, and 24 s later
+// `versions deploy` of it failed with 100146 ("The requested Worker version could not be found");
+// viz-publisher, promoted before it, was rolled back. Promotion now reads the version until the API
+// shows it and deploys it again on 100146 only, within the freshness budget (release.mjs deployFresh).
+
+/** The promotions of `name` (`versions deploy … --config`; a rollback's go by `--name`). */
+const promotionsOf = (name) => callsLike(readState(), 'versions deploy').filter((c) => c.argv.includes('--config') && readJsonc(c.argv[c.argv.indexOf('--config') + 1]).name === name)
+const NOT_FOUND = { code: 100146 }
+
+async function withBudget(ms, fn) {
+  const saved = process.env.VIZ_FRESH_READ_MS
+  process.env.VIZ_FRESH_READ_MS = String(ms)
+  try {
+    return await fn()
+  } finally {
+    if (saved === undefined) delete process.env.VIZ_FRESH_READ_MS
+    else process.env.VIZ_FRESH_READ_MS = saved
+  }
+}
+
+for (const misses of [1, 2]) {
+  test(`promotion: viz-ingest's version answered 100146 on its first ${misses} versions deploy, then deployed: the release goes on, nothing is rolled back`, async () => {
+    await shipped('a')
+    release('b')
+    writeState({ ...readState(), deployErrors: { [INGEST]: Array.from({ length: misses }, () => NOT_FOUND) } })
+    const { result, error, log } = await captured(() => deploy({ stage: STAGE }))
+    assert.equal(error, undefined, `${error?.stack}\n${log}`)
+    assert.equal(result.exit, 0, log)
+    assert.equal(promotionsOf(INGEST).length, misses + 1, 'deployed again once per 100146')
+    for (let n = 1; n <= misses; n++) assert.match(log, new RegExp(`${INGEST}: versions deploy of \\S+ failed with Cloudflare 100146 \\(version not found yet, attempt ${n}\\); deploying again in \\d+ ms`))
+    assert.deepEqual(restores(readState()), [], 'nothing restored')
+    for (const w of [PUB, INGEST, QUERY, RULER]) assert.equal(servingRelease(w), 'b', w)
+  })
+}
+
+test('promotion: 100146 that persists past the budget fails the release and rolls back what was promoted, as on 2026-12-10', { timeout: 30_000 }, async () => {
+  await shipped('a')
+  release('b')
+  writeState({ ...readState(), deployErrors: { [INGEST]: Array.from({ length: 50 }, () => NOT_FOUND) } })
+  const { error, log } = await withBudget(1500, () => captured(() => deploy({ stage: STAGE })))
+  assert.ok(error, 'the deploy fails')
+  assert.match(error.message, /Cloudflare still answered 100146 \(version \S+ not found\) after 1500 ms/)
+  assert.match(log, new RegExp(`promotion failed at ${INGEST}: wrangler versions deploy exited 1: Cloudflare still answered 100146`))
+  assert.match(log, new RegExp(`rolling back what was promoted \\(${PUB}\\) to the previous release`))
+  // Within 1.5 s from 250 ms, doubling: at most four attempts (ten seconds would allow seven).
+  const attempts = promotionsOf(INGEST).length
+  assert.ok(attempts >= 2 && attempts <= 4, `${attempts} attempts within a 1500 ms budget`)
+  assert.deepEqual(restores(readState()).map((c) => c.argv[c.argv.indexOf('--name') + 1]), [PUB], 'the publisher put back, nothing else')
+  for (const w of [PUB, INGEST, QUERY, RULER]) assert.equal(servingRelease(w), 'a', w)
+  assert.equal(promotionsOf(QUERY).length, 0, 'nothing after viz-ingest promoted')
+})
+
+test('promotion: a 100146 whose deploy took effect (the version serves at 100%) is success; it is not deployed again', async () => {
+  await shipped('a')
+  release('b')
+  writeState({ ...readState(), deployErrors: { [INGEST]: [{ ...NOT_FOUND, applied: true }] } })
+  const { result, error, log } = await captured(() => deploy({ stage: STAGE }))
+  assert.equal(error, undefined, `${error?.stack}\n${log}`)
+  assert.equal(result.exit, 0, log)
+  assert.equal(promotionsOf(INGEST).length, 1, 'one versions deploy of viz-ingest')
+  assert.match(log, new RegExp(`${INGEST}: versions deploy of \\S+ answered 100146 \\(not found\\), but it serves at 100%: the attempt took effect; not deployed again`))
+  assert.doesNotMatch(log, /deploying again/)
+  for (const w of [PUB, INGEST, QUERY, RULER]) assert.equal(servingRelease(w), 'b', w)
+})
+
+test('promotion: any other Cloudflare error is not retried; what was promoted is rolled back', async () => {
+  await shipped('a')
+  release('b')
+  writeState({ ...readState(), deployErrors: { [INGEST]: [{ code: 10000 }, { code: 10000 }] } })
+  const { error, log } = await captured(() => deploy({ stage: STAGE }))
+  assert.ok(error, 'the deploy fails')
+  assert.equal(promotionsOf(INGEST).length, 1, 'one attempt, no retry')
+  assert.doesNotMatch(log, /deploying again|100146/)
+  assert.match(log, new RegExp(`promotion failed at ${INGEST}: wrangler versions deploy exited 1`))
+  assert.deepEqual(restores(readState()).map((c) => c.argv[c.argv.indexOf('--name') + 1]), [PUB])
+  for (const w of [PUB, INGEST]) assert.equal(servingRelease(w), 'a', w)
+})
+
+test('promotion: a version the API does not show yet is read until it does, then deployed once (wrangler would answer 100146 meanwhile)', async () => {
+  await shipped('a')
+  release('b')
+  // Every version made from here answers 404 (and wrangler's versions deploy 100146) to its first two reads.
+  writeState({ ...readState(), readLag: 2 })
+  const { result, error, log } = await captured(() => deploy({ stage: STAGE }))
+  assert.equal(error, undefined, `${error?.stack}\n${log}`)
+  assert.equal(result.exit, 0, log)
+  for (const w of [PUB, INGEST, QUERY, RULER]) {
+    assert.equal(promotionsOf(w).length, 1, `${w}: deployed once, after it showed`)
+    assert.equal(servingRelease(w), 'b', w)
+  }
+  assert.match(log, new RegExp(`${INGEST}: version \\S+ not readable yet \\(read 1; Cloudflare read-after-write\\); reading again in \\d+ ms`))
+  assert.doesNotMatch(log, /100146/)
 })

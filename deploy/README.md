@@ -314,6 +314,29 @@ version and every Durable Object moves to it, even when a Worker's code did not 
 keeps "which release is serving" a single answer (also shown by `/healthz`), and it means the
 cutover the trial measures happens on every deploy.
 
+### Phase 2: a version not found yet
+
+**Measured on Cloudflare, 2026-12-10** (the production deploy of `5538e83`, its job log): `wrangler
+versions upload` of viz-ingest reported version `1a65edb8-…` (created 05:04:34.09Z). At 05:04:58Z
+`wrangler versions deploy` of it listed the version under "Fetching versions", then failed on GET
+`/workers/scripts/viz-ingest/versions/1a65edb8-…` with "The requested Worker version could not be
+found" `[code: 100146]`, about 24.7 s after the version was created: the version list showed it and
+a read of it by id did not (read-after-write, as S9 saw for 2 of 16 reads; "Worker secrets the deploy
+generates"). The release then rolled back the one Worker it had promoted (viz-publisher) and
+production stayed on the previous release (`3baaeee`), as "When a deploy fails" says for phase 2.
+
+Since then, phase 2 deploys a version this run made (an upload, or the keyed version of a generated
+secret) through `deployFresh` in `release.mjs`, within one freshness budget (`freshBudget()`,
+`VIZ_FRESH_READ_MS`, 10 s by default; the same helper the secret steps use): it reads the version
+until the API shows it, then runs `versions deploy`; on 100146 (and on no other error) it reads the
+deployment, takes the version already at 100% as done (the failed attempt took effect; nothing is
+deployed again), and otherwise deploys again with backoff from 250 ms, doubling, each retry logged,
+until the budget is spent. A 100146 past the budget fails the release as before, and what was
+promoted is put back. A rollback (`versions deploy --name` of a recorded version) is not retried.
+**Not known**: how long such a version stays unreadable. One incident is all there is, and the read
+still failed 24.7 s after the upload, longer than the default budget; whether 10 s more is enough is
+not measured. If it recurs, raise `VIZ_FRESH_READ_MS` for the deploy job and record what the log shows.
+
 ## Worker secrets the deploy generates
 
 One today: **`OAUTH_CLIENT_KEY` on viz-control**, the HMAC-SHA-256 key that signs the OAuth client
@@ -1307,6 +1330,7 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Phase 1, generated secret: refused (exit 3: set now but missing from the upload after the 10 s re-read, the newest version is not this run's upload, or the key went on another run's upload) or the put failed (exit 1, also when the new version did not show within 10 s) | the previous release, untouched | read the reason; another run: let it finish, then deploy again. "Set but missing" is not lifted by a rollback or a new deploy: only by rotating, which invalidates every registered client ("Known risks"); never rotate to make it pass unless that is accepted ("Worker secrets the deploy generates") |
 | Phase 2, a new (or migrating) viz-control's key could not be put, or one of the three key refusals above on it (exit 1, not 3: logged "REFUSED in phase 2, after promotion began") | the Workers before it promoted; viz-control serving its `wrangler deploy` version without the key (`/oauth/register` 503); nothing after it promoted; with a migration applied, nothing rolled back | deploy again: the next release puts the key on its upload, or inherits it from the newest version |
 | Phase 2, before any migration was applied | Workers promoted so far are put back automatically, except one the release is forward-only for (then nothing is put back) and a viz-control whose key the release created or rotated (it stays) | read the wrangler error in the log |
+| Phase 2, Cloudflare still answered 100146 ("version could not be found") for a version this run made, after the freshness budget ("Phase 2: a version not found yet") | as for phase 2 before a migration: what was promoted is put back | deploy again; if it recurs, raise `VIZ_FRESH_READ_MS` |
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
 | Smoke test, no migration | the previous release, restored automatically | the job fails; read the smoke output |
 | Smoke test, with migration | the new release | fix forward |
@@ -3051,6 +3075,11 @@ production").
   from a declaration a test holds to a few signatures.
 
 ## Known risks
+
+- **A version Cloudflare does not find for longer than the freshness budget fails the release**
+  ("Phase 2: a version not found yet"). The one incident (2026-12-10) still failed 24.7 s after the
+  upload, longer than the default 10 s; how long such a version stays unreadable is not measured. The
+  failure is safe (what was promoted is put back), not silent; `VIZ_FRESH_READ_MS` raises the budget.
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key
