@@ -12,7 +12,7 @@ implementation fetch that implementation at run time and do not store it (`engin
 | A copy of the row above for the app's mock API (development only; not in the served build) | `app/mock/render.ts` | via `ruler/src/template.ts` | Apache-2.0 | As above, cited in the file header |
 | NAB scorer, line-by-line port to TypeScript | `anomaly/bench/nab.ts` | numenta/NAB | MIT | Copyright and permission notice: `anomaly/bench/LICENSE-NAB.txt`, cited in the file header |
 | NAB data (fetched by `fetch-nab.sh`, git-ignored) | `anomaly/bench/data/` (not committed) | numenta/NAB | MIT | Not redistributed |
-| Fonts: JetBrains Mono, Schibsted Grotesk (variable WOFF2) | `design-system/project/fonts/` | JetBrains; Schibsted | SIL OFL 1.1 | Licence accompanies the fonts: `OFL-*.txt` there; fonts are not sold on their own and keep their names |
+| Fonts: JetBrains Mono, Schibsted Grotesk (variable WOFF2) | `design-system/project/fonts/`; also served by viz-gateway at `/docs/assets/fonts/` (in `docs/site.json`, D98) | JetBrains; Schibsted | SIL OFL 1.1 | Licence accompanies the fonts: `OFL-*.txt` there, and served beside them at `/docs/assets/fonts/OFL-*.txt`; fonts are not sold on their own and keep their names |
 
 The TraceQL and LogQL engines (`engine/traceql/`, `engine/logql/`) are clean-room work:
 written from the public language documentation and checked against Grafana Tempo and Loki

@@ -25,7 +25,7 @@ const { DEPLOY_DIR, REPO_ROOT } = await import('../lib/common.mjs')
 const { WRANGLER } = await import('../lib/wrangler.mjs')
 const { APP_FIXTURE, appBuilt } = await import('./fake-account.mjs')
 const { GENERATED_DIR } = await import('../lib/common.mjs')
-const { checkApp, manifestApp, smoke } = await import('../smoke.mjs')
+const { checkApp, checkDocs, manifestApp, smoke } = await import('../smoke.mjs')
 
 const SERVE = readServe(join(REPO_ROOT, 'app', 'serve.json'))
 const PORT = Number(process.env.VIZ_APP_SERVE_PORT || 18960)
@@ -86,6 +86,13 @@ after(async () => {
 
 const isJson404 = (r) => r.status === 404 && r.headers['content-type'] === 'application/json; charset=utf-8' && r.headers['cache-control'] === 'no-store' && r.headers['x-viz-route'] === 'gateway' && JSON.parse(r.body.toString()).errorType === 'not_found'
 const lower = (h) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]))
+
+test('smoke.mjs step 5 (D98) against this gateway: the docs, their Markdown, / as Markdown, llms.txt and openapi.json pass; /mcp has no backend here', async () => {
+  const docs = await checkDocs(`http://127.0.0.1:${PORT}`)
+  // No backend is bound, so /mcp is the gateway's own 502; everything else is the gateway's, and passes.
+  assert.deepEqual(docs.problems, ['POST /mcp without a credential: 502, not 401'])
+  assert.equal(docs.checked, 6)
+})
 
 test('the staged directory holds the build\'s files and _headers, and never index.html', () => {
   const names = (dir, rel = '') => readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? names(dir, `${rel}${e.name}/`) : [`/${rel}${e.name}`]))
@@ -302,21 +309,21 @@ test('smoke.mjs: a release that serves the web app is checked for it after /heal
   })
   try {
     const url = (s) => `http://127.0.0.1:${s.address().port}`
-    const ok = await quiet(() => smoke({ stage: 'servetest', url: url(good), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0 }))
+    const ok = await quiet(() => smoke({ stage: 'servetest', url: url(good), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false }))
     assert.equal(ok.r.ok, true, ok.log)
     assert.equal(ok.r.web.ok, true)
     assert.match(ok.log, /the web app \(build [0-9a-f]{12}\) is served as app\/serve\.json says/)
-    const failed = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0 }))
+    const failed = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false }))
     assert.equal(failed.r.ok, false, failed.log)
     assert.match(failed.log, /FAILED at the web app .*\n {2}- GET \/: Content-Security-Policy is null/)
     assert.match(failed.log, /viz-gateway alone can go back: release\.mjs rollback --record <previous\.json> --only viz-gateway/)
     assert.match(failed.log, /the web app FAILED; the data path was not checked \(no SMOKE_KEY\)/)
     // After a rollback (--no-app), and for a manifest without a build, the app is not asked.
-    const skipped = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkWebApp: false }))
+    const skipped = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkWebApp: false, checkTheDocs: false }))
     assert.deepEqual([skipped.r.ok, skipped.r.web], [true, 'skipped'])
     for (const [app, why] of [[{ withoutApp: true }, /was configured --without-app/], [{ notBuilt: true, why: 'x' }, /holds no app build \(x\)/], [undefined, /no Worker of this manifest serves the web app/]]) {
       manifest(app)
-      const none = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0 }))
+      const none = await quiet(() => smoke({ stage: 'servetest', url: url(bad), expectRelease: 'serve-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false }))
       assert.equal(none.r.ok, true)
       assert.match(none.log, why)
     }

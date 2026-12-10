@@ -97,7 +97,8 @@ const MUTANTS = [
   ['build: a file serve.json does not cover is staged anyway', L, "    if (!isAsset && !serve.files.includes(path)) throw new Error(", '    if (false) throw new Error('],
   ['build: a file with no content type is staged anyway', L, "    if (!serve.contentTypes[extname(rel)]) throw new Error(", '    if (false) throw new Error('],
   ['build: a link is followed and its target staged', L, "    if (!st.isFile()) throw new Error(`${dist}/${rel}: not a regular file", "    if (false) throw new Error(`${dist}/${rel}: not a regular file"],
-  ['build: a document that asks for a file the build does not hold is accepted (two builds mixed)', L, "  for (const r of refs) if (!files.some((f) => f.path === r)) throw new Error(", '  for (const r of refs) if (false) throw new Error('],
+  ['build: a document that asks for a file the build does not hold is accepted (two builds mixed)', L, "  for (const r of refs) if (!files.some((f) => f.path === r) && !(serve.links ?? []).includes(r)) throw new Error(", '  for (const r of refs) if (false) throw new Error('],
+  ['build: a document may ask for any path, listed under "links" or not (D98)', L, " && !(serve.links ?? []).includes(r)) throw new Error(", ' && false) throw new Error('],
   ['build: a document with an inline script is accepted', L, "  if (/<script(?![^>]*\\bsrc=)[^>]*>/.test(document)) throw new Error(", '  if (false) throw new Error('],
   // ── files of earlier builds ──
   ['kept: a fetched file is kept without comparing its bytes with the recorded hash', L, "      if (sha256(body) !== f.sha256) throw new Error('its bytes are not the ones recorded')\n", ''],
@@ -116,7 +117,7 @@ const MUTANTS = [
   ['rollback: going back to a version without the app is not said', 'release.mjs', "    if (a.build === null && a.was !== null) log(", '    if (false) log('],
   ['rollback: going back to another build is not said', 'release.mjs', "    else if (a.build !== a.was) log(", '    else if (false) log('],
   ['smoke: the web app is not checked after a deploy', 'smoke.mjs', "  const { app, why } = checkWebApp ? manifestApp(loadManifest(stage)) : { app: null, why: 'not asked (--no-app)' }", "  const { app, why } = { app: null, why: 'not asked (--no-app)' }"],
-  ['smoke: a failed app check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && dataOk, health: h, hosts, web, data }', '  return { ok: hostsOk && dataOk, health: h, hosts, web, data }'],
+  ['smoke: a failed app check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data }', '  return { ok: hostsOk && docsOk && dataOk, health: h, hosts, web, docs, data }'],
   ['smoke: document headers are not compared', 'smoke.mjs', "      expectHeaders(`GET ${path}`, r, serve.headers.document)\n", ''],
   ['smoke: asset headers and content types are not compared', 'smoke.mjs', "      expectHeaders(`GET ${path}`, r, { ...(isAsset ? serve.headers.asset : serve.headers.file), 'Content-Type': serve.contentTypes[extname(path)] })\n", ''],
   ['smoke: the document\'s bytes are not compared with the release\'s', 'smoke.mjs', "      if (createHash('sha256').update(r.body).digest('hex') !== app.document.sha256) problems.push(", '      if (false) problems.push('],
@@ -196,7 +197,8 @@ const MUTANTS = [
   ['m-2: a linked install is stamped as installed from the lockfiles', L, "    return { dist, dir: out, install: skipInstall ? 'linked' : 'ci' }", "    return { dist, dir: out, install: 'ci' }", ['test/app.test.mjs']],
   ['m-3: the entity tag covers the document\'s bytes only', L, "`\"${sha256(`${documentSha256}\\0${JSON.stringify(Object.entries(serve.headers.document))}`).slice(0, 32)}\"`", "`\"${sha256(`${documentSha256}\\0`).slice(0, 32)}\"`", ['test/app.test.mjs']],
   ['m-3: the build hash covers the bytes only, not the rules', L, ".update(`rules\\0${serve.rules}\\n`)", '', ['test/app.test.mjs']],
-  ['m-3: the rules\' hash leaves out the headers', L, "headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes) }))", "contentTypes: Object.entries(contentTypes) }))", ['test/app.test.mjs']],
+  ['m-3: the rules\' hash leaves out the headers', L, "headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes), ...(links", "contentTypes: Object.entries(contentTypes), ...(links", ['test/app.test.mjs']],
+  ['m-3: the rules\' hash leaves out the links (D98)', L, "contentTypes: Object.entries(contentTypes), ...(links.length ? { links } : {}) }))", "contentTypes: Object.entries(contentTypes) }))", ['test/app.test.mjs']],
   ['m-4: an asset prefix inside the API\'s roots is accepted', L, '  if (underApiRoot(assetsPrefix)) fail(', '  if (false) fail(', ['test/app.test.mjs']],
   ['m-4: a file inside the API\'s roots is accepted', L, '  for (const p of files) if (underApiRoot(p)) fail(', '  for (const p of files) if (false) fail(', ['test/app.test.mjs']],
   ['m-4: a document inside the API\'s roots is accepted', L, '  for (const p of documents) if (underApiRoot(p)) fail(', '  for (const p of documents) if (false) fail(', ['test/app.test.mjs']],
@@ -215,7 +217,7 @@ const MUTANTS = [
   ['m-7: a manifest without file hashes passes as compared', 'smoke.mjs', "    if (app.fileHashes === undefined) problems.push(", '    if (false) problems.push(', ['test/app-http.test.mjs']],
   ['m-7: the manifest carries no file hashes', L, "  fileHashes: Object.fromEntries(stamp.build.files.map((f) => [f.path, f.sha256])),\n", '', ['test/app-http.test.mjs', 'test/app-serve.test.mjs']],
   ['m-8: a failed app check hides the data check', 'smoke.mjs', "  if (!key) log('smoke: SMOKE_KEY not set; the write-and-read check was skipped')\n  else {", "  if (!key) log('smoke: SMOKE_KEY not set; the write-and-read check was skipped')\n  else if (webOk) {", ['test/app-http.test.mjs']],
-  ['m-8: a failed data check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && dataOk, health: h, hosts, web, data }', '  return { ok: hostsOk && webOk, health: h, hosts, web, data }', ['test/app-http.test.mjs']],
+  ['m-8: a failed data check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data }', '  return { ok: hostsOk && webOk && docsOk, health: h, hosts, web, docs, data }', ['test/app-http.test.mjs']],
   ['m-8: the hint does not say what a gateway-only rollback costs', 'smoke.mjs', "    log('  What that costs: ", "    void ('  What that costs: ", ['test/app-http.test.mjs']],
   ['m-8: the result does not say whether the data path works', 'smoke.mjs', "    log(`smoke: the web app FAILED; the data path ", "    void (`smoke: the web app FAILED; the data path ", ['test/app-http.test.mjs']],
   // ── m-9: the mutants the review found alive ──
@@ -231,6 +233,16 @@ const MUTANTS = [
   ['m-9: a link among the sources is listed (walk)', L, '    else if (e.isFile()) out.push(p)', '    else out.push(p)', ['test/app.test.mjs']],
   ['m-9: git is asked with the inherited GIT_ environment', L, "  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k]\n  const r = spawnSync('git'", "  const r = spawnSync('git'", ['test/app.test.mjs']],
   ['m-9: the smoke test follows redirects', 'smoke.mjs', "{ redirect: 'manual', ...init,", '{ ...init,', ['test/app-http.test.mjs']],
+  // ── step 5 of the smoke test: the public docs (D98) ──
+  ['docs S1: checkDocs does not ask for Vary: Accept on /', 'smoke.mjs', " && !/\\bAccept\\b/i.test(root.headers.get('vary') ?? '')) problems.push", ' && false) problems.push', ['test/smoke.test.mjs']],
+  ['docs S2: checkDocs takes a challenge without a scope', 'smoke.mjs', " || !/scope=\"[^\"]+\"/.test(challenge)) problems.push", ') problems.push', ['test/smoke.test.mjs']],
+  ['docs S3: checkDocs takes the MCP address anywhere in llms.txt', 'smoke.mjs', "llms.text.split('\\n## ')[0]", 'llms.text', ['test/smoke.test.mjs']],
+  ['docs S4: a failed docs check does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data }', '  return { ok: hostsOk && webOk && dataOk, health: h, hosts, web, docs, data }', ['test/smoke.test.mjs']],
+  ['docs S5: the workflow\'s rollback smoke checks docs a restored release may not have', W, 'node deploy/smoke.mjs --no-hosts --no-docs', 'node deploy/smoke.mjs --no-hosts', ['test/workflow.test.mjs']],
+  ['docs S6: deploy.sh\'s rollback smoke checks docs a restored release may not have', 'deploy.sh', '--no-hosts --no-app --no-docs --health-timeout', '--no-hosts --no-app --health-timeout', ['test/workflow.test.mjs']],
+  ['docs S7: checkDocs follows redirects (a moved page passes)', 'smoke.mjs', "{ ...init, redirect: 'manual', headers", '{ ...init, headers', ['test/smoke.test.mjs']],
+  ['docs S8: checkDocs takes a /mcp that is not 401', 'smoke.mjs', "    if (want('POST /mcp without a credential', mcp, 401)) {", "    if (mcp.status === 401) {", ['test/smoke.test.mjs']],
+  ['docs S9: --no-docs is ignored', 'smoke.mjs', "checkTheDocs: !args['no-docs']", 'checkTheDocs: true', ['test/smoke.test.mjs']],
   ['m-9: the smoke test does not ask a document path with a trailing slash', 'smoke.mjs', "      [`${serve.documents.find((d) => d !== '/') ?? '/viz-smoke'}/`, 'a document path with a trailing slash'],\n", '', ['test/app-http.test.mjs']],
   ['m-9: the smoke test does not POST to a document', 'smoke.mjs', "    if (!isJson404(post)) problems.push(`POST ${serve.documents[0]}", "    if (false) problems.push(`POST ${serve.documents[0]}", ['test/app-http.test.mjs']],
   // ── m-10 and the nits ──
@@ -241,12 +253,12 @@ const MUTANTS = [
   ['n-3: a reference that is not double-quoted passes unread', L, '  if (loose) throw new Error(', '  if (false) throw new Error(', ['test/app.test.mjs']],
   ['n-4: a kept path that needs a directory where the build has a file fails the build', L, '  const stageable = kept.filter((k) => !clash(k))', '  const stageable = kept', ['test/app.test.mjs']],
   // ── the Worker's part, as the local workerd run must catch it by itself ──
-  ['gateway (workerd run): a missing asset is answered with the document', 'gateway/src/index.ts', '  if (route === null) return appDocument(req, env, path) ?? notFound()', "  if (route === null) return appDocument(req, env, path) ?? (appOf(env) && req.method === 'GET' ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound())"],
+  ['gateway (workerd run): a missing asset is answered with the document', 'gateway/src/index.ts', '    if (doc === null) return notFound()', "    if (doc === null) return appOf(env) && req.method === 'GET' ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound()"],
   ['gateway (workerd run): the document is served without its policy', 'gateway/src/index.ts', "  headers.set('ETag', app.etag)\n", "  headers.set('ETag', app.etag)\n  headers.delete('Content-Security-Policy')\n"],
   ['gateway (workerd run): POST is served the document', 'gateway/src/index.ts', "  if (req.method !== 'GET' && req.method !== 'HEAD') return null\n", ''],
   // ── D75 with D74: the app on the alias host, the host checks, the two release gates ──
   ['D75×D74 smoke: the app is not passed to the host checks (the alias is not asked for it)', 'smoke.mjs', 'healthTimeoutMs, fetch, 3000, { app })', 'healthTimeoutMs, fetch, 3000, {})', ['test/smoke.test.mjs']],
-  ['D75×D74 smoke: a host failure does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && dataOk, health: h, hosts, web, data }', '  return { ok: webOk && dataOk, health: h, hosts, web, data }', ['test/smoke.test.mjs']],
+  ['D75×D74 smoke: a host failure does not fail the smoke test', 'smoke.mjs', '  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data }', '  return { ok: webOk && docsOk && dataOk, health: h, hosts, web, docs, data }', ['test/smoke.test.mjs']],
   ['D75×D74 smoke: a host failure stops the checks after it (m-8)', 'smoke.mjs', "  const hostsOk = hosts === 'skipped' || hosts.ok\n", "  const hostsOk = hosts === 'skipped' || hosts.ok\n  if (!hostsOk) return { ok: false, health: h, hosts, web: 'skipped', data: 'skipped' }\n", ['test/smoke.test.mjs']],
   ['D75×D74 smoke: the alias is not asked for the documents', 'smoke.mjs', '    if (app) {\n      const paths', '    if (false) {\n      const paths', ['test/smoke.test.mjs']],
   ['D75×D74 smoke: a missing asset is not asked of the alias', 'smoke.mjs', 'const paths = [...app.serve.documents, `${app.serve.assetsPrefix}viz-smoke-missing-00000000.js`]', 'const paths = [...app.serve.documents]', ['test/smoke.test.mjs']],
@@ -308,7 +320,7 @@ for (const [name, file, from, to, tests] of chosen) {
     console.log(`NOT APPLIED  ${name} (pattern not found exactly once in ${file})`)
     continue
   }
-  writeFileSync(path, original.replace(from, to))
+  writeFileSync(path, original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
   let r
   try {
     r = run(tests)

@@ -17,12 +17,13 @@ changes no component: everything it needs from one is under "Needed changes".
 | `lib/schemas.mjs` | Reads every Durable Object class's `SchemaSpec` from the component sources (esbuild, no Worker run) for the manifest, the `VIZ_SCHEMAS` var of each version, and the rollback check |
 | `app.mjs`, `lib/app.mjs` | The web app (D74, "The web app"): reads `app/serve.json` (the specification of how the build is served; anything in it this code does not know, or that lies in the API's part of the path space, is refused). `app.mjs handover` builds the app in an export of its sources outside the checkout, where no credential is, and writes the build with a description (`dist/`, `build.json`); `app.mjs build --from` takes that as data, verifies it against the checkout, stages what wrangler uploads (the build's files and a generated `_headers`, never `index.html`), writes the stamp `generated/<target>/app.json`, keeps the earlier builds' files a page already open may ask for, and says why a build may not be released ("Who can read the Cloudflare token") |
 | `deploy.sh` | The whole deploy: WASM, `npm ci` (no install scripts, no credentials in their environment), the web app's build taken over or made without credentials, resources, configure, release, smoke test, automatic rollback. `--install-only`: the installs alone, for a step without secrets |
-| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Writes `generated/<target>/smoke.json` |
+| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
 | `gateway/src/api-roots.json` | The API's part of the path space (`/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`): the gateway routes nothing outside it and serves no document inside it, and `lib/app.mjs` reads the same file to refuse a `serve.json` that puts a file there |
 | `records/app-stage-evidence.json`, `scripts/app-stage-evidence.mjs` | The record that a stage went before the first production release with the web app, and the script that writes a stage's entry from what its deploy left in `generated/` ("A stage before production"). The file does not exist until a stage has been deployed |
 | `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
 | `load.mjs` | Steady write and read load with a cutover report (used by the trial) |
 | `gateway/` | `viz-gateway`, the Worker on `viz.bitcru.sh` and `vis.bitcru.sh` (D75), and its tests |
+| `gateway/src/site.ts`, `gateway/test/site.test.ts` | The public docs and discovery files (D98): `docs/site.json` served by path with its headers, the Markdown answer to `Accept: text/markdown`, the origin of a stage; held to `contracts/site.json` (see "The public docs") |
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
 | `trial/` | Trial 2: `sink/index.ts`, a webhook receiver Worker for a stage, and `trial2.mjs`, which drives a stage end to end (monitors, alerting, MCP) and reports. Trial 3: `probe/index.ts`, a stand-in for the ruler's `SINK` binding |
 | `ci/matrix.mjs` | Which components CI checks in this checkout |
@@ -899,6 +900,63 @@ kept; (9) raw paths with dot segments and encoded separators against the deploye
 headers of a 304 from Cloudflare for an asset and for the document through the edge's
 compression (the tag may come back weak, `W/"…"`, which the Worker accepts).
 
+## The public docs (D98)
+
+viz-gateway serves the documentation and the files agents use to find the MCP server, with no key: `/docs` and its pages,
+each as Markdown at its path plus `.md`, `/index.md`, `/llms.txt`, `/robots.txt`, `/sitemap.xml`, `/openapi.json`,
+`/docs/mcp/tools.json`, `/mcp/server-card` and `/.well-known/api-catalog`. What is in them, and how they are generated and
+checked, is `docs/README.md`.
+
+- **Where they come from.** `docs/build.mjs` writes `docs/site.json`, committed; the gateway imports it (`gateway/src/site.ts`),
+  so the docs ship with the gateway's version and come back with its rollback. Nothing is uploaded apart from the Worker and
+  nothing new is created on the account. The bundle grows by about 1 MB (250 KB gzipped).
+- **Which paths.** `contracts/site.json` lists the site's prefixes and exact paths, and the path answered by negotiation (`/`
+  to `/index.md`). The gateway answers a site path only when `routeOf` routes it nowhere: an API route always wins, and
+  `gateway/test/site.test.ts` fails if a site path becomes routed. `app/serve.json` may not name a document, a file or an
+  assets prefix there (`lib/app.mjs`, as for the API's roots); its `"links"` lists the site and API paths the app's document
+  may point at (`<link>` elements, the `<noscript>`), and `readBuild` refuses any other reference that is not a file of the build.
+- **Headers.** Per kind, in `site.ts`: pages with their own CSP (`script-src 'self'`, no inline anything,
+  `frame-ancestors 'none'`), `no-referrer`, `X-Frame-Options: DENY`, five minutes of cache; every other file with
+  `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox` and `X-Frame-Options: DENY` (a browser renders
+  the sitemap's XML as a document); machine files (Markdown, `llms.txt`, OpenAPI, `tools.json`, the server card, the API
+  catalog) with `Access-Control-Allow-Origin: *`; hashed assets immutable. Strong ETags and 304; GET and HEAD only (405), and
+  `OPTIONS` on a machine file is a CORS preflight answered 204 with `Access-Control-Allow-Methods: GET, HEAD` and
+  `-Headers: Content-Type, If-None-Match, Accept` (the server card's spec tells clients to revalidate with `If-None-Match`,
+  which is not safelisted). A trailing slash is a 308. `Link` headers on every page, every Markdown twin and the app's
+  document (`app/serve.json`, `headers.document`).
+- **Negotiation.** `/` and `/docs/*` answer `Accept: text/markdown` (when it is preferred over `text/html` by q-value) with the
+  Markdown twin and `Vary: Accept`; `/` keeps serving the app's document to browsers, with `Vary: Accept` too. An answer chosen
+  by `Accept` is `Cache-Control: private, max-age=300`; the `.md` paths, which do not vary, are public.
+- **No shared cache in front (a constraint, D98 security review S6).** Correct answers depend on `Vary: Accept` being honoured,
+  and Cloudflare's cache is said to ignore `Vary` values other than `Accept-Encoding` (training knowledge, not verified). Today
+  nothing stores the gateway's answers: a Worker's own responses on a custom domain are not cached by the zone. A "cache
+  everything" Cache Rule for the zone, or a CDN placed in front, would serve the Markdown to browsers or the HTML to agents.
+  Do not add one for the gateway's hostnames; `private` on the negotiated answers is the defence if someone does.
+- **A missing page.** Under `/docs/`, a GET or HEAD for a path that is not a page, from a client that prefers `text/html`, gets
+  404 with a generated page (the contents, "No page at this address", the asked path escaped, and the nearest page if one is
+  close), `no-store`, `Vary: Accept`. Every other client, and every other path, gets the gateway's JSON 404 as before.
+- **The origin.** The bodies name `https://viz.bitcru.sh`; a gateway whose `PUBLIC_URL` differs (a stage) replaces it in every
+  text body and recomputes the ETag, so a stage's `llms.txt` names the stage's own `/mcp`. Such a gateway is not the canonical
+  site: its robots.txt is `User-agent: *` / `Disallow: /`, every site answer carries `X-Robots-Tag: noindex`, and
+  `rel="canonical"` and the twin's canonical `Link` still name `https://viz.bitcru.sh`. On `vis.bitcru.sh` the site's paths are
+  a 308 to viz, as the app's documents are (D75).
+- **The smoke test** checks them after every deploy (step 5 of `smoke.mjs`); `--no-docs` skips them after a rollback, which may
+  restore a release from before D98 (the workflow's rollback and `deploy.sh`'s automatic rollback both pass it).
+- **robots.txt on production carries a block the zone prepends.** Measured on Cloudflare (production, 2026-12-10, before this
+  change was deployed): `GET https://viz.bitcru.sh/robots.txt` answered 1,248 bytes of Cloudflare's "content signals" comment
+  preamble and nothing of ours (`x-viz-route: gateway`, `no-store`). The zone appears to prepend a managed comment block to
+  whatever the origin answers (a managed robots.txt or AI-crawler setting); which setting does it is **not verified**. Lines
+  starting with `#` are comments in robots.txt (RFC 9309), so our file keeps its meaning after such a block:
+  `gateway/test/site.test.ts` parses the file with a comment preamble in front and requires the same fields, the first one
+  `User-agent: *`. Nothing here, and nothing in `smoke.mjs`, requires the body to start with our first line; the smoke test does
+  not read robots.txt at all. If a zone setting ever replaces the file rather than prefixing it, `Sitemap:` and the `/mcp` and
+  `/api/` disallows are lost; check the deployed file after the first release with D98.
+- **The mutation harnesses** (`gateway/scripts/mutants.mjs`, `scripts/mutants-app.mjs`, `../docs/scripts/mutants.mjs`) are
+  checked by `test/mutants-check.test.mjs` in the deploy suite: each one's `--check` must report every mutant as applying, so a
+  change that moves an anchor fails here rather than at the next review (D98 security review S1).
+- **Not checked here:** whether Cloudflare's AI-crawler settings are on for the zone, and whether Markdown-for-Agents is.
+  Nothing here was deployed: no stage ran this.
+
 ## Class bindings across Workers (`binds_classes`)
 
 A Durable Object binding to another Worker's class (by `script_name`) can call every method of
@@ -1593,6 +1651,16 @@ All measured here unless it says Cloudflare.
   `/mcp` on vis after a deploy (it still checks that the authorization server's metadata there is a
   308, which holds).
 
+- **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
+  (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
+  command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module
+  cache of its own): `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2` **418 of 418**; `node --test
+  --test-concurrency=2 'test/*.test.mjs'` **244 of 244** (with `mutants-check.test.mjs`: every mutant of the three harnesses
+  applies, app 224, gateway 95, docs 28). Mutants, on a copy of the tree outside git: `gateway/scripts/mutants.mjs` **95 of 95
+  killed** (30 of them the site's); `scripts/mutants-app.mjs` **224 of 224 killed** in two passes (215 without
+  `app-serve.test.mjs`, then its 9 survivors with it: 8 killed by it, and "docs S9: --no-docs is ignored" only after
+  `test/smoke.test.mjs` gained a test of the command line). A first full run was stopped after 25 mutants (all killed) and
+  replaced by the two passes, which take about half the time.
 - **D91's signals switch (2026-12-05).** Both vars set ("The signals switch (D91)"), the five deploy
   tests brought to what is true, and the refusal over fb77292 kept and made exact. Nothing deployed;
   no Cloudflare call; production not read (every command with the Cloudflare variables unset). Suites

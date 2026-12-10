@@ -1,0 +1,151 @@
+// The docs and the code cannot drift apart unnoticed (docs/README.md, "What is checked"). Each test reads both sides: what the
+// code defines (lib/sources.mjs, the MCP server's own tools/list) and what the pages say (their Markdown, as built).
+//   - every route, tool, scope and limit the code has is documented;
+//   - every path, scope, tool, field and error code the pages name exists in the code;
+//   - /openapi.json is the services' own documents plus the gateway's paths, not a copy that can diverge.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadFacts, liveMcp } from '../lib/sources.mjs'
+
+const HERE = new URL('..', import.meta.url).pathname
+const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+const f = await loadFacts()
+const live = await liveMcp()
+const md = Object.fromEntries(Object.entries(site.files).filter(([p, x]) => x.kind === 'markdown').map(([p, x]) => [p, x.text]))
+const all = Object.values(md).join('\n')
+const spans = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1])
+const openapi = JSON.parse(site.files['/openapi.json'].text)
+
+/** A documented path as routeOf would see it: parameters filled, no query, no trailing ellipsis. */
+const concrete = (p) => p.replace(/\{[^}]+\}/g, 'x').replace(/<[^>]+>/g, 'x').replace(/[?#].*$/, '').replace(/…$/, '')
+
+test('every route of every service is on a page', () => {
+  const want = [
+    ...f.control.routes.map((r) => r.path),
+    ...f.ruler.routes.map((r) => r.path),
+    ...f.mcp.restRoutes.map((r) => r.path),
+    ...f.gateway.ingestPaths,
+    ...f.gateway.queryPaths,
+    ...f.gateway.signalQueryPaths,
+    f.gateway.mcpPath,
+    ...f.gateway.mcpOauthPaths,
+    ...f.gateway.controlOauthPaths,
+  ]
+  const named = (text) => (p) => text.includes(`\`${p}\``) || text.includes(`${p}\``) || text.includes(` ${p}`)
+  assert.deepEqual(want.filter((p) => !named(all)(p)), [], 'routes no page names')
+  // The reference is the one page that lists them all: a route the guides name but the reference dropped is still a gap.
+  assert.deepEqual(want.filter((p) => !named(md['/docs/reference.md'])(p)), [], 'routes the reference does not name')
+})
+
+// Paths the pages name only to say viz does not serve them (query.md, "Not supported"). If one starts being routed, the page is stale.
+const UNSERVED = ['/api/v1/query_exemplars', '/api/v1/targets']
+
+test('every API path a page names is one viz answers', () => {
+  for (const p of UNSERVED) assert.equal(f.gateway.routeOf(p), null, `${p} is routed now: update query.md`)
+  const known = [...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => r.path), ...Object.keys(site.files)]
+  const roots = /^\/(api|v1|loki|oauth|\.well-known|mcp|healthz)(\/|$)/
+  let n = 0
+  const bad = []
+  for (const [page, text] of Object.entries(md)) {
+    for (const s of spans(text)) {
+      for (const tok of s.split(/[\s,]+/)) {
+        const path = tok.replace(/^(GET|POST|PUT|PATCH|DELETE)$/, '')
+        if (!path.startsWith('/') || !roots.test(path)) continue
+        const p = concrete(path)
+        // A path ending in / names a prefix ("everything under /api/v1/"): something under it must be answered.
+        // A path ending in / (or a bare /loki) names a prefix: something viz answers must be under it.
+        const prefix = p.endsWith('/') ? p : `${p}/`
+        const answered = f.gateway.routeOf(p) !== null || site.files[p] !== undefined || UNSERVED.includes(p) || f.gateway.routeOf(`${prefix}x`) !== null || known.some((k) => k.startsWith(prefix))
+        if (!answered) bad.push(`${page}: ${path}`)
+        n++
+      }
+    }
+  }
+  assert.deepEqual(bad, [], 'paths the pages name that viz does not answer')
+  assert.ok(n > 100, `only ${n} paths checked`)
+})
+
+test('every tool is documented, and every tool a page names exists', () => {
+  const names = live.tools.map((t) => t.name)
+  const catalog = md['/docs/mcp/tools.md']
+  assert.deepEqual(names.filter((n) => !catalog.includes(`{#${n}}`)), [], 'tools the catalog has no entry for')
+  // A snake_case code span is a tool, an argument of one, a field the code defines, or one of the few words below.
+  const known = new Set([
+    ...names,
+    ...live.tools.flatMap((t) => Object.keys(t.inputSchema.properties ?? {})),
+    ...live.tools.flatMap((t) => Object.values(t.inputSchema.properties ?? {}).flatMap((s) => Object.keys(s.properties ?? {}))),
+    ...live.prompts.map((p) => p.name.replace(/-/g, '_')),
+    ...f.limits.tenantFields,
+    ...f.settings.retentionKeys,
+    ...f.errors.query.map((e) => e.errorType),
+    ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata'],
+  ])
+  const unknown = new Set()
+  for (const text of Object.values(md)) for (const s of spans(text).filter((x) => !x.includes('/'))) for (const m of s.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) if (!known.has(m[0]) && !/^[a-z]+_(total|seconds|bytes|celsius)$/.test(m[0])) unknown.add(m[0])
+  assert.deepEqual([...unknown], [], 'snake_case names on the pages that the code does not define')
+})
+
+test('every scope a page names is a scope, and every scope is explained', () => {
+  for (const s of f.control.scopes) assert.ok(md['/docs/keys-and-scopes.md'].includes(`| \`${s}\` |`), `keys-and-scopes does not explain ${s}`)
+  for (const text of Object.values(md)) {
+    for (const s of spans(text)) {
+      for (const m of s.matchAll(/\b([a-z]+):([a-z]+)\b/g)) {
+        if (['https', 'http', 'viz', 'env', 'input', 'mcp'].includes(m[1])) continue
+        assert.ok(f.control.scopes.includes(m[0]), `a page names the scope ${m[0]}, which is not one`)
+      }
+    }
+  }
+  for (const s of f.oauth.scopes) assert.ok(f.control.scopes.includes(s), `OAuth offers ${s}, which control does not have`)
+})
+
+test('every error code a page names is one the code raises, and every one is listed', () => {
+  const codes = new Set([...f.errors.control, ...f.errors.mcp].map((e) => e.code))
+  const prompts = new Set(live.prompts.map((p) => p.name))
+  for (const c of codes) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${c}\``), `errors-and-limits does not list ${c}`)
+  for (const e of f.errors.query) assert.ok(md['/docs/errors-and-limits.md'].includes(`\`${e.errorType}\``), `no ${e.errorType}`)
+  // A kebab-case code span is an error code, or one of these words that are not.
+  const words = new Set(['streamable-http', 'server-card', 'api-catalog', 'claude-readonly', 'viz-data', 'viz-key', 'service-doc', 'service-desc', 'getting-started', 'insufficient-scope', 'x-www-form-urlencoded', 'x-protobuf', 'mcp-server-card', 'linkset-json'])
+  const bad = new Set()
+  for (const [page, text] of Object.entries(md)) {
+    for (const s of spans(text)) {
+      if (/^[a-z]+(-[a-z]+)+$/.test(s) && !codes.has(s) && !words.has(s) && !prompts.has(s)) bad.add(s)
+    }
+  }
+  assert.deepEqual([...bad], [], 'kebab-case names on the pages that are not error codes')
+})
+
+test('the numbers on the pages are the code\'s: limits, lifetimes and rate limits come from tables generated from it', () => {
+  const mcpPage = md['/docs/mcp.md']
+  for (const r of f.oauth.rateLimits) assert.ok(mcpPage.includes(`| ${r.limit.toLocaleString('en-US')} | ${r.period} s |`), r.name)
+  const ingest = md['/docs/ingest.md']
+  for (const k of Object.keys(f.limits.ingest)) assert.ok(ingest.includes(`\`${k}\``), `ingest does not document ${k}`)
+  for (const k of Object.keys(f.mcp.limits)) assert.ok(mcpPage.includes(`\`${k}\``), `mcp does not document ${k}`)
+  for (const k of Object.keys(f.oauth.lifetimes)) assert.ok(mcpPage.includes(`\`${k}\``), `mcp does not document ${k}`)
+  for (const k of f.limits.tenantFields) assert.ok(md['/docs/control.md'].includes(`\`${k}\``), `control does not document ${k}`)
+  assert.ok(md['/docs/control.md'].includes(f.settings.defaultActiveSeries.toLocaleString('en-US')))
+  assert.ok(mcpPage.includes(f.oauth.defaultScopes.join(' ')), 'the default scopes')
+  for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
+})
+
+test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {
+  for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
+  const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
+  for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
+  const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
+  const gatewayPaths = [...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
+  for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
+  // and nothing the gateway does not route
+  for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
+})
+
+test('the server card and the catalog name the endpoints as they are', () => {
+  const card = JSON.parse(site.files['/mcp/server-card'].text)
+  assert.equal(card.remotes[0].url, `${site.origin}${f.mcp.path}`)
+  assert.deepEqual(card.remotes[0].supportedProtocolVersions, live.versions)
+  assert.ok(card.description.length <= 100)
+  const tools = JSON.parse(site.files['/docs/mcp/tools.json'].text)
+  assert.deepEqual(tools.tools.map((t) => t.name), live.tools.map((t) => t.name))
+  for (const t of tools.tools) assert.deepEqual(t.annotations, live.tools.find((x) => x.name === t.name).annotations, t.name)
+})

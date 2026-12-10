@@ -139,12 +139,15 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then\n {2}\[ -n "\$STAGE" \] \|\| \{ echo "VIZ_WITHOUT_APP=1 is for a stage only/)
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then CONFIGURE_ARGS\+=\(--without-app\); fi/)
   // After an automatic rollback the manifest's app is not what serves: that check is health only.
-  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --health-timeout/)
+  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --no-docs --health-timeout/)
   const yml = readFileSync(WORKFLOW, 'utf8')
   const deployJob = jobsOf(yml).find((j) => j.name === 'deploy').text
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
   assert.match(deployJob, /deploy\/generated\/production\/app\.json/)
   assert.match(deployJob, /fetch-depth: 0/)
+  // A manual rollback may restore a release from before D75 or D98: its smoke test skips the hosts and the docs, and only those.
+  const rollbackJob = jobsOf(yml).find((j) => j.name === 'rollback').text
+  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --no-hosts --no-docs'])
   // The job never builds in app/ itself, never hands deploy.sh a bare dist/, and production never goes without the app.
   assert.doesNotMatch(yml, /working-directory: app|cd app|--dist|VIZ_WITHOUT_APP/)
 })

@@ -58,6 +58,7 @@
  */
 
 import API_ROOTS from './api-roots.json'
+import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
 export interface Env {
   INGEST: Fetcher
@@ -151,6 +152,12 @@ const CONTROL_OAUTH_PATHS = new Set(['/.well-known/oauth-authorization-server', 
  * Whether a path is in the API's part of the path space (api-roots.json): under a prefix (or the
  * prefix without its slash), or an exact root or anything under it. The web app has nothing there.
  */
+/**
+ * The route tables, for docs/ (which documents every path from them, D98). One object, not a named export per table: every
+ * named export of a Worker's main module is read by workerd as an entrypoint, and a string or a Set is refused as one.
+ */
+export const ROUTE_TABLES = { INGEST_PATHS, SIGNAL_INGEST_PATHS, QUERY_PATHS, QUERY_PREFIXES, SIGNAL_QUERY_PATHS, SIGNAL_QUERY_PATTERNS, CONTROL_ROOT, RULER_PATHS, MONITORS_ROOT, MCP_PATH, AGENT_ROOT, MCP_OAUTH_PATHS, CONTROL_OAUTH_PATHS }
+
 export function underApiRoot(path: string): boolean {
   return API_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p) || API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))
 }
@@ -208,6 +215,12 @@ export const ENTRYPOINTS = {
   ruler: ['GET /api/v1/rules', 'GET /api/v1/alerts', '/api/v1/monitors, /api/v1/monitors/… (monitors, groups, rule files, notifier, silences)'],
   mcp: ['POST /mcp (Model Context Protocol, Streamable HTTP)', '/api/v1/agent, /api/v1/agent/… (the same tools as JSON)', 'GET /.well-known/oauth-protected-resource/mcp (OAuth protected resource metadata)'],
   health: ['GET /healthz'],
+  site: [
+    'GET /docs (documentation; every page also as Markdown at its address plus .md)',
+    'GET /llms.txt (the documentation for agents), GET /index.md',
+    'GET /openapi.json (OpenAPI 3.1 for every API), GET /.well-known/api-catalog (RFC 9727)',
+    'GET /mcp/server-card (MCP server card; experimental)',
+  ],
 }
 
 const BINDING: Record<Backend, keyof Pick<Env, 'INGEST' | 'QUERY' | 'CONTROL' | 'RULER' | 'MCP'>> = { ingest: 'INGEST', query: 'QUERY', control: 'CONTROL', ruler: 'RULER', mcp: 'MCP' }
@@ -426,8 +439,8 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
 /**
  * VIZ_APP, parsed and checked; null when it is absent or not what configure.mjs writes (then there
  * is no app, rather than a page with headers guessed). A document path is a plain path outside the
- * API's roots (so one `routeOf` can never route, now or after a route is added): the API's paths
- * are never the app's.
+ * API's roots (so one `routeOf` can never route, now or after a route is added) and outside the
+ * public site's (contracts/site.json, D98): the API's paths and the docs' are never the app's.
  */
 export function parseApp(raw: string | undefined): App | null {
   if (!raw) return null
@@ -435,7 +448,7 @@ export function parseApp(raw: string | undefined): App | null {
     const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
     if (v.v !== 1 || typeof v.build !== 'string' || typeof v.document !== 'string' || v.document === '') return null
     if (typeof v.etag !== 'string' || !/^"[0-9a-f]{8,64}"$/.test(v.etag)) return null
-    if (!Array.isArray(v.documents) || v.documents.length === 0 || !v.documents.every((p) => typeof p === 'string' && p.startsWith('/') && !underApiRoot(p) && routeOf(p) === null)) return null
+    if (!Array.isArray(v.documents) || v.documents.length === 0 || !v.documents.every((p) => typeof p === 'string' && p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null)) return null
     if (typeof v.headers !== 'object' || v.headers === null || Array.isArray(v.headers)) return null
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(v.headers)) {
@@ -510,9 +523,18 @@ export async function handle(req: Request, env: Env, now = Date.now()): Promise<
   }
   const path = url.pathname
   const route = routeOf(path)
-  // Not the API's: a document of the app, or the 404 (also for an asset this version does not hold,
-  // which Cloudflare hands to the Worker: never the document, never cached).
-  if (route === null) return appDocument(req, env, path) ?? notFound()
+  // Not the API's: the public site (D98), then a document of the app, or the 404 (also for an asset
+  // this version does not hold, which Cloudflare hands to the Worker: never the document, never cached).
+  if (route === null) {
+    const site = siteResponse(req, path, origin)
+    if (site) return site
+    const doc = appDocument(req, env, path)
+    if (doc === null) return notFound()
+    // `/` answers Markdown to a request that prefers it (contracts/site.json "negotiated"), so its HTML varies by Accept too.
+    const extra = negotiatedDocumentHeaders(path)
+    if (extra) doc.headers.set('Vary', extra.Vary)
+    return doc
+  }
   if (route === 'health') return health(req, env)
   if (route === 'bootstrap') return bootstrap(req, env, now)
   return forward(req, env, route)

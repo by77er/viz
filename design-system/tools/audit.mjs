@@ -49,6 +49,7 @@
 //   press         a press by a real pointer (a finger at the coarse width, a mouse at the fine one) that does not paint the press token;
 //   guard         the table wrap unpositioned, a dashed slot drawn solid (also hovered), emphasis undone (also hovered), picked members of
 //                 Other that look alike, a kept state that does not wrap;
+//   type          text in the mono heavier than 500 (Type defines 400 and 500 for it; public docs review 2, N2);
 //   motion        an animation that loops; a colour eased, read from what each element computes (whatever the spelling: a custom property
 //                 in transition-property, a logical longhand, all), at rest and under a hovering mouse; a transition running in the frame a
 //                 change of theme is drawn (v9; the v8 review's V2b and V3); and, in the reduced-motion pass (both pointers, both themes),
@@ -303,6 +304,8 @@ function guards({ fine, coarse, hitOnly }) {
   if (!hitOnly) {
     // the table wrap is positioned, so what is absolutely placed inside is clipped by its scroll (v5 review, B2.1; mutant Y12)
     for (const w of document.querySelectorAll('.vz-table-wrap')) if (cs(w).position === 'static') say('guard', `${name(w)} is position: static as rendered: a visually hidden head inside it escapes its scroll and widens the page (v5 review, B2.1)`)
+    // the mono at a weight Type defines, 400 or 500: a code key inside a sans style's 600 renders the mono at 600 (public docs review 2, N2)
+    for (const el of document.querySelectorAll('.vz *')) { const s = cs(el); if (+s.fontWeight > 500 && /^"?JetBrains Mono/.test(s.fontFamily) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && visible(el)) say('type', `${name(el)} is set in the mono at weight ${s.fontWeight}: Type defines 400 and 500 for the mono`) }
     // the focus ring on every focusable control (v4 and v5 reviews; mutants Y10, W1, W2, W24)
     for (const el of document.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex="0"]')) {
       if (el.disabled || el.closest('[inert], [hidden]') || (modal && !modal.contains(el)) || !visible(el) || !el.closest('.vz')) continue
@@ -440,7 +443,7 @@ function onScreen() { for (const e of document.querySelectorAll('*')) if (getCom
 // moved tokens, for tokenTrace: colours inverted, px, ch and ms doubled, weights one step heavier, curves bent
 function perturbedCss(tokenCss, t) {
   const inv = (x) => String(x).replace(/#([0-9a-f]{6})\b/gi, (_, h) => '#' + [0, 2, 4].map((i) => (255 - parseInt(h.slice(i, i + 2), 16)).toString(16).padStart(2, '0')).join('')).replace(/#([0-9a-f]{3})\b/gi, (_, h) => '#' + [...h].map((c) => (15 - parseInt(c, 16)).toString(16).repeat(2)).join('')).replace(/rgba?\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g, (_, r, g, b) => `rgba(${255 - r}, ${255 - g}, ${255 - b}`)
-  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms)\b/g, (_, n, u) => `${+n * 2}${u}`)
+  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms|dvh)\b/g, (_, n, u) => `${+n * 2}${u}`) // dvh: viewport-block, the docs' contents
   const bend = (x) => String(x).replace(/^linear$/, 'cubic-bezier(0.1, 0.3, 0.7, 0.9)').replace(/cubic-bezier\(([^)]*)\)/, (_, a) => `cubic-bezier(${a.split(',').map((n, i) => (i % 2 ? +n : Math.min(1, +n + 0.13)).toString()).join(', ')})`)
   const move = (x) => bend(dbl(inv(x))), u = JSON.parse(JSON.stringify(t))
   for (const k of u.color.tokens) k.value = typeof k.value === 'string' ? move(k.value) : Object.fromEntries(Object.entries(k.value).map(([th, v]) => [th, move(v)]))
