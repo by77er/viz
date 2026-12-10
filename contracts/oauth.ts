@@ -106,13 +106,17 @@ export const OAUTH_LIMITS = {
    * used bound client that can be bound again unchanged: one with no live grant (it can obtain
    * nothing: no code, no token) that is identified by a metadata document, or was registered less
    * than `unboundRegistrationSeconds` ago, or whose last grant ended more than
-   * `clientEvictableAfterDays` ago. The approval is refused only when no client qualifies (D101). A
-   * client that registers anew on every connection (Claude's fallback) therefore never fills the
-   * tenant, and a registered client that keeps its id is not evicted while it may still come back
-   * (an evicted registration older than 24 hours could not be approved again).
+   * `clientEvictableAfterDays` ago. When none qualifies, the least recently used bound client with
+   * no live grant gives way all the same (round 2 of D99–D105's review, B4): a registered client that
+   * kept its id then gets `registration-expired` at its next approval, whose text says to remove viz
+   * from the application and add it again, which is less harm than refusing every new application
+   * for up to `clientEvictableAfterDays`. The approval is refused (409 `too-many-clients`) only when
+   * every bound client holds a live grant (D101). So a client that registers anew on every connection
+   * (Claude's fallback) fills the tenant only with clients that hold live grants, and those are bounded
+   * by `liveGrantsPerTenant`.
    */
   clientsPerTenant: 50,
-  /** D101: a registered client older than 24 hours gives way at the bound only this long after its last grant ended. */
+  /** D101: a registered client older than 24 hours is preferred to give way at the bound only this long after its last grant ended. */
   clientEvictableAfterDays: 7,
   /** Live grants per tenant. */
   liveGrantsPerTenant: 50,
@@ -350,8 +354,15 @@ export const CLIENT_METADATA = {
   cacheEntries: 256,
   /** Redirect URIs a document may list. */
   maxRedirectUris: 10,
-  /** How long after the authorization page fetched the document a person may approve the request (the snapshot's age). */
+  /** How long after the authorization page made the snapshot a person may approve the request (the snapshot's age, `iat`). */
   snapshotSeconds: 3_600,
+  /**
+   * How long past its freshness a valid document may still be served, and only for its own URL: when
+   * that URL's fetch fails transiently, or its own fetch budget refuses (D99; review A1, round 2 B2).
+   * The authorization page says when it shows such a stale copy. A valid `no-store` answer, or an
+   * invalid one, drops the copy.
+   */
+  staleMaxSeconds: 10_800,
 } as const
 
 /**
@@ -372,8 +383,15 @@ export interface ClientDocument {
   name: string
   /** `redirect_uris` as published, each acceptable to control (https, or http on a loopback host). */
   uris: string[]
-  /** When it was fetched, Unix seconds. */
+  /** When the authorization page signed it, Unix seconds: its age (`CLIENT_METADATA.snapshotSeconds`) counts from here. */
   iat: number
+  /**
+   * When control fetched the content, Unix seconds, at most `iat`: earlier when the page used a cached
+   * or stale copy. A bound client is updated from a snapshot only if its `fetched` is not older than
+   * the one it was last bound or updated from, so an older copy cannot roll it back (round 2 of
+   * D99–D105's review, B3). Added before format 1 was released.
+   */
+  fetched: number
 }
 export const CLIENT_DOCUMENT = /^vzd1\.([A-Za-z0-9_-]{16,8000})\.([A-Za-z0-9_-]{43})$/
 export const CLIENT_DOCUMENT_SALT = 'viz.oauth.client-document/v1'
@@ -421,6 +439,33 @@ export interface OAuthGrantView {
    * response field, COMPATIBILITY.md §4).
    */
   refreshesLastDay: number
+}
+
+/**
+ * The answer to `POST /api/v1/control/oauth/approve` (201), the consent preview when `dryRun` is true
+ * (then `redirect` is null and nothing is stored). The page at `/oauth/authorize` sends the approver
+ * here, and the approver may not be the person who saw the page, so the answer carries what the page
+ * says (design review of the consent page, C3).
+ */
+export interface OAuthApproveAnswer {
+  outcome: 'approved'
+  grant: OAuthGrantView
+  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. */
+  withheld: OAuthScope[]
+  /** Where the approval code goes: the redirect URI and its host (with port). */
+  returnsTo: { host: string; uri: string }
+  /**
+   * Where the client's metadata document was read, for a client identified by one (D99): the client
+   * id URL and its host, the one thing about the client control has verified. Null for a registered
+   * client. Added before D99 was released.
+   */
+  publishedOn: { host: string; uri: string } | null
+  /** Sentences for the approver, the page's included: the unverified name, where the description was published, where the code goes. */
+  warnings: string[]
+  /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
+  redirect: string | null
+  codeExpiresAt: string
+  shownOnce: true
 }
 
 // ---- the RPCs on the Tenant object (control/ only: its Worker and its own entrypoints) ----
