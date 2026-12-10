@@ -1325,7 +1325,8 @@ C40, C42 and C46 moved with the code. New:
 
 C41 and N5 are now also killed by the P14 test, C43 by it and the stale test. The gateway's G1 (2)
 and G2 (8), against `deploy/gateway/test/hosts.test.ts` (103 tests): killed. Other suites at this
-head: mcp 250 of 250, deploy 418 of 418 and 245 of 245 (node), docs 24 of 24 and `npm run check`.
+head: mcp 250 of 250, deploy 418 of 418 and 245 of 245 (node), docs 24 of 24 and `npm run check`;
+after merging `origin/main` (PR #32), deploy 418 of 418 and 246 of 246 (node).
 
 2026-11-28, D75 (the address moves to viz.bitcru.sh): `npx vitest run --maxWorkers=2` 227 of 227
 in 24 + 1 files (`test/moved.test.ts`, 4 new: an old access token `inactive`/`audience` at the new
