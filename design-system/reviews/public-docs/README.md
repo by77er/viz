@@ -10,12 +10,15 @@ given only `https://viz.bitcru.sh`: it wants the MCP endpoint, how to authentica
 takes, without running script and without guessing. The second reader is served by the Markdown twins, `/llms.txt` and the
 headers; these images are for the first.
 
-**Review status: review 2 rejected; revised again; a narrow re-review pending.** Review 1 (`review-1.md`, an independent
-reviewer who did not write the change, 2026-12-10) rejected the change on two blockers (R1, R2) and five majors (R3 to R7);
-the first revision answered every finding (below). Review 2 (`review-2.md`, a second independent reviewer, 2026-12-10, at
-`5f6dd2b`) found every blocker and major of review 1 fixed, and rejected on one blocker (N1) and two majors (N2, N3), all
-small, with minors and nits N4 to N15; it asked for a narrow re-review: the 404 with a finger, one folded table, the contents'
-focus ring at 1500. This revision answers review 2 (below) and needs that re-review before it merges.
+**Review status: approved (review 3, 2026-12-10, at `6aeffed`).** Review 1 (`review-1.md`, an independent
+reviewer who did not write the change) rejected the change on two blockers (R1, R2) and five majors (R3 to R7); the first
+revision answered every finding (below). Review 2 (`review-2.md`, a second independent reviewer, at `5f6dd2b`) found every
+blocker and major of review 1 fixed, and rejected on one blocker (N1) and two majors (N2, N3), with minors and nits N4 to
+N15. Review 3 (`review-3.md`, the review 2 reviewer's narrow re-review, at `6aeffed`) approves: N1 to N3 are fixed as
+rendered and the system's coarse `min-width` rule changes nothing in the app's views. Two nits remain open and do not block:
+R3-1 (the contents focus ring touches the clipping edge with no spare room) and R3-2 ("Arguments:" lead, "Argument" table
+head and "Arguments" example repeat each other). System follow-ups: R9 line length, N15 hover on touch, the folded Table's
+"Actions…" hit area (also on main), and writing the coarse `min-width` into the system README's Touch rule.
 
 Images: review 1's are at `e2d1f69` in `after/` (1440 px). `after/` now holds the images review 2 judged (at `5f6dd2b`);
 the views this revision changes are taken again in `after-2/`, which supersedes `after/` for those views (the 404, a folded
