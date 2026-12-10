@@ -1867,7 +1867,8 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 10 s; the
+key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
+the production deploy job since D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -3300,7 +3301,8 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time, and an upload
+   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
+   production deploy job since D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -6758,3 +6760,25 @@ tools (preview, and write with propose or apply): the write tool's hints are tru
 again.
 
 **Would change if.** MCP annotations gain per-argument effects.
+
+## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
+
+**Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
+read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
+inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
+deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
+applies to the secret re-reads in that job too.
+
+**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
+uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
+and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
+delays a deploy that would otherwise fail; it never lets a missing key or version through.
+
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
+(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
+promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
+
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
+100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+

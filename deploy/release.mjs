@@ -17,7 +17,10 @@
 //   change a class's lifecycle) and a Worker that does not exist yet has nothing to upload a
 //   version to: both are only bundled here (`--dry-run`), and go out with `wrangler deploy`
 //   at their turn in phase 2.
-// - Phase 2 promotes in deploy/workers.json order, callees before callers, each at 100%.
+// - Phase 2 promotes in deploy/workers.json order, callees before callers, each at 100%. A
+//   version this run made is read until the API shows it, and its `versions deploy` is retried
+//   on Cloudflare's 100146 ("version could not be found") only, within the freshness budget
+//   (deployFresh; measured on Cloudflare, 2026-12-10).
 // - A release that applies a migration needs an acknowledgement naming it
 //   (`Migration: viz-ingest@v2`); without one nothing is uploaded or promoted (exit 3).
 // - If phase 2 fails part-way and no migration has been applied, what was promoted is put
@@ -86,7 +89,7 @@ import { customDomainProblems, domainsNow } from './lib/domains.mjs'
 import { floorDeployProblems, floorRollbackProblems, floorRules, floorsOfVersion } from './lib/floors.mjs'
 import { formatsMap, formatsOfVersion, readersOf, recordReaders } from './lib/formats.mjs'
 import { schemasOfVersion } from './lib/schemas.mjs'
-import { GENERATED_SECRETS, ROTATE_ENV, RUN_VAR, SecretRefused, ensureSecrets, keyGateProblems, parseRotate, planSecrets, rotateProblems, secretFacts, secretRollbackProblems, secretsNow, secretsOfManifest } from './lib/secrets.mjs'
+import { GENERATED_SECRETS, ROTATE_ENV, RUN_VAR, SecretRefused, ensureSecrets, freshBudget, keyGateProblems, readFresh, untilFresh, parseRotate, planSecrets, rotateProblems, secretFacts, secretRollbackProblems, secretsNow, secretsOfManifest } from './lib/secrets.mjs'
 import { versionIdFrom, wrangler } from './lib/wrangler.mjs'
 
 export const EXIT_REFUSED = 3
@@ -633,9 +636,58 @@ function writeRecord(stage, name, record) {
   return file
 }
 
+/**
+ * Cloudflare's answer when a version this run just made is not found yet (code 100146, "The
+ * requested Worker version could not be found"): read-after-write, measured on Cloudflare on
+ * 2026-12-10 (deploy/README.md, "Phase 2: a version not found yet"). The only error promotion retries.
+ */
+export const versionNotFoundYet = (e) => /\[code: 100146\]|Worker version could not be found/i.test(`${e?.out ?? ''}\n${e?.message ?? ''}`)
+
+/** Whether `deployment` (lib/cf.mjs currentDeployment) serves `versionId` at 100%. */
+const servesAt100 = (deployment, versionId) => (deployment?.versions ?? []).some((v) => v.version_id === versionId && Number(v.percentage) === 100)
+
+const PROMOTE_API = { versionInfo, currentDeployment }
+
+/**
+ * `wrangler versions deploy <id>@100%` of a version this run just made (uploaded, or keyed by
+ * ensureSecrets), within one freshness budget (lib/secrets.mjs freshBudget, VIZ_FRESH_READ_MS):
+ * first read the version until the API shows it, then deploy it, and when wrangler fails with
+ * 100146 (and only then), read the deployment: the version already at 100% is success (the failed
+ * attempt took effect; nothing is deployed again), otherwise deploy again with backoff until the
+ * budget is spent. Any other error is thrown at once; so is 100146 once the budget is spent.
+ */
+export async function deployFresh(manifest, step, versionId, message, { api = PROMOTE_API, run = wrangler } = {}) {
+  const budget = freshBudget()
+  const deadline = Date.now() + budget
+  const info = await readFresh(api, step.name, versionId, (x) => Boolean(x), { deadline, onWait: (_, ms, n) => log(`  ${step.name}: version ${versionId} not readable yet (read ${n}; Cloudflare read-after-write); reading again in ${ms} ms`) })
+  if (!info) throw new Error(`${step.name}: version ${versionId}, which this run made, was not readable after ${budget} ms (VIZ_FRESH_READ_MS), so it was not deployed`)
+  const args = ['versions', 'deploy', `${versionId}@100%`, '--config', join(REPO_ROOT, step.config), '--yes', '--message', message, ...doMode(manifest)]
+  const last = await untilFresh(
+    async () => {
+      try {
+        await run(args, { label: step.name })
+        return { done: true }
+      } catch (e) {
+        if (!versionNotFoundYet(e)) throw e
+        if (servesAt100(await api.currentDeployment(step.name), versionId)) {
+          log(`  ${step.name}: versions deploy of ${versionId} answered 100146 (not found), but it serves at 100%: the attempt took effect; not deployed again`)
+          return { done: true }
+        }
+        return { done: false, error: e }
+      }
+    },
+    (r) => r.done,
+    { deadline, onWait: (_, ms, n) => log(`  ${step.name}: versions deploy of ${versionId} failed with Cloudflare 100146 (version not found yet, attempt ${n}); deploying again in ${ms} ms (budget ${budget} ms)`) },
+  )
+  if (!last.done) {
+    last.error.message += `: Cloudflare still answered 100146 (version ${versionId} not found) after ${budget} ms (VIZ_FRESH_READ_MS)`
+    throw last.error
+  }
+}
+
 /** Promote one version at 100%, then apply the Worker's triggers (routes, custom domain, crons, queue consumers). */
 async function promoteVersion(manifest, step, versionId, message) {
-  await wrangler(['versions', 'deploy', `${versionId}@100%`, '--config', join(REPO_ROOT, step.config), '--yes', '--message', message, ...doMode(manifest)], { label: step.name })
+  await deployFresh(manifest, step, versionId, message)
   await wrangler(['triggers', 'deploy', '--config', join(REPO_ROOT, step.config)], { label: step.name })
 }
 
@@ -769,7 +821,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
         if (s) {
           secretActions.push(...s.actions)
           if (s.versionId !== uploaded[step.name]) {
-            await wrangler(['versions', 'deploy', `${s.versionId}@100%`, '--config', join(REPO_ROOT, step.config), '--yes', '--message', message, ...doMode(manifest)], { label: step.name })
+            await deployFresh(manifest, step, s.versionId, message)
             uploaded[step.name] = s.versionId
             log(`  ${step.name}: ${s.versionId} (with its generated secrets) at 100%`)
           }

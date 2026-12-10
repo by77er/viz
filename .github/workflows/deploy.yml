@@ -182,6 +182,9 @@ jobs:
           VIZ_RELEASE_SHA: ${{ github.sha }}
           VIZ_ACK_MIGRATIONS: ${{ steps.acks.outputs.acks }}
           VIZ_WASM_PREBUILT: '1'
+          # Promotion retries a version Cloudflare does not find yet (100146) within this budget. The
+          # 10 s default is shorter than the 24.7 s lag measured on Cloudflare on 2026-12-10 (deploy/README.md, D106).
+          VIZ_FRESH_READ_MS: '60000'
           # Installed by the step above, without secrets: this step installs nothing.
           VIZ_SKIP_NPM_CI: '1'
           # The handed-over build: read as data, verified against this checkout, never executed.
