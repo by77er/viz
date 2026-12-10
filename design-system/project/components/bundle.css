@@ -511,6 +511,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 @media (pointer: coarse) {
   .vz-docs-toc a, .vz-docs-toc > summary { min-height: var(--control-touch); }
   .vz-docs-code-head { min-height: var(--control-touch); }
+  .vz-docs-code pre { min-height: var(--control-touch); } /* it takes focus (to scroll with keys), so a finger can press it */
 }
 
 /* Empty and error: what was asked, what came back, what to change. */
