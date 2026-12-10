@@ -145,6 +145,9 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
   assert.match(deployJob, /deploy\/generated\/production\/app\.json/)
   assert.match(deployJob, /fetch-depth: 0/)
+  // A manual rollback may restore a release from before D75 or D98: its smoke test skips the hosts and the docs, and only those.
+  const rollbackJob = jobsOf(yml).find((j) => j.name === 'rollback').text
+  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --no-hosts --no-docs'])
   // The job never builds in app/ itself, never hands deploy.sh a bare dist/, and production never goes without the app.
   assert.doesNotMatch(yml, /working-directory: app|cd app|--dist|VIZ_WITHOUT_APP/)
 })
