@@ -239,14 +239,17 @@ const asAlerting = (r: AnomalyRule | SloRule): AlertingRule => r as unknown as A
  * errors, last duration]; the duration was added with `rule_health` (D95) and a release before it
  * reads the first five. `ruleHealth: 1` says the release that wrote the row keeps `rule_health`
  * current; a release before it rewrites the row without it. A load that finds a row without it
- * deletes every `rule_health` row (`load`), and the first tick writes the heartbeat with the flag
+ * deletes every `rule_health` row (`load`). Any number from 1 up is read as the flag, so a later
+ * release may raise it (with a new row format, say) without this one deleting its rows after a
+ * rollback; that release's rows of another version read as nothing (review round 2, R2-3). The
+ * first tick after such a load writes the heartbeat with the flag
  * whatever its period: rows a release before them may have outdated are never read, every row
  * there is when the flag is set was written by this release since that load, and a group has rows
  * only once this release has evaluated, saved or imported it. A release before them that evaluates
  * and is rolled forward before its own heartbeat leaves no trace: that window is the one place
  * stale health can show (until the group's next evaluation; D95, review H-3).
  */
-type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: 1 }
+type Cursor = { at: number; samplesDropped: number; groups: Record<string, [number | null, number, number, number, number, (number | null)?]>; ruleHealth?: number }
 
 const EMPTY: ReadonlyMap<string, Alert> = new Map()
 
@@ -470,7 +473,7 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     this.registered = meta.get('registered') === 'true'
     const cursor = meta.has('cursor') ? (JSON.parse(meta.get('cursor') as string) as Cursor) : null
     this.lastHeartbeatMs = cursor?.at ?? 0
-    this.cursorKeepsHealth = cursor === null || cursor.ruleHealth === 1
+    this.cursorKeepsHealth = cursor === null || (typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)
     this.samplesDropped = cursor?.samplesDropped ?? 0
 
     for (const row of this.exec<{ name: string; spec: string; not_before: number }>(`SELECT name, spec, not_before FROM rule_group WHERE tenant = ?`, t)) {

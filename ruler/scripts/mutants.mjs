@@ -1213,7 +1213,7 @@ export const MUTANTS = [
   // ───────────── review of D95 (H-1 to H-6, and the reviewer's surviving mutants M5, M7, M8, M9, M11, M17) ─────────────
   {
     name: 'D95 (review H-4): an error compared as raw text (a count that moves every tick writes a row every tick)',
-    edits: one('src/health.ts', "return e === null ? null : e.replace(/[0-9]+/g, '#')", 'return e'),
+    edits: one('src/health.ts', '  if (e === null) return null\n  let k = e.replace(', '  return e\n  let k = e.replace('),
     tests: ['test/health.test.ts'],
   },
   {
@@ -1259,6 +1259,27 @@ export const MUTANTS = [
   {
     name: 'D95 (review M1): the heartbeat writes the cursor without the flag (every load deletes the rows)',
     edits: one('src/ruler.ts', 'groups: {}, ruleHealth: 1 }', 'groups: {} }'),
+    tests: ['test/health.test.ts'],
+  },
+  // ───────────── review of D95, round 2 (R2-1 to R2-3) ─────────────
+  {
+    name: 'D95 (review R2-1): every number of an error masked (the round-1 form: 429 → 400 is not stored)',
+    edits: one('src/health.ts', '  if (e === null) return null\n  let k = e.replace(', "  if (e === null) return null\n  if (e !== '') return e.replace(/[0-9]+/g, '#')\n  let k = e.replace("),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-1): the detector and series-cap messages\' counts not masked (a rule over its state limit writes every tick)',
+    edits: one('src/health.ts', "if (k.startsWith('state_limit_exceeded: ') || k.startsWith('series_cap_exceeded: ')) {", 'if (false) {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-2, N2): the distrusted load deletes every tenant\'s rows',
+    edits: one('src/ruler.ts', '      this.exec(`DELETE FROM rule_health WHERE tenant = ?`, t)\n    } else {', '      this.exec(`DELETE FROM rule_health WHERE tenant = ? OR 1`, t)\n    } else {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-3): only a flag of exactly 1 is a flag (a later release\'s raised flag deletes its rows after a rollback)',
+    edits: one('src/ruler.ts', "(typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)", '(cursor.ruleHealth === 1)'),
     tests: ['test/health.test.ts'],
   },
 ]

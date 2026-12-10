@@ -9,7 +9,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { GroupBundle, MonitorView } from '../contracts-proposal/rules.v2'
-import { MAX_ERROR_CHARS, RULE_HEALTH_CHUNK } from '../src/health'
+import { errorKey, MAX_ERROR_CHARS, RULE_HEALTH_CHUNK } from '../src/health'
 import { DEADMAN_ALERT, DEADMAN_GROUP } from '../src/rules'
 import { RULER_SCHEMA } from '../src/schema'
 import { apiKey, call } from './api'
@@ -269,6 +269,63 @@ describe('what is written, and when', () => {
     expect(await sqlWrites(stub, tenant) - before).toBe(1)
   })
 
+  // The reviewer's round-2 probes (design/reviews/d95-rule-health.md, R2-1), ported with credit.
+  it('review round 2, R2-1: an engine answer that changes only its HTTP status (429 → 400) is a change: stored, and shown after a restart', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    let status = 429
+    w.evaluate = () => {
+      throw new Error(`HTTP ${status}: the query service answered ${status}`)
+    }
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'A', expr: 'x > 1' }] }] }))
+    await nextTick(stub, tenant)
+    status = 400
+    const before = await sqlWrites(stub, tenant)
+    await nextTick(stub, tenant)
+    expect(await sqlWrites(stub, tenant) - before).toBe(1)
+    const live = (await healthOf(stub, tenant)).A!.lastError
+    expect(live).toBe('HTTP 400: the query service answered 400')
+    await evictDurableObject(stub)
+    expect((await healthOf(stub, tenant)).A!.lastError).toBe(live)
+  })
+
+  it('review round 2, R2-1: an error naming a series that changes only in digits (10.0.0.1 → 10.0.0.2) is a change', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    let host = 1
+    w.evaluate = () => {
+      throw new Error(`execution: series {instance="10.0.0.${host}:9100"} has too many samples`)
+    }
+    ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'A', expr: 'x > 1' }] }] }))
+    await nextTick(stub, tenant)
+    host = 2
+    await nextTick(stub, tenant)
+    const live = (await healthOf(stub, tenant)).A!.lastError
+    await evictDurableObject(stub)
+    expect((await healthOf(stub, tenant)).A!.lastError).toBe(live)
+  })
+
+  it('errorKey masks only the counts of the ruler\'s own messages; every other number is compared exactly', () => {
+    const same = (a: string, b: string) => errorKey(a) === errorKey(b)
+    // The ruler's own, whose counts move every tick (statemachine.ts, anomaly.ts, slo.ts).
+    expect(same('exceeded limit of 1 with 2 alerts', 'exceeded limit of 1 with 7 alerts')).toBe(true)
+    expect(same('exceeded limit of 3 with 4 series', 'exceeded limit of 3 with 9 series')).toBe(true)
+    expect(same('exceeded limit of 3 with 4 series', 'exceeded limit of 5 with 4 series')).toBe(false)
+    expect(same('state_limit_exceeded: the detector state of one series ({host="a1"}) is 70000 bytes; the limit is 65536. Nothing was scored',
+      'state_limit_exceeded: the detector state of one series ({host="a1"}) is 70400 bytes; the limit is 65536. Nothing was scored')).toBe(true)
+    expect(same('state_limit_exceeded: the detector state of one series ({host="a1"}) is 70000 bytes; the limit is 65536',
+      'state_limit_exceeded: the detector state of one series ({host="a2"}) is 70000 bytes; the limit is 65536')).toBe(false)
+    expect(same("state_limit_exceeded: the rule's detector state would be 900000 bytes for 120 series; the limit is 800000",
+      "state_limit_exceeded: the rule's detector state would be 910000 bytes for 121 series; the limit is 800000")).toBe(true)
+    expect(same('series_cap_exceeded: the expression returned 1200 series; this rule scores at most 1000 (max_series).',
+      'series_cap_exceeded: the expression returned 1300 series; this rule scores at most 1000 (max_series).')).toBe(true)
+    expect(same('series_cap_exceeded: the SLI returned 60 series; this rule evaluates at most 50 (max_series)',
+      'series_cap_exceeded: the SLI returned 61 series; this rule evaluates at most 50 (max_series)')).toBe(true)
+    // Everyone else's: exact.
+    expect(same('HTTP 429: the query service answered 429', 'HTTP 400: the query service answered 400')).toBe(false)
+    expect(same('sink: the remote write answered 413', 'sink: the remote write answered 503')).toBe(false)
+    expect(same('exceeded limit of 1 with 2 alerts (engine)', 'exceeded limit of 1 with 3 alerts (engine)')).toBe(false)
+    expect(errorKey(null)).toBeNull()
+  })
+
   it(`an error is kept to ${MAX_ERROR_CHARS} characters, in memory as in storage`, async () => {
     const { tenant, stub, w } = await setup()
     w.batch = true
@@ -412,8 +469,11 @@ describe('storage from before rule health, and rows that may be stale', () => {
     }
     expect((await healthOf(stub, tenant)).SlowBroken!.health).toBe('err')
     // Rollback: the previous release evaluates `slow` (ok there), never touches rule_health, and
-    // writes its heartbeat without the flag. Roll forward.
+    // writes its heartbeat without the flag. Roll forward. Another tenant's row in the same storage
+    // is not this load's to delete (review round 2, R2-2).
     await asPreviousReleaseCursor(stub, tenant)
+    const theirs = (await healthRows(stub, tenant))[0]!
+    await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('INSERT INTO rule_health (tenant, grp, chunk, body) VALUES (?, ?, ?, ?)', 'someone-else', theirs.grp, theirs.chunk, theirs.body))
     await evictDurableObject(stub)
     w.evaluate = () => vec()
     expect((await healthOf(stub, tenant)).SlowBroken!.health).toBe('unknown')
@@ -426,6 +486,21 @@ describe('storage from before rule health, and rows that may be stale', () => {
     expect((await healthOf(stub, tenant)).SlowBroken).toEqual({ health: 'unknown', lastError: null, lastEvaluationMs: null })
     expect((await healthOf(stub, tenant)).FastFine!.health).toBe('ok')
     expect((await healthRows(stub, tenant)).map((r) => r.grp)).toEqual(['fast'])
+    expect(await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('SELECT body FROM rule_health WHERE tenant = ?', 'someone-else').toArray())).toEqual([{ body: theirs.body }])
+  })
+
+  it('review round 2, R2-3: a flag a later release raised (ruleHealth 2) is a flag: the rows are read, not deleted', async () => {
+    const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
+    w.evaluate = failNope
+    ok(await stub.saveGroups(tenant, twoRules()))
+    const t = await nextTick(stub, tenant)
+    await runInDurableObject(stub, (_i, s) => {
+      const c = JSON.parse(s.storage.sql.exec(`SELECT v FROM meta WHERE tenant = ? AND k = 'cursor'`, tenant).one().v as string)
+      s.storage.sql.exec(`UPDATE meta SET v = ? WHERE tenant = ? AND k = 'cursor'`, JSON.stringify({ ...c, ruleHealth: 2 }), tenant)
+    })
+    await evictDurableObject(stub)
+    expect(await healthOf(stub, tenant)).toEqual({ Fine: { health: 'ok', lastError: null, lastEvaluationMs: t }, Broken: { health: 'err', lastError: NOPE, lastEvaluationMs: t } })
+    expect(await healthRows(stub, tenant)).toHaveLength(1)
   })
 
   it('review H-2 (the reviewer\'s F2, as written): a group a release before rule_health shrank across a chunk boundary, then a roll forward: the stale chunk is never read', async () => {

@@ -32,15 +32,22 @@ export const RULE_HEALTH_VERSION = 1
 export const UNKNOWN: Readonly<RuleHealth> = Object.freeze({ health: 'unknown', lastError: null, lastEvaluationMs: null, lastDurationMs: null, noData: false })
 
 /**
- * An error with every run of digits masked: what decides whether a change of error text is a change.
- * Messages carry counts that move every tick while the error stays the same (the ruler's own
- * "exceeded limit of 1 with 7 alerts", `state_limit_exceeded` with its bytes and series; an engine
- * message may carry a position or a value), and a steadily failing rule writes nothing (review of D95,
- * H-4). Memory keeps the latest text; storage keeps the text of the last write, which an object
- * rebuilt from storage shows until the rule's next evaluation: the same error, with older numbers.
+ * An error with the counts the ruler's own messages carry masked: what decides whether a change of
+ * error text is a change. Those counts move every tick while the error stays the same ("exceeded
+ * limit of 1 with 7 alerts", `state_limit_exceeded` with its bytes and series, `series_cap_exceeded`
+ * with the series returned), and a steadily failing rule writes nothing (review of D95, H-4). Every
+ * other text, the engine's and the sinks' included, is compared exactly: a number there can be the
+ * whole meaning (HTTP 429 against 400, the host a series names; review round 2, R2-1). Memory keeps
+ * the latest text; storage keeps the text of the last write, which an object rebuilt from storage
+ * shows until the rule's next evaluation: for these messages only, the same error with older counts.
  */
 export function errorKey(e: string | null): string | null {
-  return e === null ? null : e.replace(/[0-9]+/g, '#')
+  if (e === null) return null
+  let k = e.replace(/^(exceeded limit of [0-9]+ with )[0-9]+( alerts| series)$/, '$1#$2')
+  if (k.startsWith('state_limit_exceeded: ') || k.startsWith('series_cap_exceeded: ')) {
+    k = k.replace(/\b(is|would be) [0-9]+ bytes/g, '$1 # bytes').replace(/\b(for|returned) [0-9]+ series/g, '$1 # series')
+  }
+  return k
 }
 
 /** What decides whether a row is written: the state a reader acts on, not the times, which move every tick. */

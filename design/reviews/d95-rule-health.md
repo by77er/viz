@@ -279,3 +279,196 @@ rows a tick, and the other tests written for H-2 and H-6 fail too. All pass on t
 | H-4 (the ruler's own error messages change every tick) | **Fixed by comparing on a stable key.** `sameHealth` compares errors with every run of digits masked (`errorKey`, `ruler/src/health.ts`). The messages are kept: "exceeded limit of N with M alerts" is Prometheus' text, pinned by `prometheus.test.ts`. Memory shows the latest text; storage keeps the text of the last write, which a restart shows until the next tick. The contract comment says so (`22b516d`). README "Risks" no longer claims that messages are stable | F4 extended: 0 rows a tick for 5 ticks over the limit (was 1 a tick), the latest count in memory, the stored count after an eviction, the latest again after the next tick, and another error writing 1 row; mutant 214 |
 | H-5 (surviving mutants M5, M7, M8, M9, M11, M17) | **Fixed: a test kills each.** M5 → mutant 218 (this release shrinking a 300-rule group to one chunk deletes chunk 1 in the save). M7 → 219 (the move test releases the group and reads the rows). M8 → 220 and M11 → 221 ("the switch's rule keeps its health when its interval changes, and loses its row when the switch is turned off", run with `deadman: true`). M9 → 216: its check is now the positional one, and the check before the review is the mutant. It is no longer near-equivalent, because the reorder test reads a stale `err` through it. M17 → 222 (a row put back for a deleted group, then that group saved again with no load in between; a load also deletes such a row, see H-6, so this is the save's own guard) | mutants 216, 218–222, all killed |
 | H-6 (orphan rows) | **Fixed.** `load` deletes rows of groups that no longer exist (H-2). Release and turning off the dead-man's switch are tested (M7, M8). Another tenant's rows are untouched (tested) | "review H-2, H-6 …" (including a second load writing 0 rows); mutant 217 |
+
+---
+
+# Round 2
+
+## Adversarial review, round 2: rule health (D95, PR #27, `c37820e`)
+
+Same reviewer as round 1 (`design/reviews/d95-rule-health.md`). This round covers `22b516d` (the
+contract comment) and `c37820e` (the fixes) against round 1's findings, plus a hunt over the new
+design. I read the author's dispositions only after running the round-1 reproductions. All work was
+done in a scratch copy (`git archive c37820e`, `node_modules` linked). The worktree was not
+modified; `git status` was clean at `c37820e`.
+
+**Summary.** H-1 (major) and H-2 are fixed: round 1's F1 and F2 now pass, and the PR's own tests
+kill the round-1 mutants. H-4's write cost is fixed (F4 passes). Masking the digits brings a new
+minor, R2-1: an error that changes only in a number that carries its meaning is not stored, so after
+a restart the monitor shows the previous error (reproduced twice). The constructor delete held on
+every point asked: transaction, tenant, steady-state writes, `blockConcurrencyWhile`, a crash before
+the first heartbeat, and the rollback sequences. Two nits, R2-2 and R2-3. The H-3 window remains, as
+accepted.
+
+| # | Severity | Where (`c37820e`) | Shown by a failing test |
+|---|---|---|---|
+| R2-1 | minor | `ruler/src/health.ts:42-49` (`errorKey`, `sameHealth`) | yes (2) |
+| R2-2 | nit | `ruler/src/ruler.ts:550`; tests | surviving mutant N2 |
+| R2-3 | nit | `ruler/src/ruler.ts:473` | no (by reading) |
+
+### Round-1 dispositions, checked
+
+| Finding | Author's disposition | Check | Verdict |
+|---|---|---|---|
+| H-1 (major) | delete the tenant's rows at a load under an unflagged cursor | F1 (two groups, only the fast one due after the roll forward) **passes**; it failed on `7ac1da9` with the stale `err`. Mutant N1 (the round-1 behaviour: neither read nor delete) is killed by 2 PR tests | **Fixed** |
+| H-2 | positional read; delete chunks past the end and rows of absent groups at load | F2 **passes**. M9 (read an entry from any chunk), N4 (left rows not deleted), N7 (chunks past the end kept) and N3 (the left-row delete without the tenant) are each killed by PR tests | **Fixed** |
+| H-3 | text only | My probe "residual window" confirms it: a flagged cursor plus an unreported evaluation by the previous release still shows the old `err`. "Never as stale health" is gone from `DECISIONS.md`, `DESIGN.md`, `ruler/README.md` and `ruler/src` | **Accepted, and now stated truthfully** |
+| H-4 | `errorKey` masks digit runs | F4 **passes** (0 rows a tick); N5 (identity) and N6 (ignores the text) are killed. See R2-1 for what it costs | **Fixed, with R2-1** |
+| H-5 | a test for each survivor | M5, M7, M8, M9, M11 and M17 are all killed now, by the PR's own tests | **Fixed** |
+| H-6 | load deletes orphan rows | N4 and N7 are killed | **Fixed** |
+
+**Mutants.** 28 ran: round-1's M1–M20 (M2, M9, M18 and M19 re-targeted to the new code) and the new
+N1–N8. Each ran one at a time over 102 tests: `health`, `compat`, `golden`, `anomaly`, `nodata` and
+the reviewer's two probe files. Each had a fresh `--fsModuleCachePath`, and all ran under one hold of
+the machine lock. The baseline passes 102 of 102. **27 were killed and 1 survived (N2).** Every
+killed mutant is also killed by the PR's own tests, not only by the reviewer's. The source was
+checked identical to `c37820e` afterwards.
+
+### New design, hunted
+
+**The constructor delete** (`ruler/src/ruler.ts:550`) held on every point.
+- **Atomicity:** it is one statement, so it is atomic. It runs inside `load` with the rest of the
+  constructor's synchronous SQLite, with no await.
+- **Tenant:** it names the tenant (but see R2-2: no test checks that).
+- **Steady state:** it runs only under an unflagged cursor. Probe "a load under an unflagged cursor
+  with no rows writes 0 rows": the second such load wrote 0 rows. Under a flagged cursor a load
+  wrote 0 rows, and so did two steady ticks after it (probe "a load under a flagged cursor writes 0
+  rows; a steady tick writes 0 rows").
+- **`blockConcurrencyWhile`:** the new code holds it across no I/O, only local SQLite and the
+  `transactionSync` for left-behind rows.
+
+**A crash between the delete and the first heartbeat** (probe, passes).
+1. After the roll forward, the first tick commits a row.
+2. The tick then crashes at `after-commit`, before its heartbeat. The cursor stays unflagged.
+3. The next load deletes the row again, and the rule reads `unknown`. That is the safe direction:
+   unknown, never stale.
+4. The next tick sets the flag. After an eviction the rule reads `err` with the current error.
+
+The only cost is health lost until the first successful heartbeat. A save or import made in that gap
+is also deleted at a restart; its rules read `unknown` until their next tick.
+
+**Rollback sequences.**
+- N → N-1 (with its heartbeat) → N, with a load but no tick → N-1 (with its heartbeat) → N: never
+  stale (probe, passes).
+- N → N-1 evaluating with no heartbeat → N: stale, as H-3 states.
+- N-1 → N with no rows: deletes nothing.
+- A refused newer schema returns before `load`, so the delete can never touch a newer release's
+  rows through that path (but see R2-3).
+
+**The steady state still writes 0 rows.** This was measured above and by the PR's tests: "a change
+of health writes one row …; a tick without one writes none", the 450-rule test, and F4.
+
+#### R2-1 (minor). Masked digits hide errors whose number is the meaning
+
+**Where.** `errorKey` (`ruler/src/health.ts:42`) replaces every run of digits with `#`. `sameHealth`
+(`:47-49`) compares the masked forms. So a change only in digits is not written. Memory shows the
+new text; storage keeps the old.
+
+**Reproduction** (scratch `ruler/test/review2-mask.test.ts.off`, renamed to `.ts` for the run). Both
+tests fail.
+
+When the query service answers without a JSON error body, `engine.ts:111-112` builds the error text
+from the HTTP status. When the status goes from 429 to 400, 0 rows are written:
+
+```
+live:           HTTP 400: the query service answered 400
+after restart:  HTTP 429: the query service answered 429
+```
+
+When an engine error names a series and the series changes:
+
+```
+live:           execution: series {instance="10.0.0.2:9100"} has too many samples
+after restart:  execution: series {instance="10.0.0.1:9100"} has too many samples
+```
+
+**Impact.** Display only, until the group's next evaluation, which can be up to the group's
+interval. The contract comment (`22b516d`) does say "may carry the numbers of an earlier
+evaluation". But in the cases above the number is the whole message:
+- 429 is a retryable overload; 400 is a broken query the user must fix.
+- The host named is the one at fault.
+
+Other cases where the digits carry the meaning: remote-write status codes, `sink: … answered 413`
+against `503`, and label values. Masked equality is transitive, so memory and storage never drift
+beyond one masked class. Health and the no-data flag are still exact.
+
+**Fix (one of):**
+- Write a change confined to digits, but at most once per `heartbeatMs` per chunk. Keep the time of
+  the last health write in memory; it may reset at a restart. This bounds the cost at about 288
+  rows a day per chunk for a 5-minute heartbeat, against 1,440 for a 1-minute group unmasked, and
+  bounds the staleness at one heartbeat.
+- Narrow the mask to the volatile counts the ruler itself writes: the `exceeded limit … with N`
+  and `state_limit_exceeded` message shapes. Engine and sink text is then left exact. This costs
+  writes only when the engine's text actually varies, the risk round 1 accepted.
+
+Add the 429 → 400 test. The contract comment and README should say which numbers are masked.
+
+#### R2-2 (nit). No test checks that the constructor delete names the tenant
+
+Mutant N2 turns `DELETE FROM rule_health WHERE tenant = ?` into `… WHERE tenant = ? OR 1`, which
+deletes every tenant's rows. It survives all 102 tests.
+
+The code is correct, and one object holds one tenant in production, so this is a test gap only.
+AGENTS.md asks for a tenant in every `WHERE`, and the PR's own load-delete tests seed another
+tenant's row only for the flagged path. N3, the same mutant on that path, is killed.
+
+**Fix.** Seed a row of another tenant before the unflagged load in "review H-1 …", and assert the
+row survives.
+
+#### R2-3 (nit). The flag is compared by equality
+
+`cursor.ruleHealth === 1` (`ruler/src/ruler.ts:473`) treats any other value as "a release before
+rule_health". Suppose a later release ever writes `ruleHealth: 2`, for example with a new
+`store.rule-health` version. A rollback to this release would then delete all of that release's
+rows at load.
+
+This is safe, since it shows `unknown` and not stale health. But it is a needless loss, and an
+implicit freeze on the flag.
+
+**Fix.** Either test `typeof c.ruleHealth === 'number' && c.ruleHealth >= 1`, or document in the
+`Cursor` comment that the flag is 1 forever and a new meaning takes a new key.
+
+Not a finding, but note that `cursor === null` is still trusted. It is reachable only if this
+release wrote rows and crashed before its first-ever heartbeat, and then a rollback's first tick
+also crashed before its own heartbeat. That is too narrow to act on.
+
+### How it was checked
+
+- **Full suite at `c37820e` plus the reviewer's probes**, with `env -u CLOUDFLARE_API_TOKEN -u
+  CLOUDFLARE_ACCOUNT_ID flock -w 3600 <lock> npx vitest run --maxWorkers=2
+  --fsModuleCachePath=<fresh>`: 455 tests in 28 files, 453 passed. The 2 failures are R2-1's
+  probes, which fail on purpose. The PR's own tests are 445 in 26 files, all passing, which matches
+  README. Measured here, 2026-12-09.
+- **Type check:** `npx tsc --noEmit` on the scratch copy, including the probe files: clean.
+- **Mutants:** `scratchpad/rh-review2/mutants.py` run by `run.sh`; logs are `mut-*.log`.
+- **Probes:**
+  - `scratchpad/rh-review/tree/ruler/test/review-health.test.ts` (F1, F2, F4);
+  - `scratchpad/rh-review2/tree/ruler/test/review2-health.test.ts` (load writes, the crash, the
+    rollback sequences, the window);
+  - `scratchpad/rh-review2/tree/ruler/test/review2-mask.test.ts.off` (R2-1).
+- **Not done:** the `TEST_ANOMALY_STATE_WRITE=2` run, and the full suite for each mutant.
+
+### Verdict
+
+**Merge after fixes.** No blocker or major remains: H-1 and H-2 are fixed and tested, and the
+safety property now holds outside H-3's accepted, documented window. R2-1 should be fixed before
+merging, either by rate-limiting digit-only changes or by narrowing the mask to the ruler's own
+counts, with the 429 → 400 test. If the owner prefers, it can instead be accepted with the contract
+text naming status codes and label values as maskable. R2-2 and R2-3 are optional, each a test or a
+comment.
+
+### Round 2 dispositions (by the author, 2026-12-10)
+
+The reviewer's two R2-1 probes (`review2-mask.test.ts.off`) are ported, with credit, into
+`ruler/test/health.test.ts` as "review round 2, R2-1: …". With every new test there, `health.test.ts`
+was run against `c37820e` in a scratch copy: 4 of 27 fail there (the two probes, the `errorKey`
+test and the R2-3 test), and all pass on the fix. F4 still writes 0 rows a tick.
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| R2-1 (masked digits hide errors whose number is the meaning) | **Fixed by narrowing the mask** (the reviewer's second option). `errorKey` masks only the counts that the ruler's own messages carry: the alerts or series in "exceeded limit of N with M alerts/series"; the bytes and series in `state_limit_exceeded: …`; the series returned in `series_cap_exceeded: …`. Every other error, the engine's and the sinks' included, is compared exactly. The rate-limited alternative is D95 (g). Contract comment corrected in its own commit (`9e16e10`), and README Risks and D95 say which numbers are masked | the two probes (429 → 400 writes 1 row and shows 400 after a restart; 10.0.0.1 → 10.0.0.2); "errorKey masks only the counts of the ruler's own messages …"; F4 at 0 rows a tick; mutants 224 (every number masked) and 225 (the detector and series-cap counts not masked) |
+| R2-2 (no test that the roll-forward delete names the tenant) | **Fixed.** The F1 test seeds another tenant's row before the unflagged load and checks that it survives | mutant 226 (= N2, `OR 1`) killed |
+| R2-3 (the flag compared by equality) | **Fixed by accepting any number from 1 up** (`typeof … === 'number' && >= 1`). A later release may raise the flag without this one deleting its rows after a rollback; rows of a format it does not know read as nothing. Recorded in D95 (5) and the `Cursor` comment | "review round 2, R2-3: a flag a later release raised (ruleHealth 2) is a flag …"; mutant 227 |
+
+The whole suite passes, 449 of 449 in 26 files (2 workers, fresh module cache, under the machine lock), and
+`npx tsc --noEmit` is clean. Mutants 2, 3, 10, 11, 14, 103 and 194–227 were run: 40 of 40 killed, with the shared tree unchanged.
