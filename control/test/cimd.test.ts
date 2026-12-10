@@ -626,6 +626,9 @@ describe('a client identified by its metadata document, end to end', () => {
     const { res } = await authorize(id, challenge)
     expect(res.status, res.text).toBe(200)
     expect(res.text).toMatch(/This is the copy viz read at \d\d:\d\d UTC\. viz could not read the address again just now\./)
+    // The snapshot signs when the copy was fetched, not when the page signed it (round 2, B3).
+    const snap = await verifyDocument(KEY, decodeRequest(/^request: (\S+)$/m.exec(res.text)![1]!)!.client_doc)
+    expect(snap!.fetched).toBeLessThan(snap!.iat)
   })
 
   it('a redirect_uri the document does not list: a page, no redirect, nothing stored', async () => {
