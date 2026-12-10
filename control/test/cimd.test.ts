@@ -11,11 +11,12 @@ import { runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLIENT_METADATA, OAUTH_SCOPES } from '../../contracts/oauth'
-import { STALE_MAX_MS, cacheSeconds, clientDocument, clientIdUrlProblem, parseClientDocument, resetDocumentCache, signDocument, verifyDocument } from '../src/cimd'
+import { STALE_MAX_MS, cacheSeconds, clientDocument, clientIdUrlProblem, parseClientDocument, resetDocumentCache, signDocument, staleCopySentences, verifyDocument } from '../src/cimd'
 import { decodeRequest, encodeRequest, oauthConfig } from '../src/oauth'
 import { resetLimiterState } from '../src/ratelimit'
 import { get, makeKey, newTenant, stubOf, windowRoom } from './helpers'
-import { ORIGIN, approve, authorize, codeOf, exchange, introspect, oauthFetch, pkce, refresh } from './oauth'
+import worker from '../src/index'
+import { ORIGIN, approve, authorize, authorizeUrl, codeOf, exchange, introspect, oauthFetch, pkce, refresh } from './oauth'
 
 const KEY = oauthConfig(env).clientKey!
 const OWN = ['viz.bitcru.sh', 'vis.bitcru.sh']
@@ -439,6 +440,31 @@ describe('the limits: per document URL, and per host for failures only (review A
     expect(net.calls).toHaveLength(8)
   })
 
+  it('through /oauth/authorize, the share is per network as CF-Connecting-IP gives it, and an IPv6 /48 is one network (round 3, C1 and C2: P3, P4)', async () => {
+    const id = `https://${host()}/oauth/client-metadata.json`
+    const net = network((url) => json(docFor(url), { 'Cache-Control': 'no-store' }))
+    vi.stubGlobal('fetch', net.fetch)
+    const e = { ...env, ...limits() }
+    const { challenge } = await pkce()
+    const page = async (ip: string) => {
+      const res = await worker.fetch!(new Request(`${ORIGIN}${authorizeUrl(id, challenge)}`, { headers: { 'CF-Connecting-IP': ip } }) as never, e as never, {} as ExecutionContext)
+      return res.status
+    }
+    const b = () => crypto.getRandomValues(new Uint16Array(1))[0]!.toString(16)
+    const p48 = `2001:db8:${b()}`
+    // One /64 spends the /48's share of this URL (5 here) ...
+    for (let i = 0; i < 5; i++) expect(await page(`${p48}:1::${i + 1}`)).toBe(200)
+    expect(net.calls).toHaveLength(5)
+    // ... so another /64 of the same /48, which the page's own limits still let through, gets no fetch.
+    expect(await page(`${p48}:2::1`)).toBe(503)
+    expect(net.calls).toHaveLength(5)
+    // Other networks are still served: an IPv4 address, and another /48.
+    const octet = () => crypto.getRandomValues(new Uint8Array(1))[0]! % 250 + 1
+    expect(await page(`10.${octet()}.${octet()}.${octet()}`)).toBe(200)
+    expect(await page(`2001:db8:${b()}:1::1`)).toBe(200)
+    expect(net.calls).toHaveLength(7)
+  })
+
   it('a failing host gets no fetch of a URL held nowhere here; a URL with a held copy is fetched under its own budget, so a withdrawn document is not pinned (round 2, B2)', async () => {
     const e = limits()
     const h = host()
@@ -514,14 +540,27 @@ describe('the limits: per document URL, and per host for failures only (review A
 })
 
 describe('the snapshot the approval checks', () => {
+  it('a stale copy is said with its age and its UTC time (design review round 2, R2-3)', () => {
+    const at = Date.UTC(2026, 11, 9, 22, 50, 30)
+    expect(staleCopySentences(at, at + (3 * 60 + 40) * 60_000 + 59_000)).toEqual(['viz could not read the address again just now. This is the copy it read 3 h 40 min earlier, at 22:50 UTC.', 'The description may have changed since.'])
+    expect(staleCopySentences(at, at + 2 * 3_600_000)[0]).toContain('read 2 h earlier, at 22:50 UTC.')
+    expect(staleCopySentences(at, at + 59 * 60_000)[0]).toContain('read 59 min earlier')
+    expect(staleCopySentences(at, at + 59_000)[0]).toContain('read less than a minute earlier')
+  })
+
   it('round-trips, and a changed byte, another key or a registration key does not verify', async () => {
-    const d = { v: 1 as const, cid: 'https://app.example.com/c.json', name: 'A', uris: ['https://app.example.com/cb'], iat: 1_800_000_000, fetched: 1_799_999_000 }
+    const d = { v: 1 as const, cid: 'https://app.example.com/c.json', name: 'A', uris: ['https://app.example.com/cb'], iat: 1_800_000_000, fetched: 1_799_999_000, stale: false }
     const s = await signDocument(KEY, d)
     expect(await verifyDocument(KEY, s)).toEqual(d)
     // Round 2, B3: the fetch time is signed, never after the signing time, and required.
     expect(await verifyDocument(KEY, await signDocument(KEY, { ...d, fetched: d.iat + 1 }))).toBeNull()
     const { fetched: _f, ...withoutFetched } = d
     expect(await verifyDocument(KEY, await signDocument(KEY, withoutFetched as typeof d))).toBeNull()
+    // Design review round 2, R2-1: whether the page showed a stale copy is signed, and required.
+    expect(await verifyDocument(KEY, await signDocument(KEY, { ...d, stale: true }))).toEqual({ ...d, stale: true })
+    const { stale: _s, ...withoutStale } = d
+    expect(await verifyDocument(KEY, await signDocument(KEY, withoutStale as typeof d))).toBeNull()
+    expect(await verifyDocument(KEY, await signDocument(KEY, { ...d, stale: 1 } as unknown as typeof d))).toBeNull()
     expect(await verifyDocument('another-test-only-key-not-a-secret-xxxxxxxx', s)).toBeNull()
     expect(await verifyDocument(null, s)).toBeNull()
     const [p, payload, mac] = s.split('.')
@@ -589,6 +628,9 @@ describe('a client identified by its metadata document, end to end', () => {
     // No capitalised labels, no claim of verification, and a line breaks only after a sentence.
     expect(loop).not.toMatch(/WARNING|NOTE|verified/)
     for (const l of lines.filter((x) => x.startsWith('              ') && /[a-z]/.test(x) && !/^ {14}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
+    // At most about 125 characters a line, apart from addresses and the curl command (design review round 2, R2-4).
+    for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('request: ') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
+    expect(lines).toContain('There is no sign-in page yet.')
     const same = (await authorize(id, challenge, { redirect: `https://${docHost}/cb` })).res.text
     expect(same).toContain(`Anyone who can put files on ${docHost}`)
     expect(same).not.toMatch(/approval code goes to|program on the computer/)
@@ -605,13 +647,32 @@ describe('a client identified by its metadata document, end to end', () => {
     const { challenge } = await pkce()
     const dry = async (redirect: string) => (await approve(person, (await authorize(id, challenge, { scope: 'read', redirect })).handle!, { dryRun: true })).body
     const loop = await dry('http://localhost:53123/callback')
-    expect(loop.publishedOn).toEqual({ host: docHost, uri: id })
+    expect(loop.publishedOn).toEqual({ host: docHost, uri: id, readAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) })
+    expect(loop.warnings.join(' ')).not.toContain('could not read the address again')
     expect(loop.redirect).toBeNull()
     expect(loop.warnings[0]).toMatch(/^Approve only a connection you started yourself/)
     expect(loop.warnings).toContain(`The description was read at ${id}. That shows only where it is published. Anyone who can put files on ${docHost} could have written it.`)
     expect(loop.warnings).toContain(`The approval code goes to a program on the computer that opens the "redirect" link (localhost:53123), not ${docHost}. Any program listening on that port can receive the approval code.`)
     const other = await dry('https://login.other-cloud.example/cb')
     expect(other.warnings).toContain(`The approval code goes to login.other-cloud.example, not to ${docHost}, which published the description.`)
+    // The stale state (design review round 2, R2-1): the page and the answer both say it is an older
+    // copy, with its age and time, and the answer says when it was read.
+    const id2 = fresh()
+    let serve: Served = json(docFor(id2), { 'Cache-Control': 'max-age=1' })
+    vi.stubGlobal('fetch', network(() => serve).fetch)
+    await authorize(id2, challenge)
+    await new Promise((r) => setTimeout(r, 1_200))
+    serve = { status: 503, body: 'down' }
+    const { res, handle } = await authorize(id2, challenge, { scope: 'read' })
+    const snap = (await verifyDocument(KEY, decodeRequest(handle)!.client_doc))!
+    expect(snap.stale).toBe(true)
+    const said = /^ {14}(viz could not read the address again just now\. This is the copy it read (?:less than a minute|\d+ min|\d+ h(?: \d+ min)?) earlier, at (\d\d:\d\d) UTC\.)\n {14}(The description may have changed since\.)$/m.exec(res.text)
+    expect(said, res.text).not.toBeNull()
+    expect(said![2]).toBe(new Date(snap.fetched * 1000).toISOString().slice(11, 16))
+    const answer = (await approve(person, handle!, { dryRun: true })).body
+    expect(answer.publishedOn).toEqual({ host: new URL(id2).hostname, uri: id2, readAt: new Date(snap.fetched * 1000).toISOString() })
+    expect(answer.warnings).toContain(`${said![1]} ${said![3]}`)
+    expect(answer.warnings.indexOf(`${said![1]} ${said![3]}`)).toBe(answer.warnings.findIndex((w: string) => w.startsWith('The description was read at')) + 1)
   })
 
   it('a stale copy is shown as one (round 2, B2)', async () => {
@@ -620,12 +681,12 @@ describe('a client identified by its metadata document, end to end', () => {
     vi.stubGlobal('fetch', network(() => serve).fetch)
     const { challenge } = await pkce()
     const fresh1 = (await authorize(id, challenge)).res.text
-    expect(fresh1).not.toContain('This is the copy viz read')
+    expect(fresh1).not.toContain('could not read the address again')
     await new Promise((r) => setTimeout(r, 1_200))
     serve = { status: 503, body: 'down' }
     const { res } = await authorize(id, challenge)
     expect(res.status, res.text).toBe(200)
-    expect(res.text).toMatch(/This is the copy viz read at \d\d:\d\d UTC\. viz could not read the address again just now\./)
+    expect(res.text).toMatch(/viz could not read the address again just now\. This is the copy it read less than a minute earlier, at \d\d:\d\d UTC\.\n {14}The description may have changed since\.\n/)
     // The snapshot signs when the copy was fetched, not when the page signed it (round 2, B3).
     const snap = await verifyDocument(KEY, decodeRequest(/^request: (\S+)$/m.exec(res.text)![1]!)!.client_doc)
     expect(snap!.fetched).toBeLessThan(snap!.iat)
@@ -694,6 +755,8 @@ describe('a client identified by its metadata document, end to end', () => {
     for (const id of [`${ORIGIN}/oauth/client.json`, 'https://169.254.169.254/latest', 'https://metadata.google.internal/x']) {
       const { res } = await authorize(id, challenge)
       expect(res.status).toBe(400)
+      // Connecting again fails the same way, and the page says so (design review round 2, R2-5).
+      expect(res.text).toMatch(/\n\nNothing was stored\. Connecting again will fail the same way until the application's publisher fixes its address\.\n$/)
     }
     expect(net.calls).toHaveLength(0)
   })
@@ -709,10 +772,10 @@ describe('a client identified by its metadata document, end to end', () => {
     const uris = ['http://127.0.0.1:33418/callback']
     const variants: [string, string | undefined][] = [
       ['missing', undefined],
-      ['forged with another key', await signDocument('another-test-only-key-not-a-secret-xxxxxxxx', { v: 1, cid: id, name: 'x', uris, iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000) })],
-      ['for another client', await signDocument(KEY, { v: 1, cid: fresh(), name: 'x', uris, iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000) })],
-      ['too old', await signDocument(KEY, { v: 1, cid: id, name: 'x', uris, iat: Math.floor(Date.now() / 1000) - CLIENT_METADATA.snapshotSeconds - 5, fetched: Math.floor(Date.now() / 1000) - CLIENT_METADATA.snapshotSeconds - 5 })],
-      ['naming another redirect URI', await signDocument(KEY, { v: 1, cid: id, name: 'x', uris: ['https://evil.example.net/cb'], iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000) })],
+      ['forged with another key', await signDocument('another-test-only-key-not-a-secret-xxxxxxxx', { v: 1, cid: id, name: 'x', uris, iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000), stale: false })],
+      ['for another client', await signDocument(KEY, { v: 1, cid: fresh(), name: 'x', uris, iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000), stale: false })],
+      ['too old', await signDocument(KEY, { v: 1, cid: id, name: 'x', uris, iat: Math.floor(Date.now() / 1000) - CLIENT_METADATA.snapshotSeconds - 5, fetched: Math.floor(Date.now() / 1000) - CLIENT_METADATA.snapshotSeconds - 5, stale: false })],
+      ['naming another redirect URI', await signDocument(KEY, { v: 1, cid: id, name: 'x', uris: ['https://evil.example.net/cb'], iat: Math.floor(Date.now() / 1000), fetched: Math.floor(Date.now() / 1000), stale: false })],
     ]
     const refuseAll = async (when: string) => {
       for (const [what, doc] of variants) {
@@ -738,7 +801,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const person = await personKey(admin)
     const { challenge } = await pkce()
     const req = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
-    const at = (iat: number, uris: string[], name: string, redirect = A, fetched = iat) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
+    const at = (iat: number, uris: string[], name: string, redirect = A, fetched = iat) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
     const t0 = Math.floor(Date.now() / 1000) - 600
     const older = await at(t0, [A, B], 'Old', B) // read first, approved last
     expect((await approve(person, await at(t0 + 300, [A], 'New'))).status).toBe(201)
@@ -761,10 +824,11 @@ describe('a client identified by its metadata document, end to end', () => {
     const person = await personKey(admin)
     const { challenge } = await pkce()
     const req = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
-    const at = (iat: number, fetched: number, uris: string[], name: string, redirect = A) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
+    const at = (iat: number, fetched: number, uris: string[], name: string, redirect = A) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
     const row = async () => (await sql(tenant, 'SELECT name, redirect_uris, registered_at FROM oauth_clients WHERE tenant = ?', tenant))[0]
     const t0 = Math.floor(Date.now() / 1000) - 600
-    expect((await approve(person, await at(t0 + 300, t0 + 300, [A], 'New'))).status).toBe(201)
+    // Signed later than fetched, so the stored time is the fetch time, not the signing time (round 3, C2: P11).
+    expect((await approve(person, await at(t0 + 320, t0 + 300, [A], 'New'))).status).toBe(201)
     expect(await row()).toMatchObject({ name: 'New', registered_at: (t0 + 300) * 1000 })
     // The reviewer's reproduction: an isolate that still holds the old document (A and B) signs it now.
     const r = await approve(person, await at(t0 + 500, t0 + 50, [A, B], 'Old', B))
@@ -772,10 +836,36 @@ describe('a client identified by its metadata document, end to end', () => {
     expect(await row()).toMatchObject({ name: 'New', redirect_uris: JSON.stringify([A]), registered_at: (t0 + 300) * 1000 })
     // Successively newer content advances the client each time, so content between the two is older
     // than the newest and changes nothing (round 2, B5: N5).
-    expect((await approve(person, await at(t0 + 500, t0 + 500, [A], 'Newest'))).status).toBe(201)
+    // The same on update (round 3, C2: P12).
+    expect((await approve(person, await at(t0 + 520, t0 + 500, [A], 'Newest'))).status).toBe(201)
     expect(await row()).toMatchObject({ name: 'Newest', registered_at: (t0 + 500) * 1000 })
     expect((await approve(person, await at(t0 + 550, t0 + 400, [A], 'Between'))).status).toBe(201)
     expect(await row()).toMatchObject({ name: 'Newest', registered_at: (t0 + 500) * 1000 })
+  })
+
+  it("a fresh copy from the cache is signed with the time it was fetched, so it cannot roll back what was approved since (round 3, C2: P14)", async () => {
+    const id = fresh()
+    const A = 'http://127.0.0.1:33418/callback'
+    vi.stubGlobal('fetch', network(() => json(docFor(id, { client_name: 'Old' }), { 'Cache-Control': 'max-age=300' })).fetch)
+    const { tenant, admin } = await newTenant('cimd')
+    const person = await personKey(admin)
+    const { challenge } = await pkce()
+    const first = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
+    const fetchedAt = (await verifyDocument(KEY, first.client_doc))!.fetched
+    expect((await approve(person, encodeRequest(first))).status).toBe(201)
+    // Another isolate reads the changed document a second later, and that is approved.
+    const later = signDocument(KEY, { v: 1, cid: id, name: 'New', uris: [A], iat: fetchedAt + 1, fetched: fetchedAt + 1, stale: false })
+    await new Promise((r) => setTimeout(r, 2_100))
+    expect((await approve(person, encodeRequest({ ...first, client_doc: await later }))).status).toBe(201)
+    const row = async () => (await sql(tenant, 'SELECT name, registered_at FROM oauth_clients WHERE tenant = ?', tenant))[0]
+    expect(await row()).toEqual({ name: 'New', registered_at: (fetchedAt + 1) * 1000 })
+    // This isolate still holds the first copy, fresh: its page signs the first fetch time, not now.
+    const again = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
+    const snap = (await verifyDocument(KEY, again.client_doc))!
+    expect(snap).toMatchObject({ name: 'Old', fetched: fetchedAt, stale: false })
+    expect(snap.iat).toBeGreaterThanOrEqual(fetchedAt + 2)
+    expect((await approve(person, encodeRequest(again))).status).toBe(201)
+    expect(await row()).toEqual({ name: 'New', registered_at: (fetchedAt + 1) * 1000 })
   })
 
   it('a bound document client approved again takes what the document says now', async () => {

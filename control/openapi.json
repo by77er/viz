@@ -4030,6 +4030,10 @@
                             "uri": {
                               "type": "string",
                               "description": "The client id URL its metadata document was read at."
+                            },
+                            "readAt": {
+                              "type": "string",
+                              "format": "date-time"
                             }
                           }
                         },

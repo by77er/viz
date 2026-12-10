@@ -1,8 +1,8 @@
 import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential, redirectUriMatches } from '../../contracts/oauth'
-import { clientDocument, clientIdUrlProblem, signDocument } from './cimd'
+import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
-import { LISTED, type RateLimitEnv, type Refusal, limitCredential, limitSource, sourceNetwork } from './ratelimit'
+import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource } from './ratelimit'
 import type { Tenant } from './tenant'
 import { randomId } from './util'
 
@@ -233,8 +233,8 @@ const PAGE_HEADERS = {
 const page = (status: number, text: string): Response => new Response(text, { status, headers: PAGE_HEADERS })
 
 /** A request that cannot be returned to the application (unknown client, unregistered redirect): said here, never redirected (OAuth 2.1 §4.1.2.1). */
-const cannotReturn = (why: string): Response =>
-  page(400, `viz: this authorization request cannot be completed.\n\n${why}\n\nNothing was stored. Go back to the application and connect again.\n`)
+const cannotReturn = (why: string, after = 'Nothing was stored. Go back to the application and connect again.'): Response =>
+  page(400, `viz: this authorization request cannot be completed.\n\n${why}\n\n${after}\n`)
 
 /** The authorization page refused by the source limit (D70): a page for the person, as every answer here is. */
 const pageTooMany = (r: Refusal): Response =>
@@ -263,7 +263,8 @@ async function authzClient(env: OAuthHttpEnv, cfg: OAuthConfig, clientId: string
     if (!cfg.clientKey) return cannotReturn('This server cannot accept applications identified by a URL: OAuth is not configured on this deployment.')
     // The URL's own rules concern only the string the requester sent: said in full.
     const problem = clientIdUrlProblem(clientId, cfg.hosts)
-    if (problem) return cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but the client id ${problem}.`)
+    // Connecting again fails the same way: said so (design review of the consent page, round 2, R2-5).
+    if (problem) return cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but the client id ${problem}.`, 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher fixes its address.')
     const got = await clientDocument(env, clientId, cfg.hosts, { network })
     // Never redirected (the draft §6.1): the person is told, and nothing is stored. What the fetch
     // found is not said to the requester, who may be anyone (review A2: the page would report the status
@@ -289,7 +290,8 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   const clientId = one('client_id')
   const redirectUri = one('redirect_uri')
   if (clientId === undefined || redirectUri === undefined) return cannotReturn('client_id or redirect_uri was sent more than once.')
-  const reg = await authzClient(env, cfg, clientId, sourceNetwork(req.headers.get('CF-Connecting-IP')))
+  // The network a document fetch's per-URL share is counted for: an IPv6 /48 (round 3, C1).
+  const reg = await authzClient(env, cfg, clientId, documentNetwork(req.headers.get('CF-Connecting-IP')))
   if (reg instanceof Response) return reg
   // Exact match with a registered URI (OAuth 2.1 §4.1.1; MCP "Open Redirection"), except that a
   // registered loopback URI matches on any port (RFC 8252 §7.3; D100).
@@ -318,7 +320,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   // D99: what the document said, signed, for the approval to check without fetching it again; with
   // when the content was fetched, which may be earlier than now for a cached copy (round 2, B3).
   const signedAt = Math.floor(Date.now() / 1000)
-  if (reg.document !== null) request.client_doc = await signDocument(cfg.clientKey!, { v: 1, cid: reg.document, name: reg.name, uris: reg.uris, iat: signedAt, fetched: Math.min(signedAt, Math.floor(reg.fetched / 1000)) })
+  if (reg.document !== null) request.client_doc = await signDocument(cfg.clientKey!, { v: 1, cid: reg.document, name: reg.name, uris: reg.uris, iat: signedAt, fetched: Math.min(signedAt, Math.floor(reg.fetched / 1000)), stale: reg.stale })
   const handle = encodeRequest(request)
   const host = new URL(redirectUri).host
   const docHost = reg.document !== null ? new URL(reg.document).hostname : null
@@ -343,8 +345,9 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
           `              ${reg.document}`,
           '              viz read the application\'s description there. That shows only where it is published.',
           `              Anyone who can put files on ${docHost} could have written it.`,
-          // A copy past its freshness, served because this URL could not be read again (round 2, B2).
-          ...(reg.stale ? [`              This is the copy viz read at ${new Date(reg.fetched).toISOString().slice(11, 16)} UTC. viz could not read the address again just now.`] : []),
+          // A copy past its freshness, served because this URL could not be read again (round 2, B2),
+          // with its age and why that matters (design review round 2, R2-3).
+          ...(reg.stale ? staleCopySentences(reg.fetched, signedAt * 1000).map((l) => `              ${l}`) : []),
         ]
       : []),
     `Returns to:   ${host}`,
@@ -362,7 +365,9 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days; revocable at any time.`,
     '              It never gets a scope the approving key does not hold.',
     '',
-    'There is no sign-in page yet. To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:',
+    // At most about 125 characters a line (design review round 2, R2-4): broken between sentences.
+    'There is no sign-in page yet.',
+    'To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:',
     '',
     `  curl -sS -X POST '${cfg.issuer}/api/v1/control/oauth/approve' \\`,
     '    -H "Authorization: Bearer $VIZ_ADMIN_KEY" -H \'Content-Type: application/json\' \\',

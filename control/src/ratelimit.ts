@@ -272,6 +272,19 @@ export function sourceNetwork(header: string | null): string {
   return keys.length === 0 ? 'workers' : keys[0]![1].slice(2)
 }
 
+/**
+ * The network that a metadata document fetch's per-URL share is counted for (D99 point 6): an IPv6
+ * address by its /48, not its /64, since one subscriber commonly holds many /64s and ten of them would
+ * spend the whole per-URL total (round 3 of D99–D105's review, C1); an IPv4 address as is; `none`,
+ * `unparsed` or `workers` as `sourceNetwork` says.
+ */
+export function documentNetwork(header: string | null): string {
+  const keys = sourceKeys(header)
+  if (keys.length === 0) return 'workers'
+  const wide = keys.find(([name]) => name === 'OAUTH_RL_SOURCE_48') ?? keys[0]!
+  return wide[1].replace(/^s(?:48)?:/, '')
+}
+
 /** A fixed-length key for a credential a request presents. */
 const digest = (s: string): string => sha256Hex(s).slice(0, 32)
 
@@ -312,7 +325,8 @@ export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refu
  * binding. Keyed by URL, not host (review A1): requests for other paths on a host cannot spend a real
  * document's budget. Keyed by network too (round 2, B1): one network spends only its own share of a
  * document no cache keeps, and blocking it for everyone at a location takes the larger budget's worth
- * of requests. `network` is `sourceNetwork`'s answer; requests from Workers egress share one key.
+ * of requests. `network` is `documentNetwork`'s answer (an IPv6 /48, round 3, C1); requests from
+ * Workers egress share one key.
  * Fails open, as every check here.
  */
 export const limitDocumentFetch = async (env: RateLimitEnv, url: string, network: string): Promise<Refusal | null> => {

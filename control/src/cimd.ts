@@ -200,7 +200,7 @@ export interface DocumentDeps {
   /** The fetch to use; the global one by default (tests replace it). */
   fetch?: typeof fetch
   now?: number
-  /** The requester's network (`sourceNetwork`), which the per-URL fetch budget is counted against (round 2, B1). */
+  /** The requester's network (`documentNetwork`: an IPv6 /48), which the per-URL fetch budget is counted against (round 2, B1; round 3, C1). */
   network?: string
 }
 
@@ -332,6 +332,20 @@ export async function signDocument(secret: string, d: ClientDocument): Promise<s
   return `vzd1.${payload}.${b64url(mac)}`
 }
 
+/**
+ * What the page and the approval answer say of a stale copy, in the same words (design review of the
+ * consent page, round 2, R2-1 and R2-3): an age, measured against the moment it is said, and the UTC
+ * time, since the copy may be from the previous UTC day. Two sentences, then one.
+ */
+export function staleCopySentences(fetchedMs: number, nowMs: number): [string, string] {
+  const minutes = Math.max(0, Math.floor((nowMs - fetchedMs) / 60_000))
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  const age = minutes === 0 ? 'less than a minute' : h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`
+  const at = new Date(fetchedMs).toISOString().slice(11, 16)
+  return [`viz could not read the address again just now. This is the copy it read ${age} earlier, at ${at} UTC.`, 'The description may have changed since.']
+}
+
 /** The snapshot, if its signature holds under `secret` and it is well formed. Age is the caller's to check. */
 export async function verifyDocument(secret: string | null, s: unknown): Promise<ClientDocument | null> {
   if (secret === null || typeof s !== 'string') return null
@@ -345,9 +359,9 @@ export async function verifyDocument(secret: string | null, s: unknown): Promise
   try {
     const d = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as Partial<ClientDocument>
     if (d.v !== 1 || typeof d.cid !== 'string' || !isClientIdUrl(d.cid) || typeof d.name !== 'string' || !Number.isSafeInteger(d.iat)) return null
-    if (!Number.isSafeInteger(d.fetched) || d.fetched! > d.iat!) return null
+    if (!Number.isSafeInteger(d.fetched) || d.fetched! > d.iat! || typeof d.stale !== 'boolean') return null
     if (!Array.isArray(d.uris) || d.uris.length === 0 || d.uris.length > CLIENT_METADATA.maxRedirectUris || !d.uris.every((u) => typeof u === 'string' && redirectProblem(u) === null)) return null
-    return { v: 1, cid: d.cid, name: d.name, uris: d.uris, iat: d.iat!, fetched: d.fetched! }
+    return { v: 1, cid: d.cid, name: d.name, uris: d.uris, iat: d.iat!, fetched: d.fetched!, stale: d.stale }
   } catch {
     return null
   }

@@ -17,7 +17,7 @@ import { BASE62, CREDENTIAL_LAYOUT, OAUTH_LIMITS, credentialExpiresAt } from '..
 import worker from '../src/index'
 import { introspectFor } from '../src/introspection'
 import { credentialExpired, credentialTagValid, expiryChars, mintCredential, oauthConfig } from '../src/oauth'
-import { CHECK_BUDGET_MS, LIMITERS, RATE_PERIOD_S, SKIP_AFTER_FAILURE_MS, WORKERS_EGRESS, resetLimiterState, sourceKeys, sourceNetwork } from '../src/ratelimit'
+import { CHECK_BUDGET_MS, LIMITERS, RATE_PERIOD_S, SKIP_AFTER_FAILURE_MS, WORKERS_EGRESS, documentNetwork, resetLimiterState, sourceKeys, sourceNetwork } from '../src/ratelimit'
 import type { Tenant } from '../src/tenant'
 import { B62 } from '../src/util'
 import { newTenant, stubOf, windowRoom } from './helpers'
@@ -167,6 +167,13 @@ describe('the source limits: registration and the authorization page, per networ
     expect(sourceNetwork('192.0.2.1')).not.toBe(sourceNetwork('192.0.2.2'))
     expect(sourceNetwork(null)).toBe('none')
     for (const bad of ['', 'garbage', '1.2.3.256', '1.2.3', '2001:db8::1%eth0', '::1::2', `${'1:'.repeat(30)}1`, '[::1]']) expect(sourceNetwork(bad), bad).toBe('unparsed')
+    // A metadata document's per-URL share counts IPv6 by its /48 (round 3 of D99–D105's review, C1).
+    expect(documentNetwork('2001:db8:1:2::1')).toBe('v6:2001:db8:1::/48')
+    expect(documentNetwork('2001:db8:1:3::1')).toBe(documentNetwork('2001:DB8:1:2::9'))
+    expect(documentNetwork('2001:db8:2:2::1')).not.toBe(documentNetwork('2001:db8:1:2::1'))
+    expect(documentNetwork('192.0.2.1')).toBe('v4:192.0.2.1')
+    expect(documentNetwork('::ffff:192.0.2.1')).toBe('v4:192.0.2.1')
+    expect([documentNetwork(null), documentNetwork('garbage'), documentNetwork(WORKERS_EGRESS)]).toEqual(['none', 'unparsed', 'workers'])
     // Cloudflare's address for every cross-zone Worker subrequest, however it is written; its neighbours are counted.
     for (const w of [WORKERS_EGRESS, '2a06:98c0:3600:0:0:0:0:103', '2A06:98C0:3600::0103']) expect(sourceKeys(w), w).toEqual([])
     expect(sourceKeys('2a06:98c0:3600::104').length).toBe(2)

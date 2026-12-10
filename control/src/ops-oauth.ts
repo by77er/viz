@@ -17,7 +17,7 @@ import {
 } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
-import { verifyDocument } from './cimd'
+import { staleCopySentences, verifyDocument } from './cimd'
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { mayApply } from './ops-dashboards'
@@ -212,7 +212,7 @@ export interface ApprovePrep {
    * signed (`document: false`), or, for a client id URL, the signed snapshot of its metadata document
    * the authorization page made (`document: true`, D99). Its age is checked in the transaction.
    */
-  registration: { name: string; uris: string[]; iat: number; document: boolean; /** Unix s: when the content was fetched (a registration: `iat`). */ fetched: number } | null
+  registration: { name: string; uris: string[]; iat: number; document: boolean; /** Unix s: when the content was fetched (a registration: `iat`). */ fetched: number; /** The page showed a stale copy (R2-1). */ stale: boolean } | null
   grantId: string
   /** Null when this deployment has no `OAUTH_CLIENT_KEY`: nothing can be issued. */
   code: string | null
@@ -225,10 +225,10 @@ export async function prepareApprove(t: Tenant, body: unknown): Promise<ApproveP
   let registration: ApprovePrep['registration'] = null
   if (request && isClientIdUrl(request.client_id)) {
     const d = await verifyDocument(t.oauth.clientKey, request.client_doc)
-    if (d && d.cid === request.client_id) registration = { name: d.name, uris: d.uris, iat: d.iat, document: true, fetched: d.fetched }
+    if (d && d.cid === request.client_id) registration = { name: d.name, uris: d.uris, iat: d.iat, document: true, fetched: d.fetched, stale: d.stale }
   } else if (request) {
     const r = await verifyClientId(t.oauth.clientKey, request.client_id)
-    if (r) registration = { name: r.name, uris: r.uris, iat: r.iat, document: false, fetched: r.iat }
+    if (r) registration = { name: r.name, uris: r.uris, iat: r.iat, document: false, fetched: r.iat, stale: false }
   }
   const grantId = `g_${randomId(22)}`
   const clientKey = t.oauth.clientKey
@@ -352,11 +352,14 @@ const approve: Op = (t, c) => {
   // saw the page (design review of the consent page, C3).
   const host = new URL(req.redirect_uri).host
   const docHost = byDocument ? new URL(req.client_id).hostname : null
-  const publishedOn = byDocument ? { host: docHost!, uri: req.client_id } : null
+  // `readAt`: when the description the page showed was read (design review round 2, R2-1).
+  const publishedOn = byDocument ? { host: docHost!, uri: req.client_id, readAt: iso(reg!.fetched * 1000)! } : null
   // Anyone can make an authorization link and ask a person to approve it (review of D44, m-5): said first, for every redirect.
   const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]
   warnings.push(`The application's name ("${client.name}") is the name it gives itself. viz has not checked it.`)
   if (publishedOn) warnings.push(`The description was read at ${publishedOn.uri}. That shows only where it is published. Anyone who can put files on ${publishedOn.host} could have written it.`)
+  // The page showed an older copy: so does the answer, with its age now (design review round 2, R2-1).
+  if (publishedOn && reg!.stale) warnings.push(staleCopySentences(reg!.fetched * 1000, c.now).join(' '))
   if (isLoopback(req.redirect_uri)) {
     warnings.push(`The approval code goes to a program on the computer that opens the "redirect" link (${host})${docHost !== null ? `, not ${docHost}` : ''}. Any program listening on that port can receive the approval code.`)
   } else if (docHost !== null && new URL(req.redirect_uri).hostname !== docHost) {
