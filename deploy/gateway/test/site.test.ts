@@ -10,7 +10,7 @@ import SITE from '../../../docs/site.json'
 import SERVE from '../../../app/serve.json'
 import * as gatewayModule from '../src/index'
 import { type Env, handle, parseApp, routeOf, underApiRoot } from '../src/index'
-import { PAGE_CSP, SITE_FILES, SITE_ORIGIN, SITE_PAGES, prefersMarkdown, underSiteRoot } from '../src/site'
+import { FILE_CSP, NEGOTIATED_CACHE, PAGE_CSP, PREFLIGHT, ROBOTS_ELSEWHERE, SITE_FILES, SITE_ORIGIN, SITE_PAGES, nearestPage, prefersHtml, prefersMarkdown, underSiteRoot } from '../src/site'
 
 const BASE = 'https://viz.bitcru.sh'
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, { redirect: 'manual', ...init }))
@@ -216,6 +216,14 @@ describe('the files for agents and crawlers', () => {
     for (const line of ['User-agent: *', 'Allow: /docs', 'Allow: /llms.txt', 'Disallow: /api/', 'Disallow: /mcp', 'Allow: /mcp/server-card', `Sitemap: ${BASE}/sitemap.xml`]) expect(text).toContain(`${line}\n`)
     for (const d of SERVE.documents.filter((d) => d !== '/')) expect(text).toContain(`Disallow: ${d}\n`)
     expect(text).toMatch(/^Content-Signal: search=yes, ai-input=yes, ai-train=no$/m)
+    // Cloudflare's zone may put a block of its own comments before what the Worker serves (measured on production 2026-12-10: a
+    // comment-only preamble). The file means the same after one: it is comments, blank lines and fields, and its first field
+    // opens a group; nothing here needs the body to start with its own first line.
+    const prepended = `# a zone's managed preamble\n#\n# more of it\n\n${text}`
+    const fields = (t: string) => t.split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#'))
+    for (const l of fields(text)) expect(l, l).toMatch(/^[A-Za-z-]+: \S/)
+    expect(fields(prepended)).toEqual(fields(text))
+    expect(fields(text)[0]).toBe('User-agent: *')
     const sitemap = await (await call('/sitemap.xml')).text()
     for (const path of SITE_PAGES) expect(sitemap, path).toContain(`<loc>${BASE}${path}</loc>`)
   })
@@ -248,5 +256,154 @@ describe('the origin', () => {
     const res = await exports.default.fetch(new Request('https://vis.bitcru.sh/docs/mcp', { redirect: 'manual' }))
     expect(res.status).toBe(308)
     expect(res.headers.get('location')).toBe(`${BASE}/docs/mcp`)
+  })
+})
+
+describe('review of D98 (design/REVIEW.md): what the site must not do', () => {
+  const BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+  const other = 'https://docs.example.test'
+  const elsewhere = { ...(env as unknown as Env), PUBLIC_URL: other, VIZ_HOST_ALIASES: '[]' }
+  const at = (path: string, init?: RequestInit) => handle(new Request(`${other}${path}`, { redirect: 'manual', ...init }), elsewhere)
+
+  it('S2: a revalidation with another tag, or with the twin\'s tag for the HTML, is answered in full; a list holding the tag is a 304', async () => {
+    for (const tag of ['"0000"', 'W/"0000"', files['/docs/mcp.md']!.etag, '']) {
+      const res = await call('/docs/mcp', { headers: { 'If-None-Match': tag, Accept: 'text/html' } })
+      expect(res.status, tag).toBe(200)
+      await res.body?.cancel()
+    }
+    expect((await call('/docs/mcp', { headers: { 'If-None-Match': `"x", ${files['/docs/mcp']!.etag}` } })).status).toBe(304)
+    const twin = await call('/docs/mcp', { headers: { Accept: 'text/markdown', 'If-None-Match': files['/docs/mcp']!.etag } })
+    expect(twin.status).toBe(200)
+    await twin.body?.cancel()
+  })
+
+  it('S2: the origin the bodies name is PUBLIC_URL\'s, never the host a request came to', async () => {
+    for (const p of ['/llms.txt', '/index.md', '/mcp/server-card', '/openapi.json', '/.well-known/api-catalog', '/docs/mcp', '/docs/mcp.md']) {
+      const res = await exports.default.fetch(new Request(`https://other.example${p}`))
+      expect(res.status, p).toBe(200)
+      const text = await res.text()
+      expect(text, p).not.toContain('other.example')
+      expect(text, p).toContain(SITE_ORIGIN)
+    }
+  })
+
+  it('S2: only GET and HEAD of / are negotiated: a POST that asks for Markdown is the JSON 404', async () => {
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const res = await call('/', { method, headers: { Accept: 'text/markdown' } })
+      expect(res.status, method).toBe(404)
+      expect(res.headers.get('content-type'), method).toMatch(/^application\/json/)
+      await res.body?.cancel()
+    }
+  })
+
+  it('S2: a 304 varies by Accept as its 200 does: a page, a twin at the page\'s address, and /', async () => {
+    const cases: [string, Record<string, string>][] = [
+      ['/docs/mcp', { 'If-None-Match': files['/docs/mcp']!.etag }],
+      ['/docs/mcp', { Accept: 'text/markdown', 'If-None-Match': files['/docs/mcp.md']!.etag }],
+      ['/', { Accept: 'text/markdown', 'If-None-Match': files['/index.md']!.etag }],
+    ]
+    for (const [path, headers] of cases) {
+      const res = await call(path, { headers })
+      expect(res.status, path).toBe(304)
+      expect(res.headers.get('vary'), path).toBe('Accept')
+    }
+  })
+
+  it('S3: a file a browser page may read answers a CORS preflight; a page and robots.txt do not', async () => {
+    const pre = { Origin: 'https://x.test', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'if-none-match' }
+    for (const p of ['/mcp/server-card', '/openapi.json', '/.well-known/api-catalog', '/docs/mcp/tools.json', '/llms.txt', '/docs/mcp.md']) {
+      const res = await call(p, { method: 'OPTIONS', headers: pre })
+      expect(res.status, p).toBe(204)
+      for (const [k, v] of Object.entries(PREFLIGHT)) expect(res.headers.get(k), `${p} ${k}`).toBe(v)
+      expect(res.headers.get('access-control-allow-headers')!.toLowerCase(), p).toContain('if-none-match')
+    }
+    for (const p of ['/docs/mcp', '/robots.txt', '/sitemap.xml']) expect((await call(p, { method: 'OPTIONS', headers: pre })).status, p).toBe(405)
+  })
+
+  it('S4: on another origin nothing is for indexing, robots.txt disallows everything, and the canonical address is still the real one', async () => {
+    const robots = await at('/robots.txt')
+    expect(await robots.text()).toBe(ROBOTS_ELSEWHERE)
+    expect(robots.headers.get('etag')).not.toBe(files['/robots.txt']!.etag)
+    for (const p of ['/robots.txt', '/docs/mcp', '/docs/mcp.md', '/llms.txt', '/sitemap.xml', '/mcp/server-card', '/docs/mcp/']) {
+      const res = await at(p)
+      expect(res.headers.get('x-robots-tag'), p).toBe('noindex')
+      await res.body?.cancel()
+    }
+    expect((await at('/docs/nothing', { headers: { Accept: BROWSER } })).headers.get('x-robots-tag')).toBe('noindex')
+    const page = await (await at('/docs/mcp')).text()
+    expect(page).toContain(`<link rel="canonical" href="${SITE_ORIGIN}/docs/mcp">`)
+    expect(page).toContain(`${other}/mcp`)
+    expect((await at('/docs/mcp.md')).headers.get('link')).toContain(`<${SITE_ORIGIN}/docs/mcp>; rel="canonical"`)
+    // On the canonical origin, everything is for indexing.
+    for (const p of ['/docs/mcp', '/robots.txt']) expect((await call(p)).headers.get('x-robots-tag'), p).toBeNull()
+  })
+
+  it('S5: every file that is not a page may not run anything or be framed, should a browser open it as a document', async () => {
+    expect(Object.fromEntries(FILE_CSP.split(';').map((x) => x.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]))).toEqual({ 'default-src': "'none'", 'frame-ancestors': "'none'", sandbox: '' })
+    for (const [path, f] of Object.entries(files).filter(([, f]) => f.kind !== 'page')) {
+      const res = await call(path, { method: 'HEAD' })
+      expect(res.headers.get('content-security-policy'), path).toBe(FILE_CSP)
+      expect(res.headers.get('x-frame-options'), path).toBe('DENY')
+      expect(f.kind, path).not.toBe('page')
+    }
+  })
+
+  it('S6: an answer chosen by Accept is kept by the reader\'s cache only; the same file at its own address is public', async () => {
+    for (const [path, accept] of [['/', 'text/markdown'], ['/docs/mcp', 'text/markdown']] as const) {
+      const res = await call(path, { headers: { Accept: accept } })
+      expect(res.headers.get('cache-control'), path).toBe(NEGOTIATED_CACHE)
+      expect(NEGOTIATED_CACHE).toMatch(/^private\b/)
+      await res.body?.cancel()
+    }
+    expect((await call('/docs/mcp.md', { method: 'HEAD' })).headers.get('cache-control')).toBe('public, max-age=300')
+  })
+})
+
+describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', () => {
+  const BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+  it('a browser that asks for no page gets a page of the docs: what is wrong, the nearest page, the contents; never cached', async () => {
+    const res = await call('/docs/errors', { headers: { Accept: BROWSER } })
+    expect(res.status).toBe(404)
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(res.headers.get('content-security-policy')).toBe(PAGE_CSP)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('vary')).toBe('Accept')
+    const html = await res.text()
+    expect(html).toContain('No page at this address')
+    expect(html).toContain('There is no page at <code>/docs/errors</code>')
+    expect(html).toContain('<a class="vz-link" href="/docs/errors-and-limits">/docs/errors-and-limits</a>')
+    expect(html).toContain('<nav aria-label="Documentation">')
+    expect(html).not.toContain('<!--viz:')
+    expect(html).not.toContain('rel="canonical"')
+  })
+
+  it('the path it names is text: no markup a request can put in its address is drawn', async () => {
+    for (const p of ["/docs/a'b", '/docs/"><img src=x onerror=alert(1)>', '/docs/%3Cscript%3E', '/docs/&amp;']) {
+      const html = await (await call(p, { headers: { Accept: BROWSER } })).text()
+      expect(html, p).not.toMatch(/<img|<script>|\sonerror=|a'b/)
+      expect(html, p).toContain('There is no page at <code>')
+    }
+  })
+
+  it('anyone else gets the JSON 404, as does a browser outside /docs/, and a method other than GET and HEAD', async () => {
+    for (const [p, accept, method] of [['/docs/errors', '*/*', 'GET'], ['/docs/errors', 'application/json', 'GET'], ['/docs/errors', '', 'GET'], ['/llms-full.txt', BROWSER, 'GET'], ['/docs/errors', BROWSER, 'POST']] as const) {
+      const res = await call(p, { method, headers: accept ? { Accept: accept } : {} })
+      expect(res.status, `${method} ${p} ${accept}`).toBe(404)
+      expect(res.headers.get('content-type'), `${method} ${p} ${accept}`).toMatch(/^application\/json/)
+      await res.body?.cancel()
+    }
+    const head = await call('/docs/errors', { method: 'HEAD', headers: { Accept: BROWSER } })
+    expect(head.status).toBe(404)
+    expect(await head.text()).toBe('')
+  })
+
+  it('the nearest page: one the address begins, or one at most three edits away, or none', () => {
+    expect(nearestPage('/docs/errors')).toBe('/docs/errors-and-limits')
+    expect(nearestPage('/docs/mpc')).toBe('/docs/mcp')
+    expect(nearestPage('/docs/MCP/')).toBe('/docs/mcp')
+    expect(nearestPage('/docs/getting-started.md')).toBe('/docs/getting-started')
+    expect(nearestPage('/docs/zzzzzzzzzzzzzz')).toBeNull()
+    expect(prefersHtml(BROWSER)).toBe(true)
+    for (const a of [null, '', '*/*', 'application/json', 'text/html;q=0.5, application/json']) expect(prefersHtml(a), String(a)).toBe(false)
   })
 })
