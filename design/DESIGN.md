@@ -975,7 +975,10 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   catalog from the MCP server's own `tools/list` answer, into one `docs/site.json` that the gateway
   bundles; tests fail when the pages and the code disagree or when an example does not pass the code
   that would receive it (`docs/README.md`). The site's paths are a contract (`contracts/site.json`): none
-  is routed to a backend, and the app may claim none.
+  is routed to a backend, and the app may claim none. A mistyped `/docs/` address is a 404 page for a
+  browser and the JSON 404 for anything else; a gateway that is not on the canonical origin (a stage)
+  tells crawlers not to index it and keeps the canonical link on `viz.bitcru.sh`; answers chosen by
+  `Accept` are `private`, so no shared cache may sit in front of the gateway (`deploy/README.md`).
 
 ## 9. Auth, tenancy, limits
 

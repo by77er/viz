@@ -6452,5 +6452,13 @@ is in `docs/README.md`.
 | **The app links to the docs from Help** (a Documentation section of plain links, served by the gateway, not the router) and its document carries the discovery links; the docs pages are a component of the design system (Docs: contents beside the page, a closed "Contents" disclosure below 640 px, code that scrolls and never wraps, Copy buttons only with script) | A link in the top bar; docs inside the single-page app | The top bar holds the four sections and, below 640 px, is two fixed rows (D92); Help is where a person looks for how-to. Docs inside the app would need script and a key to read | People cannot find the docs from the app (then: a top-bar link, through the design review) |
 | **The deploy's smoke test checks the docs** (step 5: `/docs` with its `Link` and CSP, `/docs.md`, `/` as Markdown with `Vary: Accept`, `/llms.txt` naming `/mcp`, `/openapi.json` as 3.1, and an unauthenticated `POST /mcp` answered 401 with `resource_metadata` and `scope`); rollbacks pass `--no-docs` | Not checking the deployed docs | A docs regression is a deploy problem: the gateway serves them. A rollback may restore a release from before D98 | — |
 
+Reviewed 2026-12-10 by two reviewers who had not seen the reasoning: security, merge after fixes
+(`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"); design, reject on two blockers and five majors
+(`design-system/reviews/public-docs/review-1.md`). The revision that answers them adds, within this decision and without
+replacing any row: an HTML 404 for a person under `/docs/` (the JSON one for everyone else), a CORS preflight on the machine
+files, noindex and `Disallow: /` off the canonical origin, a sandboxing CSP on every file that is not a page, and `private`
+caching for answers chosen by `Accept`. The constraint that follows, no shared cache in front of the gateway, is in
+`deploy/README.md`.
+
 Measured here: the page weight and first paint of the docs are in `design-system/reviews/public-docs/README.md`. Not measured:
 anything on Cloudflare in this work (no deploy); the MCP 401 the smoke test expects is what mcp's source and tests say and what the research measured on production.
