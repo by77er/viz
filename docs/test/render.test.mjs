@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import vm from 'node:vm'
 import { render, inline, parse, frontMatter } from '../lib/markdown.mjs'
 import { blocks, expand } from '../lib/generate.mjs'
 import { loadFacts, liveMcp } from '../lib/sources.mjs'
@@ -90,4 +91,25 @@ test('every page is the design system and nothing else: one stylesheet, one defe
     assert.ok(!/\sstyle=|<style|\son[a-z]+=/.test(html), `${path} has inline style or a handler`)
     for (const m of html.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(' ')) assert.match(c, /^vz($|-)/, `${path}: class ${c}`)
   }
+})
+
+test('the page script runs: the press state and the Copy buttons both start, and a Copy button is shown and copies its block', async () => {
+  const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+  const path = /<script src="([^"]+)"/.exec(site.files['/docs/mcp'].text)[1]
+  const listeners = []
+  const copied = []
+  const button = { hidden: true, textContent: 'Copy', attrs: {}, setAttribute(k, v) { this.attrs[k] = v }, addEventListener: (t, f) => listeners.push([t, f]) }
+  const figure = { querySelector: (s) => (s === 'pre code' ? { textContent: 'claude mcp add viz' } : null) }
+  button.closest = () => figure
+  button.parentElement = { querySelector: () => ({ textContent: 'Claude Code' }) }
+  const window = {}
+  const context = vm.createContext({ window, document: { querySelectorAll: (s) => (s === 'button[data-copy]' ? [button] : []) }, navigator: { clipboard: { writeText: async (t) => copied.push(t) } }, addEventListener: (t) => listeners.push([t]), setTimeout, clearTimeout })
+  vm.runInContext(site.files[path].text, context)
+  assert.equal(window.vzPress, true, 'press.js ran')
+  assert.equal(button.hidden, false, 'docs.js ran and showed the button')
+  assert.equal(button.attrs['aria-label'], 'Copy: Claude Code')
+  await listeners.find(([t]) => t === 'click')[1]()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(copied, ['claude mcp add viz'])
+  assert.equal(button.textContent, 'Copied')
 })

@@ -77,7 +77,8 @@ export async function build() {
   // The fonts' licence (SIL OFL 1.1) goes with them, beside them, as it does in the design system (THIRD_PARTY.md).
   for (const f of readdirSync(join(ROOT, 'design-system', 'project', 'fonts')).filter((n) => /^OFL-.*\.txt$/.test(n)).sort()) add(`/docs/assets/fonts/${f}`, 'meta', 'text/plain; charset=utf-8', readFileSync(join(ROOT, 'design-system', 'project', 'fonts', f), 'utf8'))
   add(cssPath, 'asset', 'text/css; charset=utf-8', css)
-  const js = `${readFileSync(join(ROOT, 'design-system', 'src', 'press.js'), 'utf8')}\n${readFileSync(join(HERE, 'assets', 'docs.js'), 'utf8')}`
+  // Joined with a semicolon: each file is an IIFE, and `})()` followed by `(() => …` would call the first one's result.
+  const js = `${readFileSync(join(ROOT, 'design-system', 'src', 'press.js'), 'utf8').trimEnd()};\n${readFileSync(join(HERE, 'assets', 'docs.js'), 'utf8')}`
   const jsPath = `/docs/assets/docs.${sha(js).slice(0, 12)}.js`
   add(jsPath, 'asset', 'text/javascript; charset=utf-8', js)
 

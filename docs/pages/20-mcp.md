@@ -10,7 +10,7 @@ viz is an MCP server. An agent connected to it can find metrics, run and check P
 
 ## The endpoint {#endpoint}
 
-| | |
+| Property | Value |
 |---|---|
 | URL | `https://viz.bitcru.sh/mcp` |
 | Transport | Streamable HTTP, `POST` only. The answer is one JSON-RPC message, as JSON or as one server-sent event |
