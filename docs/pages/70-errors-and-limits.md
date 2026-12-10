@@ -24,12 +24,12 @@ Each API answers errors in the form its clients expect:
 
 | Status | Retry? |
 |---|---|
-| 400, 404, 405, 409, 413, 415, 422 | No: change the request. A 409 says what changed underneath (a stale revision, a name taken) |
-| 401, 403 | No: change the credential or its scopes |
-| 428 | No: send the precondition it names (a base revision) |
-| 429 | Yes, after `Retry-After`. Nothing was stored or changed |
-| 500 | Once, then report the time of the call |
-| 502, 503, 504 | Yes, with backoff, honouring `Retry-After` when present |
+| `400`, `404`, `405`, `409`, `413`, `415`, `422` | No: change the request. A 409 says what changed underneath (a stale revision, a name taken) |
+| `401`, `403` | No: change the credential or its scopes |
+| `428` | No: send the precondition it names (a base revision) |
+| `429` | Yes, after `Retry-After`. Nothing was stored or changed |
+| `500` | Once, then report the time of the call |
+| `502`, `503`, `504` | Yes, with backoff, honouring `Retry-After` when present |
 
 viz never acknowledges a write it then drops: a write that is not stored is answered with an error, and a retried write that was stored is not counted twice.
 
