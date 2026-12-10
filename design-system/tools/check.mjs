@@ -3,7 +3,7 @@
 //   1. Tokens: contrast of every text, control, mark and series pairing in both themes; the series palette as a palette (lightness steps
 //      between neighbours, colour-vision separation of neighbours and within each dash group, distance from every status and action
 //      colour, lightness band, chroma); Other set apart in lightness from every slot; press against hover and chosen; disabled ink set apart
-//      from muted ink; status-info apart from blue; the scrim translucent; micro the smallest type size.
+//      from muted ink; status-info apart from blue; the scrim translucent; micro the smallest type size; the layer tokens in their stacking order.
 //   2. Component CSS, parsed (css-tree), checked as rules (tools/lib/structure.mjs): colour confined to toned buttons, status marks, chart
 //      series and the focus ring; one shadow, for overlays; a press never eased, with a [data-pressed] twin for every :active; nothing
 //      revealed or moved on hover; and the presence of every fix earlier reviews asked for (focus ring, coarse hit areas, the chart's
@@ -120,6 +120,16 @@ for (const th of themes) { const d = v('ink-disabled', th); checked += 3
 // Other is set apart in lightness from every slot, so in greyscale its band's edges are not read as a slot's line (v5 review, m5).
 const OTHER_STEP = { light: 1.3, dark: 1.15 }
 for (const th of themes) for (const i of S) { checked++; const r = ratio(v('series-other', th), v(`series-${i}`, th)); if (r < OTHER_STEP[th]) fail(`series-other beside series-${i} [${th}]  lightness ${r.toFixed(2)}:1 < ${OTHER_STEP[th]}: in greyscale Other's edge reads as that slot`) }
+// The layers stack in one order, the order project/README.md gives (Layers): each a whole number above the one before it, and no layer
+// outside the order, so two tokens swapped, a value moved past its neighbour or a new layer nobody placed fails here (v10, explore-layers).
+{ const ORDER = ['layer-raised', 'layer-sticky', 'layer-progress', 'layer-notice', 'layer-popover', 'layer-overlay', 'layer-skip'], layers = t.layer?.tokens ?? []
+  for (const k of layers) { checked++; if (!ORDER.includes(k.name)) fail(`layer token ${k.name} is not in the stacking order (${ORDER.join(' < ')}): place it there and in project/README.md, Layers`) }
+  let prev = null
+  for (const name of ORDER) { const k = layers.find((x) => x.name === name); checked++
+    if (!k) { fail(`layer token ${name} is missing`); continue }
+    if (!/^\d+$/.test(String(k.value))) { fail(`${name} is ${k.value}: a layer is a whole number`); continue }
+    if (prev && +k.value <= +prev.value) fail(`${name} (${k.value}) is not above ${prev.name} (${prev.value}): the layers stack in the order ${ORDER.join(' < ')}`)
+    prev = k } }
 // micro is the smallest text (v5 review, X32)
 { const styles = t.type.groups.flatMap((g) => g.styles), micro = parseFloat(styles.find((x) => x.name === 'micro').fontSize); for (const x of styles) { checked++; if (parseFloat(x.fontSize) < micro) fail(`type style ${x.name} is ${x.fontSize}, below micro (${micro}px), the smallest text`) } }
 

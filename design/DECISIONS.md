@@ -6348,3 +6348,87 @@ of a group writes one row per chunk.
 stated above, or `heartbeatMs: 0`, which makes the cursor exact for one row per tick per object);
 engine or sink errors that differ at every tick (a request id, a timing) become common, since each such tick then writes a row (bounded by (a)'s cost); or the detector status of anomaly and SLO rules, still
 memory-only (`status`, `scored`), is needed after a restart.
+
+## D96. Overlays stack by one scale of layer tokens in the design system, and the query editor's suggestions, their details and its error tooltip are drawn in the document's body, fixed to the window, on the popover layer
+
+(Written 2026-12-09, `design-system/reviews/explore-layers/`. D92 to D94 are taken by other branches
+and D95 is left to the ruler branch, so this entry is D96.)
+
+**What was wrong.** On `main` the Explore query editor's suggestions were placed inside the editor
+(`tooltips({ position: 'absolute' })`), and the query well round the editor clips what overflows it
+(`.query-well { overflow: hidden }`, so that it does not scroll while the editor inside scrolls the
+query sideways). Every suggestion list, label names, label values, functions and metric names, was cut
+to the well's one line: at every point sampled over the list the page found the controls under it
+(the range buttons, the From field, the chart), not the list, in both themes, at 1440 and 400 px. The
+function details beside the list were cut twice, by the editor's own `overflow: hidden` on the
+tooltip box as well. The lint tooltip of a syntax error was cut the same way. Nobody saw a suggestion.
+Separately, the design system had no layer scale: `components.css` wrote eleven literal `z-index`
+values (1, 2, 5, 6, 10, 20), the lint allowed any two-digit number, a table's sticky column and the
+parts lifted inside a component shared one value, and the editor's tooltip took CodeMirror's own
+500. On `main` that number did no harm only because the well's clip hid the list: the scrim was at
+10 and the skip link at 20, so with the clip gone and no layer given, the list would be drawn over a
+scrim and its dialog (the review's `tooltip-layer-dropped` mutant shows it). The audit's figures are
+in the README of the review directory.
+
+**Decision.** (1) The design system orders everything that stacks with seven `layer` tokens in
+`project/tokens.json`, generated as custom properties like every token: `layer-raised` 1 (a part over
+its neighbours inside one component), `layer-sticky` 2 (a table's first column), `layer-progress` 3
+(a region's progress line), `layer-notice` 10 (a floating notice), `layer-popover` 20 (menus and
+their sheets, the editor's suggestions, details and error tooltip), `layer-overlay` 30 (a scrim and
+its dialog), `layer-skip` 40 (the focused skip link); the browser's top layer (a native modal dialog,
+a popover) is above them all. Every `z-index` in the system and the app is one of them. `check.mjs`
+fails any other `z-index` (a number, an offset from a layer, another token), in CSS, a style
+attribute, CSS written by script and a style object in script (an editor theme's `zIndex`), and
+fails the tokens unless each is a whole number above the one before it in that order, with no layer
+outside it. (2) The editor's tooltips are placed in the document's body and fixed to the window
+(`tooltips({ parent: document.body, position: 'fixed' })`), with `z-index: var(--layer-popover)` and
+no `overflow: hidden` on the tooltip box. So no box round the editor clips them, the details stand
+beside the list, and a scrim covers them. The list is anchored on the query well's box, through its
+tooltip view's `getCoords`, CodeMirror's documented anchor hook. It therefore opens clear of the
+well and its focus ring, not over the well's lower edge.
+
+A margin or a transform on the list was rejected: either moves the box after CodeMirror has
+measured it, which puts its below-or-above choice and its fit to the window out by that amount.
+Where the details do not fit beside the list (a phone), they stand under it, or over it when it has
+opened above the editor, and cover no option.
+
+(These last two points were added in the review's second round.)
+
+The design review (`design-system/reviews/explore-layers/review.md`) returned "approve with
+changes", and the third round answers it. The error's tooltip is anchored on the well too, from the
+well's left edge, and is no wider than the well, so it never reaches Run query beside it (M1).
+CodeMirror places every tooltip in a room (`tooltipSpace`) that is the visual viewport, not the
+layout one, less the page gutter (`space-4` below `breakpoint-narrow`, `space-6` above), and places
+them again when the visual viewport changes, as when a phone's keyboard opens (m1, m4). Where the
+window is too short for the list and its details on one side of the well, the list gives up rows
+so the details keep at least two touch rows' height (or half the room, if that is less) (m2). The
+token check rejects a `var(--layer-…)` that names no layer token (n1).
+
+**Alternatives.** (a) Remove `overflow: hidden` from the query well and keep the tooltips inside the
+editor: the well then scrolls, or grows with a long query, unless something else holds it, and the
+tooltip stays at the mercy of every box and stacking context round the editor (a panel that scrolls,
+a stacking context added later caps it under a sticky table head); it is also the page-spacing
+branch's layout. (b) The top layer: put the tooltips in an element shown as a manual popover, as the
+keys table's row menu is. It escapes every box and every stacking context, but a popover shown
+before a dialog opens stays under it only by the order they opened, it would be over a scrim (a
+`vz-scrim` is not in the top layer), and it needs a full-window element that lets the pointer
+through and is reopened after every dialog. CodeMirror does not place tooltips in the top layer
+itself. (c) Keep literal values and raise the editor's: fixes nothing that clips, and the next
+overlay picks its own number again. (d) Tokens without a check: the swap of two values, or a literal
+put back, would pass every test that does not happen to open both overlays at once.
+
+**What the choice costs, measured.** Fixed tooltips follow the editor as the page scrolls
+(CodeMirror re-measures on scroll; the e2e checks the gap to the well holds within 2 px after a
+60 px scroll). The list sits outside the editor's DOM: it keeps `role="listbox"` and the editor's
+`aria-controls` and `aria-activedescendant` point to it by id, which does not depend on where it
+is; focus stays in the editor, as before (a press on a suggestion does not move it). Typing with the
+list open, measured here (4x CPU, 20 runs per build, alternating, keydown to the next frame): the 75th
+percentile was 32.9 ms on `main` and 33.8 ms after at 1440 px, and 31.9 ms and 31.5 ms at 400 px. That
+is within noise. Both builds meet the 50 ms budget at that percentile, and both miss it on the same
+few keys (the review directory's speed table).
+
+**Would change if.** CodeMirror places tooltips in the top layer itself (then (b) without the
+full-window element); the app gains an overlay that must be over a floating notice and under a menu
+(then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
+is found to read the body-placed list out of order (then the list moves back beside the editor, in
+a box that does not clip, alternative (a) without the well's clip).

@@ -27,6 +27,7 @@ body { margin: 0; }
 
 /* The chart stays laid out and drawn while another form of the result is shown (its text form is written by it; coming back is a style change): parked, it takes no room (its reserved height included) and is not seen. */
 .is-parked { position: absolute; inset: 0 0 auto 0; height: 0; min-height: 0; overflow: hidden; visibility: hidden; }
+.vz-panel-body:has(> .vz-chart.is-parked) > .vz-progress { left: 0; } /* a parked chart draws no axis: the progress line covers the whole strip, so the table's caption under it does not show through beside it (design review of explore-layers) */
 /* The waiting line starts right of the value axis while the chart is the form shown (Panel: the system's rule looks for a chart directly in the body). */
 .vz-panel-body[data-view="chart"] > .vz-progress { left: var(--axis); }
 
