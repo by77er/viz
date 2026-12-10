@@ -565,18 +565,23 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   like any key) and the code; one audit entry `oauth.grant.approve`. The answer carries
   `redirect`: the client's callback with `code`, `state` and `iss`, which the person opens in
   the browser that started the connection (within 10 minutes), plus `returnsTo` (host and URI)
-  and `warnings` (the client's name is unverified; approve only a connection you started
-  yourself, since anyone can make an authorization link and send it, said for every redirect,
-  review of D44, m-5; a loopback callback can be received by any program on that computer; what
-  was withheld). The authorize page says the same for every redirect.
+  `publishedOn` (host and URL of a client's metadata document, or null) and `warnings`, in the
+  page's order: approve only a connection you started yourself, since anyone can make an
+  authorization link and send it (said for every redirect, review of D44, m-5); the client's name
+  is the one it gives itself, unchecked; where the description was read and what that shows; where
+  the approval code goes (for a loopback callback, a program on the computer that opens the link,
+  which any program listening on that port can be); what was withheld (`contracts/oauth.ts`
+  `OAuthApproveAnswer`; the design review of the page, C3). The authorize page says the same.
 - Bounds per tenant: 20 approvals in any hour (429 with `Retry-After`), 50 clients, 50 live
-  grants, and each grant's key counts against the 200-key cap. At 50 clients, the least recently
-  used client with no live grant that can be bound again unchanged (a document client, a
-  registration under 24 hours old, or one whose last grant ended more than 7 days ago) is deleted in
-  the approving transaction and named in its audit entry (`after.evictedClient`); otherwise 409
-  `too-many-clients` (D101, revised after review A4). A registered client that keeps its id and is
-  evicted, or forgotten by the alarm, cannot be approved again (422 `registration-expired`, which
-  says to remove viz from the application and add it again).
+  grants, and each grant's key counts against the 200-key cap. At 50 clients, a client with no live
+  grant is deleted in the approving transaction and named in its audit entry
+  (`after.evictedClient`): first, least recently used first, one that can be bound again unchanged
+  (a document client, a registration under 24 hours old, or one whose last grant ended more than 7
+  days ago); when none can, the least recently used of the rest. 409 `too-many-clients` only when
+  all 50 hold a live grant (D101, revised after review A4 and again after its round 2, B4). A
+  registered client that keeps its id and is evicted, or forgotten by the alarm, cannot be approved
+  again (422 `registration-expired`, which says to remove viz from the application and add it
+  again).
 
 **Client ID Metadata Documents (D99; draft-ietf-oauth-client-id-metadata-document-03).** A client
 whose id is an `https` URL is described by the JSON document at that URL (`src/cimd.ts`; Claude,
@@ -598,26 +603,36 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   `authorization_code`/`code` where it lists grant and response types.
 - A valid document is fresh in the isolate for its `max-age` (0 for `no-store`, `no-cache`,
   `private`, which are not kept; at most 3,600 s; 300 s by default), 256 documents, least recently
-  used first out. Past its freshness it is kept as the last valid copy for up to 24 hours more, and
-  served when a fetch is not allowed or fails for a moment; a fetch that finds it gone or invalid
-  drops it (review A1).
-- Limits (fail open): per document URL, D70's source binding under `d:u:<hash>` (120 a minute per
-  location); per host, failed fetches only, the `/48` binding under `d:f:<host>` (1,200 a minute),
-  after which that host gets no new fetch here for the window. Review A1: a budget per host alone was
-  spent by failures on made-up paths, which blocked the real documents on `claude.ai`, `chatgpt.com`
-  and `vscode.dev`. Still possible: someone who can send 1,200 failing requests a minute for one host
-  at one location (more than one address can, since D70 counts each by network; from Workers, whose
-  egress is not counted) stops new documents from that host being fetched there; documents already
-  held keep working.
+  used first out. Past its freshness it is kept as the last valid copy for up to 3 hours more
+  (`CLIENT_METADATA.staleMaxSeconds`), and served only when that URL's own fetch is not allowed or
+  fails for a moment; the page then says "This is the copy viz read at HH:MM UTC. viz could not
+  read the address again just now." A fetch that finds it gone or invalid drops it, and so does a
+  valid answer that says `no-store` (review A1; round 2, B2).
+- Limits (fail open): per document URL and requesting network (the network D70 counts: an IPv4
+  address, an IPv6 /64, or `workers` for Workers egress), D70's source binding under
+  `d:u:<hash>:<network>` (120 a minute per location); per URL from every network, the `/48` binding
+  under `d:U:<hash>` (1,200 a minute); per host, failed fetches only, the `/48` binding under
+  `d:f:<host>` (1,200 a minute), after which that host gets no fetch here for the window of a URL
+  this isolate holds no copy of. Review A1: a budget per host alone was spent by failures on made-up
+  paths, which blocked the real documents on `claude.ai`, `chatgpt.com` and `vscode.dev`. Round 2,
+  B1: a budget per URL alone let one network block VS Code's document, which says `no-store` and is
+  fetched at every authorization. Still possible: someone who can send 1,200 failing requests a
+  minute for one host at one location (from many networks, or Workers egress) stops documents from
+  that host that are not held being fetched there; 1,200 requests a minute for one URL from many
+  networks refuse it there for the minute (a held copy is then served stale).
 - What was read is signed into the request handle (HMAC under a key derived from
   `OAUTH_CLIENT_KEY`, format `id.oauth-client-document` 1). Approval verifies it and does not fetch
-  again: a missing, forged, other-client or over-60-minute snapshot is 422. A client already bound
-  takes the document's current name and redirect URIs, and the snapshot's time (`registered_at`);
-  an older snapshot approved later changes nothing about it and is checked against its current
-  URIs (review A3). The page and the approval show the document's URL, the one verified fact about
-  such a client, with what it is worth: it shows who published the description, and anyone who can
-  publish files at that host could have written it; when the redirect URI's host differs from the
-  client id's host, the page says that too (review A7).
+  again: a missing, forged, other-client or over-60-minute snapshot (by its signing time `iat`) is
+  422. The snapshot also signs when its content was fetched (`fetched`, never after `iat`). A client
+  already bound takes the document's current name and redirect URIs, and that fetch time
+  (`registered_at`); content fetched earlier and approved later changes nothing about it and is
+  checked against its current URIs (review A3; round 2, B3, which found the signing time let a
+  cached copy signed later roll a client back). The page shows the document's URL under
+  "Published on: <host>", the one verified fact about such a client, with what it is worth: it
+  shows only where the description is published, and anyone who can put files on that host could
+  have written it; when the redirect URI's host differs from the client id's host, the page says
+  where the approval code goes instead (review A7; design review C1, C2). The dry-run approval
+  carries the same as `publishedOn` and `warnings` (C3).
 
 **What a Worker cannot enforce.** Where the document's host name resolves. `fetch()` resolves and
 connects inside the runtime with no hook between, so a public name whose DNS points at a private,
@@ -1214,6 +1229,52 @@ and K30), on a fresh copy outside git with a fresh module cache each, against `c
 | C36 | A7: no note when the code goes to another host | `cimd.test.ts` (1) |
 | K10 | (reviewer's) a bound client's snapshot not required | `cimd.test.ts` (1) |
 | K30 | (reviewer's) single-label hosts accepted | `cimd.test.ts` (3) |
+
+2026-12-10, the revision after round 2 of that review and the design review of the consent page
+(`design/REVIEW.md`, findings B1–B6 and C1–C10): `npx vitest run --maxWorkers=2` with a fresh
+`--fsModuleCachePath`: 406 of 406 in 30 files (the first full run failed one test,
+`openapi.test.ts`, because `openapi.json` had not been regenerated for the approve answer's
+`publishedOn`; regenerated and rerun); `tsc` clean. New tests: in `cimd.test.ts` the second
+reviewer's B1 reproduction (one network spends only its own share of a `no-store` document; eight
+from every network then refuse), B2 (a withdrawn document is fetched past its host's spent failure
+budget and dropped; a held copy served stale when its own URL's budget refuses; the page says
+when it shows a stale copy and the snapshot signs its earlier fetch time), B3 with N5 (content
+fetched earlier and signed later changes nothing; successively newer content advances the client,
+and content between them does not), N3 (a valid `no-store` answer drops the held copy), the page's
+wording (C1, C2, C5, C6: the decision rule first, `Published on`, the loopback sentences, no
+capital labels, line breaks only between sentences) and the dry run's `publishedOn` and warnings
+(C3), and the snapshot's `fetched` (required, never after `iat`); in `oauth.test.ts` the D101
+fallback (the second reviewer's case of 50 registrations three days old with grants revoked two
+days ago gives way; 50 live grants refuse; the ordered test's fourth approval takes the fallback);
+in `alias.test.ts` N20 (a code whose grant was created before the cutoff is refused at exchange).
+The golden `id.oauth-client-document.v1.json` was regenerated with `fetched` by an HMAC computed
+independently in Node. **Mutants**, all rerun on a fresh copy of `e680606` outside git, one at a time,
+each with its own module cache, at most 2 workers, under the machine lock, against `cimd`,
+`loopback`, `alias`, `oauth` and `moved` (188 tests): **52 of 52 killed** (C1–C47, K10, K30, and the
+second reviewer's N3, N5 and N20, which survived round 2). C36's site moved with the wording (the
+line for an https redirect to another host). New:
+
+| | Mutant | Killed by (tests failed) |
+|---|---|---|
+| C37 | B1: the per-URL budget not keyed by network | `cimd.test.ts` (1) |
+| C38 | B1: no per-URL budget across networks | `cimd.test.ts` (1) |
+| C39 | B2: the failing-host gate blocks a URL with a held copy | `cimd.test.ts` (1) |
+| C40 | B2: the page does not say it shows a stale copy | `cimd.test.ts` (1) |
+| C41 | B3: bound-client updates ordered by signing time | `cimd.test.ts` (1) |
+| C42 | B3: a snapshot with `fetched` after `iat` accepted | `cimd.test.ts` (1) |
+| C43 | B3: the page signs its signing time as `fetched` | `cimd.test.ts` (1) |
+| C44 | B4: no fallback (409 when no client qualifies) | `oauth.test.ts` (2) |
+| C45 | B4: no preference (plain least recently used) | `oauth.test.ts` (1) |
+| C46 | C3: the dry run's `publishedOn` always null | `cimd.test.ts` (1) |
+| C47 | C2: the loopback sentences dropped | `cimd.test.ts`, `oauth.test.ts` (2) |
+| N3 | (reviewer's) a `no-store` success keeps the held copy | `cimd.test.ts` (1) |
+| N5 | (reviewer's) the UPDATE does not advance `registered_at` | `cimd.test.ts` (1) |
+| N20 | (reviewer's) code exchange ignores the cutoff | `alias.test.ts`, `moved.test.ts` (2) |
+
+C1–C36, K10 and K30 were killed by the same files as before (C19 now also by `cimd.test.ts`'s page
+test); the counts differ for C11 (6), C19 (8), C20 (3), C21 (2), C27 (3), C29 (2), C31 (2) and C34
+(2), each by a round-2 test. The gateway's G1 (2) and G2 (8) were
+rerun against `deploy/gateway/test/hosts.test.ts` (103 tests): killed.
 
 2026-11-28, D75 (the address moves to viz.bitcru.sh): `npx vitest run --maxWorkers=2` 227 of 227
 in 24 + 1 files (`test/moved.test.ts`, 4 new: an old access token `inactive`/`audience` at the new
@@ -2501,6 +2562,15 @@ ratelimit (1).
   approve only a connection one started is now shown for every redirect, but the real fix is a
   sign-in (D44 "Would change if"). The `kind` of an approver key is a label: an agent given a
   person's admin key can approve itself. Open.
+- **OAuth: the consent page is `text/plain`, and at 400 px it loses its label column** (design
+  review of the page, C7: major for the page, predating the A7 change, recorded rather than fixed).
+  A phone browser wraps the aligned `Application:` / `Published on:` / `Returns to:` rows, so the
+  facts no longer line up under their labels, and there is no touch path to approve (C8: the
+  approval is a `curl`). Seen in Chromium at 400 px with a coarse pointer, in the images under
+  `design-system/reviews/mcp-consent-a7/compare/`; not tried on a real phone.
+  The fix is the sign-in page D44 names, in HTML built from the design system, with approve and
+  deny buttons of `control-touch` size (`design-system/project/README.md`, Words, "Plain-text
+  pages"). Open.
 - **OAuth: `localhost` is accepted as a loopback redirect host** (RFC 8252 §8.3: NOT
   RECOMMENDED; review of D44, m-7), because MCP clients register `http://localhost:<port>/…`;
   and a signed registration does not name its issuer, so two deployments sharing
