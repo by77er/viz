@@ -1,6 +1,11 @@
 # S22: the MCP-auth branch on a stage, before its pull request (2026-12-10)
 
-**Status (2026-12-10, written before anything was deployed): planned.**
+**Status (2026-12-10 04:46 UTC): done. The stage is destroyed and nothing named `viz-mcpauth-` remains.**
+
+Results:
+- `deploy.sh`'s smoke test passed against the stage: health, the web app (32 requests) and the D98 docs and MCP challenge (6 requests).
+- The OAuth surface answered as D99–D105 say.
+- viz-control on Cloudflare fetched Claude Code's and VS Code's real client metadata documents and rendered the consent text with `Published on: claude.ai` and `Published on: vscode.dev`.
 
 ## Why
 
@@ -10,7 +15,7 @@ viz-control's OAuth surface, the gateway's alias paths and viz-mcp's tools, so i
 first: the full smoke test, then the OAuth surface on the stage's own origin, with a real client
 metadata document fetched by viz-control on Cloudflare.
 
-## Plan, names and worst-case cost (written 2026-12-10 04:50 UTC, before anything was deployed)
+## Plan, names and worst-case cost (written 2026-12-10 04:43 UTC, before anything was deployed)
 
 **From where.** `/home/user/viz-mcpauth` on the branch, merged with `origin/main` `3baaeee` (PR #32, the
 smoke fix). The release id is the commit that adds this README (`VIZ_RELEASE_SHA`).
@@ -39,7 +44,7 @@ The Cloudflare variables are given only to the deploy, probe and destroy command
    - `/.well-known/oauth-protected-resource/mcp` answers the resource's metadata.
    - The bare `/.well-known/oauth-protected-resource` answers 404, naming the path form (D103).
    - An unauthenticated `POST /mcp` answers 401 with a `WWW-Authenticate` challenge that names the metadata.
-   - `GET /oauth/authorize` with `client_id=https://claude.ai/oauth/claude-code-client-metadata` and a loopback redirect URI renders the consent text with `Published on: claude.ai`. This is the document D99 records as fetched on 2026-12-09, and it was read again from here at 04:45 UTC: 200, `application/json`. viz-control fetches it live from Cloudflare. VS Code's `https://vscode.dev/oauth/client-metadata.json` is tried the same way.
+   - `GET /oauth/authorize` with `client_id=https://claude.ai/oauth/claude-code-client-metadata` and a loopback redirect URI renders the consent text with `Published on: claude.ai`. This is the document D99 records as fetched on 2026-12-09, and it was read again from here at 04:43 UTC: 200, `application/json`. viz-control fetches it live from Cloudflare. VS Code's `https://vscode.dev/oauth/client-metadata.json` is tried the same way.
 
 **Worst-case cost, stated before anything runs** (modelled, Workers Paid list rates):
 - **Releases:** one release and at most one rollback.
@@ -49,3 +54,92 @@ The Cloudflare variables are given only to the deploy, probe and destroy command
 - **Total:** under US$0.01 modelled; **stated as under US$1 worst case**, as S21.
 
 **Expiry and deletion.** `VIZ_STAGE_EXPIRES_AT` = 2026-12-10T12:00:00Z. The stage is deleted with `node deploy/resources.mjs destroy --stage mcpauth` as soon as the checks are done. Then the account's Workers, buckets, KV namespaces and queues are listed for anything named `viz-mcpauth-`, which must be nothing. The workers subdomain is not written here or anywhere in the repository. The probes' output is filtered so that it does not reach any log.
+
+## What was deployed and run
+
+All times are UTC, 2026-12-10. The release id is `e34ea2f` (the commit that adds this README). The web app build is
+`f4cc77512c64`, the same build S21 served.
+
+1. **04:44:10 to 04:45:35, deployed (exit 0, 85 s).** `deploy.sh --stage mcpauth`, with the acknowledgements above.
+   - **Created:** R2 bucket `viz-mcpauth-lake`, KV namespace `viz-mcpauth-config`, queues `viz-mcpauth-flush`,
+     `-flush-dlq`, `-maint` and `-maint-dlq`, and six rate limit namespace ids for viz-mcpauth-control's OAuth bindings.
+   - **Workers:** seven, `viz-mcpauth-{publisher,ingest,control,query,ruler,mcp,gateway}`, uploaded and promoted.
+   - **Migrations:** applied as acknowledged (control v1, ruler v2, the others v1).
+   - **Secret:** `OAUTH_CLIENT_KEY` created on viz-mcpauth-control.
+   - **The smoke test: passed.**
+     - `/healthz` was healthy after 1 attempt, on this release.
+     - "the web app (build f4cc77512c64) is served as app/serve.json says: 32 requests, every file with the bytes the release staged".
+     - "the docs, /llms.txt, /openapi.json and the MCP challenge answer as D98 says: 6 requests".
+     - The data check was skipped (no `SMOKE_KEY`).
+2. **04:45:53 to 04:45:56, the OAuth probes** (a Node script in the scratch area; every answer was printed with the stage's origin
+   replaced by `<stage>`). All passed:
+
+   | Request | Answer |
+   |---|---|
+   | `GET /.well-known/oauth-authorization-server` | 200 JSON. `issuer` is `<stage>`; authorize, token and register under it; `client_id_metadata_document_supported: true`; auth method `none`; PKCE `S256` |
+   | `GET /.well-known/oauth-protected-resource/mcp` | 200 JSON. `resource` is `<stage>/mcp`; `authorization_servers` is `["<stage>"]`; scopes `read`, `dashboards:read`, `monitors:read` |
+   | `GET /.well-known/oauth-protected-resource` (bare) | 404 JSON. "The origin is not a protected resource. The MCP endpoint `<stage>/mcp` is: its metadata is `<stage>/.well-known/oauth-protected-resource/mcp`." (D103) |
+   | `POST /mcp`, an `initialize` with no credential | 401. `WWW-Authenticate: Bearer realm="viz", resource_metadata="<stage>/.well-known/oauth-protected-resource/mcp", scope="read dashboards:read monitors:read"` |
+   | `GET /oauth/authorize`, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, `redirect_uri=http://127.0.0.1:53682/callback`, PKCE S256 | 200 `text/plain`, `no-store`, 266 ms (the document fetched by viz-control on Cloudflare, first request). The consent text: "Application: Claude Code", "Published on: claude.ai" with the document's URL under it and what that shows, "Returns to: 127.0.0.1:53682" with the loopback sentences. The document lists `http://127.0.0.1/callback` with no port, so this is the any-port loopback rule (D100). The snapshot in the handle: `name` "Claude Code", the document's two `redirect_uris`, `fetched` = `iat` = 04:45:54, `stale: false` |
+   | The same for `client_id=https://vscode.dev/oauth/client-metadata.json`, `redirect_uri=http://127.0.0.1:33418/` | 200, 564 ms. "Application: Visual Studio Code", "Published on: vscode.dev", "Returns to: 127.0.0.1:33418". Snapshot `fetched` = `iat` = 04:45:55, `stale: false` |
+
+   The Claude Code page, as served (the handle and the origin elided):
+
+   ```
+   viz: an application asks to act on your tenant
+
+   Approve only a connection you started yourself, in the application you mean to connect.
+   Anyone can make a link to this page and send it to you.
+
+   Application:  Claude Code
+                 The name the application gives itself. viz has not checked it.
+   Published on: claude.ai
+                 https://claude.ai/oauth/claude-code-client-metadata
+                 viz read the application's description there. That shows only where it is published.
+                 Anyone who can put files on claude.ai could have written it.
+   Returns to:   127.0.0.1:53682
+                 http://127.0.0.1:53682/callback
+                 That is a program on the computer that opens the "redirect" link (below), not claude.ai.
+                 Any program listening on that port can receive the approval code.
+   Asks for:
+                 read             query and search your telemetry (metrics)
+                 dashboards:read  read dashboards and their history
+                 monitors:read    read monitors and their alerts
+   Resource:     <stage>/mcp
+   If approved:  access tokens last 60 minutes and are renewed for at most 90 days; revocable at any time.
+                 It never gets a scope the approving key does not hold.
+
+   There is no sign-in page yet.
+   To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:
+
+     curl -sS -X POST '<stage>/api/v1/control/oauth/approve' \
+       -H "Authorization: Bearer $VIZ_ADMIN_KEY" -H 'Content-Type: application/json' \
+       -d '{"request":"<handle>"}'
+
+     With "dryRun": true it shows exactly what would be granted and changes nothing.
+     With "scopes": [...] it grants fewer than asked.
+
+   Approve within 60 minutes. After that, start the connection again in the application, so that viz reads its description anew.
+   The answer's "redirect" is a link for this browser. Open it within 10 minutes to hand the application its approval code.
+   To refuse, close this page. Nothing has been stored.
+
+   request: <handle>
+   ```
+3. **04:46:07 to 04:46:16, destroyed.** `node deploy/resources.mjs destroy --stage mcpauth` removed the four queue
+   consumers, the seven Workers, the four queues, the KV namespace and the R2 bucket (0 objects), and freed the six rate
+   limit ids. Its leftover check listed the account's Workers, R2, KV, queues, domains and Durable Object namespaces named
+   `viz-mcpauth-`: **none**. `deploy/generated/stage-mcpauth/` (ignored by git) was deleted, as were the `node_modules` links and the copied engines.
+
+**Not checked on the stage.**
+- No approval, token exchange or MCP call with a token. These need an admin key of a provisioned tenant, and the brief
+  asked only for the page.
+- The write-and-read data check was not run (no `SMOKE_KEY`).
+- ChatGPT's document (`https://chatgpt.com/oauth/client.json`) was not tried: its redirect URI is not loopback, and
+  the two pages above already show the document path.
+- The alias host (`vis.bitcru.sh`) and D102's `/mcp` on it: a stage has no custom domain.
+- The D70 rate limits were bound, but they were not exercised.
+- The page's cache (a second authorization served from an isolate's copy) was not observed on Cloudflare.
+
+**Cost.** Not read from the analytics API. The stage lived about two minutes, and a deleted Worker's rows go under
+`__unknown__` with every other deleted script's (S21). By the counts above (one release, one smoke run of 39 requests
+and 6 probe requests, no load) it is far under the modelled US$0.01, and under the stated worst case of US$1.
