@@ -98,12 +98,12 @@ describe('the authorization request: exact redirect URIs, PKCE S256 only, and ne
     expect(res.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'")
     expect(res.headers.get('Location')).toBeNull()
     expect(res.text).toContain('Returns to:   127.0.0.1:33418')
-    expect(res.text).toContain('WARNING: a program on the computer')
+    expect(res.text).toContain('              That is a program on the computer that opens the "redirect" link (below).\n              Any program listening on that port can receive the approval code.')
     expect(res.text).toMatch(/read\s+query and search your telemetry/)
     expect(res.text).toMatch(/dashboards:write\s+propose dashboard changes/)
     expect(res.text).toContain(`Resource:     ${RESOURCE}`)
     expect(res.text).toContain(`${ORIGIN}/api/v1/control/oauth/approve`)
-    expect(res.text).toContain('has not verified it')
+    expect(res.text).toContain('The name the application gives itself. viz has not checked it.')
     // the client's own name is shown on one line, without its bidi override or control character
     expect(res.text).not.toMatch(/[‮\u0000]/)
     expect(handle).toMatch(/^[A-Za-z0-9_-]+$/)
@@ -201,7 +201,8 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const dry = await approve(dana, handle!, { dryRun: true })
     expect(dry.status, dry.text).toBe(201)
     expect(dry.body).toMatchObject({ dryRun: true, redirect: null, withheld: [], grant: { status: 'live', scopes: ['read', 'dashboards:read', 'dashboards:write'], resource: RESOURCE, client: { name: 'Test agent', redirectUris: [REDIRECT] } } })
-    expect(dry.body.warnings.join(' ')).toContain('has not verified it')
+    expect(dry.body.warnings.join(' ')).toContain('viz has not checked it')
+    expect(dry.body.publishedOn).toBeNull()
     expect(await runInDurableObject(stubOf(t.tenant), (_i, s) => dumpOf(s))).toEqual(before)
   })
 
@@ -255,7 +256,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     expect((await approve(dana, forged)).status).toBe(422)
   })
 
-  it('D101: at the client bound, the least recently used client that can bind again gives way; one with a live grant, or a registration whose grant ended recently, stays', async () => {
+  it('D101: at the client bound, the least recently used client that can bind again gives way first; one with a live grant stays; a registration whose grant ended recently goes only when nothing else can', async () => {
     const u = await newTenant('evict')
     const dana = await personKey(u.admin)
     const { challenge } = await pkce()
@@ -294,17 +295,46 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     for (const kept of ['c_fill0', 'c_fill2', 'c_fill5']) expect(left).toContain(kept)
     const evicted = (await auditOf(u.admin)).filter((a) => a.action === 'oauth.grant.approve' && a.after.evictedClient).map((a) => a.after.evictedClient.id)
     expect(evicted.sort()).toEqual(['c_fill1', 'c_fill3', 'c_fill4'])
-    // The three clients just approved hold live grants and the rest ended recently: the next is refused.
-    const over = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
-    expect(over.status).toBe(409)
-    expect(over.body.code).toBe('too-many-clients')
-    // A registration under 24 hours old with no live grant can bind again, so it gives way at once.
+    // The three clients just approved hold live grants. No other client qualifies now, so the least
+    // recently used with no live grant gives way all the same (round 2, B4): c_fill2, whose grant
+    // ended a second ago, rather than every new application being refused for 7 days.
+    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    expect(await ids()).not.toContain('c_fill2')
+    expect(await ids()).toContain('c_fill5')
+    // A registration under 24 hours old with no live grant can bind again, so it gives way before any
+    // older one, although c_fill5 was used less recently.
     const young = (await sql(u.tenant, 'SELECT id FROM oauth_clients WHERE tenant = ? AND registered_at > ?', u.tenant, now - DAY)).map((r) => r.id as string)
-    expect(young).toHaveLength(3)
+    expect(young).toHaveLength(4)
     const [first] = (await sql(u.tenant, 'SELECT g.id FROM oauth_grants g WHERE g.tenant = ? AND g.client = ?', u.tenant, young[0]!)) as { id: string }[]
     expect((await post(dana, `/oauth/grants/${first!.id}/revoke`, {})).status).toBe(200)
     expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
     expect(await ids()).not.toContain(young[0])
+    expect(await ids()).toContain('c_fill5')
+  })
+
+  it("D101 after round 2 (B4): the second reviewer's case, 50 registrations three days old whose grants ended two days ago, gives way; only 50 live grants refuse", async () => {
+    const u = await newTenant('evict24')
+    const dana = await personKey(u.admin)
+    const { challenge } = await pkce()
+    const now = Date.now()
+    const DAY = 86_400_000
+    const fill = (live: boolean) => runInDurableObject(stubOf(u.tenant), (_i, s) => {
+      s.storage.sql.exec('DELETE FROM oauth_grants WHERE tenant = ?', u.tenant)
+      s.storage.sql.exec('DELETE FROM oauth_clients WHERE tenant = ?', u.tenant)
+      for (let i = 0; i < 50; i++) {
+        s.storage.sql.exec("INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, 'x', '[]', ?, ?, '{}', ?)", u.tenant, `c_r${i}`, `r${i}`, now - 3 * DAY, now - 3 * DAY, now - 2 * DAY + i)
+        s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at, revoked_at) VALUES (?, ?, ?, '[]', ?, NULL, 0, '{}', ?, ?)", u.tenant, `g_r${i}`, `c_r${i}`, RESOURCE, now + DAY, live ? null : now - 2 * DAY)
+      }
+    })
+    await fill(false)
+    const ok = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    expect(ok.status).toBe(201)
+    const evicted = (await auditOf(u.admin)).filter((a) => a.action === 'oauth.grant.approve' && a.after.evictedClient).map((a) => a.after.evictedClient.id)
+    expect(evicted).toEqual(['c_r0'])
+    await fill(true)
+    const over = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    expect(over.status).toBe(409)
+    expect(over.body.code).toBe('too-many-clients')
   })
 
   it('D101: a client that registers anew on every connection (as Claude does) connects 60 times in a row; the tenant holds at most 50 clients', async () => {

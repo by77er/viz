@@ -10,7 +10,8 @@
       "http://127.0.0.1/callback",
       "https://client.example.com/cb"
     ],
-    "iat": 1800000000
+    "iat": 1800000000,
+    "fetched": 1799999400
   },
-  "snapshot": "vzd1.eyJ2IjoxLCJjaWQiOiJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9vYXV0aC9tZXRhZGF0YS5qc29uIiwibmFtZSI6IkdvbGRlbiBkb2N1bWVudCBjbGllbnQiLCJ1cmlzIjpbImh0dHA6Ly8xMjcuMC4wLjEvY2FsbGJhY2siLCJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9jYiJdLCJpYXQiOjE4MDAwMDAwMDB9.WQyog2N73W9BXGSFzCGdSe0V4xbEfbW15ue32mc0nA0"
+  "snapshot": "vzd1.eyJ2IjoxLCJjaWQiOiJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9vYXV0aC9tZXRhZGF0YS5qc29uIiwibmFtZSI6IkdvbGRlbiBkb2N1bWVudCBjbGllbnQiLCJ1cmlzIjpbImh0dHA6Ly8xMjcuMC4wLjEvY2FsbGJhY2siLCJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9jYiJdLCJpYXQiOjE4MDAwMDAwMDAsImZldGNoZWQiOjE3OTk5OTk0MDB9.9yK1WIvyS4MbM3Z6gLE843mmAJIEVqB3kbP1PUU3bY0"
 }

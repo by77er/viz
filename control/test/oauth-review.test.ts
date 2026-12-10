@@ -354,7 +354,7 @@ describe('minors', () => {
     const { res, handle } = await authorize(clientId, challenge, { redirect: uri })
     expect(res.status).toBe(200)
     expect(res.text).toContain('Approve only a connection you started yourself')
-    expect(res.text).not.toContain('WARNING: a program on the computer')
+    expect(res.text).not.toContain('program on the computer')
     const dry = await approve(admin, handle!, { dryRun: true })
     expect(dry.status).toBe(201)
     expect(dry.body.warnings.join(' ')).toContain('Approve only a connection you started yourself')

@@ -102,6 +102,19 @@ describe('a client that connects through the alias', () => {
     expect((await refresh(client, tok2.body.refresh_token, { resource: ALIAS })).body).toMatchObject({ error: 'invalid_grant' })
   })
 
+  it('a code approved for the alias before the cutoff is not exchanged (round 2, B5: N20)', async () => {
+    const p = await person()
+    const client = await newClient()
+    const { verifier, challenge } = await pkce()
+    const ap = await approve(p.key, (await authorize(client, challenge, { resource: ALIAS, scope: 'read' })).handle!)
+    // The code's grant as one approved a millisecond before the cutoff (codes live 12 minutes, so
+    // only a stepped clock reaches this today).
+    await runInDurableObject(stubOf(p.tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_grants SET created_at = ? WHERE tenant = ? AND id = ?', ALIAS_GRANTS_NOT_BEFORE_MS - 1, p.tenant, ap.body.grant.id))
+    const tok = await exchange(client, codeOf(ap.body.redirect).code, verifier, { resource: ALIAS })
+    expect(tok.status).toBe(400)
+    expect(tok.body).toMatchObject({ error: 'invalid_grant' })
+  })
+
   it('an origin grant is not subject to the cutoff', async () => {
     const p = await person()
     const client = await newClient()

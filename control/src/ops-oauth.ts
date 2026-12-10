@@ -5,6 +5,7 @@ import {
   type IntrospectionResult,
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
+  type OAuthApproveAnswer,
   type OAuthGrantView,
   type OAuthScope,
   isClientIdUrl,
@@ -211,7 +212,7 @@ export interface ApprovePrep {
    * signed (`document: false`), or, for a client id URL, the signed snapshot of its metadata document
    * the authorization page made (`document: true`, D99). Its age is checked in the transaction.
    */
-  registration: { name: string; uris: string[]; iat: number; document: boolean } | null
+  registration: { name: string; uris: string[]; iat: number; document: boolean; /** Unix s: when the content was fetched (a registration: `iat`). */ fetched: number } | null
   grantId: string
   /** Null when this deployment has no `OAUTH_CLIENT_KEY`: nothing can be issued. */
   code: string | null
@@ -224,10 +225,10 @@ export async function prepareApprove(t: Tenant, body: unknown): Promise<ApproveP
   let registration: ApprovePrep['registration'] = null
   if (request && isClientIdUrl(request.client_id)) {
     const d = await verifyDocument(t.oauth.clientKey, request.client_doc)
-    if (d && d.cid === request.client_id) registration = { name: d.name, uris: d.uris, iat: d.iat, document: true }
+    if (d && d.cid === request.client_id) registration = { name: d.name, uris: d.uris, iat: d.iat, document: true, fetched: d.fetched }
   } else if (request) {
     const r = await verifyClientId(t.oauth.clientKey, request.client_id)
-    if (r) registration = { name: r.name, uris: r.uris, iat: r.iat, document: false }
+    if (r) registration = { name: r.name, uris: r.uris, iat: r.iat, document: false, fetched: r.iat }
   }
   const grantId = `g_${randomId(22)}`
   const clientKey = t.oauth.clientKey
@@ -270,18 +271,20 @@ const approve: Op = (t, c) => {
     if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {
       throw new Problem(422, 'registration-expired', 'The application registered more than 24 hours ago and is not (or no longer) approved in this tenant.', 'Ask the application to connect again: it registers itself anew. If it keeps reusing this registration, remove viz from the application and add it again.')
     }
-    // The bound (D101): a client that cannot act (no live grant) gives way, least recently used
-    // first, as the alarm would remove it after `clientIdleDays` anyway. Clients that re-register on
-    // every connection (dynamic registration, a new client id each time) then cost one row each only
-    // while they hold a grant. Refused only when every bound client holds a live grant.
+    // The bound (D101): a client that cannot act (no live grant) gives way, one that can bind again
+    // unchanged first, then least recently used first, as the alarm would remove it after
+    // `clientIdleDays` anyway. Clients that re-register on every connection (dynamic registration, a
+    // new client id each time) then cost one row each only while they hold a grant. Refused only when
+    // every bound client holds a live grant (round 2 of the review, B4).
     if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant && !(evicted = inertClient(t, c.now))) {
-      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant or a grant that ended less than ${OAUTH_LIMITS.clientEvictableAfterDays} days ago.`, `Revoke grants of applications no longer used (POST /api/v1/control/oauth/grants/{id}/revoke); a registered application gives way ${OAUTH_LIMITS.clientEvictableAfterDays} days after its last grant ended.`)
+      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant.`, 'Revoke grants of applications no longer used (POST /api/v1/control/oauth/grants/{id}/revoke): an application with no live grant gives way to a new one.')
     }
   }
   // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now,
-  // unless this snapshot is older than the one the client was last bound or updated from (review A3:
-  // `registered_at` holds that snapshot's time), so an older pending request cannot roll it back.
-  const newer = byDocument && !!client && reg!.iat * 1000 >= client.registered_at
+  // unless this snapshot's content was fetched before the content the client was last bound or
+  // updated from (review A3; round 2, B3: `registered_at` holds that fetch time, not the signing time,
+  // so a cached older copy signed later cannot roll it back either).
+  const newer = byDocument && !!client && reg!.fetched * 1000 >= client.registered_at
   const uris = client && !newer ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
   if (!redirectUriMatches(uris, req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
@@ -320,13 +323,13 @@ const approve: Op = (t, c) => {
     const id = `c_${randomId(22)}`
     t.run(
       'INSERT INTO oauth_clients (tenant, id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      t.tenant, id, req.client_id, reg!.name, JSON.stringify(reg!.uris), reg!.iat * 1000, c.now, JSON.stringify(c.actor), c.now,
+      t.tenant, id, req.client_id, reg!.name, JSON.stringify(reg!.uris), reg!.fetched * 1000, c.now, JSON.stringify(c.actor), c.now,
     )
     client = loadClient(t, id)!
   } else if (newer) {
     // The document as read for this approval (D99): its name and redirect URIs replace the bound ones,
-    // and its time becomes the client's (review A3).
-    t.run('UPDATE oauth_clients SET name = ?, redirect_uris = ?, registered_at = ?, last_used_at = ? WHERE tenant = ? AND id = ?', reg!.name, JSON.stringify(reg!.uris), reg!.iat * 1000, c.now, t.tenant, client.id)
+    // and its fetch time becomes the client's (review A3, round 2 B3).
+    t.run('UPDATE oauth_clients SET name = ?, redirect_uris = ?, registered_at = ?, last_used_at = ? WHERE tenant = ? AND id = ?', reg!.name, JSON.stringify(reg!.uris), reg!.fetched * 1000, c.now, t.tenant, client.id)
     client = loadClient(t, client.id)!
   } else {
     t.run('UPDATE oauth_clients SET last_used_at = ? WHERE tenant = ? AND id = ?', c.now, t.tenant, client.id)
@@ -345,15 +348,27 @@ const approve: Op = (t, c) => {
   const view = grantView(t, loadGrant(t, p.grantId)!, c.now)
   t.audit(c.actor, c.now, 'oauth.grant.approve', 'oauth-grant', p.grantId, null, evicted ? { ...view, evictedClient: { id: evicted.id, name: evicted.name, redirectUris: JSON.parse(evicted.redirect_uris) as string[], lastUsedAt: iso(evicted.last_used_at) } } : view)
 
+  // The answer says what the page said, in the same words: the approver may not be the person who
+  // saw the page (design review of the consent page, C3).
   const host = new URL(req.redirect_uri).host
-  const warnings = [`The application's name ("${client.name}") is what it says about itself; viz has not verified it.`]
-  // Anyone can make an authorization link and ask a person to approve it (review of D44, m-5): said for every redirect.
-  warnings.push(`Approve only a connection you started yourself, in the application you mean to connect: anyone can make an authorization link and send it to you. The code goes to ${host}, which the application chose.`)
-  if (isLoopback(req.redirect_uri)) warnings.push(`The code goes to a program on the computer that opens the link (${host}). Any program listening there can receive it.`)
+  const docHost = byDocument ? new URL(req.client_id).hostname : null
+  const publishedOn = byDocument ? { host: docHost!, uri: req.client_id } : null
+  // Anyone can make an authorization link and ask a person to approve it (review of D44, m-5): said first, for every redirect.
+  const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]
+  warnings.push(`The application's name ("${client.name}") is the name it gives itself. viz has not checked it.`)
+  if (publishedOn) warnings.push(`The description was read at ${publishedOn.uri}. That shows only where it is published. Anyone who can put files on ${publishedOn.host} could have written it.`)
+  if (isLoopback(req.redirect_uri)) {
+    warnings.push(`The approval code goes to a program on the computer that opens the "redirect" link (${host})${docHost !== null ? `, not ${docHost}` : ''}. Any program listening on that port can receive the approval code.`)
+  } else if (docHost !== null && new URL(req.redirect_uri).hostname !== docHost) {
+    warnings.push(`The approval code goes to ${new URL(req.redirect_uri).hostname}, not to ${docHost}, which published the description.`)
+  } else {
+    warnings.push(`The approval code goes to ${host}, which the application chose.`)
+  }
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
   const redirect = c.dryRun ? null : callback(req.redirect_uri, { code: p.code!, state: req.state, iss: cfg.issuer })
-  return { status: 201, body: { outcome: 'approved', grant: view, withheld, returnsTo: { host, uri: req.redirect_uri }, warnings, redirect, codeExpiresAt: iso(codeExpires), shownOnce: true } }
+  const answer: OAuthApproveAnswer = { outcome: 'approved', grant: view, withheld, returnsTo: { host, uri: req.redirect_uri }, publishedOn, warnings, redirect, codeExpiresAt: iso(codeExpires)!, shownOnce: true }
+  return { status: 201, body: answer }
 }
 
 // ---- grants: list, one, revoke ----
@@ -615,19 +630,21 @@ export async function introspect(t: Tenant, token: string, resource: string, now
   }
 }
 
-/** The least recently used client of the tenant with no live grant, which gives way at the bound (D101), or null. */
+/** The client of the tenant with no live grant that gives way at the bound (D101), or null when every client holds one. */
 function inertClient(t: Tenant, now: number): ClientRow | null {
-  // No live grant, and able to bind again unchanged (review A4): identified by a metadata document
-  // (its snapshot is fresh at every authorization), or registered less than 24 hours ago (its
-  // registration is still approvable), or its last grant ended `clientEvictableAfterDays` ago (a
-  // client that keeps an older registration and is evicted cannot be approved again, so it is kept
-  // that long; the alarm forgets it after `clientIdleDays` anyway).
+  // No live grant. First those able to bind again unchanged (review A4): identified by a metadata
+  // document (its snapshot is fresh at every authorization), or registered less than 24 hours ago (its
+  // registration is still approvable), or whose last grant ended `clientEvictableAfterDays` ago (a
+  // client that keeps an older registration and is evicted cannot be approved again, so it is
+  // preferred to stay that long). Then any, least recently used first: a tenant is never refused new
+  // applications for days because of clients that can do nothing (round 2, B4).
   return t.one<ClientRow>(
     `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ?
        AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?)
-       AND (c.client_id LIKE 'https:%' OR c.registered_at > ?
-            OR COALESCE((SELECT MAX(COALESCE(g.revoked_at, g.expires_at)) FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id), c.last_used_at) <= ?)
-     ORDER BY c.last_used_at ASC, c.id ASC LIMIT 1`,
+     ORDER BY CASE WHEN c.client_id LIKE 'https:%' OR c.registered_at > ?
+                     OR COALESCE((SELECT MAX(COALESCE(g.revoked_at, g.expires_at)) FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id), c.last_used_at) <= ?
+                   THEN 0 ELSE 1 END,
+              c.last_used_at ASC, c.id ASC LIMIT 1`,
     t.tenant, now, now - OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000, now - OAUTH_LIMITS.clientEvictableAfterDays * DAY_MS,
   ) ?? null
 }

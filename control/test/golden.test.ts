@@ -137,7 +137,7 @@ describe('golden formats: every format this component writes has a golden file f
 
   it('id.oauth-client-document: a fixed snapshot gives fixed bytes, the verifier reads the checked-in one, and a request carrying it decodes (D99)', async () => {
     const key = 'golden-registration-key-0123456789abcdef'
-    const doc = { v: 1 as const, cid: 'https://client.example.com/oauth/metadata.json', name: 'Golden document client', uris: ['http://127.0.0.1/callback', 'https://client.example.com/cb'], iat: 1_800_000_000 }
+    const doc = { v: 1 as const, cid: 'https://client.example.com/oauth/metadata.json', name: 'Golden document client', uris: ['http://127.0.0.1/callback', 'https://client.example.com/cb'], iat: 1_800_000_000, fetched: 1_799_999_400 }
     expectGolden(file('id.oauth-client-document'), { format: 'id.oauth-client-document', version: FORMATS['id.oauth-client-document'], key, document: doc, snapshot: await signDocument(key, doc) })
     const g = goldenFile(file('id.oauth-client-document')) as { snapshot: string }
     expect(await verifyDocument(key, g.snapshot)).toEqual(doc)

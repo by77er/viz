@@ -14,15 +14,19 @@ import { type RateLimitEnv, limitDocumentFetch, spendDocumentFailure } from './r
  * 2. The isolate's cache (`CLIENT_METADATA.cacheEntries`, least recently used first; only valid
  *    documents, fresh for their `Cache-Control` max-age within `cacheDefaultSeconds`..`cacheMaxSeconds`;
  *    `no-store`, `no-cache` and `private` are not kept). The draft §6.2: errors are never cached. An
- *    entry past its freshness is kept as the last valid copy (at most `STALE_MAX_MS` past it) and
- *    served when this server may not fetch or the fetch fails transiently (stale-if-error, review A1);
- *    a fetch that finds the document gone or invalid drops it.
+ *    entry past its freshness is kept as the last valid copy (at most `STALE_MAX_MS`,
+ *    `CLIENT_METADATA.staleMaxSeconds`, past it) and served only for its own URL: when that URL's
+ *    fetch budget refuses or its fetch fails transiently (stale-if-error, review A1; round 2, B2). The
+ *    page says when it shows a stale copy. A fetch that finds the document gone or invalid drops it,
+ *    and so does a valid `no-store` answer. Each entry keeps when it was fetched; the snapshot signs it.
  * 3. Rate limits (D70's bindings, keys of their own; they fail open, as every D70 check does): per
- *    document URL (`d:u:<hash>` on `OAUTH_RL_SOURCE`), spent by every fetch; per target host
- *    (`d:f:<host>` on the larger `OAUTH_RL_SOURCE_48`), spent only by failed fetches, and once refused
- *    the host gets no new fetch here for that window. The authorization page is already counted per
- *    client network before this runs. Review A1: per host alone, failures on made-up paths spent the
- *    budget of the real document on that host.
+ *    document URL and requesting network (`d:u:<hash>:<network>` on `OAUTH_RL_SOURCE`), and per
+ *    document URL from every network (`d:U:<hash>` on the larger `OAUTH_RL_SOURCE_48`), both spent by
+ *    every fetch; per target host (`d:f:<host>` on `OAUTH_RL_SOURCE_48`), spent only by failed
+ *    fetches, and once refused the host gets no fetch here, for that window, of a URL this isolate
+ *    holds no copy of. Review A1: per host alone, failures on made-up paths spent the budget of the
+ *    real document on that host. Round 2, B1: per URL alone, one network could spend the budget of a
+ *    document no cache keeps (`no-store`, as VS Code's is).
  * 4. The fetch: GET, `Accept: application/json`, no credentials, no cookies, **redirects not
  *    followed** (`redirect: "manual"`; any 3xx is refused: the draft §6, MUST NOT follow), one
  *    deadline (`fetchTimeoutMs`) over the headers and the whole body, the body read from the stream
@@ -51,7 +55,7 @@ import { type RateLimitEnv, limitDocumentFetch, spendDocumentFailure } from './r
  */
 
 export type DocumentOutcome =
-  | { ok: true; name: string; uris: string[]; fromCache: boolean; stale?: true }
+  | { ok: true; name: string; uris: string[]; fromCache: boolean; stale?: true; /** When the content was fetched, ms (B3). */ fetched: number }
   | { ok: false; transient: boolean; why: string; retryAfterS?: number }
 
 // ---- 1. the URL ----
@@ -134,10 +138,12 @@ interface Cached {
   name: string
   uris: string[]
   until: number
+  /** When it was fetched, ms: the snapshot signs it (B3). */
+  fetched: number
 }
 const cache = new Map<string, Cached>()
-/** How long past its freshness the last valid copy may still be served when a fetch is not possible. */
-export const STALE_MAX_MS = 24 * 3_600_000
+/** How long past its freshness the last valid copy may still be served, for its own URL, when its fetch is not possible. */
+export const STALE_MAX_MS = CLIENT_METADATA.staleMaxSeconds * 1000
 /** Hosts whose failure budget is spent here, until when (at most `cacheEntries` of them). */
 const failingHosts = new Map<string, number>()
 
@@ -194,6 +200,8 @@ export interface DocumentDeps {
   /** The fetch to use; the global one by default (tests replace it). */
   fetch?: typeof fetch
   now?: number
+  /** The requester's network (`sourceNetwork`), which the per-URL fetch budget is counted against (round 2, B1). */
+  network?: string
 }
 
 /**
@@ -209,25 +217,29 @@ export async function clientDocument(env: RateLimitEnv, id: string, ownHosts: re
   if (hit && hit.until > now) {
     cache.delete(id)
     cache.set(id, hit)
-    return { ok: true, name: hit.name, uris: hit.uris, fromCache: true }
+    return { ok: true, name: hit.name, uris: hit.uris, fromCache: true, fetched: hit.fetched }
   }
   const last = hit && now - hit.until <= STALE_MAX_MS ? hit : null
   if (hit && !last) cache.delete(id)
-  // The last valid copy, when this server may not fetch or the fetch failed for a moment (review A1).
-  const lastOr = (refusal: DocumentOutcome): DocumentOutcome => (last ? { ok: true, name: last.name, uris: last.uris, fromCache: true, stale: true } : refusal)
+  // The last valid copy of this URL, served only when this URL's own fetch budget refuses or its own
+  // fetch fails for a moment (review A1; round 2, B2).
+  const lastOr = (refusal: DocumentOutcome): DocumentOutcome => (last ? { ok: true, name: last.name, uris: last.uris, fromCache: true, stale: true, fetched: last.fetched } : refusal)
   const host = new URL(id).hostname
+  // A host whose failure budget is spent gets no fetch of a URL this isolate holds nothing for. A URL
+  // with a held copy is fetched all the same, under its own budget, so failures elsewhere on the host
+  // cannot keep serving a copy its owner has since withdrawn or changed (round 2, B2).
   const failing = failingHosts.get(host)
-  if (failing !== undefined && failing > now) return lastOr({ ok: false, transient: true, why: 'Fetches from this document\'s host failed too often in the last minute.', retryAfterS: Math.max(1, Math.ceil((failing - now) / 1000)) })
-  if (failing !== undefined) failingHosts.delete(host)
-  const limited = await limitDocumentFetch(env, id)
+  if (failing !== undefined && failing <= now) failingHosts.delete(host)
+  else if (failing !== undefined && !last) return { ok: false, transient: true, why: 'Fetches from this document\'s host failed too often in the last minute.', retryAfterS: Math.max(1, Math.ceil((failing - now) / 1000)) }
+  const limited = await limitDocumentFetch(env, id, deps.network ?? 'none')
   if (limited) return lastOr({ ok: false, transient: true, why: 'This document was fetched too often in the last minute.', retryAfterS: limited.retryAfterS })
 
   const got = await fetchDocument(id, deps.fetch ?? fetch)
   if (got.ok) {
     const keep = cacheSeconds(got.cacheControl)
-    if (keep > 0) remember(id, { name: got.name, uris: got.uris, until: now + keep * 1000 })
+    if (keep > 0) remember(id, { name: got.name, uris: got.uris, until: now + keep * 1000, fetched: now })
     else cache.delete(id)
-    return { ok: true, name: got.name, uris: got.uris, fromCache: false }
+    return { ok: true, name: got.name, uris: got.uris, fromCache: false, fetched: now }
   }
   // A failure spends the host's failure budget; once that is spent the host gets no new fetch here
   // for the window, but the documents already held from it are still served.
@@ -333,8 +345,9 @@ export async function verifyDocument(secret: string | null, s: unknown): Promise
   try {
     const d = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as Partial<ClientDocument>
     if (d.v !== 1 || typeof d.cid !== 'string' || !isClientIdUrl(d.cid) || typeof d.name !== 'string' || !Number.isSafeInteger(d.iat)) return null
+    if (!Number.isSafeInteger(d.fetched) || d.fetched! > d.iat!) return null
     if (!Array.isArray(d.uris) || d.uris.length === 0 || d.uris.length > CLIENT_METADATA.maxRedirectUris || !d.uris.every((u) => typeof u === 'string' && redirectProblem(u) === null)) return null
-    return { v: 1, cid: d.cid, name: d.name, uris: d.uris, iat: d.iat! }
+    return { v: 1, cid: d.cid, name: d.name, uris: d.uris, iat: d.iat!, fetched: d.fetched! }
   } catch {
     return null
   }

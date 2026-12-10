@@ -380,8 +380,8 @@ const operations: Record<string, OpDoc> = {
       201,
       'Approved. The redirect is shown in this response only; null in a dry run.',
       obj(
-        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), returnsTo: obj({ host: str(), uri: str() }), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
-        ['outcome', 'grant', 'withheld', 'returnsTo', 'warnings', 'redirect'],
+        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), returnsTo: obj({ host: str(), uri: str() }), publishedOn: nullable(obj({ host: str(), uri: str('The client id URL its metadata document was read at.') })), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
+        ['outcome', 'grant', 'withheld', 'returnsTo', 'publishedOn', 'warnings', 'redirect'],
       ),
     ],
     errors: [403, 409, 422, 429],
