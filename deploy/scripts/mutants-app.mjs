@@ -320,7 +320,7 @@ for (const [name, file, from, to, tests] of chosen) {
     console.log(`NOT APPLIED  ${name} (pattern not found exactly once in ${file})`)
     continue
   }
-  writeFileSync(path, original.replace(from, to))
+  writeFileSync(path, original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
   let r
   try {
     r = run(tests)

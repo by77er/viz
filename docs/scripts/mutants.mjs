@@ -82,7 +82,7 @@ for (const [name, file, from, to, opts] of MUTANTS) {
   let verdict = 'SURVIVED'
   let by = ''
   try {
-    for (const [f, a, b] of edits) writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace(a, b))
+    for (const [f, a, b] of edits) writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace(a, () => b)) // literal: a $& in a replacement is text, not the match
     if (opts.rebuild) {
       try {
         execFileSync('node', [...NODE, 'build.mjs'], { cwd: DOCS, env, stdio: 'pipe', timeout: 300_000 })

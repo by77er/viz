@@ -145,7 +145,7 @@ try {
   for (const [name, from, to, file = 'index.ts'] of MUTANTS) {
     if (process.argv[2] && !name.includes(process.argv[2])) continue
     const original = originals[file]
-    writeFileSync(join(SRC_DIR, file), original.replace(from, to))
+    writeFileSync(join(SRC_DIR, file), original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
     let killed = false
     let failed = ''
     const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
