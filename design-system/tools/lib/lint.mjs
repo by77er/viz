@@ -191,7 +191,7 @@ export function lintScript(text, { file, line0 = 0, report, tokens, test = false
   const runtime = (s) => s.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}(?:px|ms|s|%|deg)?/g, 'var(--computed)')
   codeLines.forEach((l, i) => { if (/token-lint-ignore/.test(lines[i])) { if (!/token-lint-ignore:\s*\S/.test(lines[i])) report('ignore-without-reason', file, line0 + i + 1, ['token-lint-ignore']); return }
     const m = l.match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color-mix|color)\(/gi); if (m) report('colour', file, line0 + i + 1, m)
-    if (!test) { const quoted = (l.match(/(['"`])(?:(?!\1).)*\1/g) ?? []).join(' '), lm = quoted.match(/(?<![\w-])\d*\.?\d+(?:px|rem|em|ex|ch|vw|vh|vmin|vmax|lh|cqi|cqw|pt|cm|mm|in)\b/gi), dm = quoted.match(/(?<![\w-])\d*\.?\d+m?s\b/gi)
+    if (!test) { const quoted = (l.match(/(['"`])(?:(?!\1).)*\1/g) ?? []).join(' '), lm = quoted.match(/(?<![\w-])\d*\.?\d+(?:px|rem|em|ex|ch|[dsl]?vw|[dsl]?vh|[dsl]?vi|[dsl]?vb|[dsl]?vmin|[dsl]?vmax|lh|cqi|cqw|cqh|cqb|pt|cm|mm|in)\b/gi), dm = quoted.match(/(?<![\w-])\d*\.?\d+m?s\b/gi)
       if (lm) report('length', file, line0 + i + 1, lm); if (dm) report('duration', file, line0 + i + 1, dm) } })
   const skip = (i) => /token-lint-ignore/.test(lines[lineAt(i) - 1] ?? '')
   // style="…" / style='…' inside strings and templates

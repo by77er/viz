@@ -1,26 +1,27 @@
 <!-- @dsCard group="Navigation" height=520 -->
 <!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}</style></head><body class="vz">
 <div class="vz-docs">
-  <details class="vz-docs-toc" open><summary>Contents</summary><nav aria-label="Documentation"><ul>
+  <details class="vz-docs-toc" open><summary>Contents <span class="vz-docs-toc-count">· 5 pages</span></summary><nav aria-label="Documentation"><ul>
     <li><a href="#">Overview</a></li>
     <li><a href="#">Getting started</a></li>
     <li><a href="#" aria-current="page">MCP</a><ul><li><a href="#">Connect a client</a></li><li><a href="#">Scopes</a></li><li><a href="#">Safety</a></li></ul></li>
     <li><a href="#">Ingest</a></li>
     <li><a href="#">Query</a></li>
-  </ul></nav></details>
+  </ul></nav><button type="button" class="vz-button vz-docs-toc-close" data-size="sm">Close contents</button></details>
   <main class="vz-page vz-docs-page">
     <header class="vz-page-head"><div><h1 class="vz-page-title">MCP</h1><p class="vz-page-sub">Connect an agent to viz over the Model Context Protocol.</p></div><a class="vz-link" href="#">This page as Markdown</a></header>
     <section class="vz-section"><h2 class="vz-section-title">Connect a client</h2>
       <p class="vz-text">The server is at <code>https://viz.bitcru.sh/mcp</code>. Clients that support OAuth sign in; others send an API key with the <code>read</code> scope.</p>
-      <figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">Claude Code</span><button type="button" class="vz-button" data-size="sm">Copy</button></figcaption><pre tabindex="0"><code>claude mcp add --transport http viz https://viz.bitcru.sh/mcp</code></pre></figure>
+      <figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">Claude Code</span><button type="button" class="vz-button" data-size="sm">Copy</button></figcaption><pre tabindex="0" role="region" aria-label="Claude Code code"><code>claude mcp add --transport http viz https://viz.bitcru.sh/mcp --header "Authorization: Bearer $VIZ_AGENT_KEY"</code></pre></figure>
       <div class="vz-section vz-docs-sub"><h3 class="vz-docs-h3">With an API key</h3>
         <ul class="vz-docs-list"><li>Create a key with only the scopes the agent needs.</li><li>Send it as <code>Authorization: Bearer</code>.</li></ul></div>
     </section>
     <section class="vz-section"><h2 class="vz-section-title">Scopes</h2>
-      <div class="vz-table-wrap"><table class="vz-table vz-docs-table"><thead><tr><th scope="col" class="vz-label">Scope</th><th scope="col" class="vz-label">What it allows</th></tr></thead><tbody>
-        <tr><td><code>read</code></td><td>Query metrics, traces and logs, and search names and labels.</td></tr>
-        <tr><td><code>dashboards:write</code></td><td>Create and change dashboards; every change is a revision that can be restored.</td></tr>
+      <div class="vz-table-wrap"><table class="vz-table vz-docs-table" data-fold><thead><tr><th scope="col" class="vz-label">Scope</th><th scope="col" class="vz-label">What it allows</th><th scope="col" class="vz-label vz-right">Requests</th></tr></thead><tbody>
+        <tr><td data-key><code>read</code></td><td data-label="What it allows">Query metrics, traces and logs, and search names and labels.</td><td data-label="Requests" class="vz-num vz-right">1,200</td></tr>
+        <tr><td data-key><code>dashboards:write</code></td><td data-label="What it allows">Create and change dashboards; every change is a revision that can be restored.</td><td data-label="Requests" class="vz-num vz-right">120</td></tr>
       </tbody></table></div>
+      <details class="vz-details vz-docs-fold"><summary>Input schema</summary><figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">Input schema</span><button type="button" class="vz-button" data-size="sm">Copy</button></figcaption><pre tabindex="0" role="region" aria-label="Input schema code"><code>{ "type": "object" }</code></pre></figure></details>
     </section>
   </main>
 </div>
