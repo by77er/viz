@@ -392,6 +392,13 @@ export interface ClientDocument {
    * D99–D105's review, B3). Added before format 1 was released.
    */
   fetched: number
+  /**
+   * Whether the page showed a copy past its freshness, because the document could not be read again
+   * (the stale-if-error copy, `CLIENT_METADATA.staleMaxSeconds`). `fetched < iat` alone does not say
+   * so: a copy still fresh in the cache also has it. The approval answer says it as the page did
+   * (design review of the consent page, round 2, R2-1). Added before format 1 was released.
+   */
+  stale: boolean
 }
 export const CLIENT_DOCUMENT = /^vzd1\.([A-Za-z0-9_-]{16,8000})\.([A-Za-z0-9_-]{43})$/
 export const CLIENT_DOCUMENT_SALT = 'viz.oauth.client-document/v1'
@@ -457,10 +464,15 @@ export interface OAuthApproveAnswer {
   /**
    * Where the client's metadata document was read, for a client identified by one (D99): the client
    * id URL and its host, the one thing about the client control has verified. Null for a registered
-   * client. Added before D99 was released.
+   * client. `readAt` is when control read the description (ISO 8601), earlier than the page when it
+   * showed a cached or stale copy. Added before D99 was released.
    */
-  publishedOn: { host: string; uri: string } | null
-  /** Sentences for the approver, the page's included: the unverified name, where the description was published, where the code goes. */
+  publishedOn: { host: string; uri: string; readAt: string } | null
+  /**
+   * Sentences for the approver, the page's included: the decision rule, the unverified name, where the
+   * description was published, that it is an older copy when the page showed a stale one, where the
+   * code goes, what was withheld.
+   */
   warnings: string[]
   /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
   redirect: string | null
