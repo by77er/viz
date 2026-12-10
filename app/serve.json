@@ -13,7 +13,7 @@
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",
       "Cross-Origin-Opener-Policy": "same-origin",
-      "Link": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\", </docs/mcp>; rel=\"service-doc\"; type=\"text/html\", </openapi.json>; rel=\"service-desc\"; type=\"application/json\", </.well-known/api-catalog>; rel=\"api-catalog\""
+      "Link": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\", </docs/mcp>; rel=\"service-doc\"; type=\"text/html\", </openapi.json>; rel=\"service-desc\"; type=\"application/json\", </.well-known/api-catalog>; rel=\"api-catalog\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
     },
     "asset": {
       "Cache-Control": "public, max-age=31536000, immutable",
