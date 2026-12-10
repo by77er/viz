@@ -28,6 +28,33 @@ export function HelpPage() {
         </div>
       </header>
       <div className="vz-sections">
+        <section className="vz-section" aria-labelledby="help-docs">
+          <h2 className="vz-section-title" id="help-docs">
+            Documentation
+          </h2>
+          <p className="vz-text">
+            The documentation is public: how to send data, query it, connect an agent over MCP, and every route, scope, limit and error. Each page is also
+            Markdown, for an agent to read.
+          </p>
+          {/* Plain links, not the router's: the gateway serves these pages, not the app (D98). */}
+          <ul className="vz-links" data-testid="help-docs">
+            <li>
+              <a className="vz-link" href="/docs">
+                Documentation
+              </a>
+            </li>
+            <li>
+              <a className="vz-link" href="/docs/mcp">
+                Connect an agent (MCP)
+              </a>
+            </li>
+            <li>
+              <a className="vz-link" href="/docs/reference">
+                API reference
+              </a>
+            </li>
+          </ul>
+        </section>
         <section className="vz-section" aria-labelledby="help-explore">
           <h2 className="vz-section-title" id="help-explore">
             Explore
@@ -126,7 +153,8 @@ export function HelpPage() {
           </h2>
           <p className="vz-text">
             Signing in takes one of the tenant's API keys with the read scope. A key is made by someone who holds an admin key of the tenant, through the control
-            API. The key is kept in the tab it was pasted into and nowhere else; Settings shows whose it is and signs out.
+            API (<a className="vz-link" href="/docs/keys-and-scopes">Keys and scopes</a>). The key is kept in the tab it was pasted into and nowhere else; Settings
+            shows whose it is and signs out.
           </p>
         </section>
       </div>
