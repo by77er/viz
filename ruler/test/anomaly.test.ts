@@ -223,7 +223,10 @@ describe('bounds: series cap, state limits, rows per tick', () => {
       }
     }
     expect(perTick.few).toEqual(perTick.many)
-    expect(Math.max(...perTick.many!)).toBeLessThanOrEqual(3) // the state row, plus the cursor row on a heartbeat
+    // The state row, plus the cursor row on a heartbeat; the first tick also stores the warm-up and,
+    // once, the rule's health (unknown → ok, D95): 4 rows then, never more than 3 after.
+    expect(Math.max(...perTick.many!.slice(1))).toBeLessThanOrEqual(3)
+    expect(perTick.many![0]).toBeLessThanOrEqual(4)
     expect((await many.rows()).map((x) => x.chunk)).toEqual([0])
     // Splitting: rows of at most `rowBytes`, every series in exactly one row, in key order.
     const json = new Map(Array.from({ length: 50 }, (_, i) => [`k${String(i).padStart(2, '0')}`, JSON.stringify({ k: `k${i}`, l: {}, s: 'x'.repeat(100), last: null, seen: 0 })]))

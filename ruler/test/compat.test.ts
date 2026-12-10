@@ -220,9 +220,9 @@ describe('versioned storage: newer storage', () => {
 })
 
 /** Tables a migration after `version` added: what storage at that version does not have. */
-const ADDED_AFTER: Record<number, string[]> = { 1: ['anomaly_state', 'slo_state', 'warmup'], 2: ['slo_state', 'warmup'] }
+const ADDED_AFTER: Record<number, string[]> = { 1: ['anomaly_state', 'slo_state', 'warmup', 'rule_health'], 2: ['slo_state', 'warmup', 'rule_health'], 3: ['rule_health'] }
 
-describe('versioned storage: upgrade to version 2 (anomaly rules) and 3 (SLO rules, warm-up)', () => {
+describe('versioned storage: upgrade to version 2 (anomaly rules), 3 (SLO rules, warm-up) and 4 (rule health)', () => {
   it('Ruler storage at version 1 with data migrates to the latest version (empty new tables, compat 1), keeps every row and alert, serves anomaly rules, survives eviction and is not migrated twice', async () => {
     const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
     ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'Down', expr: 'up == 0' }] }] }))
@@ -263,23 +263,27 @@ describe('versioned storage: upgrade to version 2 (anomaly rules) and 3 (SLO rul
     expect(before.state).toHaveLength(1)
     await evictDurableObject(stub)
     expect(await runInDurableObject(stub, (_i, s) => ({ row: schemaRow(s), reopen: openSchema(s.storage, RULER_SCHEMA) }))).toMatchObject({ row: before.row, reopen: { status: 'ok', migrated: [] } })
-    // The state is back; how the last evaluation went is not stored (as for every rule's health) until the next one.
+    // The state is back, and so is the rule's health (D95); the detector's own status of the last
+    // evaluation is not stored until the next one.
     const status = ok(await stub.rules(tenant)).rules.find((r) => r.name === 'Latency')!.anomaly!
     expect([status.stateSeries, status.status]).toEqual([1, 'unknown'])
+    expect((await latency()).health).toBe('ok')
     await evaluateA(1)
     expect((await latency()).anomaly).toMatchObject({ status: 'ok', stateSeries: 1, scored: 1 })
   })
 
-  it('releases that know only migration 1, or 1 and 2, may open version 3 (its compat is 1): both stay rollback targets', () => {
+  it('releases that know only migration 1, or 1 to 2, or 1 to 3, may open version 4 (its compat is 1): all stay rollback targets', () => {
     const release = schemaRelease(RULER_SCHEMA)
-    expect(release).toMatchObject({ component: 'ruler.Ruler', latest: 3, compat: 1 })
+    expect(release).toMatchObject({ component: 'ruler.Ruler', latest: 4, compat: 1 })
     expect(RULER_SCHEMA.migrations[1]).toMatchObject({ version: 2, readableFrom: 1 })
     expect(RULER_SCHEMA.migrations[2]).toMatchObject({ version: 3, readableFrom: 1 })
+    expect(RULER_SCHEMA.migrations[3]).toMatchObject({ version: 4, readableFrom: 1 })
     expect(canOpen(1, { version: release.latest, compat: release.compat })).toBe(true)
     expect(canOpen(2, { version: release.latest, compat: release.compat })).toBe(true)
+    expect(canOpen(3, { version: release.latest, compat: release.compat })).toBe(true)
   })
 
-  it('Ruler storage at version 2 with anomaly state migrates to version 3 (two empty tables, compat 1) without a row changing, then serves SLO rules from state that survives eviction, and is not migrated twice', async () => {
+  it('Ruler storage at version 2 with anomaly state migrates to the latest version (empty new tables, compat 1) without a row changing, then serves SLO rules from state that survives eviction, and is not migrated twice', async () => {
     const { tenant, stub, w } = await setup({ heartbeatMs: 30 * MIN })
     ok(await stub.saveGroups(tenant, { groups: [{ name: 'a', interval: '1m', rules: [{ alert: 'Latency', expr: 'latency', anomaly: { detector: 'ewma', params: { minPoints: 2, halfLifePoints: 5 } } }] }] }))
     w.evaluate = (q, t) => (q.includes('viz_slo_part') ? vec([{ viz_slo_part: 'total' }, 100], [{ viz_slo_part: 'bad' }, 1]) : vec([{ service: 'api' }, 100 + (Math.round(t / MIN) % 5)]))
@@ -299,7 +303,7 @@ describe('versioned storage: upgrade to version 2 (anomaly rules) and 3 (SLO rul
     expect(v2.rows.anomaly_state).toHaveLength(1)
     await install(stub, v2)
     const after = await runInDurableObject(stub, (_i, s) => ({ row: schemaRow(s), dump: withoutVersion(dumpOf(s)) }))
-    expect(after.row).toMatchObject({ version: 3, compat: 1 })
+    expect(after.row).toMatchObject({ version: RULER_SCHEMA.migrations.length, compat: 1 })
     for (const t of added) expect(after.dump.rows[t], t).toEqual([])
     expect(canon(Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t))))).toEqual(canon(withoutVersion(v2).rows))
     // The anomaly rule (saved under release 2, with state) is not warmed again; it keeps scoring.

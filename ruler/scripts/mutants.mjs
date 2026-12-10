@@ -87,8 +87,8 @@ export const MUTANTS = [
   },
   {
     name: 'memory ahead of storage (adopt the new alert state before the transaction commits)',
-    // Pattern brought up to date (the anomaly change added `|| s.anomaly?.changed === true`, the SLO change `|| s.slo?.ev.changed === true`).
-    edits: one('src/ruler.ts', '    if (staged.some((s) => s.result.dirty.size > 0 || s.anomaly?.changed === true || s.slo?.ev.changed === true)) {\n      const t = this.tenant\n', '    for (const { rule, result } of staged) g.alerts.set(rule.key, result.alerts)\n    if (staged.some((s) => s.result.dirty.size > 0 || s.anomaly?.changed === true || s.slo?.ev.changed === true)) {\n      const t = this.tenant\n'),
+    // Pattern brought up to date (the anomaly change added `|| s.anomaly?.changed === true`, the SLO change `|| s.slo?.ev.changed === true`, D95 `transitioned || chunks.size > 0`).
+    edits: one('src/ruler.ts', '    if (transitioned || chunks.size > 0) {\n      const t = this.tenant\n', '    for (const { rule, result } of staged) g.alerts.set(rule.key, result.alerts)\n    if (transitioned || chunks.size > 0) {\n      const t = this.tenant\n'),
     tests: ['test/exactly-once.test.ts'],
   },
   {
@@ -617,8 +617,8 @@ export const MUTANTS = [
   {
     name: 'tenant isolation: deleting a group deletes its SLO state without naming the tenant',
     edits: one('src/ruler.ts',
-      '      this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const [key, alerts] of g.alerts)',
-      '      this.exec(`DELETE FROM slo_state WHERE (tenant = ? OR 1 = 1) AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const [key, alerts] of g.alerts)'),
+      '      this.exec(`DELETE FROM slo_state WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const [key, alerts] of g.alerts)',
+      '      this.exec(`DELETE FROM slo_state WHERE (tenant = ? OR 1 = 1) AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM warmup WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const [key, alerts] of g.alerts)'),
     tests: ['test/slo.test.ts'],
   },
   {
@@ -1109,6 +1109,179 @@ export const MUTANTS = [
     edits: one('src/ruler.ts', '    const g = this.newGroup(spec as RuleGroup, now)\n    const keys = new Set(', '    const g = this.newGroup(spec as RuleGroup, now + 4 * spec.intervalMs)\n    const keys = new Set('),
     tests: ['test/robust.test.ts'],
   },
+  // ───────────── rule health is durable (D95) ─────────────
+  {
+    name: 'D95: a tick does not store the health that changed (memory only, the reported bug)',
+    edits: one('src/ruler.ts', '        for (const c of chunks) this.putHealth(g, c, (key) => health.get(key) ?? g.rules.get(key))\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: the constructor does not read rule_health back',
+    edits: one('src/ruler.ts', '    } else {\n      const left: { grp: string; chunk: number }[] = []', '    } else if (false) {\n      const left: { grp: string; chunk: number }[] = []'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: every evaluation is a change (a row per group per tick)',
+    edits: one('src/ruler.ts', 'if (h && !sameHealth(h, g.rules.get(r.key))) chunks.add(', 'if (h) chunks.add('),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: a restored rule keeps its row\'s evaluation time though its group\'s cursor is later',
+    edits: one('src/ruler.ts', 'g!.lastEvalMs !== null && g!.lastEvalMs > h.lastEvaluationMs) h.lastEvaluationMs = g!.lastEvalMs', 'g!.lastEvalMs !== null && false) h.lastEvaluationMs = g!.lastEvalMs'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: memory ahead of storage (health adopted before the transaction commits)',
+    edits: one('src/ruler.ts', '    const transitioned = staged.some(', '    for (const [key, h] of health) g.rules.set(key, h)\n    const transitioned = staged.some('),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-1): a load under a cursor a release before them wrote keeps the rows (a roll forward shows stale health)',
+    edits: one('src/ruler.ts', "      this.exec(`DELETE FROM rule_health WHERE tenant = ?`, t)\n", ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M3): the heartbeat is not forced after a distrusted load (every restart until the regular heartbeat deletes what this release wrote)',
+    edits: one('src/ruler.ts', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs && this.cursorKeepsHealth)) return', '(now - this.lastHeartbeatMs < this.cfg.heartbeatMs)) return'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: a save does not rewrite the group\'s health rows (a removed rule\'s entry stays, and comes back with it)',
+    edits: one('src/ruler.ts', '          // Rule health as carried over above, at the rules\' new positions; a rule that left loses its entry.\n          this.rewriteHealth(g)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: deleting a group leaves its health rows',
+    edits: one('src/ruler.ts', '      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const [key, alerts] of g.alerts) this.dropRuleAlerts', '      for (const [key, alerts] of g.alerts) this.dropRuleAlerts'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: a save keeps only the health of rules with alerts (a recording rule\'s and a failing rule\'s are lost)',
+    edits: one('src/ruler.ts', 'for (const [key, rt] of old.rules) if (kept.has(key)) g.rules.set(key, rt)', 'for (const [key, rt] of old.rules) if (kept.has(key) && old.alerts.has(key)) g.rules.set(key, rt)'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: a group bundle carries no health',
+    edits: one('src/ruler.ts', '    if (health.length > 0) bundle.health = Object.fromEntries(', '    if (false) bundle.health = Object.fromEntries('),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: an imported group ignores the health its bundle carries',
+    edits: one('src/ruler.ts', 'const h = keys.has(key) ? readHealthEntry(v) : null', 'const h = keys.has(key) && false ? readHealthEntry(v) : null'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: an error is kept whole in memory (and cut only when read back from storage)',
+    edits: one('src/ruler.ts', 'lastError: error === null ? null : error.slice(0, MAX_ERROR_CHARS),', 'lastError: error,'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: every rule of a group in one row\'s chunk number (rules past the first chunk are never stored)',
+    edits: one('src/ruler.ts', 'chunks.add(Math.floor(i / RULE_HEALTH_CHUNK))', 'chunks.add(0)'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: loading rule health without naming the tenant',
+    edits: one('src/ruler.ts', '`SELECT grp, chunk, body FROM rule_health WHERE tenant = ? ORDER BY grp, chunk`', '`SELECT grp, chunk, body FROM rule_health WHERE tenant = ? OR 1 ORDER BY grp, chunk`'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: a group\'s last duration is not read back from the cursor',
+    edits: one('src/ruler.ts', 'g.lastDurationMs = c[5] ?? null', 'g.lastDurationMs = null'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: another error message is not a change',
+    edits: one('src/health.ts', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError) && a.noData === b.noData', 'a.health === b.health && a.noData === b.noData'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: data going missing (the no-data flag) is not a change',
+    edits: one('src/health.ts', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError) && a.noData === b.noData', 'a.health === b.health && errorKey(a.lastError) === errorKey(b.lastError)'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95: migration 4 is not readable by releases before it (no rollback target)',
+    edits: one('src/schema.ts', "name: 'rule health: per-(group, chunk) health and last evaluation',\n      readableFrom: 1,", "name: 'rule health: per-(group, chunk) health and last evaluation',\n      readableFrom: 4,"),
+    tests: ['test/compat.test.ts'],
+  },
+  {
+    name: 'D95: the stored body changes shape without a new format version',
+    edits: one('src/health.ts', '    rules[key] = { health: h.health, lastError: h.lastError, lastEvaluationMs: h.lastEvaluationMs, lastDurationMs: h.lastDurationMs, noData: h.noData }', '    rules[key] = { health: h.health, lastError: h.lastError, lastEvaluationMs: h.lastEvaluationMs, lastDurationMs: h.lastDurationMs, noData: h.noData, v: 1 } as RuleHealth'),
+    tests: ['test/golden.test.ts'],
+  },
+  // ───────────── review of D95 (H-1 to H-6, and the reviewer's surviving mutants M5, M7, M8, M9, M11, M17) ─────────────
+  {
+    name: 'D95 (review H-4): an error compared as raw text (a count that moves every tick writes a row every tick)',
+    edits: one('src/health.ts', '  if (e === null) return null\n  let k = e.replace(', '  return e\n  let k = e.replace('),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2): load reads an entry from any chunk, for any key (no positional check)',
+    edits: one('src/ruler.ts', '          if (!inChunk.has(key)) continue\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2, M9): load reads an entry from any chunk if the group has the rule (the check before the review)',
+    edits: one('src/ruler.ts', '          if (!inChunk.has(key)) continue\n', '          if (!g!.rules.has(key)) continue\n'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review H-2, H-6): load leaves rows of gone groups and past a group\'s last chunk',
+    edits: one('src/ruler.ts', '      if (left.length > 0) {', '      if (false) {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M5): a save keeps the rows past the group\'s new last chunk',
+    edits: one('src/ruler.ts', '    this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ? AND chunk >= ?`, this.tenant, g.spec.name, n)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M7): releasing a group keeps its rows',
+    edits: one('src/ruler.ts', '      this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, name)\n      for (const r of allRules(g.spec))', '      for (const r of allRules(g.spec))'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M8): turning the dead-man\'s switch off keeps its row',
+    edits: one('src/ruler.ts', '      if (!next.deadman) this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, this.tenant, DEADMAN_GROUP)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M11): a change of the dead-man\'s interval drops its rule\'s health',
+    edits: one('src/ruler.ts', '        for (const [key, rt] of have.rules) if (g.rules.has(key)) g.rules.set(key, rt)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M17): a new group keeps the rows of a gone group of the same name',
+    edits: one('src/ruler.ts', '          this.exec(`DELETE FROM rule_health WHERE tenant = ? AND grp = ?`, t, spec.name)\n', ''),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review M1): the heartbeat writes the cursor without the flag (every load deletes the rows)',
+    edits: one('src/ruler.ts', 'groups: {}, ruleHealth: 1 }', 'groups: {} }'),
+    tests: ['test/health.test.ts'],
+  },
+  // ───────────── review of D95, round 2 (R2-1 to R2-3) ─────────────
+  {
+    name: 'D95 (review R2-1): every number of an error masked (the round-1 form: 429 → 400 is not stored)',
+    edits: one('src/health.ts', '  if (e === null) return null\n  let k = e.replace(', "  if (e === null) return null\n  if (e !== '') return e.replace(/[0-9]+/g, '#')\n  let k = e.replace("),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-1): the detector and series-cap messages\' counts not masked (a rule over its state limit writes every tick)',
+    edits: one('src/health.ts', "if (k.startsWith('state_limit_exceeded: ') || k.startsWith('series_cap_exceeded: ')) {", 'if (false) {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-2, N2): the distrusted load deletes every tenant\'s rows',
+    edits: one('src/ruler.ts', '      this.exec(`DELETE FROM rule_health WHERE tenant = ?`, t)\n    } else {', '      this.exec(`DELETE FROM rule_health WHERE tenant = ? OR 1`, t)\n    } else {'),
+    tests: ['test/health.test.ts'],
+  },
+  {
+    name: 'D95 (review R2-3): only a flag of exactly 1 is a flag (a later release\'s raised flag deletes its rows after a rollback)',
+    edits: one('src/ruler.ts', "(typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)", '(cursor.ruleHealth === 1)'),
+    tests: ['test/health.test.ts'],
+  },
 ]
 
 const hasGo = spawnSync('go', ['version'], { encoding: 'utf8' }).status === 0
@@ -1147,7 +1320,9 @@ function run(tests) {
   const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
   const report = join(dir, 'report.json')
   try {
-    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+    // A module cache of this run's own (AGENTS.md, Shared machine): node_modules is a link to the
+    // shared tree's, whose cache could otherwise serve the previous mutant's transformed code.
+    const r = spawnSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`, ...tests], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
     // Only a failing test counts as a kill. A file that did not even load says the mutant
     // broke the build, which proves nothing about the tests: it is reported, not counted.
     let failed = []

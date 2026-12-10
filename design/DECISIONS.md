@@ -6257,6 +6257,98 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
+
+(Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
+this was written; if another entry takes D95 first, this one is renumbered at merge. Revised the same
+day after an adversarial review in two rounds, `reviews/d95-rule-health.md`: (2), (3) and (5)
+changed, the alternatives (f) and (g) added. This text replaces the first version.)
+
+**What was wrong.** A rule's health (`ok`, `err` and the error, data missing) and its last
+evaluation lived only in the `Ruler` object's memory (`GroupRt.rules`, set by `setHealth` in
+`evalGroup`, `ruler/src/ruler.ts`). An object rebuilt from storage (eviction between alarms, a
+deploy, a reset) answered every rule as `unknown` until its group's next tick, so about half of the
+30-second polls of `GET /api/v1/monitors` showed monitors as "not evaluated yet"; `/api/v1/rules`
+did the same. The firing state was not lost: alerts are stored on transitions. `heartbeatMs` in
+`contracts/rules.ts` said health was persisted with the cursors; it never was. Two more paths gave
+the same symptom: a save of a group carried a kept rule's health only if the rule had an entry in
+the group's alert map, which a recording rule and a rule that had only ever failed do not, so any
+save of the group made them `unknown`; and a group moved to another shard (`exportGroup` /
+`importGroup`) arrived without health. All three are fixed.
+
+**Decision.** (1) A new table, `rule_health` (Ruler schema version 4, additive, `readableFrom` 1):
+one row per (group, chunk of 200 rules in evaluation order), holding each evaluated rule's health,
+error, no-data flag, evaluation time and duration (format `store.rule-health` v1; a body of another
+version reads as nothing). (2) A tick stages health apart from memory, writes the chunks in which
+some rule's health, error or no-data flag changed in the same transaction as its alert transitions
+and hand-off rows, and adopts the staged health only after the commit. A tick that changes none of
+them writes nothing. Errors are cut to 500 characters in memory and storage alike. They are compared
+exactly, except for the counts the ruler's own messages carry, which move every tick while the error
+stays the same ("exceeded limit of 1 with 7 alerts", `state_limit_exceeded` with its bytes and series,
+`series_cap_exceeded` with the series returned): those are masked, so a steadily failing rule writes
+nothing (review H-4). For those messages only, memory shows the latest counts and a restart the stored
+ones until the next tick. Masking every number (the first fix) hid errors whose number is the meaning,
+HTTP 429 against 400 or the host a series names (review round 2, R2-1). (3) The
+constructor reads the rows back, an entry only from the chunk its rule's current position puts it in,
+and deletes rows of a group that no longer exists or past a group's last chunk (review H-2, H-6); a
+restored rule's evaluation time is the later of its row's and
+its group's heartbeat cursor (every rule a completed tick evaluates carries that tick's time), and
+the group's duration rides in the cursor. (4) A save rewrites the group's rows from the health it
+carries for every kept rule, so a rule that left loses its entry; deleting or releasing a group
+deletes them; a group bundle carries them (`GroupBundle.health`). (5) A release before this one
+evaluates without updating the rows and rewrites the heartbeat cursor without the flag `ruleHealth: 1`.
+A load that finds a cursor without it deletes every `rule_health` row of the tenant, in the
+constructor, and the first tick writes the heartbeat with the flag whatever its period: every row
+there is then was written by this release since that load. From then on a group has rows only once
+this release has evaluated, saved or imported it, so trust is per group, and no restart can read a
+row a release before them may have outdated. Any number from 1 up is read as the flag, so a later
+release may raise it (with a new row format, say) without this one deleting its rows after a
+rollback; rows of a format it does not know read as nothing (review round 2, R2-3). The first version trusted the rows again at the first heartbeat after
+the roll forward, whichever groups that tick had evaluated: a group not yet due kept its stale rows,
+shown as current after the next restart (review H-1, reproduced with two groups). One case remains: a
+release before this one that evaluates, and is rolled forward before its own heartbeat (`heartbeatMs`,
+5 minutes by default), leaves no trace, so its changes (a recovered rule, a group deleted and saved
+again, a rule removed and re-added) are not seen, and the health shown is stale until the group's
+next evaluation (up to its interval; review H-3).
+
+**Alternatives.** (a) Write each group's health every tick, batched per tick: exact evaluation
+times after a restart, but one more row per group per tick (43,200 a month per 1-minute group, about
+$0.04, as much again as `setAlarm`; a shard of 64 one-minute groups, about $2.8 a month) and the end
+of "a steady tick writes no rows", which tests and the cost model rely on. (b) A row per rule: no
+positional chunks, but an engine outage that fails a 1,000-rule group writes 1,000 rows at each edge,
+and a flapping engine writes that every minute. (c) One row per group without chunks: a 1,000-rule
+group of long multibyte errors approaches SQLite's 2 MB value cap, and `maxRulesPerGroup` can be
+raised. (d) Persist health only at the heartbeat, as the contract text said: `unknown` replaced by
+health up to five minutes stale, the error included. (e) Mark restored times approximate in the API:
+a contract change for a lag bounded by one heartbeat and cleared by the next tick. (f) For the roll
+forward, the reviewer's other option: keep the rows and rewrite every group's rows from memory in the
+transaction that first sets the flag. That keeps nothing more (memory is `unknown` for every rule after
+a distrusted load, so every row would be deleted anyway), and a restart between the load and that
+heartbeat would read the stale rows again unless they are deleted then too; deleting at the load is one
+statement and holds whatever restarts come before the first tick. Flagging the cursor at the load as
+well (tried first) changes a row of storage a release before versioning wrote, which COMPATIBILITY
+forbids when such storage is adopted (`compat.test.ts`), so the first tick's heartbeat sets it.
+(g) For errors whose numbers move: write a change confined to numbers at most once per `heartbeatMs`
+(the reviewer's other option for R2-1). It bounds both the cost and the staleness for any message,
+but needs a per-chunk write time in memory and still writes every five minutes for a rule that has
+been over its limit for days; masking only the ruler's own counts writes nothing for those and is
+exact for the rest, at the cost (accepted in round 1) of a row a tick for an engine whose text varies.
+
+**Why.** Health is state a reader acts on, and storage is the only source of truth; but its time
+moves every tick while what it says rarely does, and DESIGN §7 writes state only on transitions.
+Storing it on change keeps the steady tick free and makes what the API shows after a restart true:
+the health and error exactly, the time one at which the rule was evaluated, at most one heartbeat
+old (5 minutes by default), until the next tick. **Measured here** (`ruler/test/health.test.ts`):
+0 rows for a tick without a change, including a rule over its group's limit whose count moves every
+tick; 1 row when one rule's health, error or no-data flag changes;
+3 rows when an engine outage fails all of a 450-rule group, and 3 when it ends; the first evaluation
+of a group writes one row per chunk.
+
+**Would change if.** A reader needs exact evaluation times after a restart (then (a), whose cost is
+stated above, or `heartbeatMs: 0`, which makes the cursor exact for one row per tick per object);
+engine or sink errors that differ at every tick (a request id, a timing) become common, since each such tick then writes a row (bounded by (a)'s cost); or the detector status of anomaly and SLO rules, still
+memory-only (`status`, `scored`), is needed after a restart.
+
 ## D96. Overlays stack by one scale of layer tokens in the design system, and the query editor's suggestions, their details and its error tooltip are drawn in the document's body, fixed to the window, on the popover layer
 
 (Written 2026-12-09, `design-system/reviews/explore-layers/`. D92 to D94 are taken by other branches
