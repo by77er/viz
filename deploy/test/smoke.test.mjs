@@ -237,3 +237,34 @@ test('smoke() fails when the docs fail, and --no-docs (a rollback to a release f
     if (saved !== undefined) process.env.SMOKE_KEY = saved
   }
 })
+
+test('the command line: --no-docs reaches smoke() (the rollbacks pass it), and without it a gateway with no docs fails', async () => {
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  // a gateway from before D98: healthy, and 404 for everything else
+  const server = createServer((req, res) => {
+    if (req.url === '/healthz') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'healthy', release: 'r', backends: {} }))
+    res.writeHead(404, { 'Content-Type': 'application/json' }).end('{"status":"error","errorType":"not_found"}')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${server.address().port}`
+  const env = { ...process.env, CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: '' }
+  delete env.SMOKE_KEY
+  const cli = (...flags) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [join(import.meta.dirname, '..', 'smoke.mjs'), '--url', url, '--health-timeout', '0', '--no-hosts', '--no-app', ...flags], { env })
+    let err = ''
+    p.stderr.on('data', (d) => (err += d))
+    p.stdout.on('data', (d) => (err += d))
+    p.on('close', (code) => resolve({ code, err }))
+  })
+  try {
+    const skipped = await cli('--no-docs')
+    assert.equal(skipped.code, 0, skipped.err)
+    assert.match(skipped.err, /the docs were not checked \(--no-docs\)/)
+    const checked = await cli()
+    assert.equal(checked.code, 1, checked.err)
+    assert.match(checked.err, /FAILED at the docs/)
+  } finally {
+    server.close()
+  }
+})
