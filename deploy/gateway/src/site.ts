@@ -27,8 +27,8 @@ interface SiteData {
   origin: string
   pages: string[]
   files: Record<string, SiteFile>
-  /** The docs' 404 page; `<!--viz:path-->` and `<!--viz:near-->` mark where the asked path and a suggestion go. */
-  notFound: { type: string; text: string }
+  /** The docs' 404 page; `<!--viz:path-->` and `<!--viz:near-->` mark where the asked path and the nearest page (a list item) go. */
+  notFound: { type: string; text: string; titles: Record<string, string> }
 }
 
 const DATA = SITE_DATA as unknown as SiteData
@@ -219,7 +219,7 @@ export function nearestPage(path: string): string | null {
 
 /**
  * The docs' 404 (contracts/site.json `htmlNotFound`): for a browser, a page of the docs that says the address is not a page and
- * offers the nearest one and the contents; for anyone else the gateway's JSON 404 (null here). Never cached: it names the path.
+ * offers the nearest one by its title, then the overview, each a standalone link, and the contents; for anyone else the gateway's JSON 404 (null here). Never cached: it names the path.
  */
 function notFoundPage(req: Request, path: string, base: string): Response | null {
   if (!PATHS.htmlNotFound.some((p) => path.startsWith(p))) return null
@@ -228,7 +228,7 @@ function notFoundPage(req: Request, path: string, base: string): Response | null
   const shown = path.length > 120 ? `${path.slice(0, 119)}…` : path
   const text = (base === DATA.origin ? DATA.notFound.text : elsewhere(DATA.notFound.text, base))
     .replace('<!--viz:path-->', escapeHtml(shown))
-    .replace('<!--viz:near-->', near ? `<p class="vz-text">The nearest page: <a class="vz-link" href="${escapeHtml(near)}">${escapeHtml(near)}</a>.</p>` : '')
+    .replace('<!--viz:near-->', near ? `<li><a class="vz-link" href="${escapeHtml(near)}">${escapeHtml(DATA.notFound.titles[near] ?? near)}</a></li>` : '')
   const headers = { 'Content-Type': DATA.notFound.type, 'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS.page, 'Cache-Control': 'no-store', Vary: 'Accept', ...(base === DATA.origin ? {} : NOINDEX) }
   return new Response(req.method === 'HEAD' ? null : text, { status: 404, headers })
 }

@@ -114,6 +114,7 @@ const MUTANTS = [
   ['site R6: the HTML 404 for anyone (curl gets HTML)', "  if ((req.method !== 'GET' && req.method !== 'HEAD') || !prefersHtml(req.headers.get('Accept'))) return null", "  if (req.method !== 'GET' && req.method !== 'HEAD') return null", SITE],
   ['site R6: the 404 draws the asked path unescaped', "    .replace('<!--viz:path-->', escapeHtml(shown))", "    .replace('<!--viz:path-->', shown)", SITE],
   ['site R6: the 404 may be cached', "...HEADERS.page, 'Cache-Control': 'no-store'", '...HEADERS.page', SITE],
+  ['site N1: the 404 names the nearest page by its path', "escapeHtml(DATA.notFound.titles[near] ?? near)", 'escapeHtml(near)', SITE],
   ['site R6: the 404 is a 200', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 404, headers })', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 200, headers })', SITE],
   ['site: a page is served without nosniff', "'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS[file.kind]", "'x-viz-route': 'site', ...HEADERS[file.kind]", SITE],
   ['site: the body cache is keyed by path only (a stage\'s body reaches the canonical host)', '  const key = `${origin} ${path}`', '  const key = path', SITE],

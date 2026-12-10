@@ -370,8 +370,11 @@ describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', 
     expect(res.headers.get('vary')).toBe('Accept')
     const html = await res.text()
     expect(html).toContain('No page at this address')
-    expect(html).toContain('There is no page at <code>/docs/errors</code>')
-    expect(html).toContain('<a class="vz-link" href="/docs/errors-and-limits">/docs/errors-and-limits</a>')
+    expect(html).toContain('<p class="vz-page-sub"><code>/docs/errors</code> is not a page.</p>')
+    // the ways forward stand alone (a list of links, each control-touch with a finger): the nearest page by its title, then the overview
+    expect(html).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs/errors-and-limits">Errors, limits and retries</a></li><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
+    const none = await (await call('/docs/zzqqxx', { headers: { Accept: BROWSER } })).text()
+    expect(none).toContain('<ul class="vz-links"><li><a class="vz-link" href="/docs">Overview</a></li></ul>')
     expect(html).toContain('<nav aria-label="Documentation">')
     expect(html).not.toContain('<!--viz:')
     expect(html).not.toContain('rel="canonical"')
@@ -381,7 +384,7 @@ describe('the docs\' 404 (contracts/site.json htmlNotFound; design review R6)', 
     for (const p of ["/docs/a'b", '/docs/"><img src=x onerror=alert(1)>', '/docs/%3Cscript%3E', '/docs/&amp;']) {
       const html = await (await call(p, { headers: { Accept: BROWSER } })).text()
       expect(html, p).not.toMatch(/<img|<script>|\sonerror=|a'b/)
-      expect(html, p).toContain('There is no page at <code>')
+      expect(html, p).toContain('<p class="vz-page-sub"><code>')
     }
   })
 
