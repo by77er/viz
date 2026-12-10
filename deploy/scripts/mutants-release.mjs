@@ -2,10 +2,11 @@
 // Mutation check for the release tool's rules (contracts/COMPATIBILITY.md §6): forward-only
 // marking, the rollback refusal by schema and by format version, the rollback floors a writer's
 // switch raises (D69), what configure.mjs records, and the fixes of the review of D69 (M-1, M-2,
-// m-2, m-3, m-8), D70's gate in configure.mjs, the oauth-public floor and the Rate Limiting ids of
-// resources.mjs (AGENTS.md, "Tests must have teeth"). Each mutant is one text replacement; `node
-// --test` on the release, release-checks, configure, review-d69, workflow, oauth-gate, resources and
-// upgrade-production tests must fail with it.
+// m-2, m-3, m-8), D70's gate in configure.mjs, the oauth-public floor, the Rate Limiting ids of
+// resources.mjs and phase 2's retry of a version Cloudflare does not find yet (100146, 2026-12-10)
+// (AGENTS.md, "Tests must have teeth"). Each mutant is one text replacement; `node --test` on the
+// release, release-checks, configure, review-d69, workflow, oauth-gate, resources and
+// upgrade-production tests (or the files a mutant names) must fail with it.
 // The file is restored after every mutant, also on failure.
 //
 //   node scripts/mutants-release.mjs [text]   (from deploy/, in a COPY outside any git work tree;
@@ -145,6 +146,16 @@ const MUTANTS = [
   ['m2-1: an id that cannot be a number is a doubt too (an odd foreign binding refuses again)', 'resources.mjs', '    if (u.distinct) notes.push(', '    if (false) notes.push('],
   ['m2-1: viz-control\'s own unreadable binding is a doubt (a fix-forward deploy refused)', 'resources.mjs', '    if (ourScripts.has(u.script)) {', '    if (false) {'],
   ['m2-1: a script whose versions cannot be read stops the scan again', 'resources.mjs', "    } catch (e) {\n      unread.push({ script, binding: '(its versions)'", "    } catch (e) {\n      throw e\n      unread.push({ script, binding: '(its versions)'"],
+  // Phase 2: a version Cloudflare does not find yet (100146; measured on Cloudflare, 2026-12-10). Their
+  // property is held by release-checks alone, so only it runs (the fifth element).
+  ['promotion: 100146 is not retried', 'release.mjs', '        return { done: false, error: e }', '        throw e', ['test/release-checks.test.mjs']],
+  ['promotion: every error is retried as 100146 (no retry on other errors dropped)', 'release.mjs', '        if (!versionNotFoundYet(e)) throw e', '        if (false) throw e', ['test/release-checks.test.mjs']],
+  ['promotion: any error that says "not found" is taken for 100146', 'release.mjs', "/\\[code: 100146\\]|Worker version could not be found/i", "/\\[code: \\d+\\]|could not be found/i", ['test/release-checks.test.mjs']],
+  ['promotion: the budget is not kept (deployed again until 100146 stops)', 'release.mjs', '  const deadline = Date.now() + budget\n  const info = await readFresh(', '  const deadline = Infinity\n  const info = await readFresh(', ['test/release-checks.test.mjs']],
+  ['promotion: the budget is the default 10 s, not VIZ_FRESH_READ_MS', 'release.mjs', '  const budget = freshBudget()\n  const deadline = Date.now() + budget\n  const info', '  const budget = 10_000\n  const deadline = Date.now() + budget\n  const info', ['test/release-checks.test.mjs']],
+  ['promotion: 100146 past the budget is taken as promoted', 'release.mjs', '  if (!last.done) {', '  if (false) {', ['test/release-checks.test.mjs']],
+  ['promotion: a 100146 that took effect is deployed again (not idempotent)', 'release.mjs', '        if (servesAt100(await api.currentDeployment(step.name), versionId)) {', '        if (false) {', ['test/release-checks.test.mjs']],
+  ['promotion: the version is deployed without waiting for the API to show it', 'release.mjs', '  const info = await readFresh(api, step.name, versionId,', '  const info = true || await readFresh(api, step.name, versionId,', ['test/release-checks.test.mjs']],
 ]
 
 try {
@@ -155,9 +166,11 @@ try {
   // not a work tree: go on
 }
 
-const run = () => {
+const TESTS = ['test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs']
+// A mutant may name the test files that hold its property (a fifth element); only those run for it.
+const run = (tests = TESTS) => {
   try {
-    execFileSync('node', ['--test', '--test-concurrency=2', 'test/release.test.mjs', 'test/release-checks.test.mjs', 'test/configure.test.mjs', 'test/review-d69.test.mjs', 'test/workflow.test.mjs', 'test/oauth-gate.test.mjs', 'test/resources.test.mjs', 'test/upgrade-production.test.mjs', 'test/domains.test.mjs', 'test/smoke.test.mjs'], { cwd: DEPLOY_DIR, stdio: 'pipe', timeout: 900_000 })
+    execFileSync('node', ['--test', '--test-concurrency=2', ...tests], { cwd: DEPLOY_DIR, stdio: 'pipe', timeout: 900_000 })
     return { failed: false, detail: '' }
   } catch (e) {
     const out = String(e.stdout ?? '') + String(e.stderr ?? '')
@@ -177,17 +190,17 @@ const only = process.argv[2]
 // `re:<pattern>` chooses the mutants whose name matches a regular expression.
 const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new RegExp(only.slice(3)).test(name) : name.includes(only)))
 let killed = 0
-for (const [name, file, from, to] of chosen) {
+for (const [name, file, from, to, tests] of chosen) {
   const path = join(DEPLOY_DIR, file)
   const original = readFileSync(path, 'utf8')
   if (original.split(from).length !== 2) {
     console.log(`NOT APPLIED  ${name} (pattern not found exactly once in ${file})`)
     continue
   }
-  writeFileSync(path, original.replace(from, to))
+  writeFileSync(path, original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
   let r
   try {
-    r = run()
+    r = run(tests)
   } finally {
     writeFileSync(path, original)
   }

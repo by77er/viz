@@ -30,7 +30,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `ci/app-build.mjs` | CI, in `app/` after the export build (`app.mjs handover --release ci-export`): the build read by `app/serve.json`'s rules as the deploy reads it |
 | `scripts/mutants-app.mjs` | Mutation check of the web app's path from sources to a release (`lib/app.mjs`, `app.mjs`, its use in `configure.mjs`, `release.mjs`, `smoke.mjs`, `deploy.sh`, the CI matrix, the deploy workflow's job boundary; run on a copy of the whole tracked tree; `--check` lists mutants that no longer apply and changes nothing). The Worker's part is in `gateway/scripts/mutants.mjs` |
 | `test/app.test.mjs`, `test/app-http.test.mjs`, `test/app-serve.test.mjs`, `gateway/test/app.test.ts`, `test/fixtures/app-build/` | The web app: the build pipeline, the handover and the release gate against the fake account; how a kept file is fetched and what the smoke test asks and compares, against a small server that misbehaves in one chosen way (the real `fetch`); the gateway with the staged build in local workerd (`wrangler dev --local`), requests sent raw; the Worker's part under vitest. All read `app/serve.json` itself. The fixture is a seven-file build laid out as the app's |
-| `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs` and of the rate-limit ids in `resources.mjs` (run on a copy) |
+| `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs` and of phase 2's retry of a version Cloudflare does not find yet (run on a copy; a mutant may name the test files that hold it) |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
 | `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
@@ -1660,6 +1660,38 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 ## How it was verified
 
 All measured here unless it says Cloudflare.
+
+- **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
+  production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
+  viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
+  `release.mjs` (`deployFresh`) with `lib/secrets.mjs`'s budget, whose loop is now `untilFresh`
+  (`readFresh` is built on it, unchanged in behaviour). Nothing deployed; no Cloudflare call (every
+  command with the Cloudflare variables unset). The fake wrangler models it: `versions deploy` of a
+  version still answering 404 (`readLag`) fails with 100146, and `deployErrors` fails a Worker's next
+  promotions with a chosen code, optionally after the deployment changed. Six tests in
+  `test/release-checks.test.mjs`: 100146 once and twice, then success, nothing rolled back; 100146
+  persisting past a 1.5 s budget fails, two to four attempts, viz-publisher put back and nothing after
+  viz-ingest promoted; a 100146 whose deploy took effect is success with one attempt; another code
+  (10000) is not retried and rolls back; a version answering 404 is read until it shows and deployed
+  once. Suites (`cd deploy`, own `node_modules` from `npm ci`, under the machine lock):
+  `npx tsc --noEmit` clean; `node --test --test-concurrency=2 'test/*.test.mjs'` **252 of 252**;
+  `npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>` **418 of 418**. **Mutants**: eight
+  new in `scripts/mutants-release.mjs` ("promotion:"), each naming `test/release-checks.test.mjs` as
+  the file that holds it (the harness now takes that fifth element, as `mutants-app.mjs` does, and
+  applies a replacement literally), run on a copy of the tree in the scratch directory (`git archive`
+  plus the changed files, `node_modules` linked), `node scripts/mutants-release.mjs 'promotion:'`:
+  **8 of 8 killed** (the unmutated base run of all ten files passed first). Which test caught each:
+  not retried → the two "first 1/2" tests; every error retried, and any "not found" taken for 100146
+  → "any other Cloudflare error is not retried"; the budget not kept (`deadline = Infinity`) → the
+  persisting test, by its 30 s timeout (the readLag test failed too, as a side effect: the timed-out
+  deploy goes on writing the fake's state); the budget the default 10 s instead of
+  `VIZ_FRESH_READ_MS`, and 100146 past the budget taken as promoted → the persisting test; a 100146
+  that took effect deployed again → "took effect"; no wait before deploying → the readLag test. These
+  harness runs are `node --test`, not vitest, so no module cache is involved. **Found on the way, not
+  fixed**: six mutants of `scripts/mutants-release.mjs` no longer apply to the source (the four named
+  in the D74 entry below and "M-2: the deploy job's gate lets any ref through", "M-2: the rollback
+  job's gate lets any ref through"); the harness has no `--check` and is not in
+  `test/mutants-check.test.mjs`, which is how they went unnoticed.
 
 - **The smoke test's web app check and the docs (2026-12-10).** The production deploy of `94529bf` failed its smoke
   test and rolled back: `checkApp` took the app document's links to the public site and `/mcp` for files of the build.
