@@ -471,6 +471,48 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-details > summary:hover { color: var(--ink); }
 .vz-details[open] > summary { margin-bottom: var(--space-2); }
 
+/* Docs: the public documentation (/docs, D98). A contents column beside one page of prose, code and reference tables, read without a key
+   and without script. Below breakpoint-narrow the contents fold into a closed "Contents" disclosure above the page. The contents are a
+   details element: where ::details-content is styleable the wide layout shows them whatever its state and hides the summary; elsewhere the
+   disclosure stays, closed, at every width. The script adds only the copy buttons (hidden without it). */
+.vz-docs { display: grid; grid-template-columns: calc(var(--overlay-min) + var(--space-8)) minmax(0, 1fr); align-items: start; min-width: 0; }
+.vz-docs-toc { position: sticky; top: 0; max-height: 100vh; /* token-lint-ignore: the screen's own height, so the contents scroll on their own and stay in reach on a long page */ overflow-y: auto; padding: var(--space-6) 0 var(--space-6) var(--space-6); font: var(--text-ui); }
+.vz-docs-toc > summary { display: flex; align-items: center; min-height: var(--control-sm); cursor: pointer; font: var(--text-ui-strong); }
+.vz-docs-toc ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.vz-docs-toc ul ul { padding-left: var(--space-3); margin-bottom: var(--space-2); }
+.vz-docs-toc a { display: flex; align-items: center; min-height: var(--control-sm); color: var(--ink-secondary); text-decoration: none; }
+.vz-docs-toc a:hover { color: var(--ink); }
+.vz-docs-toc a:active, .vz-docs-toc a[data-pressed] { background: var(--pressed); color: var(--ink); }
+.vz-docs-toc a[aria-current="page"] { color: var(--ink); font: var(--text-ui-strong); }
+@supports selector(::details-content) {
+  .vz-docs-toc > summary { display: none; }
+  .vz-docs-toc::details-content { content-visibility: visible; }
+}
+@media (max-width: 639px) {
+  .vz-docs { grid-template-columns: minmax(0, 1fr); }
+  .vz-docs-toc { position: static; max-height: none; padding: var(--space-2) var(--space-4) 0; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-docs-toc[open] { padding-bottom: var(--space-3); }
+  @supports selector(::details-content) {
+    .vz-docs-toc > summary { display: flex; }
+    .vz-docs-toc:not([open])::details-content { content-visibility: hidden; }
+  }
+}
+/* The page: prose at measure, a level-3 heading in ui-strong, lists, inline code, and code blocks that scroll sideways rather than wrap. */
+.vz-docs-sub { margin-top: var(--space-3); } /* a subsection is space-6 under what precedes it in its section, its heading space-3 above its own content */
+.vz-docs-h3 { font: var(--text-ui-strong); margin: 0; }
+.vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
+.vz-docs-list .vz-docs-list { margin-top: var(--space-1); }
+.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: anywhere; }
+.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.vz-docs-code-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
+.vz-docs-code pre { margin: 0; font: var(--text-code); padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; }
+.vz-docs-table td { white-space: normal; height: auto; padding: var(--space-2); vertical-align: top; min-width: calc(var(--overlay-min) / 2); }
+.vz-docs-table td:first-child { white-space: nowrap; }
+@media (pointer: coarse) {
+  .vz-docs-toc a, .vz-docs-toc > summary { min-height: var(--control-touch); }
+  .vz-docs-code-head { min-height: var(--control-touch); }
+}
+
 /* Empty and error: what was asked, what came back, what to change. */
 .vz-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: 0; max-width: var(--measure); }
 .vz-empty-title { font: var(--text-ui-strong); margin: 0; display: flex; align-items: center; gap: var(--space-2); }
