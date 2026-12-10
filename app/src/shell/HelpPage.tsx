@@ -40,17 +40,17 @@ export function HelpPage() {
           <ul className="vz-links" data-testid="help-docs">
             <li>
               <a className="vz-link" href="/docs">
-                Documentation
+                Overview
               </a>
             </li>
             <li>
               <a className="vz-link" href="/docs/mcp">
-                Connect an agent (MCP)
+                Connect an agent over MCP
               </a>
             </li>
             <li>
               <a className="vz-link" href="/docs/reference">
-                API reference
+                Reference
               </a>
             </li>
           </ul>
