@@ -910,18 +910,46 @@ checked, is `docs/README.md`.
   assets prefix there (`lib/app.mjs`, as for the API's roots); its `"links"` lists the site and API paths the app's document
   may point at (`<link>` elements, the `<noscript>`), and `readBuild` refuses any other reference that is not a file of the build.
 - **Headers.** Per kind, in `site.ts`: pages with their own CSP (`script-src 'self'`, no inline anything,
-  `frame-ancestors 'none'`), `no-referrer`, `X-Frame-Options: DENY`, five minutes of cache; machine files with
-  `Access-Control-Allow-Origin: *`; hashed assets immutable. Strong ETags and 304; GET and HEAD only (405); a trailing slash is
-  a 308. `Link` headers on every page, every Markdown twin and the app's document (`app/serve.json`, `headers.document`).
+  `frame-ancestors 'none'`), `no-referrer`, `X-Frame-Options: DENY`, five minutes of cache; every other file with
+  `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox` and `X-Frame-Options: DENY` (a browser renders
+  the sitemap's XML as a document); machine files (Markdown, `llms.txt`, OpenAPI, `tools.json`, the server card, the API
+  catalog) with `Access-Control-Allow-Origin: *`; hashed assets immutable. Strong ETags and 304; GET and HEAD only (405), and
+  `OPTIONS` on a machine file is a CORS preflight answered 204 with `Access-Control-Allow-Methods: GET, HEAD` and
+  `-Headers: Content-Type, If-None-Match, Accept` (the server card's spec tells clients to revalidate with `If-None-Match`,
+  which is not safelisted). A trailing slash is a 308. `Link` headers on every page, every Markdown twin and the app's
+  document (`app/serve.json`, `headers.document`).
 - **Negotiation.** `/` and `/docs/*` answer `Accept: text/markdown` (when it is preferred over `text/html` by q-value) with the
-  Markdown twin and `Vary: Accept`; `/` keeps serving the app's document to browsers, with `Vary: Accept` too.
+  Markdown twin and `Vary: Accept`; `/` keeps serving the app's document to browsers, with `Vary: Accept` too. An answer chosen
+  by `Accept` is `Cache-Control: private, max-age=300`; the `.md` paths, which do not vary, are public.
+- **No shared cache in front (a constraint, D98 security review S6).** Correct answers depend on `Vary: Accept` being honoured,
+  and Cloudflare's cache is said to ignore `Vary` values other than `Accept-Encoding` (training knowledge, not verified). Today
+  nothing stores the gateway's answers: a Worker's own responses on a custom domain are not cached by the zone. A "cache
+  everything" Cache Rule for the zone, or a CDN placed in front, would serve the Markdown to browsers or the HTML to agents.
+  Do not add one for the gateway's hostnames; `private` on the negotiated answers is the defence if someone does.
+- **A missing page.** Under `/docs/`, a GET or HEAD for a path that is not a page, from a client that prefers `text/html`, gets
+  404 with a generated page (the contents, "No page at this address", the asked path escaped, and the nearest page if one is
+  close), `no-store`, `Vary: Accept`. Every other client, and every other path, gets the gateway's JSON 404 as before.
 - **The origin.** The bodies name `https://viz.bitcru.sh`; a gateway whose `PUBLIC_URL` differs (a stage) replaces it in every
-  text body and recomputes the ETag, so a stage's `llms.txt` names the stage's own `/mcp`. On `vis.bitcru.sh` the site's paths
-  are a 308 to viz, as the app's documents are (D75).
+  text body and recomputes the ETag, so a stage's `llms.txt` names the stage's own `/mcp`. Such a gateway is not the canonical
+  site: its robots.txt is `User-agent: *` / `Disallow: /`, every site answer carries `X-Robots-Tag: noindex`, and
+  `rel="canonical"` and the twin's canonical `Link` still name `https://viz.bitcru.sh`. On `vis.bitcru.sh` the site's paths are
+  a 308 to viz, as the app's documents are (D75).
 - **The smoke test** checks them after every deploy (step 5 of `smoke.mjs`); `--no-docs` skips them after a rollback, which may
   restore a release from before D98 (the workflow's rollback and `deploy.sh`'s automatic rollback both pass it).
-- **Not checked here:** whether Cloudflare's managed robots.txt or AI-crawler settings are on for the zone; if they are,
-  Cloudflare may prepend rules to `/robots.txt`. Nothing here was deployed: no stage ran this.
+- **robots.txt on production carries a block the zone prepends.** Measured on Cloudflare (production, 2026-12-10, before this
+  change was deployed): `GET https://viz.bitcru.sh/robots.txt` answered 1,248 bytes of Cloudflare's "content signals" comment
+  preamble and nothing of ours (`x-viz-route: gateway`, `no-store`). The zone appears to prepend a managed comment block to
+  whatever the origin answers (a managed robots.txt or AI-crawler setting); which setting does it is **not verified**. Lines
+  starting with `#` are comments in robots.txt (RFC 9309), so our file keeps its meaning after such a block:
+  `gateway/test/site.test.ts` parses the file with a comment preamble in front and requires the same fields, the first one
+  `User-agent: *`. Nothing here, and nothing in `smoke.mjs`, requires the body to start with our first line; the smoke test does
+  not read robots.txt at all. If a zone setting ever replaces the file rather than prefixing it, `Sitemap:` and the `/mcp` and
+  `/api/` disallows are lost; check the deployed file after the first release with D98.
+- **The mutation harnesses** (`gateway/scripts/mutants.mjs`, `scripts/mutants-app.mjs`, `../docs/scripts/mutants.mjs`) are
+  checked by `test/mutants-check.test.mjs` in the deploy suite: each one's `--check` must report every mutant as applying, so a
+  change that moves an anchor fails here rather than at the next review (D98 security review S1).
+- **Not checked here:** whether Cloudflare's AI-crawler settings are on for the zone, and whether Markdown-for-Agents is.
+  Nothing here was deployed: no stage ran this.
 
 ## Class bindings across Workers (`binds_classes`)
 
@@ -1603,6 +1631,16 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 
 All measured here unless it says Cloudflare.
 
+- **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
+  (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
+  command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module
+  cache of its own): `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2` **418 of 418**; `node --test
+  --test-concurrency=2 'test/*.test.mjs'` **244 of 244** (with `mutants-check.test.mjs`: every mutant of the three harnesses
+  applies, app 224, gateway 95, docs 28). Mutants, on a copy of the tree outside git: `gateway/scripts/mutants.mjs` **95 of 95
+  killed** (30 of them the site's); `scripts/mutants-app.mjs` **224 of 224 killed** in two passes (215 without
+  `app-serve.test.mjs`, then its 9 survivors with it: 8 killed by it, and "docs S9: --no-docs is ignored" only after
+  `test/smoke.test.mjs` gained a test of the command line). A first full run was stopped after 25 mutants (all killed) and
+  replaced by the two passes, which take about half the time.
 - **D91's signals switch (2026-12-05).** Both vars set ("The signals switch (D91)"), the five deploy
   tests brought to what is true, and the refusal over fb77292 kept and made exact. Nothing deployed;
   no Cloudflare call; production not read (every command with the Cloudflare variables unset). Suites

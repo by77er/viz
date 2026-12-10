@@ -139,70 +139,54 @@ regenerates, and then:
 
 ## Verification
 
-Run on 2026-12-10, Node 22.23, this checkout (measured here). Each vitest run had a module cache of its own:
+Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision for the two reviews of D98. Each vitest run had
+a module cache of its own:
 
-- `cd docs && npm test`: 22 tests, 22 pass (drift 8, examples 5, render 9).
+- `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today).
 - `cd docs && npm run check`: `docs/site.json is current`.
-- `cd deploy && npx vitest run`: 7 files, 406 tests pass (including the gateway's site and app tests).
-- `cd deploy && node --test 'test/*.test.mjs'`: 240 pass. These include `checkDocs` against a stub that serves this
-  `site.json` (14 broken answers, each named), and `checkDocs` against the real gateway in local workerd: the one failure
-  it reports there is the expected `POST /mcp without a credential: 502, not 401`, since no MCP backend runs locally.
+- `cd deploy && npx vitest run`: 7 files, 418 tests pass (the gateway's site tests include the security review's S2 to S6 and
+  the 404).
+- `cd deploy && node --test 'test/*.test.mjs'`: 244 pass, including `mutants-check.test.mjs` (every mutant of the three
+  harnesses applies).
 - `cd deploy && npx tsc --noEmit`: exit 0.
-- `cd app`: vitest 297 pass; build, `check:tokens` (774/774, 0 literals) and `deploy/ci/app-build.mjs` pass.
-- `cd design-system && npm test`: 148 pass. `tools/check.mjs` over the changed files: 888/888, 0 literals, 31 previews
-  with 0 failures.
-- `node deploy/ci/matrix.mjs`: `docs` is a CI component (`tsc: false`, installs `mcp/`).
-
-Mutants (applied to a copy of the tree outside git, one at a time, each run with a fresh state; listed with the test that
-caught each) are in the "Mutants" section below.
+- `cd app`: `tsc --noEmit` exit 0; vitest 297 pass.
+- `cd design-system && npm test`: 148 pass, 60 skipped (the slow set, `VIZ_SLOW`). `tools/check.mjs` over the changed files:
+  890/890, 0 literals, 31 previews with 0 failures; `check:app`: 776/776, 0 literals.
 
 ## Mutants
 
-Run 2026-12-10 by a harness kept outside the repository, on a copy of the tree. Each mutant replaces one string in one file
-and runs the named suite with a fresh vitest module cache. A mutant whose string is not found is reported as not applied.
-The baseline on the copy was green: docs 22/22, gateway site and app tests 116/116, smoke and workflow 12/12. Mutants that
-change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be what catches them; D11 is
-the exception, because it tests freshness itself.
+Three harnesses in the repository, each run on a copy of the tree outside git (they refuse to run inside a work tree), one
+mutant at a time, under the machine lock. Each replaces one string in one file and runs the named suite; a string that is not
+in its file exactly once is reported as not applied, and `deploy/test/mutants-check.test.mjs` fails the deploy suite when any
+is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
+what catches them (D11 is the exception: it tests freshness).
 
-| Mutant | Caught by |
-|---|---|
-| G1 Markdown preferred whenever `text/markdown` is listed at all | site.test: Accept that prefers Markdown answers the twin; a tie is HTML |
-| G2 negotiation off | site.test: the same, and `prefersMarkdown reads q-values` |
-| G3 the page policy allows inline script | site.test: the policy itself (directives pinned) |
-| G4 the page policy loses `frame-ancestors` | site.test: the policy itself |
-| G5 `underSiteRoot` ignores the exact paths | site.test: serves every exact path of the contract |
-| G6 no `Vary: Accept` on `/` | site.test: `/` for an agent is `/index.md`, for a browser the app's document, varying by Accept |
-| G7 a route table exported as a string (workerd refuses it) | site.test: the main module exports only functions and objects |
-| G8 `parseApp` lets the app claim a site path | site.test: the app may not have a document there |
-| D1 `described()` accepts words for a limit the code dropped | render.test: a generated block that is not described fails the build |
-| D2 `described()` accepts a limit without words | render.test: the same |
-| D3 a `javascript:` link is rendered | render.test: links must be absolute, a path or a fragment |
-| D4 `<` not escaped | render.test: text is escaped everywhere |
-| D5 a page names `/api/v1/query_ranges` | drift.test: every API path a page names is one viz answers |
-| D6 the Reference drops the control routes table | drift.test: every route is on the Reference (survived the first run; see below) |
-| D7 a page names the scope `dashboards:view` | drift.test: every scope a page names is a scope (survived the first run; see below) |
-| D8 the tool catalog drops the last tool | the build: the tool index links to `#annotate`, which no longer exists |
-| D9 a curl example asks `/api/v1/query_rangez` | examples.test: every curl example calls a path viz answers |
-| D10 a tool example with an argument its schema lacks | examples.test: every example is valid for its tool's input schema |
-| D11 a page changed and `site.json` not rebuilt | render.test: freshness |
-| D12 the server card names `/mcp/` | drift.test: the server card and the catalog name the endpoints as they are |
-| S1 `checkDocs` does not ask for `Vary: Accept` on `/` | smoke.test: checkDocs names each thing that is broken |
-| S2 `checkDocs` takes a challenge without `scope` | smoke.test: the same |
-| S3 `checkDocs` accepts the MCP URL anywhere in `llms.txt` | smoke.test: the same |
-| S4 a failed docs check does not fail `smoke()` | smoke.test: `smoke()` fails when the docs fail |
-| S5 the workflow's rollback smoke checks docs a restored release may not have | workflow.test: the rollback job's smoke flags (survived the first run; see below) |
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D28, the generator, the pages and the examples. **28 of 28
+  killed** (2026-12-10; D28 run separately after it was added). D16 to D27 are the design review's forms (fold, key, numbers,
+  `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
+  stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
+  tools that write.
+- **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
+  page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
+  S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
+  or one without `If-None-Match`, a preflight on a page, the canonical robots.txt or no noindex or a rewritten canonical link
+  on a stage, files without their policy, a public negotiated answer), the 404's (none, for anyone, unescaped, cached, a 200),
+  `nosniff` and the body cache's key. **95 of 95 killed**, each with a fresh vitest module cache.
+- **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed**, in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
+  suites without `test/app-serve.test.mjs`, then the 9 survivors with it alone (and S9 with its own `smoke.test.mjs`): all killed,
+  S9 only after a test was added. S9 (`--no-docs` ignored) survived because the tests called `smoke()` with the option and
+  nothing held that the command line's flag reaches it; `smoke.test.mjs` now runs the command line against a gateway from
+  before D98.
 
-The first run had three survivors, and each led to a fix:
+The smoke and rollback mutants (in `mutants-app.mjs`): S1 `checkDocs` does not ask for `Vary: Accept` on `/`; S2 it takes a
+challenge without `scope`; S3 it takes the MCP address anywhere in `llms.txt`; S4 a failed docs check does not fail `smoke()`;
+S5 the workflow's rollback checks the docs; S6 `deploy.sh`'s rollback does; S7 `checkDocs` follows redirects; S8 it takes a
+`/mcp` that is not 401; S9 `--no-docs` is ignored.
 
-- D7: the scope check read the built `site.json`, and the run did not rebuild it, so the test read the unmutated pages.
-  Because only the drift suite ran, nothing caught it. The harness now rebuilds for page and generator mutants. D5, D6,
-  D8 and D12 had been caught only by freshness for the same reason; they are now caught by the tests named above.
-- D6, after the rebuild: control's route table is also on Dashboards and monitors, so "named on some page" still held.
-  The test now also requires every route on the Reference. That check found two real gaps: the Reference listed no query
-  paths, and nothing named `/.well-known/oauth-protected-resource` on its own (only as part of the `/mcp` path). Both are
-  now on the Reference: the query paths as a generated table, the root metadata path as a row.
-- S5: `deploy.sh`'s rollback smoke flags were pinned, but the workflow's manual rollback step was not. `workflow.test.mjs`
-  now pins that step's exact flags.
+Before this revision (2026-12-10, on `e2d1f69`), the G, D and S mutants were run by a harness kept outside the repository;
+three survived its first run and each led to a fix (D7 and D6: the rebuild before drift and the Reference check; S5: the
+workflow's rollback flags pinned). The security review found that the repository's own harnesses no longer applied and
+that four of its mutants survived (S2); both are fixed above.
 
 ## Not implemented
 
