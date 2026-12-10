@@ -136,6 +136,13 @@ describe('the client id URL: refused before any fetch', () => {
     expect(net.calls).toHaveLength(0)
   })
 
+  it('an IP literal is refused as an IP address, by its own check (not only because it fails the DNS-name rules after it)', () => {
+    // 0x7f.1 is rewritten by the URL parser and refused as not normal form, before this check.
+    for (const id of ['https://127.0.0.1/client.json', 'https://10.0.0.7/client.json', 'https://169.254.169.254/latest/meta-data', 'https://[::1]/client.json', 'https://[fd00::1]/client.json', 'https://[::ffff:a00:1]/client.json']) {
+      expect(clientIdUrlProblem(id, OWN), id).toBe('must name a host, not an IP address')
+    }
+  })
+
   it('accepts the clients that publish documents today, and an ordinary URL', () => {
     for (const d of Object.values(REAL)) expect(clientIdUrlProblem(d.client_id, OWN)).toBeNull()
     expect(clientIdUrlProblem('https://agent.example.co.uk/.well-known/client', OWN)).toBeNull()
