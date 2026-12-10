@@ -6,7 +6,7 @@ import { controlCall, createDashboard, example, harness, makeKey, mcpClient, new
  * what it needs from the previous step's result, nothing is hard-coded except the goal.
  *
  * Goal: "add a checkout 5xx-per-second panel to the service dashboard".
- * search → describe → validate → query → write_dashboard dry_run (catches a wrong metric,
+ * search → describe → validate → query → preview_dashboard_change (catches a wrong metric,
  * suggests the right one) → fix → dry_run clean → propose (two named changes) → a person
  * applies ONE of them through the control plane → get_dashboard shows it, list_revisions
  * says who applied it and who proposed it.
@@ -61,7 +61,7 @@ describe('scripted agent task', () => {
       { op: 'add', path: '/panels/checkout_5xx_rate', value: { kind: 'stat', title: 'Checkout 5xx per second', description: 'Server errors per second for checkout in prod. Above 1 per second, page.', unit: 'errors/s', queries: ['checkout_5xx_rate'], thresholds: [{ above: 1, level: 'crit' }] } },
       { op: 'add', path: '/layout/rows/0/items/-', value: 'checkout_5xx_rate' },
     ]
-    const dry1 = await call('write_dashboard', { id: 'service_red', base_revision: base, ops: ops(draft) })
+    const dry1 = await call('preview_dashboard_change', { id: 'service_red', base_revision: base, ops: ops(draft) })
     expect(dry1.s.mode).toBe('dry_run')
     const codes = dry1.s.data.items.filter((i: any) => i.code).map((i: any) => i.code)
     expect(codes).toEqual(expect.arrayContaining(['unknown-metric', 'no-data']))
@@ -69,16 +69,15 @@ describe('scripted agent task', () => {
     expect(suggestion).toBe(metric)
 
     // 6. Fix with the suggestion and dry-run again: clean, with a preview that has data.
-    const dry2 = await call('write_dashboard', { id: 'service_red', base_revision: base, ops: ops(draft.replace(typo, suggestion)) })
+    const dry2 = await call('preview_dashboard_change', { id: 'service_red', base_revision: base, ops: ops(draft.replace(typo, suggestion)) })
     expect(dry2.s.counts.warnings).toBe(0)
     const preview = dry2.s.data.items.find((i: any) => i.preview).preview
     expect(preview.noData).toBe(false)
     expect(preview.state).toBe('crit') // checkout is in an incident in the fake data
 
     // 7. Propose: the panel, and a second change the reviewer may not want.
-    const prop = await call('write_dashboard', {
+    const prop = await call('propose_dashboard_change', {
       id: 'service_red',
-      mode: 'propose',
       base_revision: base,
       message: 'Checkout errors per second',
       changes: [
@@ -90,9 +89,10 @@ describe('scripted agent task', () => {
     const proposal = prop.s.proposal.id
     expect(proposal).toMatch(/^p_/)
 
-    // 7b. The agent cannot apply its own proposal through this surface.
-    const self = await call('write_dashboard', { id: 'service_red', mode: 'apply', base_revision: base, ops: ops(fixed) })
-    expect(self.isError).toBe(true)
+    // 7b. The agent cannot apply its own proposal through this surface: apply_dashboard_change needs
+    // dashboards:apply, so it is not even listed to this key, and calling it anyway is an error.
+    expect((await client.listTools()).tools.map((x) => x.name)).not.toContain('apply_dashboard_change')
+    await expect(client.callTool({ name: 'apply_dashboard_change', arguments: { id: 'service_red', base_revision: base, ops: ops(fixed) } })).rejects.toThrow(/not found/)
 
     // 8. A person reviews in the control plane and applies only the panel.
     const review = await controlCall(dana, 'GET', `/proposals/${proposal}`)

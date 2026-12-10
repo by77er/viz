@@ -158,21 +158,27 @@ The gateway decides by host (`gateway/src/index.ts`, `PUBLIC_URL` and `VIZ_HOST_
 | Host | Path | Answer |
 |---|---|---|
 | `viz.bitcru.sh` | everything | as in the table above |
-| `vis.bitcru.sh` | the data paths: ingest (`/api/v1/write`, `/api/v1/push`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push`), every viz-query path above (Prometheus, Tempo, Loki), and `/api/v1/rules`, `/api/v1/alerts` | served exactly as on viz, **no redirect** (a Remote Write sender may not follow one on POST, and most clients drop `Authorization` when a redirect changes host), with `Deprecation: @1795824000` (RFC 9745 §2.1: 2026-11-28T00:00:00Z, when vis was deprecated) and `Link: <https://viz.bitcru.sh<path>>; rel="successor-version"` added (a backend's own `Link` is kept) |
-| `vis.bitcru.sh` | everything else that reaches the Worker: OAuth and its metadata, `/mcp`, `/api/v1/agent…`, `/api/v1/control…`, `/api/v1/monitors…`, `/api/v1/bootstrap`, `/healthz`, the web app's documents (`/`, `/explore`, …), a hashed asset this version does not hold, any other path | **308** to the same path and query on viz (method and body kept; never 301/302, which may turn POST into GET), `Cache-Control: no-store` (a rollback to a release before D75 serves vis again), `x-viz-route: redirect`, no backend asked. OAuth is never answered under vis: one issuer |
+| `vis.bitcru.sh` | the data paths: ingest (`/api/v1/write`, `/api/v1/push`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push`), every viz-query path above (Prometheus, Tempo, Loki), and `/api/v1/rules`, `/api/v1/alerts`; since D102 also `/mcp`, `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource` | served exactly as on viz, **no redirect** (a Remote Write sender may not follow one on POST, and most clients drop `Authorization` when a redirect changes host), with `Deprecation: @1795824000` (RFC 9745 §2.1: 2026-11-28T00:00:00Z, when vis was deprecated) and `Link: <https://viz.bitcru.sh<path>>; rel="successor-version"` added (a backend's own `Link` is kept) |
+| `vis.bitcru.sh` | everything else that reaches the Worker: the authorization server (`/oauth/*`, `/.well-known/oauth-authorization-server`), `/api/v1/agent…`, `/api/v1/control…`, `/api/v1/monitors…`, `/api/v1/bootstrap`, `/healthz`, the web app's documents (`/`, `/explore`, …), a hashed asset this version does not hold, any other path | **308** to the same path and query on viz (method and body kept; never 301/302, which may turn POST into GET), `Cache-Control: no-store` (a rollback to a release before D75 serves vis again), `x-viz-route: redirect`, no backend asked. The authorization server is never answered under vis: one issuer |
 | `vis.bitcru.sh` | a file of this version's build (`/assets/<hashed>`, `/favicon.svg`) | answered by Cloudflare's asset layer before the Worker runs, 200 with the file's headers, as on viz ("The app on vis.bitcru.sh", below) |
 | any other host | everything | as on viz (only the custom domains reach the production gateway; a stage is reached on workers.dev) |
 
 **What this means.** Data senders and data sources on vis keep working; API keys are not bound to a
 host. A script calling control, monitors or the agent API on vis gets a 308 and, as most clients drop
-`Authorization` across hosts, a 401 at viz: it must change its base URL. **OAuth clients connected
-through vis must reconnect at `https://viz.bitcru.sh/mcp`**: their client id still verifies at viz
-(a signed registration names no issuer; `OAUTH_CLIENT_KEY` is kept), but asking for
-`resource=https://vis.bitcru.sh/mcp` is `invalid_target`, their access tokens are `inactive`
-(`audience`) at viz's `/mcp` (401 `invalid_token`), their refresh tokens and any code approved before
-the switch are `invalid_grant`, and discovery that starts at vis ends at metadata naming viz, which
-RFC 9728 §3.3 and RFC 8414 §3.3 tell a client to reject (`control/test/moved.test.ts`,
-`gateway/test/hosts.test.ts`). D75 has the alternatives and the rest.
+`Authorization` across hosts, a 401 at viz: it must change its base URL. **An MCP client given
+`https://vis.bitcru.sh/mcp` connects there since D102**: viz-mcp, reached on vis, is the resource
+`https://vis.bitcru.sh/mcp` (its 401 and metadata name it; `VIZ_HOST_ALIASES` reaches viz-mcp and
+viz-control as well as the gateway, `configure.mjs` filling it in every Worker that declares it),
+the authorization server at viz issues tokens for it, and those tokens are good on vis only
+(`mcp/test/clients.test.ts`, both official SDKs). Between D75 and D102 such clients had to reconnect at
+`https://viz.bitcru.sh/mcp`, since discovery that started at vis ended at metadata naming viz, which
+RFC 9728 §3.3 tells a client to reject. A grant approved for `https://vis.bitcru.sh/mcp` (before D75,
+or since D102) is good again on vis and only there: its refresh token refreshes and its access token
+is `inactive` (`audience`) at viz's `/mcp`. The rule D75 introduced still holds for any resource the
+deployment no longer serves: `resource=` naming it is `invalid_target`, its access tokens are
+`inactive`, its refresh tokens and codes `invalid_grant` (`control/test/moved.test.ts`, with an
+origin that is no alias; `control/test/alias.test.ts`; `gateway/test/hosts.test.ts`). D75 and D102
+have the alternatives and the rest.
 
 **How the tooling holds both, and no other.** `configure.mjs` gives production's gateway one
 `routes` list, `domain` first, then each `domain_aliases` host, all `custom_domain: true`, and no
@@ -1645,6 +1651,19 @@ All measured here unless it says Cloudflare.
   `/.well-known/api-catalog` without a word (found by the review of pull request #32): **the catalog was not checked on
   the stage**. The order is fixed and the tests show the catalog fetched and a 404 from it reported (the fifth mutant
   puts the old order back); the stage was not deployed again.
+- **D102, /mcp served on the alias (2026-12-10, branch `…-mcpauth`).** Nothing deployed; no Cloudflare
+  call (every command with the Cloudflare variables unset). The gateway serves `/mcp` and both
+  protected-resource metadata paths on vis (`isAliasMcpPath`), with `Deprecation` and `Link`;
+  `configure.mjs` fills `VIZ_HOST_ALIASES` in every Worker that declares it (viz-control and viz-mcp
+  now do). Suites (`cd deploy`, under the machine lock, fresh module cache): `npx tsc --noEmit` clean;
+  `npx vitest run --maxWorkers=2` **374 of 374**; `node --test --test-concurrency=2 'test/*.test.mjs'`
+  **237 of 237**. `gateway/scripts/mutants.mjs` now gives each mutant a module cache of its own
+  (`--fsModuleCachePath` in its temporary directory); "D75: a data path is redirected on vis" was
+  re-pointed at the changed line, and two mutants were added. Run on a copy outside git (its
+  `hosts.test.ts` first green, 103 of 103): "D102" 2 of 2 killed ("/mcp redirected on vis";
+  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` does not yet check
+  `/mcp` on vis after a deploy (it still checks that the authorization server's metadata there is a
+  308, which holds).
 - **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
   (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
   command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module

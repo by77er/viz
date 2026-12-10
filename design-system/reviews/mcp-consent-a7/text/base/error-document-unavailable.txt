@@ -1,0 +1,5 @@
+viz: the application's description could not be read just now.
+
+The document could not be fetched (HTTP 503).
+
+Nothing was stored. Go back to the application and connect again in a minute.

@@ -1,5 +1,6 @@
 import {
   ADMIN_IMPLIES,
+  ALIAS_GRANTS_NOT_BEFORE_MS,
   BASE62,
   CLIENT_ID,
   CREDENTIAL_LAYOUT,
@@ -14,6 +15,8 @@ import {
   OAUTH_SCOPES,
   type OAuthScope,
   credentialExpiresAt,
+  hostAliases,
+  oauthResources,
 } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
@@ -34,19 +37,60 @@ export interface OAuthEnv {
   PUBLIC_URL?: string
   /** Worker secret (wrangler secret put): signs client registrations. Absent or shorter than 32 characters: registration is off. */
   OAUTH_CLIENT_KEY?: string
+  /**
+   * The hosts the gateway keeps as aliases of the public origin (D75), as deploy/configure.mjs gives
+   * them to the gateway: JSON `[{ host, deprecated }]`. Each is also a resource tokens are issued for
+   * (`https://<host>/mcp`, D102), and none may be a client id URL's host (D99). Absent: none;
+   * unreadable: none, and logged.
+   */
+  VIZ_HOST_ALIASES?: string
 }
 
 export interface OAuthConfig {
   issuer: string
-  /** The one resource tokens are issued for: the agent surface's MCP endpoint. */
+  /** The resource tokens are issued for when a client names none: the agent surface's MCP endpoint at the public origin. */
   resource: string
+  /** Every resource tokens are issued for (D102): `resource`, then the MCP endpoint at each host alias. */
+  resources: string[]
   clientKey: string | null
+  /** This deployment's host names: the issuer's, then each alias's. A client id URL may name none of them (D99). */
+  hosts: string[]
 }
+
+let aliasesLogged = false
 
 export function oauthConfig(env: OAuthEnv): OAuthConfig {
   const issuer = (env.PUBLIC_URL?.trim() || DEFAULT_PUBLIC_URL).replace(/\/+$/, '')
   const key = typeof env.OAUTH_CLIENT_KEY === 'string' && env.OAUTH_CLIENT_KEY.length >= 32 ? env.OAUTH_CLIENT_KEY : null
-  return { issuer, resource: `${issuer}/mcp`, clientKey: key }
+  let aliases = hostAliases(env.VIZ_HOST_ALIASES)
+  if (aliases === null) {
+    if (!aliasesLogged) console.error('control: VIZ_HOST_ALIASES is not a list of { host, deprecated }; no alias is served')
+    aliasesLogged = true
+    aliases = []
+  }
+  let host = ''
+  try {
+    host = new URL(issuer).hostname
+  } catch {
+    // An unusable PUBLIC_URL: every check against it fails anyway.
+  }
+  const resources = oauthResources(issuer, aliases)
+  return { issuer, resource: resources[0]!, resources, clientKey: key, hosts: [host, ...aliases].filter((h) => h !== '') }
+}
+
+/** The configured resource `r` names (D102), as configured, or null when it names none of them. */
+export function servedResource(cfg: Pick<OAuthConfig, 'resources'>, r: string): string | null {
+  return cfg.resources.find((x) => sameResource(r, x)) ?? null
+}
+
+/**
+ * Whether a grant's resource is honoured now: one this deployment serves, and, for an alias resource,
+ * a grant created at or after `ALIAS_GRANTS_NOT_BEFORE_MS` (review A5: a grant for vis from before
+ * D75, when vis was the origin, stays refused).
+ */
+export function grantServed(cfg: Pick<OAuthConfig, 'resources' | 'resource'>, g: { resource: string; created_at: number }): boolean {
+  if (servedResource(cfg, g.resource) === null) return false
+  return sameResource(g.resource, cfg.resource) || g.created_at >= ALIAS_GRANTS_NOT_BEFORE_MS
 }
 
 /**
@@ -357,13 +401,20 @@ export interface AuthzRequest {
   code_challenge: string
   state: string | null
   resource: string
+  /**
+   * For a client id URL (D99): the signed snapshot of its metadata document the authorization page
+   * made (contracts/oauth.ts `ClientDocument`), which the approval checks instead of fetching. Absent
+   * for a registered client. Added within version 1 of `oauth.request`: a release that does not know
+   * it cannot verify a URL client id and refuses the approval (`client-unknown`).
+   */
+  client_doc?: string
 }
 
 export const encodeRequest = (r: AuthzRequest): string => b64url(utf8(JSON.stringify(r)))
 
 /** Shape only. Everything in it is checked again by whoever acts on it. */
 export function decodeRequest(handle: unknown): AuthzRequest | null {
-  if (typeof handle !== 'string' || handle.length > 8_192) return null
+  if (typeof handle !== 'string' || handle.length > 16_384) return null
   const raw = fromB64url(handle.trim())
   if (!raw) return null
   try {
@@ -372,7 +423,8 @@ export function decodeRequest(handle: unknown): AuthzRequest | null {
     if (!Array.isArray(r.scope) || !r.scope.every((s) => KNOWN.has(s as string))) return null
     if (r.state !== null && (typeof r.state !== 'string' || r.state.length > OAUTH_LIMITS.stateLength)) return null
     if (!CODE_CHALLENGE.test(r.code_challenge) || redirectProblem(r.redirect_uri) !== null) return null
-    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource }
+    if (r.client_doc !== undefined && (typeof r.client_doc !== 'string' || r.client_doc.length > 12_000)) return null
+    return { v: 1, client_id: r.client_id, redirect_uri: r.redirect_uri, scope: r.scope as OAuthScope[], code_challenge: r.code_challenge, state: r.state ?? null, resource: r.resource, ...(r.client_doc !== undefined ? { client_doc: r.client_doc } : {}) }
   } catch {
     return null
   }

@@ -1,4 +1,5 @@
 import { PANEL_CATALOG, UNITS, BUILTIN_VARIABLES, dashboardSchema } from '../../dashboard/src/index.ts'
+import { OAUTH_SCOPES } from '../../contracts/oauth'
 import { hasScopes } from './auth'
 import type { Session } from './session'
 import type { ToolDef } from './tool'
@@ -6,7 +7,7 @@ import { describeMetric, searchTelemetry } from './tools/telemetry'
 import { validateQuery } from './tools/validate'
 import { query } from './tools/query'
 import { getDashboard, listRevisions, readDashboard, searchDashboards } from './tools/dashboards'
-import { writeDashboard } from './tools/write'
+import { applyDashboardChange, previewDashboardChange, proposeDashboardChange } from './tools/write'
 import { annotate, getMonitor, getSchemaTool, listMonitors } from './tools/misc'
 import { backtestMonitor } from './tools/backtest'
 import { ToolError } from './tool'
@@ -26,7 +27,9 @@ export const TOOLS: ToolDef[] = [
   listRevisions,
   readDashboard,
   getSchemaTool,
-  writeDashboard,
+  previewDashboardChange,
+  proposeDashboardChange,
+  applyDashboardChange,
   listMonitors,
   getMonitor,
   backtestMonitor,
@@ -35,8 +38,16 @@ export const TOOLS: ToolDef[] = [
 
 export const toolByName = (name: string): ToolDef | undefined => TOOLS.find((t) => t.name === name)
 
-/** The tools an identity may call. The rest are not listed. */
-export const toolsFor = (s: Pick<Session, 'id'>): ToolDef[] => TOOLS.filter((t) => hasScopes(s.id, t.scopes))
+/**
+ * The tools listed to an identity. An API key sees the tools its scopes allow; nothing more can be
+ * had on that key. An OAuth token sees every tool a person could grant it (all its scopes are OAuth
+ * scopes), also those its grant lacks (D104): calling one is answered 403 insufficient_scope with the
+ * scopes to ask for (index.ts stepUp), which is how an MCP client asks the person for more. A client
+ * can only step up to a tool it knows of.
+ */
+export const toolsFor = (s: Pick<Session, 'id'>): ToolDef[] =>
+  s.id.source === 'oauth' ? TOOLS.filter((t) => t.scopes.every((x) => GRANTABLE.has(x))) : TOOLS.filter((t) => hasScopes(s.id, t.scopes))
+const GRANTABLE: ReadonlySet<string> = new Set(OAUTH_SCOPES)
 
 // ---- resources ----
 
@@ -112,7 +123,7 @@ export const PROMPTS: PromptDef[] = [
       '3. Write down two or three hypotheses (traffic, errors, latency, a dependency, saturation). For each, validate_query then query one targeted expression and record whether it supports or refutes the hypothesis.\n' +
       '4. Check that the suspected cause starts before the symptom, and look for one observation that would disprove it.\n' +
       '5. Report: summary, impact, most likely cause with your confidence, the evidence (each item with the Explore link the query tool returned), what you ruled out, next steps. Say "inconclusive" when the evidence does not decide it.\n' +
-      'Do not change anything. If a dashboard is missing a panel you needed, offer to propose one with write_dashboard (mode "propose").\n',
+      'Do not change anything. If a dashboard is missing a panel you needed, offer to propose one with propose_dashboard_change.\n',
   },
   {
     name: 'build-service-dashboard',
@@ -129,8 +140,8 @@ export const PROMPTS: PromptDef[] = [
       '2. search_telemetry and describe_metric for its request, error, latency and saturation metrics.\n' +
       '3. get_schema (kind "dashboard", then the panel kinds you use). Every panel needs a description and a unit; the dashboard needs an intent.\n' +
       '4. validate_query every expression; fix names with the suggestions it gives.\n' +
-      '5. write_dashboard with mode "dry_run" (the default). Fix every error, every unknown metric and every "no data" warning, and dry-run again.\n' +
-      '6. For an existing dashboard, write_dashboard with mode "propose", one named change per panel or idea, each with a reason. A person reviews and applies it. Report the proposal id.\n',
+      '5. preview_dashboard_change. Fix every error, every unknown metric and every "no data" warning, and preview again.\n' +
+      '6. propose_dashboard_change, for an existing dashboard with one named change per panel or idea, each with a reason. A person reviews and applies it. Report the proposal id.\n',
   },
   {
     name: 'review-dashboard',
@@ -143,7 +154,7 @@ export const PROMPTS: PromptDef[] = [
       '1. get_dashboard (view "outline") and read_dashboard over its own time range.\n' +
       '2. Check: does the intent say what question it answers and for whom? Does every panel have a description and the right unit? Which panels show no data or fail? Is rate() used on counters only? Are high-cardinality series aggregated? Are thresholds where someone acts on them?\n' +
       '3. list_revisions: who changed it recently and why.\n' +
-      '4. Report findings by severity with the panel ids. Offer fixes as a proposal (write_dashboard mode "propose" with named changes and reasons) after a dry run; do not apply anything.\n',
+      '4. Report findings by severity with the panel ids. Offer fixes as a proposal (propose_dashboard_change with named changes and reasons) after preview_dashboard_change; do not apply anything.\n',
   },
 ]
 

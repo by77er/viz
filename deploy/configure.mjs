@@ -69,7 +69,8 @@
 // URL (spike S13, finding S13-1), for which the account's workers.dev subdomain is needed
 // (`workersSubdomain`, VIZ_WORKERS_SUBDOMAIN, or read from the API by the command line; never
 // written into the repository). The public Worker also gets PUBLIC_URL and VIZ_HOST_ALIASES (the
-// aliases with their deprecation dates; `[]` in a stage), which decide what it serves on which host.
+// aliases with their deprecation dates; `[]` in a stage), which decide what it serves on which host;
+// any other Worker that declares VIZ_HOST_ALIASES gets the same list (viz-control, viz-mcp: D102).
 //
 // Writes deploy/generated/<production|stage-NAME>/<worker>.jsonc and manifest.json there.
 // Anything it does not understand (a binding kind, a resource not named viz-…, a script_name
@@ -427,10 +428,10 @@ export function generateWorker({ worker, cfg, componentDir, plan, stage, release
   if (floors.length > 0) vars[FLOORS_VAR] = floorsVar(floors)
   if (stage) vars.VIZ_STAGE_PREFIX = `viz-${stage}-`
   // The public Worker decides by Host (D75): its canonical origin, and the hosts it keeps as aliases.
-  if (worker.public) {
-    vars.PUBLIC_URL = publicUrl
-    vars.VIZ_HOST_ALIASES = JSON.stringify(stage ? [] : hostsOf(plan).slice(1))
-  }
+  // A Worker that declares VIZ_HOST_ALIASES gets the same list (D102: viz-control issues tokens for
+  // <alias>/mcp too, and viz-mcp names the one it was reached at).
+  if (worker.public) vars.PUBLIC_URL = publicUrl
+  if (worker.public || Object.hasOwn(vars, 'VIZ_HOST_ALIASES')) vars.VIZ_HOST_ALIASES = JSON.stringify(stage ? [] : hostsOf(plan).slice(1))
   for (const k of [...ORIGIN_VARS, 'VIZ_HOST_ALIASES']) if (Object.hasOwn(extraVars, k)) throw new Error(`VIZ_STAGE_VARS.${worker.name}.${k}: set by deploy/configure.mjs only (the deployment's public origin and hosts, D75)`)
   for (const [k, v] of Object.entries(extraVars)) vars[k] = v
   // LIMIT_CEILINGS (D85 re-check M-6): while it cannot be used, edge refuses every tenant's traces and

@@ -9,7 +9,7 @@ import type { Identity } from './auth'
 export interface Limits {
   /** Series digested per query. Over it, the largest by last value are digested and the rest counted. */
   maxSeries: number
-  /** Panels evaluated per read_dashboard or write_dashboard preview. */
+  /** Panels evaluated per read_dashboard, or per preview of a dashboard change. */
   maxPanels: number
   /** Downstream queries in flight at once in one call. A Worker has six outbound connections. */
   maxParallel: number

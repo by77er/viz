@@ -17,8 +17,16 @@ export interface ToolDef {
   scopes: readonly Scope[]
   input: JsonSchema
   defaultTokens: number
-  /** False only for write_dashboard and annotate. */
+  /**
+   * What a call does to the tenant (MCP tool annotations, D105), true of every call of the tool:
+   * readOnly writes nothing; destructive may change or remove what exists (false: only adds);
+   * idempotent has no further effect when repeated with the same arguments; openWorld reaches
+   * beyond this tenant's own data. test/annotations.test.ts holds each tool to them.
+   */
   readOnly: boolean
+  destructive: boolean
+  idempotent: boolean
+  openWorld: boolean
   run(s: Session, args: Record<string, unknown>): Promise<ToolResult>
 }
 
@@ -104,12 +112,14 @@ export interface PagedSpec {
   meta?: Record<string, unknown>
   /** Untrusted structured fields beside `items`. */
   data?: Record<string, unknown>
+  /** No cursor: the line said instead when items are left out (see `page`). */
+  unpaged?: (left: number, total: number) => string
 }
 
 export function pagedResult(p: PagedSpec): ToolResult {
   const hash = argsHash(p.args)
   const cursorFor = (o: number) => encodeCursor({ t: p.tool, a: hash, o, ...(p.pinned ? { p: p.pinned } : {}) })
-  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor })
+  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor, unpaged: p.unpaged })
   return {
     text: pg.text,
     isError: false,

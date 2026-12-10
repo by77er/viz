@@ -124,20 +124,13 @@ write. What does not follow, and fails until a person writes it:
 - **Prose that names a tool, argument or mode.** `drift.test.mjs` fails on a code span that is no longer a tool or argument,
   but it cannot rewrite the sentence.
 
-Known now for the MCP authorization branch (`…-mcpauth`, not merged here), which splits `write_dashboard` into
-`preview_dashboard_change`, `propose_dashboard_change` and `apply_dashboard_change`, adds titles and annotations, makes the bare
-`/.well-known/oauth-protected-resource` answer 404 and adds client ID metadata documents. Whichever branch merges second
-regenerates, and then:
-
-- `examples/tools.json`'s `write_dashboard` example fails until it is replaced by examples for the new tools (the new tools
-  themselves appear in the catalog without one, as `todo`);
-- `pages/20-mcp.md` ("Plan, then apply": `write_dashboard` and its `mode`s) and `pages/50-dashboards-and-monitors.md` name
-  `write_dashboard` in prose: drift fails until they are rewritten. The sentence on which tools write is generated and needs no
-  edit;
-- if the bare protected-resource path leaves `MCP_OAUTH_PATHS`, its row leaves the Reference by itself. If mcp makes it 404
-  while it stays in `MCP_OAUTH_PATHS` (so the gateway still forwards it), the generated row would say something false: remove
-  it from the list, or reword its line in `AUTH_PATHS`;
-- a new sign-in path (for example one for client metadata, if any) stops the build until it has a line in `AUTH_PATHS`.
+The MCP authorization branch (`…-mcpauth`, D99–D105) merged after this one, and did what the list above asks: its
+`write_dashboard` example became one each for `preview_dashboard_change`, `propose_dashboard_change` and
+`apply_dashboard_change`; "Plan, then apply" in `pages/20-mcp.md` and the proposals paragraph in
+`pages/50-dashboards-and-monitors.md` name the new tools; client ID metadata documents add no sign-in path, so the
+`/oauth/authorize` and `/oauth/register` lines in `AUTH_PATHS` only say what each is for now. The bare
+`/.well-known/oauth-protected-resource` stays in the gateway's `MCP_OAUTH_PATHS`, so that mcp's 404 naming the path form
+(D103) reaches the client, and its line in `AUTH_PATHS` says that it answers 404.
 
 ## Verification
 

@@ -1,0 +1,5 @@
+viz: this authorization request cannot be completed.
+
+The application is identified by https://printer/client.json, but the client id must name a host of at least two DNS labels.
+
+Nothing was stored. Connecting again will fail the same way until the application's publisher fixes its address.

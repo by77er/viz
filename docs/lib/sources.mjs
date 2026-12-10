@@ -195,7 +195,9 @@ export async function loadFacts() {
       limits: { ...mcpSession.DEFAULT_LIMITS },
       stepUpMaxBytes: mcpIndex.STEP_UP_MAX_BYTES,
       path: mcpIndex.MCP_PATH,
-      prmPaths: [...mcpOauth.PRM_PATHS],
+      /** The metadata document's path; the root form answers 404 naming it (D103). */
+      prmPaths: [mcpOauth.PRM_PATH],
+      prmRoot: mcpOauth.PRM_ROOT,
       defaultPublicUrl: mcpOauth.DEFAULT_PUBLIC_URL,
       instructions: quoted('INSTRUCTIONS'),
       serverInfo: serverInfo ? { name: serverInfo[1], title: serverInfo[2], version: serverInfo[3] } : null,

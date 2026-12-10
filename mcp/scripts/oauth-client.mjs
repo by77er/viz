@@ -221,13 +221,14 @@ try {
   await client.connect(transport)
   const tools = (await client.listTools()).tools.map((t) => t.name)
   say(`  tools: ${tools.join(', ')}`)
-  check('read tools offered, write_dashboard not (no dashboards:write)', tools.includes('search_telemetry') && tools.includes('list_monitors') && !tools.includes('write_dashboard'))
+  // D104: an OAuth token is offered every grantable tool, also those its grant lacks, so it can step up.
+  check('read tools offered, and the writers too (D104: reachable by step-up)', tools.includes('search_telemetry') && tools.includes('list_monitors') && tools.includes('propose_dashboard_change'))
   const found = await client.callTool({ name: 'search_telemetry', arguments: { q: 'checkout latency', max_tokens: 300 } })
   say(`  search_telemetry: ${found.content[0].text.split('\n')[0]}`)
   check('search_telemetry answers from the tenant\'s telemetry', found.isError === false && found.content[0].text.includes('http_server_request_duration_seconds_bucket'))
 
   say('\n6. a tool the grant lacks: 403 insufficient_scope; the SDK reports the scopes to ask for (step-up)')
-  const denied = await client.callTool({ name: 'write_dashboard', arguments: { id: 'x', ops: [] } }).then(() => null, (e) => e)
+  const denied = await client.callTool({ name: 'propose_dashboard_change', arguments: { id: 'x', ops: [] } }).then(() => null, (e) => e)
   check(`InsufficientScopeError, required scope "${denied?.requiredScope}"`, denied instanceof InsufficientScopeError && denied.requiredScope === 'dashboards:write read')
 
   say('\n7. refresh: the SDK refreshes; the refresh token rotates')

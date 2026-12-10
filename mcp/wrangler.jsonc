@@ -23,6 +23,9 @@
     "APP_URL": "https://viz.bitcru.sh",
     // The public origin: this OAuth resource is <PUBLIC_URL>/mcp, its authorization server is <PUBLIC_URL> (control).
     "PUBLIC_URL": "https://viz.bitcru.sh",
+    // The gateway's host aliases (D75), filled by deploy/configure.mjs: reached on an alias, this
+    // resource is https://<alias>/mcp, with the same authorization server (D102).
+    "VIZ_HOST_ALIASES": "[]",
     // Comma-separated browser origins allowed to call. Empty: none (agents are not browsers).
     "ALLOWED_ORIGINS": ""
     // Optional: "MCP_LIMITS": "{\"maxSeries\":2000,\"maxPanels\":40,\"maxParallel\":6,\"deadlineMs\":10000}"

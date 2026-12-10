@@ -25,6 +25,9 @@
   "kv_namespaces": [{ "binding": "CONFIG", "id": "viz-mcp-test-config" }],
   "vars": {
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
-    "APP_URL": "https://viz.bitcru.sh"
+    "APP_URL": "https://viz.bitcru.sh",
+    // As production's (deploy/workers.json domain_aliases, D75): vis.bitcru.sh is an alias, where the
+    // resource is https://vis.bitcru.sh/mcp (D102). Read by the agent surface and by control here.
+    "VIZ_HOST_ALIASES": "[{\"host\":\"vis.bitcru.sh\",\"deprecated\":1795824000}]"
   }
 }

@@ -5,13 +5,29 @@
  *
  * The objects are the control plane's (control/), kept in each tenant's `Tenant` Durable Object:
  *
- *   client         a dynamically registered public client (RFC 7591). Registration stores
- *                  nothing: the client id is the registration, signed by control
- *                  (`ClientRegistration`). A client is stored in a tenant (bound) when a person
- *                  of that tenant first approves it, and deleted once it has had no live grant
- *                  for `clientIdleDays`. An unbound registration expires after
- *                  `unboundRegistrationSeconds`.
- *   grant          what a person approved: one client, scopes, one resource (audience), an
+ *   client         a public client, known in one of two ways:
+ *                  - by its Client ID Metadata Document (draft-ietf-oauth-client-id-metadata-document;
+ *                    MCP 2026-07-28 "Client Registration", the preferred way; decision D99): the
+ *                    client id is an https URL (`CLIENT_ID_URL_RULES`) where the client publishes
+ *                    its metadata. Control fetches it when the authorization page is asked for,
+ *                    under `CLIENT_METADATA`'s bounds, and hands the person a signed snapshot of what
+ *                    it found (`ClientDocument`) with the request;
+ *                  - by dynamic registration (RFC 7591; deprecated by MCP 2026-07-28, kept as the
+ *                    fallback). Registration stores nothing: the client id is the registration,
+ *                    signed by control (`ClientRegistration`).
+ *                  Either way a client is stored in a tenant (bound) when a person of that tenant
+ *                  first approves it, and deleted once it has had no live grant for
+ *                  `clientIdleDays`; at `OAUTH_LIMITS.clientsPerTenant` the least recently used
+ *                  bound client with no live grant gives way to a new one (D101). An unbound
+ *                  registration expires after
+ *                  `unboundRegistrationSeconds`, a document snapshot after
+ *                  `CLIENT_METADATA.snapshotSeconds`.
+ *   redirect URI   matched exactly against the client's registered or published ones, except that a
+ *                  registered loopback URI matches the same URI with any port (`redirectUriMatches`,
+ *                  RFC 8252 §7.3; D100).
+ *   grant          what a person approved: one client, scopes, one resource (audience: one of
+ *                  `oauthResources`, the agent surface's `/mcp` on the public origin or on a host
+ *                  alias, D102), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
  *                  with exactly the grant's scopes, which the agent surface uses for its own
  *                  downstream calls (never the client's token: the spec forbids token
@@ -85,8 +101,23 @@ export const OAUTH_LIFETIMES = {
 } as const
 
 export const OAUTH_LIMITS = {
-  /** Bound clients per tenant. */
+  /**
+   * Bound clients per tenant. At the bound, approving a new client first deletes the least recently
+   * used bound client that can be bound again unchanged: one with no live grant (it can obtain
+   * nothing: no code, no token) that is identified by a metadata document, or was registered less
+   * than `unboundRegistrationSeconds` ago, or whose last grant ended more than
+   * `clientEvictableAfterDays` ago. When none qualifies, the least recently used bound client with
+   * no live grant gives way all the same (round 2 of D99–D105's review, B4): a registered client that
+   * kept its id then gets `registration-expired` at its next approval, whose text says to remove viz
+   * from the application and add it again, which is less harm than refusing every new application
+   * for up to `clientEvictableAfterDays`. The approval is refused (409 `too-many-clients`) only when
+   * every bound client holds a live grant (D101). So a client that registers anew on every connection
+   * (Claude's fallback) fills the tenant only with clients that hold live grants, and those are bounded
+   * by `liveGrantsPerTenant`.
+   */
   clientsPerTenant: 50,
+  /** D101: a registered client older than 24 hours is preferred to give way at the bound only this long after its last grant ended. */
+  clientEvictableAfterDays: 7,
   /** Live grants per tenant. */
   liveGrantsPerTenant: 50,
   /** Approvals per tenant in any hour. */
@@ -118,6 +149,58 @@ export interface RateLimited {
   status: 'rate_limited'
   retryAfterMs: number
 }
+
+// ---- resources (D102) ----
+
+/**
+ * The hosts a deployment keeps as aliases of its public origin, from `VIZ_HOST_ALIASES` (the
+ * gateway's variable, D75: JSON `[{ "host": "vis.bitcru.sh", "deprecated": <unix s> }]`, written by
+ * deploy/configure.mjs): the host names, or null when the value is set but is not such a list (the
+ * caller then accepts no alias: it fails closed). Absent or empty: none.
+ */
+export function hostAliases(raw: string | undefined): string[] | null {
+  if (raw === undefined || raw.trim() === '') return []
+  try {
+    const v = JSON.parse(raw) as unknown
+    if (!Array.isArray(v)) return null
+    const out: string[] = []
+    for (const a of v as { host?: unknown; deprecated?: unknown }[]) {
+      if (typeof a !== 'object' || a === null || typeof a.host !== 'string' || !/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(a.host) || !a.host.includes('.')) return null
+      if (!Number.isSafeInteger(a.deprecated) || (a.deprecated as number) < 0) return null
+      out.push(a.host)
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The resources tokens are issued for (D102): the agent surface's MCP endpoint at the public origin,
+ * `<origin>/mcp`, first, then `https://<alias>/mcp` for each host alias. A grant is for exactly one;
+ * the authorization server takes the one the client names (RFC 8707 `resource`; the first when it
+ * names none); the agent surface names, at introspection, the one it was reached at (by the request's
+ * host, when that host is an alias; otherwise the first), so a token is good only at the address it
+ * was issued for. One issuer for all of them: the public origin.
+ */
+export function oauthResources(origin: string, aliases: readonly string[]): string[] {
+  const base = origin.replace(/\/+$/, '')
+  const out = [`${base}/mcp`]
+  for (const h of aliases) {
+    const r = `https://${h}/mcp`
+    if (!out.includes(r)) out.push(r)
+  }
+  return out
+}
+
+/**
+ * D102, review A5: a grant for an alias resource is honoured only when it was created at or after
+ * this instant. Before D75 (released 2026-11-28) `https://vis.bitcru.sh/mcp` was the public origin's
+ * resource; from D75 until D102 no grant for it could be created (authorization refused it). Grants
+ * from before D75 therefore stay refused (`invalid_grant` at the token endpoint, `audience` at
+ * introspection) instead of coming back to life when D102 serves the resource again.
+ */
+export const ALIAS_GRANTS_NOT_BEFORE_MS = Date.UTC(2026, 11, 10)
 
 // ---- credentials ----
 
@@ -207,6 +290,119 @@ export interface ClientRegistration {
   uris: string[]
 }
 
+/**
+ * Whether `requested` (from an authorization request) is one of `registered` (D100):
+ * - equal to one of them, character for character (OAuth 2.1 §4.1.1; RFC 9700 §4.1.3); or
+ * - a loopback redirect (RFC 8252 §7.3, which names `127.0.0.1` and `[::1]`; `localhost`, which §8.3
+ *   advises against but which Claude Code and others register, is matched the same way): one of
+ *   `registered` is `http://<host>[:<port>]<rest>` with `<host>` one of `localhost`, `127.0.0.1`,
+ *   `[::1]`, and `requested` is `http://<the same host>[:<any port>]<the same rest>` (path and query
+ *   character for character). The port may differ or be absent on either side; nothing else may.
+ * A non-loopback URI never matches on another port. `requested` must itself be an acceptable redirect
+ * URI; the caller checks that first.
+ */
+export function redirectUriMatches(registered: readonly string[], requested: string): boolean {
+  if (typeof requested !== 'string') return false
+  if (registered.includes(requested)) return true
+  const r = LOOPBACK_REDIRECT.exec(requested)
+  if (!r) return false
+  return registered.some((u) => {
+    const m = LOOPBACK_REDIRECT.exec(u)
+    return m !== null && m[1] === r[1] && m[3] === r[3]
+  })
+}
+
+/** `http://<loopback host>[:<port>]<path and query>`, the host as written (lower case), the port 1 to 5 digits. */
+const LOOPBACK_REDIRECT = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?([/?][^#]*|)$/
+
+// ---- Client ID Metadata Documents (D99) ----
+
+/**
+ * What control accepts as a client id that is a URL (draft-ietf-oauth-client-id-metadata-document-03
+ * §3, plus control's own policy, which the draft allows: §10.2, §10.8). Checked before anything is
+ * fetched; a client id that breaks one is refused (`invalid_client`, or a page that says why), never
+ * fetched:
+ * - `https:`, no user information, no port (policy: a fetch can only reach port 443), a path other
+ *   than `/`, no query (the draft: SHOULD NOT), no fragment, ASCII, at most `CLIENT_METADATA.maxUrlLength`;
+ * - already normalized: `new URL(id).href === id`, so no dot segments, no default port, no upper case
+ *   host and no IPv4 written in another notation (`https://0x7f.1/`) survive, and the string that
+ *   is compared (simple string comparison, §3) is the one that is fetched;
+ * - the host is a DNS name of at least two labels, not an IP literal, not a special-use name
+ *   (`localhost` and `*.localhost`, `*.local`, `*.internal`, `*.arpa`, `*.test`, `*.invalid`,
+ *   `*.example`, `*.onion`, `*.lan`, `*.home`, `*.corp`), and not a host of this deployment (its
+ *   public origin or an alias: §10.1, and no fetch of itself).
+ * What cannot be checked in a Worker is where a name resolves: the runtime resolves and connects, and
+ * offers no hook between the two (D99, "What a Worker cannot enforce").
+ */
+export const CLIENT_ID_URL_RULES = 'https, no user info, no port, a path other than /, no query or fragment, normalized, a public DNS name that is not this deployment'
+
+/** Whether a client id is meant as a Client ID Metadata Document URL (the draft §9.1): control's own client ids begin `vzk1.`, never `https://`. */
+export const isClientIdUrl = (clientId: string): boolean => typeof clientId === 'string' && clientId.startsWith('https://')
+
+export const CLIENT_METADATA = {
+  /** A client id URL, in characters. */
+  maxUrlLength: 512,
+  /** The document is read from the stream up to this many bytes, then refused (the draft §10.11 recommends 5 kB). */
+  maxDocumentBytes: 5_120,
+  /** The fetch (headers and body together) is abandoned after this long: a transient failure. */
+  fetchTimeoutMs: 5_000,
+  /** Without a usable `Cache-Control` max-age a valid document is kept this long (the draft §6.2: a minimum when none is indicated). */
+  cacheDefaultSeconds: 300,
+  /** Never kept longer than this, whatever the document's headers say (§6.2: a maximum). */
+  cacheMaxSeconds: 3_600,
+  /** Documents kept per isolate; the least recently used goes first. Errors and invalid documents are never kept (§6.2). */
+  cacheEntries: 256,
+  /** Redirect URIs a document may list. */
+  maxRedirectUris: 10,
+  /** How long after the authorization page made the snapshot a person may approve the request (the snapshot's age, `iat`). */
+  snapshotSeconds: 3_600,
+  /**
+   * How long past its freshness a valid document may still be served, and only for its own URL: when
+   * that URL's fetch fails transiently, or its own fetch budget refuses (D99; review A1, round 2 B2).
+   * The authorization page says when it shows such a stale copy. A valid `no-store` answer, or an
+   * invalid one, drops the copy.
+   */
+  staleMaxSeconds: 10_800,
+} as const
+
+/**
+ * What control found in a client's metadata document when the authorization page fetched it, signed
+ * so that the approval (in the tenant's object, which fetches nothing) can rely on it: format
+ * `id.oauth-client-document` 1, `vzd1.<payload>.<mac>`, payload = base64url of this JSON, mac =
+ * base64url HMAC-SHA-256 of the payload under a key derived (HKDF-SHA-256, salt
+ * `CLIENT_DOCUMENT_SALT`) from control's `OAUTH_CLIENT_KEY`. Its own key and prefix, so a snapshot is
+ * never accepted as a client id or the other way round. It travels inside the request handle a person
+ * approves and is checked again there: signature, age (`CLIENT_METADATA.snapshotSeconds`), and that
+ * `cid` is the request's client id.
+ */
+export interface ClientDocument {
+  v: 1
+  /** The client id: the URL the document was fetched from, equal to the document's `client_id`. */
+  cid: string
+  /** `client_name` as published: untrusted text, shown cleaned and marked unverified. */
+  name: string
+  /** `redirect_uris` as published, each acceptable to control (https, or http on a loopback host). */
+  uris: string[]
+  /** When the authorization page signed it, Unix seconds: its age (`CLIENT_METADATA.snapshotSeconds`) counts from here. */
+  iat: number
+  /**
+   * When control fetched the content, Unix seconds, at most `iat`: earlier when the page used a cached
+   * or stale copy. A bound client is updated from a snapshot only if its `fetched` is not older than
+   * the one it was last bound or updated from, so an older copy cannot roll it back (round 2 of
+   * D99–D105's review, B3). Added before format 1 was released.
+   */
+  fetched: number
+  /**
+   * Whether the page showed a copy past its freshness, because the document could not be read again
+   * (the stale-if-error copy, `CLIENT_METADATA.staleMaxSeconds`). `fetched < iat` alone does not say
+   * so: a copy still fresh in the cache also has it. The approval answer says it as the page did
+   * (design review of the consent page, round 2, R2-1). Added before format 1 was released.
+   */
+  stale: boolean
+}
+export const CLIENT_DOCUMENT = /^vzd1\.([A-Za-z0-9_-]{16,8000})\.([A-Za-z0-9_-]{43})$/
+export const CLIENT_DOCUMENT_SALT = 'viz.oauth.client-document/v1'
+
 // ---- what a person sees ----
 
 export interface OAuthActor {
@@ -221,7 +417,12 @@ export type GrantStatus = 'live' | 'suspended' | 'revoked' | 'expired'
 export interface OAuthGrantView {
   id: string
   status: GrantStatus
-  client: { name: string; redirectUris: string[]; registeredAt: string }
+  /**
+   * `documentUrl`: the client id when it is a Client ID Metadata Document URL (D99), whose host is
+   * the one thing about the client control has verified (it fetched the document from there); null
+   * for a registered client. Added within version 1 (a new response field, COMPATIBILITY.md §4).
+   */
+  client: { name: string; redirectUris: string[]; registeredAt: string; documentUrl: string | null }
   scopes: OAuthScope[]
   /** The audience: the resource the tokens are for. */
   resource: string
@@ -245,6 +446,38 @@ export interface OAuthGrantView {
    * response field, COMPATIBILITY.md §4).
    */
   refreshesLastDay: number
+}
+
+/**
+ * The answer to `POST /api/v1/control/oauth/approve` (201), the consent preview when `dryRun` is true
+ * (then `redirect` is null and nothing is stored). The page at `/oauth/authorize` sends the approver
+ * here, and the approver may not be the person who saw the page, so the answer carries what the page
+ * says (design review of the consent page, C3).
+ */
+export interface OAuthApproveAnswer {
+  outcome: 'approved'
+  grant: OAuthGrantView
+  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. */
+  withheld: OAuthScope[]
+  /** Where the approval code goes: the redirect URI and its host (with port). */
+  returnsTo: { host: string; uri: string }
+  /**
+   * Where the client's metadata document was read, for a client identified by one (D99): the client
+   * id URL and its host, the one thing about the client control has verified. Null for a registered
+   * client. `readAt` is when control read the description (ISO 8601), earlier than the page when it
+   * showed a cached or stale copy. Added before D99 was released.
+   */
+  publishedOn: { host: string; uri: string; readAt: string } | null
+  /**
+   * Sentences for the approver, the page's included: the decision rule, the unverified name, where the
+   * description was published, that it is an older copy when the page showed a stale one, where the
+   * code goes, what was withheld.
+   */
+  warnings: string[]
+  /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
+  redirect: string | null
+  codeExpiresAt: string
+  shownOnce: true
 }
 
 // ---- the RPCs on the Tenant object (control/ only: its Worker and its own entrypoints) ----

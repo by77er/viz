@@ -1,0 +1,18 @@
+{
+  "format": "id.oauth-client-document",
+  "version": 1,
+  "key": "golden-registration-key-0123456789abcdef",
+  "document": {
+    "v": 1,
+    "cid": "https://client.example.com/oauth/metadata.json",
+    "name": "Golden document client",
+    "uris": [
+      "http://127.0.0.1/callback",
+      "https://client.example.com/cb"
+    ],
+    "iat": 1800000000,
+    "fetched": 1799999400,
+    "stale": false
+  },
+  "snapshot": "vzd1.eyJ2IjoxLCJjaWQiOiJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9vYXV0aC9tZXRhZGF0YS5qc29uIiwibmFtZSI6IkdvbGRlbiBkb2N1bWVudCBjbGllbnQiLCJ1cmlzIjpbImh0dHA6Ly8xMjcuMC4wLjEvY2FsbGJhY2siLCJodHRwczovL2NsaWVudC5leGFtcGxlLmNvbS9jYiJdLCJpYXQiOjE4MDAwMDAwMDAsImZldGNoZWQiOjE3OTk5OTk0MDAsInN0YWxlIjpmYWxzZX0.vkEi6pdJ1Eks482Bre8VIcA86CqM05ek_AGlfSKdgT8"
+}

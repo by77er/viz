@@ -48,6 +48,9 @@ export const searchTelemetry: ToolDef = {
   scopes: ['read'],
   defaultTokens: 1000,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,
@@ -186,6 +189,9 @@ export const describeMetric: ToolDef = {
   scopes: ['read'],
   defaultTokens: 1000,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,

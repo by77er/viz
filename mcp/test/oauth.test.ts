@@ -71,12 +71,23 @@ const listTools = async (cred: string): Promise<string[]> => (await list(cred)).
 const callTool = (cred: string, name: string, args: unknown = {}, headers: Record<string, string> = {}) => rpc(h, cred, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: args } }, { ...L, ...headers })
 
 describe('protected resource metadata and the 401 challenge', () => {
-  it('RFC 9728 metadata at the path-inserted and the root well-known URI, public, naming control as the authorization server', async () => {
-    for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
+  it('RFC 9728 metadata at the path-inserted well-known URI, public, naming control as the authorization server; the root form is 404 (D103)', async () => {
+    for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource/mcp/']) {
       const r = await h.fetch(new Request(`${BASE}${path}`, { headers: { Origin: 'https://inspector.example' } }))
       expect(r.status, path).toBe(200)
       expect(r.headers.get('Access-Control-Allow-Origin')).toBe('*')
       expect(await r.json()).toEqual({ resource: SERVER, authorization_servers: [ORIGIN], scopes_supported: ['read', 'dashboards:read', 'monitors:read'], bearer_methods_supported: ['header'], resource_name: 'viz' })
+    }
+    // The root form describes the origin (RFC 9728 §3.3: its resource must be https://viz.bitcru.sh),
+    // which is no protected resource: 404, naming the document a client wants, never /mcp's document.
+    for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/']) {
+      const root = await h.fetch(new Request(`${BASE}${path}`))
+      expect(root.status, path).toBe(404)
+      expect(root.headers.get('Access-Control-Allow-Origin')).toBe('*')
+      const body = (await root.json()) as any
+      expect(body).toMatchObject({ error: 'not_found', resource_metadata: PRM })
+      expect(body.resource).toBeUndefined()
+      expect(body.authorization_servers).toBeUndefined()
     }
     expect((await h.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/mcp`, { method: 'OPTIONS' }))).status).toBe(204)
     expect((await h.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/mcp`, { method: 'POST' }))).status).toBe(405)
@@ -181,7 +192,8 @@ describe('the official SDK v2 client does the whole flow', () => {
     const tools = (await client.listTools()).tools.map((x) => x.name)
     expect(tools).toContain('search_telemetry')
     expect(tools).toContain('list_monitors')
-    expect(tools).not.toContain('write_dashboard')
+    // D104: the tools the grant lacks are listed too, so the client can step up to them.
+    expect(tools).toContain('propose_dashboard_change')
     const r = (await client.callTool({ name: 'search_telemetry', arguments: { q: 'http requests' } })) as any
     expect(r.isError).toBe(false)
     expect(r.content[0].text).toContain('http_server_requests_total')
@@ -193,7 +205,7 @@ describe('the official SDK v2 client does the whole flow', () => {
     expect(provider.saved.refresh_token).not.toBe(firstRefresh)
 
     // 6. a tool the grant lacks: 403 insufficient_scope, which the SDK parses into the scopes to ask for
-    const err = await client.callTool({ name: 'write_dashboard', arguments: { id: 'x', ops: [] } }).then(() => null, (e: unknown) => e)
+    const err = await client.callTool({ name: 'propose_dashboard_change', arguments: { id: 'x', ops: [] } }).then(() => null, (e: unknown) => e)
     expect(err).toBeInstanceOf(InsufficientScopeError)
     expect((err as InsufficientScopeError).requiredScope).toBe('dashboards:write read')
     expect((err as InsufficientScopeError).resourceMetadataUrl?.href).toBe(PRM)
@@ -202,14 +214,23 @@ describe('the official SDK v2 client does the whole flow', () => {
 })
 
 describe('scopes, audience and tenancy at the resource', () => {
-  it('a grant\'s tools are exactly those of an agent key with the same scopes; a missing scope is refused by the same check (403 for OAuth, with the challenge)', async () => {
+  it('a grant lists every tool a person could grant (D104), and may call exactly those an agent key with the same scopes may; a missing scope is refused by the same check (403 for OAuth, with the challenge)', async () => {
     const t = await newTenant('same')
     telemetry(h, t.tenant)
     const dana = await personKey(t.admin)
+    const everyKeyTool = await listTools((await makeKey(t.admin, [...OAUTH_SCOPES], { kind: 'agent' })).key)
     for (const scopes of [['read'], ['dashboards:read'], ['read', 'dashboards:read', 'monitors:read'], ['read', 'dashboards:read', 'dashboards:write']]) {
       const c = await connect(dana, scopes.join(' '))
       const key = await makeKey(t.admin, scopes, { kind: 'agent' })
-      expect(await listTools(c.access), scopes.join(' ')).toEqual(await listTools(key.key))
+      const listed = await listTools(c.access)
+      // Whatever it was granted, the token is offered every grantable tool, so it can step up to one.
+      expect(listed, scopes.join(' ')).toEqual(everyKeyTool)
+      // What it may call is what the key may: the key's list.
+      const callable = await listTools(key.key)
+      for (const name of listed) {
+        const r = await callTool(c.access, name, {})
+        expect(r.status === 403, `${scopes.join(' ')}: ${name}`).toBe(!callable.includes(name))
+      }
     }
     const c = await connect(dana, 'dashboards:read')
     const r = await callTool(c.access, 'query', { expr: 'up' })
@@ -378,7 +399,7 @@ describe('review of D44 (design/reviews/d44-d52-d53-d60.md): what the agent surf
     telemetry(h, t.tenant)
     const c = await connect(await personKey(t.admin), 'read dashboards:apply')
     const tools = await listTools(c.access)
-    expect(tools).toEqual(expect.arrayContaining(['write_dashboard', 'search_dashboards', 'get_dashboard']))
+    expect(tools).toEqual(expect.arrayContaining(['apply_dashboard_change', 'preview_dashboard_change', 'search_dashboards', 'get_dashboard']))
     for (const [name, args] of [['search_dashboards', {}], ['annotate', { text: 'x', at: NOW }]] as const) {
       const r = await callTool(c.access, name, args)
       expect(r.status, name).toBe(200)

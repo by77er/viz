@@ -272,6 +272,19 @@ export function sourceNetwork(header: string | null): string {
   return keys.length === 0 ? 'workers' : keys[0]![1].slice(2)
 }
 
+/**
+ * The network that a metadata document fetch's per-URL share is counted for (D99 point 6): an IPv6
+ * address by its /48, not its /64, since one subscriber commonly holds many /64s and ten of them would
+ * spend the whole per-URL total (round 3 of D99–D105's review, C1); an IPv4 address as is; `none`,
+ * `unparsed` or `workers` as `sourceNetwork` says.
+ */
+export function documentNetwork(header: string | null): string {
+  const keys = sourceKeys(header)
+  if (keys.length === 0) return 'workers'
+  const wide = keys.find(([name]) => name === 'OAUTH_RL_SOURCE_48') ?? keys[0]!
+  return wide[1].replace(/^s(?:48)?:/, '')
+}
+
 /** A fixed-length key for a credential a request presents. */
 const digest = (s: string): string => sha256Hex(s).slice(0, 32)
 
@@ -304,6 +317,34 @@ export const LISTED = 'listed' as const
  * (review M-1; round 2, m-2).
  */
 export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
+
+/**
+ * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per document URL: first per
+ * URL and requesting network, on `OAUTH_RL_SOURCE` (`d:u:<hash of the URL>:<network>`), then per URL
+ * from every network, on the larger `OAUTH_RL_SOURCE_48` (`d:U:<hash>`): keys of their own, so no new
+ * binding. Keyed by URL, not host (review A1): requests for other paths on a host cannot spend a real
+ * document's budget. Keyed by network too (round 2, B1): one network spends only its own share of a
+ * document no cache keeps, and blocking it for everyone at a location takes the larger budget's worth
+ * of requests. `network` is `documentNetwork`'s answer (an IPv6 /48, round 3, C1); requests from
+ * Workers egress share one key.
+ * Fails open, as every check here.
+ */
+export const limitDocumentFetch = async (env: RateLimitEnv, url: string, network: string): Promise<Refusal | null> => {
+  const u = digest(url)
+  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE', `d:u:${u}:${network}`], ['OAUTH_RL_SOURCE_48', `d:U:${u}`]])
+  return r === null ? null : { limit: r as LimitName, retryAfterS: RATE_PERIOD_S, why: 'Too many fetches of this client metadata document.' }
+}
+
+/**
+ * A fetch of a metadata document that failed (review A1), per target host: the larger
+ * `OAUTH_RL_SOURCE_48` budget under `d:f:<host>`, spent only by failures. Refused means the host has
+ * failed too often in this window here: the caller stops fetching URLs from it that it holds no copy
+ * of for a window; a URL it holds a copy of is still fetched, under its own budget (round 2, B2). Bounds how hard viz can be made to probe one host.
+ */
+export const spendDocumentFailure = async (env: RateLimitEnv, host: string): Promise<Refusal | null> => {
+  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE_48', `d:f:${host}`]])
+  return r === null ? null : { limit: 'OAUTH_RL_SOURCE_48', retryAfterS: RATE_PERIOD_S, why: 'Too many failed fetches of client metadata from this host.' }
+}
 
 /**
  * `/oauth/token` and `/oauth/revoke`, after the credential's tag and expiry: the credential, then

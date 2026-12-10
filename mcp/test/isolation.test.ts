@@ -73,9 +73,9 @@ const TARGETED: [string, Record<string, unknown>][] = [
   ['get_dashboard', { id: A_DASH, view: 'spec' }],
   ['list_revisions', { id: A_DASH }],
   ['read_dashboard', { id: A_DASH }],
-  ['write_dashboard', { id: A_DASH, ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
-  ['write_dashboard', { id: A_DASH, mode: 'propose', base_revision: '0'.repeat(32), ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
-  ['write_dashboard', { id: A_DASH, mode: 'apply', base_revision: '0'.repeat(32), ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
+  ['preview_dashboard_change', { id: A_DASH, ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
+  ['propose_dashboard_change', { id: A_DASH, base_revision: '0'.repeat(32), ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
+  ['apply_dashboard_change', { id: A_DASH, base_revision: '0'.repeat(32), ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] }],
   ['list_monitors', {}],
   ['get_monitor', { id: A_MONITOR }],
   ['backtest_monitor', { monitor: { name: A_MONITOR, query: `sum(rate(${A_METRIC}[5m]))`, condition: { op: '>', threshold: 0 } } }],
@@ -135,7 +135,7 @@ describe('B cannot see or touch A', () => {
       expect(leaks(s.text + JSON.stringify(s.structured), A)).toEqual([])
       const d = await rest(h, bKey.key, 'describe_metric', { name: 'alpha_secret_order_total' }, headers)
       expect(leaks(d.text + JSON.stringify(d.structured), A)).toEqual([])
-      const w = await rest(h, bKey.key, 'write_dashboard', { id: 'k8s_node_overview', ops: [{ op: 'add', path: '/queries/z', value: { lang: 'promql', expr: 'rate(alpha_secret_order_total[5m])' } }, { op: 'add', path: '/panels/z', value: { kind: 'stat', title: 'z', description: 'z', unit: 'none', queries: ['z'] } }, { op: 'add', path: '/layout/items/-', value: { panel: 'z', x: 0, y: 30, w: 4, h: 4 } }] }, headers)
+      const w = await rest(h, bKey.key, 'preview_dashboard_change', { id: 'k8s_node_overview', ops: [{ op: 'add', path: '/queries/z', value: { lang: 'promql', expr: 'rate(alpha_secret_order_total[5m])' } }, { op: 'add', path: '/panels/z', value: { kind: 'stat', title: 'z', description: 'z', unit: 'none', queries: ['z'] } }, { op: 'add', path: '/layout/items/-', value: { panel: 'z', x: 0, y: 30, w: 4, h: 4 } }] }, headers)
       expect(w.status).toBe(200)
       expect(leaks(w.text + JSON.stringify(w.structured), A, 'alpha_secret_order_total')).toEqual([])
     }
@@ -215,7 +215,7 @@ describe('credentials', () => {
     // edge's scopes, but the kind and the right to apply were not confirmed: apply is refused, nothing written
     const before = await snapshot(B)
     const base = (await controlCall(B.admin, 'GET', '/dashboards/k8s_node_overview')).body.revision
-    const apply = await rest(older, k.key, 'write_dashboard', { id: 'k8s_node_overview', mode: 'apply', base_revision: base, ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] })
+    const apply = await rest(older, k.key, 'apply_dashboard_change', { id: 'k8s_node_overview', base_revision: base, ops: [{ op: 'replace', path: '/metadata/title', value: 'x' }] })
     expect(apply.status).toBe(403)
     expect(apply.structured.error.code).toBe('apply-refused')
     expect(apply.text).toMatch(/did not say whether this key may apply/)

@@ -33,7 +33,7 @@ Every write takes `"dryRun": true`: it runs every check and reports exactly what
 
 ### Proposals {#proposals}
 
-A proposal holds named changes, each a group of operations with a reason, so a reviewer can accept some and not others. `GET /api/v1/control/proposals/{proposal}` reviews it against the dashboard as it is now. `POST …/apply` applies it whole, or the changes named in `"changes"`, as a new revision attributed to whoever applied it, with the proposer recorded; `POST …/decline` declines it with a reason. An agent cannot apply its own proposal unless the tenant allows agents to apply. Agents propose with the MCP tool `write_dashboard` in `mode: "propose"`.
+A proposal holds named changes, each a group of operations with a reason, so a reviewer can accept some and not others. `GET /api/v1/control/proposals/{proposal}` reviews it against the dashboard as it is now. `POST …/apply` applies it whole, or the changes named in `"changes"`, as a new revision attributed to whoever applied it, with the proposer recorded; `POST …/decline` declines it with a reason. An agent cannot apply its own proposal unless the tenant allows agents to apply. Agents propose with the MCP tool `propose_dashboard_change`, after checking the change with `preview_dashboard_change`.
 
 ### Routes {#dashboard-routes}
 

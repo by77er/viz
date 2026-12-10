@@ -30,7 +30,9 @@ export default defineConfig({
       wrangler: { configPath: testWranglerConfig() },
       // Test-only signing key for OAuth client registrations (production sets OAUTH_CLIENT_KEY as a Worker secret).
       miniflare: {
-        bindings: { OAUTH_CLIENT_KEY: 'test-only-oauth-registration-signing-key-not-a-secret' },
+        // VIZ_HOST_ALIASES as production's (deploy/workers.json domain_aliases, D75): vis.bitcru.sh is an
+        // alias, so https://vis.bitcru.sh/mcp is a resource too (D102). wrangler.jsonc's "[]" is a stage's.
+        bindings: { OAUTH_CLIENT_KEY: 'test-only-oauth-registration-signing-key-not-a-secret', VIZ_HOST_ALIASES: JSON.stringify([{ host: 'vis.bitcru.sh', deprecated: 1795824000 }]) },
         // The OAuthIntrospection entrypoint as callers reach it (contracts/oauth.ts): a service binding
         // naming it, with the caller in props. The agent surface's, another viz Worker's, and one without props.
         serviceBindings: {

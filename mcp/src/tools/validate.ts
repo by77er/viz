@@ -48,6 +48,9 @@ export const validateQuery: ToolDef = {
   scopes: ['read'],
   defaultTokens: 800,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,

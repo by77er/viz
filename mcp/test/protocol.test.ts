@@ -68,7 +68,7 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
     for (const tool of a.body.result.tools) {
       expect(tool.inputSchema.type).toBe('object')
       expect(typeof tool.description).toBe('string')
-      expect(tool.annotations.readOnlyHint).toBe(tool.name !== 'write_dashboard' && tool.name !== 'annotate')
+      expect(tool.annotations.readOnlyHint).toBe(!['propose_dashboard_change', 'apply_dashboard_change', 'annotate'].includes(tool.name))
       if (tool.name !== 'annotate') expect(tool.inputSchema.properties.max_tokens.type).toBe('integer')
     }
   })
@@ -170,6 +170,84 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
   })
 })
 
+describe('2026-07-28 over raw HTTP: the request envelope and its headers', () => {
+  // MCP 2026-07-28, Streamable HTTP: every request carries MCP-Protocol-Version and Mcp-Method,
+  // tools/call, resources/read and prompts/get also Mcp-Name (plain or =?base64?…?=), and _meta
+  // names the version, client and capabilities. A missing or disagreeing header is -32020; a
+  // version the server does not speak is -32022 with the versions it does.
+  const V = '2026-07-28'
+  const meta = (v = V) => ({ 'io.modelcontextprotocol/protocolVersion': v, 'io.modelcontextprotocol/clientInfo': { name: 'raw', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} })
+  const hdr = (method: string, name?: string, v = V) => ({ 'MCP-Protocol-Version': v, 'Mcp-Method': method, ...(name !== undefined ? { 'Mcp-Name': name } : {}) })
+  const call = (id: number, name = 'validate_query') => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { expr: 'up' }, _meta: meta() } })
+
+  it('server/discover answers the versions and capabilities, with no session', async () => {
+    const r = await rpc(h, key, { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: meta() } }, hdr('server/discover'))
+    expect(r.status).toBe(200)
+    expect(r.body.id).toBe(1)
+    expect(r.body.result.supportedVersions).toContain(V)
+    expect(Object.keys(r.body.result.capabilities)).toEqual(expect.arrayContaining(['tools', 'resources', 'prompts']))
+    expect(r.body.result.instructions).toMatch(/viz-data/)
+    expect(r.headers.get('mcp-session-id')).toBeNull()
+  })
+
+  it('tools/list and tools/call with the headers; Mcp-Name in plain or Base64 form', async () => {
+    const list = await rpc(h, key, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta() } }, hdr('tools/list'))
+    expect(list.status).toBe(200)
+    expect(list.body.result.tools.map((x: { name: string }) => x.name)).toContain('validate_query')
+    for (const name of ['validate_query', `=?base64?${btoa('validate_query')}?=`]) {
+      const r = await rpc(h, key, call(3), hdr('tools/call', name))
+      expect(r.status, name).toBe(200)
+      expect(r.body.result.isError).not.toBe(true)
+      expect(r.body.result.content[0].text).toMatch(/^validate_query: valid PromQL/)
+    }
+  })
+
+  it('Mcp-Name missing or naming another tool: 400 -32020, and the tool is not run', async () => {
+    for (const [what, headers] of [['missing', hdr('tools/call')], ['other tool', hdr('tools/call', 'query')], ['other tool in Base64', hdr('tools/call', `=?base64?${btoa('query')}?=`)]] as const) {
+      const r = await rpc(h, key, call(4), headers)
+      expect(r.status, what).toBe(400)
+      expect(r.body.error.code, what).toBe(-32020)
+      expect(r.body.result, what).toBeUndefined()
+    }
+  })
+
+  it('Mcp-Method missing or naming another method: 400 -32020', async () => {
+    const body = { jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: meta() } }
+    for (const headers of [{ 'MCP-Protocol-Version': V }, hdr('prompts/list')]) {
+      const r = await rpc(h, key, body, headers)
+      expect(r.status).toBe(400)
+      expect(r.body.error.code).toBe(-32020)
+    }
+  })
+
+  it('the header and _meta naming different versions: 400 -32020', async () => {
+    const r = await rpc(h, key, { jsonrpc: '2.0', id: 6, method: 'tools/list', params: { _meta: meta(V) } }, hdr('tools/list', undefined, '2025-11-25'))
+    expect(r.status).toBe(400)
+    expect(r.body.error.code).toBe(-32020)
+  })
+
+  it('a version the server does not speak: 400 -32022 with the supported versions', async () => {
+    const r = await rpc(h, key, { jsonrpc: '2.0', id: 7, method: 'tools/list', params: { _meta: meta('1900-01-01') } }, hdr('tools/list', undefined, '1900-01-01'))
+    expect(r.status).toBe(400)
+    expect(r.body.error.code).toBe(-32022)
+    expect(r.body.error.data).toEqual({ supported: expect.arrayContaining([V]), requested: '1900-01-01' })
+  })
+
+  it('the same server still answers a 2025-era initialize and a request without the envelope', async () => {
+    const i = await rpc(h, key, init('2025-11-25', 8))
+    expect(i.status).toBe(200)
+    expect(i.body.result.protocolVersion).toBe('2025-11-25')
+    const l = await rpc(h, key, { jsonrpc: '2.0', id: 9, method: 'tools/list' }, legacyHeaders('2025-11-25'))
+    expect(l.status).toBe(200)
+    expect(l.body.result.tools.length).toBeGreaterThan(0)
+  })
+
+  it('without a credential: 401 before any of this, whatever the headers', async () => {
+    const r = await rpc(h, null, { jsonrpc: '2.0', id: 10, method: 'server/discover', params: { _meta: meta() } }, hdr('server/discover'))
+    expect(r.status).toBe(401)
+  })
+})
+
 describe('2025-era with the official SDK v1 client (1.32.2)', () => {
   it('connects, lists and calls tools, reads resources, gets prompts, pings', async () => {
     const client = new V1Client({ name: 'v1', version: '1' })
@@ -206,7 +284,7 @@ describe('2026-07-28 with the official SDK v2 client (2.4.0)', () => {
     const prompts = await client.listPrompts()
     expect(prompts.prompts.length).toBe(3)
     const p = await client.getPrompt({ name: 'build-service-dashboard', arguments: { service: 'checkout' } })
-    expect((p.messages[0]!.content as any).text).toMatch(/write_dashboard/)
+    expect((p.messages[0]!.content as any).text).toMatch(/preview_dashboard_change/)
     await client.close()
   })
 

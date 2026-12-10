@@ -4560,6 +4560,11 @@ then the handover's description becomes a signed statement instead of a self-des
 `viz.bitcru.sh` instead of `vis.bitcru.sh`. The entries that name `vis.bitcru.sh` (D44, D53, D69,
 D70 and the reviews of them) describe what was decided and measured then, and are left as they are.)
 
+(Amended 2026-12-10 by D102: on vis, `/mcp` and its protected resource metadata are now served, not
+redirected, and name the resource `https://vis.bitcru.sh/mcp`, for which control also issues tokens,
+under the one issuer viz. Points 2 and 3 below, and the paragraph on OAuth clients configured with the
+vis URL, describe the release before that.)
+
 **Decision.**
 1. **viz.bitcru.sh is canonical.** `deploy/workers.json` `domain` is `viz.bitcru.sh`: viz-gateway's
    first Workers Custom Domain, and `https://viz.bitcru.sh` is `PUBLIC_URL` of viz-control (the OAuth
@@ -6466,3 +6471,290 @@ a coarse pointer.
 
 Measured here: the page weight and first paint of the docs are in `design-system/reviews/public-docs/README.md`. Not measured:
 anything on Cloudflare in this work (no deploy); the MCP 401 the smoke test expects is what mcp's source and tests say and what the research measured on production.
+
+## D99. The authorization server accepts Client ID Metadata Documents: an https URL as client_id, fetched by the authorization page under fixed bounds, and approved from a signed snapshot of what the page read; dynamic registration stays as the fallback
+
+(Written 2026-12-10 on the MCP-auth branch. D98 is the public docs branch's, so the OAuth entries of
+this branch are D99 to D105.)
+
+**What was wrong.** MCP 2026-07-28 ("Client Registration", read 2026-12-09) makes Client ID Metadata
+Documents the registration a client tries after a pre-registered id and before dynamic registration
+(DCR), which it calls deprecated. Claude, Claude Code, ChatGPT and VS Code publish such documents
+(fetched 2026-12-09: `https://claude.ai/oauth/claude-code-client-metadata`,
+`https://chatgpt.com/oauth/client.json`, `https://vscode.dev/oauth/client-metadata.json`), and Claude
+uses one only when the authorization server advertises `client_id_metadata_document_supported: true`
+and `none` among its token endpoint methods. viz advertised `false`, so every client fell back to DCR.
+
+**Decision.** (draft-ietf-oauth-client-id-metadata-document-03, read 2026-12-09; `control/src/cimd.ts`.)
+1. The metadata says `client_id_metadata_document_supported: true` whenever registration is configured
+   (`OAUTH_CLIENT_KEY`). DCR is kept and is not marked deprecated in the metadata: neither the draft
+   nor MCP defines a marker.
+2. `/oauth/authorize` with an `https:` client id checks the URL before anything else and never fetches
+   one that names an IP literal (any notation the URL parser would rewrite, IPv6, IPv4-mapped), a
+   single-label or special-use name (`localhost`, `.local`, `.internal`, `.arpa`, `.test`,
+   `.example`, `.invalid`, `.onion`, and the private-use `.lan`, `.home`, `.corp`, `.intranet`,
+   `.private`, `.localdomain`), a port, user information, a query, a fragment, a dot segment, a root
+   path, upper case, or a host of this deployment (its origin or a host alias); at most 512 characters.
+3. The fetch: one GET, `Accept: application/json`, no credentials, `redirect: "manual"` and every 3xx
+   refused (the draft: MUST NOT follow), one 5 s deadline over the headers and the whole body, the body
+   read from the stream up to 5,120 bytes and refused past it (a `Content-Length` over it refused
+   before reading), 200 and a JSON media type only. 429, 5xx, a network failure and the deadline are
+   transient (503 with `Retry-After`), anything else terminal (400). Neither is ever redirected to the
+   client (the draft §6.1) and neither is cached. The page, which anyone can open, says only "could not
+   be read just now" or "does not serve a usable client metadata document"; what the fetch found goes to
+   the operator's log, without the URL (review A2: otherwise viz reports the status of any https path to
+   anyone, from Cloudflare's addresses). A refusal of the URL itself, before any fetch, is said in full.
+4. The document: `client_id` equal to the URL (simple string comparison), `client_name` 1 to 400
+   characters (shown made safe, as DCR names are), 1 to 10 `redirect_uris` each acceptable here, no
+   `client_secret`, no shared-secret method, not both `jwks` and `jwks_uri`, `none` among the methods it
+   offers (assumed when it names none, the draft §5), `grant_types` and `response_types` (when given)
+   including `authorization_code` and `code`; unknown fields ignored, a known field of the wrong type
+   refused. ChatGPT's document names `private_key_jwt` as its method but offers `none` too, and is
+   accepted as a public client.
+5. A valid document is cached in the isolate for its `max-age`, at least 0 (`no-store`, `no-cache`,
+   `private`: not kept) and at most 3,600 s, 300 s by default, 256 documents, least recently used
+   dropped first.
+6. Fetches are limited per document URL and requesting network with D70's source binding under a key
+   of their own (`d:u:<hash of the URL>:<network>`, 120 a minute; the network is an IPv4 address, an
+   IPv6 `/48`, or `workers` for Workers egress, `documentNetwork`), then per URL from every network
+   with the larger `/48` binding (`d:U:<hash>`, 1,200 a minute per location), and failed fetches per
+   target host on the `/48` binding too (`d:f:<host>`); once a host has failed that often, no URL of
+   it is fetched for the window unless this isolate holds a copy of that URL. A document past its
+   freshness is kept as the last valid copy, at most `CLIENT_METADATA.staleMaxSeconds` (3 hours) past
+   it, and served only when that URL's own fetch fails for a moment or its own budget refuses
+   (stale-if-error); a fetch that finds it gone or invalid drops it, and so does a successful fetch
+   that says `no-store`. The page says when it shows such a copy, and when it was read. All fail open,
+   as D70's checks do; the page itself is already limited per network. (Revised after the review,
+   finding A1: keyed by host alone, failed fetches of made-up paths on `claude.ai` spent the budget of
+   Claude Code's real document there, and stopped it connecting at that location. Revised again after
+   its second round: keyed by URL alone, one network could spend the budget of VS Code's document,
+   which says `no-store` and so is never held (B1); and a URL with a held copy was served it even after
+   its host had failed often, so a withdrawn document could still be approved for 24 hours (B2).
+   Revised a third time after its third round, C1: the network share was counted per IPv6 `/64`, the
+   unit the page's own source limit counts, so one `/48`, or any ten `/64`s such as a home `/60`, could
+   spend the whole 1,200; now one `/48` or one IPv4 address spends at most 120 of a URL's 1,200 at a
+   location, and refusing a URL to everyone there for a minute takes ten distinct `/48`s or IPv4
+   addresses keeping it up, or a Worker plus nine others.)
+7. What the page read is signed (HMAC-SHA-256 under a key derived from `OAUTH_CLIENT_KEY` with its own
+   salt; format `id.oauth-client-document` 1) into the request handle the person approves, so the
+   approval does not fetch again and approves exactly what the person saw: it refuses a snapshot that is
+   missing, forged, for another client id or signed more than 60 minutes ago (`iat`). The snapshot
+   also signs when its content was fetched (`fetched`, never after `iat`; a fresh copy from the cache
+   keeps its own fetch time too) and whether it was a copy past its freshness (`stale`, since
+   `fetched < iat` cannot tell a cached copy from a stale one; added after the consent page's second
+   design review, R2-1). A client bound in the tenant takes the document's current name and redirect URIs at each approval.
+   The page shows the document's URL under "Published on: <host>", the one verified fact about the
+   client (the draft §10.6), and says what that is worth: it shows only where the description is
+   published, and anyone who can put files on that host could have written it (review A7, and the
+   design review of the page, C1); when the redirect URI's host is not the client id's host, the page
+   says where the approval code goes instead. The dry-run approval answers the same facts as fields
+   (`publishedOn` with the URL's host, the URL and when it was read, `readAt`; `warnings`;
+   `contracts/oauth.ts` `OAuthApproveAnswer`, C3). For a stale copy both say the same two sentences:
+   viz could not read the address again just now, this is the copy it read a stated time earlier (a
+   duration and the UTC time), and the description may have changed since (R2-1, R2-3). A bound client keeps
+   the fetch time of the content it was last bound or updated from; content fetched earlier and
+   approved later changes nothing about it, and its redirect URI is checked against the client's
+   current ones (review A3; ordered by fetch time, not signing time, after round 2, B3: a stale copy
+   signed later must not roll a client back). The token endpoint accepts the URL as the client id it
+   compares with the grant's.
+
+**What a Worker cannot enforce.** Where the name resolves. `fetch()` resolves and connects inside the
+runtime, with no hook between the two, so a public name whose DNS answers a private, loopback or
+link-local address cannot be refused before the connection (a separate DNS-over-HTTPS check would not
+bind the connection to its answer: rebinding). What stands in for it: IP literals are refused here,
+Workers refuse to fetch IP addresses at all (Cloudflare's known issues, read 2026-12-09), only port 443
+is reachable, the response is bounded and must be a JSON client document naming the URL, nothing of a
+failed fetch reaches the client, and a Worker's subrequests leave from Cloudflare's network, where viz
+has no private network to reach.
+
+**Alternatives.** (a) Keep DCR only: works, but every client re-registers per connection (D101) and the
+consent page can show only a self-asserted name, never a verified origin. (b) Fetch at approval instead
+of signing a snapshot: the person approves what a second fetch says, not what they read, and the
+approval becomes a network call inside the tenant's request. (c) Follow up to N redirects with each
+target checked: the draft forbids following. (d) Resolve the name with DNS-over-HTTPS first and refuse
+private answers: no binding to the connection, a second network dependency, and Workers already cannot
+reach a private network. (e) Store documents in KV for all isolates: a cross-isolate cache of
+third-party content, and a write path, for a request that happens once per connection.
+
+**Why.** It is what the clients now try first and what the specification prefers; it gives the person
+one verified fact (the URL's host); and its risks (SSRF, oversize, slow servers, caching what is
+invalid) are bounded by rules that can each be tested without the network.
+
+**Would change if.** Cloudflare exposes the resolved address to a Worker or an egress policy (then
+refuse private addresses after resolution); a client needs `private_key_jwt` (then client
+authentication with the document's keys, a new decision); the draft changes its size or caching rules.
+
+## D100. A registered loopback redirect URI matches the same URI on any port
+
+**Decision.** `contracts/oauth.ts` `redirectUriMatches`: a requested redirect URI matches when it is
+equal to a registered one, or when a registered one is `http://<h>[:<port>]<rest>` with `<h>` one of
+`127.0.0.1`, `[::1]` and `localhost`, and the requested one is `http://<the same h>[:<any port>]<the
+same rest>`, path and query character for character. A non-loopback URI never matches on another port;
+the host must be the same as registered (a `localhost` registration does not admit `127.0.0.1`); the
+requested URI must itself be acceptable; the code is bound to the exact URI the request named, and the
+token endpoint compares exactly, as before. Used at the authorization page and at approval.
+
+**Why.** RFC 8252 §7.3: the authorization server MUST allow any port for a loopback IP redirect, since
+a native client listens where the system lets it. Claude Code's published document lists
+`http://localhost/callback` and `http://127.0.0.1/callback` without a port. RFC 8252 §8.3 advises
+against `localhost`, but the clients use it, and it is matched the same way (the page already warns
+that any program on the computer can receive a loopback code).
+
+**Alternatives.** (a) Exact match only: Claude Code and VS Code cannot connect with their documents.
+(b) Any loopback host for any loopback registration: widens what a registration names, for no client
+that needs it. (c) Ignore the path too: a different program on the same computer at another path is not
+the registered one.
+
+**Would change if.** A client needs `https` on loopback, or a loopback alias other than these three.
+
+## D101. A tenant's 50-client bound evicts the least recently used client with no live grant before it refuses
+
+**Decision.** (This form replaces two earlier ones; see the notes below.) At approval, when a tenant
+already holds `OAUTH_LIMITS.clientsPerTenant` (50) bound clients, one client with no live grant (no
+grant unrevoked and unexpired) is deleted in the same transaction, and recorded in the approval's audit
+row (`after.evictedClient`; one audit row per mutation). Preferred, least recently used first, is a
+client that can be bound again unchanged: one identified by a metadata document (each authorization
+carries a fresh snapshot), or registered less than 24 hours ago (its registration is still
+approvable), or whose last grant ended more than `OAUTH_LIMITS.clientEvictableAfterDays` (7) days ago.
+When none qualifies, the least recently used client with no live grant is evicted all the same. Refused
+(409 `too-many-clients`) only when every one of the 50 holds a live grant: the bound can fill a tenant,
+but only with clients that can act. Registrations themselves are still stateless and signed (D44); an
+unbound one still expires after 24 hours.
+
+(Revised after the review's second round, finding B4, which replaces the second form "refused when
+none qualifies". That form's own text claimed the bound never filled a tenant, but 50 registered
+clients that each held a grant in the last 7 days and have none now refused every new application for
+up to 7 days (`control/test/oauth.test.ts`, "D101 after round 2 (B4)"), in the case the decision was
+made for. A client evicted this way, if it keeps an old registration, cannot be approved again: the
+422 says to remove viz from the application and add it again. That is one application asked to
+reconnect, against every new one refused.)
+
+(Revised the same day after the review, finding A4, which replaces the first form "any client with no
+live grant". A registered client that keeps its client id and was evicted more than 24 hours after it
+registered could never be approved again: approval answered 422 `registration-expired` to the person,
+and nothing tells the client to register anew. Of the two remedies the review offered, this one was
+chosen: the other, refusing old unbound registrations at the authorization page, cannot tell a client
+evicted from this tenant from one bound in another, since the page knows no tenant, and it would refuse
+registrations bound elsewhere. What remains: such a client evicted after 7 idle days, or forgotten by
+the alarm after 30 as before D101, cannot be approved again; the 422 now says to remove viz from the
+application and add it again.)
+
+**Why.** Clients that use DCR (Claude's fallback, Cursor) register anew on each fresh connection, so a
+tenant that connected and disconnected 50 times was refused for 30 days, until the alarm forgot the
+idle clients (`control/test/oauth.test.ts` connects 60 times in a row now). A client with no live
+grant cannot act; the alarm deletes it after 30 days anyway.
+
+**Alternatives.** (a) Raise the bound: postpones the same refusal. (b) Deduplicate registrations by
+name and redirect URIs: names are self-asserted, so one client could take another's row. (c) Count
+per source network: DCR is stateless, there is nothing to count against before approval. (d) Any
+client with no live grant, in no order of preference (the first form): strands registered clients
+that keep their id when others could have given way (A4). (e) Keep a record of evicted client ids and
+approve their old registrations: a table that grows with every eviction, for a case the 7-day
+preference mostly avoids. (f) Refuse when no client qualifies (the second form): fills the tenant for
+up to 7 days with clients that cannot act (B4).
+
+**Would change if.** A client row is found to carry something a person relies on after its grants end
+(then keep it and refuse, with the list of clients to revoke).
+
+## D102. A resource per host the gateway serves: on a host alias, /mcp and its metadata are served there and name that host's resource; the authorization server issues tokens for it; one issuer. Amends D75 points 2 and 3
+
+**What was wrong.** D75 answered `/mcp` and the protected resource metadata on `vis.bitcru.sh` with a
+308 to viz. A client given `https://vis.bitcru.sh/mcp` follows it to metadata naming
+`https://viz.bitcru.sh/mcp`; RFC 9728 §3.3 tells it not to use that, and both official SDKs refuse
+(`mcp/test/clients.test.ts`, the counterfactual: SDK v2 2.4.0 and v1 1.32.2 each throw before
+registering). D75 said so ("its discovery cannot succeed") and asked people to reconfigure, but a
+client cannot tell them why.
+
+**Decision.** (1) The gateway forwards `/mcp`, `/.well-known/oauth-protected-resource/mcp` and the root
+form on an alias host, as it does the data paths, with the same `Deprecation` and `Link` headers. The
+authorization server's own paths stay 308 to viz. (2) viz-mcp, reached on a host in
+`VIZ_HOST_ALIASES`, is the resource `https://<alias>/mcp`: its challenges, step-up and metadata name
+that host, the authorization server is still `https://viz.bitcru.sh`, and introspection asks for that
+audience. Any other host is the canonical resource; an unreadable list is no alias. (3) viz-control
+issues tokens for `<origin>/mcp` and `https://<alias>/mcp` (`contracts/oauth.ts` `oauthResources`):
+the authorization request names one (the origin's when it names none), the grant stores it, the token
+endpoint requires the grant's own, so a token is good only at the address it was issued for. One
+issuer, `https://viz.bitcru.sh`. (4) `deploy/configure.mjs` gives `VIZ_HOST_ALIASES` to every Worker
+that declares it (control, mcp), not only the gateway. When an alias is removed, its grants are refused
+as D75 refuses the old origin's. (5) A grant for an alias resource is honoured only when it was
+created at or after `ALIAS_GRANTS_NOT_BEFORE_MS` (2026-12-10T00:00Z, `contracts/oauth.ts`). Before D75
+vis was the origin and its grants named `https://vis.bitcru.sh/mcp`; from D75's release until D102's
+no grant for that resource could be created (authorization refused it), so the cutoff falls between
+the two and separates them exactly. It is applied at code exchange, refresh and introspection, and
+each is tested (`control/test/alias.test.ts`; the code exchange after the review's second round, N20). Grants from before D75 stay refused: `invalid_grant` at the token
+endpoint, `audience` at introspection, nothing spent. (Added after the review, finding A5, which noted
+that D102 otherwise brought them back without anyone acting, and that a leaked refresh token of one
+would work again. Of the two remedies offered, the cutoff was chosen over revoking them in a migration
+with an audit row: it needs no schema step and no write to every tenant, and an unused old grant ends
+on its own within 90 days. Production has served these endpoints since 2026-11-19, `deploy/README.md`,
+"The first release over the 2026-11-19 production", so such grants may exist; the repository cannot
+say whether any does.)
+
+**Alternatives.** (a) D75 as it was: clients given the old URL cannot connect, and cannot say why.
+(b) Two issuers: rejected in D75 (mix-up attacks; control is built for one). (c) Accept either resource
+on every token: two audiences with no end, against D75's alternative (g). (d) Redirect on the alias
+only after discovery: a client discovers at the URL it was given, before any redirect would matter.
+
+**Why.** RFC 9728 lets one authorization server serve several resources; MCP clients check the
+resource against the URL they were given, and the issuer only against the metadata URL they fetch from
+the resource's document, which is viz's. So the alias can be a resource of its own without OAuth being
+"served under two hosts", the concern of D75's alternative (d).
+
+**Would change if.** The alias is removed (D75 point 6); a client is found that checks the
+authorization server's host against the resource's.
+
+## D103. The root protected resource metadata URL answers 404, naming the path form
+
+**Decision.** `/.well-known/oauth-protected-resource` (no path) answers 404 with
+`{ error: "not_found", resource_metadata: "<host>/.well-known/oauth-protected-resource/mcp" }`, CORS
+open, cacheable for 300 s. The path form is unchanged, and every 401 from `/mcp` names it.
+
+**Why.** RFC 9728 §3.3: a document found at the root must name the origin as its resource, or the
+client MUST NOT use it. The old root copy named `<origin>/mcp` (unusable by a strict client), and a
+document naming the origin would send a client to ask for a resource the authorization server refuses.
+Claude and the SDKs look at the root only when the challenge has no `resource_metadata`, and viz's
+always has it.
+
+**Alternatives.** (a) Keep the copy: helps only a lenient client that ignores both the challenge and the
+path form, and misleads a strict one. (b) Describe the origin: invalid_target at authorization.
+
+**Would change if.** viz serves a protected resource at the origin itself.
+
+## D104. An OAuth token is offered every tool a person could grant it; an API key, only what its scopes allow
+
+**Decision.** `mcp/src/registry.ts` `toolsFor`: for an OAuth identity, every tool whose scopes are all
+OAuth scopes, whatever the grant holds; calling one the grant lacks is answered 403
+`insufficient_scope` with that tool's scopes (index.ts `stepUp`, unchanged), which MCP clients turn into
+a request for more scopes. API keys are unchanged.
+
+**Why.** Step-up is how MCP clients get write access after starting with read-only scopes (viz's
+challenge asks for `read dashboards:read monitors:read`), and a client can only call a tool it was
+offered: with the grant's tools only, no write tool was reachable and step-up never happened.
+
+**Alternatives.** (a) Ask for every scope up front: the person approves writes nobody may use. (b) List
+the extra tools under a separate name or a flag: no client reads it.
+
+**Would change if.** Clients come to request scopes for unlisted tools (then list only the grant's).
+
+## D105. Dashboard changes are three tools, one per effect, and every tool's annotations are fields of its definition, held to its behaviour by tests
+
+**Decision.** `write_dashboard` (modes `dry_run`, `propose`, `apply`) is replaced by
+`preview_dashboard_change` (read-only; needs `dashboards:write` and `read`, because the control
+plane's dry run needs the write scope), `propose_dashboard_change` (writes a proposal only: not
+destructive, not idempotent) and `apply_dashboard_change` (needs `dashboards:apply` and `read`;
+destructive, since it replaces what a dashboard shows, though revisions are kept; agents still need
+`agentsMayApply`). `ToolDef` declares `readOnly`, `destructive`, `idempotent` and `openWorld` for every
+tool; MCP annotations and the REST tool list publish them. All tools are closed-world. `annotate`
+(which refuses until there is an annotation store) is a non-destructive writer. A call to
+`write_dashboard` is told which tools replaced it. `mcp/test/annotations.test.ts` checks the hints
+statically and by behaviour against the real control plane.
+
+**Why.** MCP clients decide from annotations whether to ask the person before a call (read-only tools
+are often run without asking). A single tool with a mode argument could only carry one set of hints,
+and the old ones (`destructiveHint: false` for a tool that could apply) were false for one mode.
+
+**Alternatives.** (a) Keep one tool, mark it destructive: every preview then asks the person. (b) Two
+tools (preview, and write with propose or apply): the write tool's hints are true only of one mode
+again.
+
+**Would change if.** MCP annotations gain per-argument effects.

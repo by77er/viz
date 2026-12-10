@@ -40,7 +40,7 @@ async function body(req: Request): Promise<unknown> {
   }
 }
 
-const toolList = (s: Session) => toolsFor(s).map((t) => ({ name: t.name, title: t.title, description: t.description, scopes: t.scopes, readOnly: t.readOnly, inputSchema: t.input }))
+const toolList = (s: Session) => toolsFor(s).map((t) => ({ name: t.name, title: t.title, description: t.description, scopes: t.scopes, readOnly: t.readOnly, destructive: t.destructive, idempotent: t.idempotent, openWorld: t.openWorld, inputSchema: t.input }))
 
 export async function serveRest(req: Request, path: string, s: Session, budget: BudgetHook): Promise<Response> {
   try {

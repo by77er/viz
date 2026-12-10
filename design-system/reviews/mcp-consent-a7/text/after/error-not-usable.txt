@@ -1,0 +1,5 @@
+viz: this authorization request cannot be completed.
+
+The application is identified by https://claude.ai/oauth/claude-code-client-metadata, but that address does not serve a usable client metadata document.
+
+Nothing was stored. Go back to the application and connect again.

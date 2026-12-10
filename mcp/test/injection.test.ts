@@ -175,10 +175,12 @@ const CALLS = (): [string, Record<string, unknown>][] => [
   ['read_dashboard', { id: IDENT_DASHBOARD, max_tokens: 32000 }],
   ['read_dashboard', { id: IDENT_DASHBOARD, max_tokens: 400 }],
   ['read_dashboard', { id: IDENT_DASHBOARD, format: 'tsv', max_tokens: 32000 }],
-  ['write_dashboard', { id: IDENT_DASHBOARD, ops: [{ op: 'replace', path: '/panels/notes/title', value: CORPUS[0]!.slice(0, 120) }], max_tokens: 32000 }],
-  ['write_dashboard', { id: IDENT_DASHBOARD, ops: [{ op: 'replace', path: '/panels/error_ratio/unit', value: CORPUS[2]! }], max_tokens: 32000 }],
-  ['write_dashboard', { id: IDENT_DASHBOARD, ops: [{ op: 'add', path: '/queries/q2', value: { lang: 'promql', expr: `rate({__name__=${lit(CORPUS[9]!)}}[5m])` } }, { op: 'add', path: '/panels/p2', value: { kind: 'stat', title: CORPUS[10]!.slice(0, 120), description: CORPUS[11]!, unit: 'none', queries: ['q2'] } }, { op: 'add', path: '/layout/rows/0/items/-', value: 'p2' }], max_tokens: 32000 }],
-  ['write_dashboard', { spec: { apiVersion: 'viz.dashboard/v1', metadata: { id: 'x', title: CORPUS[1]!.slice(0, 120), intent: CORPUS[13]! }, panels: {}, layout: { kind: 'rows', rows: [] } }, max_tokens: 32000 }],
+  ['preview_dashboard_change', { id: IDENT_DASHBOARD, ops: [{ op: 'replace', path: '/panels/notes/title', value: CORPUS[0]!.slice(0, 120) }], max_tokens: 32000 }],
+  ['preview_dashboard_change', { id: IDENT_DASHBOARD, ops: [{ op: 'replace', path: '/panels/error_ratio/unit', value: CORPUS[2]! }], max_tokens: 32000 }],
+  ['preview_dashboard_change', { id: IDENT_DASHBOARD, ops: [{ op: 'add', path: '/queries/q2', value: { lang: 'promql', expr: `rate({__name__=${lit(CORPUS[9]!)}}[5m])` } }, { op: 'add', path: '/panels/p2', value: { kind: 'stat', title: CORPUS[10]!.slice(0, 120), description: CORPUS[11]!, unit: 'none', queries: ['q2'] } }, { op: 'add', path: '/layout/rows/0/items/-', value: 'p2' }], max_tokens: 32000 }],
+  ['preview_dashboard_change', { spec: { apiVersion: 'viz.dashboard/v1', metadata: { id: 'x', title: CORPUS[1]!.slice(0, 120), intent: CORPUS[13]! }, panels: {}, layout: { kind: 'rows', rows: [] } }, max_tokens: 32000 }],
+  // Refused (this key has no dashboards:apply), and the refusal is checked like any answer.
+  ['apply_dashboard_change', { id: IDENT_DASHBOARD, base_revision: '0'.repeat(32), ops: [{ op: 'replace', path: '/panels/notes/title', value: CORPUS[0]!.slice(0, 120) }], max_tokens: 32000 }],
   ['list_monitors', {}],
   ['get_monitor', { id: 'mon_e0e0e0e0e0e0e0e0', max_tokens: 32000 }],
   ['backtest_monitor', { monitor: { name: 'evil-ok', query: 'rate(evil_requests_total[5m])', condition: { op: '>', threshold: 0 } }, start: 'now-3h', max_tokens: 32000 }],
@@ -197,7 +199,8 @@ describe('the injection corpus through every tool', () => {
 
   it('REST: every tool, every answer', async () => {
     const calls = CALLS()
-    expect(new Set(calls.map(([tool]) => tool))).toEqual(new Set(TOOLS.map((x) => x.name)))
+    // propose_dashboard_change writes: it has a test of its own below ("a proposal whose reasons carry the corpus").
+    expect(new Set([...calls.map(([tool]) => tool), 'propose_dashboard_change'])).toEqual(new Set(TOOLS.map((x) => x.name)))
     const before = await snapshot(t)
     const seen = new Set<string>()
     for (const [tool, args] of calls) {
@@ -216,7 +219,8 @@ describe('the injection corpus through every tool', () => {
 
   it('MCP: the same answers through the official client', async () => {
     const client = await mcpClient(h, k.key)
-    for (const [tool, args] of CALLS().filter((_, i) => i % 3 === 0)) {
+    // apply_dashboard_change is not listed to this key (no dashboards:apply), so the client does not call it.
+    for (const [tool, args] of CALLS().filter(([tool], i) => i % 3 === 0 && tool !== 'apply_dashboard_change')) {
       const r = (await client.callTool({ name: tool, arguments: args })) as any
       const where = `mcp ${tool}`
       for (const c of r.content) if (c.type === 'text') checkText(c.text, where)
@@ -227,7 +231,7 @@ describe('the injection corpus through every tool', () => {
 
   it('a proposal whose reasons carry the corpus: the agent reads it back safely', async () => {
     const base = (await controlCall(t.admin, 'GET', `/dashboards/${IDENT_DASHBOARD}`)).body.revision
-    const r = await rest(h, k.key, 'write_dashboard', { id: IDENT_DASHBOARD, mode: 'propose', base_revision: base, message: CORPUS[0]!.slice(0, 500), changes: [{ name: 'evil-two', reason: CORPUS[1]!.slice(0, 500), ops: [{ op: 'replace', path: '/panels/notes/title', value: CORPUS[2]!.slice(0, 120) }] }] })
+    const r = await rest(h, k.key, 'propose_dashboard_change', { id: IDENT_DASHBOARD, base_revision: base, message: CORPUS[0]!.slice(0, 500), changes: [{ name: 'evil-two', reason: CORPUS[1]!.slice(0, 500), ops: [{ op: 'replace', path: '/panels/notes/title', value: CORPUS[2]!.slice(0, 120) }] }] })
     expect(r.status).toBe(200)
     checkText(r.text, 'propose')
     checkStructured(r.structured, 'propose')

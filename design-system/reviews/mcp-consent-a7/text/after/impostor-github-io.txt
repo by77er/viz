@@ -1,0 +1,38 @@
+viz: an application asks to act on your tenant
+
+Approve only a connection you started yourself, in the application you mean to connect.
+Anyone can make a link to this page and send it to you.
+
+Application:  Claude Code
+              The name the application gives itself. viz has not checked it.
+Published on: alice-tools.github.io
+              https://alice-tools.github.io/claude/client.json
+              viz read the application's description there. That shows only where it is published.
+              Anyone who can put files on alice-tools.github.io could have written it.
+Returns to:   localhost:53123
+              http://localhost:53123/callback
+              That is a program on the computer that opens the "redirect" link (below), not alice-tools.github.io.
+              Any program listening on that port can receive the approval code.
+Asks for:
+              read             query and search your telemetry (metrics)
+              dashboards:read  read dashboards and their history
+              monitors:read    read monitors and their alerts
+Resource:     https://viz.bitcru.sh/mcp
+If approved:  access tokens last 60 minutes and are renewed for at most 90 days; revocable at any time.
+              It never gets a scope the approving key does not hold.
+
+There is no sign-in page yet.
+To approve, a person with an admin key of the tenant (a key of kind "key", holding the scopes to grant) sends:
+
+  curl -sS -X POST 'https://viz.bitcru.sh/api/v1/control/oauth/approve' \
+    -H "Authorization: Bearer $VIZ_ADMIN_KEY" -H 'Content-Type: application/json' \
+    -d '{"request":"<handle>"}'
+
+  With "dryRun": true it shows exactly what would be granted and changes nothing.
+  With "scopes": [...] it grants fewer than asked.
+
+Approve within 60 minutes. After that, start the connection again in the application, so that viz reads its description anew.
+The answer's "redirect" is a link for this browser. Open it within 10 minutes to hand the application its approval code.
+To refuse, close this page. Nothing has been stored.
+
+request: <handle>

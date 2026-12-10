@@ -362,7 +362,7 @@ describe('the REST surface', () => {
     const res = await h.fetch(new Request(`${BASE}/api/v1/agent`, { headers: { Authorization: `Bearer ${agent.key}` } }))
     const body = (await res.json()) as any
     expect(res.status).toBe(200)
-    expect(body.tools.map((x: any) => x.name)).toContain('write_dashboard')
+    expect(body.tools.map((x: any) => x.name)).toContain('preview_dashboard_change')
     expect(body.tools.find((x: any) => x.name === 'query').inputSchema.required).toEqual(['expr'])
     expect(body.prompts).toHaveLength(3)
   })

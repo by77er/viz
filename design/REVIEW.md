@@ -129,6 +129,10 @@ index.
 | `reviews/d83-keys-r5.md` | Re-check of N4-1 to N4-3 and the hanging mutant, and an attack on the rewritten D88 (`e2e29c6`) | N4-1 fixed (no error is classified; `kvLimitBroken` decides before the write; M1 replayed: `pending`, then the new secret works); N4-2 fixed (`maxExpiryMs` is the earlier of now + 3650 days and 2038-01-12); the hanging mutant is killed by a 5 s test, and the drain is bounded per run. N4-3 is fixed as worded but opens N5-1. D88 attacked: no valid row is set aside at local workerd's boundaries (512 B and 2^31 − 1 accepted; 513 B and 2^31 refused). The alarm, tenant scoping and D84 hold. New: 0 blockers, 0 majors, 1 minor (N5-1: a `revocation:` row that breaks a limit is never set aside, so it blocks every later KV write, key deletions included, for good and silently. This is the N3-1 fault, now by design and asserted by a test; unreachable today; P1 reproduces it with a forced row), 3 nits (N5-2: the 2038 bound is untested through `create`; N5-3: the 32-bit expiration is called documented but is measured only, and README row 73 is stale; N5-4: `kvLimitBroken`'s boundaries are untested). control 239 of 239 (236 plus 3 reviewer probes), tsc clean. Mutants: the author's 12 of 12 killed (1 by timeout); the reviewer's 2 of 5 killed, 3 survive on the full suite. Approve with changes |  |
 | `../design-system/reviews/app-keys/review-r5.md` | Design re-review, round 5, of keys in Settings (`09cf542`): speed by the session rule beside main, the deferred keys section, the round-4 items, the kv-refused create flow | Approve with changes: no blockers; R4-B1 and the five round-4 minors resolved. M5-1 (major): a create KV refused still asks the person to save a secret that does not work, and the row then reads Enabled with no note. m-r5-1 column heads shift when the rest of the rows arrive; m-r5-2 the kv-refused words are internal; m-r5-3 the phone Settings shell's margin is thin (7–9 ms at the median above main) |
 | `../design-system/reviews/app-keys/review-r6.md` | Design re-review, round 6, of keys in Settings (`bab26b7`, app as `53de647`, `main` `5bf8146` merged): M5-1 and m-r5-2 on the new images and the running view, speed after the change to the load path, two sessions beside main | Approve: no blockers or majors; M5-1 and m-r5-2 resolved; every speed row met in both sessions (phone Settings shell 82.5 and 86.6 against main 86.4 and 79.6, +4.1 ms at the paired median); the `secretPaint` drop confirmed a shift in the harness's arrival stamp, not a gain. m-r5-1 to be kept open with its fix (add the length tokens, AGENTS.md design rule 8). New minors: m-r6-1 the row state says rotate while the note says delete, and "made" twice; m-r6-2 at 400 px the note's mark sits mid-paragraph; m-r6-3 the harness should take arrival from Resource Timing `responseEnd` (`firstPaint` reads 15–20 ms low) |
+| "Security review of MCP clients added by URL", below | Adversarial security review of D99–D105 (CIMD, loopback redirects, the vis resource, the eviction bound, the dashboard tools), `091c543` | Merge after fixes: no blocker; A1 (medium) the per-host fetch budget drained by failing paths; A2–A8 low (an arbitrary fetch's status shown, an older snapshot rolling a client back, an evicted registration stuck, pre-D75 vis grants back, a writer's cursor writing again, consent wording, K10 and K30) | All fixed in one revision (`198b0b9`, `44d35a2` and the documents after them); 54 of 54 mutants killed, one after a test was strengthened |
+| "Security review of MCP clients added by URL, round 2", below | Re-check of the fixes, `4e8abf2` | Merge after fixes: A2, A5–A8 hold; B1 (medium) a `no-store` document (VS Code's) blocked by one network; B2 the stale copy pinned after its owner withdraws it; B3 a cached copy signed later rolls a client back (A3 compared the signing time); B4 registrations over 24 h old fill the tenant for up to 7 days; B5 N3, N5, N20 survive; B6 the writers advertise `cursor` | All fixed in one revision (`9b9b140`, `13af188`, `edd1a0e`, `e680606` and the documents after them): per-network URL budget, stale copy only on the URL's own failure and for 3 h and said on the page, the fetch time signed as `fetched`, eviction falls back to any client with no live grant; a test for each of N3, N5, N20; control mutants 52 of 52 killed (N3, N5, N20 among them), mcp 14 of 15 with M14 now equivalent |
+| `../design-system/reviews/mcp-consent-a7/review.md` (also copied below) | Design review of the consent page's wording (A7), `4e8abf2` | Reject (re-image and review again): 4 majors, no blocker, all wording (C1 the published-on host in a URL, C2 the NOTE repeating the WARNING, C3 the dry-run answer carrying less than the page, C4 capitals); C5–C10 lower | C1–C6, C9, C10 fixed (C3 by a contract change in its own commit); C7, C8 recorded as known risks; re-imaged against `091c543` and `origin/main` (`design-system/reviews/mcp-consent-a7/README.md`). Round 2 (`343f1f5`, same file, also copied below): approve with changes, no blocker; R2-1 (major) the approval answer omits the stale-copy sentence, R2-2 (major) the stale state not imaged, R2-3 to R2-6 lower. R2-1 to R2-5 made (R2-1 by a contract change in its own commit, `a0e0494`: `stale` signed, `publishedOn.readAt`), the stale state imaged (`compare-stale/`); R2-6 left to the HTML page C7 names. No third review needed, as the reviewer said |
+| "Security review of MCP clients added by URL, round 3", below | Re-check of the round-2 fixes, `343f1f5` | Merge after fixes: B2 to B6 hold; C1 (medium) the per-network share counted per IPv6 /64, so one /48 (or ten /64s) spends a `no-store` document's whole budget at a location; C2 (low) P3, P4, P11, P12, P14 survive; C3 (info) the approval answer does not carry the stale notice | All fixed in one revision (`a0e0494` contracts, `f4f6577` control, and the documents after them): the share counted per /48 (`documentNetwork`), with an HTTP test through `/oauth/authorize` sending `CF-Connecting-IP`; a test for each survivor; C3 by the design review's R2-1. Mutants: control 67 of 67 killed (P3, P4, P11, P12, P14 among them; new C48–C55), mcp 14 of 15 (M14 equivalent), G1, G2 killed; control 409 of 409, mcp 250, deploy 418 and 246 (node, after merging main) |
 
 Design reviews of the interface are kept under `design-system/reviews/`. Design system v4, v5 and v6 were
 rejected and revised up to v9; v9 was rejected by its reviewer on one blocker (at 400 px with a
@@ -179,3 +183,1103 @@ revision after `a98624c` (contract) on the same branch; the design review of the
 The reviewer's "Not checked" stands: nothing here was measured on Cloudflare. Production's robots.txt was seen on 2026-12-10
 to carry a comment block the zone prepends (`deploy/README.md`); the site's robots test now holds that our fields keep their
 meaning after such a block.
+
+## Security review of MCP clients added by URL (D99–D105, 2026-12-10)
+
+An adversarial security review of the branch `claude/cloudflare-observability-platform-ibaqya-mcpauth`
+at `091c543`, by a reviewer who did not write it and was given only what the repository records.
+Verdict: **merge after fixes**. The review is copied whole below, headings demoted. Its mutation logs,
+`results.tsv` and the probe copy stayed in the reviewer's scratch area and are not in the repository.
+Every finding was fixed in one revision (`198b0b9` control, `44d35a2` mcp, and the decisions and
+documents after them); nothing was deferred. The reviewer's second round (below) found the fixes of A1, A3 and A4 incomplete; the
+dispositions here describe the first revision, and round 2's say what replaced them.
+
+### Dispositions
+
+| Finding | Disposition |
+|---|---|
+| A1 (medium) CIMD fetch budget drained per host | **Fixed** as the reviewer proposed (D99 point 6). The low budget is keyed by the document URL's digest (`d:u:…`, `OAUTH_RL_SOURCE`, 120 a minute per location); only a failed fetch also spends a per-host budget (`d:f:<host>`, `OAUTH_RL_SOURCE_48`, 1,200 a minute), and once that refuses, the host is refused in that isolate for the rest of the window. A valid document is kept for up to 24 h past its cache lifetime and served when the limiter refuses or a fetch fails transiently (stale-if-error); it is dropped when the document turns invalid or says `no-store`. The reviewer's reproduction is a test: five failing paths on one host, then the real document URL there is fetched and served. Residual risk, stated in D99 and `control/README.md`: some 1,200 failing requests a minute for one host from one location (several addresses, or Workers egress, which is not counted by source) still block a *first* fetch from that host there for the minute; a document already held keeps serving. Pre-seeding the known clients' documents was not done. Mutants C25–C29 |
+| A2 (low) the page reports an arbitrary fetch's status | **Fixed.** Without a credential the page says only that the document "could not be read just now" (503, `Retry-After`) or that the address "does not serve a usable client metadata document" (400). The fetch's reason goes to the operator log (`console.error`, without the URL). A test sends 404, 401, 302, HTML, invalid JSON and an oversized body and gets one page; 503 and 429 get the other. A client id URL that breaks the URL rules is still named, since that is about the request, not the remote host. Mutant C30 |
+| A3 (low) an older snapshot rolls a bound client back | **Fixed** (D99 point 7). A document client's row keeps its snapshot time in `registered_at`; an approval rewrites the row's name and redirect URIs only from a snapshot at least as new, and otherwise checks the redirect URI against what is stored. The cache lifetime was not shortened: with the stored time, an older copy can no longer replace a newer one. Test: "an older snapshot does not roll a bound client back". Mutant C31 |
+| A4 (low) an evicted registered client is stuck behind 422 | **Fixed by delaying eviction** (D101 rewritten, saying it replaces the earlier text). A registered client is evictable only once its last grant ended (or, with none, its last use) more than `OAUTH_LIMITS.clientEvictableAfterDays` (7) days ago; a document client, or a registration under 24 h old, is evictable as soon as it has no live grant, since both can bind again at once. The authorize-page refusal was not chosen: the page knows no tenant, so it cannot tell a registration bound elsewhere from a stale one. The remaining case (a client that keeps a registration evicted after 7 idle days) gets a 422 whose text tells the person to remove viz from the application and add it again; recorded in `control/README.md`. Mutants C32, C33 |
+| A5 (low) pre-D75 vis grants come back | **Fixed by a cutoff** (D102 point 5): `ALIAS_GRANTS_NOT_BEFORE_MS` (2026-12-10T00:00Z, `contracts/oauth.ts`). A grant for the vis resource created earlier is refused at the code exchange and at refresh (`invalid_grant`, so the gateway lists the token dead and the client authorizes anew) and is `audience`-inactive at introspection; origin grants are not affected. No vis grant could be created between D75's release and D102's, so the cutoff separates the two exactly; a migration was not chosen because it would need an audit row per grant for an outcome the cutoff gives without writing. **The contradiction:** production has served the OAuth endpoints since 2026-11-19 (`fb77292`, with `OAUTH_CLIENT_KEY` set and `/oauth/register` advertised) and since 2026-11-28 `375e9ba`, whose metadata answered 200 and `/oauth/register` 201, measured on Cloudflare (`deploy/README.md`, "The first release over the 2026-11-19 production"); D75 was deployed after that. `control/README.md` and `mcp/README.md` said otherwise and are corrected. Whether any client was approved in production is not recorded. Mutants C34, C35 |
+| A6 (low) following a writer's cursor writes again | **Fixed: writers do not page.** `propose_dashboard_change` and `apply_dashboard_change` issue no cursor; a truncated result says the tool does not page and that `preview_dashboard_change` with the same arguments lists every item. A cursor sent to either is refused with `invalid-arguments` before anything is written. Test: "writers do not page (review A6)" counts open proposals and compares snapshots. Mutants M13, M14 (new numbering; the reviewer's M13 is below) |
+| A7 (low) consent wording | **Fixed.** The page says "viz read the application's description there. That shows only who published it: anyone who can publish files at <host> could have written it", and adds "NOTE: the code goes to <redirect host>, not to <host>, which published the description" when the hosts differ (always so for a loopback redirect). Before and after images, both themes, 1500 and 400 px: `design-system/reviews/mcp-consent-a7/compare/`. The page is `text/plain`, with no CSS; `check.mjs control/src/oauth-http.ts` passes (773 of 773, no literal values). No expert design review has been done yet (AGENTS.md, "Design changes" step 5). Mutant C36 |
+| A8 (low) K10 and K30 survived | **Fixed.** The snapshot variants (missing, forged, another client's, too old) now run again after a first approval has bound the client; single-label hosts (`https://printer/client.json`, `https://intranet-wiki/oauth/client.json`) are in the refused list, and a test pins the reason. K10 killed (1 test), K30 killed (3) |
+| K6, K13, M13 (the reviewer's) | **Accepted as equivalent**, for the reviewer's reasons: the URL parser and `href !== id` refuse what the printable-ASCII check refuses; the object holds one tenant and the code names it; the dispatcher checks the tool's scopes, which include `dashboards:apply` |
+
+
+### Mutants after the fixes
+
+The author's mutants for D99–D105 and the fixes were all rerun on a fresh copy outside git, one at a
+time, each with its own module cache, at most 2 workers, under the machine lock: 54 of 54 killed.
+Control C1–C36 and the reviewer's K10 and K30 ran against `cimd`, `loopback`, `alias`, `oauth` and
+`moved` (180 tests); mcp M1–M14 against `clients`, `oauth`, `annotations`, `protocol` and `write`
+(74); the gateway's G1 and G2 against `hosts.test.ts` (103). One was killed only on a second run: C21
+(eviction takes the most recently used client) survived the first, because the rewritten D101 test
+checked which clients were evicted but not their order; the test now checks the order, and C20, C21,
+C32 and C33 were rerun on it. Tables: `control/README.md` and `mcp/README.md`, "Verification".
+The reviewer's other mutants were not rerun.
+
+### Adversarial security review: MCP OAuth (D99–D105)
+
+Branch `claude/cloudflare-observability-platform-ibaqya-mcpauth`, head `091c543`, reviewed against `origin/main`
+on 2026-12-10. The reviewer did not write the change and read only what the repository records (AGENTS.md,
+D70, D75, D99–D105, DESIGN.md, control/README.md, mcp/README.md, the diff). The worktree was not edited.
+Mutants and probes ran on a `git archive` copy under this directory, each run with its own vitest
+`--fsModuleCachePath`, at most 2 workers, under the machine lock, with the Cloudflare variables unset.
+
+#### Verdict
+
+**Merge after fixes.** No finding lets an attacker get a token, reach another tenant, widen a grant,
+bypass `agentsMayApply` or make the server follow a redirect or read past its bounds. One medium finding
+(A1) needs fixing first: any single network can stop Claude, ChatGPT and VS Code from connecting by URL
+at its Cloudflare location. Fix it, and add the two missing tests (A8). The low findings can be fixed
+now or recorded as known risks in `control/README.md` and `mcp/README.md`.
+
+#### Findings
+
+##### A1. Medium: anyone can drain the per-host CIMD fetch budget and block the real clients' documents
+
+- **Where:**
+  - `control/src/cimd.ts:204`, the `limitDocumentFetch(env, host)` call;
+  - `control/src/cimd.ts:202`, where an expired cache entry is dropped before the limiter;
+  - `control/src/ratelimit.ts:315`, which keys the budget `d:<host>` in `OAUTH_RL_SOURCE`, 120 per 60 s per location;
+  - `control/src/ratelimit.ts:265`, the pre-existing rule that Workers egress is not counted by source.
+- **Attack:** the budget is keyed by host alone, and fetches that fail count against it just as fetches that succeed do.
+  1. From one IPv4 address, send `GET /oauth/authorize?client_id=https://claude.ai/x<i>&redirect_uri=https://a.example/cb&...`
+     120 times a minute, with a different `i` each time.
+  2. Each request is a cache miss (a 404 is never cached), so each one spends a unit of `d:claude.ai`.
+  3. 120 requests a minute is also exactly what the per-source limit allows that address, so the attacker's own budget is not the limit.
+  4. For the rest of the minute, at that Cloudflare location, every person whose isolate does not hold
+     `https://claude.ai/oauth/claude-code-client-metadata` gets a 503 page: "fetched documents from
+     claude.ai too often".
+  5. The same works against `chatgpt.com` and `vscode.dev`, and against every tenant at once.
+  6. From a Worker it is cheaper still: requests from Workers egress are not counted by source at all.
+
+  The client never sees the 503: it is a page for the person, so the client does not fall back to DCR.
+- **Reproduced:** with the test limiter (limit 5), five `clientDocument` calls for 404 paths on one
+  host, then the real document URL on the same host: `{"ok":false,"transient":true,"why":"This server
+  fetched documents from claude….example.com too often in the last minute.","retryAfterS":60}`.
+  The probe file was removed afterwards.
+- **Fix:**
+  - Key the low budget by URL (`d:<sha256(url)>`), and keep a larger host budget that only failed fetches spend.
+  - When the limiter refuses, use the last valid copy (stale-if-error): keep the expired entry until a
+    new fetch succeeds, and drop it only when the document turns invalid.
+  - Optionally, pre-seed or pin the known clients' documents.
+  - Add a test: N failing paths on one host must not block a URL on it that was valid before.
+
+##### A2. Low: the unauthenticated authorization page reports the status of an arbitrary https fetch
+
+- **Where:** `control/src/cimd.ts:216–237` (`why` strings) and `control/src/oauth-http.ts:266`.
+- **Attack:** `GET /oauth/authorize?client_id=https://target.example/any/path` answers, with no credential, with one of:
+  - "HTTP 404", "HTTP 401" or "HTTP 403";
+  - "answered with a redirect (HTTP 302)";
+  - "not served as JSON";
+  - "larger than 5120 bytes";
+  - "not valid JSON";
+  - "names another client_id".
+
+  This lets anyone probe paths on any public https host from Cloudflare's egress addresses. Hosts that
+  allowlist Cloudflare, or that rate-limit by client address, see viz instead of the prober. The
+  amount is bounded by A1's limits, and port 443 only. The draft says the result of a failed fetch must
+  not go back to the client. Here it goes back to the browser, which is the attacker.
+- **Fix:** for an untrusted requester, answer two messages only: "could not be fetched, try later"
+  (transient) and "is not a usable client document" (terminal). Log the detailed reason for the operator
+  without the URL, or show it only for a 2xx JSON response.
+
+##### A3. Low: an older snapshot can roll a bound CIMD client back to redirect URIs it has since dropped
+
+- **Where:** `control/src/ops-oauth.ts:261–266` (age check only) and `:322–325` (UPDATE from the snapshot).
+- **Attack:**
+  1. A client removes a redirect URI from its document, for example a host it lost.
+  2. Within 60 minutes of an earlier authorization page, a request handle carrying the older snapshot is approved.
+     The person may approve an older pending link, or an attacker may send one.
+  3. The approval rewrites the bound row's `redirect_uris` and `name` to the older document.
+
+  The isolate cache can be up to 3,600 s old when the snapshot is made, so the URIs approved may be up to about 2 hours stale.
+  Existing grants are not affected, and a person still approves.
+- **Fix:**
+  - Store the snapshot's `iat`, or a document hash with its `iat`, on the client row.
+  - Refuse, or ignore for the UPDATE, a snapshot older than the stored one.
+  - Do not cache a document past the next authorization for a client already bound. Alternatively, cap `cacheMaxSeconds` for this use at the 300 s default.
+
+##### A4. Low: D101 can evict a DCR client that keeps its client id, and it then cannot be approved again
+
+- **Where:** `control/src/ops-oauth.ts:273–279` (eviction), and the 24 h check at `:268–270`, which applies only to unbound clients.
+- **Failing input:** a DCR client that persisted its `vzk1.` id more than 24 hours ago, whose grant has ended,
+  in a tenant at 50 clients. Another approval evicts it, which is now possible at any time after its grant ends
+  (before D101 it was kept for 30 days). Its next approval fails 422 `registration-expired` ("Ask the
+  application to connect again"). That error reaches the approving person, not the client. The authorize page
+  does not check the age, so the client is never told to register again.
+
+  Grants of the evicted client stay as rows with no client and show as "unknown application" until they are deleted.
+- **Fix:**
+  - Evict only clients whose last grant ended more than some days ago, or prefer CIMD clients and DCR clients
+    registered in the last 24 hours, because both can bind again.
+  - Alternatively, make the authorize page refuse an unbound registration older than 24 hours, so the client
+    re-registers when its user retries.
+  - Record the remaining case in the README.
+
+##### A5. Low: D102 brings back any grant approved for `https://vis.bitcru.sh/mcp` before D75, without a person acting
+
+- **Where:** `control/src/ops-oauth.ts:445` and `:477`, where `servedResource` now accepts the alias resource.
+- **Attack:** a refresh token for such a grant was answered `invalid_grant` from D75 on. Under D102 it is
+  accepted again, at vis only, if the grant has not expired (90 days) and was used within 30 days
+  (the idle sweep). People who reconnected after D75's notice probably left the old grant unrevoked. A copy of its
+  refresh token, if one leaked, works again. The repository contradicts itself on whether this can happen in production:
+  - `control/README.md` says the OAuth endpoints have not run on Cloudflare;
+  - DESIGN.md says control was deployed to production on 2026-11-28.
+- **Fix:** accept alias-resource grants only if they were created after the D102 release (a `created_at`
+  cutoff in `servedResource` for grants), or revoke pre-D75 vis grants in a migration with an audit row.
+  Then state in D102 which of the two is true.
+
+##### A6. Low: following the cursor of `propose_dashboard_change` stores another proposal
+
+- **Where:** `mcp/src/tools/write.ts:164` (`cursorOf`) and `:282–291`. Paging re-runs the whole call, including `POST …/proposals`.
+- **Reproduced:**
+  1. `propose_dashboard_change` with 12 named changes and `max_tokens: 200` returned "Truncated… Call again with cursor …".
+  2. Calling again with that cursor returned a second "proposal … created".
+  3. `GET /proposals` listed 2 open proposals.
+
+  An agent that follows the cursor duplicates proposals and can fill `maxOpenProposalsPerDashboard`.
+  `apply_dashboard_change` with a cursor re-applies too, and is stopped only by the stale base (409) or by `dashboard-exists`.
+  The behaviour predates the branch (it was `write_dashboard`), but D105 claims each tool's effect is true
+  of every call.
+- **Fix:** a writer does not page its own write. Either:
+  - put the proposal or revision id in the cursor and, when a cursor is present, re-read the result from it instead of writing again; or
+  - return the bounded summary without a cursor, and say `idempotent: false` with a note.
+
+  Add a test that counts proposals after following a cursor.
+
+##### A7. Low: the consent page says the document's host is verified without saying what that is worth
+
+- **Where:** `control/src/oauth-http.ts:320–323`.
+- **Attack:**
+  1. A document at `https://<user>.github.io/claude/client.json`, `*.pages.dev`, `*.workers.dev` or `*.vercel.app`
+     names itself "Claude Code". These hosts serve user files as `application/json`.
+  2. The page says "viz fetched the application's description from <user>.github.io: that address is verified".
+  3. Conversely, `client_id=https://claude.ai/oauth/claude-code-client-metadata` with
+     `redirect_uri=http://localhost:<any port>/callback` (D100) shows "claude.ai … verified", while the code goes to
+     whatever listens on that port.
+
+  The loopback warning is present. Nothing says that the redirect host differs from the document host.
+- **Fix:**
+  - Change the wording to "fetched from X; anyone who can publish files at X could have written this".
+  - Add a line when the redirect URI's host differs from the client id's host. The draft recommends showing this.
+
+##### A8. Low: tests with no teeth (mutation survivors, below)
+
+- **K10:** if the snapshot and its age were required only for unbound CIMD clients, no test would fail. The
+  test "approve refuses … missing, forged, for another client, or older than the limit" runs before the client is bound.
+  - Fix: run the same variants again after a first approval has bound the client (`cimd.test.ts:505`).
+- **K30:** the "at least two DNS labels" rule (`control/src/cimd.ts:78`) has no test of its own. `https://printer/x`
+  passes every test when the rule is weakened.
+  - Fix: add single-label, non-special names to the refused list.
+
+#### Mutants
+
+The mutants were applied one at a time to the copy, never to the worktree, and the copy was restored after each one.
+Each mutant ran against two groups of suites, each with a fresh module cache:
+- control: `cimd`, `loopback`, `alias`, `oauth`, `moved` (169 tests; the unmutated copy passed 169 of 169);
+- mcp: `oauth`, `annotations`, `write`, `clients`, `protocol` (73 tests; 73 of 73 unmutated).
+
+These mutants are mine; they do not repeat the author's C1–C24. Results are in `results.tsv` and the logs in `logs/`.
+
+| # | Mutant | Result (tests failing) |
+|---|---|---|
+| K1 | per-host limit keyed by the whole URL | killed, `cimd` per-host limit (1) |
+| K2 | cache entry used after its expiry | killed, `cimd` cache (2) |
+| K3 | cache keyed by path only (cross-host poisoning) | killed, `cimd` cache LRU (1) |
+| K4 | body read without the deadline | killed, `cimd` trickling body (1, after 60 s) |
+| K5 | normal-form check `u.href !== id` removed | killed, `cimd` URL rules (3) |
+| K6 | printable-ASCII check removed | **survived: equivalent.** Tabs and newlines are stripped and spaces and non-ASCII characters percent-encoded or punycoded by the parser, so `href !== id` refuses the same inputs |
+| K7 | `client_secret` in a document accepted | killed, `cimd` (1) |
+| K8 | shared-secret method accepted | killed, `cimd` (1) |
+| K9 | `none` method not required | killed, `cimd` (1) |
+| K10 | bound CIMD client: snapshot presence and age not checked | **survived: real gap (A8)** |
+| K11 | bound CIMD client keeps its stored redirect URIs | killed, `cimd` end to end (1) |
+| K12 | eviction DELETE omitted | killed, `oauth` D101 (2) |
+| K13 | eviction DELETE without `tenant` in WHERE | **survived: equivalent.** One tenant per object; the code as written names the tenant |
+| K15 | eviction counts an expired grant as live | killed, `oauth` D101 (1) |
+| K16 | eviction not recorded in the audit row | killed, `oauth` D101 (1) |
+| K17 | client bound checked with `>` (51 clients) | killed, `oauth` D101 and bounds (3) |
+| K18 | introspection accepts any served resource (a vis token at viz) | killed, `alias`, `moved` (2) |
+| K19 | grant stores the origin's resource, not the one requested | killed, `alias` (1) |
+| K22 | authorize: `redirectProblem` pre-check removed | killed, `loopback` (1) |
+| K25 | per-host limiter skipped | killed, `cimd` (1) |
+| K30 | single-label hosts accepted | **survived: real gap (A8)** |
+| K36 | code exchange skips the served-resource check | killed, `moved` (1) |
+| M1 | `resourceConfig` ignores the alias host | killed, `clients` (3) |
+| M2 | `resourceConfig` trusts any Host | killed, `clients` and others (15) |
+| M3 | OAuth step-up 403 skipped | killed, `oauth` (3) |
+| M4 | dispatcher scope check removed | killed, `oauth`, `write` (3) |
+| M5 | apply: `mayApply === false` check removed | killed, `write` (1) |
+| M6 | apply: both `mayApply` checks removed | killed, `write` (3) |
+| M7 | preview of an edit is not a dry run | killed, `write`, `annotations` (7) |
+| M8 | preview of a new dashboard is not a dry run | killed, `annotations`, `write` (2) |
+| M9 | `write_dashboard` resolves to the apply tool | killed, `annotations` (1) |
+| M10 | apply tool needs only `dashboards:write` | killed, `annotations`, `write` (3) |
+| M11 | OAuth lists only the grant's tools (D104 reverted) | killed, `annotations`, `oauth` (3) |
+| M12 | root PRM answers /mcp's document | killed, `clients`, `oauth` (2) |
+| M13 | apply tool's own `dashboards:apply` check removed | **survived: equivalent.** The dispatcher checks the tool's scopes, which include `dashboards:apply` |
+| M16 | introspection always asks for the origin's resource | killed, `clients` (2) |
+
+36 mutants: 31 killed, 5 survived. Of the 5, two are real gaps (K10, K30) and three are equivalent (K6, K13, M13).
+No mutant was run on the gateway: the author's D102 gateway mutants cover it, and this review read its code.
+
+#### What I checked and found sound
+
+##### CIMD URL parsing (`clientIdUrlProblem`)
+
+The only check is `new URL(id).href === id`, together with an ASCII-only rule, and the parser that checks
+the string is the one `fetch` uses. So every rewriting form is refused, as probed with the WHATWG parser:
+- backslashes (`\@`, `https:/\`) and tabs or newlines;
+- percent-encoded hosts and percent-encoded dot segments (`%2e%2e`);
+- upper case, `:443`;
+- `0x7f.1`, `127.1`, `2130706433`.
+
+Also:
+- `[…]` literals, including IPv4-mapped addresses, are refused; IPv6 zone ids do not parse.
+- A trailing dot leaves an empty label, which is refused.
+- Userinfo, query, a bare `?` and a bare `#` are refused.
+- Special-use TLDs are refused, and so are the deployment's own hosts, compared exactly.
+
+A query is never allowed, so a fetch cannot re-enter `/oauth/authorize`. A name on another account that
+points at viz by CNAME is refused by Cloudflare itself. Stage deploys expose only the gateway on workers.dev,
+and that is the stage's `PUBLIC_URL`, which is refused as an own host.
+
+##### The fetch
+
+- Only `redirect: "manual"` is used, and every 3xx is refused.
+- One AbortController deadline covers both the headers and the streamed body; mutant K4 proves the second part.
+- The body is capped while it streams, after decompression. `Content-Length` is checked first, and a header that is not a number falls back to the stream cap.
+- 200 only. JSON media type only, either `application/json` or `+json`.
+- The body is decoded as strict UTF-8.
+- Errors are never cached. No body content is echoed back.
+
+`global_fetch_strictly_public` is the default from compatibility date 2026-08-04: I read this from the
+workerd 1.20261117.1 binary's flag table, so it is secondary evidence. Control's compatibility date is 2026-10-01, so
+same-zone fetches go through the front door rather than straight to an origin. Resolution to private
+addresses cannot be checked in a Worker, and D99 says so honestly.
+
+##### Cache
+
+The cache is keyed by the exact URL, holds only valid documents, and is bounded by entry count, TTL and LRU.
+The documents are public, so there is nothing to poison across tenants.
+
+##### Snapshot
+
+- It is HMAC-SHA-256 under a key derived by HKDF with its own salt, separate from the registration and credential keys.
+- `vzd1.` cannot be confused with `vzk1.`.
+- It is verified in constant time with `crypto.subtle.verify`.
+- It signs `{v, cid, name (cleaned), uris, iat}`. `cid` must equal the request's `client_id`, and the age is at most 60 minutes, checked for bound and unbound clients alike.
+- It may be replayed across tenants, which is harmless because the document is public.
+- `redirect_uri`, scope and challenge are not signed. They are checked again at approval against the snapshot's URIs and the approver's key, as for DCR.
+- The approval fetches nothing, so there is no TOCTOU between what the person read and what is bound.
+- The token endpoint takes the URL as an opaque string that must equal the grant's client.
+
+##### Loopback any-port rule (D100)
+
+- It applies only to `localhost`, `127.0.0.1` and `[::1]`, with the same host as registered and the same path and query.
+- `localhost.evil`, `127.0.0.2`, `LOCALHOST`, `[0::1]`, `localhost:1@evil` and `:99999` all fail. Some fail the regex, some fail `redirectProblem` (which still runs at approval in `decodeRequest`), and some fail URL parsing.
+- The code is bound to the exact URI, and the token endpoint compares it exactly.
+
+##### Audience and issuer (D102)
+
+- Each grant stores one resource, and introspection compares it exactly. A vis token is `audience`-inactive at viz and the reverse is also true; K18 shows the test catches this.
+- The token endpoint refuses another `resource` as `invalid_target`.
+- There is one issuer, and `iss` is that issuer.
+- The PRM on vis names viz as the authorization server, and the AS paths on vis are 308 to viz, so there is no mix-up.
+- The host only selects the audience string. The tenant still comes from the credential.
+- An unreadable alias list fails closed in control, mcp and the gateway.
+- `configure.mjs` gives the list only to Workers that declare it, writes `[]` in stages, and refuses overrides from stage vars.
+
+##### Root PRM 404 (D103)
+
+It is correct under RFC 9728 §3.3, and every 401 names the path form.
+
+##### Eviction (D101)
+
+- It is inside the approval's transaction and rolled back by `dryRun` and by any later refusal.
+- `tenant` is named in every WHERE: the DELETE, the subquery and the UPDATE.
+- A pending code implies a live grant, so it is protected, and so is a suspended grant.
+- Only an admin person's approval can trigger an eviction.
+- The audit row carries `evictedClient`.
+
+##### Tools (D104 and D105)
+
+- Listing more tools grants nothing. Step-up returns 403 before dispatch, and the dispatcher checks scopes again, so an oversized or batched body that skips step-up still hits the dispatcher.
+- Preview is a control-plane `dryRun`: a rolled-back transaction, with no proposal or audit written. M7 and M8 are caught.
+- Apply needs `dashboards:apply`, a `mayApply === true` answer from `whoami`, and control's own agent-to-proposal rule. These are three independent layers.
+- The annotations match behaviour, and the old name `write_dashboard` fails closed with a pointer to the new tools on both MCP and REST. No other reference to it remains outside tests and docs.
+
+##### Protocol era
+
+- The 401 comes before version negotiation and the header checks.
+- A mismatched `Mcp-Name` or `Mcp-Method` is -32020, and the tool is not run.
+- Step-up reads the same body the SDK dispatches, so a header that disagrees cannot bypass a scope check.
+
+#### Housekeeping
+
+The scratch tree, which held symlinked `node_modules` and its caches, was deleted at the end. This file,
+`mutants.json`, `mutate.mjs`, `results.tsv` and `logs/` remain under this directory. No server was
+started, nothing was deployed, and `/home/user/viz-mcpauth` is unchanged (`git status` is clean).
+
+## Security review of MCP clients added by URL, round 2 (2026-12-10)
+
+The same reviewer re-checked the fixes at `4e8abf2` (diff `091c543..4e8abf2`), with probes and mutants
+on a fresh copy. Verdict: **merge after fixes**: A2, A5, A6, A7 and A8 hold; A1 is fixed except for
+documents served `no-store` (B1, medium); the stale copy A1 added can be pinned (B2); A3 compared the
+signing time, not the fetch time (B3); B4 to B6 lower. The review is copied whole below, headings
+demoted; its probes, `results.tsv` and logs stayed in the reviewer's scratch area. Every finding was
+fixed in one revision (`9b9b140` contracts, `13af188` control, `edd1a0e` mcp, `e680606` a test, and the
+documents after them), together with the design review of the consent page below.
+
+### Dispositions, round 2
+
+| Finding | Disposition |
+|---|---|
+| B1 (medium) a `no-store` document blocked by one network | **Fixed** as the reviewer proposed first (D99 point 6). The per-URL budget is keyed by URL and source network (`d:u:<hash>:<network>`, `OAUTH_RL_SOURCE`, 120 a minute), then by URL from every network on the larger binding (`d:U:<hash>`, `OAUTH_RL_SOURCE_48`, 1,200 a minute per location), so one network spends only its own share and a botnet still cannot make viz fetch one URL without bound. The network is the one the page already limits (D70's `sourceNetwork`: an IPv4 address, an IPv6 /64, or `workers`). The reviewer's reproduction is a test: five fetches of a `no-store` document from one network, then another network's request is fetched and served; and eight in all from several networks then refuse. Residual: requests from Workers egress share one network key (`workers`), as everywhere in D70; some 1,200 a minute from many networks still refuse one URL at a location for the minute. Mutants C37, C38 |
+| B2 (low-medium) the stale copy pinned | **Fixed** as proposed. A URL whose copy this isolate holds is fetched under its own budget even while its host's failure budget refuses, so a withdrawn or changed document is seen at the next request for it. The stale copy is served only when that URL's own fetch fails transiently or its own budget refuses. `CLIENT_METADATA.staleMaxSeconds` is 3 hours (was 24). The page says when it shows a stale copy: "This is the copy viz read at HH:MM UTC. viz could not read the address again just now." Tests: the withdrawn-document probe (the held URL is fetched past the host's spent failure budget, finds 404, and its copy is dropped), the own-budget stale test, and the page test. Mutants C39, C40 |
+| B3 (low) a cached copy rolls a client back | **Fixed** as proposed. `Cached` carries the content's fetch time; the snapshot signs it as its own field `fetched` (never after `iat`; required, refused when missing or later than `iat`; `id.oauth-client-document` 1 gains the field before format 1 is released, and the golden file was regenerated in Node independently of the Worker's code). Bound-client updates are ordered by `fetched`, and `registered_at` stores it. The reviewer's reproduction is a test: the older content, signed later from another isolate's cache, changes nothing and its dropped redirect URI is refused. The optional refusal of a snapshot much older than its signing was not added: the stale line on the page says it instead. Mutants C41 to C43 |
+| B4 (low) registrations fill the tenant again after 24 h | **Fixed** as proposed (D101 rewritten, saying it replaces the second form). When no client with no live grant qualifies under the 7-day rule, the least recently used one is evicted all the same; 409 only when all 50 hold a live grant. The "never fills the tenant" text in D101 and `contracts/oauth.ts` is corrected. Test: the reviewer's case (50 registrations three days old, grants revoked two days ago) evicts one; 50 live grants refuse. Mutants C44, C45 |
+| B5 (low) N3, N5, N20 survive | **Fixed: a test for each.** N3: a held copy, then a valid `no-store` answer, then a failing fetch serves nothing stale. N5: the B3 test approves two successively newer snapshots and then an intermediate one, which changes nothing. N20: a code whose grant's creation time is set before the cutoff is refused at the exchange with `invalid_grant`. All three are among the mutants below |
+| B6 (info) writers advertise `cursor` | **Fixed.** `propose_dashboard_change` and `apply_dashboard_change` have their own input schema without `cursor`; the preview keeps it; the runtime refusal stays. Test: "the writers do not advertise cursor; the preview does (round 2, B6)". Mutant M15. The A2 oracle (503 or 400, and the time) is accepted as the reviewer says |
+
+### Mutants after round 2
+
+All mutants were rerun on a fresh copy of `e680606` outside git, one at a time, each with its own
+module cache, at most 2 workers, under the machine lock. Control (C1–C47, the first reviewer's K10 and
+K30, and the second round's N3, N5 and N20, against `cimd`, `loopback`, `alias`, `oauth` and `moved`,
+188 tests): **52 of 52 killed**; N3, N5 and N20 by the tests B5 asked for. mcp (M1–M15, 75 tests):
+**14 of 15 killed**; M14 (a writer accepts a cursor) survives and is **equivalent** after B6: the
+writers' schema no longer has `cursor` and refuses unknown arguments, so the argument check refuses a
+cursor first with the same answer, and nothing is written. Gateway G1 and G2: killed. The new
+mutants, C37–C47 and M15, are one or more per fix (B1: C37, C38; B2: C39, C40; B3: C41–C43; B4:
+C44, C45; C2: C47; C3: C46; B6: M15). Tables: `control/README.md` and `mcp/README.md`,
+"Verification". Suites at the pushed head: control 406 of 406, mcp 250 of 250, deploy 374 of 374 and
+237 of 237 (node), `tsc` clean in each. The reviewer's other round-2 mutants were not rerun.
+
+### Round 2: re-check of the fixes (head `4e8abf2`, diff `091c543..4e8abf2`)
+
+I read the dispositions in `design/REVIEW.md` and D99, D101 and D102 as rewritten, and the source diff.
+Probes and mutants ran on a fresh `git archive` copy under `round2/`. Each run had its own module cache,
+at most 2 workers and the machine lock, with the Cloudflare variables unset. The unmutated copy passed
+180 of 180 control tests (`cimd`, `loopback`, `alias`, `oauth`, `moved`) and 74 of 74 MCP tests
+(`oauth`, `annotations`, `write`, `clients`, `protocol`). The probe files were deleted after their runs,
+and the worktree is unchanged.
+
+#### Verdict, round 2
+
+**Merge after fixes.** A2, A5, A6, A7 and A8 are fixed, and the fixes hold. A1 is fixed for documents a
+cache may keep, but not for documents served `no-store` (B1, medium). The stale copy that A1 added can be
+pinned by an attacker after its owner withdraws or changes it (B2). The A3 fix compares the time a
+snapshot was signed, not the time the content was fetched, so a cached or stale copy still rolls a client
+back (B3, reproduced). Fix B1 to B3, and add the tests named in B5. B4 and B6 can be recorded as risks.
+
+#### The earlier findings
+
+| Finding | Round 2 |
+|---|---|
+| A1 | **Partly fixed.** The made-up-path attack on a host is gone: failing paths spend only `d:f:<host>`, and my mutant N18 (key by host again) is killed by the reviewer's own reproduction. The residual the author states holds: some 1,200 failures a minute block a *first* fetch on that host, per isolate that saw a failure. Two new problems remain, B1 and B2 |
+| A2 | **Fixed.** One text for every terminal failure and one for every transient one; the detail goes only to the log, without the URL. Mutant N13 is killed. What is left is a two-way oracle, low and acceptable: a 503 means 5xx, 429, a timeout or the network, a 400 means anything else, plus the response time |
+| A3 | **Fixed for snapshots made at different times, but not for content fetched at different times (B3).** Mutant N4 is killed; mutant N5 survives (B5) |
+| A4 | **Fixed as designed, with a cost the decision does not state (B4).** Mutants N8, N9 and N10 are killed |
+| A5 | **Fixed.** `grantServed` applies the cutoff at code exchange, at refresh and at introspection. Origin grants are unaffected, and the cutoff falls exactly between D75's release and D102's. The production claim holds as far as the repository records it (secondary): `deploy/README.md` ("The first release over the 2026-11-19 production") says the owner deployed fb77292 on 2026-11-19 with `OAUTH_CLIENT_KEY` set and `/oauth/register` advertised, and fb77292's `control/wrangler.jsonc` has `PUBLIC_URL` `https://vis.bitcru.sh`. So any grant from then until 2026-11-28 is for the vis resource, and the cutoff refuses it. Mutants N6, N7 and N19 are killed. N20 (the cutoff skipped at code exchange) survives, but is unreachable today: a code lives 12 minutes, and every pre-cutoff code expired before the cutoff was written |
+| A6 | **Fixed.** A writer refuses a cursor before anything is written, and issues none. Mutants N16 and N17 are killed. One small leftover is noted in B6 |
+| A7 | **Fixed.** The wording is right, and a NOTE line appears when the redirect host differs from the publisher's host (always so for loopback). Mutant N15 is killed |
+| A8 | **Fixed.** K10 is killed (1 test) and K30 is killed (3 tests), rerun here |
+
+#### New findings
+
+##### B1. Medium: a `no-store` document, such as VS Code's, can still be blocked by one network
+
+- **Where:** `control/src/cimd.ts:222` (`limitDocumentFetch(env, id)`, keyed `d:u:<hash>` in `OAUTH_RL_SOURCE`, 120 a minute per location).
+- **Attack:** a document served `no-store` is never cached, so every authorization for it is a fetch, and every fetch spends the one per-URL budget that all networks share.
+  1. Request `GET /oauth/authorize?client_id=https://vscode.dev/oauth/client-metadata.json&…` 120 times a minute from one IPv4 address. That is exactly that address's own per-source limit.
+  2. This spends `d:u:<vscode url>` at that location.
+  3. Every VS Code user there then gets the 503 "try later" page.
+
+  The stale copy does not help, because `no-store` keeps none. The author's own record (`cimd.test.ts:366`) says VS Code's document is `no-store,no-cache,max-age=0`. From Workers egress, which is not counted by source, it is free.
+- **Reproduced:** with the test limiter (5), five fetches of a `no-store` document, then the victim's request: `{"ok":false,"transient":true,"why":"This document was fetched too often in the last minute.","retryAfterS":60}`, with 5 fetches made.
+- **Fix:** key the per-URL budget by source network too (`d:u:<hash>:<network key>`), so a network can spend only its own share. The target host stays bounded by each network's limit and the failure budget. Otherwise, give URLs whose last fetch succeeded a much larger budget. Add the probe above as a test.
+
+##### B2. Low-medium: the stale copy can be pinned after its owner withdraws or changes the document
+
+- **Where:** `control/src/cimd.ts:214–223` and `:240`, `STALE_MAX_MS` = 24 h at `:140`.
+- **Attack:** the failing-host gate at `:219` stops *every* fetch on the host, including a URL whose held copy is past its freshness, and then serves that copy.
+  1. The owner of `https://h/client.json` takes the document down (404) or narrows its `redirect_uris`, for example after losing a redirect host.
+  2. Anyone keeps `d:f:h` spent with failing requests for made-up paths on `h`: about 1,200 a minute per location, or free from Workers egress.
+  3. Every isolate holding the old copy keeps serving it without ever fetching again, for up to 24 h past its freshness.
+
+  With no attacker, the next fetch would see the 404 and drop the copy. The same applies to a document that turns `no-store`. It also applies to poisoning: a copy fetched during a short compromise of the client's host, or a poisoned CDN entry there, lives up to 25 h instead of 1 h, and can be held there on purpose.
+- **Reproduced:** a document was fetched with `max-age=300`, then the owner served 404. Nine failing paths on the host followed, 400 s later. A request for the document then returned `{"ok":true,…,"fromCache":true,"stale":true}`, and no fetch of it was made.
+- **Fix:**
+  - Let a URL with a held copy bypass the failing-host gate, so it is fetched under its own per-URL budget. A refusal by that budget can only come from requests for the URL itself, and in the isolates they reach those requests find the withdrawal.
+  - Serve the stale copy only when the URL's own fetch fails transiently, or when its own budget refuses.
+  - Shorten `STALE_MAX_MS` (1–6 h).
+  - Say on the consent page when the description is a stale copy (`stale: true` is returned but never used).
+
+##### B3. Low: the A3 fix is bypassed by a cached or stale copy, because a snapshot is stamped when it is signed, not when the content was fetched
+
+- **Where:** `control/src/oauth-http.ts:319` (`iat: Math.floor(Date.now() / 1000)` for content that may come from the cache) and `control/src/ops-oauth.ts:284` (`newer` compares that `iat` with `registered_at`).
+- **Attack:**
+  1. Isolate X holds the old document (URIs A and B, `max-age=3600`). The owner then drops B.
+  2. A person approves a request whose snapshot came from another isolate with the new document, which sets `registered_at`.
+  3. Any authorization page served by X signs the old content with the current time. It is "newer", so approving it rewrites the client to A and B again and issues a code for B.
+
+  The window is the cache lifetime (up to 1 h), or up to 25 h with B2's stale copy.
+- **Reproduced:** row `New, [A]` after the fresher approval. Then authorize, redirecting to the dropped `https://app.example.com/dropped`, was served from X's cache and approved with **201**. The row became `Old, [A, B]`.
+- **Fix:** carry the content's fetch time in `Cached`, and sign it in the snapshot as its own field (`fetched`) beside `iat`. Order bound-client updates by `fetched` and store that in `registered_at`. Optionally refuse a snapshot whose `fetched` is more than a short time older than `iat`, or show it as stale.
+
+##### B4. Low: after the A4 change, a client that re-registers on each connection fills the tenant again once its registrations are over 24 hours old
+
+- **Where:** `control/src/ops-oauth.ts` `inertClient`. D101 "Why" and `contracts/oauth.ts:110` still say such a client "never fills the tenant".
+- **Failing input:** a tenant with 50 registered clients, registered three days ago, each with its grant revoked two days ago. This is a client that registers anew on each connection and disconnects cleanly, more than 50 times within a week.
+- **Reproduced:** a new client's approval is refused **409 `too-many-clients`**, and keeps being refused until the oldest grant ended more than 7 days ago. Before A4 it would have evicted one; before D101 the refusal lasted 30 days.
+- **Fix:** when no client qualifies, fall back to evicting the least recently used client with no live grant instead of refusing. That client, if it keeps its id, then gets the 422 whose text now says to remove viz from the application and add it again. That is less harmful than refusing every new client for up to 7 days. If the trade-off is kept as it is, correct the D101 "Why" and the contract comment, and add a test for the case over 24 h.
+
+##### B5. Low: tests with no teeth around the fixes
+
+- **N5:** if the approval did not advance `registered_at` after binding, every test would still pass. The A3 test never approves two successively newer snapshots and then an intermediate one. Add one.
+- **N3:** if a valid `no-store` answer did not drop a held copy, every test would still pass, although the disposition claims that it does. Add a test: a held copy past freshness, then a `no-store` answer, then no stale copy served.
+- **N20:** the cutoff at code exchange has no test. It is unreachable today because codes live 12 minutes. A unit test with a forged old code row would pin it.
+
+##### B6. Info
+
+- The writers' input schema still advertises `cursor` (`mcp/src/tools/write.ts:110`, the `INPUT` shared with the preview), though they always refuse it. Give the writers their own schema without it.
+- A2's 503-or-400 split and the response time are what is left of the oracle. That is acceptable.
+
+#### Mutants, round 2
+
+21 were run (K10 and K30 again, and N1 to N20 around the new code): 18 killed, 3 survived.
+
+| # | Mutant | Result |
+|---|---|---|
+| K10 | bound CIMD client: snapshot not required | killed (1) |
+| K30 | single-label hosts accepted | killed (3) |
+| N1 | a terminal failure keeps serving the stale copy | killed (1) |
+| N2 | the stale copy is served with no age bound | killed (1) |
+| N3 | a `no-store` success keeps the held copy | **survived (B5)** |
+| N4 | A3: every snapshot counts as newer | killed (1) |
+| N5 | A3: the UPDATE does not advance `registered_at` | **survived (B5)** |
+| N6 | A5: introspection ignores the cutoff | killed (1) |
+| N7 | A5: the cutoff is ignored everywhere | killed (1) |
+| N8 | A4: the 7-day rule is off (any registered client can be evicted) | killed (1) |
+| N9 | A4: document clients are not evictable early | killed (1) |
+| N10 | A4: young registrations are not evictable early | killed (2) |
+| N11 | A1: the failing-host gate is removed | killed (1) |
+| N12 | A1: the failure budget is never spent | killed (1) |
+| N13 | A2: the terminal page reveals the reason | killed (2) |
+| N15 | A7: the NOTE line is removed | killed (1) |
+| N16 | A6: writers accept a cursor | killed (1) |
+| N17 | A6: writers issue a cursor | killed (1) |
+| N18 | A1: the per-URL budget is keyed by host again | killed (3) |
+| N19 | A5: refresh ignores the cutoff | killed (1) |
+| N20 | A5: code exchange ignores the cutoff | **survived** (unreachable today; B5) |
+
+Results are in `round2/results.tsv` and the logs in `round2/logs/`.
+
+## Security review of MCP clients added by URL, round 3 (2026-12-10)
+
+The same reviewer re-checked the round-2 fixes at `343f1f5` (diff `4e8abf2..343f1f5`), with probes and
+mutants on a fresh copy. Verdict: **merge after fixes**: B2 to B6 are fixed and hold; B1 is fixed for
+IPv4 but not for IPv6 (C1, medium); five mutants survive (C2); the approval answer does not carry the
+stale notice (C3, information, the design review's R2-1). The review is copied whole below, headings
+demoted; its probes, `results.tsv` and logs stayed in the reviewer's scratch area. Every finding was
+fixed in one revision (`a0e0494` contracts, `f4f6577` control, and the documents after them),
+together with round 2 of the design review of the consent page below.
+
+### Dispositions, round 3
+
+| Finding | Disposition |
+|---|---|
+| C1 (medium) one IPv6 /48 spends a URL's whole budget | **Fixed** as the reviewer proposed first: the network a document fetch is counted by is the IPv6 /48 (`documentNetwork` in `control/src/ratelimit.ts`: the /48 key D70 already computes, an IPv4 address as it is, `workers` for Workers egress), so `d:u:<hash>:<network>` (120 a minute) is per /48, and one /48 or one IPv4 address spends at most 120 of a URL's 1,200 at a location. Blocking a URL there for everyone takes ten distinct /48s or IPv4 addresses keeping it up all minute. The page's own source limits are unchanged (120 per /64, 1,200 per /48). The "one network spends only its own share" wording in D99 point 6 and `control/README.md` "Still possible" now says what one /48 can do. Tests: `documentNetwork`'s answers in `ratelimit.test.ts`; in `cimd.test.ts` an HTTP test through `worker.fetch` and `/oauth/authorize` with `CF-Connecting-IP` and the test limits: five authorizations of a `no-store` document from one /64 are fetched and spend its /48's share (5 under the test limits), a sixth from another /64 of the same /48, which the page's own limits still let through, gets 503 with no fetch, and then an IPv4 address and another /48 are each still fetched and served. Mutant C48 (the /64 again) |
+| C2 (low) P3, P4, P11, P12, P14 survive | **Fixed: a test for each.** P3 and P4 by the C1 HTTP test above. P14 by an end-to-end test: the document served with `max-age=300` is authorized and approved; newer content (a hand-signed snapshot fetched a second later) is approved; then, two seconds on, the page authorizes again from its cache, and its snapshot signs the first fetch time with `iat` at least two seconds later and `stale: false`; approving it leaves the client's name and `registered_at` at the newer content. P11 and P12 by the B3 test's advancing steps, which now sign `iat` 20 seconds after `fetched` and check that `registered_at` is the fetch time |
+| C3 (info) the answer does not carry the stale notice | **Fixed** by the design review's R2-1 (below): the snapshot signs `stale`; the answer's `warnings` carry the page's stale sentences, and `publishedOn.readAt` says when the content was read. The second point of C3 (Workers egress can make viz fetch distinct public URLs 1:1) is unchanged and documented in `control/README.md` |
+
+### Mutants after round 3
+
+All mutants were rerun on a fresh copy of `cd09653` outside git, one at a time, each with its own
+module cache, at most 2 workers, under the machine lock; the copy was checked unchanged afterwards.
+Control (C1–C55, the first reviewer's K10 and K30, the second round's N3, N5 and N20, and this
+round's P3, P4, P11, P12 and P14 as the reviewer defined them, against `cimd`, `loopback`, `alias`,
+`oauth` and `moved`, 191 tests): **67 of 67 killed**. The five survivors of round 3 are killed by the
+tests C2 asked for: P3, P4 by the HTTP test through `/oauth/authorize`; P11, P12 by the B3 test's step
+with `iat` after `fetched`; P14 by the end-to-end cache test. The new mutants, one or more per fix:
+C48 (C1: the share per /64 again), C49 to C52 (R2-1: `stale` not signed, the answer without the stale
+sentences, a snapshot without `stale` accepted, `readAt` the approval time), C53 (R2-3: the stale line
+without its age), C54 (R2-4: the sign-in sentences joined), C55 (R2-5: the URL-rule page's old last
+sentence). mcp (M1–M15, 75 tests): **14 of 15 killed**; M14 is equivalent, as round 3 agreed.
+Gateway G1 and G2 (103 tests): killed. Table: `control/README.md`, "Verification". Suites at `cd09653`:
+control 409 of 409, mcp 250 of 250, deploy 418 of 418 and 245 of 245 (node), docs 24 of 24 and
+`npm run check` (site.json current), `tsc` clean in each; after merging `origin/main` (`3baaeee`, PR
+#32), deploy 418 of 418 and 246 of 246 (node), `tsc` clean, docs 24 of 24 and `npm run check`.
+
+### Round 3 (head `343f1f5`, diff `4e8abf2..343f1f5`)
+
+I read the dispositions in `design/REVIEW.md`, D99 point 6 and point 7, and the source diff of `contracts/oauth.ts`, `control/src/{cimd,ratelimit,ops-oauth,oauth-http}.ts`, `mcp/src/tools/write.ts` and `deploy/gateway/src/index.ts`. I set aside the docs merge, except where it touches auth. `site.json` claims no `/oauth` or `/.well-known/oauth-*` path, and the site answers only when `routeOf` is null. `MCP_OAUTH_PATHS` still holds the bare `/.well-known/oauth-protected-resource`.
+
+How I ran it:
+- A fresh `git archive 343f1f5` copy under `round3/tree`, with node_modules symlinked from the worktree.
+- Each run had its own module cache, at most 2 workers and the machine lock, with the Cloudflare variables unset.
+- Unmutated baselines: control 188 of 188 (`cimd`, `loopback`, `alias`, `oauth`, `moved`), mcp 75 of 75 (`oauth`, `annotations`, `write`, `clients`, `protocol`).
+- Probes are in `round3/logs/probe3.log`, and their description is in `round3/probe3.test.ts`.
+- Mutants are in `round3/results.tsv` and `round3/logs/`.
+
+#### Verdict, round 3
+
+**Merge after fixes.** B2 to B6 are fixed and hold.
+
+B1 is fixed for IPv4, but not for IPv6 (C1, medium). The per-network share is counted per /64. One /48, or any delegation of 10 or more /64s (a /60 is enough), may send 10 × 120 = 1,200 requests a minute, which is exactly the per-URL total. So one home or VPS IPv6 prefix still blocks VS Code's `no-store` document at a location.
+
+The fix is small: count the share per /48 for IPv6, and add an HTTP-level test. Two tests are missing:
+- nothing checks that the authorization page passes the network at all (P3 and P4 survive);
+- the B3 ordering is untested on its main path, a fresh cache hit (P14 survives).
+
+#### The round-2 findings
+
+- **B1. Partly fixed: see C1.** The details:
+  - `firstRefusal` checks `d:u:<hash>:<network>` (120) before `d:U:<hash>` (1,200). A request refused by its network's share therefore does not spend the total, which is right.
+  - Workers egress maps to one network, `workers`. It is not counted by source, but it can spend only its own 120 of the total. Probe P2: 5 allowed, then 503, and a victim on another network was still served afterwards. Workers egress is no lever on the total.
+  - A missing header maps to `none` and an unparseable one to `unparsed`. Neither happens behind Cloudflare.
+  - The IPv6 text is normalised: `2001:0DB8:…` and `2001:db8:…` give the same /64. `::ffff:a.b.c.d` maps to the IPv4 address.
+- **B2. Fixed.**
+  - A URL held in its stale window bypasses the failing-host gate and is fetched under its own budget (P5 and P6 killed).
+  - The stale copy is served only on its own URL's transient failure or budget refusal (P7 killed).
+  - `staleMaxSeconds` is 3 h.
+  - The notice appears on the page. Probe P3 printed "This is the copy viz read at 03:55 UTC. viz could not read the address again just now." (P16 killed.)
+  - The residual: the budget refusal can be forced (C1), so a withdrawn document's copy can still be served for up to 3 h past its freshness at that location, with the notice. Accepted as documented.
+- **B3. Fixed; the test misses the main path (C2).** `fetched` is inside the HMAC payload, so it cannot be forged without `OAUTH_CLIENT_KEY`. `verifyDocument` requires it to be a safe integer no later than `iat` (P8 and P9 killed).
+  - A replayed snapshot keeps its own `fetched`. It is therefore never "newer" than a later bind, and it is checked against the stored URIs (P10 killed).
+  - A tie within the same second counts as newer. Two different contents fetched in the same second in two isolates are negligible.
+  - A stale copy reports its original fetch time (P15 killed).
+- **B4. Fixed, and it reopens A4 by design, only at the margin.** The LRU fallback runs only when no client with no live grant qualifies under the preference rules (P17 and P18 killed).
+  - A DCR client that keeps its id and is evicted then gets the 422 "registered more than 24 hours ago… remove viz from the application and add it again".
+  - This requires 50 clients without a live grant, every one of which a tenant admin approved. An outsider cannot cause evictions, since every new client needs an admin approval.
+  - A client with a live grant, or with an unexchanged code, whose grant is live, is never evicted.
+  - The 409's text ("each with a live grant") is now true. The trade-off is acceptable.
+- **B5. Fixed.** N3, N5 and N20 are killed by the new tests.
+- **B6. Fixed.** The writers' schema has no `cursor`, and `additionalProperties: false` is enforced by `mcp/src/args.ts`.
+  - P19 (the schema restored) is killed by "the writers do not advertise cursor".
+  - P20 (the schema restored and the runtime check off) is killed.
+  - M14 is equivalent, as the author says.
+  - The new `publishedOn` comes from `req.client_id`, which the page verified, never from the document.
+
+#### New findings
+
+##### C1. Medium: B1 is not fixed for IPv6. One /48 (in fact any 10 /64s) spends the whole per-URL total
+
+`control/src/ratelimit.ts:318-320` (`d:u:${u}:${network}` with `network = sourceNetwork(...)`, which is a /64) and `control/src/oauth-http.ts:292`.
+
+**The attack.** The per-network share is 120 a minute per /64. The total is 1,200 a minute per URL and location. The source limits on `/oauth/authorize` let one /48 send 120 per /64 and 1,200 per /48. So an attacker holding 10 /64s of one /48 sends 120 authorization requests a minute from each, for VS Code's `client_id`, at the victim's location. That spends `d:U` for the minute. Everyone else at that location then gets the 503 "could not be read just now", for as long as the attacker keeps it up (20 requests a second).
+
+10 /64s is a /60 delegation, which home ISPs commonly hand out. Free tunnel brokers hand out /48s, and many VPS hosts do too. So the cost is "one IPv6 subscriber", not the ten independent networks the disposition assumes.
+
+**Reproduced.** Probe P1 sent requests through the real `/oauth/authorize`, using the test limits: 5 per /64 and `d:u`, 8 per /48 and `d:U`.
+- 2001:db8:77:1::/64 got 5 × 200, then 429.
+- 2001:db8:77:2::/64 got 3 × 200, then 429 (the /48 was spent).
+- A victim on 203.0.113.5 got 503.
+- A victim on another /48 got 503.
+
+**Fix.** For IPv6, count the URL's per-network share per /48:
+- either make `network` the /48 for v6 in `limitDocumentFetch`;
+- or add `d:u48:<hash>:<48>` on `OAUTH_RL_SOURCE` at 120 after the /64 key.
+
+One /48 then spends at most 120 of the 1,200, and blocking takes 10 distinct /48s or IPv4 addresses. Legitimate traffic from a carrier /48 is far below 120 authorizations of one client a minute at one location. Also add a test through `/oauth/authorize` with `CF-Connecting-IP` (see C2), and correct the "one network spends only its own share" wording in D99 point 6 and in `control/README.md` "Still possible", so they say what one /48 can do.
+
+##### C2. Low: tests with no teeth around B1 and B3
+
+1. **P3 and P4 survive.** The authorization page can pass a constant network (`'none'`), or none at all, and all 188 tests pass. B1's protection lives entirely in `sourceNetwork(req.headers.get('CF-Connecting-IP'))` at `oauth-http.ts:292`, and no test sends a `CF-Connecting-IP` to `/oauth/authorize` with the document limits bound. A refactor that drops it silently restores round 2's B1.
+   - Fix: an HTTP test. Two source addresses with the test limits: the first spends its share, and the second is still served (shaped like probe P1/P2).
+2. **P14 survives.** A *fresh* cache hit reporting `fetched: now` passes every test. That is the main path B3 was about: a copy cached for up to `cacheMaxSeconds` (1 h) in another isolate, signed now. The author's B3 test builds the snapshots by hand with `signDocument`, so the page's own cache path is covered only for stale copies (P13 and P15 are killed by "a stale copy is shown as one").
+   - Fix: an end-to-end test. Serve the document with `max-age=300`, authorize once (cached), change the document, approve that, then authorize again from the cache with a later clock. Assert that the second page's handle signs the first fetch time, and that approving it changes nothing.
+3. **P11 and P12 survive.** INSERT or UPDATE storing `iat` instead of `fetched`. They fail closed: `registered_at` comes out too late, so newer content fetched in between is refused until a fresher fetch. This is a liveness gap, not a safety one.
+   - The test's advancing steps all use `iat == fetched`. Use `iat > fetched` in one of them and assert `registered_at` is the fetch time.
+
+##### C3. Info
+
+- The dry-run and approve answer does not carry the stale notice, or when the content was read. The page does, and the answer could show it from the signed `fetched`. This is wording only, and the design review's C3 concern applies.
+- Pre-existing and already noted in round 1: requests from Workers egress are not counted by source. A Worker can therefore make viz fetch any number of *distinct* public https URLs. The bounds are the 5 KB and 5 s limits, 1,200 failures per target host per location, and 120 per URL. Probe P2 fetched 12 distinct hosts and got 12 × 200. The rate is 1:1 with the attacker's own requests, so there is no amplification, but viz's address is used. Documented in `control/README.md`.
+
+#### Mutants, round 3
+
+23 mutants, each applied to the copy, one at a time, with its own module cache. The copy was verified restored afterwards. **18 killed, 5 survived** (P3, P4, P11, P12, P14: C2).
+
+| Id | Mutant | Result, killing test |
+|---|---|---|
+| P1 | per-network URL key dropped | killed: "round 2, B1: one network spends only its own share" |
+| P2 | per-URL total removed | killed: same |
+| P3 | authorize passes the constant `'none'` | **survived** |
+| P4 | authzClient does not pass the network | **survived** |
+| P5 | held URL refused by the host gate | killed: "a failing host gets no fetch… (round 2, B2)" |
+| P6 | round-2 host gate (serves stale) restored | killed: same |
+| P7 | a budget refusal serves no stale copy | killed: "a held copy is served stale when its own URL's budget refuses" |
+| P8 | `fetched > iat` accepted | killed: snapshot round-trip test |
+| P9 | `fetched` not required | killed: same |
+| P10 | `newer` compares `iat` again | killed: "an older copy signed later does not roll a bound client back" |
+| P11 | INSERT stores `iat` | **survived** (fails closed) |
+| P12 | UPDATE stores `iat` | **survived** (fails closed) |
+| P13 | the page signs `fetched = now` | killed: "a stale copy is shown as one" |
+| P14 | a fresh cache hit reports `fetched = now` | **survived** (reopens B3 on its main path) |
+| P15 | a stale copy reports `fetched = now` | killed: 2 tests |
+| P16 | stale notice not shown | killed: "a stale copy is shown as one" |
+| P17 | LRU fallback removed | killed: both D101 tests |
+| P18 | preference removed (pure LRU) | killed: "D101: at the client bound…" |
+| N3 | rerun: a no-store success keeps the held copy | killed (B5 test) |
+| N5 | rerun: UPDATE does not advance `registered_at` | killed (B3 test) |
+| N20 | rerun: code exchange ignores the cutoff | killed (alias and moved tests) |
+| P19 | writers advertise `cursor` | killed: "the writers do not advertise cursor" |
+| P20 | P19 plus the runtime check off | killed: 2 write tests |
+
+#### Not checked
+
+- Nothing was measured on Cloudflare.
+- The real per-location behaviour of the Rate Limiting bindings was not observed; the attack in C1 is modelled from the configured limits.
+- The gateway and deploy suites were not rerun.
+- The docs merge was read only for auth paths.
+
+## Design review of the OAuth consent page (security review A7, 2026-12-10)
+
+An expert design review of the consent page's wording at `4e8abf2`, by a reviewer who did not write
+it and was given the images, the running view and the design system (AGENTS.md, "Design changes",
+step 5). Verdict: **reject (re-image and review again)**: four majors, no blocker, all wording (C1
+the published-on host buried in a URL, C2 the NOTE repeating the WARNING for loopback, C3 the dry-run
+answer carrying less than the page, C4 capital labels), and six lower findings. The review is copied
+whole below, headings demoted, and also kept at `design-system/reviews/mcp-consent-a7/review.md`; its
+renders stayed in the reviewer's scratch area. Every finding was fixed or recorded in the same revision
+as the security review's round 2; the dispositions, the reading-order and presence-test table, and the
+new before and after images (against both `091c543` and `origin/main`) are in
+`design-system/reviews/mcp-consent-a7/README.md`. In short: C1 to C6, C9 and C10 fixed (C3 by a
+contract change in its own commit, `9b9b140`); C7 (the 400 px label column) and C8 (no touch path)
+recorded as known risks, as the reviewer advised.
+
+The same reviewer reviewed the re-imaged change at `343f1f5`: **approve with changes**, no blocker,
+two majors (R2-1 the approval answer omits the stale-copy sentence; R2-2 the stale state is not
+imaged) and four lower findings; no third review needed for the two majors. Round 2 is copied whole
+at the end of this section, headings demoted. Dispositions (also in
+`design-system/reviews/mcp-consent-a7/README.md`, with the images):
+
+| Finding | Disposition |
+|---|---|
+| R2-1 (major) the answer omits the stale-copy sentence | **Fixed** as proposed. `contracts/oauth.ts` first, in its own commit (`a0e0494`): `ClientDocument.stale` (signed, since `fetched < iat` cannot tell a fresh cached copy from a stale one) and `OAuthApproveAnswer.publishedOn.readAt`. The answer's `warnings` carry the page's stale sentences right after the published-on sentence, with the age measured when the answer is made. The golden `id.oauth-client-document.v1.json` was regenerated with `stale` by an HMAC computed independently in Node. Test: "the dry run says what the page says" stages the stale state and checks the page's sentences, the answer's warning and `readAt` against the signed snapshot. Mutants C49 to C52 |
+| R2-2 (major) the stale state not imaged | **Fixed:** `design-system/reviews/mcp-consent-a7/compare-stale/`, both themes, 1500 and 400 px, round 2 against round 3, staged as the test stages it; measured at 400 px with a coarse pointer (0 px overflow, 13 px smallest text, no hit areas) |
+| R2-3 (minor) a clock time with no age | **Fixed** with the reviewer's words: "viz could not read the address again just now. This is the copy it read 3 h 40 min earlier, at 22:50 UTC." then "The description may have changed since." The same words in the answer (`staleCopySentences` in `control/src/cimd.ts`, used by both). Mutant C53 |
+| R2-4 (nit) a 140-character line | **Fixed:** "There is no sign-in page yet." on its own line; the page test checks that no line but addresses, the `curl` command and `request:` runs past 125 characters. Mutant C54 |
+| R2-5 (nit) the URL-rule page invites a retry that fails | **Fixed** for that page only: "Nothing was stored. Connecting again will fail the same way until the application's publisher fixes its address." Mutant C55 |
+| R2-6 (nit) a hyphenated host breaks at 400 px | **Not changed**, as the reviewer says: part of C7, which the HTML sign-in page will fix |
+
+### Design review: OAuth consent page wording (security review A7)
+
+Reviewer: independent; did not write the change; given no author reasoning.
+Branch `claude/cloudflare-observability-platform-ibaqya-mcpauth` (worktree `/home/user/viz-mcpauth`, read only), head `4e8abf2`,
+diffed against `origin/main`. Page: `control/src/oauth-http.ts`, `authorize()`, lines 324–353 (`text/plain`).
+Rubric: `design-system/project/review.md`; rules: `README.md` (Principles, Type, Words), `method.md`; `AGENTS.md` "Design changes".
+
+#### Verdict: reject (re-image and review again)
+
+The change is an improvement in substance. It removes a false claim ("that address is verified"), and it adds a line the
+OAuth client-metadata draft recommends. No finding is a blocker. But the rubric gives four findings the level major
+(C1, C2, C3, C4), and three or more majors is a reject. All four fixes are changes to text, about 20 lines in total.
+The wording I would use is below, rendered in both themes at 1500 and 400 px. If the fixes land as proposed, or as
+something equivalent, I expect to approve the re-imaged change.
+
+The 400 px problem that predates this change (the label column is lost) should **not** block this change. See C7.
+
+#### What I looked at
+
+- The author's eight compare images in `design-system/reviews/mcp-consent-a7/compare/`: both scenarios, both themes,
+  1500 and 400 px. I read each one. I also read the page texts in `text/before|after/` and the scenarios.
+- The diff of `control/src/oauth-http.ts` and the approval answer in `control/src/ops-oauth.ts` (lines 348–356),
+  which the page sends the approver to ("With "dryRun": true it shows exactly what would be granted").
+- My own renders, in the scratch area. `gen/gen.mjs` rebuilds the page text from the template. Its output for both of
+  the author's scenarios is **byte-identical** to the author's `text/after/*.txt` (checked with `diff`). I used it to
+  add two scenarios the author's images do not cover:
+  - `impostor-github-io`: the A7 attack itself. A document at `https://alice-tools.github.io/claude/client.json`
+    names itself "Claude Code" and uses a loopback redirect.
+  - `https-other-host`: the NOTE line for a non-loopback redirect to another host.
+
+  I rendered both, plus my proposed wording for all four scenarios, with `design-system/tools/shots.mjs scenario`
+  under the machine lock: light and dark, 1500 px, 400 px, and 400 px with a coarse pointer and `measure`. I composed
+  the results with `shots.mjs compare`. Output:
+  `/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/consent-review/compare/`
+  (left: branch head; right: proposed).
+
+#### Answers to the questions asked
+
+**Truth, plain words, order.** The new text is true in substance, and the removed "that address is verified" was
+misleading. Three problems remain:
+
+- the one verified fact, the host, is not set out where the eye lands (C1);
+- "shows only who published it" still claims more than viz knows (C5);
+- the normal Claude Code page now stacks two capitalised alarms that say nearly the same thing (C2).
+
+The decision rule ("Approve only a connection you started yourself") is the most useful sentence on the page. It
+sits seventh in the indented block under "Returns to", where it reads as a remark about the redirect (C6).
+
+**Prominence versus alarm.** For loopback the NOTE adds nothing the WARNING does not already say, and every Claude Code
+connection gets it. That is noise on the normal path. It teaches people to skip the block, which defeats the one case
+where the line matters: an https redirect to a different host. See C2.
+
+**Hierarchy, type, spacing, themes, contrast.** The page is `text/plain`: one monospace face at 13 px, and Chromium's
+own light and dark plain-text styles. No token can apply, so `check.mjs` passing proves nothing either way. Contrast
+holds in both themes: black on white, and light grey on near-black, judged by eye and far above 4.5:1. Hierarchy can
+only come from line order, labels, blank lines and indentation. C1, C2 and C6 are about those.
+
+**44 px hit areas.** There are no approve or deny controls. Approval is a `curl` command run by an admin, and refusal is
+"close this page". `shots.mjs measure` with a coarse pointer at 400 px reports 0 hit areas, 0 under 44 px, 0 links in
+sentences, and 0 px sideways overflow, in both themes and in every scenario. So the Touch row passes vacuously. Nobody
+can approve from a phone at all. That predates the change and is the "no sign-in page yet" gap (C8).
+
+**400 px.** See C7. Its severity is major for the page, but it predates this change and the change does not make it
+worse in kind, so it should not block. This change does add one avoidable defect at 400 px: a line break hard-coded
+in the middle of a sentence. That defect is fixed as part of C5.
+
+#### Findings
+
+##### C1. Major. Hierarchy (and Consistency within one screen)
+
+- **Images:** author `compare/consent-claude-code-loopback-1500-light.png` and `-400-light.png`; reviewer
+  `compare/impostor-github-io-1500-light.png` and `-400-light.png`.
+- **Problem:** the only thing about the application that viz checked is the host that serves its description. On the
+  page that host appears only inside a full URL (`Published at: https://alice-tools.github.io/claude/client.json`).
+  Even there it shows up only after the unverified name, which is the first value the eye reaches ("Claude Code").
+  The "Returns to" row already uses the right pattern: host first, then the full URI under it. "Published at" does
+  not follow it.
+- **Why it matters:** in the A7 attack, the page shows "Claude Code" in the value column. The tell, `alice-tools.github.io`
+  instead of `claude.ai`, sits in the middle of a URL. At 400 px the URL also breaks across lines
+  (`https://claude.ai/oauth/claude-` / `code-client-metadata`).
+- **Fix:** label the row with the host, and give the URL its own line under it, as "Returns to" does:
+  `Published on: claude.ai` followed by `https://claude.ai/oauth/claude-code-client-metadata`. Use "on" rather than
+  "by" (C5).
+
+##### C2. Major. Purpose (a single element whose answer another element already gives)
+
+- **Images:** author `compare/consent-claude-code-loopback-1500-light.png` and `-dark.png`, and `-400-light.png` and
+  `-400-dark.png`, all after.
+- **Problem:** for a loopback redirect, the new line
+  `NOTE: the code goes to localhost, not to claude.ai, which published the description.` sits directly above
+  `WARNING: a program on the computer that opens the approval link. Any program listening there can receive the code.`
+  Both say that the code goes to a local program. The NOTE adds only "not claude.ai", which is true of every loopback
+  client and always will be. The normal Claude Code page now carries:
+  - two capitalised labels;
+  - seven indented caveat lines under "Returns to" (four before);
+  - at 400 px, ten wrapped lines between the redirect URI and "Asks for".
+
+  The WARNING also predates this change and is a sentence fragment, with no verb. The change builds on it.
+- **Fix:**
+  - For a loopback redirect, drop the NOTE. Replace both lines with one plain statement in two sentences:
+    `That is a program on the computer that opens the "redirect" link (below), not claude.ai.`
+    `Any program listening on that port can receive the approval code.`
+    The approval answer in `ops-oauth.ts` already uses nearly these words ("The code goes to a program on the computer
+    that opens the link"). Use the same words on both.
+  - Keep the different-host line for https redirects only, without a label:
+    `The approval code goes to login.acme-cloud.example, not to acme-tools.example, which published the description.`
+  - Update the test strings in `control/test/cimd.test.ts:532,535` and `oauth.test.ts:101`, and mutant C36, to match.
+
+##### C3. Major. Text form (the structured form carries less than the visual form)
+
+- **Images:** author `compare/*-after*`: the page's line `With "dryRun": true it shows exactly what would be granted`.
+  The approval answer is JSON and has no image.
+- **Problem:** the page tells the approver that the dry run is the consent preview, and the approver may not be the
+  person who saw this page. The page says "a person with an admin key ... sends". The answer's `warnings`
+  (`control/src/ops-oauth.ts:349–353`) carry the unverified name, the redirect host and the loopback warning. They do
+  **not** carry where the description was published, or the different-host sentence. So the person who actually
+  approves, reading only the curl answer, never sees the one verified fact, or the case A7 says to call out. The page
+  and its structured form disagree on what a person is told before granting access.
+- **Fix:** add `publishedOn: { host, uri }` to the answer when the client is identified by a document. Push the same
+  two sentences as the page:
+  - `The description was read at <uri>. That shows only where it is published: anyone who can put files on <host> could have written it.`
+  - the different-host sentence from C2 when the hosts differ.
+
+  The snapshot (`registration`, `d.cid`) already holds the URL. This is a contract-visible change to the approve
+  response (`contracts/`, then `control/`, per AGENTS.md).
+
+##### C4. Major (by the rubric's level for the Type row). Type: "No capitals"
+
+- **Images:** author `compare/consent-claude-code-loopback-*-after` (the `NOTE:` line); reviewer
+  `compare/https-other-host-1500-light.png`.
+- **Problem:** the change adds a capitalised `NOTE:` label. `README.md` says: "Do not set text in capitals anywhere".
+  The existing `WARNING:` broke the same rule before this change. In `text/plain`, capitals are the only emphasis there
+  is. But a label in capitals on every normal connection is exactly the alarm the brief asks about.
+- **Fix:** the C2 fix removes both labels. No separate work is needed. I list this separately because the rubric gives
+  each failure one row. If the author keeps a label for the https different-host case, write it in sentence case at
+  the start of the sentence ("The approval code goes to …"), with no prefix word.
+
+##### C5. Minor. Words: true and plain (Principle 5, "every answer is true")
+
+- **Images:** author `compare/consent-chatgpt-same-host-1500-light.png` and `-400-light.png`, after; reviewer
+  `compare/impostor-github-io-400-light.png`.
+- **Problems:**
+  1. "That shows only who published it" claims more than viz knows. It shows only *where* the description is published.
+     On a shared host, `raw.githubusercontent.com` or a `*.pages.dev` project for example, the host names a platform,
+     not a publisher. The next clause then says anyone at that host could have written it. Read together, the two
+     halves sound contradictory ("shows who published it" / "anyone could have written it").
+  2. "the code" is never defined, and the page's own words for links multiply: "the approval link", "the application's
+     link", "a link to this page", the answer's "redirect". Use "approval code" throughout, and name the link once, as
+     the answer's "redirect" link.
+  3. The parenthetical is hard-wrapped in the middle of a sentence. At 400 px this leaves "it:" alone on a line, and
+     the continuation, "anyone who can publish files at claude.ai …", starts at the indent, where it looks like a new
+     item. The same is true of the older WARNING ("listening" / "there can receive the code").
+  4. "the application's own description of itself; viz has not verified it" appears next to "viz read the application's
+     description there". The word "description" means two things a line apart. Say "The name the application gives
+     itself. viz has not checked it."
+- **Fix:** use the wording below. Break source lines only **between** sentences, never inside one. Then the 400 px wrap
+  falls at word boundaries, and the 1500 px layout keeps its column. In the proposed texts the longest lines run to
+  125 characters: the two footer lines, and the different-host sentence with two long hosts. The branch head's longest
+  is 112, and 122 in the different-host case. All of these fit on one line at 1500 px; I checked
+  `compare/*-1500-*`. My first attempt, one sentence per line, wrapped to the left margin at 1500 px with a long host,
+  so splitting at sentence boundaries is the right rule. The footer lines can be split at their full stops if 125 is
+  thought too long.
+
+##### C6. Minor. Hierarchy: the decision rule is buried (predates; made worse)
+
+- **Images:** author `compare/consent-claude-code-loopback-1500-light.png` and `-400-light.png`.
+- **Problem:** "Approve only a connection you started yourself, in the application you mean to connect" is the one
+  instruction that defeats a forwarded link. It is the last indented line under "Returns to", where it reads as a remark
+  about the redirect. This change moves it further down: seventh line of the block on the Claude Code page.
+- **Fix:** put it right under the title as its own two-sentence paragraph (see the wording below). The reading order is
+  then: what to check, then who is asking (name, verified host), then where the approval code goes, then what is asked.
+  The author gave no reading order or presence-test table, which `review.md` asks for. Please add both on re-imaging.
+
+##### C7. Minor for this change (major for the page, predates, does not block). Detail / Narrow
+
+- **Images:** author `compare/consent-*-400-light.png` and `-400-dark.png`, before and after alike; reviewer
+  `compare/*-400-coarse-*.png`.
+- **Problem:** at 400 px Chromium wraps plain text to the left margin. The label column disappears, indented values
+  start mid-line, and the curl URL breaks inside a word (`…/oauth/appro` / `ve'`). By the rubric's own tests, the
+  Narrow and zoom row passes: 0 px sideways overflow; smallest text 13 px, above `micro` (11 px); no columns hidden
+  behind a scroll; measured in every scenario. So it is a Detail failure, which the rubric rates minor. My own judgment
+  is that it is a major usability problem *for the page*: the page asks for a security decision, and phone browsers are
+  where ChatGPT connections are often started. But it is not caused by this change, the change does not make it worse
+  in kind, and the fix is a different design: an HTML page built from the design system's key-value list, which the
+  plain-text page cannot do. It should not block A7.
+- **Fix now:** break lines only between sentences (C5.3). That removes the one regression this change adds (the
+  orphaned "it:").
+- **Follow-up:** record it as a known risk in `control/README.md`, and track an HTML consent page, which would also
+  answer C8. Also untested, by me and by the author: Chrome on a real phone, where a `text/plain` document has no
+  viewport meta and may be laid out at desktop width and scaled down rather than wrapped at 400 px.
+
+##### C8. Minor (predates; information). Touch / main path
+
+- **Images:** author `compare/*-400-*` and reviewer `compare/*-400-coarse-*`: measure reports 0 hit areas.
+- **Problem:** there are no approve or deny controls, so the 44 px question does not arise. But the approval path cannot
+  be followed on a touch device at all: it needs `curl` and an admin key. Refusal is "close this page", which is
+  honest. This is the "no sign-in page yet" gap, not this change.
+- **Fix:** none for A7. When a sign-in page replaces the curl step, its approve and deny buttons get `control-touch`
+  hit areas, and "Approve" is the one blue button.
+
+##### C9. Minor. States: pages added on the branch are not imaged
+
+- **Images:** none exist. That is the finding.
+- **Problem:** compared with `origin/main`, the branch adds new person-facing pages and lines, and none of them is imaged:
+  - the 503 page "the application's description could not be read just now. … connect again in a minute";
+  - the 400 pages "… identified by <url>, but that address does not serve a usable client metadata document" and
+    "… cannot accept applications identified by a URL";
+  - the URL-rule messages from `clientIdUrlProblem`;
+  - the "Approve within 60 minutes" line.
+
+  The A7 images use `091c543` as "before", so they show only the A7 delta, not the branch's delta against `main`.
+  Read as text, the wording of these pages is good: what happened, that nothing was stored, what to do. The rubric's
+  States row makes a missing error state a blocker for a change that touches it. A7 does not touch these pages, so for
+  this review I rate it minor.
+- **Fix:** before the branch merges, image the error pages (both themes, 1500 and 400 px) under the same review
+  folder, or record why plain-text error pages are exempt.
+
+##### C10. Nit. System
+
+- **Problem:** the design system has no rule for `text/plain` pages, so `check.mjs` "773 of 773, 0 literals" is vacuous
+  for this file. I could not rerun it: in the worktree, `tools/lib/lint.mjs` fails with `MODULE_NOT_FOUND`, because
+  `node_modules` is not installed. I did not install it, since the worktree is read only for this review.
+- **Fix:** add a short "Plain-text pages" note to `README.md`, Words:
+  - labels in sentence case, followed by a colon;
+  - line breaks only between sentences;
+  - a host before its URL;
+  - no capitalised prefixes;
+  - the decision rule first.
+
+  Or decide that person-facing pages are always HTML.
+
+#### Wording I would use
+
+The page, client identified by a URL. `<host>` is the client id's hostname. Values are aligned at column 15, as now.
+
+```
+viz: an application asks to act on your tenant
+
+Approve only a connection you started yourself, in the application you mean to connect.
+Anyone can make a link to this page and send it to you.
+
+Application:  Claude Code
+              The name the application gives itself. viz has not checked it.
+Published on: claude.ai
+              https://claude.ai/oauth/claude-code-client-metadata
+              viz read the application's description there. That shows only where it is published.
+              Anyone who can put files on claude.ai could have written it.
+Returns to:   localhost:53123
+              http://localhost:53123/callback
+              That is a program on the computer that opens the "redirect" link (below), not claude.ai.
+              Any program listening on that port can receive the approval code.
+Asks for:
+              read             query and search your telemetry (metrics)
+              ...
+```
+
+- **https redirect to a different host**, in place of the two loopback lines:
+  `The approval code goes to login.acme-cloud.example, not to acme-tools.example, which published the description.`
+- **Same host (ChatGPT):** no line under the redirect URI.
+- **A registered client** (no document): no "Published on" row, and the loopback line without ", not <host>".
+- **Footer**, with colons used as sentence joins replaced by full stops (`README.md` Words):
+  ```
+  Approve within 60 minutes. After that, start the connection again in the application, so that viz reads its description anew.
+  The answer's "redirect" is a link for this browser. Open it within 10 minutes to hand the application its approval code.
+  To refuse, close this page. Nothing has been stored.
+  ```
+- **Approval answer** (C3), when the client is identified by a document: `publishedOn: { host, uri }`, and
+  `warnings` gains
+  `The description was read at <uri>. That shows only where it is published: anyone who can put files on <host> could have written it.`
+  and, when the hosts differ and the redirect is not loopback, the same different-host sentence as the page.
+
+The rendered proposal is in
+`/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/consent-review/compare/`:
+
+- `claude-code-loopback-*.png`
+- `chatgpt-same-host-*.png`
+- `impostor-github-io-*.png`
+- `https-other-host-*.png`
+
+Each set has light and dark at 1500 px, 400 px, and 400 px with a coarse pointer. The texts are in `text/`.
+
+#### What I did not do
+
+- I did not run the control test suites or change any test. The brief is the design.
+- I did not rerun `check.mjs` (C10).
+- I did not test on a real phone browser (C7).
+- I judged contrast by eye, not by sampling pixels. Both are Chromium's own plain-text styles and well above the floor.
+- I did not measure speed. Nothing on this page is interactive, and the change adds lines of static text.
+- No server was started. Playwright ran only inside `shots.mjs`, which exited.
+
+### Round 2
+
+I reviewed head `343f1f5` against `4e8abf2`: `control/src/oauth-http.ts`, `contracts/oauth.ts` (`OAuthApproveAnswer`,
+`ClientDocument.fetched`, `staleMaxSeconds`), `control/src/ops-oauth.ts` (the approval answer), `control/src/cimd.ts`
+(the stale copy), the new design-system rule, the known risks in `control/README.md`, and every image in
+`design-system/reviews/mcp-consent-a7/`. That is `compare/` (8 scenarios), `compare-main/` (2) and the measurements file.
+I read at least one width and theme of every scenario, and both themes of the loopback, impostor, https-other-host
+and error pages. I read the author's README dispositions but did not take them as fact.
+
+**How I verified the images match the code.** I transcribed the new page template into
+`round2/gen2.mjs`. Its output is **byte-identical** to the author's `text/after/` for all five consent scenarios
+(`claude-code-loopback`, `chatgpt-same-host`, `impostor-github-io`, `https-other-host`, `registered-loopback`), so the
+author's texts and images are what the code prints. The images match those texts.
+
+**The stale state, which the author did not image.** I rendered it from the same transcription: a copy read at
+22:50 UTC, shown 3 h 40 min later, across midnight UTC. That age is possible: a copy can be fresh for up to
+`cacheMaxSeconds` (1 h) and stale for up to `staleMaxSeconds` (3 h). I rendered it in both themes at 1500 px, 400 px,
+and 400 px with a coarse pointer:
+`/tmp/claude-0/-home-user-viz/3c79101e-93fd-5a8e-90a7-fca4d8b40aab/scratchpad/consent-review/round2/shots/stale-*/`.
+The coarse-pointer measurement found 0 px sideways overflow, 13 px smallest text, and 0 hit areas.
+
+**Not done.** I did not run `check.mjs` or the control tests. The worktree has no `node_modules`, and I did not install
+anything into a read-only tree. I checked by reading that the tests the author cites exist:
+- `cimd.test.ts:599`, "the dry run says what the page says";
+- `cimd.test.ts:617`, "a stale copy is shown as one".
+
+#### Verdict: approve with changes
+
+There are no blockers. Two majors remain, and both are small:
+- R2-1: the approval answer omits the stale-copy sentence.
+- R2-2: the stale state is not imaged.
+
+The change may merge once the author agrees to and makes those two fixes. No third review is needed for them.
+
+Every round 1 finding is fixed as proposed, or recorded where I asked for it to be recorded. The impostor page now
+reads correctly at a glance: `Published on: alice-tools.github.io` sits directly under "Claude Code". The normal
+Claude Code page carries two plain sentences where it used to carry two capitalised alarms.
+
+#### Round 1 findings, checked
+
+| Finding | Status at `343f1f5` | Evidence |
+|---|---|---|
+| C1 (major) host buried in the URL | **Fixed.** `Published on: <host>`, URL on the line under it, as `Returns to:` does. At 400 px the host line stays whole even where the URL breaks | `compare/impostor-github-io-1500-dark.png`, `compare/https-other-host-400-light.png` |
+| C2 (major) NOTE repeats WARNING for loopback | **Fixed.** One two-sentence statement for loopback (", not <host>" only when there is a document). The different-host sentence appears for https only | `compare/claude-code-loopback-*`, `compare/registered-loopback-1500-light.png`, `compare/https-other-host-*` |
+| C3 (major) dry run carries less than the page | **Fixed for the normal states.** `OAuthApproveAnswer.publishedOn` is in `contracts/` (own commit `9b9b140`), and `warnings` carry the page's sentences in the page's order. **Not** for the stale state: see R2-1 | `ops-oauth.ts:351-366`, `cimd.test.ts:599` |
+| C4 (major) capitals | **Fixed.** No `NOTE:` and no `WARNING:` remain on any page | all `compare/*` after |
+| C5 (minor) words | **Fixed.** "That shows only where it is published", "The name the application gives itself", "approval code" throughout, lines broken only between sentences | `compare/chatgpt-same-host-400-light.png` |
+| C6 (minor) decision rule buried | **Fixed.** It is under the title. A reading order and a presence-test table are in the folder README, and they agree with the images | `compare/*` after |
+| C7 (minor here; major for the page) 400 px label column | **Recorded** as a known risk: `control/README.md` lines 2565–2573, plus the new Words rule. It names the fix (an HTML sign-in page) and says it was not tried on a real phone | — |
+| C8 (minor) no touch path | **Recorded** in the same known-risk entry ("there is no touch path to approve") | — |
+| C9 (minor) error pages not imaged | **Fixed.** Three error pages are imaged before and after, and `compare-main/` shows the branch against `main`. The one exception, "cannot accept applications identified by a URL", is stated with a reason. I accept it: it can only appear on a deployment without `OAUTH_CLIENT_KEY`, and its text is one sentence | `compare/error-*`, `compare-main/*` |
+| C10 (nit) no plain-text rule | **Fixed.** `project/README.md`, Words, "Plain-text pages". The `check.mjs` pass is the author's claim; I did not re-run it | — |
+
+#### Remaining findings
+
+##### R2-1. Major. Text form (the answer carries less than the page in the stale state)
+
+- **Images:** `round2/shots/stale-claude-code-loopback/*` shows the line on the page. The answer is JSON and has no image.
+- **Problem:** in the stale state the page says "This is the copy viz read at HH:MM UTC. viz could not read the
+  address again just now." The approval answer's `warnings` (`ops-oauth.ts:351-366`) say nothing of it. That is so
+  even though:
+  - the snapshot the answer is built from signs `fetched` (`ClientDocument.fetched`);
+  - the contract's own comment says `warnings` holds "the page's included".
+
+  The approver, who may not have seen the page, would approve a copy up to about 4 hours old without being told. That
+  is the gap C3 was about.
+- **Fix:**
+  1. Sign `stale: true` in the snapshot, or the copy's freshness deadline. `fetched < iat` alone does not separate a
+     fresh cached copy from a stale one.
+  2. When the copy is stale, push the page's stale sentence (with the change in R2-3) into `warnings`.
+  3. Optionally add `publishedOn.readAt` (ISO time).
+  4. Extend the "dry run says what the page says" test with the stale case.
+
+##### R2-2. Major. States (a degraded state that is designed but not imaged)
+
+- **Images:** none from the author; mine are in `round2/shots/stale-*`.
+- **Problem:** the folder README says the stale line "needs a document fetch that fails after a held copy goes
+  stale, which the capture scenarios do not stage". But `cimd.test.ts:617-628` stages exactly that: `max-age=1`, a
+  1.2 s wait, then a 503. The author's scratch test, which already calls `authorize` with a stubbed `fetch`, can do the
+  same.
+- **Rendered by me:** the line reads correctly. It sits under the "Published on" block, at the indent, on one line at
+  1500 px. At 400 px it wraps to three lines, like its neighbours, with no sideways overflow.
+- **Fix:** add a `stale-claude-code-loopback` scenario to `compare/`: both themes, 1500 and 400 px, against `091c543`
+  (which has no such line) or shown after-only.
+
+##### R2-3. Minor. Words (the stale line: a clock time with no age, and no consequence)
+
+- **Images:** `round2/shots/stale-claude-code-loopback/*-1500-dark.png` and `stale-https-other-host/*-400-light.png`.
+- **Problems:**
+  - "22:50 UTC" asks the reader to know the current UTC time to tell how old the copy is. A copy can be about 4 h old,
+    so the time may be from the previous UTC day, with no date shown. Under a day, `README.md` Words states ages as
+    durations ("3 h 40 min"). The page is generated per request (`no-store`), so an age measured against the page's
+    own time stays true while the page sits open.
+  - The line does not say why the age matters.
+- **Proposed text** (two sentences per line, broken only between sentences, at most 120 characters with the indent):
+  ```
+                viz could not read the address again just now. This is the copy it read 3 h 40 min earlier, at 22:50 UTC.
+                The description may have changed since.
+  ```
+  Use the same sentences in the answer (R2-1).
+
+##### R2-4. Nit. System (the page breaks its own new rule)
+
+- **Images:** `compare/claude-code-loopback-1500-light.png` (the joined "There is no sign-in page yet …" line).
+- **Problem:** the new Words rule says "A line may run to about 125 characters". The joined line is 140. It fits at
+  1500 px, so nothing is visibly wrong.
+- **Fix:** break it at its sentence boundary, after "There is no sign-in page yet.", or state the rule's number as
+  what fits at 1500 px.
+
+##### R2-5. Nit. Words (error pages; predates, unchanged by this change)
+
+- **Images:** `compare/error-url-rule-*`, `compare/error-not-usable-*`.
+- **Problem:** both pages end "Go back to the application and connect again". For a client id that breaks a URL
+  rule, connecting again fails the same way.
+- **Fix** for the permanent case: "Nothing was stored. Connecting again will fail the same way until the application's
+  publisher fixes its address." Not blocking.
+
+##### R2-6. Nit. Narrow (part of C7)
+
+- **Images:** `compare/https-other-host-400-light.png`.
+- **Problem:** at 400 px a hyphenated host breaks at its hyphen inside sentences ("acme-" / "tools.io"). The
+  "Published on" and "Returns to" host lines stay whole, so the fact a person checks is intact.
+- **Fix:** none here; this is covered by the HTML page that C7 records.
