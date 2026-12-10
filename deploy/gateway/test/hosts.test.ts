@@ -1,9 +1,10 @@
 // D75: viz.bitcru.sh is canonical; vis.bitcru.sh is kept for a transition. On vis the data paths
-// are served as before, with Deprecation and Link headers; everything else is a 308 to viz.
+// are served as before, with Deprecation and Link headers, and so are /mcp and its protected
+// resource metadata (D102, amending D75); everything else is a 308 to viz.
 // gateway/wrangler.test.jsonc sets PUBLIC_URL and VIZ_HOST_ALIASES as configure.mjs does in production.
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
-import { type Env, handle, hostAliases, isDataPath, routeOf } from '../src/index'
+import { type Env, handle, hostAliases, isAliasMcpPath, isDataPath, routeOf } from '../src/index'
 
 const VIZ = 'https://viz.bitcru.sh'
 const VIS = 'https://vis.bitcru.sh'
@@ -49,18 +50,19 @@ const DATA: [string, string][] = [
   ['/loki/api/v1/series', 'query'],
   ['/api/v1/rules', 'ruler'],
   ['/api/v1/alerts', 'ruler'],
+  // D102: an MCP client given https://vis.bitcru.sh/mcp needs that URL's own metadata (RFC 9728 §3.3).
+  ['/mcp', 'mcp'],
+  ['/.well-known/oauth-protected-resource/mcp', 'mcp'],
+  ['/.well-known/oauth-protected-resource', 'mcp'],
 ]
 
 /** Everything else: redirected on vis, the paths with no route included. */
 const MOVED: string[] = [
   '/.well-known/oauth-authorization-server',
-  '/.well-known/oauth-protected-resource',
-  '/.well-known/oauth-protected-resource/mcp',
   '/oauth/register',
   '/oauth/authorize',
   '/oauth/token',
   '/oauth/revoke',
-  '/mcp',
   '/api/v1/agent',
   '/api/v1/agent/tools/validate_query',
   '/api/v1/control',
@@ -139,7 +141,7 @@ describe('vis.bitcru.sh (an alias): everything else is a 308 to the same path an
   })
 
   it('a client that follows the 308 reaches the same backend on viz with the same method, body and query', async () => {
-    for (const [method, path, backend] of [['POST', '/mcp', 'mcp'], ['PUT', '/api/v1/control/dashboards/d1', 'control'], ['DELETE', '/api/v1/monitors/mon_0123456789abcdef', 'ruler'], ['POST', '/oauth/token', 'control']] as const) {
+    for (const [method, path, backend] of [['POST', '/api/v1/agent/tools/validate_query', 'mcp'], ['PUT', '/api/v1/control/dashboards/d1', 'control'], ['DELETE', '/api/v1/monitors/mon_0123456789abcdef', 'ruler'], ['POST', '/oauth/token', 'control']] as const) {
       const res = await exports.default.fetch(new Request(`${VIS}${path}?q=1&r=%2F`, { method, body: method === 'DELETE' ? undefined : 'seven b', redirect: 'follow' }))
       expect(res.status, path).toBe(200)
       const seen = (await res.json()) as Echo
@@ -148,9 +150,9 @@ describe('vis.bitcru.sh (an alias): everything else is a 308 to the same path an
   })
 
   it('a path with no query redirects without one, and an empty query (?) is kept as sent', async () => {
-    expect((await at(VIS, '/mcp', { method: 'POST' })).headers.get('Location')).toBe(`${VIZ}/mcp`)
+    expect((await at(VIS, '/api/v1/agent', { method: 'POST' })).headers.get('Location')).toBe(`${VIZ}/api/v1/agent`)
     // URL.search is '' for a bare '?': nothing to keep.
-    expect((await at(VIS, '/mcp?', { method: 'POST' })).headers.get('Location')).toBe(`${VIZ}/mcp`)
+    expect((await at(VIS, '/api/v1/agent?', { method: 'POST' })).headers.get('Location')).toBe(`${VIZ}/api/v1/agent`)
     expect((await at(VIS, '/api/v1/control/keys?x=%20y')).headers.get('Location')).toBe(`${VIZ}/api/v1/control/keys?x=%20y`)
   })
 })
@@ -206,7 +208,8 @@ describe('other hosts and configuration', () => {
     expect(hostAliases('')).toEqual([])
     expect(hostAliases('[{"host":"vis.bitcru.sh","deprecated":1795824000}]')).toEqual([{ host: 'vis.bitcru.sh', deprecated: 1795824000 }])
     expect(hostAliases('[{"host":"vis.bitcru.sh","deprecated":1.5}]')).toBeNull()
-    for (const [p] of DATA) expect(isDataPath(p), p).toBe(true)
-    for (const p of MOVED) expect(isDataPath(p), p).toBe(false)
+    for (const [p, backend] of DATA) expect(backend === 'mcp' ? isAliasMcpPath(p) && !isDataPath(p) : isDataPath(p) && !isAliasMcpPath(p), p).toBe(true)
+    for (const p of MOVED) expect(isDataPath(p) || isAliasMcpPath(p), p).toBe(false)
+    for (const p of ['/mcp/', '/mcp/x', '/MCP', '/.well-known/oauth-protected-resource/mcp/x', '/api/v1/agent']) expect(isAliasMcpPath(p), p).toBe(false)
   })
 })

@@ -385,6 +385,17 @@ export function isDataPath(path: string): boolean {
   return r === 'ingest' || r === 'query' || RULER_PATHS.has(path)
 }
 
+/**
+ * The MCP endpoint and its protected resource metadata, also served on an alias host (D102, which
+ * amends D75): an MCP client given https://<alias>/mcp checks that the metadata's resource is that
+ * URL (RFC 9728 §3.3), so a 308 to the canonical host ends its discovery. viz-mcp names the alias's
+ * own resource there, with the canonical issuer as its authorization server, and control issues
+ * tokens for it. The authorization server's endpoints themselves stay on the canonical host.
+ */
+export function isAliasMcpPath(path: string): boolean {
+  return path === MCP_PATH || MCP_OAUTH_PATHS.has(path)
+}
+
 /** The canonical origin (scheme://host) from PUBLIC_URL, or null when it is not a usable origin. */
 function canonicalOrigin(env: Env): string | null {
   try {
@@ -395,9 +406,9 @@ function canonicalOrigin(env: Env): string | null {
   }
 }
 
-/** An alias host's answer: the data path served with its deprecation headers, everything else a 308 to the canonical host. */
+/** An alias host's answer: the data paths and MCP's (D102) served with deprecation headers, everything else a 308 to the canonical host. */
 async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origin: string): Promise<Response> {
-  if (isDataPath(url.pathname)) {
+  if (isDataPath(url.pathname) || isAliasMcpPath(url.pathname)) {
     const res = await forward(req, env, routeOf(url.pathname) as Backend)
     res.headers.set('Deprecation', `@${alias.deprecated}`)
     // The path only: the query is the sender's, and a long query string does not belong in a header.
