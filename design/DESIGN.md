@@ -1000,9 +1000,13 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   authorization server's own pages on vis redirect to viz. The bare protected-resource metadata URL answers 404 naming the `/mcp` form (D103). What a
   Worker cannot check is where a client document's host name resolves: a public name that points
   at a private address is reached (D99 says what bounds it). Document fetches are limited per
-  document URL, and failed ones also per host, and a document held from an earlier fetch is served
-  for up to a day when a fetch is refused or fails for a while, so failing requests for other paths
-  on a client's host do not stop that client connecting (D99, after its review).
+  document URL and requesting network, then per URL from every network, and failed ones also per
+  host; a document held from an earlier fetch is served for up to 3 hours past its freshness only
+  when that URL's own fetch is refused or fails for a moment, and the page says it is showing that
+  copy. So failing requests for other paths on a client's host, or one network fetching a client's
+  document, do not stop that client connecting elsewhere (D99, after both rounds of its review). A
+  tenant's 50 bound clients give way, least recently used first, to a new one unless every one holds
+  a live grant (D101).
 - **Service-to-service:** a Worker that needs one answer from another binds a named entrypoint
   that answers only that, with the caller in the binding's `props` (D45; the MCP server's token
   introspection, review of D44). A Durable Object class of another Worker is bound only where

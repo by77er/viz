@@ -6480,26 +6480,38 @@ and `none` among its token endpoint methods. viz advertised `false`, so every cl
 5. A valid document is cached in the isolate for its `max-age`, at least 0 (`no-store`, `no-cache`,
    `private`: not kept) and at most 3,600 s, 300 s by default, 256 documents, least recently used
    dropped first.
-6. Fetches are limited per document URL with D70's source binding under a key of their own
-   (`d:u:<hash of the URL>`), and failed fetches per target host with the larger `/48` binding
-   (`d:f:<host>`, 1,200 a minute per location); once a host has failed that often, no new URL is
-   fetched from it for the window. A document past its freshness is kept as the last valid copy (at most
-   24 hours past it) and served when this server may not fetch it or its fetch fails for a moment
-   (stale-if-error); a fetch that finds it gone or invalid drops it. All fail open, as D70's checks do;
-   the page itself is already limited per network. (Revised after the review, finding A1: keyed by host
-   alone, failed fetches of made-up paths on `claude.ai` spent the budget of Claude Code's real
-   document there, and stopped it connecting at that location.)
+6. Fetches are limited per document URL and requesting network with D70's source binding under a key
+   of their own (`d:u:<hash of the URL>:<network>`, 120 a minute), then per URL from every network
+   with the larger `/48` binding (`d:U:<hash>`, 1,200 a minute per location), and failed fetches per
+   target host on the `/48` binding too (`d:f:<host>`); once a host has failed that often, no URL of
+   it is fetched for the window unless this isolate holds a copy of that URL. A document past its
+   freshness is kept as the last valid copy, at most `CLIENT_METADATA.staleMaxSeconds` (3 hours) past
+   it, and served only when that URL's own fetch fails for a moment or its own budget refuses
+   (stale-if-error); a fetch that finds it gone or invalid drops it, and so does a successful fetch
+   that says `no-store`. The page says when it shows such a copy, and when it was read. All fail open,
+   as D70's checks do; the page itself is already limited per network. (Revised after the review,
+   finding A1: keyed by host alone, failed fetches of made-up paths on `claude.ai` spent the budget of
+   Claude Code's real document there, and stopped it connecting at that location. Revised again after
+   its second round: keyed by URL alone, one network could spend the budget of VS Code's document,
+   which says `no-store` and so is never held (B1); and a URL with a held copy was served it even after
+   its host had failed often, so a withdrawn document could still be approved for 24 hours (B2).)
 7. What the page read is signed (HMAC-SHA-256 under a key derived from `OAUTH_CLIENT_KEY` with its own
    salt; format `id.oauth-client-document` 1) into the request handle the person approves, so the
    approval does not fetch again and approves exactly what the person saw: it refuses a snapshot that is
-   missing, forged, for another client id or older than 60 minutes. A client bound in the tenant takes
-   the document's current name and redirect URIs at each approval. The page shows the document's URL,
-   the one verified fact about the client (the draft §10.6), and says what that is worth: it shows who
-   published the description, and anyone who can publish files at that host could have written it
-   (review A7); when the redirect URI's host is not the client id's host, the page says so. A bound
-   client keeps the time of the snapshot it was last bound or updated from; an older snapshot approved
-   later changes nothing about it, and its redirect URI is checked against the client's current ones
-   (review A3). The token endpoint accepts the URL as the client id it compares with the grant's.
+   missing, forged, for another client id or signed more than 60 minutes ago (`iat`). The snapshot
+   also signs when its content was fetched (`fetched`, never after `iat`; a stale copy's is earlier).
+   A client bound in the tenant takes the document's current name and redirect URIs at each approval.
+   The page shows the document's URL under "Published on: <host>", the one verified fact about the
+   client (the draft §10.6), and says what that is worth: it shows only where the description is
+   published, and anyone who can put files on that host could have written it (review A7, and the
+   design review of the page, C1); when the redirect URI's host is not the client id's host, the page
+   says where the approval code goes instead. The dry-run approval answers the same facts as fields
+   (`publishedOn`, `warnings`; `contracts/oauth.ts` `OAuthApproveAnswer`, C3). A bound client keeps
+   the fetch time of the content it was last bound or updated from; content fetched earlier and
+   approved later changes nothing about it, and its redirect URI is checked against the client's
+   current ones (review A3; ordered by fetch time, not signing time, after round 2, B3: a stale copy
+   signed later must not roll a client back). The token endpoint accepts the URL as the client id it
+   compares with the grant's.
 
 **What a Worker cannot enforce.** Where the name resolves. `fetch()` resolves and connects inside the
 runtime, with no hook between the two, so a public name whose DNS answers a private, loopback or
@@ -6552,15 +6564,25 @@ the registered one.
 
 ## D101. A tenant's 50-client bound evicts the least recently used client with no live grant before it refuses
 
-**Decision.** At approval, when a tenant already holds `OAUTH_LIMITS.clientsPerTenant` (50) bound
-clients, the least recently used client that has no live grant (no grant unrevoked and unexpired) and
-can be bound again unchanged is deleted in the same transaction, and recorded in the approval's audit
-row (`after.evictedClient`; one audit row per mutation). Can be bound again: a client identified by a
-metadata document (each authorization carries a fresh snapshot), or one registered less than 24 hours
-ago (its registration is still approvable), or one whose last grant ended more than
-`OAUTH_LIMITS.clientEvictableAfterDays` (7) days ago. Refused (409 `too-many-clients`) when none
-qualifies. Registrations themselves are still stateless and signed (D44); an unbound one still expires
-after 24 hours.
+**Decision.** (This form replaces two earlier ones; see the notes below.) At approval, when a tenant
+already holds `OAUTH_LIMITS.clientsPerTenant` (50) bound clients, one client with no live grant (no
+grant unrevoked and unexpired) is deleted in the same transaction, and recorded in the approval's audit
+row (`after.evictedClient`; one audit row per mutation). Preferred, least recently used first, is a
+client that can be bound again unchanged: one identified by a metadata document (each authorization
+carries a fresh snapshot), or registered less than 24 hours ago (its registration is still
+approvable), or whose last grant ended more than `OAUTH_LIMITS.clientEvictableAfterDays` (7) days ago.
+When none qualifies, the least recently used client with no live grant is evicted all the same. Refused
+(409 `too-many-clients`) only when every one of the 50 holds a live grant: the bound can fill a tenant,
+but only with clients that can act. Registrations themselves are still stateless and signed (D44); an
+unbound one still expires after 24 hours.
+
+(Revised after the review's second round, finding B4, which replaces the second form "refused when
+none qualifies". That form's own text claimed the bound never filled a tenant, but 50 registered
+clients that each held a grant in the last 7 days and have none now refused every new application for
+up to 7 days (`control/test/oauth.test.ts`, "D101 after round 2 (B4)"), in the case the decision was
+made for. A client evicted this way, if it keeps an old registration, cannot be approved again: the
+422 says to remove viz from the application and add it again. That is one application asked to
+reconnect, against every new one refused.)
 
 (Revised the same day after the review, finding A4, which replaces the first form "any client with no
 live grant". A registered client that keeps its client id and was evicted more than 24 hours after it
@@ -6580,9 +6602,11 @@ grant cannot act; the alarm deletes it after 30 days anyway.
 **Alternatives.** (a) Raise the bound: postpones the same refusal. (b) Deduplicate registrations by
 name and redirect URIs: names are self-asserted, so one client could take another's row. (c) Count
 per source network: DCR is stateless, there is nothing to count against before approval. (d) Any
-client with no live grant (the first form): strands registered clients that keep their id (A4). (e)
-Keep a record of evicted client ids and approve their old registrations: a table that grows with every
-eviction, for a case the 7-day wait mostly avoids.
+client with no live grant, in no order of preference (the first form): strands registered clients
+that keep their id when others could have given way (A4). (e) Keep a record of evicted client ids and
+approve their old registrations: a table that grows with every eviction, for a case the 7-day
+preference mostly avoids. (f) Refuse when no client qualifies (the second form): fills the tenant for
+up to 7 days with clients that cannot act (B4).
 
 **Would change if.** A client row is found to carry something a person relies on after its grants end
 (then keep it and refuse, with the list of clients to revoke).
@@ -6611,7 +6635,8 @@ as D75 refuses the old origin's. (5) A grant for an alias resource is honoured o
 created at or after `ALIAS_GRANTS_NOT_BEFORE_MS` (2026-12-10T00:00Z, `contracts/oauth.ts`). Before D75
 vis was the origin and its grants named `https://vis.bitcru.sh/mcp`; from D75's release until D102's
 no grant for that resource could be created (authorization refused it), so the cutoff falls between
-the two and separates them exactly. Grants from before D75 stay refused: `invalid_grant` at the token
+the two and separates them exactly. It is applied at code exchange, refresh and introspection, and
+each is tested (`control/test/alias.test.ts`; the code exchange after the review's second round, N20). Grants from before D75 stay refused: `invalid_grant` at the token
 endpoint, `audience` at introspection, nothing spent. (Added after the review, finding A5, which noted
 that D102 otherwise brought them back without anyone acting, and that a leaked refresh token of one
 would work again. Of the two remedies offered, the cutoff was chosen over revoking them in a migration

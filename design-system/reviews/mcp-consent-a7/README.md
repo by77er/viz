@@ -10,7 +10,11 @@ in `project/README.md`, Words, "Plain-text pages" (added by this change, C10).
 - **Design review of round 1:** `review.md`, by a reviewer who did not write the change.
   Verdict: **reject** (4 majors, no blocker); every fix is wording. The reviewer's own renders
   stayed in their scratch area and are not here.
-- **Round 2:** this folder. The dispositions are below.
+- **Round 2:** this folder. The dispositions are below. The security review's second round
+  (copied in `design/REVIEW.md`, "Security review of MCP clients added by URL, round 2") added
+  one line to the page, under the published-on URL when viz shows a copy it read earlier because
+  it cannot read the address again (B2): "This is the copy viz read at HH:MM UTC. viz could not
+  read the address again just now."
 
 ## Images
 
@@ -110,3 +114,6 @@ The first three things the eye should reach:
 - **No second design review yet.** The reviewer asked to see the re-imaged change; that review
   should read this folder.
 - **Not tested on a real phone browser** (C7).
+- **The stale-copy line (security round 2, B2) is not imaged**: it needs a document fetch that
+  fails after a held copy goes stale, which the capture scenarios do not stage. Its text is pinned
+  by `control/test/cimd.test.ts`, "a stale copy is shown as one (round 2, B2)".
