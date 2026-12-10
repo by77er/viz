@@ -125,6 +125,11 @@ const MUTANTS = [
   ['smoke: a 404 that is a page passes', 'smoke.mjs', "r.status === 404 && /^application\\/json/.test(r.headers.get('content-type') ?? '') && !/<!doctype/i.test(r.body.toString())", 'r.status === 404'],
   ['smoke: any status passes for what must be a 404', 'smoke.mjs', "  const isJson404 = (r) => r.status === 404 && ", "  const isJson404 = (r) => "],
   ['smoke: POST is not tried', 'smoke.mjs', "      if (post.status === 200) problems.push(`POST ${path}: 200; only GET and HEAD are served`)\n", ''],
+  // The document's links to the site and the API (D98): the production smoke of 94529bf took them for files of the build.
+  ['smoke docsfix: a site page the document links to is checked as a file of the build', 'smoke.mjs', '      if (!isAsset && underSiteRoot(path)) {', '      if (false) {', ['test/app-http.test.mjs', 'test/app-serve.test.mjs']],
+  ['smoke docsfix: /mcp is asked with GET as a file of the build', 'smoke.mjs', '      if (!isAsset && underApiRoot(path)) continue\n', '', ['test/app-http.test.mjs', 'test/app-serve.test.mjs']],
+  ['smoke docsfix: a site page the document links to may be gone', 'smoke.mjs', "        if (r.status !== 200) problems.push(`GET ${path}: ${r.status}; the document links to it", "        if (false) problems.push(`GET ${path}: ${r.status}; the document links to it", ['test/app-http.test.mjs', 'test/app-serve.test.mjs']],
+  ['smoke docsfix: a site page answered by the app passes', 'smoke.mjs', "        else if (createHash('sha256').update(r.body).digest('hex') === app.document.sha256) problems.push(", '        else if (false) problems.push(', ['test/app-http.test.mjs', 'test/app-serve.test.mjs']],
   ['CI: the design system is typechecked (npx tsc with no TypeScript there)', 'ci/matrix.mjs', "  { dir: 'design-system', tsc: false, commands:", "  { dir: 'design-system', commands:"],
   ['CI: the design system\'s check runs its rendered audit (no browser in CI)', 'ci/matrix.mjs', "commands: ['node tools/check.mjs --no-render'] }", "commands: ['node tools/check.mjs'] }"],
   ['CI: the app is typechecked before design-system/dist is generated', 'ci/matrix.mjs', "    prepare: ['node scripts/ensure-design-system.mjs'],\n", ''],

@@ -80,6 +80,8 @@ function serving(change = (_req, a) => a) {
     const get = req.method === 'GET' || req.method === 'HEAD'
     if (path === '/healthz') return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ status: 'healthy', release: 'http-1', backends: {} })) }
     if (SERVE.documents.includes(path)) return get ? { status: 200, headers: lower(SERVE.headers.document), body: DOCUMENT } : json404()
+    // The public site's paths (contracts/site.json), which the gateway answers itself before the app, with the site's headers (D98).
+    if (A.underSiteRoot(path)) return get ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' }, body: Buffer.from(`<!doctype html><title>${path}</title>`) } : json404()
     const isFile = Object.hasOwn(APP.fileHashes, path) || APP.kept.some((k) => k.path === path)
     if (!isFile) return json404()
     if (!get) return { status: 405, headers: {}, body: Buffer.alloc(0) }
@@ -114,7 +116,9 @@ test('smoke checkApp: every file of the version is asked for and compared byte f
     const good = await checkApp(s.url, APP)
     assert.deepEqual(good.problems, [])
     for (const p of [...Object.keys(APP.fileHashes), '/assets/index-OLD00001.js']) assert.ok(s.asked.includes(`GET ${p}`), `${p} was asked for`)
-    assert.ok(good.checked >= SERVE.documents.length + NAMED.length + Object.keys(APP.fileHashes).length + 1 + 5)
+    // Each distinct reference once; an API path the document links to (/mcp) is not a file and is not asked (D98).
+    assert.ok(good.checked >= SERVE.documents.length + new Set(NAMED.filter((p) => !A.underApiRoot(p))).size + Object.keys(APP.fileHashes).length + 1 + 5)
+    assert.ok(!s.asked.includes('GET /mcp'), 'GET /mcp is never asked')
   })
   const body = (path, bytes) => (req, a) => (req.url === path && req.method === 'GET' ? { ...a, body: Buffer.from(bytes) } : a)
   const cases = [
