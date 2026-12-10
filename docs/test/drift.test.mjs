@@ -33,8 +33,10 @@ test('every route of every service is on a page', () => {
     ...f.gateway.mcpOauthPaths,
     ...f.gateway.controlOauthPaths,
   ]
-  const missing = want.filter((p) => !all.includes(`\`${p}\``) && !all.includes(`${p}\``) && !all.includes(` ${p}`))
-  assert.deepEqual(missing, [], 'routes no page names')
+  const named = (text) => (p) => text.includes(`\`${p}\``) || text.includes(`${p}\``) || text.includes(` ${p}`)
+  assert.deepEqual(want.filter((p) => !named(all)(p)), [], 'routes no page names')
+  // The reference is the one page that lists them all: a route the guides name but the reference dropped is still a gap.
+  assert.deepEqual(want.filter((p) => !named(md['/docs/reference.md'])(p)), [], 'routes the reference does not name')
 })
 
 // Paths the pages name only to say viz does not serve them (query.md, "Not supported"). If one starts being routed, the page is stale.

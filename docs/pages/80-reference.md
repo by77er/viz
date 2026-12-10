@@ -14,7 +14,9 @@ group: HTTP APIs
 
 ## Query {#query}
 
-The Prometheus, Tempo and Loki paths are listed with their parameters on [Query](/docs/query).
+{{block:query-paths}}
+
+Their parameters, and the paths under `/api/v1/label/` and `/api/v1/status/`, are on [Query](/docs/query).
 
 ## Control plane {#control}
 
@@ -34,6 +36,7 @@ The Prometheus, Tempo and Loki paths are listed with their parameters on [Query]
 |---|---|---|
 | POST | `/mcp` | The MCP endpoint ([MCP](/docs/mcp)) |
 | GET | `/.well-known/oauth-protected-resource/mcp` | RFC 9728 metadata of the MCP endpoint |
+| GET | `/.well-known/oauth-protected-resource` | The same document, for a client that looks at the root |
 | GET | `/.well-known/oauth-authorization-server` | RFC 8414 metadata of the authorization server |
 | POST | `/oauth/register` | Dynamic client registration (RFC 7591) |
 | GET | `/oauth/authorize` | The authorization page |

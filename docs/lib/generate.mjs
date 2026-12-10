@@ -202,6 +202,10 @@ export function blocks(f, live, examples) {
       return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
     },
     'ingest-paths': () => table(['Path', 'Signal'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics'])),
+    'query-paths': () => table(['Path', 'Signal'], [
+      ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)']),
+      ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)']),
+    ]),
   }
 }
 
