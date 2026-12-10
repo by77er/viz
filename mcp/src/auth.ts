@@ -21,7 +21,7 @@ import type { ControlClient } from './clients'
  * release that does not know the key's scopes) is an `agent`, the most restricted kind.
  *
  * mayApply: the control plane's own answer to "would this caller's direct dashboard write
- * take effect?" (`whoami`), so `write_dashboard` needs no dry run to find out. Null when the
+ * take effect?" (`whoami`), so `apply_dashboard_change` needs no dry run to find out. Null when the
  * answer did not come (edge fallback, or a control release from before the field); callers
  * treat null as "no".
  *

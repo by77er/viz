@@ -15,7 +15,7 @@ import { hasScopes } from '../auth'
 import type { ControlResponse } from '../clients'
 import { budgetOf, type Item } from '../page'
 import type { Session } from '../session'
-import { type ToolDef, ToolError, pagedResult } from '../tool'
+import { type ToolDef, ToolError, type ToolResult, pagedResult } from '../tool'
 import { cell, clean, cleanDeep, MAX } from '../untrusted'
 import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, pinRange, rangeOf, rangeText, resolveSpec, runPanels } from './common'
 import { ID_ARG, loadSpec } from './dashboards'
@@ -76,56 +76,98 @@ function previewText(run: PanelRun): string {
   return `preview ${cell(run.id, 100)}: [${b || 'ok'}] ${d.kind}${d.unit ? `, ${d.unit}` : ''} "${cell(d.title, MAX.title)}"; ${d.seriesCount} series${top ? `; top: ${top}` : ''}${run.problem ? `; ${clean(run.problem.text, { max: MAX.error })}` : ''}\n`
 }
 
-export const writeDashboard: ToolDef = {
-  name: 'write_dashboard',
-  title: 'Write a dashboard',
-  description:
-    'Create or change a dashboard. mode "dry_run" (the default) writes nothing: it validates against viz.dashboard/v1, lints, summarises the diff, runs the queries of every new or changed panel over the range and reports "no data", failed queries and metric names this tenant does not have (with near names) as warnings, and asks the control plane what applying would do. mode "propose" creates a proposal for a person to review: for an existing dashboard (id) named changes, each with a reason, accepted whole or in part; for a new dashboard (spec without id) the whole spec, accepted whole. Proposing the same new spec again returns the open proposal. mode "apply" writes a new revision or creates the dashboard; it is refused for agent keys unless the tenant allows agents to apply, and the refusal says to propose instead. Give one of: spec (a whole new dashboard, or a replacement for id), ops (RFC 6902 against base_revision) or changes (named groups of ops with reasons). Get base_revision from get_dashboard view "spec".',
-  scopes: ['dashboards:write', 'read'],
-  defaultTokens: 2000,
-  readOnly: false,
-  input: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      id: { ...ID_ARG, description: 'The dashboard to change. Omit to create one from spec.' },
-      spec: { type: 'object', description: 'A whole viz.dashboard/v1 spec (see get_schema).' },
-      ops: { type: 'array', items: OP_SCHEMA, minItems: 1, maxItems: 200, description: 'RFC 6902 operations against base_revision.' },
-      changes: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 50,
-        description: 'Named changes for a reviewer to accept one by one.',
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['name', 'reason', 'ops'],
-          properties: {
-            name: { type: 'string', pattern: CHANGE_NAME, description: 'e.g. "add_error_panel".' },
-            reason: { type: 'string', minLength: 1, maxLength: 500, description: 'Why, for the reviewer.' },
-            ops: { type: 'array', items: OP_SCHEMA, minItems: 1, maxItems: 200 },
-          },
+type Mode = 'dry_run' | 'propose' | 'apply'
+
+const INPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { ...ID_ARG, description: 'The dashboard to change. Omit to create one from spec.' },
+    spec: { type: 'object', description: 'A whole viz.dashboard/v1 spec (see get_schema).' },
+    ops: { type: 'array', items: OP_SCHEMA, minItems: 1, maxItems: 200, description: 'RFC 6902 operations against base_revision.' },
+    changes: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 50,
+      description: 'Named changes for a reviewer to accept one by one.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'reason', 'ops'],
+        properties: {
+          name: { type: 'string', pattern: CHANGE_NAME, description: 'e.g. "add_error_panel".' },
+          reason: { type: 'string', minLength: 1, maxLength: 500, description: 'Why, for the reviewer.' },
+          ops: { type: 'array', items: OP_SCHEMA, minItems: 1, maxItems: 200 },
         },
       },
-      base_revision: { type: 'string', pattern: '^[0-9a-f]{32}$', description: 'The revision the change was made against (get_dashboard view "spec"). Required to propose or apply a change to an existing dashboard.' },
-      mode: { type: 'string', enum: ['dry_run', 'propose', 'apply'], default: 'dry_run', description: 'dry_run (default, writes nothing), propose, or apply.' },
-      message: { type: 'string', maxLength: 500, description: 'What and why, for the revision or proposal.' },
-      from: TIME_ARG('Preview range start; default the dashboard\'s time range', 'now-1h'),
-      to: TIME_ARG('Preview range end', 'now'),
-      variables: VARIABLES_ARG,
-      max_tokens: MAX_TOKENS_ARG(2000),
-      cursor: CURSOR_ARG,
     },
+    base_revision: { type: 'string', pattern: '^[0-9a-f]{32}$', description: 'The revision the change was made against (get_dashboard view "spec"). Required to propose or apply a change to an existing dashboard.' },
+    message: { type: 'string', maxLength: 500, description: 'What and why, for the revision or proposal.' },
+    from: TIME_ARG('Preview range start; default the dashboard\'s time range', 'now-1h'),
+    to: TIME_ARG('Preview range end', 'now'),
+    variables: VARIABLES_ARG,
+    max_tokens: MAX_TOKENS_ARG(2000),
+    cursor: CURSOR_ARG,
   },
-  async run(s, args) {
-    const c = cursorOf(this.name, args)
-    const mode = (args.mode as 'dry_run' | 'propose' | 'apply' | undefined) ?? 'dry_run'
+} as const
+
+const GIVE = 'Give one of: spec (a whole new dashboard, or a replacement for id), ops (RFC 6902 against base_revision) or changes (named groups of ops with reasons). Get base_revision from get_dashboard view "spec".'
+const CHECKS = 'It validates against viz.dashboard/v1, lints, summarises the diff, and runs the queries of every new or changed panel over the range, reporting "no data", failed queries and metric names this tenant does not have (with near names) as warnings.'
+
+/** The tool each mode is (D105): reads and writes are separate tools, so each one\'s annotations are true of every call. */
+export const CHANGE_TOOLS: Record<Mode, string> = { dry_run: 'preview_dashboard_change', propose: 'propose_dashboard_change', apply: 'apply_dashboard_change' }
+
+function changeTool(mode: Mode): ToolDef {
+  const base = { scopes: ['dashboards:write', 'read'] as const, defaultTokens: 2000, input: INPUT, openWorld: false }
+  const head =
+    mode === 'dry_run'
+      ? {
+          name: CHANGE_TOOLS.dry_run,
+          title: 'Preview a dashboard change',
+          description: `Check a change to a dashboard, or a new one, and write nothing. ${CHECKS} It also asks the control plane what applying would do (a dry run there). ${GIVE} Then propose_dashboard_change for a person to review it, or apply_dashboard_change where this key may apply.`,
+          // Writes nothing: the control plane's part is a dry run (D105).
+          readOnly: true,
+          destructive: false,
+          idempotent: true,
+        }
+      : mode === 'propose'
+        ? {
+            name: CHANGE_TOOLS.propose,
+            title: 'Propose a dashboard change',
+            description: `Store a change to a dashboard as a proposal for a person to review; the dashboard itself is not written. For an existing dashboard (id): named changes, each with a reason, accepted whole or in part. For a new dashboard (spec without id): the whole spec, accepted whole; proposing the same new spec again returns the open proposal. ${CHECKS} ${GIVE} Preview it first with preview_dashboard_change.`,
+            // Adds a proposal and changes nothing that exists; each call on an existing dashboard adds another.
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+          }
+        : {
+            name: CHANGE_TOOLS.apply,
+            title: 'Apply a dashboard change',
+            description: `Write a change: a new revision of the dashboard id (earlier revisions are kept), or create the dashboard from spec. Needs dashboards:apply, and is refused for agent keys unless the tenant allows agents to apply; the refusal says to use propose_dashboard_change instead. ${CHECKS} ${GIVE} Preview it first with preview_dashboard_change.`,
+            // dashboards:apply implies dashboards:write (auth.ts hasScopes).
+            scopes: ['dashboards:apply', 'read'] as const,
+            // Replaces what the dashboard shows (destructive in MCP's sense, though revisions are kept).
+            readOnly: false,
+            destructive: true,
+            idempotent: false,
+          }
+  return { ...base, ...head, run: (s, args) => runChange(head.name, mode, s, args) }
+}
+
+export const previewDashboardChange: ToolDef = changeTool('dry_run')
+export const proposeDashboardChange: ToolDef = changeTool('propose')
+export const applyDashboardChange: ToolDef = changeTool('apply')
+
+const PROPOSE_INSTEAD = (what: string) => `Call ${CHANGE_TOOLS.propose} with the same ${what}; a person reviews and applies ${what === 'arguments' || what === 'changes' ? 'them' : 'it'}.`
+
+async function runChange(name: string, mode: Mode, s: Session, args: Record<string, unknown>): Promise<ToolResult> {
+    const c = cursorOf(name, args)
     const id = args.id as string | undefined
     const given = ['spec', 'ops', 'changes'].filter((k) => args[k] !== undefined)
     if (given.length !== 1) throw new ToolError('invalid-arguments', `Give exactly one of spec, ops or changes (got ${given.length}).`, 'spec for a whole dashboard; ops or changes (with id and base_revision) for an edit.')
     if (!id && args.spec === undefined) throw new ToolError('invalid-arguments', 'ops and changes edit an existing dashboard and need id.', 'Add id, or send a whole spec to create one.')
     if (mode === 'apply' && !hasScopes(s.id, ['dashboards:apply'])) {
-      throw new ToolError('apply-refused', 'This key may not apply changes: it lacks the dashboards:apply scope. Nothing was written.', 'Call write_dashboard again with mode "propose" and the same arguments; a person reviews and applies the proposal.', { status: 403, meta: { offer: { mode: 'propose' } } })
+      throw new ToolError('apply-refused', 'This key may not apply changes: it lacks the dashboards:apply scope. Nothing was written.', PROPOSE_INSTEAD('arguments'), { status: 403, meta: { offer: { tool: CHANGE_TOOLS.propose } } })
     }
     if (!s.control) throw new ToolError('not-available-yet', 'The control plane is not connected to this deployment.', 'Ask the operator to bind CONTROL.', { status: 501 })
 
@@ -203,11 +245,11 @@ export const writeDashboard: ToolDef = {
         : s.control!.call('POST', '/dashboards', { body: { spec: candidate, ...(message ? { message } : {}), dryRun: true } })
     }
     const refuseApply = (why: string): never => {
-      throw new ToolError('apply-refused', `${why} Nothing was written.`, `Call write_dashboard again with mode "propose" and the same ${id ? 'changes' : 'spec'}; a person reviews and applies ${id ? 'them' : 'it'}. An admin can allow agents to apply with the tenant setting "agentsMayApply".`, { status: 403, meta: { offer: { mode: 'propose' } }, detail: controlDetail || undefined })
+      throw new ToolError('apply-refused', `${why} Nothing was written.`, `${PROPOSE_INSTEAD(id ? 'changes' : 'spec')} An admin can allow agents to apply with the tenant setting "agentsMayApply".`, { status: 403, meta: { offer: { tool: CHANGE_TOOLS.propose } }, detail: controlDetail || undefined })
     }
     if (!valid) {
       if (mode !== 'dry_run') {
-        throw new ToolError('invalid-dashboard', `The change does not make a valid dashboard (${patchFailure ? 'an operation failed' : `${validation?.errors.length ?? 0} error(s)`}). Nothing was written.`, 'Fix the errors listed (each has a path and usually a suggestion) and dry-run again.', {
+        throw new ToolError('invalid-dashboard', `The change does not make a valid dashboard (${patchFailure ? 'an operation failed' : `${validation?.errors.length ?? 0} error(s)`}). Nothing was written.`, `Fix the errors listed (each has a path and usually a suggestion) and check again with ${CHANGE_TOOLS.dry_run}.`, {
           status: 422,
           detail: patchFailure ? `change ${clean(patchFailure.change, { max: 48 })}, operation ${patchFailure.index}: ${clean(patchFailure.message, { max: MAX.error })}` : (validation?.errors ?? []).slice(0, 20).map((e) => `${clean(e.path, { max: 120 })}: ${clean(e.message, { max: MAX.error })}${e.suggestion ? ` (${clean(e.suggestion, { max: MAX.error })})` : ''}`).join('\n'),
         })
@@ -217,8 +259,8 @@ export const writeDashboard: ToolDef = {
       const res = await dryRunAt()
       const b = res.body ?? {}
       if (id && res.status === 200) outcome = b.outcome === 'unchanged' ? 'nothing was written; applying would change nothing' : `nothing was written; apply would create revision ${Number(b.number)}`
-      else if (id && res.status === 202) outcome = 'nothing was written; this key may not apply here, so apply would be refused: use mode "propose"'
-      else if (!id && res.status === 201) outcome = b.permitted === false ? 'nothing was written; this key may not create dashboards here, so apply would be refused: use mode "propose"' : 'nothing was written; apply would create the dashboard'
+      else if (id && res.status === 202) outcome = `nothing was written; this key may not apply here, so apply would be refused: use ${CHANGE_TOOLS.propose}`
+      else if (!id && res.status === 201) outcome = b.permitted === false ? `nothing was written; this key may not create dashboards here, so apply would be refused: use ${CHANGE_TOOLS.propose}` : 'nothing was written; apply would create the dashboard'
       else {
         outcome = `nothing was written; the control plane would refuse (HTTP ${res.status})`
         controlDetail = [typeof b.code === 'string' ? `code: ${cell(b.code, 40)}` : '', typeof b.detail === 'string' ? `detail: ${clean(b.detail, { max: MAX.error })}` : '', Array.isArray(b.errors) ? b.errors.slice(0, 10).map((e: any) => `${clean(e.path, { max: 120 })}: ${clean(e.message, { max: MAX.error })}`).join('\n') : ''].filter(Boolean).join('\n')
@@ -278,14 +320,14 @@ export const writeDashboard: ToolDef = {
 
     const counts = { errors: (validation?.errors.length ?? 0) + (patchFailure ? 1 : 0), warnings: warnings.length, noData: warnings.filter((w) => w.code === 'no-data').length, unknownMetrics: warnings.filter((w) => w.code === 'unknown-metric').length, lint: lints.length, changes: summary.length, previewed: previews.length }
     const header =
-      `write_dashboard ${mode}: ${valid ? 'valid' : 'NOT valid'}; ${counts.errors} error(s), ${counts.warnings} warning(s) (${counts.noData} no data, ${counts.unknownMetrics} unknown metric), ${counts.lint} lint, ${counts.changes} change line(s), ${counts.previewed} panel(s) previewed over ${rangeText(r)}.\n` +
+      `${name}: ${valid ? 'valid' : 'NOT valid'}; ${counts.errors} error(s), ${counts.warnings} warning(s) (${counts.noData} no data, ${counts.unknownMetrics} unknown metric), ${counts.lint} lint, ${counts.changes} change line(s), ${counts.previewed} panel(s) previewed over ${rangeText(r)}.\n` +
       `Outcome: ${outcome}.\n` +
       (changes.length > 1 || args.changes ? `Named changes: ${changes.length}.\n` : '')
     return pagedResult({
-      tool: this.name,
+      tool: name,
       s,
       args,
-      maxTokens: budgetOf(args.max_tokens, this.defaultTokens),
+      maxTokens: budgetOf(args.max_tokens, 2000),
       header,
       items,
       offset: c?.o ?? 0,
@@ -293,5 +335,4 @@ export const writeDashboard: ToolDef = {
       meta: { ...meta, counts, ...(current ? { baseRevision: (base ?? '').replace(/[^0-9a-f]/g, ''), currentRevision: current.revision.replace(/[^0-9a-f]/g, ''), currentNumber: current.number } : {}) },
       data: { changes: changes.map((ch) => ({ name: clean(ch.name, { max: 48 }), reason: clean(ch.reason, { max: MAX.text }), ops: ch.ops.length })) },
     })
-  },
 }

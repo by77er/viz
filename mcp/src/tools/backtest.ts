@@ -548,6 +548,9 @@ export const backtestMonitor: ToolDef = {
   scopes: ['monitors:read', 'read'],
   defaultTokens: 1500,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,

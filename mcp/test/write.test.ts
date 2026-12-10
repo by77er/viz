@@ -3,7 +3,7 @@ import { type Harness, type Key, controlCall, controlFetcher, createDashboard, e
 import { httpControlClient } from '../src/clients'
 
 /**
- * write_dashboard against the REAL control plane: dry runs write nothing and preview the
+ * preview_dashboard_change, propose_dashboard_change and apply_dashboard_change (D105) against the REAL control plane: dry runs write nothing and preview the
  * changed panels; proposals carry named changes; agents cannot apply unless the tenant
  * allows it, and the refusal offers to propose.
  */
@@ -47,7 +47,7 @@ describe('dry_run (the default)', () => {
   it('writes nothing, whoever calls it', async () => {
     for (const k of [agent, agentApply, person]) {
       const before = await snapshot(t)
-      const r = await rest(h, k.key, 'write_dashboard', { id: 'service_red', ops: addPanelOps(GOOD) })
+      const r = await rest(h, k.key, 'preview_dashboard_change', { id: 'service_red', ops: addPanelOps(GOOD) })
       expect(r.status).toBe(200)
       expect(r.structured.mode).toBe('dry_run')
       expect(r.text).toMatch(/Outcome: nothing was written/)
@@ -56,7 +56,7 @@ describe('dry_run (the default)', () => {
   })
 
   it('validates, lints, summarises the diff and previews the new panel with its data', async () => {
-    const r = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', ops: addPanelOps(GOOD) })
+    const r = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', ops: addPanelOps(GOOD) })
     expect(r.structured.valid).toBe(true)
     expect(r.structured.counts.previewed).toBe(1)
     const pv = r.structured.data.items.find((x: any) => x.preview)?.preview
@@ -67,13 +67,13 @@ describe('dry_run (the default)', () => {
     // An agent key without dashboards:apply: the control plane would turn an apply into a proposal.
     expect(r.text).toMatch(/this key may not apply here/)
     expect(r.structured.wouldApply).toBe(false)
-    const p = await rest(h, person.key, 'write_dashboard', { id: 'service_red', ops: addPanelOps(GOOD) })
+    const p = await rest(h, person.key, 'preview_dashboard_change', { id: 'service_red', ops: addPanelOps(GOOD) })
     expect(p.structured.wouldApply).toBe(true)
     expect(p.text).toMatch(/apply would create revision 2/)
   })
 
   it('catches a wrong metric: no data, and the near name from this tenant', async () => {
-    const r = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', ops: addPanelOps(WRONG) })
+    const r = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', ops: addPanelOps(WRONG) })
     expect(r.structured.valid).toBe(true) // the spec is fine; the data is not
     const warnings = r.structured.data.items.filter((x: any) => x.code)
     const unknown = warnings.find((w: any) => w.code === 'unknown-metric')
@@ -83,24 +83,24 @@ describe('dry_run (the default)', () => {
   })
 
   it('reports schema errors with paths and suggestions, and stale bases', async () => {
-    const bad = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', ops: [{ op: 'replace', path: '/panels/error_ratio/unit', value: 'seconds' }] })
+    const bad = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', ops: [{ op: 'replace', path: '/panels/error_ratio/unit', value: 'seconds' }] })
     expect(bad.structured.valid).toBe(false)
     expect(bad.text).toMatch(/error enum at \/panels\/error_ratio\/unit: .*Suggestion: Did you mean "s"\?/)
-    const stale = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', ops: addPanelOps(GOOD), base_revision: '0'.repeat(32) })
+    const stale = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', ops: addPanelOps(GOOD), base_revision: '0'.repeat(32) })
     expect(stale.text).toMatch(/the control plane would refuse \(HTTP 409\)/)
     expect(stale.text).toMatch(/code: stale-revision/)
   })
 
   it('a whole new spec: previews every panel, and says whether the key may create it', async () => {
     const spec = example('viz_ingest_pipeline', 'ingest_copy')
-    const r = await rest(h, agent.key, 'write_dashboard', { spec })
+    const r = await rest(h, agent.key, 'preview_dashboard_change', { spec })
     expect(r.structured.valid).toBe(true)
     expect(r.structured.counts.previewed).toBe(Object.keys(spec.panels).length)
     expect(r.text).toMatch(/this key may not create dashboards here/)
   })
 
   it('warns when a value was copied from cleaned display text', async () => {
-    const r = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', ops: [{ op: 'replace', path: '/panels/error_ratio/description', value: 'see hxxps[://]example.com …[+120 chars]' }] })
+    const r = await rest(h, agent.key, 'preview_dashboard_change', { id: 'service_red', ops: [{ op: 'replace', path: '/panels/error_ratio/description', value: 'see hxxps[://]example.com …[+120 chars]' }] })
     expect(r.structured.data.items.map((x: any) => x.code)).toContain('sanitized-copy')
   })
 })
@@ -108,9 +108,8 @@ describe('dry_run (the default)', () => {
 describe('propose', () => {
   it('creates a proposal of named changes with reasons; nothing is applied', async () => {
     const base = await revisionOf('service_red')
-    const r = await rest(h, agent.key, 'write_dashboard', {
+    const r = await rest(h, agent.key, 'propose_dashboard_change', {
       id: 'service_red',
-      mode: 'propose',
       base_revision: base,
       message: 'Add a checkout 5xx panel and retitle the notes',
       changes: [
@@ -129,9 +128,9 @@ describe('propose', () => {
 
   it('needs base_revision, and refuses an invalid change without writing', async () => {
     const before = await snapshot(t)
-    const noBase = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', mode: 'propose', ops: addPanelOps(GOOD) })
+    const noBase = await rest(h, agent.key, 'propose_dashboard_change', { id: 'service_red', ops: addPanelOps(GOOD) })
     expect(noBase.status).toBe(428)
-    const invalid = await rest(h, agent.key, 'write_dashboard', { id: 'service_red', mode: 'propose', base_revision: await revisionOf('service_red'), ops: [{ op: 'remove', path: '/metadata/intent' }] })
+    const invalid = await rest(h, agent.key, 'propose_dashboard_change', { id: 'service_red', base_revision: await revisionOf('service_red'), ops: [{ op: 'remove', path: '/metadata/intent' }] })
     expect(invalid.status).toBe(422)
     expect(invalid.structured.error.code).toBe('invalid-dashboard')
     expect(await snapshot(t)).toBe(before)
@@ -139,7 +138,7 @@ describe('propose', () => {
 
   it('proposes a new dashboard: held by the control plane, nothing created; a retry returns the same proposal; only a person applies it', async () => {
     const spec = example('k8s_node_overview', 'k8s_proposed')
-    const r = await rest(h, agent.key, 'write_dashboard', { spec, mode: 'propose', message: 'A node view for on-call' })
+    const r = await rest(h, agent.key, 'propose_dashboard_change', { spec, message: 'A node view for on-call' })
     expect(r.status, r.text).toBe(200)
     expect(r.text).toMatch(/Outcome: proposal p_[A-Za-z0-9]{22} created to add this dashboard; a person reviews it and applies it whole/)
     expect(r.structured.proposal).toMatchObject({ kind: 'create', status: 'open', existing: false })
@@ -151,14 +150,14 @@ describe('propose', () => {
     expect(held.proposal.spec).toEqual(spec)
     // an agent retrying after a lost answer gets the same proposal, and nothing new is stored
     const before = await snapshot(t)
-    const again = await rest(h, agent.key, 'write_dashboard', { spec, mode: 'propose' })
+    const again = await rest(h, agent.key, 'propose_dashboard_change', { spec })
     expect(again.structured.proposal).toMatchObject({ id: pid, existing: true })
     expect(again.text).toMatch(/already has proposal p_[A-Za-z0-9]{22} open/)
     expect(await snapshot(t)).toBe(before)
     // an invalid spec is refused before anything is asked of the control plane
     const bad = structuredClone(spec)
     delete bad.metadata.intent
-    expect((await rest(h, agent.key, 'write_dashboard', { spec: bad, mode: 'propose' })).structured.error.code).toBe('invalid-dashboard')
+    expect((await rest(h, agent.key, 'propose_dashboard_change', { spec: bad })).structured.error.code).toBe('invalid-dashboard')
     expect(await snapshot(t)).toBe(before)
     // agents cannot apply it (the agent surface has no tool for it; the control plane refuses an agent key)
     expect((await controlCall(agentApply.key, 'POST', `/proposals/${pid}/apply`)).body.code).toBe('agents-may-not-apply')
@@ -173,25 +172,30 @@ describe('apply', () => {
   it('agent identities cannot apply: refused, nothing written, propose offered', async () => {
     for (const k of [agent, agentApply]) {
       const before = await snapshot(t)
-      const r = await rest(h, k.key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: await revisionOf('service_red'), ops: addPanelOps(GOOD) })
+      const r = await rest(h, k.key, 'apply_dashboard_change', { id: 'service_red', base_revision: await revisionOf('service_red'), ops: addPanelOps(GOOD) })
       expect(r.status).toBe(403)
-      expect(r.structured.error.code).toBe('apply-refused')
-      expect(r.structured.offer).toEqual({ mode: 'propose' })
-      expect(r.text).toMatch(/mode "propose"/)
+      if (k === agent) {
+        // Without dashboards:apply the tool itself is out of reach (D105).
+        expect(r.structured.error.code).toBe('missing-scope')
+      } else {
+        expect(r.structured.error.code).toBe('apply-refused')
+        expect(r.structured.offer).toEqual({ tool: 'propose_dashboard_change' })
+        expect(r.text).toMatch(/propose_dashboard_change/)
+      }
       expect(await snapshot(t)).toBe(before) // no revision, and no proposal made behind its back
     }
   })
 
   it('an agent cannot create a dashboard either', async () => {
     const before = await snapshot(t)
-    const r = await rest(h, agentApply.key, 'write_dashboard', { spec: example('k8s_node_overview', 'k8s_by_agent'), mode: 'apply' })
+    const r = await rest(h, agentApply.key, 'apply_dashboard_change', { spec: example('k8s_node_overview', 'k8s_by_agent') })
     expect(r.status).toBe(403)
     expect(r.structured.error.code).toBe('apply-refused')
     expect(await snapshot(t)).toBe(before)
   })
 
   it('a key (not an agent) with dashboards:apply applies', async () => {
-    const r = await rest(h, person.key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: await revisionOf('service_red'), ops: [{ op: 'replace', path: '/metadata/title', value: 'Service RED' }], message: 'Shorter' })
+    const r = await rest(h, person.key, 'apply_dashboard_change', { id: 'service_red', base_revision: await revisionOf('service_red'), ops: [{ op: 'replace', path: '/metadata/title', value: 'Service RED' }], message: 'Shorter' })
     expect(r.status).toBe(200)
     expect(r.structured.applied.number).toBeGreaterThan(1)
     const revs = await controlCall(t.admin, 'GET', '/dashboards/service_red/revisions')
@@ -205,13 +209,14 @@ describe('apply', () => {
     const k = await makeKey(t2.admin, ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply'], { kind: 'agent', name: 'trusted agent' })
     await setAgentsMayApply(t2, true)
     const base = (await controlCall(t2.admin, 'GET', '/dashboards/service_red')).body.revision
-    const r = await rest(h, k.key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: base, ops: addPanelOps(GOOD) })
+    const r = await rest(h, k.key, 'apply_dashboard_change', { id: 'service_red', base_revision: base, ops: addPanelOps(GOOD) })
     expect(r.status).toBe(200)
     const revs = await controlCall(t2.admin, 'GET', '/dashboards/service_red/revisions')
     expect(revs.body.items[0].by).toMatchObject({ kind: 'agent', name: 'trusted agent' })
-    // Without the apply scope it is still refused, before anything is asked of the control plane.
-    const noScope = await rest(h, (await makeKey(t2.admin, ['read', 'dashboards:read', 'dashboards:write'], { kind: 'agent' })).key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: base, ops: addPanelOps(GOOD) })
-    expect(noScope.structured.error.code).toBe('apply-refused')
+    // Without the apply scope it is still refused, before anything is asked of the control plane: the
+    // tool needs dashboards:apply (D105), so the dispatcher refuses it (and does not list it).
+    const noScope = await rest(h, (await makeKey(t2.admin, ['read', 'dashboards:read', 'dashboards:write'], { kind: 'agent' })).key, 'apply_dashboard_change', { id: 'service_red', base_revision: base, ops: addPanelOps(GOOD) })
+    expect(noScope.structured.error.code).toBe('missing-scope')
   })
 
   it('apply asks the control plane nothing first: whoami\'s mayApply decides, so a refusal sends no write and an apply sends one', async () => {
@@ -226,12 +231,12 @@ describe('apply', () => {
     })
     for (const [k2, v] of h.prom.storages) recording.prom.storages.set(k2, v)
     const base = await revisionOf('service_red')
-    const refused = await rest(recording, agentApply.key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: base, ops: addPanelOps(GOOD) })
+    const refused = await rest(recording, agentApply.key, 'apply_dashboard_change', { id: 'service_red', base_revision: base, ops: addPanelOps(GOOD) })
     expect(refused.structured.error.code).toBe('apply-refused')
     expect(refused.text).toMatch(/Agents may not apply changes in this tenant/)
     expect(seen.filter((x) => !x.startsWith('GET '))).toEqual([])
     seen.length = 0
-    const ok = await rest(recording, person.key, 'write_dashboard', { id: 'service_red', mode: 'apply', base_revision: base, ops: [{ op: 'replace', path: '/metadata/title', value: 'Service RED, again' }] })
+    const ok = await rest(recording, person.key, 'apply_dashboard_change', { id: 'service_red', base_revision: base, ops: [{ op: 'replace', path: '/metadata/title', value: 'Service RED, again' }] })
     expect(ok.status, ok.text).toBe(200)
     expect(seen.filter((x) => !x.startsWith('GET '))).toEqual(['PATCH /dashboards/service_red'])
   })
@@ -239,6 +244,11 @@ describe('apply', () => {
   it('the agent surface offers no way to apply a proposal', async () => {
     const tools = await h.fetch(new Request('https://agent.viz.bitcru.sh/api/v1/agent/tools', { headers: { Authorization: `Bearer ${agentApply.key}` } }))
     const names = ((await tools.json()) as any).tools.map((x: any) => x.name)
-    expect(names.filter((n: string) => /apply|approve|accept|revert|delete/.test(n))).toEqual([])
+    // apply_dashboard_change applies the agent's own change (where the tenant allows), not a proposal:
+    // nothing takes a proposal id.
+    expect(names.filter((n: string) => n !== 'apply_dashboard_change' && /apply|approve|accept|revert|delete/.test(n))).toEqual([])
+    for (const x of ((await (await h.fetch(new Request('https://agent.viz.bitcru.sh/api/v1/agent/tools', { headers: { Authorization: `Bearer ${agentApply.key}` } }))).json()) as any).tools) {
+      expect(Object.keys(x.inputSchema.properties ?? {}).filter((p) => /proposal/.test(p)), x.name).toEqual([])
+    }
   })
 })

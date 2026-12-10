@@ -37,6 +37,9 @@ export const getSchemaTool: ToolDef = {
   scopes: [],
   defaultTokens: 2000,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,
@@ -112,6 +115,9 @@ export const listMonitors: ToolDef = {
   scopes: ['monitors:read'],
   defaultTokens: 1000,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,
@@ -151,6 +157,9 @@ export const getMonitor: ToolDef = {
   scopes: ['monitors:read'],
   defaultTokens: 1000,
   readOnly: true,
+  destructive: false,
+  idempotent: true,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,
@@ -200,7 +209,11 @@ export const annotate: ToolDef = {
   description: 'Add a note at a time (a deploy, an incident, a finding). Not available yet: viz has no annotation store, so this always refuses and writes nothing. Put a finding in a proposal\'s message or reason instead.',
   scopes: ['dashboards:write'],
   defaultTokens: 300,
+  // Meant to add a note (additive); writes nothing until there is an annotation store.
   readOnly: false,
+  destructive: false,
+  idempotent: false,
+  openWorld: false,
   input: {
     type: 'object',
     additionalProperties: false,
@@ -213,6 +226,6 @@ export const annotate: ToolDef = {
     },
   },
   async run() {
-    throw new ToolError('not-available-yet', 'Annotations are not available yet: there is no annotation store, and nothing was written.', 'Record the note in a proposal (write_dashboard mode "propose", in "message" or a change\'s "reason"), or in a text panel.', { status: 501 })
+    throw new ToolError('not-available-yet', 'Annotations are not available yet: there is no annotation store, and nothing was written.', 'Record the note in a proposal (propose_dashboard_change, in "message" or a change\'s "reason"), or in a text panel.', { status: 501 })
   },
 }

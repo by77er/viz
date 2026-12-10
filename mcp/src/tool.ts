@@ -17,8 +17,16 @@ export interface ToolDef {
   scopes: readonly Scope[]
   input: JsonSchema
   defaultTokens: number
-  /** False only for write_dashboard and annotate. */
+  /**
+   * What a call does to the tenant (MCP tool annotations, D105), true of every call of the tool:
+   * readOnly writes nothing; destructive may change or remove what exists (false: only adds);
+   * idempotent has no further effect when repeated with the same arguments; openWorld reaches
+   * beyond this tenant's own data. test/annotations.test.ts holds each tool to them.
+   */
   readOnly: boolean
+  destructive: boolean
+  idempotent: boolean
+  openWorld: boolean
   run(s: Session, args: Record<string, unknown>): Promise<ToolResult>
 }
 

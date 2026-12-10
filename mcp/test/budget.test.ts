@@ -69,7 +69,7 @@ const idOf: Record<string, (x: any) => string> = {
   get_dashboard: (x) => x.path ?? x.id,
   list_revisions: (x) => String(x.number),
   get_schema: (x) => String(x.part),
-  write_dashboard: (x) => JSON.stringify(x),
+  preview_dashboard_change: (x) => JSON.stringify(x),
 }
 
 const CALLS: [string, Record<string, unknown>][] = [

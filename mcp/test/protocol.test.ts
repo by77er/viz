@@ -68,7 +68,7 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
     for (const tool of a.body.result.tools) {
       expect(tool.inputSchema.type).toBe('object')
       expect(typeof tool.description).toBe('string')
-      expect(tool.annotations.readOnlyHint).toBe(tool.name !== 'write_dashboard' && tool.name !== 'annotate')
+      expect(tool.annotations.readOnlyHint).toBe(!['propose_dashboard_change', 'apply_dashboard_change', 'annotate'].includes(tool.name))
       if (tool.name !== 'annotate') expect(tool.inputSchema.properties.max_tokens.type).toBe('integer')
     }
   })
@@ -206,7 +206,7 @@ describe('2026-07-28 with the official SDK v2 client (2.4.0)', () => {
     const prompts = await client.listPrompts()
     expect(prompts.prompts.length).toBe(3)
     const p = await client.getPrompt({ name: 'build-service-dashboard', arguments: { service: 'checkout' } })
-    expect((p.messages[0]!.content as any).text).toMatch(/write_dashboard/)
+    expect((p.messages[0]!.content as any).text).toMatch(/preview_dashboard_change/)
     await client.close()
   })
 
