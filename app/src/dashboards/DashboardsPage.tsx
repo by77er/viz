@@ -18,9 +18,10 @@ import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DashboardColours } from './colours'
 import { dashboardText, digestOf, labelValuesOf, parseDashboardsSearch, rangeOf, rangeWords, readSpec, resolveFor, sectionsOf, variablesOf, windowOf, type Dashboard, type DashboardsSearch, type ResolvedDashboard, type Variable } from './model'
 import { PanelView, viewName } from './PanelView'
-import { DashboardStore, type Limited } from './store'
+import { DashboardStore } from './store'
+import { LimitedBanner, LoadSummaryText } from './LoadSummary'
 import { panelSentences, type AgentName } from './textForm'
-import { isFrozen, now as clockNow } from '../lib/clock'
+import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 
 const route = getRouteApi('/dashboards')
 
@@ -156,6 +157,9 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
   const now = clockNow()
   const loading = summary.waiting > 0
   const rangeNow = window_ ? rangeWords(window_.start, window_.end, now) : ''
+  // On a recording, a range wholly before it: said once, by the range's line and the facts line, not by each panel (review 3 N3-1).
+  const held = isFrozen() ? recordingStart() : null
+  const before = held !== null && !!window_ && window_.end <= held / 1000 + 0.5
 
   // ---- the dashboard itself could not be read
   if (doc.isError && !doc.data) {
@@ -283,22 +287,9 @@ function DashboardPage({ id, search }: { id: string; search: DashboardsSearch })
                 Revision <span className="vz-qty">{doc.data.number}</span>, changed <ChangedAt iso={doc.data.dashboard.lastChangedAt} now={now} /> by {actorWords(doc.data.dashboard.lastChangedBy)}.{' '}
               </>
             ) : null}
-            <span role="status" data-testid="load-summary">
-              <span className="vz-qty">{summary.total}</span> {summary.total === 1 ? 'panel' : 'panels'}
-              {summary.waiting > 0 ? (
-                <>
-                  , <span className="vz-qty">{summary.total - summary.waiting}</span> answered so far.
-                </>
-              ) : summary.failed > 0 ? (
-                <>
-                  , <span className="vz-qty">{summary.answered}</span> answered and <span className="vz-qty">{summary.failed}</span> not.
-                </>
-              ) : (
-                ', all answered.'
-              )}
-            </span>
-            {summary.limited && <LimitedLine limited={summary.limited} />}
+            <LoadSummaryText summary={summary} before={before} />
           </p>
+          {summary.limited && <LimitedBanner limited={summary.limited} />}
 
           <div className="vz-stack">
             <RangeControls from={from} to={to} onChange={onRange} shown={null} />
@@ -381,32 +372,6 @@ function ChangedAt({ iso, now }: { iso: string; now: number }) {
  * sentences wrapped at the measure, in the page's units and dates. The model's compact digest is
  * not shown: it is what "Copy the digest for an agent" copies, and says so.
  */
-/**
- * Panels refused with a 429, said once for the page (review 2 m3): the API's own words, how many panels, and when they are
- * asked again (the store does it), counted down on the real clock: the wait is real even on a recording.
- */
-function LimitedLine({ limited }: { limited: Limited }) {
-  const [left, setLeft] = useState(() => limited.retryAt - performance.now())
-  useEffect(() => {
-    setLeft(limited.retryAt - performance.now())
-    const tick = setInterval(() => setLeft(limited.retryAt - performance.now()), 1000)
-    return () => clearInterval(tick)
-  }, [limited])
-  const n = limited.panels
-  return (
-    <span data-testid="limited-line">
-      {' '}
-      {limited.error.message} {n === 1 ? 'The panel it refused is' : `The ${n} panels it refused are`} asked again{' '}
-      {left > 500 ? (
-        <>
-          in <span className="vz-qty">{Math.ceil(left / 1000)} s</span>.
-        </>
-      ) : (
-        'now.'
-      )}
-    </span>
-  )
-}
 
 function DashboardText({ resolved, store, summaryKey, agent, facts }: { resolved: ResolvedDashboard; store: DashboardStore; summaryKey: string; agent: AgentName; facts: string | null }) {
   const { panels, digest } = useMemo(() => {

@@ -15,9 +15,8 @@ import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
 import { isLimited, NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { RecordingRefusal } from '../shell/RecordingRefusal'
-import { beforeRecording } from '../explore/TimeRangeField'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
-import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
+import { now as clockNow } from '../lib/clock'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
 const STAT_FIGURES = 4
@@ -585,16 +584,13 @@ function NotDrawn({ panel, digest, result, now, level, agent }: { panel: Resolve
 function Empty({ result, now, chart }: { result: PanelResult; now: number; chart: boolean }) {
   // In a chart's place, at the chart's height (Empty): the panel is as tall with nothing in it as with something.
   // One sentence (d7): what was asked and over which range. What nothing means is the panel's own explanation, above; Explore is linked below.
-  // On a recording, a range wholly before it is empty because of where it is, and says so (review 2 M2).
-  const held = isFrozen() ? recordingStart() : null
-  const outside = held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, now, held) : null
+  // On a recording, a range wholly before it is said once for the page, not in each panel (review 3 N3-1).
   return (
     <div className={chart ? 'vz-chart' : undefined}>
       <div className="vz-empty" role="status" data-testid="panel-empty">
         <p className="vz-empty-title">No series matched</p>
         <p>
           Nothing matched this panel's {Object.keys(result.data).length > 1 ? 'queries' : 'query'} from {rangeWords(result.window.start, result.window.end, now)}.
-          {outside && <> {outside}</>}
         </p>
       </div>
     </div>

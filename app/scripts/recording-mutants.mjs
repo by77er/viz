@@ -37,6 +37,10 @@ const M = [
   ['limit: asked again before Retry-After (m3)', 'src/dashboards/store.ts', '    const wait = error.retryAfterMs ?? LIMITED_RETRY_MS', '    const wait = 0'],
   ['limit: not said once for the page (m3)', 'src/dashboards/store.ts', '    if (limited > 0 && this.limit) s.limited =', '    if (false) s.limited ='],
   ['limit: Explore calls a limit "busy" (m3)', 'src/api/errors.ts', '      if (error instanceof PromApiError && error.status === 429) return `Run the query again in ${seconds(error.retryAfterMs ?? 60_000)}.`\n', ''],
+  // Review 3 (D97): a range before the recording said once, and the limit in a banner.
+  ['facts: "all answered" for a range before the recording (N3-1)', 'src/dashboards/LoadSummary.tsx', '      ) : before ? (', '      ) : false ? ('],
+  ['limit: said in the small facts line, not a banner (N3-4)', 'src/dashboards/LoadSummary.tsx', '<div className="vz-banner" data-testid="limited-line">', '<div data-testid="limited-line">'],
+  ['limit: the banner carries a status mark (N3-4)', 'src/dashboards/LoadSummary.tsx', '      <p>\n        {limited.error.message}', '      <span className="vz-mark" data-state="warn" />\n      <p>\n        {limited.error.message}'],
   ['range: Show later moves past the instant', 'src/explore/TimeRangeField.tsx', '    if (end >= now - 0.5) return null\n', ''],
   ['range: Show later is not held at the instant', 'src/explore/TimeRangeField.tsx', "    if (end + half >= now) return [absoluteSpec(now - (end - start)), 'now']\n", ''],
   ['range: a To after the instant is taken', 'src/explore/TimeRangeField.tsx', '  if (!frozen || resolveTimeSpec(to, nowMs / 1000) <= nowMs / 1000 + 0.5) return null', '  return null'],

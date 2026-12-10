@@ -8,6 +8,7 @@ import { afterRecording, beforeRecording, PRESETS, presetsFor, shiftedRange } fr
 import { Age } from '../explore/waiting'
 import { fixedZone, readRange } from '../lib/timeInput'
 import { isFrozen, now, recordingStart, setFrozenNow } from '../lib/clock'
+import { LimitedBanner, LoadSummaryText } from '../dashboards/LoadSummary'
 import { agoWords } from '../monitors/Status'
 import { noticeText } from './AppShell'
 import { RecordingRefusal, refusalWords } from './RecordingRefusal'
@@ -150,5 +151,19 @@ describe('a recording (D97)', () => {
     const limited = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
     expect(errorAdvice(limited, 1, 10, 'Ctrl')).toBe('Run the query again in 60 s.')
     expect(errorAdvice(new PromApiError('unavailable', 'busy', 503), 1, 10, 'Ctrl')).toMatch(/busy/)
+  })
+
+  it('says a range before the recording once, for the page, and a limit in a banner (review 3 N3-1, N3-4)', () => {
+    const summary = { total: 10, answered: 10, failed: 0, waiting: 0, limited: null }
+    const words = (before: boolean, s = summary) => renderToStaticMarkup(createElement(LoadSummaryText, { summary: s, before })).replace(/<[^>]+>/g, '')
+    expect(words(false)).toBe('10 panels, all answered.')
+    expect(words(true)).toBe('10 panels; the range is before the recording.')
+    expect(words(true, { ...summary, answered: 4, waiting: 6 })).toBe('10 panels, 4 answered so far.')
+    // The panels themselves say only that nothing matched (PanelView's Empty): no copy of the range's sentence.
+    const error = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
+    const banner = renderToStaticMarkup(createElement(LimitedBanner, { limited: { error, panels: 9, retryAt: performance.now() + 57_000 } }))
+    expect(banner).toMatch(/^<div class="vz-banner"/)
+    expect(banner).not.toMatch(/vz-mark/)
+    expect(banner.replace(/<[^>]+>/g, '')).toBe('Too many queries from this address: the demo answers 120 a minute to each. The 9 panels it refused are asked again in 57 s.')
   })
 })
