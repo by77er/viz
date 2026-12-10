@@ -1,6 +1,6 @@
 import { CLIENT_DOCUMENT, CLIENT_DOCUMENT_SALT, CLIENT_METADATA, type ClientDocument, isClientIdUrl } from '../../contracts/oauth'
 import { b64url, displayName, fromB64url, redirectProblem, utf8 } from './oauth'
-import { type RateLimitEnv, limitDocumentFetch } from './ratelimit'
+import { type RateLimitEnv, limitDocumentFetch, spendDocumentFailure } from './ratelimit'
 
 /**
  * Client ID Metadata Documents (draft-ietf-oauth-client-id-metadata-document-03; MCP 2026-07-28,
@@ -12,12 +12,17 @@ import { type RateLimitEnv, limitDocumentFetch } from './ratelimit'
  *    is never fetched: no IP literal, no special-use or single-label name, no port, no host of this
  *    deployment, no query, no dot segment, no user information, nothing the URL parser would rewrite.
  * 2. The isolate's cache (`CLIENT_METADATA.cacheEntries`, least recently used first; only valid
- *    documents, for their `Cache-Control` max-age within `cacheDefaultSeconds`..`cacheMaxSeconds`;
- *    `no-store`, `no-cache` and `private` are not kept). The draft §6.2: errors are never cached.
- * 3. A rate limit per target host (D70's `OAUTH_RL_SOURCE` binding, with a key of its own, `d:<host>`):
- *    the authorization page is already counted per client network before this runs; this bounds how
- *    often any one host can be made a target, from all networks together, per Cloudflare location.
- *    It fails open, as every D70 check does.
+ *    documents, fresh for their `Cache-Control` max-age within `cacheDefaultSeconds`..`cacheMaxSeconds`;
+ *    `no-store`, `no-cache` and `private` are not kept). The draft §6.2: errors are never cached. An
+ *    entry past its freshness is kept as the last valid copy (at most `STALE_MAX_MS` past it) and
+ *    served when this server may not fetch or the fetch fails transiently (stale-if-error, review A1);
+ *    a fetch that finds the document gone or invalid drops it.
+ * 3. Rate limits (D70's bindings, keys of their own; they fail open, as every D70 check does): per
+ *    document URL (`d:u:<hash>` on `OAUTH_RL_SOURCE`), spent by every fetch; per target host
+ *    (`d:f:<host>` on the larger `OAUTH_RL_SOURCE_48`), spent only by failed fetches, and once refused
+ *    the host gets no new fetch here for that window. The authorization page is already counted per
+ *    client network before this runs. Review A1: per host alone, failures on made-up paths spent the
+ *    budget of the real document on that host.
  * 4. The fetch: GET, `Accept: application/json`, no credentials, no cookies, **redirects not
  *    followed** (`redirect: "manual"`; any 3xx is refused: the draft §6, MUST NOT follow), one
  *    deadline (`fetchTimeoutMs`) over the headers and the whole body, the body read from the stream
@@ -32,7 +37,9 @@ import { type RateLimitEnv, limitDocumentFetch } from './ratelimit'
  *
  * Failures are transient (the network, a timeout, a 5xx or 429, the rate limit: retry later) or
  * terminal (the URL, a 3xx, another status, the media type, the size, the document). Neither is
- * cached. Nothing here logs the URL or the document.
+ * cached. The detailed reason (`why`) is for the operator's log only: the authorization page, which
+ * anyone can open, says only "try later" or "not a usable client document" (review A2), so viz is
+ * not a prober of other hosts' paths. Nothing here logs the URL or the document.
  *
  * **What a Worker cannot enforce**: where the name resolves. `fetch()` resolves and connects inside the
  * runtime, with no hook between the two, so a public name whose DNS points at a private, loopback or
@@ -44,7 +51,7 @@ import { type RateLimitEnv, limitDocumentFetch } from './ratelimit'
  */
 
 export type DocumentOutcome =
-  | { ok: true; name: string; uris: string[]; fromCache: boolean }
+  | { ok: true; name: string; uris: string[]; fromCache: boolean; stale?: true }
   | { ok: false; transient: boolean; why: string; retryAfterS?: number }
 
 // ---- 1. the URL ----
@@ -129,10 +136,15 @@ interface Cached {
   until: number
 }
 const cache = new Map<string, Cached>()
+/** How long past its freshness the last valid copy may still be served when a fetch is not possible. */
+export const STALE_MAX_MS = 24 * 3_600_000
+/** Hosts whose failure budget is spent here, until when (at most `cacheEntries` of them). */
+const failingHosts = new Map<string, number>()
 
-/** Tests only: forget every cached document, as a new isolate would. */
+/** Tests only: forget every cached document and failing host, as a new isolate would. */
 export function resetDocumentCache(): void {
   cache.clear()
+  failingHosts.clear()
 }
 
 /** Seconds a valid document may be kept, from its `Cache-Control`: 0 for no-store, no-cache or private. */
@@ -199,12 +211,42 @@ export async function clientDocument(env: RateLimitEnv, id: string, ownHosts: re
     cache.set(id, hit)
     return { ok: true, name: hit.name, uris: hit.uris, fromCache: true }
   }
-  if (hit) cache.delete(id)
+  const last = hit && now - hit.until <= STALE_MAX_MS ? hit : null
+  if (hit && !last) cache.delete(id)
+  // The last valid copy, when this server may not fetch or the fetch failed for a moment (review A1).
+  const lastOr = (refusal: DocumentOutcome): DocumentOutcome => (last ? { ok: true, name: last.name, uris: last.uris, fromCache: true, stale: true } : refusal)
   const host = new URL(id).hostname
-  const limited = await limitDocumentFetch(env, host)
-  if (limited) return { ok: false, transient: true, why: `This server fetched documents from ${host} too often in the last minute.`, retryAfterS: limited.retryAfterS }
+  const failing = failingHosts.get(host)
+  if (failing !== undefined && failing > now) return lastOr({ ok: false, transient: true, why: 'Fetches from this document\'s host failed too often in the last minute.', retryAfterS: Math.max(1, Math.ceil((failing - now) / 1000)) })
+  if (failing !== undefined) failingHosts.delete(host)
+  const limited = await limitDocumentFetch(env, id)
+  if (limited) return lastOr({ ok: false, transient: true, why: 'This document was fetched too often in the last minute.', retryAfterS: limited.retryAfterS })
 
-  const doFetch = deps.fetch ?? fetch
+  const got = await fetchDocument(id, deps.fetch ?? fetch)
+  if (got.ok) {
+    const keep = cacheSeconds(got.cacheControl)
+    if (keep > 0) remember(id, { name: got.name, uris: got.uris, until: now + keep * 1000 })
+    else cache.delete(id)
+    return { ok: true, name: got.name, uris: got.uris, fromCache: false }
+  }
+  // A failure spends the host's failure budget; once that is spent the host gets no new fetch here
+  // for the window, but the documents already held from it are still served.
+  const spent = await spendDocumentFailure(env, host)
+  if (spent) {
+    failingHosts.delete(host)
+    while (failingHosts.size >= CLIENT_METADATA.cacheEntries) failingHosts.delete(failingHosts.keys().next().value!)
+    failingHosts.set(host, now + spent.retryAfterS * 1000)
+  }
+  if (got.transient) return lastOr(got)
+  // Gone or no longer valid: the last copy is not served again.
+  cache.delete(id)
+  return got
+}
+
+type Fetched = { ok: true; name: string; uris: string[]; cacheControl: string | null } | { ok: false; transient: boolean; why: string }
+
+/** One fetch under the bounds of step 4, and the document's checks (step 5). */
+async function fetchDocument(id: string, doFetch: typeof fetch): Promise<Fetched> {
   const ctrl = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
@@ -243,9 +285,7 @@ export async function clientDocument(env: RateLimitEnv, id: string, ownHosts: re
     }
     const parsed = parseClientDocument(id, doc)
     if ('why' in parsed) return { ok: false, transient: false, why: `The document ${parsed.why}.` }
-    const keep = cacheSeconds(res.headers.get('Cache-Control'))
-    if (keep > 0) remember(id, { name: parsed.name, uris: parsed.uris, until: now + keep * 1000 })
-    return { ok: true, name: parsed.name, uris: parsed.uris, fromCache: false }
+    return { ok: true, name: parsed.name, uris: parsed.uris, cacheControl: res.headers.get('Cache-Control') }
   } catch (e) {
     const timedOut = ctrl.signal.aborted || (e instanceof Error && e.message === 'timeout')
     return { ok: false, transient: true, why: timedOut ? `The document did not arrive within ${CLIENT_METADATA.fetchTimeoutMs / 1000} s.` : 'The document could not be fetched.' }

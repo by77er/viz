@@ -306,15 +306,27 @@ export const LISTED = 'listed' as const
 export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
 
 /**
- * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per target host: the
- * `OAUTH_RL_SOURCE` binding with a key of its own (`d:<host>`, a host name of at most 253
- * characters the URL rules already checked), so no new binding. The authorization page has already
- * counted the request against its network; this bounds how often control can be made to fetch from any
- * one host, from every network together, per Cloudflare location. Fails open, as every check here.
+ * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per document URL: the
+ * `OAUTH_RL_SOURCE` binding with a key of its own (`d:u:<hash of the URL>`), so no new binding. The
+ * authorization page has already counted the request against its network; this bounds how often
+ * control fetches any one document, from every network together, per Cloudflare location. Keyed by
+ * URL, not host (review A1): requests for other paths on a host cannot spend a real document's budget.
+ * Fails open, as every check here.
  */
-export const limitDocumentFetch = async (env: RateLimitEnv, host: string): Promise<Refusal | null> => {
-  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE', `d:${host}`]])
-  return r === null ? null : { limit: 'OAUTH_RL_SOURCE', retryAfterS: RATE_PERIOD_S, why: 'Too many fetches of client metadata from this host.' }
+export const limitDocumentFetch = async (env: RateLimitEnv, url: string): Promise<Refusal | null> => {
+  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE', `d:u:${digest(url)}`]])
+  return r === null ? null : { limit: 'OAUTH_RL_SOURCE', retryAfterS: RATE_PERIOD_S, why: 'Too many fetches of this client metadata document.' }
+}
+
+/**
+ * A fetch of a metadata document that failed (review A1), per target host: the larger
+ * `OAUTH_RL_SOURCE_48` budget under `d:f:<host>`, spent only by failures. Refused means the host has
+ * failed too often in this window here: the caller stops fetching new URLs from it for a window, and
+ * still serves the documents it has from that host. Bounds how hard viz can be made to probe one host.
+ */
+export const spendDocumentFailure = async (env: RateLimitEnv, host: string): Promise<Refusal | null> => {
+  const r = await firstRefusal(env, [['OAUTH_RL_SOURCE_48', `d:f:${host}`]])
+  return r === null ? null : { limit: 'OAUTH_RL_SOURCE_48', retryAfterS: RATE_PERIOD_S, why: 'Too many failed fetches of client metadata from this host.' }
 }
 
 /**

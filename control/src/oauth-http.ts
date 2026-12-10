@@ -1,5 +1,5 @@
 import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential, redirectUriMatches } from '../../contracts/oauth'
-import { clientDocument, signDocument } from './cimd'
+import { clientDocument, clientIdUrlProblem, signDocument } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
 import { LISTED, type RateLimitEnv, type Refusal, limitCredential, limitSource } from './ratelimit'
@@ -251,8 +251,8 @@ function toClient(redirectUri: string, state: string | null, issuer: string, err
 }
 
 /** A metadata document that could not be fetched for a moment (D99, the draft §6.1: transient): nothing stored, retry. */
-const documentUnavailable = (why: string, retryAfterS: number): Response =>
-  new Response(`viz: the application's description could not be read just now.\n\n${why}\n\nNothing was stored. Go back to the application and connect again in a minute.\n`, { status: 503, headers: { ...PAGE_HEADERS, 'Retry-After': String(retryAfterS) } })
+const documentUnavailable = (retryAfterS: number): Response =>
+  new Response(`viz: the application's description could not be read just now.\n\nNothing was stored. Go back to the application and connect again in a minute.\n`, { status: 503, headers: { ...PAGE_HEADERS, 'Retry-After': String(retryAfterS) } })
 
 /** The client an authorization request names: a registration this server signed, or a metadata document it fetched (D99). */
 type AuthzClient = { name: string; uris: string[]; document: string | null } | Response
@@ -261,9 +261,17 @@ async function authzClient(env: OAuthHttpEnv, cfg: OAuthConfig, clientId: string
   if (clientId !== null && isClientIdUrl(clientId)) {
     // The snapshot the approval relies on is signed with the registration key: without it, nothing.
     if (!cfg.clientKey) return cannotReturn('This server cannot accept applications identified by a URL: OAuth is not configured on this deployment.')
+    // The URL's own rules concern only the string the requester sent: said in full.
+    const problem = clientIdUrlProblem(clientId, cfg.hosts)
+    if (problem) return cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but the client id ${problem}.`)
     const got = await clientDocument(env, clientId, cfg.hosts)
-    // Never redirected (the draft §6.1): the person is told, and nothing is stored.
-    if (!got.ok) return got.transient ? documentUnavailable(got.why, got.retryAfterS ?? 60) : cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but ${got.why.charAt(0).toLowerCase()}${got.why.slice(1)}`)
+    // Never redirected (the draft §6.1): the person is told, and nothing is stored. What the fetch
+    // found is not said to the requester, who may be anyone (review A2: the page would report the status
+    // of any https path to anyone); the operator's log gets the reason, never the URL.
+    if (!got.ok) {
+      console.error('control: client metadata document not usable', got.why)
+      return got.transient ? documentUnavailable(got.retryAfterS ?? 60) : cannotReturn(`The application is identified by ${clientId}, but that address does not serve a usable client metadata document.`)
+    }
     return { name: got.name, uris: got.uris, document: clientId }
   }
   const reg = clientId === null ? null : await verifyClientId(cfg.clientKey, clientId)
@@ -311,18 +319,28 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   if (reg.document !== null) request.client_doc = await signDocument(cfg.clientKey!, { v: 1, cid: reg.document, name: reg.name, uris: reg.uris, iat: Math.floor(Date.now() / 1000) })
   const handle = encodeRequest(request)
   const host = new URL(redirectUri).host
+  const docHost = reg.document !== null ? new URL(reg.document).hostname : ''
   const pad = Math.max(...scope.ok.map((s) => s.length))
   const lines = [
     'viz: an application asks to act on your tenant',
     '',
     `Application:  ${displayName(reg.name)}`,
     '              (the application\'s own description of itself; viz has not verified it)',
-    // The draft §10.6: the client id's host is the one thing about the application that is verified.
+    // The draft §10.6: the client id's host is the one thing about the application that is verified,
+    // and it shows only who published the description (review A7).
     ...(reg.document !== null
-      ? [`Published at: ${reg.document}`, `              (viz fetched the application's description from ${new URL(reg.document).hostname}: that address is verified)`]
+      ? [
+          `Published at: ${reg.document}`,
+          `              (viz read the application's description there. That shows only who published it:`,
+          `              anyone who can publish files at ${docHost} could have written it.)`,
+        ]
       : []),
     `Returns to:   ${host}`,
     `              ${redirectUri}`,
+    // The draft §10.6 again: say when the code goes somewhere other than the publisher's host.
+    ...(reg.document !== null && new URL(redirectUri).hostname !== docHost
+      ? [`              NOTE: the code goes to ${new URL(redirectUri).hostname}, not to ${docHost}, which published the description.`]
+      : []),
     ...(isLoopback(redirectUri) ? ['              WARNING: a program on the computer that opens the approval link. Any program listening', '              there can receive the code.'] : []),
     // Anyone can make this link and send it to a person (review of D44, m-5): said for every redirect.
     '              Approve only a connection you started yourself, in the application you mean to connect:',

@@ -33,6 +33,7 @@ import {
   parseScope,
   pkceMatches,
   sameResource,
+  grantServed,
   servedResource,
   sameString,
   seal,
@@ -267,18 +268,21 @@ const approve: Op = (t, c) => {
   if (!client) {
     if (!reg) throw new Problem(422, 'client-unknown', 'The application\'s registration is not one this server issued, or it is damaged.', 'Ask the application to connect again: it registers itself anew.')
     if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {
-      throw new Problem(422, 'registration-expired', 'The application registered more than 24 hours ago and nobody approved it since.', 'Ask the application to connect again: it registers itself anew.')
+      throw new Problem(422, 'registration-expired', 'The application registered more than 24 hours ago and is not (or no longer) approved in this tenant.', 'Ask the application to connect again: it registers itself anew. If it keeps reusing this registration, remove viz from the application and add it again.')
     }
     // The bound (D101): a client that cannot act (no live grant) gives way, least recently used
     // first, as the alarm would remove it after `clientIdleDays` anyway. Clients that re-register on
     // every connection (dynamic registration, a new client id each time) then cost one row each only
     // while they hold a grant. Refused only when every bound client holds a live grant.
     if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant && !(evicted = inertClient(t, c.now))) {
-      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant.`, 'Revoke grants of applications no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.')
+      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant or a grant that ended less than ${OAUTH_LIMITS.clientEvictableAfterDays} days ago.`, `Revoke grants of applications no longer used (POST /api/v1/control/oauth/grants/{id}/revoke); a registered application gives way ${OAUTH_LIMITS.clientEvictableAfterDays} days after its last grant ended.`)
     }
   }
-  // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now.
-  const uris = client && !byDocument ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
+  // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now,
+  // unless this snapshot is older than the one the client was last bound or updated from (review A3:
+  // `registered_at` holds that snapshot's time), so an older pending request cannot roll it back.
+  const newer = byDocument && !!client && reg!.iat * 1000 >= client.registered_at
+  const uris = client && !newer ? (JSON.parse(client.redirect_uris) as string[]) : reg!.uris
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
   if (!redirectUriMatches(uris, req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
 
@@ -319,9 +323,10 @@ const approve: Op = (t, c) => {
       t.tenant, id, req.client_id, reg!.name, JSON.stringify(reg!.uris), reg!.iat * 1000, c.now, JSON.stringify(c.actor), c.now,
     )
     client = loadClient(t, id)!
-  } else if (byDocument) {
-    // The document as read for this approval (D99): its name and redirect URIs replace the bound ones.
-    t.run('UPDATE oauth_clients SET name = ?, redirect_uris = ?, last_used_at = ? WHERE tenant = ? AND id = ?', reg!.name, JSON.stringify(reg!.uris), c.now, t.tenant, client.id)
+  } else if (newer) {
+    // The document as read for this approval (D99): its name and redirect URIs replace the bound ones,
+    // and its time becomes the client's (review A3).
+    t.run('UPDATE oauth_clients SET name = ?, redirect_uris = ?, registered_at = ?, last_used_at = ? WHERE tenant = ? AND id = ?', reg!.name, JSON.stringify(reg!.uris), reg!.iat * 1000, c.now, t.tenant, client.id)
     client = loadClient(t, client.id)!
   } else {
     t.run('UPDATE oauth_clients SET last_used_at = ? WHERE tenant = ? AND id = ?', c.now, t.tenant, client.id)
@@ -442,7 +447,7 @@ export async function exchangeCode(t: Tenant, req: TokenRequest, now: number): P
     if (req.redirect_uri !== row.redirect_uri) return refuse(fail('invalid_grant', 'redirect_uri is not the one the authorization request used.'))
     if (!pkceMatches(req.code_verifier!, row.challenge)) return refuse(fail('invalid_grant', 'code_verifier does not match the code_challenge.'))
     // D75: a code approved before the public address moved is for the old resource; its tokens would be refused there.
-    if (servedResource(t.oauth, g.resource) === null) return refuse(fail('invalid_grant', `The code is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`))
+    if (!grantServed(t.oauth, g)) return refuse(fail('invalid_grant', `The code is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`))
     if (req.resource !== undefined && !sameResource(req.resource, g.resource)) return refuse(fail('invalid_target', 'The resource is not the one this code was issued for.'))
     touch(t, g, now)
     return { grant: g, sealed: row.sealed, scopes: JSON.parse(g.scopes) as OAuthScope[] }
@@ -474,7 +479,7 @@ export async function refreshTokens(t: Tenant, req: TokenRequest, now: number): 
     // D75: a grant approved for a resource this server no longer issues tokens for (<old origin>/mcp,
     // from before the public address moved) gets none: the resource would refuse them (audience), and
     // the client would refresh again and again. invalid_grant sends it to authorize anew. Nothing is spent.
-    if (servedResource(t.oauth, g.resource) === null) return { error: fail('invalid_grant', `This grant is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`) }
+    if (!grantServed(t.oauth, g)) return { error: fail('invalid_grant', `This grant is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`) }
     if (req.resource !== undefined && !sameResource(req.resource, g.resource)) return { error: fail('invalid_target', 'The resource is not the one this grant is for.') }
     const held = JSON.parse(g.scopes) as OAuthScope[]
     let scopes = held
@@ -579,7 +584,7 @@ export async function introspect(t: Tenant, token: string, resource: string, now
   if (!g || g.revoked_at !== null) return inactive('revoked')
   if (g.expires_at <= now) return inactive('expired')
   // Audience (RFC 8707; MCP "Token Handling"): a token is good only at the resource it was issued for.
-  if (!sameResource(resource, g.resource)) return inactive('audience')
+  if (!sameResource(resource, g.resource) || !grantServed(t.oauth, g)) return inactive('audience')
   const secret = await unseal(token, row.sealed, sealAad(t.tenant, g.id))
   if (secret === null) return inactive('unknown')
   // After the await: read the state again, so a revocation that landed meanwhile is seen.
@@ -612,9 +617,18 @@ export async function introspect(t: Tenant, token: string, resource: string, now
 
 /** The least recently used client of the tenant with no live grant, which gives way at the bound (D101), or null. */
 function inertClient(t: Tenant, now: number): ClientRow | null {
+  // No live grant, and able to bind again unchanged (review A4): identified by a metadata document
+  // (its snapshot is fresh at every authorization), or registered less than 24 hours ago (its
+  // registration is still approvable), or its last grant ended `clientEvictableAfterDays` ago (a
+  // client that keeps an older registration and is evicted cannot be approved again, so it is kept
+  // that long; the alarm forgets it after `clientIdleDays` anyway).
   return t.one<ClientRow>(
-    `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ? AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?) ORDER BY c.last_used_at ASC, c.id ASC LIMIT 1`,
-    t.tenant, now,
+    `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ?
+       AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?)
+       AND (c.client_id LIKE 'https:%' OR c.registered_at > ?
+            OR COALESCE((SELECT MAX(COALESCE(g.revoked_at, g.expires_at)) FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id), c.last_used_at) <= ?)
+     ORDER BY c.last_used_at ASC, c.id ASC LIMIT 1`,
+    t.tenant, now, now - OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000, now - OAUTH_LIMITS.clientEvictableAfterDays * DAY_MS,
   ) ?? null
 }
 

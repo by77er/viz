@@ -1,5 +1,6 @@
 import {
   ADMIN_IMPLIES,
+  ALIAS_GRANTS_NOT_BEFORE_MS,
   BASE62,
   CLIENT_ID,
   CREDENTIAL_LAYOUT,
@@ -80,6 +81,16 @@ export function oauthConfig(env: OAuthEnv): OAuthConfig {
 /** The configured resource `r` names (D102), as configured, or null when it names none of them. */
 export function servedResource(cfg: Pick<OAuthConfig, 'resources'>, r: string): string | null {
   return cfg.resources.find((x) => sameResource(r, x)) ?? null
+}
+
+/**
+ * Whether a grant's resource is honoured now: one this deployment serves, and, for an alias resource,
+ * a grant created at or after `ALIAS_GRANTS_NOT_BEFORE_MS` (review A5: a grant for vis from before
+ * D75, when vis was the origin, stays refused).
+ */
+export function grantServed(cfg: Pick<OAuthConfig, 'resources' | 'resource'>, g: { resource: string; created_at: number }): boolean {
+  if (servedResource(cfg, g.resource) === null) return false
+  return sameResource(g.resource, cfg.resource) || g.created_at >= ALIAS_GRANTS_NOT_BEFORE_MS
 }
 
 /**

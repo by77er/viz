@@ -69,10 +69,11 @@ describe('house rules, read from the source', () => {
     expect(oauthHttp).toContain('env.TENANT.idFromName(tenant)')
     expect([...oauthHttp.matchAll(/tenantStub\(env, ([a-z.]+)\)/g)].map((m) => m[1])).toEqual(['cred.tenant', 'cred.tenant'])
     expect(oauthHttp).not.toMatch(/searchParams\.get\('tenant'\)|form\.tenant|headers\.get\('X-/i)
-    // nothing OAuth logs a request's parameters: the one log line names the path and the error's class
+    // nothing OAuth logs a request's parameters: one log line names the path and the error's class, one
+    // the reason a client metadata document was not usable (a fixed text from src/cimd.ts, never the URL)
     for (const src of [oauthOps, oauthHttp, oauthLib]) expect([...src.matchAll(/console\.(log|error|warn|info)\(([^)]*)\)/g)].map((m) => m[2])).toEqual(
       src === oauthHttp
-        ? ["'control: oauth endpoint failed', path, e instanceof Error ? e.name : 'error'"]
+        ? ["'control: client metadata document not usable', got.why", "'control: oauth endpoint failed', path, e instanceof Error ? e.name : 'error'"]
         : // ... except a fixed line, once per isolate, when the deployment's alias list is unreadable (D102)
           src === oauthLib
           ? ["'control: VIZ_HOST_ALIASES is not a list of { host, deprecated }; no alias is served'"]
