@@ -1579,6 +1579,20 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 
 All measured here unless it says Cloudflare.
 
+- **D102, /mcp served on the alias (2026-12-10, branch `…-mcpauth`).** Nothing deployed; no Cloudflare
+  call (every command with the Cloudflare variables unset). The gateway serves `/mcp` and both
+  protected-resource metadata paths on vis (`isAliasMcpPath`), with `Deprecation` and `Link`;
+  `configure.mjs` fills `VIZ_HOST_ALIASES` in every Worker that declares it (viz-control and viz-mcp
+  now do). Suites (`cd deploy`, under the machine lock, fresh module cache): `npx tsc --noEmit` clean;
+  `npx vitest run --maxWorkers=2` **374 of 374**; `node --test --test-concurrency=2 'test/*.test.mjs'`
+  **237 of 237**. `gateway/scripts/mutants.mjs` now gives each mutant a module cache of its own
+  (`--fsModuleCachePath` in its temporary directory); "D75: a data path is redirected on vis" was
+  re-pointed at the changed line, and two mutants were added. Run on a copy outside git (its
+  `hosts.test.ts` first green, 103 of 103): "D102" 2 of 2 killed ("/mcp redirected on vis";
+  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` does not yet check
+  `/mcp` on vis after a deploy (it still checks that the authorization server's metadata there is a
+  308, which holds).
+
 - **D91's signals switch (2026-12-05).** Both vars set ("The signals switch (D91)"), the five deploy
   tests brought to what is true, and the refusal over fb77292 kept and made exact. Nothing deployed;
   no Cloudflare call; production not read (every command with the Cloudflare variables unset). Suites

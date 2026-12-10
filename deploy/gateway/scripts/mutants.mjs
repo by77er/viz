@@ -47,7 +47,10 @@ const MUTANTS = [
   ['/api/echo matched as a prefix (/api/echo/x, /api/echox reach query)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/api/echo') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
   ['every /loki/ path goes to query (/loki/api/v1/tail, index, rules reach it)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/loki/') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
   // D75: hosts
-  ['D75: a data path is redirected on vis', '  if (isDataPath(url.pathname)) {', '  if (false) {'],
+  ['D75: a data path is redirected on vis', '  if (isDataPath(url.pathname) || isAliasMcpPath(url.pathname)) {', '  if (isAliasMcpPath(url.pathname)) {'],
+  // D102: /mcp and its metadata are served on an alias, the authorization server is not
+  ['D102: /mcp redirected on vis', 'return path === MCP_PATH || MCP_OAUTH_PATHS.has(path)', 'return MCP_OAUTH_PATHS.has(path)'],
+  ['D102: the authorization server served on vis', 'return path === MCP_PATH || MCP_OAUTH_PATHS.has(path)', 'return path === MCP_PATH || MCP_OAUTH_PATHS.has(path) || CONTROL_OAUTH_PATHS.has(path)'],
   ['D75: OAuth (and its metadata) served on vis', "  return r === 'ingest' || r === 'query' || RULER_PATHS.has(path)", "  return r === 'ingest' || r === 'query' || RULER_PATHS.has(path) || CONTROL_OAUTH_PATHS.has(path) || MCP_OAUTH_PATHS.has(path)"],
   ['D75: the redirect drops the query string', 'const location = `${origin}${url.pathname}${url.search}`', 'const location = `${origin}${url.pathname}`'],
   ['D75: 302 instead of 308 (POST may become GET)', 'return json(308, {', 'return json(302, {'],
@@ -107,7 +110,7 @@ try {
     const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
     const out = join(dir, 'report.json')
     try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`, `--fsModuleCachePath=${join(dir, 'module-cache')}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
     } catch {
       // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
       // report gave no result: reported as such and counted as not killed (rerun it).
