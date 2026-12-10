@@ -3112,6 +3112,9 @@ production").
   ("Phase 2: a version not found yet"). The one incident (2026-12-10) still failed 24.7 s after the
   upload, longer than the default 10 s; how long such a version stays unreadable is not measured. The
   failure is safe (what was promoted is put back), not silent; `VIZ_FRESH_READ_MS` raises the budget.
+  The production deploy job sets it to 60 s (`.github/workflows/deploy.yml`); stages keep 10 s. 60 s is
+  a guess above the one measured lag, not a measured bound: at worst it adds about a minute per Worker
+  to a failing deploy.
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key
