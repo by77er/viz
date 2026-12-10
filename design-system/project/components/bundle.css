@@ -143,7 +143,7 @@
 .vz-button[data-tone="red"][aria-busy="true"] { background: var(--red-pressed); }
 .vz-button[data-tone="green"][aria-busy="true"] { background: var(--green-pressed); }
 .vz-button[data-tone="yellow"][aria-busy="true"] { background: var(--yellow-pressed); }
-.vz-skip:focus { position: absolute; left: var(--space-4); top: var(--space-2); z-index: 20; } /* after .vz-button, so the hidden skip link takes no height above the nav */
+.vz-skip:focus { position: absolute; left: var(--space-4); top: var(--space-2); z-index: var(--layer-skip); } /* after .vz-button, so the hidden skip link takes no height above the nav */
 /* Done, with undo: an action that has been taken replaces its button in place with what is now true and Undo. Same height, so nothing moves. */
 .vz-done { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-height: var(--control-md); }
 
@@ -195,7 +195,7 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-segmented button:hover { background: var(--hover); color: var(--ink); }
 .vz-segmented button[aria-pressed="true"] { background: var(--rule); color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
 .vz-segmented button:active, .vz-segmented button[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* after the chosen fill: pressing the chosen segment shows a press too (v7: the rendered press guard found the chosen fill winning) */
-.vz-segmented button:focus-visible { outline-offset: var(--hairline); z-index: 1; }
+.vz-segmented button:focus-visible { outline-offset: var(--hairline); z-index: var(--layer-raised); }
 
 /* Tabs */
 .vz-tabs { display: flex; gap: var(--space-6); border-bottom: var(--hairline) solid var(--rule); overflow-x: auto; scrollbar-width: none; }
@@ -219,7 +219,7 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table tbody tr:hover td { background: var(--hover); }
 .vz-table tbody tr[aria-selected="true"] td, .vz-table tbody tr[aria-current] td { background: var(--rule); } /* the row whose detail is shown: chosen, like a segment */
 .vz-table tbody tr[aria-selected="true"] td[data-key], .vz-table tbody tr[aria-current] td[data-key] { box-shadow: inset var(--stroke) 0 0 var(--ink); }
-.vz-table th:first-child, .vz-table td:first-child { position: sticky; left: 0; z-index: 1; box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--rule); }
+.vz-table th:first-child, .vz-table td:first-child { position: sticky; left: 0; z-index: var(--layer-sticky); box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--rule); }
 .vz-table .vz-right { text-align: right; }
 .vz-table .vz-right + :not(.vz-right) { padding-left: var(--space-6); } /* a gutter after a right-aligned column, so its figures do not run into the words beside them */
 .vz-table td[data-key] { font: var(--text-ui-strong); }
@@ -263,7 +263,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] th:first-child, .vz-table[data-fold] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold] tbody tr { position: relative; }
   .vz-table[data-fold] tbody td[data-key] { position: static; }
-  .vz-table[data-fold] tbody td:not([data-key]) :is(a, button, input, select, summary) { position: relative; z-index: 1; }
+  .vz-table[data-fold] tbody td:not([data-key]) :is(a, button, input, select, summary) { position: relative; z-index: var(--layer-raised); }
   .vz-table[data-fold] td[data-key] { display: flex; align-items: center; }
   .vz-table[data-fold] td[data-key] > * { min-width: 0; }
   .vz-table[data-fold] [data-priority="1"] { flex: 0 0 var(--keep); min-width: min-content; order: 1; }
@@ -291,7 +291,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] th:first-child, .vz-table[data-fold="wide"] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold="wide"] tbody tr { position: relative; }
   .vz-table[data-fold="wide"] tbody td[data-key] { position: static; }
-  .vz-table[data-fold="wide"] tbody td:not([data-key]) :is(a, button, input, select, summary) { position: relative; z-index: 1; }
+  .vz-table[data-fold="wide"] tbody td:not([data-key]) :is(a, button, input, select, summary) { position: relative; z-index: var(--layer-raised); }
   .vz-table[data-fold="wide"] td[data-key] { display: flex; align-items: center; }
   .vz-table[data-fold="wide"] td[data-key] > * { min-width: 0; }
   .vz-table[data-fold="wide"] [data-priority="1"] { flex: 0 0 var(--keep); min-width: min-content; order: 1; }
@@ -362,7 +362,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
    data, a unit, a tick or a column head. In a chart it starts after the value axis. With a coarse pointer the strip is control-touch tall,
    so Cancel's whole hit area lies over words, never over the plot. */
 .vz-panel-body { position: relative; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.vz-panel-body > .vz-progress { position: absolute; inset: 0 0 auto 0; z-index: 2; height: var(--strip); justify-content: center; background: var(--ground); }
+.vz-panel-body > .vz-progress { position: absolute; inset: 0 0 auto 0; z-index: var(--layer-progress); height: var(--strip); justify-content: center; background: var(--ground); }
 .vz-panel-body:has(> .vz-chart) > .vz-progress { left: var(--axis); }
 .vz-table-caption { margin: 0; padding-block: calc((var(--strip) - var(--text-small-lh)) / 2); font: var(--text-small); color: var(--ink-secondary); } /* one run of text (a flex row dropped the spaces round a vz-qty: flows G17); one line is the strip's height */ /* "30 of 412 pods, highest CPU first": count and order, above the table */
 .vz-panel-desc { font: var(--text-small); color: var(--ink-secondary); margin: 0; max-width: var(--measure); }
@@ -388,7 +388,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-plot[hidden] { display: none; }
 .vz-chart > .vz-empty { height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); padding-top: var(--strip); max-width: none; } /* empty in the plot's place, at its height */
 /* An error after a result was drawn: the message lies over the plot (laid out, hidden), the legend keeps the previous result's figures and is inert. */
-.vz-chart[data-error] > .vz-empty { position: absolute; inset: 0 0 auto 0; z-index: 1; background: var(--ground); }
+.vz-chart[data-error] > .vz-empty { position: absolute; inset: 0 0 auto 0; z-index: var(--layer-raised); background: var(--ground); }
 .vz-chart[data-error] > .vz-plot, .vz-chart[data-error] .vz-chart-foot > .vz-controls { visibility: hidden; }
 .vz-chart[data-error] .vz-legend-table tbody tr[data-key] { cursor: default; }
 .vz-chart[data-error] .vz-legend-table .vz-swatch { background: transparent; box-shadow: inset 0 0 0 var(--hairline) var(--series-other); border: 0; } /* the legend keeps the previous figures; no line is drawn, so no swatch claims a colour (v5 review, m3) */
@@ -505,7 +505,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 /* Where a menu opens: anchored under the control that opened it, its left edge on the control's; flipped above when there is no room below.
    With a coarse pointer below breakpoint-narrow it is a sheet across the bottom of the screen. */
 .vz-menu-anchor { position: relative; display: inline-block; }
-.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: 6; }
+.vz-menu-anchor > .vz-menu { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--layer-popover); }
 .vz-menu-anchor > .vz-menu[data-flip] { top: auto; bottom: calc(100% + var(--space-1)); }
 .vz-menu-anchor > .vz-menu[data-align="end"] { left: auto; right: 0; } /* no room to the right: right edges aligned */
 .vz-menu-anchor > .vz-menu:not([data-open]) { display: none; }
@@ -525,7 +525,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 dialog.vz-dialog:not([open]) { display: none; } /* the class must not show a closed dialog */
 dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(100% - 2 * var(--space-4)); overflow-y: auto; }
 .vz-dialog::backdrop { background: var(--scrim); }
-.vz-scrim { position: fixed; inset: 0; z-index: 10; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: var(--space-4); overflow-y: auto; background: var(--scrim); } /* for a dialog that is not a native <dialog>; the one column is the screen less the gutter, never the dialog's content */
+.vz-scrim { position: fixed; inset: 0; z-index: var(--layer-overlay); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: var(--space-4); overflow-y: auto; background: var(--scrim); } /* for a dialog that is not a native <dialog>; the one column is the screen less the gutter, never the dialog's content */
 .vz-dialog-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); margin: 0; }
 .vz-dialog-text { margin: 0; color: var(--ink-secondary); } /* the consequence, in one or two sentences */
 .vz-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3) var(--space-2); margin-top: var(--space-2); }
@@ -609,7 +609,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-waterfall tr[aria-level="8"] { --depth: 7; } .vz-waterfall tr[aria-level="9"] { --depth: 8; } /* deeper spans keep the ninth level's indent; the accessible tree has the true level */
 .vz-waterfall tr[hidden] { display: none; }
 .vz-waterfall td[data-key] > * { vertical-align: middle; }
-.vz-tree-toggle, .vz-tree-gap { position: relative; z-index: 1; flex: none; display: inline-grid; place-items: center; width: var(--control-sm); height: var(--control-sm); padding: 0; margin-right: var(--space-1); }
+.vz-tree-toggle, .vz-tree-gap { position: relative; z-index: var(--layer-raised); flex: none; display: inline-grid; place-items: center; width: var(--control-sm); height: var(--control-sm); padding: 0; margin-right: var(--space-1); }
 .vz-tree-toggle { font: inherit; background: transparent; border: 0; border-radius: var(--radius-2); color: var(--ink-secondary); cursor: pointer; }
 .vz-tree-toggle::before { content: ""; border: var(--space-1) solid transparent; border-right-width: 0; border-left-color: currentColor; margin-left: var(--space-1); } /* a triangle pointing at what it would open */
 .vz-tree-toggle[aria-expanded="true"]::before { border-width: var(--space-1) var(--space-1) 0; border-color: currentColor transparent transparent; margin: var(--space-1) 0 0; }
@@ -707,7 +707,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-notice-group > :first-child { align-self: flex-start; }
 .vz-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); background: var(--ground); border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2); }
 .vz-notice p { margin: 0; flex: 1 1 var(--overlay-min); min-width: 0; }
-.vz-notice[data-floating] { position: fixed; left: var(--space-4); bottom: var(--space-4); z-index: 5; width: var(--dialog); max-width: calc(100% - 2 * var(--space-4)); margin: 0; padding: var(--space-3) var(--space-4); background: var(--raised); border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
+.vz-notice[data-floating] { position: fixed; left: var(--space-4); bottom: var(--space-4); z-index: var(--layer-notice); width: var(--dialog); max-width: calc(100% - 2 * var(--space-4)); margin: 0; padding: var(--space-3) var(--space-4); background: var(--raised); border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
 
 /* First run: no data yet, and how to send some. */
 .vz-start { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--measure); min-width: 0; }
