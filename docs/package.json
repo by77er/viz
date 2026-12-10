@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs build.mjs",
     "check": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs build.mjs --check",
-    "test": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs --test --test-concurrency=2 test/*.test.mjs"
+    "test": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs --test --test-concurrency=2 test/*.test.mjs",
+    "mutants": "node scripts/mutants.mjs"
   }
 }

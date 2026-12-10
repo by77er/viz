@@ -25,7 +25,8 @@ claude mcp add --transport http viz https://viz.bitcru.sh/mcp
 | Send metrics, traces or logs | [Send data](/docs/ingest) | `POST /api/v1/write`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push` |
 | Query with PromQL, TraceQL or LogQL | [Query](/docs/query) | `/api/v1/query`, `/api/v1/query_range`, Tempo and Loki paths |
 | Manage dashboards and monitors | [Dashboards and monitors](/docs/dashboards-and-monitors) | `/api/v1/control/dashboards`, `/api/v1/monitors` |
-| Manage keys, settings and the audit log | [Keys and scopes](/docs/keys-and-scopes), [Settings and audit](/docs/control) | `/api/v1/control/…` |
+| Manage API keys and their scopes | [Keys and scopes](/docs/keys-and-scopes) | `/api/v1/control/keys` |
+| Change settings, read the audit log | [Settings and audit](/docs/control) | `/api/v1/control/…` |
 | Use the agent tools without MCP | [The JSON mirror](/docs/mcp#rest-mirror) | `/api/v1/agent` |
 | Handle an error | [Errors, limits and retries](/docs/errors-and-limits) | |
 | See every route | [Reference](/docs/reference) | `/openapi.json` |

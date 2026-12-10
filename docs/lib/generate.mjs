@@ -1,8 +1,9 @@
 // The parts of the pages that are generated from what the code defines (docs/README.md, "What is generated"): a page writes
 // {{block:<name>}} on a line of its own for a block, and {{n:<path>}} or {{v:<path>}} inside a sentence for one value (a number
-// with thousands separators, or the value as it is), where <path> is a dotted path into lib/sources.mjs's facts. A name or a
-// path that does not exist fails the build, and so does a field of a limit table that has no description here, or a description
-// here for a field the code does not have: the words below are the only hand-written part, and they are held to the code.
+// with thousands separators, or the value as it is; {{codes:<path>}} for a list of names, each as code), where <path> is a
+// dotted path into lib/sources.mjs's facts. A name or a path that does not exist fails the build, and so does a field of a limit
+// table that has no description here, or a description here for a field the code does not have: the words below are the only
+// hand-written part, and they are held to the code.
 
 /** A number as the pages print it: thousands separated by commas. */
 export const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : String(n))
@@ -132,17 +133,20 @@ function toolCatalog(f, live, examples) {
   for (const t of live.tools) {
     const reg = f.mcp.tools.find((x) => x.name === t.name)
     if (!reg) throw new Error(`tools/list has ${t.name}, which mcp/src/registry.ts does not`)
+    // A tool without an example yet is documented all the same, from its schema (docs/test/examples.test.mjs marks it as to do):
+    // the catalog follows the server's code, so regenerating is enough when a tool is added.
     const ex = examples[t.name]
-    if (!ex) throw new Error(`docs/examples/tools.json has no example for ${t.name}`)
     const props = t.inputSchema.properties ?? {}
     const required = new Set(t.inputSchema.required ?? [])
     out.push(`### ${t.title ?? t.name} {#${t.name}}`)
     out.push(`${code(t.name)}. ${t.description}`)
-    out.push(table(['Needs', 'Annotations', 'Default max_tokens'], [[reg.scopes.length ? reg.scopes.map(code).join(', ') : 'any key or token', HINTS.filter((h) => t.annotations?.[h] !== undefined).map((h) => `${h}: ${t.annotations[h]}`).join(', ') || 'none', fmt(reg.defaultTokens)]]))
+    out.push(table(['Needs', 'Annotations', 'Default max_tokens'], [[reg.scopes.length ? reg.scopes.map(code).join(', ') : 'any key or token', HINTS.filter((h) => t.annotations?.[h] !== undefined).map((h) => code(`${h}: ${t.annotations[h]}`)).join(', ') || 'none', fmt(reg.defaultTokens)]]))
     out.push(table(['Argument', 'Type', 'Required', 'What it is'], Object.entries(props).map(([k, s]) => [code(k), schemaType(s), required.has(k) ? 'yes' : 'no', s.description ?? ''])))
-    out.push(`Example arguments (${ex.why}):`)
-    out.push('```json title=Arguments\n' + JSON.stringify(ex.arguments, null, 2) + '\n```')
-    out.push('```json title=Input_schema\n' + JSON.stringify(t.inputSchema, null, 2) + '\n```')
+    if (ex) {
+      out.push(`Example arguments (${ex.why}):`)
+      out.push('```json title=Arguments\n' + JSON.stringify(ex.arguments, null, 2) + '\n```')
+    }
+    out.push('```json title=Input_schema fold=1\n' + JSON.stringify(t.inputSchema, null, 2) + '\n```')
   }
   return out.join('\n\n')
 }
@@ -150,7 +154,7 @@ function toolCatalog(f, live, examples) {
 function scopeTable(f, live) {
   const rows = f.oauth.scopes.map((s) => {
     const tools = live.tools.filter((t) => f.mcp.tools.find((x) => x.name === t.name).scopes.includes(s)).map((t) => code(t.name))
-    return [code(s), f.oauth.defaultScopes.includes(s) ? 'yes' : 'no', tools.join(', ') || 'none (it lets write_dashboard apply directly)']
+    return [code(s), f.oauth.defaultScopes.includes(s) ? 'yes' : 'no', tools.join(', ') || 'none alone: it changes what other tools may do ([Keys and scopes](/docs/keys-and-scopes#scopes))']
   })
   return table(['Scope', 'Asked for by default', 'Tools that need it'], rows)
 }
@@ -160,7 +164,24 @@ function routeTable(routes, scopeOf) {
 }
 
 function errorTable(list) {
-  return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.join(', ') : 'a tool result (isError) on MCP']))
+  return table(['Code', 'HTTP status'], list.map((e) => [code(e.code), e.statuses.length ? e.statuses.map(code).join(', ') : 'a tool result (isError) on MCP']))
+}
+
+/** What each path of MCP's sign-in is. A path the code routes without words here fails the build; words for a path it no longer has are left out. */
+const AUTH_PATHS = {
+  '/.well-known/oauth-protected-resource/mcp': ['GET', 'RFC 9728 metadata of the MCP endpoint'],
+  '/.well-known/oauth-protected-resource': ['GET', 'The same document, for a client that looks at the root'],
+  '/.well-known/oauth-authorization-server': ['GET', 'RFC 8414 metadata of the authorization server'],
+  '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591)'],
+  '/oauth/authorize': ['GET', 'The authorization page'],
+  '/oauth/token': ['POST', 'Codes and refresh tokens for tokens'],
+  '/oauth/revoke': ['POST', 'Token revocation (RFC 7009)'],
+}
+function authRoutes(f) {
+  const paths = [...f.gateway.mcpOauthPaths, ...f.gateway.controlOauthPaths]
+  const missing = paths.filter((p) => !(p in AUTH_PATHS))
+  if (missing.length) throw new Error(`docs/lib/generate.mjs AUTH_PATHS: no words for ${missing.join(', ')}`)
+  return table(['Method', 'Path', 'What it is'], [['POST', code(f.gateway.mcpPath), 'The MCP endpoint ([MCP](/docs/mcp))'], ...paths.map((p) => [AUTH_PATHS[p][0], code(p), AUTH_PATHS[p][1]])])
 }
 
 /** Every block a page may name, built on demand. */
@@ -201,11 +222,12 @@ export function blocks(f, live, examples) {
       const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=viz&config=${Buffer.from(JSON.stringify({ url })).toString('base64')}`
       return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
     },
-    'ingest-paths': () => table(['Path', 'Signal'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics'])),
-    'query-paths': () => table(['Path', 'Signal'], [
-      ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)']),
-      ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)']),
+    'ingest-paths': () => table(['Path', 'Signal', 'Scope'], f.gateway.ingestPaths.map((p) => [code(p), f.gateway.signalIngestPaths.includes(p) ? 'traces or logs (when the deployment enables them)' : 'metrics', code(f.gateway.ingestScope)])),
+    'query-paths': () => table(['Path', 'Signal', 'Scope'], [
+      ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)', code(f.gateway.queryScope)]),
+      ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)', code(f.gateway.queryScope)]),
     ]),
+    'auth-routes': () => authRoutes(f),
   }
 }
 
@@ -219,6 +241,13 @@ export function factAt(f, path) {
   return v
 }
 
+/** A list of names in a sentence, each as code: `a`, `a` and `b`, `a`, `b` and `c`. */
+function codes(path, v) {
+  if (!Array.isArray(v) || !v.length) throw new Error(`{{codes:${path}}} needs a list that is not empty`)
+  const c = v.map(code)
+  return c.length === 1 ? c[0] : `${c.slice(0, -1).join(', ')} and ${c.at(-1)}`
+}
+
 /** A page's Markdown with every {{…}} filled in. */
 export function expand(md, f, all) {
   return md
@@ -226,9 +255,9 @@ export function expand(md, f, all) {
       if (!all[name]) throw new Error(`no generated block ${name}`)
       return all[name]()
     })
-    .replace(/\{\{(n|v|bytes|duration|seconds):([A-Za-z0-9_.]+)\}\}/g, (_, kind, path) => {
+    .replace(/\{\{(n|v|bytes|duration|seconds|codes):([A-Za-z0-9_.]+)\}\}/g, (_, kind, path) => {
       const v = factAt(f, path)
-      return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : String(v)
+      return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : kind === 'codes' ? codes(path, v) : String(v)
     })
     .replace(/\{\{[^}]*\}\}/g, (m) => {
       throw new Error(`unknown substitution ${m}`)

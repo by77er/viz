@@ -47,7 +47,7 @@ export function inline(text, opts = {}) {
       if (end < 0) throw new Error(`unclosed code span in ${JSON.stringify(text.slice(i, i + 40))}`)
       let code = text.slice(i + n, end)
       if (code.startsWith(' ') && code.endsWith(' ') && code.trim() !== '') code = code.slice(1, -1)
-      out += `<code>${escapeHtml(code)}</code>`
+      out += `<code>${codeSpan(code)}</code>`
       i = end + n
       continue
     }
@@ -77,6 +77,15 @@ export function inline(text, opts = {}) {
     i++
   }
   return out
+}
+
+/**
+ * A code span's text, escaped. A long one (a URL, a path, a JSON fragment) may break after / . ? & , and nowhere else, so it
+ * breaks at its joints and never in the middle of a word (design review of D98, R8).
+ */
+function codeSpan(code) {
+  const html = escapeHtml(code)
+  return code.length < 20 ? html : html.replace(/([/.?,]|&amp;)(?=[^\s])/g, '$1<wbr>')
 }
 
 /** The plain text of inline Markdown (for ids, titles and the contents list). */
@@ -206,10 +215,17 @@ export function parse(md) {
   return blocks
 }
 
-/** One code block as the Docs component draws it: a head with what it is (and, with the script, Copy), then the code. */
+/**
+ * One code block as the Docs component draws it: a head with what it is (and, with the script, Copy), then the code. The code is
+ * a named region that takes focus, so it can be scrolled with keys (the script drops both where nothing overflows). `fold=1`
+ * puts the block in a closed disclosure named after it: a long schema a person rarely needs (the Markdown keeps it open).
+ */
 export function codeBlock(b) {
-  const label = b.attrs.title ? b.attrs.title.replace(/_/g, ' ') : LANGS[b.lang] ?? b.lang
-  return `<figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">${escapeHtml(label || 'Text')}</span><button type="button" class="vz-button" data-size="sm" data-copy hidden>Copy</button></figcaption><pre tabindex="0"><code>${escapeHtml(b.text)}</code></pre></figure>`
+  const label = escapeHtml(b.attrs.title ? b.attrs.title.replace(/_/g, ' ') : LANGS[b.lang] ?? (b.lang || 'Text'))
+  const figure = `<figure class="vz-docs-code"><figcaption class="vz-docs-code-head"><span class="vz-label">${label}</span><button type="button" class="vz-button" data-size="sm" data-copy hidden>Copy</button></figcaption><pre tabindex="0" role="region" aria-label="${label} code"><code>${escapeHtml(b.text)}</code></pre></figure>`
+  if (b.attrs.fold === undefined) return figure
+  if (b.attrs.fold !== '1') throw new Error(`code fence: fold=1 or nothing, not fold=${b.attrs.fold}`)
+  return `<details class="vz-details vz-docs-fold"><summary>${label}</summary>${figure}</details>`
 }
 
 const LANGS = { sh: 'Shell', json: 'JSON', yaml: 'YAML', text: 'Text', http: 'HTTP', promql: 'PromQL', traceql: 'TraceQL', logql: 'LogQL', alloy: 'Alloy', toml: 'TOML', js: 'JavaScript', ts: 'TypeScript' }
@@ -219,10 +235,26 @@ function list(b, opts) {
   return `<${tag} class="vz-docs-list">${b.items.map((it) => `<li>${inline(it.text, opts)}${it.children.length ? `<ul class="vz-docs-list">${it.children.map((c) => `<li>${inline(c, opts)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</${tag}>`
 }
 
+/** A cell that is a bare number: digits, with thousands commas or a decimal point. */
+const NUMBER = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/
+
+/**
+ * A reference table as the system's Table in its fold form (design review of D98, R1): below breakpoint-narrow of its own width
+ * each row is its first cell on a line, then the other cells under it, each after its column's name, so no column is ever behind a
+ * sideways scroll. A cell that is a bare number is set as one (vz-num), and a column of them is aligned right (R7); so is a column
+ * whose separator says so (`---:`).
+ */
 function table(b, opts) {
-  const th = b.head.map((c, k) => `<th scope="col" class="vz-label${b.align[k] === 'right' ? ' vz-right' : ''}">${inline(c, opts)}</th>`).join('')
-  const rows = b.rows.map((r) => `<tr>${r.map((c, k) => `<td${b.align[k] === 'right' ? ' class="vz-right"' : ''}>${inline(c, opts)}</td>`).join('')}</tr>`).join('')
-  return `<div class="vz-table-wrap"><table class="vz-table vz-docs-table"><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`
+  const numeric = b.head.map((_, k) => b.rows.length > 0 && b.rows.every((r) => NUMBER.test(r[k])))
+  const right = (k) => b.align[k] === 'right' || numeric[k]
+  const th = b.head.map((c, k) => `<th scope="col" class="vz-label${right(k) ? ' vz-right' : ''}">${inline(c, opts)}</th>`).join('')
+  const labels = b.head.map((c) => escapeHtml(plain(c)))
+  const td = (c, k) => {
+    const cls = [NUMBER.test(c) ? 'vz-num' : '', right(k) ? 'vz-right' : ''].filter(Boolean).join(' ')
+    return `<td${k === 0 ? ' data-key' : ` data-label="${labels[k]}"`}${cls ? ` class="${cls}"` : ''}>${inline(c, opts)}</td>`
+  }
+  const rows = b.rows.map((r) => `<tr>${r.map(td).join('')}</tr>`).join('')
+  return `<div class="vz-table-wrap"><table class="vz-table vz-docs-table" data-fold><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`
 }
 
 function block(b, opts) {
@@ -245,7 +277,8 @@ function block(b, opts) {
 
 /**
  * The body of a page: sections at each "##", subsections at each "###", each a vz-section (heading, then its content, space-3
- * apart). What comes before the first "##" is the page's lead. Returns { html, toc: [{ id, text }] } with the "##" headings.
+ * apart). What comes before the first "##" is the page's lead. Returns { html, toc: [{ id, text, level }] } with the "##"
+ * headings, and the "###" ones too when `opts.tocDepth` is 3 (a long page of many items: the tool catalog, R13).
  */
 export function render(md, opts = {}) {
   const blocks = parse(md)
@@ -269,7 +302,7 @@ export function render(md, opts = {}) {
       if (lead) html += '</div>'
       lead = false
       close(0)
-      toc.push({ id: b.id, text: plain(b.text) })
+      toc.push({ id: b.id, text: plain(b.text), level: 2 })
       html += `<section class="vz-section" aria-labelledby="${b.id}"><h2 class="vz-section-title" id="${b.id}">${inline(b.text, opts)}</h2>`
       open = 2
       continue
@@ -277,6 +310,7 @@ export function render(md, opts = {}) {
     if (b.type === 'h3') {
       if (open === 0) throw new Error(`### before any ##: ${b.text}`)
       close(2)
+      if (opts.tocDepth === 3) toc.push({ id: b.id, text: plain(b.text), level: 3 })
       html += `<div class="vz-section vz-docs-sub"><h3 class="vz-docs-h3" id="${b.id}">${inline(b.text, opts)}</h3>`
       open = 3
       continue

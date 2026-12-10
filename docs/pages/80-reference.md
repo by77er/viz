@@ -1,7 +1,7 @@
 ---
 path: /docs/reference
 title: Reference
-description: Every route viz answers, by API, with the scope it needs; and the OpenAPI document that describes each in full.
+description: Every route viz answers, by API, with the scope a key needs for it; and the OpenAPI document that describes each in full.
 order: 80
 group: HTTP APIs
 ---
@@ -30,18 +30,13 @@ Their parameters, and the paths under `/api/v1/label/` and `/api/v1/status/`, ar
 
 {{block:agent-routes}}
 
+A call of a tool or a prompt needs what that tool or prompt needs on MCP ([the tool catalog](/docs/mcp/tools)): these routes call the same code.
+
 ## MCP and OAuth {#mcp}
 
-| Method | Path | What it is |
-|---|---|---|
-| POST | `/mcp` | The MCP endpoint ([MCP](/docs/mcp)) |
-| GET | `/.well-known/oauth-protected-resource/mcp` | RFC 9728 metadata of the MCP endpoint |
-| GET | `/.well-known/oauth-protected-resource` | The same document, for a client that looks at the root |
-| GET | `/.well-known/oauth-authorization-server` | RFC 8414 metadata of the authorization server |
-| POST | `/oauth/register` | Dynamic client registration (RFC 7591) |
-| GET | `/oauth/authorize` | The authorization page |
-| POST | `/oauth/token` | Codes and refresh tokens for tokens |
-| POST | `/oauth/revoke` | Token revocation (RFC 7009) |
+{{block:auth-routes}}
+
+A client uses these to get a token ([how sign-in works](/docs/mcp#sign-in)). `/mcp` takes that token or an API key, and each tool checks its own scopes.
 
 ## The site {#site}
 

@@ -171,6 +171,14 @@ export async function loadFacts() {
     retentionWhenAbsent: Object.fromEntries([...grab(/const KEPT_WHEN_ABSENT: Record<RetentionKey, number \| null> = \{([^}]*)\}/, 'KEPT_WHEN_ABSENT').matchAll(/([a-z0-9_]+): (\w+)/g)].map((m) => [m[1], num(m[2])])),
     defaultActiveSeries: num(grab(/limits: \{ active_series: ([0-9_]+) \}/, 'the default active_series')),
   }
+  // The scope each data service checks (edge/src/auth.ts `authenticate(req, kv, scope)`): one per service, read from its calls.
+  const scopeOf = (file) => {
+    const found = [...new Set([...read(file).matchAll(/authenticate\(req, env\.CONFIG, '([a-z:]+)'\)/g)].map((m) => m[1]))]
+    if (found.length !== 1) throw new Error(`${file}: expected one scope in its authenticate() calls, found ${found.join(', ') || 'none'}`)
+    return found[0]
+  }
+  const ingestScope = scopeOf('edge/src/index.ts')
+  const queryScope = scopeOf('query/src/index.ts')
   const queryIndex = read('query/src/index.ts')
   const queryStatus = /const STATUS: Record<string, number> = \{([\s\S]*?)\n\}/.exec(queryIndex)
   if (!queryStatus) throw new Error('query/src/index.ts: STATUS not found')
@@ -178,6 +186,8 @@ export async function loadFacts() {
   return {
     mcp: {
       tools: registry.TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, scopes: [...t.scopes], readOnly: t.readOnly, defaultTokens: t.defaultTokens, input: t.input })),
+      /** The tools that change something, by the registry's own readOnly flag (the pages name them from here, never by hand). */
+      writeTools: registry.TOOLS.filter((t) => !t.readOnly).map((t) => t.name),
       resources: registry.RESOURCES.map((r) => ({ ...r, scopes: [...r.scopes] })),
       template: registry.DASHBOARD_TEMPLATE,
       prompts: registry.PROMPTS.map(({ render: _r, ...p }) => p),
@@ -228,6 +238,8 @@ export async function loadFacts() {
       mcpPath: gateway.MCP_PATH,
       agentRoot: gateway.AGENT_ROOT,
       mcpOauthPaths: [...gateway.MCP_OAUTH_PATHS],
+      ingestScope,
+      queryScope,
     },
     site: json('contracts/site.json'),
     settings,

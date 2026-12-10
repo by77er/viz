@@ -32,7 +32,7 @@ const ingest = (summary, description, types) =>
 
 /** The operations viz-gateway answers that no service's own OpenAPI document describes. Paths as OpenAPI writes them. */
 export function gatewayPaths() {
-  const range = [q('query', 'PromQL.', true), q('start', TIME, true), q('end', TIME, true), q('step', 'Seconds, or a duration such as 30s.', true), q('timeout', 'A duration.')]
+  const range = [q('query', 'PromQL.', true), q('start', TIME, true), q('end', TIME, true), q('step', 'Seconds, or a duration such as 1m.', true), q('timeout', 'A duration.')]
   return {
     '/api/v1/write': { post: ingest('Prometheus Remote Write 1.0', 'Snappy-compressed protobuf WriteRequest (Remote Write 1.0). Remote Write 2.0 is refused with 415.', ['application/x-protobuf']) },
     '/v1/metrics': { post: ingest('OTLP/HTTP metrics', 'ExportMetricsServiceRequest as protobuf or JSON, optionally gzip.', ['application/x-protobuf', 'application/json']) },

@@ -73,7 +73,22 @@ Or add it to `mcp.json` (the workspace's `.vscode/mcp.json`, or the user one fro
 }
 ```
 
-With an API key, add `"headers": { "Authorization": "Bearer ${input:viz-key}" }` and an `inputs` entry with the id `viz-key` and `"password": true`, so VS Code asks for the key once and stores it as a secret.
+With an API key, add the header and an input whose `"password": true` makes VS Code ask for the key once and store it as a secret:
+
+```json title=mcp.json_with_an_API_key
+{
+  "inputs": [
+    { "type": "promptString", "id": "viz-key", "description": "viz API key", "password": true }
+  ],
+  "servers": {
+    "viz": {
+      "type": "http",
+      "url": "https://viz.bitcru.sh/mcp",
+      "headers": { "Authorization": "Bearer ${input:viz-key}" }
+    }
+  }
+}
+```
 
 ### Cursor {#cursor}
 
@@ -87,7 +102,18 @@ In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project:
 }
 ```
 
-With an API key, add `"headers": { "Authorization": "Bearer ${env:VIZ_AGENT_KEY}" }`.
+With an API key, read from the environment:
+
+```json title=mcp.json_with_an_API_key
+{
+  "mcpServers": {
+    "viz": {
+      "url": "https://viz.bitcru.sh/mcp",
+      "headers": { "Authorization": "Bearer ${env:VIZ_AGENT_KEY}" }
+    }
+  }
+}
+```
 
 ### Codex {#codex}
 
@@ -160,7 +186,7 @@ An API key works wherever a token does: `Authorization: Bearer viz_<keyId>_<secr
 
 ## Safety {#safety}
 
-**Read and write are separate tools.** Every tool except `write_dashboard` and `annotate` only reads; their annotations say so (`readOnlyHint`), so a client can run reads without asking and confirm writes.
+**Read and write are separate tools.** Every tool except {{codes:mcp.writeTools}} only reads; their annotations say so (`readOnlyHint`), so a client can run reads without asking and confirm writes.
 
 **Plan, then apply.** `write_dashboard` defaults to `mode: "dry_run"`: it validates, lints, runs the new panels' queries, reports what would change, and writes nothing. `mode: "propose"` creates a proposal that a person reviews and accepts in whole or in part. `mode: "apply"` writes directly, and is refused for agent keys unless the tenant allows agents to apply. For queries, `validate_query` checks a query and estimates its cost without running it, and `/api/v1/plan` says what a query would read. `backtest_monitor` tries a monitor against the past and saves nothing.
 

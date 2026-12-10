@@ -85,7 +85,8 @@ export async function build() {
   // The pages, each as HTML and as its Markdown twin (the same expanded Markdown the HTML is rendered from).
   const pages = readPages().map((p) => {
     const markdown = expand(p.body, f, all)
-    const r = render(markdown)
+    if (p.toc !== undefined && p.toc !== '3') throw new Error(`${p.file}: toc is 3 or absent, not ${p.toc}`)
+    const r = render(markdown, { tocDepth: p.toc === '3' ? 3 : 2 })
     return { ...p, markdown, html: r.html, toc: r.toc, ids: r.ids }
   })
   for (const p of pages) {
@@ -93,6 +94,11 @@ export async function build() {
     add(p.path, 'page', 'text/html; charset=utf-8', pageHtml(p, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }))
     add(`${p.path}.md`, 'markdown', 'text/markdown; charset=utf-8', `# ${p.title}\n\n> ${p.description}\n\n${p.markdown.trim()}\n`)
   }
+
+  // The docs' 404, for a browser that asks for an address under /docs/ that is no page (contracts/site.json `htmlNotFound`): the
+  // contents, what happened, and where to go. The gateway puts the asked path and the nearest page where the comments mark.
+  const missing = '<div class="vz-section"><p class="vz-text">There is no page at <code><!--viz:path--></code>. It may have moved, or the address may be mistyped.</p><!--viz:near--><p class="vz-text">The contents list every page, and <a class="vz-link" href="/docs">the overview</a> is the place to start.</p></div>'
+  const notFound = { type: 'text/html; charset=utf-8', text: pageHtml({ path: '/docs/404', title: 'No page at this address', description: 'The documentation has no page here.', html: missing, toc: [] }, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }, { notFound: true }) }
 
   // `/` for an agent: what viz is and where everything is, as Markdown (contracts/site.json "negotiated").
   const home = expand(readFileSync(join(HERE, 'home.md'), 'utf8'), f, all)
@@ -170,6 +176,7 @@ export async function build() {
     origin,
     pages: pages.map((p) => p.path),
     files: Object.fromEntries([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    notFound,
   }
 }
 

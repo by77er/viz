@@ -28,9 +28,16 @@ Headers by kind are in `site.ts`. Pages: `Content-Security-Policy: default-src '
 script-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
 `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a `Link` header with the Markdown twin, `describedby`
 (`/llms.txt`), `service-doc` (`/docs/mcp`), `service-desc` (`/openapi.json`) and `api-catalog`. Markdown, JSON and the card
-carry `Access-Control-Allow-Origin: *`. Every file has a strong `ETag` and answers `If-None-Match` with 304; only GET and
-HEAD are served (405 otherwise); `/docs/x/` answers 308 to `/docs/x`. When the gateway's public URL is not
-`https://viz.bitcru.sh` (a stage), the origin in every body is replaced and the ETag recomputed.
+carry `Access-Control-Allow-Origin: *`, and `OPTIONS` on them is a CORS preflight (204, `GET, HEAD`, and `Content-Type,
+If-None-Match, Accept` allowed). Every file that is not a page carries `Content-Security-Policy: default-src 'none';
+frame-ancestors 'none'; sandbox`. Every file has a strong `ETag` and answers `If-None-Match` with 304; only GET and HEAD are
+served (405 otherwise); `/docs/x/` answers 308 to `/docs/x`. An answer chosen by `Accept` is `Cache-Control: private`. When the
+gateway's public URL is not `https://viz.bitcru.sh` (a stage), the origin in every body is replaced and the ETag recomputed,
+except in `rel="canonical"`; robots.txt there disallows everything and every answer carries `X-Robots-Tag: noindex`.
+
+A path under `/docs/` that is not a page, asked by a client that prefers `text/html`, gets a 404 page with the contents, the
+asked path (escaped) and the nearest page when one is close (`site.notFound` in `site.json`, filled by the gateway). Any
+other client gets the gateway's JSON 404, as for every unknown path.
 
 The app's own document (`app/index.html`) carries the same discovery: `<link>` elements to `/index.md`, `/llms.txt`,
 `/docs/mcp`, `/openapi.json` and the catalog, the same `Link` header (`app/serve.json`), and a `<noscript>` naming the docs and
@@ -50,7 +57,9 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
   annotations, input schemas and descriptions are that answer, not a copy;
 - the design system's CSS (`design-system/tools/css.mjs`) and fonts, hashed into `/docs/assets/`.
 
-A page names a generated table as `{{block:name}}` and a number as `{{n:path.to.fact}}` (also `bytes`, `duration`, `seconds`).
+A page names a generated table as `{{block:name}}` and a number as `{{n:path.to.fact}}` (also `bytes`, `duration`, `seconds`,
+and `codes` for a list of names: "every tool except {{codes:mcp.writeTools}} only reads" is the registry's `readOnly` flag,
+not a list typed here).
 A table of limits needs words for every limit the code has and no more (`described()` in `lib/generate.mjs`): a limit added to
 the code without words, or words for one the code dropped, stops the build. A name that leads nowhere stops it too.
 
@@ -71,7 +80,10 @@ Every example on the pages is run through the code that would receive it (`test/
   bodies are parsed as JSON and checked against the route's fields; monitors go through `backtest_monitor`'s input schema;
 - every PromQL expression (in `query=` parameters, request bodies, tool examples and `promql` blocks) goes through viz's
   own PromQL parser (`mcp/src/promql.ts`); `json` blocks must parse;
-- `examples/tools.json` has one example per tool, validated against the live input schema; a tool without one stops the build.
+- `examples/tools.json` holds one example per tool, each validated against the live input schema; an example for a tool the
+  server does not have fails the test. A tool without an example is listed without one, and the test "every tool has an
+  example" is then reported as `todo` rather than failing, so a tool added or split in `mcp/` does not stop the build: the
+  catalog, its schema and its scopes are generated, and only the example waits to be written.
 
 ## What is checked (drift)
 
@@ -94,6 +106,36 @@ page has one stylesheet, one deferred script, no inline style, script or handler
 The gateway's serving is tested in `deploy/gateway/test/site.test.ts` (paths, headers, negotiation, 304/405/308, origin
 substitution, that no site path is routed to a backend and the app may not claim one). `deploy/smoke.mjs` checks the
 deployed site after every deploy (step 5).
+
+## After a change in the code the docs describe
+
+Run `npm run build` and commit `site.json`. What is generated follows by itself: the tool catalog, its index and `tools.json`
+(from `tools/list`), the scopes, the route tables, the limits, the error codes, the sign-in paths and the list of tools that
+write. What does not follow, and fails until a person writes it:
+
+- **Words for a new limit, scope or sign-in path.** The sign-in table (`{{block:auth-routes}}` on the Reference) lists `POST
+  /mcp` and every path in mcp's `MCP_OAUTH_PATHS` and control's `CONTROL_OAUTH_PATHS`; each path's method and one line of words
+  are in `AUTH_PATHS` in `lib/generate.mjs`. A path with no words stops the build and names itself; words for a path the code no
+  longer has are ignored, so a removed path leaves the table by itself.
+- **An example for a tool that no longer exists** (`examples/tools.json`) fails `examples.test.mjs`; a tool with no example
+  is a `todo`, not a failure.
+- **Prose that names a tool, argument or mode.** `drift.test.mjs` fails on a code span that is no longer a tool or argument,
+  but it cannot rewrite the sentence.
+
+Known now for the MCP authorization branch (`…-mcpauth`, not merged here), which splits `write_dashboard` into
+`preview_dashboard_change`, `propose_dashboard_change` and `apply_dashboard_change`, adds titles and annotations, makes the bare
+`/.well-known/oauth-protected-resource` answer 404 and adds client ID metadata documents. Whichever branch merges second
+regenerates, and then:
+
+- `examples/tools.json`'s `write_dashboard` example fails until it is replaced by examples for the new tools (the new tools
+  themselves appear in the catalog without one, as `todo`);
+- `pages/20-mcp.md` ("Plan, then apply": `write_dashboard` and its `mode`s) and `pages/50-dashboards-and-monitors.md` name
+  `write_dashboard` in prose: drift fails until they are rewritten. The sentence on which tools write is generated and needs no
+  edit;
+- if the bare protected-resource path leaves `MCP_OAUTH_PATHS`, its row leaves the Reference by itself. If mcp makes it 404
+  while it stays in `MCP_OAUTH_PATHS` (so the gateway still forwards it), the generated row would say something false: remove
+  it from the list, or reword its line in `AUTH_PATHS`;
+- a new sign-in path (for example one for client metadata, if any) stops the build until it has a line in `AUTH_PATHS`.
 
 ## Verification
 
@@ -180,8 +222,12 @@ The first run had three survivors, and each led to a fix:
   WOFF2, about 172 KB as base64) and `/openapi.json` (224 KB) are most of it. The Worker size limit is far above this; startup
   parses the JSON once per isolate. If the docs grow by an order of magnitude, serve them from static assets instead (D98,
   "would change if").
-- **The zone's managed robots.txt.** If Cloudflare's managed robots.txt or AI-crawler controls are on for the zone, Cloudflare
-  may prepend its own rules to `/robots.txt`. Not checked here (no Cloudflare access in this work).
+- **The zone's robots.txt preamble.** On 2026-12-10 production's `/robots.txt` (before this change was deployed) was 1,248
+  bytes of Cloudflare's "content signals" comment block and nothing else: the zone appears to prepend a managed block to what
+  the origin answers (measured on Cloudflare by the coordinator; which setting does it is not verified). Comments do not change
+  a robots.txt's meaning, and `site.test.ts` holds that ours keeps its fields behind such a block; no test or smoke check
+  requires the body to start with our first line. If the zone ever replaces the file instead, our `Sitemap:` and disallows are
+  lost (`deploy/README.md`, "The public docs").
 - **The server card is experimental** (SEP-2127): its format may change; it is generated, so a change is one edit in
   `build.mjs`.
 - **The live introspection runs mcp's source in Node**, through `lib/hooks.mjs` (type stripping, and only
