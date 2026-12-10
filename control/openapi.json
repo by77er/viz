@@ -4019,6 +4019,25 @@
                         }
                       }
                     },
+                    "publishedOn": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "host": {
+                              "type": "string"
+                            },
+                            "uri": {
+                              "type": "string",
+                              "description": "The client id URL its metadata document was read at."
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "warnings": {
                       "type": "array",
                       "items": {
@@ -4052,6 +4071,7 @@
                     "grant",
                     "withheld",
                     "returnsTo",
+                    "publishedOn",
                     "warnings",
                     "redirect"
                   ]
