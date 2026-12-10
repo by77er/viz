@@ -1,0 +1,19 @@
+{
+  "comment": "One example call per MCP tool, shown in the tool catalog (/docs/mcp/tools). docs/test/examples.test.mjs checks every one against the tool's input schema as tools/list gives it (mcp/src/args.ts checkArgs, the check the server itself runs), and every PromQL in it with mcp/src/promql.ts. They are not run against a tenant.",
+  "tools": {
+    "search_telemetry": { "why": "find what measures checkout latency", "arguments": { "q": "checkout latency", "limit": 10 } },
+    "describe_metric": { "why": "everything needed to query one metric", "arguments": { "name": "http_server_requests_total", "from": "now-6h" } },
+    "validate_query": { "why": "check a query and its cost before running it", "arguments": { "expr": "sum by (route) (rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))" } },
+    "query": { "why": "the error rate by route over the last hour, as a digest", "arguments": { "expr": "sum by (route) (rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "from": "now-1h", "unit": "req/s" } },
+    "search_dashboards": { "why": "reuse before you create", "arguments": { "q": "checkout" } },
+    "get_dashboard": { "why": "the spec and the revision to edit against", "arguments": { "id": "service_red", "view": "spec" } },
+    "list_revisions": { "why": "who changed it and when", "arguments": { "id": "service_red", "limit": 5 } },
+    "read_dashboard": { "why": "the dashboard's panels with their data, breaching panels first", "arguments": { "id": "service_red", "from": "now-3h", "variables": { "env": "prod" } } },
+    "get_schema": { "why": "the slice of the schema for one panel kind", "arguments": { "kind": "timeseries" } },
+    "write_dashboard": { "why": "a dry run of one named change; nothing is written", "arguments": { "id": "service_red", "mode": "dry_run", "base_revision": "0123456789abcdef0123456789abcdef", "changes": [{ "name": "rename_latency_panel", "reason": "The panel shows p99, not the mean.", "ops": [{ "op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99" }] }] } },
+    "list_monitors": { "why": "only the monitors that need a look", "arguments": { "filter": "attention" } },
+    "get_monitor": { "why": "one monitor in full", "arguments": { "id": "mon_0123456789abcdef" } },
+    "backtest_monitor": { "why": "how often a threshold would have fired over the last day", "arguments": { "monitor": { "name": "checkout 5xx rate", "query": "sum(rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "condition": { "op": ">", "threshold": 0.5, "unit": "req/s" } }, "start": "now-24h" } },
+    "annotate": { "why": "it always refuses today; shown so the refusal is no surprise", "arguments": { "text": "Deployed checkout 2026.12.09" } }
+  }
+}

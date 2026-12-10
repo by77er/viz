@@ -77,9 +77,10 @@
   --mark-size: var(--mark); /* a status mark's size: the mark token, larger on the page's state line (PageHeader); the token itself is never redefined */
 }
 .vz *, .vz *::before, .vz *::after { box-sizing: border-box; }
+html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) has the system's gutters, not the browser's 8 px (docs review, R4) */
 .vz [hidden] { display: none !important; } /* the hidden attribute hides, whatever display a component gives its element (v9: the fixture's hidden "Pods" chart and its hidden view were drawn, because .vz-chart and .vz-page set display; the audit's reservation check found the empty chart) */
 .vz :focus-visible { outline: var(--stroke) solid var(--focus); outline-offset: var(--stroke); }
-@media (prefers-reduced-motion: reduce) { .vz * { transition: none !important; } .vz *:not(.vz-table-wrap, .vz-nav, .vz-tabs) { animation: none !important; } } /* a strip's edge follows the scroll, not the clock: it is not motion */
+@media (prefers-reduced-motion: reduce) { .vz * { transition: none !important; } .vz *:not(.vz-table-wrap, .vz-nav, .vz-tabs, .vz-docs-code pre) { animation: none !important; } } /* a strip's edge follows the scroll, not the clock: it is not motion */
 /* Text that only a screen reader reads: a live region beside a visual readout, a skip link at rest. */
 .vz-sr, .vz-skip:not(:focus) { position: absolute; width: var(--hairline); height: var(--hairline); margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
@@ -471,6 +472,84 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-details > summary:hover { color: var(--ink); }
 .vz-details[open] > summary { margin-bottom: var(--space-2); }
 
+/* Docs: the public documentation (/docs, D98). A contents column beside one page of prose, code and reference tables, read without a key
+   and without script. Below breakpoint-narrow the contents fold into a closed "Contents" disclosure above the page, drawn as one: a
+   marker that turns, the count of pages, and (with the script) "Close contents" at their end. The contents are a details element: where
+   ::details-content is styleable the wide layout shows them whatever its state and hides the summary; elsewhere the page takes the
+   narrow layout at every width (docs review, R18). The script adds only the copy buttons and "Close contents" (hidden without it). */
+.vz-docs { display: grid; grid-template-columns: calc(var(--overlay-min) + var(--space-8)) minmax(0, 1fr); align-items: start; min-width: 0; }
+.vz-docs-toc { position: sticky; top: 0; max-height: var(--viewport-block); overflow-y: auto; padding: var(--space-6) var(--space-1) var(--space-6) var(--space-6); font: var(--text-ui); } /* space-1 on the right: the column scrolls, so it clips, and a link's ring (stroke out, stroke wide) needs that room (review 2, N3) */
+.vz-docs-toc > summary { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-sm); cursor: pointer; font: var(--text-ui-strong); list-style: none; }
+.vz-docs-toc > summary::-webkit-details-marker { display: none; }
+.vz-docs-toc > summary::before, .vz-docs-fold > summary::before { content: ""; flex: none; width: var(--space-2); height: var(--space-2); margin-inline: calc((var(--icon) - var(--space-2)) / 2); border: solid var(--ink); border-width: 0 var(--stroke) var(--stroke) 0; transform: rotate(calc(-1 * var(--diagonal))); } /* a chevron: right while closed, down while open */
+.vz-docs-toc[open] > summary::before, .vz-docs-fold[open] > summary::before { transform: rotate(var(--diagonal)); }
+.vz-docs-toc > summary:hover { background: var(--hover); }
+.vz-docs-toc > summary:active, .vz-docs-toc > summary[data-pressed] { background: var(--pressed); }
+.vz-docs-toc-count { font: var(--text-ui); color: var(--ink-secondary); }
+.vz-docs-toc-close { display: none; }
+.vz-docs-toc ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.vz-docs-toc ul ul { padding-left: var(--space-3); margin-bottom: var(--space-2); }
+.vz-docs-toc a { display: flex; align-items: center; min-height: var(--control-sm); color: var(--ink-secondary); text-decoration: none; }
+.vz-docs-toc a:hover { color: var(--ink); }
+.vz-docs-toc a:active, .vz-docs-toc a[data-pressed] { background: var(--pressed); color: var(--ink); }
+.vz-docs-toc a[aria-current="page"] { color: var(--ink); font: var(--text-ui-strong); }
+.vz-nav a.vz-nav-name { color: var(--ink); font: var(--text-heading); letter-spacing: var(--text-heading-track); justify-content: flex-start; } /* the name goes to the docs' first page; with a finger its 44 px reach the right, the word stays on the gutter (review 2, N7) */
+@supports selector(::details-content) {
+  .vz-docs-toc > summary { display: none; }
+  .vz-docs-toc::details-content { content-visibility: visible; }
+}
+@media (max-width: 639px) {
+  .vz-docs { grid-template-columns: minmax(0, 1fr); }
+  .vz-docs-toc { position: static; max-height: none; padding: var(--space-2) var(--space-4) 0; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-docs-toc[open] { padding-bottom: var(--space-3); }
+  .vz-docs-toc-close { display: inline-flex; margin-top: var(--space-2); }
+  @supports selector(::details-content) {
+    .vz-docs-toc > summary { display: flex; }
+    .vz-docs-toc:not([open])::details-content { content-visibility: hidden; }
+  }
+}
+@supports not selector(::details-content) {
+  .vz-docs { grid-template-columns: minmax(0, 1fr); }
+  .vz-docs-toc { position: static; max-height: none; padding: var(--space-2) var(--space-6) 0; border-bottom: var(--hairline) solid var(--rule); }
+  .vz-docs-toc[open] { padding-bottom: var(--space-3); }
+  .vz-docs-toc-close { display: inline-flex; margin-top: var(--space-2); }
+}
+@media (max-width: 639px) {
+  @supports not selector(::details-content) { .vz-docs-toc { padding-inline: var(--space-4); } }
+}
+/* The page: prose in body at measure, a level-3 heading in ui-strong, lists, inline code that breaks only at its joints, code blocks
+   that scroll sideways rather than wrap (with the strip's edge while there is more), and reference tables that fold. */
+.vz-docs-page .vz-text, .vz-docs-page .vz-docs-list { font: var(--text-body); } /* prose is read, not scanned: body, as Type asks (docs review, R9) */
+.vz-docs-sub { margin-top: var(--space-3); } /* a subsection is space-6 under what precedes it in its section, its heading space-3 above its own content */
+.vz-docs-h3 { font: var(--text-ui-strong); margin: 0; }
+.vz-docs-h3.vz-docs-item { font: var(--text-heading); letter-spacing: var(--text-heading-track); } /* on a page that is a list of items (the tool catalog) each item's name is a heading, above its prose (review 2, N10) */
+.vz-docs-nowrap { white-space: nowrap; } /* a date in code never breaks at its hyphens (review 2, N9) */
+.vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
+.vz-docs-list .vz-docs-list { margin-top: var(--space-1); }
+.vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; }
+.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
+.vz-docs-code-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
+.vz-docs-code pre { margin: 0; font: var(--text-code); padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; animation: vz-docs-code-edge linear both; animation-timeline: scroll(self inline); }
+@keyframes vz-docs-code-edge { from { box-shadow: inset calc(-1 * var(--stroke)) 0 0 var(--rule-control); } to { box-shadow: inset calc(-1 * var(--stroke)) 0 0 transparent; } } /* the strip's edge (Table), inside the block's hairline: shown while there is more to the right (R3) */
+.vz-docs-fold > summary { font: var(--text-ui); color: var(--ink); gap: var(--space-2); list-style: none; } /* a disclosure drawn as one: the contents' chevron, its words an action (review 2, N5) */
+.vz-docs-fold > summary::-webkit-details-marker { display: none; }
+.vz-docs-table td { white-space: normal; height: auto; padding: var(--space-2); vertical-align: top; min-width: calc(var(--overlay-min) / 2); overflow-wrap: break-word; }
+.vz-docs-table td[data-key] { font: var(--text-ui); } /* a reference table's first column is a column like the others while it has its own (R1) */
+.vz-docs-table td[data-key] code { font-weight: var(--text-data-strong-weight); } /* an identifier as a row's key is data-strong (mono 500) at every width, never the key's 600 (review 2, N2) */
+@container (max-width: 639px) {
+  .vz-docs-table[data-fold] td[data-key] { display: block; font: var(--text-ui-strong); } /* folded: the row's first line; prose with code in it flows as text */
+}
+@container (max-width: 1199px) {
+  .vz-docs-table[data-fold="wide"] td[data-key] { display: block; font: var(--text-ui-strong); }
+}
+@media (pointer: coarse) {
+  .vz-docs-toc a, .vz-docs-toc > summary { min-height: var(--control-touch); }
+  .vz-docs-toc-close { margin-top: var(--space-3); } /* its 44 px reach stays off the last link's (review 2, N8) */
+  .vz-docs-code-head { min-height: var(--control-touch); }
+  .vz-docs-code pre { min-height: var(--control-touch); } /* it takes focus (to scroll with keys), so a finger can press it */
+  .vz-docs-table td > .vz-link { align-items: flex-start; } /* the link's words on the line of the row's other cells; its hit area reaches below (R11) */
+}
+
 /* Empty and error: what was asked, what came back, what to change. */
 .vz-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: 0; max-width: var(--measure); }
 .vz-empty-title { font: var(--text-ui-strong); margin: 0; display: flex; align-items: center; gap: var(--space-2); }
@@ -536,7 +615,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-nav-name { font: var(--text-heading); letter-spacing: var(--text-heading-track); flex: none; }
 .vz-nav a { position: relative; flex: none; display: inline-flex; align-items: center; padding: var(--space-1); margin-inline: calc(-1 * var(--space-1)); color: var(--ink-secondary); text-decoration: none; white-space: nowrap; } /* space-1 round the words, the sides given back by the margin: a ring drawn inside the link keeps a hairline clear of its letters (v8: the sides; v9: above and below too, where it touched the descender of "Explore") */
 .vz-nav a:hover { color: var(--ink); }
-.vz-nav a[aria-current="page"] { color: var(--ink); font: var(--text-ui-strong); }
+.vz-nav a[aria-current="page"], .vz-nav a[aria-current="true"] { color: var(--ink); font: var(--text-ui-strong); } /* "true": the page is in that section (the docs, review 2, N11) */
 .vz-nav .vz-nav-end { margin-left: auto; } /* the first item of the group at the right: the tenant, settings */
 
 /* Below breakpoint-narrow the navigation wraps instead of scrolling: every item stays whole on screen (at 400 px "Settings" was cut at
@@ -744,7 +823,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
      line; it is never the main path (v5 review, m1). In a list of links and in a timeline line, a link that is the item's own child stands
      alone: a sentence with a link in it goes in a p there. A link in a key-value list stands alone (a dd is a value, not prose). A key link
      fills its cell, which is control-touch tall. */
-  .vz-link:not(:is(p, li, .vz-help, .vz-secondary, .vz-text, .vz-page-sub) .vz-link, .vz-table td[data-key] .vz-link), :is(.vz-links, .vz-timeline) > li > .vz-link, .vz-change > .vz-link { display: inline-flex; align-items: center; min-height: var(--control-touch); }
+  .vz-link:not(:is(p, li, .vz-help, .vz-secondary, .vz-text, .vz-page-sub) .vz-link, .vz-table td[data-key] .vz-link), :is(.vz-links, .vz-timeline) > li > .vz-link, .vz-change > .vz-link { display: inline-flex; align-items: center; min-height: var(--control-touch); min-width: var(--control-touch); } /* a short one ("MCP") is as wide as a finger too; its words stay at its start (docs review 2, N4) */
   .vz-links { gap: 0; }
   .vz-controls, .vz-dialog-actions, .vz-banner, .vz-secret-row, .vz-notice { row-gap: calc(var(--control-touch) - var(--control-sm)); } /* wrapped rows: even two rows of small buttons keep 44px between centres */
   .vz-panel > .vz-controls { margin-block: var(--space-1); } /* a row of controls in a panel keeps a small button's 44 px hit area off the plot or table under it (v7: the rendered hit-area guard found it reaching 2 px into a plot) */

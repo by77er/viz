@@ -1,8 +1,9 @@
 {
-  "comment": "What a server must do with the build in dist/ (README.md, \"Needed changes in deploy/\"). e2e/prod.cjs serves dist/ by exactly these rules and checks the app under them; src/shell/serve.test.ts checks that the documents are the router's routes.",
+  "comment": "What a server must do with the build in dist/ (README.md, \"Needed changes in deploy/\"). e2e/prod.cjs serves dist/ by exactly these rules and checks the app under them; src/shell/serve.test.ts checks that the documents are the router's routes. `links`: paths the document names that the gateway answers itself rather than the build (the docs, the discovery files and the MCP endpoint; D98): deploy/lib/app.mjs lets index.html name these and no other path outside the build, and refuses one that is neither the API's (deploy/gateway/src/api-roots.json) nor the public site's (contracts/site.json).",
   "documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"],
   "assetsPrefix": "/assets/",
   "files": ["/favicon.svg"],
+  "links": ["/docs", "/docs/mcp", "/index.md", "/llms.txt", "/openapi.json", "/.well-known/api-catalog", "/mcp"],
   "headers": {
     "document": {
       "Content-Type": "text/html; charset=utf-8",
@@ -11,7 +12,8 @@
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",
-      "Cross-Origin-Opener-Policy": "same-origin"
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Link": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\", </docs/mcp>; rel=\"service-doc\"; type=\"text/html\", </openapi.json>; rel=\"service-desc\"; type=\"application/json\", </.well-known/api-catalog>; rel=\"api-catalog\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
     },
     "asset": {
       "Cache-Control": "public, max-age=31536000, immutable",

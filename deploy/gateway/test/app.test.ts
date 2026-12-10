@@ -16,6 +16,7 @@ import SERVE from '../../../app/serve.json'
 import DOCUMENT from '../../test/fixtures/app-build/index.html?raw'
 import API_ROOTS from '../src/api-roots.json'
 import { type Env, handle, isDataPath, parseApp, routeOf, underApiRoot } from '../src/index'
+import { negotiatedDocumentHeaders } from '../src/site'
 
 // The canonical host (PUBLIC_URL in gateway/wrangler.test.jsonc): the app is served there. On the
 // alias (vis.bitcru.sh, D75) it is not: "the app on an alias host" below.
@@ -26,6 +27,9 @@ const withApp = (app: unknown, path: string, init?: RequestInit) => handle(new R
 
 const DOCUMENTS: string[] = SERVE.documents
 const DOCUMENT_HEADERS: Record<string, string> = SERVE.headers.document
+/** A header of a document as served: serve.json's, plus at `/` (which also answers Markdown, D98) Vary: Accept and the Markdown's Link. */
+// Every document carries serve.json's headers exactly (the smoke test compares them so); `/` adds only Vary.
+const documentHeader = (_path: string, name: string): string | undefined => DOCUMENT_HEADERS[name]
 const real = () => JSON.parse(env.VIZ_APP!) as { v: number; build: string; etag: string; documents: string[]; headers: Record<string, string>; document: string }
 
 /** The gateway's 404, exactly: JSON, never stored, never a page. */
@@ -42,7 +46,8 @@ async function expectJson404(res: Response, what: string) {
 
 describe('app/serve.json is the specification', () => {
   it('holds only rules the gateway serves by (a new rule fails here instead of being ignored)', () => {
-    expect(Object.keys(SERVE).sort()).toEqual(['assetsPrefix', 'comment', 'contentTypes', 'documents', 'files', 'headers'])
+    // `links` is deploy/lib/app.mjs's rule (what index.html may name outside its build; D98), not one this Worker serves by.
+    expect(Object.keys(SERVE).sort()).toEqual(['assetsPrefix', 'comment', 'contentTypes', 'documents', 'files', 'headers', 'links'])
     expect(Object.keys(SERVE.headers).sort()).toEqual(['asset', 'document', 'file'])
   })
 
@@ -84,7 +89,8 @@ describe('documents', () => {
   it.each(DOCUMENTS)('GET %s is the document, with every header serve.json gives a document, exactly', async (path) => {
     const res = await call(path)
     expect(res.status).toBe(200)
-    for (const [name, value] of Object.entries(DOCUMENT_HEADERS)) expect(res.headers.get(name), name).toBe(value)
+    for (const name of Object.keys(DOCUMENT_HEADERS)) expect(res.headers.get(name), name).toBe(documentHeader(path, name))
+    expect(res.headers.get('vary')).toBe(negotiatedDocumentHeaders(path)?.Vary ?? null)
     expect(res.headers.get('content-security-policy')).toBe(DOCUMENT_HEADERS['Content-Security-Policy'])
     expect(res.headers.get('content-security-policy')).toContain("default-src 'none'")
     expect(res.headers.get('cache-control')).toBe('no-cache')
@@ -130,7 +136,7 @@ describe('documents', () => {
       const res = await call('/', { headers: { 'If-None-Match': tag } })
       expect(res.status, tag).toBe(304)
       expect(await res.text()).toBe('')
-      for (const [name, value] of Object.entries(DOCUMENT_HEADERS)) if (name.toLowerCase() !== 'content-type') expect(res.headers.get(name), name).toBe(value)
+      for (const name of Object.keys(DOCUMENT_HEADERS)) if (name.toLowerCase() !== 'content-type') expect(res.headers.get(name), name).toBe(documentHeader('/', name))
       expect(res.headers.get('etag')).toBe(etag)
     }
     const other = await call('/', { headers: { 'If-None-Match': '"0000000000000000000000000000dead"' } })
@@ -144,7 +150,7 @@ describe('everything else is the JSON 404, never the document', () => {
   // serves the files that exist without invoking it (test/app-serve.test.mjs).
   const notDocuments = [
     '/explore/', '/explorer', '/Explore', '/EXPLORE', '/explore.html', '/index.html', '/index', '/explore/x', '/explore%2F', '/explore%20', '//explore', '/explore//', '/help/', '/settings/keys',
-    '/dashboard', '/dashboards/', '/dashboards/x', '/logs', '/traces', '/.env', '/.git/config', '/src/main.tsx', '/package.json', '/serve.json', '/_headers', '/robots.txt', '/favicon.ico', '/assets', '/static/x.js',
+    '/dashboard', '/dashboards/', '/dashboards/x', '/logs', '/traces', '/.env', '/.git/config', '/src/main.tsx', '/package.json', '/serve.json', '/_headers', '/humans.txt', '/favicon.ico', '/assets', '/static/x.js',
     // A path serve.json makes a document later (as it did /dashboards, 2026-11-27) leaves this list by itself.
   ].filter((p) => !DOCUMENTS.includes(p))
   it.each(notDocuments)('GET %s', async (path) => {

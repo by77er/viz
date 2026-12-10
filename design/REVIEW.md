@@ -155,3 +155,27 @@ one-frame change **approved** from its records. The app merged on the owner's de
 (D78), not on an approval: Explore, Help and Settings are listed, dashboards and monitors are served
 but unlisted until their fixes pass re-review, and the open speed rows are known issues
 (`app/README.md`, "Released in this version").
+
+## Public docs and agent discovery (D98): security review (2026-12-10)
+
+An adversarial review of the docs branch at `e2d1f69` by a reviewer who had not seen the reasoning. Full report:
+`reviews/d98-public-docs.md`. Verdict **merge after fixes**: no auth bypass, no XSS, `/mcp`'s 401/405 and the
+protected-resource metadata unchanged; one medium process finding (S1), one medium test gap (S2), four lows. The fixes are in the
+revision after `a98624c` (contract) on the same branch; the design review of the same change is
+`../design-system/reviews/public-docs/review-1.md`.
+
+| Finding | Disposition |
+|---|---|
+| S1 (medium): the change broke `deploy/scripts/mutants-app.mjs` (206 of 213 applied) and `deploy/gateway/scripts/mutants.mjs` (threw at m-4); its own mutants were kept outside the repository | **Fixed.** Every anchor is moved to the new text: app harness 224 of 224 apply, gateway 95 of 95. The gateway harness takes `site.ts` as a second file and holds G1–G8, the S2 to S6 mutants and the R6 ones; `mutants-app.mjs` holds the smoke, build and rollback ones (S1–S9 of the earlier external run); the docs generator's D mutants are `docs/scripts/mutants.mjs` (`npm run mutants`, 28 mutants). Each gateway mutant now gets its own vitest module cache. `deploy/test/mutants-check.test.mjs` runs all three harnesses' `--check` in the deploy suite, so an anchor that stops applying fails CI instead of being found by the next reviewer. Results, on a copy outside git under the lock: gateway **95 of 95 killed** (each with a fresh vitest module cache); docs **28 of 28 killed**; app **224 of 224 killed**, in the two passes the script describes (215 by the suites without `app-serve.test.mjs`, the other 9 by it or, for one, by a new test): the one real survivor was S9, `--no-docs` ignored on the command line, which no test held (tests called `smoke()` with the option directly); `test/smoke.test.mjs` now runs the command line against a gateway from before D98, and it is killed. |
+| S2 (medium): `matches()` always true, the origin from the request, `POST /` with Markdown, no `Vary` on a 304 survived | **Fixed** with tests in `deploy/gateway/test/site.test.ts` ("review of D98"): a tag that does not match, and the twin's tag sent with `Accept: text/html`, get 200; a request on `https://other.example` names only `PUBLIC_URL`'s origin in every text file; `POST`, `PUT` and `DELETE` on `/` with `Accept: text/markdown` are the JSON 404; a 304 on a page and on negotiated `/` carries `Vary: Accept`. Each of the four is a mutant in the gateway harness and is killed. |
+| S3 (low): the CORS files fail a preflight | **Fixed.** `OPTIONS` on a path whose kind carries CORS (every Markdown file and `llms.txt`, `openapi.json` and `tools.json`, the server card, the API catalog) answers 204 with `Access-Control-Allow-Origin: *`, `-Methods: GET, HEAD`, `-Headers: Content-Type, If-None-Match, Accept`, `-Max-Age: 86400` and `Allow`; a page, robots.txt and the sitemap still answer 405. Contract: `contracts/site.json`. |
+| S4 (low): a stage advertises itself as canonical and is crawlable | **Fixed.** When the serving origin is not `PUBLIC_URL`'s canonical one, robots.txt is `User-agent: *` / `Disallow: /`, every site answer (including the 405 and the trailing-slash 308) carries `X-Robots-Tag: noindex`, and `rel="canonical"` and the twin's canonical `Link` keep the canonical origin. |
+| S5 (low): no CSP on the non-HTML files | **Fixed.** Every non-page kind carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox` and `X-Frame-Options: DENY`; a test pins the directives on GET and HEAD of every such file. |
+| S6 (low): negotiation relies on no shared cache in front | **Fixed** as suggested: every answer chosen by `Accept` (`/` and `/docs/*` in Markdown) is `Cache-Control: private, max-age=300`; the `.md` files, which do not vary, stay public. The constraint (no cache rule or CDN in front of the gateway may store site answers) is written in `deploy/README.md`. |
+| B: HEAD answers with a body | **Equivalent at runtime** (workerd strips the body of a HEAD answer); a test asserts HEAD bodies are empty on every non-page file and on the 404. Not added as a mutant. |
+| H: the site answered before `routeOf` | **Equivalent** while no site path is routed, which `site.test.ts` holds for every path in `site.json`; not added. |
+| J, L: CORS on pages; a 308 for any file with a slash | **Not security-relevant**, as the reviewer says; S3's tests now pin that a page answers 405 to a preflight. Not added. |
+
+The reviewer's "Not checked" stands: nothing here was measured on Cloudflare. Production's robots.txt was seen on 2026-12-10
+to carry a comment block the zone prepends (`deploy/README.md`); the site's robots test now holds that our fields keep their
+meaning after such a block.

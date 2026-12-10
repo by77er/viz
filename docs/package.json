@@ -1,0 +1,12 @@
+{
+  "name": "viz-docs",
+  "private": true,
+  "type": "module",
+  "description": "The public documentation and agent-discovery files, generated into site.json for viz-gateway (D98).",
+  "scripts": {
+    "build": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs build.mjs",
+    "check": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs build.mjs --check",
+    "test": "node --experimental-transform-types --no-warnings --import ./lib/hooks.mjs --test --test-concurrency=2 test/*.test.mjs",
+    "mutants": "node scripts/mutants.mjs"
+  }
+}

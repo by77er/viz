@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // Mutation check for the gateway (AGENTS.md, "Tests must have teeth"): each mutant is one text
-// replacement in gateway/src/index.ts; the gateway's tests must fail with it. The source is
-// restored after every mutant, also on failure.
+// replacement in gateway/src/index.ts, or in gateway/src/site.ts (the public site, D98) when it names
+// that file; the gateway's tests must fail with it. The source is restored after every mutant, also
+// on failure.
 //
-//   node gateway/scripts/mutants.mjs [name substring]       (from deploy/)
+//   node gateway/scripts/mutants.mjs [name substring]       (from deploy/, in a copy)
+//   node gateway/scripts/mutants.mjs --check                (anywhere: lists the mutants whose text is not in
+//                                                            their file exactly once; exits 1 if there is one)
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEPLOY_DIR } from '../../lib/common.mjs'
 
-const SRC = join(DEPLOY_DIR, 'gateway', 'src', 'index.ts')
+const SRC_DIR = join(DEPLOY_DIR, 'gateway', 'src')
+const SITE = 'site.ts'
 const MUTANTS = [
   ['bootstrap accepts any token', 'if (token === null || !match) return json(401', 'if (false) return json(401'],
   ['bootstrap ignores the expiry', 'if (now >= secret.expiresAt) return', 'if (false) return'],
@@ -24,7 +28,7 @@ const MUTANTS = [
   ['healthy when any backend is', 'const healthy = results.every((r) => r.ok)', 'const healthy = results.some((r) => r.ok)'],
   ['control health probes the OpenAPI document again', "  control: '/healthz',", "  control: '/api/v1/control/openapi.json',"],
   ['bootstrap answers a schema_too_new refusal with 500', '    if (/^schema_too_new/.test(message)) {', '    if (false) {'],
-  ["a document inside the API's roots is accepted where no route exists today (m-4)", "p.startsWith('/') && !underApiRoot(p) && routeOf(p) === null", "p.startsWith('/') && routeOf(p) === null"],
+  ["a document inside the API's roots is accepted where no route exists today (m-4)", "p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null", "p.startsWith('/') && !underSiteRoot(p) && routeOf(p) === null"],
   ["an exact root does not cover what lies under it (/mcp/x is the app's to take)", 'API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))', 'API_ROOTS.exact.some((p) => path === p)'],
   ["a prefix root does not cover itself without its slash (/api is the app's to take)", 'API_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p)', 'API_ROOTS.prefixes.some((p) => path.startsWith(p))'],
   ['a throwing backend crashes the gateway', 'res = await env[BINDING[backend]].fetch(req)\n  } catch (e) {', 'res = await env[BINDING[backend]].fetch(req)\n  } catch (e) {\n    throw e'],
@@ -62,8 +66,8 @@ const MUTANTS = [
   ['D75×D74: a document on a host that may be an alias is served when the aliases are unreadable', '    if (origin === null || url.host !== new URL(origin).host) {', '    if ((origin === null || url.host !== new URL(origin).host) && appDocument(req, env, url.pathname) === null) {'],
   ['D75×D74: the app is routed before the hosts (documents and a missing asset never redirected)', '  const url = new URL(req.url)\n  const aliases = hostAliases(env.VIZ_HOST_ALIASES)', "  const url = new URL(req.url)\n  if (routeOf(url.pathname) === null) return appDocument(req, env, url.pathname) ?? notFound()\n  const aliases = hostAliases(env.VIZ_HOST_ALIASES)"],
   // The web app (D74): the documents, and what every other path gets
-  ['app: an unknown path is answered with the document (a single-page fallback: an unknown API path, a missing asset get HTML)', '  if (route === null) return appDocument(req, env, path) ?? notFound()', "  if (route === null) return appDocument(req, env, path) ?? (appOf(env) && req.method === 'GET' ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound())"],
-  ['app: only an unknown path under /api/ keeps the JSON 404; any other unknown path gets the document', '  if (route === null) return appDocument(req, env, path) ?? notFound()', "  if (route === null) return appDocument(req, env, path) ?? (appOf(env) && req.method === 'GET' && !path.startsWith('/api') ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound())"],
+  ['app: an unknown path is answered with the document (a single-page fallback: an unknown API path, a missing asset get HTML)', '    if (doc === null) return notFound()', "    if (doc === null) return appOf(env) && req.method === 'GET' ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound()"],
+  ['app: only an unknown path under /api/ keeps the JSON 404; any other unknown path gets the document', '    if (doc === null) return notFound()', "    if (doc === null) return appOf(env) && req.method === 'GET' && !path.startsWith('/api') ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound()"],
   ['app: the document is served without its Content-Security-Policy', "  headers.set('ETag', app.etag)\n", "  headers.set('ETag', app.etag)\n  headers.delete('Content-Security-Policy')\n"],
   ['app: the document is served to be kept for good (an asset\'s caching)', "  headers.set('ETag', app.etag)\n", "  headers.set('ETag', app.etag)\n  headers.set('Cache-Control', 'public, max-age=31536000, immutable')\n"],
   ['app: the document loses one of its other headers (X-Frame-Options)', "  headers.set('ETag', app.etag)\n", "  headers.set('ETag', app.etag)\n  headers.delete('X-Frame-Options')\n"],
@@ -74,19 +78,61 @@ const MUTANTS = [
   ['app: document paths matched as prefixes (/explorer, /explore/x, /index.html under /)', '  if (app === null || !app.documents.has(path)) return null', '  if (app === null || ![...app.documents].some((d) => path.startsWith(d))) return null'],
   ['app: a VIZ_APP without a Content-Security-Policy is served', "    if (!lower.get('content-security-policy') || !/^text", '    if (!/^text'],
   ['app: a VIZ_APP whose document a cache may keep is served', " || !/\\bno-cache\\b|\\bno-store\\b/.test(lower.get('cache-control') ?? '')) return null", ') return null'],
-  ['app: a VIZ_APP that names an API path as a document is accepted', " && p.startsWith('/') && !underApiRoot(p) && routeOf(p) === null)) return null", " && p.startsWith('/'))) return null"],
+  ['app: a VIZ_APP that names an API path as a document is accepted', " && p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null)) return null", " && p.startsWith('/') && !underSiteRoot(p))) return null"],
   ['app: HEAD of a document answers with the body', "  return new Response(req.method === 'HEAD' ? null : app.document, { status: 200, headers })", '  return new Response(app.document, { status: 200, headers })'],
   ['app: any If-None-Match gets 304 (a page holding another build is told it is current)', "    return tag === '*' || tag === etag || tag === `W/${etag}`", '    return true'],
   ['app: a revalidation never gets 304', "  if (matchesEtag(req.headers.get('If-None-Match'), app.etag)) return new Response(null, { status: 304, headers })\n", ''],
   ['app: a weakened entity tag (a compressing proxy) is not recognised', "    return tag === '*' || tag === etag || tag === `W/${etag}`", "    return tag === '*' || tag === etag"],
   ['app: the document carries no entity tag', "  headers.set('ETag', app.etag)\n", ''],
   ['app: documents answer without x-viz-route', "  headers.set('x-viz-route', 'app')\n", ''],
+  // The public site (D98), in gateway/src/site.ts unless it says index.ts. G1-G8 are the first review's; the rest came with the
+  // review of D98 (design/REVIEW.md: S2-S6, and design R6).
+  ['site G1: Markdown is preferred whenever it is listed at all', "return qualityOf(accept, 'text/markdown') > qualityOf(accept, 'text/html')", "return qualityOf(accept, 'text/markdown') > 0", SITE],
+  ['site G2: negotiation off (Markdown never answered by Accept)', "  if (!accept) return false\n  return qualityOf(accept, 'text/markdown')", "  if (!accept || accept) return false\n  return qualityOf(accept, 'text/markdown')", SITE],
+  ['site G3: the page policy allows inline script', "script-src 'self'; img-src", "script-src 'self' 'unsafe-inline'; img-src", SITE],
+  ['site G4: the page policy loses frame-ancestors', "; form-action 'none'; frame-ancestors 'none'\"", "; form-action 'none'\"", SITE],
+  ['site G5: underSiteRoot ignores the exact paths', ' || PATHS.exact.includes(path)', '', SITE],
+  ['site G6: / does not vary by Accept for a browser (index.ts)', "    if (extra) doc.headers.set('Vary', extra.Vary)\n", ''],
+  ['site G7: a route table is exported by name, which workerd refuses as an entrypoint (index.ts)', 'export const ROUTE_TABLES = {', "export const MCP_PATH_NAME = '/mcp'\nexport const ROUTE_TABLES = {"],
+  ['site G8: a VIZ_APP may name a document inside the site (index.ts)', '!underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null', '!underApiRoot(p) && routeOf(p) === null'],
+  ['site S2: any If-None-Match gets 304', "    return tag === '*' || tag === etag || tag === `W/${etag}`", '    return true', SITE],
+  ['site S2: the origin is the request\'s host, not PUBLIC_URL (index.ts)', '    const site = siteResponse(req, path, origin)', '    const site = siteResponse(req, path, url.origin)'],
+  ['site S2: / answers Markdown to any method', "    if ((req.method !== 'GET' && req.method !== 'HEAD') || !prefersMarkdown(req.headers.get('Accept'))) return null", "    if (!prefersMarkdown(req.headers.get('Accept'))) return null", SITE],
+  ['site S2: a 304 does not vary by Accept', "  if (matches(req.headers.get('If-None-Match'), etag)) return new Response(null, { status: 304, headers })", "  if (matches(req.headers.get('If-None-Match'), etag)) { headers.delete('Vary'); return new Response(null, { status: 304, headers }) }", SITE],
+  ['site S3: no preflight (OPTIONS is 405)', "  if (req.method === 'OPTIONS' && 'Access-Control-Allow-Origin' in HEADERS[file.kind]) {", '  if (false) {', SITE],
+  ['site S3: the preflight does not allow If-None-Match', "'Access-Control-Allow-Headers': 'Content-Type, If-None-Match, Accept'", "'Access-Control-Allow-Headers': 'Content-Type, Accept'", SITE],
+  ['site S3: a page answers a preflight too', "  if (req.method === 'OPTIONS' && 'Access-Control-Allow-Origin' in HEADERS[file.kind]) {", "  if (req.method === 'OPTIONS') {", SITE],
+  ['site S4: a stage serves the canonical robots.txt', "    else if (path === '/robots.txt') out =", "    else if (false) out =", SITE],
+  ['site S4: no noindex off the canonical origin', "const NOINDEX = { 'X-Robots-Tag': 'noindex' }", 'const NOINDEX = {}', SITE],
+  ['site S4: a stage rewrites the canonical link to itself', '  return text.split(CANONICAL).map((part) => part.split(DATA.origin).join(origin)).join(CANONICAL)', '  return text.split(DATA.origin).join(origin)', SITE],
+  ['site S4: the twin\'s canonical Link names the stage', "headers.set('Link', `<${DATA.origin}${path.slice(0, -3)}>; rel=\"canonical\"", "headers.set('Link', `<${origin}${path.slice(0, -3)}>; rel=\"canonical\"", SITE],
+  ['site S5: the files carry no policy', "const FILE = { 'Content-Security-Policy': FILE_CSP, 'X-Frame-Options': 'DENY' }", 'const FILE = {}', SITE],
+  ['site S5: the files\' policy is not sandboxed', "\"default-src 'none'; frame-ancestors 'none'; sandbox\"", "\"default-src 'none'; frame-ancestors 'none'\"", SITE],
+  ['site S6: an answer chosen by Accept is public', "export const NEGOTIATED_CACHE = 'private, max-age=300'", "export const NEGOTIATED_CACHE = 'public, max-age=300'", SITE],
+  ['site S6: an answer chosen by Accept keeps its file\'s caching', "  if (negotiated) headers.set('Cache-Control', NEGOTIATED_CACHE)\n", '', SITE],
+  ['site R6: no HTML 404 (a browser gets JSON)', "  if ((req.method !== 'GET' && req.method !== 'HEAD') || !prefersHtml(req.headers.get('Accept'))) return null", '  return null', SITE],
+  ['site R6: the HTML 404 for anyone (curl gets HTML)', "  if ((req.method !== 'GET' && req.method !== 'HEAD') || !prefersHtml(req.headers.get('Accept'))) return null", "  if (req.method !== 'GET' && req.method !== 'HEAD') return null", SITE],
+  ['site R6: the 404 draws the asked path unescaped', "    .replace('<!--viz:path-->', escapeHtml(shown))", "    .replace('<!--viz:path-->', shown)", SITE],
+  ['site R6: the 404 may be cached', "...HEADERS.page, 'Cache-Control': 'no-store'", '...HEADERS.page', SITE],
+  ['site N1: the 404 names the nearest page by its path', "escapeHtml(DATA.notFound.titles[near] ?? near)", 'escapeHtml(near)', SITE],
+  ['site R6: the 404 is a 200', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 404, headers })', '  return new Response(req.method === \'HEAD\' ? null : text, { status: 200, headers })', SITE],
+  ['site: a page is served without nosniff', "'X-Content-Type-Options': 'nosniff', 'x-viz-route': 'site', ...HEADERS[file.kind]", "'x-viz-route': 'site', ...HEADERS[file.kind]", SITE],
+  ['site: the body cache is keyed by path only (a stage\'s body reaches the canonical host)', '  const key = `${origin} ${path}`', '  const key = path', SITE],
 ]
 
 // It edits gateway/src/index.ts in place: run it in a copy outside any git work tree
 // (AGENTS.md: a mutant caught in a commit ships). The copy needs deploy/ (with node_modules),
 // control/{src,openapi.json}, edge/src, dashboard/src and contracts/, which the tests import, and
 // app/serve.json, which the tests and vitest.config.ts read.
+const FILES = ['index.ts', SITE]
+const originals = Object.fromEntries(FILES.map((f) => [f, readFileSync(join(SRC_DIR, f), 'utf8')]))
+// Every mutant's text must be in its file exactly once, before anything runs: a mutant that no longer applies is reported, never skipped.
+const stale = MUTANTS.filter(([, from, , file = 'index.ts']) => originals[file].split(from).length !== 2)
+if (stale.length || process.argv[2] === '--check') {
+  for (const [name, , , file = 'index.ts'] of stale) console.log(`NOT APPLIED  ${name} (its text is not in ${file} exactly once)`)
+  console.log(`${MUTANTS.length - stale.length} of ${MUTANTS.length} mutants apply`)
+  process.exit(stale.length ? 1 : 0)
+}
 try {
   execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: DEPLOY_DIR, stdio: 'pipe' })
   console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
@@ -95,19 +141,19 @@ try {
   // Not a work tree (or no git): a copy. Go on.
 }
 
-const original = readFileSync(SRC, 'utf8')
 const results = []
 try {
-  for (const [name, from, to] of MUTANTS) {
+  for (const [name, from, to, file = 'index.ts'] of MUTANTS) {
     if (process.argv[2] && !name.includes(process.argv[2])) continue
-    if (!original.includes(from)) throw new Error(`mutant "${name}": text not found in the source`)
-    writeFileSync(SRC, original.replace(from, to))
+    const original = originals[file]
+    writeFileSync(join(SRC_DIR, file), original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
     let killed = false
     let failed = ''
     const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
     const out = join(dir, 'report.json')
     try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
+      // A module cache of its own per mutant (AGENTS.md): a shared one can serve the previous mutant's code.
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', `--fsModuleCachePath=${join(dir, 'cache')}`, '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
     } catch {
       // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
       // report gave no result: reported as such and counted as not killed (rerun it).
@@ -126,7 +172,7 @@ try {
     console.log(`${killed ? 'killed  ' : 'SURVIVED'} ${name}${failed ? ` — ${failed}` : ''}`)
   }
 } finally {
-  writeFileSync(SRC, original)
+  for (const f of FILES) writeFileSync(join(SRC_DIR, f), originals[f])
 }
 const survived = results.filter((r) => !r.killed)
 console.log(`${results.length - survived.length} of ${results.length} killed`)

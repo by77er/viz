@@ -1,0 +1,74 @@
+---
+path: /docs/dashboards-and-monitors
+title: Dashboards and monitors
+description: Create, change, propose and review dashboards; create monitors, try them against the past, and acknowledge and silence their alerts.
+order: 50
+group: HTTP APIs
+---
+
+Both APIs are described in full, with every schema, in [/openapi.json](/openapi.json). This page explains how they fit together.
+
+## Dashboards {#dashboards}
+
+A dashboard is a `viz.dashboard/v1` JSON document: metadata, variables, panels (a map by panel id), layout. Its schema is the MCP tool `get_schema`, or the resource `viz://schema/dashboard/v1`. Every change makes a new numbered revision; history is never rewritten, and a deleted dashboard can be restored for 30 days.
+
+```sh title=List_dashboards check=curl
+curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bearer $VIZ_KEY"
+```
+
+### Change, or propose a change {#change}
+
+`PATCH /api/v1/control/dashboards/{dashboard}` takes RFC 6902 operations against `baseRevision` (or an `If-Match` header with the revision; a dashboard's `ETag` is its revision). If the dashboard has moved on since, the answer is 409 `stale-revision` with the current revision and what changed underneath, and nothing is written.
+
+Who may change a dashboard directly: a key with `dashboards:apply` or `admin`. A key with only `dashboards:write`, or an agent's key while the tenant's `agentsMayApply` is off (the default), proposes instead: the same request becomes a proposal, and nothing changes until a person applies it.
+
+```sh title=Rename_a_panel_dry_run check=curl
+curl -sS -X PATCH https://viz.bitcru.sh/api/v1/control/dashboards/service_red \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"baseRevision": "0123456789abcdef0123456789abcdef", "ops": [{"op": "replace", "path": "/panels/p_latency/title", "value": "Latency p99"}], "dryRun": true}'
+```
+
+Every write takes `"dryRun": true`: it runs every check and reports exactly what would happen, and changes nothing.
+
+### Proposals {#proposals}
+
+A proposal holds named changes, each a group of operations with a reason, so a reviewer can accept some and not others. `GET /api/v1/control/proposals/{proposal}` reviews it against the dashboard as it is now. `POST …/apply` applies it whole, or the changes named in `"changes"`, as a new revision attributed to whoever applied it, with the proposer recorded; `POST …/decline` declines it with a reason. An agent cannot apply its own proposal unless the tenant allows agents to apply. Agents propose with the MCP tool `write_dashboard` in `mode: "propose"`.
+
+### Routes {#dashboard-routes}
+
+{{block:control-routes}}
+
+## Monitors {#monitors}
+
+A monitor is one alerting rule with how it is shown and who is told. It is one of four kinds:
+
+- a threshold: `query` and `condition` (`op`, `threshold`), firing while the condition holds for `for`;
+- an expression: `expr`, a PromQL comparison whose result series are the breaches;
+- an anomaly: `query` and `anomaly`, scored by a detector (`GET /api/v1/monitors/detectors` says what each is for, with the evidence behind its defaults);
+- an SLO, with no query of its own.
+
+Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field).
+
+```sh title=Create_a_threshold_monitor_dry_run check=curl
+curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "checkout 5xx rate", "query": "sum(rate(http_server_requests_total{service=\"checkout\", status=~\"5..\"}[5m]))", "condition": {"op": ">", "threshold": 0.5, "unit": "req/s"}}'
+```
+
+### Try it against the past {#backtest}
+
+`POST /api/v1/monitors/backtest` runs a monitor that does not exist yet over a past range, through the same evaluation a live monitor uses, and answers when it would have been pending and firing. Nothing is saved or sent. `POST /api/v1/monitors/{id}/backtest` does the same for a saved monitor. An agent does this with `backtest_monitor`.
+
+### On call {#on-call}
+
+`POST /api/v1/monitors/{id}/acknowledge` records who acknowledged the monitor's firing alerts and stops repeat notifications until they resolve; nothing is hidden. `POST /api/v1/monitors/{id}/silence` silences them for a duration, and `POST /api/v1/monitors/silences/undo` takes a silence back while its undo window is open. Both need `monitors:ack`.
+
+### Notifications {#notifications}
+
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only: `GET` shows every secret redacted.
+
+### Routes {#monitor-routes}
+
+{{block:ruler-routes}}

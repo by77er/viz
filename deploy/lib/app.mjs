@@ -60,13 +60,23 @@ const DAY_MS = 86_400_000
 export const API_ROOTS = JSON.parse(readFileSync(fileURLToPath(new URL('../gateway/src/api-roots.json', import.meta.url)), 'utf8'))
 /** The same rule as the gateway's `underApiRoot` (gateway/test/app.test.ts holds the two together). */
 export const underApiRoot = (path) => API_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p) || API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))
+/**
+ * The public site's part of the path space (contracts/site.json, D98): the docs and the discovery
+ * files the gateway answers itself. Nothing of the app's build may lie there either: a file would be
+ * answered by the asset layer before the Worker serves the docs.
+ */
+export const SITE_ROOTS = JSON.parse(readFileSync(fileURLToPath(new URL('../../contracts/site.json', import.meta.url)), 'utf8'))
+/** The same rule as the gateway's `underSiteRoot`. */
+export const underSiteRoot = (path) => SITE_ROOTS.prefixes.some((p) => path.startsWith(p) || `${path}/` === p) || SITE_ROOTS.exact.includes(path)
 /** A release that is a commit: production then demands that commit's sources, read through git. */
 export const isCommit = (release) => /^[0-9a-f]{40}$/.test(String(release))
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const TOKEN = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/ // an HTTP header name
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/ // a path segment a build may emit: no dot files, nothing to decode
-const SERVE_KEYS = new Set(['comment', 'documents', 'assetsPrefix', 'files', 'headers', 'contentTypes'])
+const SERVE_KEYS = new Set(['comment', 'documents', 'assetsPrefix', 'files', 'links', 'headers', 'contentTypes'])
+/** A path a document may link to that the gateway answers itself: segments may start with a dot (/.well-known/…), nothing to decode. */
+const LINK_SEGMENT = /^[A-Za-z0-9_.][A-Za-z0-9._-]*$/
 const HEADER_KINDS = ['document', 'asset', 'file']
 
 const bytes = (s) => Buffer.byteLength(s, 'utf8')
@@ -108,6 +118,20 @@ export function readServe(file) {
   if (underApiRoot(assetsPrefix)) fail(`"assetsPrefix" ${assetsPrefix} is in the API's part of the path space (${roots}): its files would be answered before the API`)
   for (const p of documents) if (underApiRoot(p)) fail(`documents: ${p} is in the API's part of the path space (${roots}): the API comes first`)
   for (const p of files) if (underApiRoot(p)) fail(`files: ${p} is in the API's part of the path space (${roots}): a file there would be answered before the API`)
+  // The public site's paths too (contracts/site.json, D98): the gateway answers them itself, after the API and before the app.
+  const site = [...SITE_ROOTS.prefixes, ...SITE_ROOTS.exact].join(', ')
+  if (underSiteRoot(assetsPrefix)) fail(`"assetsPrefix" ${assetsPrefix} is in the public site's part of the path space (${site}): its files would be answered before the docs`)
+  for (const p of documents) if (underSiteRoot(p)) fail(`documents: ${p} is in the public site's part of the path space (${site}): the gateway serves the docs there`)
+  for (const p of files) if (underSiteRoot(p)) fail(`files: ${p} is in the public site's part of the path space (${site}): a file there would be answered before the docs`)
+  // Paths the document links to that are not files of the build: the docs, the discovery files, the MCP endpoint and its metadata
+  // (D98). Each must be one the gateway answers itself (under the API's roots or the site's), so a link listed here never names a
+  // file the build was meant to hold; readBuild still refuses any other reference the build does not hold.
+  const links = spec.links === undefined ? [] : spec.links
+  if (!Array.isArray(links) || new Set(links).size !== links.length) fail('"links" must be a list of distinct paths')
+  for (const p of links) {
+    if (typeof p !== 'string' || !p.startsWith('/') || p === '/' || !p.slice(1).split('/').every((s) => LINK_SEGMENT.test(s) && s !== '.' && s !== '..')) fail(`"links": ${JSON.stringify(p)} is not a plain path`)
+    if (!underApiRoot(p) && !underSiteRoot(p)) fail(`"links": ${p} is neither the API's nor the public site's (${roots}; ${site}): a document may name only paths the gateway answers itself, or files of its build`)
+  }
   if (typeof spec.contentTypes !== 'object' || spec.contentTypes === null) fail('"contentTypes" must map an extension to a content type')
   const contentTypes = {}
   for (const [ext, type] of Object.entries(spec.contentTypes)) {
@@ -145,8 +169,9 @@ export function readServe(file) {
   }
   // What a browser can tell apart: everything but the comment. A build's hash and the document's
   // entity tag cover it (review of D74, m-3).
-  const rules = sha256(JSON.stringify({ documents, assetsPrefix, files, headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes) }))
-  return { documents, assetsPrefix, files, headers, contentTypes, sha256: sha256(raw), rules }
+  // `links` joins the hash only when there are some, so a serve.json without them keeps the hash it had (D98).
+  const rules = sha256(JSON.stringify({ documents, assetsPrefix, files, headers: HEADER_KINDS.map((k) => Object.entries(headers[k])), contentTypes: Object.entries(contentTypes), ...(links.length ? { links } : {}) }))
+  return { documents, assetsPrefix, files, links: [...links], headers, contentTypes, sha256: sha256(raw), rules }
 }
 
 /** The app block of deploy/workers.json for a Worker, checked: `{ dir, serve, needs, notBuiltFrom, keepBuilds }`. */
@@ -301,7 +326,7 @@ export function readBuild(dist, serve) {
   const loose = /\b(?:src|href)\s*=\s*(?![\s"])[^\s>]*/.exec(document)
   if (loose) throw new Error(`${dist}/index.html has a reference that is not double-quoted (${loose[0].slice(0, 60)}): it cannot be checked against the build`)
   const refs = [...document.matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/g)].map((m) => m[1])
-  for (const r of refs) if (!files.some((f) => f.path === r)) throw new Error(`${dist}/index.html asks for ${r}, which the build does not hold (a build mixed from two, or a reference to another origin)`)
+  for (const r of refs) if (!files.some((f) => f.path === r) && !(serve.links ?? []).includes(r)) throw new Error(`${dist}/index.html asks for ${r}, which the build does not hold and app/serve.json does not list under "links" (a build mixed from two, or a reference to another origin)`)
   if (!refs.some((r) => r.startsWith(serve.assetsPrefix))) throw new Error(`${dist}/index.html asks for nothing under ${serve.assetsPrefix}: not a build of the app`)
   if (/<script(?![^>]*\bsrc=)[^>]*>/.test(document)) throw new Error(`${dist}/index.html has an inline script, which the document's content security policy refuses`)
   // The build as a browser meets it: its bytes AND the rules it is served by. Two releases that

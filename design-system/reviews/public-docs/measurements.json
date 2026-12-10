@@ -1,0 +1,616 @@
+{
+ "measured": "2026-12-10T01:57:35.564Z",
+ "where": "here: Chromium (google-chrome), local server, this machine",
+ "pages": {
+  "/docs": {
+   "weight": {
+    "files": [
+     {
+      "url": "/docs",
+      "type": "text/html; charset=utf-8",
+      "raw": 7548,
+      "gzip": 2406
+     },
+     {
+      "url": "/docs/assets/viz.cca16a5f50df.css",
+      "type": "text/css; charset=utf-8",
+      "raw": 95760,
+      "gzip": 22015
+     },
+     {
+      "url": "/docs/assets/fonts/SchibstedGrotesk-Variable.eb257917f37b.woff2",
+      "type": "font/woff2",
+      "raw": 74696,
+      "gzip": 74696
+     },
+     {
+      "url": "/docs/assets/docs.e90cd0419fbb.js",
+      "type": "text/javascript; charset=utf-8",
+      "raw": 4602,
+      "gzip": 1902
+     },
+     {
+      "url": "/docs/assets/fonts/JetBrainsMono-Variable.d8a7afe35e89.woff2",
+      "type": "font/woff2",
+      "raw": 54092,
+      "gzip": 54092
+     }
+    ],
+    "raw": 236698,
+    "gzip": 155111
+   },
+   "paint": {
+    "local-1440": {
+     "fcpMs": {
+      "median": 308,
+      "p75": 372,
+      "worst": 932,
+      "runs": [
+       932,
+       320,
+       128,
+       156,
+       820,
+       172,
+       372,
+       308,
+       276
+      ]
+     },
+     "lcpMs": {
+      "median": 308,
+      "p75": 372,
+      "worst": 932,
+      "runs": [
+       932,
+       320,
+       128,
+       156,
+       820,
+       172,
+       372,
+       308,
+       276
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      1.5,
+      1.56,
+      1.57
+     ],
+     "cores": 4
+    },
+    "slow-4g-cpu4x-400": {
+     "fcpMs": {
+      "median": 1300,
+      "p75": 1444,
+      "worst": 1520,
+      "runs": [
+       1460,
+       1284,
+       1444,
+       1248,
+       1264,
+       1520,
+       1284,
+       1300,
+       1324
+      ]
+     },
+     "lcpMs": {
+      "median": 1300,
+      "p75": 1444,
+      "worst": 1520,
+      "runs": [
+       1460,
+       1284,
+       1444,
+       1248,
+       1264,
+       1520,
+       1284,
+       1300,
+       1324
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      1.63,
+      1.59,
+      1.58
+     ],
+     "cores": 4
+    }
+   }
+  },
+  "/docs/mcp": {
+   "weight": {
+    "files": [
+     {
+      "url": "/docs/mcp",
+      "type": "text/html; charset=utf-8",
+      "raw": 38489,
+      "gzip": 8551
+     },
+     {
+      "url": "/docs/assets/viz.cca16a5f50df.css",
+      "type": "text/css; charset=utf-8",
+      "raw": 95760,
+      "gzip": 22015
+     },
+     {
+      "url": "/docs/assets/fonts/SchibstedGrotesk-Variable.eb257917f37b.woff2",
+      "type": "font/woff2",
+      "raw": 74696,
+      "gzip": 74696
+     },
+     {
+      "url": "/docs/assets/docs.e90cd0419fbb.js",
+      "type": "text/javascript; charset=utf-8",
+      "raw": 4602,
+      "gzip": 1902
+     },
+     {
+      "url": "/docs/assets/fonts/JetBrainsMono-Variable.d8a7afe35e89.woff2",
+      "type": "font/woff2",
+      "raw": 54092,
+      "gzip": 54092
+     }
+    ],
+    "raw": 267639,
+    "gzip": 161256
+   },
+   "paint": {
+    "local-1440": {
+     "fcpMs": {
+      "median": 276,
+      "p75": 364,
+      "worst": 748,
+      "runs": [
+       264,
+       216,
+       192,
+       364,
+       512,
+       256,
+       748,
+       360,
+       276
+      ]
+     },
+     "lcpMs": {
+      "median": 276,
+      "p75": 364,
+      "worst": 748,
+      "runs": [
+       264,
+       216,
+       192,
+       364,
+       512,
+       256,
+       748,
+       360,
+       276
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      1.61,
+      1.58,
+      1.58
+     ],
+     "cores": 4
+    },
+    "slow-4g-cpu4x-400": {
+     "fcpMs": {
+      "median": 1392,
+      "p75": 1416,
+      "worst": 1660,
+      "runs": [
+       1332,
+       1660,
+       1580,
+       1380,
+       1392,
+       1388,
+       1416,
+       1392,
+       1396
+      ]
+     },
+     "lcpMs": {
+      "median": 1392,
+      "p75": 1416,
+      "worst": 1660,
+      "runs": [
+       1332,
+       1660,
+       1580,
+       1380,
+       1392,
+       1388,
+       1416,
+       1392,
+       1396
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      1.72,
+      1.61,
+      1.59
+     ],
+     "cores": 4
+    }
+   }
+  },
+  "/docs/mcp/tools": {
+   "weight": {
+    "files": [
+     {
+      "url": "/docs/mcp/tools",
+      "type": "text/html; charset=utf-8",
+      "raw": 111466,
+      "gzip": 12465
+     },
+     {
+      "url": "/docs/assets/viz.cca16a5f50df.css",
+      "type": "text/css; charset=utf-8",
+      "raw": 95760,
+      "gzip": 22015
+     },
+     {
+      "url": "/docs/assets/fonts/SchibstedGrotesk-Variable.eb257917f37b.woff2",
+      "type": "font/woff2",
+      "raw": 74696,
+      "gzip": 74696
+     },
+     {
+      "url": "/docs/assets/docs.e90cd0419fbb.js",
+      "type": "text/javascript; charset=utf-8",
+      "raw": 4602,
+      "gzip": 1902
+     },
+     {
+      "url": "/docs/assets/fonts/JetBrainsMono-Variable.d8a7afe35e89.woff2",
+      "type": "font/woff2",
+      "raw": 54092,
+      "gzip": 54092
+     }
+    ],
+    "raw": 340616,
+    "gzip": 165170
+   },
+   "paint": {
+    "local-1440": {
+     "fcpMs": {
+      "median": 160,
+      "p75": 172,
+      "worst": 200,
+      "runs": [
+       160,
+       116,
+       144,
+       172,
+       200,
+       160,
+       144,
+       132,
+       172
+      ]
+     },
+     "lcpMs": {
+      "median": 160,
+      "p75": 172,
+      "worst": 200,
+      "runs": [
+       160,
+       116,
+       144,
+       172,
+       200,
+       160,
+       144,
+       132,
+       172
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      1.99,
+      1.67,
+      1.61
+     ],
+     "cores": 4
+    },
+    "slow-4g-cpu4x-400": {
+     "fcpMs": {
+      "median": 1932,
+      "p75": 2012,
+      "worst": 2296,
+      "runs": [
+       1932,
+       1992,
+       2040,
+       1880,
+       2012,
+       1860,
+       1824,
+       2296,
+       1788
+      ]
+     },
+     "lcpMs": {
+      "median": 1932,
+      "p75": 2012,
+      "worst": 2296,
+      "runs": [
+       1932,
+       1992,
+       2040,
+       1880,
+       2012,
+       1860,
+       1824,
+       2296,
+       1788
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      2.21,
+      1.74,
+      1.64
+     ],
+     "cores": 4
+    }
+   }
+  },
+  "/docs/errors-and-limits": {
+   "weight": {
+    "files": [
+     {
+      "url": "/docs/errors-and-limits",
+      "type": "text/html; charset=utf-8",
+      "raw": 19285,
+      "gzip": 3319
+     },
+     {
+      "url": "/docs/assets/viz.cca16a5f50df.css",
+      "type": "text/css; charset=utf-8",
+      "raw": 95760,
+      "gzip": 22015
+     },
+     {
+      "url": "/docs/assets/fonts/SchibstedGrotesk-Variable.eb257917f37b.woff2",
+      "type": "font/woff2",
+      "raw": 74696,
+      "gzip": 74696
+     },
+     {
+      "url": "/docs/assets/docs.e90cd0419fbb.js",
+      "type": "text/javascript; charset=utf-8",
+      "raw": 4602,
+      "gzip": 1902
+     },
+     {
+      "url": "/docs/assets/fonts/JetBrainsMono-Variable.d8a7afe35e89.woff2",
+      "type": "font/woff2",
+      "raw": 54092,
+      "gzip": 54092
+     }
+    ],
+    "raw": 248435,
+    "gzip": 156024
+   },
+   "paint": {
+    "local-1440": {
+     "fcpMs": {
+      "median": 300,
+      "p75": 348,
+      "worst": 592,
+      "runs": [
+       172,
+       592,
+       300,
+       244,
+       456,
+       232,
+       300,
+       348,
+       92
+      ]
+     },
+     "lcpMs": {
+      "median": 300,
+      "p75": 348,
+      "worst": 592,
+      "runs": [
+       172,
+       592,
+       300,
+       244,
+       456,
+       232,
+       300,
+       348,
+       92
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      2.33,
+      1.79,
+      1.65
+     ],
+     "cores": 4
+    },
+    "slow-4g-cpu4x-400": {
+     "fcpMs": {
+      "median": 1340,
+      "p75": 1480,
+      "worst": 1544,
+      "runs": [
+       1544,
+       1512,
+       1340,
+       1480,
+       1284,
+       1364,
+       1332,
+       1320,
+       1316
+      ]
+     },
+     "lcpMs": {
+      "median": 1340,
+      "p75": 1480,
+      "worst": 1544,
+      "runs": [
+       1544,
+       1512,
+       1340,
+       1480,
+       1284,
+       1364,
+       1332,
+       1320,
+       1316
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      2.37,
+      1.83,
+      1.67
+     ],
+     "cores": 4
+    }
+   }
+  },
+  "/docs/reference": {
+   "weight": {
+    "files": [
+     {
+      "url": "/docs/reference",
+      "type": "text/html; charset=utf-8",
+      "raw": 25586,
+      "gzip": 3191
+     },
+     {
+      "url": "/docs/assets/viz.cca16a5f50df.css",
+      "type": "text/css; charset=utf-8",
+      "raw": 95760,
+      "gzip": 22015
+     },
+     {
+      "url": "/docs/assets/fonts/SchibstedGrotesk-Variable.eb257917f37b.woff2",
+      "type": "font/woff2",
+      "raw": 74696,
+      "gzip": 74696
+     },
+     {
+      "url": "/docs/assets/docs.e90cd0419fbb.js",
+      "type": "text/javascript; charset=utf-8",
+      "raw": 4602,
+      "gzip": 1902
+     },
+     {
+      "url": "/docs/assets/fonts/JetBrainsMono-Variable.d8a7afe35e89.woff2",
+      "type": "font/woff2",
+      "raw": 54092,
+      "gzip": 54092
+     }
+    ],
+    "raw": 254736,
+    "gzip": 155896
+   },
+   "paint": {
+    "local-1440": {
+     "fcpMs": {
+      "median": 84,
+      "p75": 88,
+      "worst": 160,
+      "runs": [
+       84,
+       76,
+       76,
+       104,
+       88,
+       160,
+       80,
+       80,
+       88
+      ]
+     },
+     "lcpMs": {
+      "median": 84,
+      "p75": 88,
+      "worst": 160,
+      "runs": [
+       84,
+       76,
+       76,
+       104,
+       88,
+       160,
+       80,
+       80,
+       88
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      2.18,
+      1.8,
+      1.66
+     ],
+     "cores": 4
+    },
+    "slow-4g-cpu4x-400": {
+     "fcpMs": {
+      "median": 1328,
+      "p75": 1344,
+      "worst": 1384,
+      "runs": [
+       1312,
+       1312,
+       1384,
+       1328,
+       1328,
+       1328,
+       1380,
+       1344,
+       1328
+      ]
+     },
+     "lcpMs": {
+      "median": 1328,
+      "p75": 1344,
+      "worst": 1384,
+      "runs": [
+       1312,
+       1312,
+       1384,
+       1328,
+       1328,
+       1328,
+       1380,
+       1344,
+       1328
+      ]
+     },
+     "clsWorst": 0,
+     "loadavg": [
+      2,
+      1.78,
+      1.65
+     ],
+     "cores": 4
+    }
+   }
+  }
+ }
+}

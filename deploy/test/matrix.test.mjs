@@ -97,8 +97,8 @@ test('every directory a component installs from is imported by one of its tests 
   assert.match(readFileSync(join(REPO_ROOT, 'edge/scripts/otel-corpus.mjs'), 'utf8'), /from 'protobufjs'/)
 })
 
-test('app/ and design-system/ are checked by commands that exist, and by none that needs a browser (CI has none)', () => {
-  const root = fakeCheckout(TS.map((c) => c.dir))
+test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (CI has none)', () => {
+  const root = fakeCheckout([...TS.map((c) => c.dir), 'contracts'])
   try {
     const m = matrix(root)
     const app = m.ts.find((t) => t.dir === 'app')
@@ -110,7 +110,10 @@ test('app/ and design-system/ are checked by commands that exist, and by none th
     assert.equal(app.commands, `npm run check:tokens && node ../deploy/app.mjs handover --release ci-export --out "${out}" && node ../deploy/ci/app-build.mjs "${out}/dist"`)
     // The design system has no TypeScript: no tsc step (npx would fetch an unrelated package named tsc).
     assert.deepEqual([ds.npm, ds.tsc, ds.commands], [true, false, 'node tools/check.mjs --no-render'])
-    for (const t of m.ts.filter((t) => t.dir !== 'design-system')) assert.equal(t.tsc, true, t.dir)
+    // The docs: no TypeScript of their own; their tests import mcp/'s packages (the server answers tools/list).
+    const docs = m.ts.find((t) => t.dir === 'docs')
+    assert.deepEqual([docs.npm, docs.tsc, docs.install], [true, false, 'mcp'])
+    for (const t of m.ts.filter((t) => t.dir !== 'design-system' && t.dir !== 'docs')) assert.equal(t.tsc, true, t.dir)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -126,8 +129,9 @@ test('app/ and design-system/ are checked by commands that exist, and by none th
   assert.match(readFileSync(join(REPO_ROOT, 'deploy/app.mjs'), 'utf8'), /export async function handover\(/)
   const dsScripts = JSON.parse(readFileSync(join(REPO_ROOT, 'design-system/package.json'), 'utf8')).scripts
   assert.match(dsScripts.test, /^node --test /)
-  // Nothing CI runs for either launches a browser: neither package depends on one.
-  for (const d of ['app', 'design-system']) {
+  assert.match(readFileSync(join(REPO_ROOT, 'docs/lib/hooks.mjs'), 'utf8'), /@modelcontextprotocol\\\/server/)
+  // Nothing CI runs for these launches a browser: no package depends on one.
+  for (const d of ['app', 'design-system', 'docs']) {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, d, 'package.json'), 'utf8'))
     assert.ok(!Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /playwright|puppeteer/.test(n)), d)
   }

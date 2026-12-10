@@ -181,7 +181,8 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     }
   }
   const brokenPage = (req, a) => (SERVE.documents.includes(req.url) && a.status === 200 ? { ...a, headers: Object.fromEntries(Object.entries(a.headers).filter(([k]) => k !== 'content-security-policy')) } : a)
-  const run = (s, write) => quiet(() => smoke({ stage: STAGE, url: s.url, expectRelease: 'http-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, ...(write ? { write } : {}) }))
+  // This server serves the app, not the docs: their check (step 5) is test/smoke.test.mjs's.
+  const run = (s, write) => quiet(() => smoke({ stage: STAGE, url: s.url, expectRelease: 'http-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false, ...(write ? { write } : {}) }))
   const savedKey = process.env.SMOKE_KEY
   try {
     process.env.SMOKE_KEY = DUMMY
