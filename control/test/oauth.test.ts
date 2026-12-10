@@ -66,6 +66,8 @@ describe('metadata and registration', () => {
     expect(reg.status).toBe(503)
     const meta = (await (await worker.fetch!(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`) as never, off as never, {} as ExecutionContext)).json()) as Record<string, unknown>
     expect(meta.registration_endpoint).toBeUndefined()
+    // D99: without the key no snapshot can be signed, so metadata documents are not offered either.
+    expect(meta.client_id_metadata_document_supported).toBe(false)
   })
 
   it('redirect URIs: https, or http on a loopback host; no fragment, user info, other schemes, spaces; at most 5', async () => {

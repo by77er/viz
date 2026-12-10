@@ -693,6 +693,29 @@ with a deadline and partial results; the budget hook.
 
 ## Verification
 
+2026-12-10, D102–D105 (branch `…-mcpauth`): `npx vitest run --maxWorkers=2` with a fresh
+`--fsModuleCachePath`: 248 of 248 in 13 files; `tsc` clean. New: `test/clients.test.ts` and
+`test/annotations.test.ts` (both below), 8 raw 2026-07-28 tests in `protocol.test.ts` (the server
+already conformed; no source change). **Mutants** (on a copy outside git, each with its own module
+cache; the copy's unmutated suites `clients`, `oauth`, `annotations`, `protocol` and `write` first
+green, 73 of 73): 12 of 12 killed. One candidate was not run because it is equivalent today: listing
+every tool to OAuth whatever its scopes, since no tool needs a scope outside the grantable set.
+
+| | Mutant | Killed by (tests failed) |
+|---|---|---|
+| M1 | every host taken as an alias | `clients.test.ts` (15) |
+| M2 | aliases ignored (D75's behaviour) | `clients.test.ts` (3) |
+| M3 | the root metadata URL serves the document | `clients.test.ts`, `oauth.test.ts` (2) |
+| M4 | OAuth lists only the grant's tools | `annotations.test.ts`, `oauth.test.ts` (3) |
+| M5 | no step-up 403 before the server | `oauth.test.ts` (3) |
+| M6 | the dispatcher's scope check off | `oauth.test.ts`, `write.test.ts` (3) |
+| M7 | `apply_dashboard_change` not destructive | `annotations.test.ts` (2) |
+| M8 | `apply_dashboard_change` needs only `dashboards:write` | `annotations.test.ts`, `write.test.ts` (3) |
+| M9 | the preview's control-plane call not a dry run | `annotations.test.ts`, `write.test.ts` (7) |
+| M10 | `annotate` marked read-only | `annotations.test.ts`, `protocol.test.ts` (2) |
+| M11 | MCP `destructiveHint` always false | `annotations.test.ts` (1) |
+| M12 | `propose_dashboard_change` marked idempotent | `annotations.test.ts` (1) |
+
 2026-11-28, D75: the public origin is `https://viz.bitcru.sh` (`DEFAULT_PUBLIC_URL`, `APP_URL`, problem `type` URIs); `deploy/configure.mjs` sets `PUBLIC_URL` and `APP_URL` from the deployment's one origin, a stage's own workers.dev URL included. `npx vitest run --maxWorkers=2` 225 of 225, `tsc` clean. An access token issued for `https://vis.bitcru.sh/mcp` is refused at `/mcp` as issued for another resource (control's introspection, `control/test/moved.test.ts`).
 
 ```

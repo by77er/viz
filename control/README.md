@@ -1120,6 +1120,46 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
+2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
+with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and
+`oauth.test.ts` 30 of 30 after the two tests the mutants asked for (below), so 387 in all; `tsc`
+clean. New: `test/cimd.test.ts` (100: the URL rules with `fetch` never called, the fetch's bounds
+with a stubbed `fetch` and fake timers, the document rules with the published documents of Claude
+Code, ChatGPT and VS Code, the cache, the per-host limit, the snapshot, end to end through
+authorize, approve and token), `test/loopback.test.ts` (28), `test/alias.test.ts`; D101 cases in
+`oauth.test.ts`. The golden file `test/golden/formats/id.oauth-client-document.v1.json` was checked
+with an HMAC computed independently in Node. **Mutants** (on a copy outside git, each with its own
+module cache; the copy's unmutated OAuth suites first green, 168 of 168; the suites run were
+`cimd`, `loopback`, `alias`, `oauth` and `moved`): 24 of 24 killed, two of them only after a test
+was added:
+
+| | Mutant | Killed by (tests failed) |
+|---|---|---|
+| C1 | an IP literal accepted as a client id URL | `cimd.test.ts` (1; survived the first run, since the DNS-label and numeric-TLD rules also refuse every IP literal, and was killed after a test pinning the IP check's own reason was added) |
+| C2 | special-use names (`localhost`, `.local`, `.internal`, …) accepted | `cimd.test.ts` (5) |
+| C3 | this deployment's own hosts accepted | `cimd.test.ts`, `alias.test.ts` (4) |
+| C4 | `redirect: 'follow'` | `cimd.test.ts` (1) |
+| C5 | a 3xx not refused as a redirect | `cimd.test.ts` (5) |
+| C6 | the streamed size cap off | `cimd.test.ts` (1) |
+| C7 | the `Content-Length` cap off | `cimd.test.ts` (1) |
+| C8 | the deadline ×1000 | `cimd.test.ts` (2) |
+| C9 | any content type accepted | `cimd.test.ts` (5) |
+| C10 | the document's `client_id` not compared with the URL | `cimd.test.ts` (6) |
+| C11 | `no-store` documents cached | `cimd.test.ts` (3) |
+| C12 | the snapshot's MAC not checked | `cimd.test.ts` (2) |
+| C13 | a snapshot for another client accepted | `cimd.test.ts` (1) |
+| C14 | the snapshot's age not checked | `cimd.test.ts` (1) |
+| C15 | `client_id_metadata_document_supported` always true | `oauth.test.ts` (1; survived the first run, killed after the no-key metadata test asserted the field) |
+| C16 | loopback: the host not compared | `loopback.test.ts` (4) |
+| C17 | loopback: the path and query not compared | `loopback.test.ts` (8) |
+| C18 | any host, http or https, matched on any port | `loopback.test.ts` (4) |
+| C19 | the loopback rule off (exact match only) | `loopback.test.ts` (6) |
+| C20 | eviction ignores live grants | `oauth.test.ts` (2) |
+| C21 | eviction takes the most recently used client | `oauth.test.ts` (1) |
+| C22 | `servedResource` accepts any resource | `alias.test.ts`, `moved.test.ts` (6) |
+| C23 | refresh skips the served-resource check | `moved.test.ts` (1) |
+| C24 | authorize takes any resource | `alias.test.ts`, `moved.test.ts`, `oauth.test.ts` (3) |
+
 2026-11-28, D75 (the address moves to viz.bitcru.sh): `npx vitest run --maxWorkers=2` 227 of 227
 in 24 + 1 files (`test/moved.test.ts`, 4 new: an old access token `inactive`/`audience` at the new
 resource, an old refresh token `invalid_grant` with nothing spent, a code approved before the move
