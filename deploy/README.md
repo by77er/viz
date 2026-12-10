@@ -327,15 +327,17 @@ production stayed on the previous release (`3baaeee`), as "When a deploy fails" 
 
 Since then, phase 2 deploys a version this run made (an upload, or the keyed version of a generated
 secret) through `deployFresh` in `release.mjs`, within one freshness budget (`freshBudget()`,
-`VIZ_FRESH_READ_MS`, 10 s by default; the same helper the secret steps use): it reads the version
+`VIZ_FRESH_READ_MS`, 10 s by default and 60 s in the production deploy job, D106; the same helper
+the secret steps use): it reads the version
 until the API shows it, then runs `versions deploy`; on 100146 (and on no other error) it reads the
 deployment, takes the version already at 100% as done (the failed attempt took effect; nothing is
 deployed again), and otherwise deploys again with backoff from 250 ms, doubling, each retry logged,
 until the budget is spent. A 100146 past the budget fails the release as before, and what was
 promoted is put back. A rollback (`versions deploy --name` of a recorded version) is not retried.
 **Not known**: how long such a version stays unreadable. One incident is all there is, and the read
-still failed 24.7 s after the upload, longer than the default budget; whether 10 s more is enough is
-not measured. If it recurs, raise `VIZ_FRESH_READ_MS` for the deploy job and record what the log shows.
+still failed 24.7 s after the upload, longer than the default budget, so the production deploy job
+sets 60 s (`.github/workflows/deploy.yml`, D106); whether that is enough is not measured. If it
+recurs, raise `VIZ_FRESH_READ_MS` in that job further and record what the log shows.
 
 ## Worker secrets the deploy generates
 
@@ -354,7 +356,7 @@ licence is MIT OR Apache-2.0):
 | `secret put` is refused (10214, 10215) while the newest version is not the deployed one, "to prevent accidental deployment when using Worker versions and secrets together"; on a Worker that does not exist it creates one whose code is `export default { fetch() {} }`, answering yes by itself in CI | wrangler source, `src/secret/index.ts` | Not used here. (`bootstrap.mjs` uses it on the gateway, which exists by then) |
 | "secrets are never deleted by deployments"; wrangler uploads with `keep_bindings: ["secret_text", "secret_key"]`, which the API calls "binding types to keep from previous_upload"; an `inherit` binding's version "Defaults to "latest"" | [Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/workers/); [API: upload a version](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/create/); wrangler source. **Measured on Cloudflare, 2026-11-19, S9**: an upload inherits the **newest** version's secrets, whatever made it, not the deployed version's | Once made, the key rides along on every later version and the deploy only checks it is there |
 | The API lists "the names of secrets bound to a Worker script" (from which version is not said); a version's `resources.bindings` list secrets by name and type | [API: list secrets](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/secrets/methods/list/); the version API. **Measured, S9**: the list names the **newest** version's secrets, not the serving one's | Presence is judged by name only, on versions: the one to be promoted, and, for the refusal below, the serving ones and every one newer. The secret list is not read (it adds nothing to that scan) |
-| A version read straight after it is created is sometimes not there yet | **Measured, S9**: 2 of 16 such reads failed, a 404 and a version without the secret just put, both on a Worker about a minute old; later reads saw it after 193–368 ms | The upload (or the version just deployed) and the keyed version are read again, backing off from 250 ms, for up to 10 s (`VIZ_FRESH_READ_MS`) |
+| A version read straight after it is created is sometimes not there yet | **Measured, S9**: 2 of 16 such reads failed, a 404 and a version without the secret just put, both on a Worker about a minute old; later reads saw it after 193–368 ms | The upload (or the version just deployed) and the keyed version are read again, backing off from 250 ms, for up to 10 s (`VIZ_FRESH_READ_MS`; 60 s in the production deploy job, D106) |
 | The rollback documentation says nothing about secrets. wrangler's `rollback` handles an API error 10220 ("The following secrets have changed") by asking and retrying with `force`; `versions deploy`, which `release.mjs` rolls back with, has no `force` | [Rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/); wrangler source, `src/versions/rollback/index.ts`; `wrangler versions deploy --help`. **Measured, S9**: a rollback to a version **without** the key is allowed and serves without it until the next deploy; one to a version whose value **differs** (across a rotation) is refused with 10220 | Both refused by `release.mjs rollback` before any Worker moves ("Rollbacks across the key", below) |
 
 **The step.** `versions secret put` on the version this release just made, only when that version
@@ -376,7 +378,8 @@ does not carry the key:
 version newer than every serving one; a serving version that cannot be read stops the release) but
 the version to be promoted does not carry it, the release is **refused, exit 3, before anything is promoted**, naming where it was
 seen: a new value would invalidate every registered client, and since the credential tag (D44,
-review M-2) every code and token too. The upload is read again, within the 10 s budget, until the
+review M-2) every code and token too. The upload is read again, within the freshness budget (10 s;
+60 s in the production deploy job, D106), until the
 key it inherited shows, not only until the upload exists (review of D69, m-7: S9 saw a fresh
 version shown for a read without a secret it carried). A version newer than the serving one is what
 a rollback across the release that created the key leaves behind (review of D53, m-9): before, an
@@ -1327,10 +1330,10 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Refused (exit 3): the key would be created or rotated on a viz-control without its rate limits, or the manifest was configured `--ids-optional` | the previous release, untouched | configure again without `--ids-optional`, after `resources.mjs ensure`; a stage that is to run without the rate limits: `--oauth-without-rate-limits` |
 | Stopped (exit 1) before anything changed: a serving viz-control version could not be read, so whether its key is set is unknown | the previous release, untouched | deploy again (S9 saw such reads fail for a moment) |
 | Phase 1 (upload) | the previous release, untouched (uploaded versions serve nothing) | fix the build |
-| Phase 1, generated secret: refused (exit 3: set now but missing from the upload after the 10 s re-read, the newest version is not this run's upload, or the key went on another run's upload) or the put failed (exit 1, also when the new version did not show within 10 s) | the previous release, untouched | read the reason; another run: let it finish, then deploy again. "Set but missing" is not lifted by a rollback or a new deploy: only by rotating, which invalidates every registered client ("Known risks"); never rotate to make it pass unless that is accepted ("Worker secrets the deploy generates") |
+| Phase 1, generated secret: refused (exit 3: set now but missing from the upload after the re-read within the freshness budget (10 s; 60 s in the production deploy job), the newest version is not this run's upload, or the key went on another run's upload) or the put failed (exit 1, also when the new version did not show within that budget) | the previous release, untouched | read the reason; another run: let it finish, then deploy again. "Set but missing" is not lifted by a rollback or a new deploy: only by rotating, which invalidates every registered client ("Known risks"); never rotate to make it pass unless that is accepted ("Worker secrets the deploy generates") |
 | Phase 2, a new (or migrating) viz-control's key could not be put, or one of the three key refusals above on it (exit 1, not 3: logged "REFUSED in phase 2, after promotion began") | the Workers before it promoted; viz-control serving its `wrangler deploy` version without the key (`/oauth/register` 503); nothing after it promoted; with a migration applied, nothing rolled back | deploy again: the next release puts the key on its upload, or inherits it from the newest version |
 | Phase 2, before any migration was applied | Workers promoted so far are put back automatically, except one the release is forward-only for (then nothing is put back) and a viz-control whose key the release created or rotated (it stays) | read the wrangler error in the log |
-| Phase 2, Cloudflare still answered 100146 ("version could not be found") for a version this run made, after the freshness budget ("Phase 2: a version not found yet") | as for phase 2 before a migration: what was promoted is put back | deploy again; if it recurs, raise `VIZ_FRESH_READ_MS` |
+| Phase 2, Cloudflare still answered 100146 ("version could not be found") for a version this run made, after the freshness budget ("Phase 2: a version not found yet") | as for phase 2 before a migration: what was promoted is put back | deploy again; if it recurs, raise `VIZ_FRESH_READ_MS` in the deploy job above its 60 s |
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
 | Smoke test, no migration | the previous release, restored automatically | the job fails; read the smoke output |
 | Smoke test, with migration | the new release | fix forward |
@@ -3111,10 +3114,10 @@ production").
 - **A version Cloudflare does not find for longer than the freshness budget fails the release**
   ("Phase 2: a version not found yet"). The one incident (2026-12-10) still failed 24.7 s after the
   upload, longer than the default 10 s; how long such a version stays unreadable is not measured. The
-  failure is safe (what was promoted is put back), not silent; `VIZ_FRESH_READ_MS` raises the budget.
-  The production deploy job sets it to 60 s (`.github/workflows/deploy.yml`); stages keep 10 s. 60 s is
-  a guess above the one measured lag, not a measured bound: at worst it adds about a minute per Worker
-  to a failing deploy.
+  failure is safe (what was promoted is put back), not silent. The production deploy job sets
+  `VIZ_FRESH_READ_MS` to 60 s (`.github/workflows/deploy.yml`, D106), which also lengthens the secret
+  re-reads there; stages keep 10 s. 60 s is chosen above the one measured lag, not a measured bound: at
+  worst it adds about a minute per Worker to a failing deploy.
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key
