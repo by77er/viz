@@ -282,9 +282,13 @@ describe('consent: a person approves, with a key that holds admin, and never gra
       for (let i = 5; i < 50; i++) grant(`g_f${i}`, `c_fill${i}`, now - 1000, null)
     })
     const ids = async () => (await sql(u.tenant, 'SELECT id FROM oauth_clients WHERE tenant = ? ORDER BY id', u.tenant)).map((r) => r.id as string)
-    for (let i = 0; i < 3; i++) {
+    // Least recently used first: c_fill1 (used at 1001), then c_fill3 (1003), then c_fill4 (1004).
+    for (const [i, gone] of ['c_fill1', 'c_fill3', 'c_fill4'].entries()) {
       expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status, `approval ${i}`).toBe(201)
-      expect(await ids()).toHaveLength(50)
+      const held = await ids()
+      expect(held).toHaveLength(50)
+      expect(held, `approval ${i}`).not.toContain(gone)
+      for (const next of ['c_fill1', 'c_fill3', 'c_fill4'].slice(i + 1)) expect(held, `approval ${i}`).toContain(next)
     }
     const left = await ids()
     for (const kept of ['c_fill0', 'c_fill2', 'c_fill5']) expect(left).toContain(kept)
