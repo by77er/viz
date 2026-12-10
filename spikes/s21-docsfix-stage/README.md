@@ -14,7 +14,8 @@ endpoint: 405). The unit tests ran the check against a fixture document without 
 The fix (`deploy/smoke.mjs` `checkApp`) tells them apart by the gateway's own roots
 (`contracts/site.json` and `deploy/gateway/src/api-roots.json`, through `deploy/lib/app.mjs`): a site
 path must answer 200 and not with the app's document; an API path is not fetched as a file. This stage
-shows the fixed check passing against a real deployment that serves both the app and the docs.
+shows the fixed check passing against a real deployment that serves both the app and the docs, with one gap
+found afterwards: the catalog was not checked (step 2, "After the stage").
 
 ## Plan, names and worst-case cost (written 2026-12-10 04:10 UTC, before anything was deployed)
 
@@ -54,8 +55,11 @@ build is `f4cc77512c64`, the build production's failed deploy served.
    control,query,ruler,mcp,gateway}` uploaded and promoted, then `deploy.sh`'s smoke test, **passed**:
    - `/healthz` healthy after 1 attempt;
    - "the web app (build f4cc77512c64) is served as app/serve.json says: 31 requests, every file with the
-     bytes the release staged": the site links (`/index.md`, `/llms.txt`, `/docs`, `/docs/mcp`,
-     `/openapi.json`, `/.well-known/api-catalog`) asked as the site's, `/mcp` not asked;
+     bytes the release staged": five of the six site links (`/index.md`, `/llms.txt`, `/docs`, `/docs/mcp`,
+     `/openapi.json`) asked as the site's, `/mcp` not asked. **`/.well-known/api-catalog` was not checked**:
+     the check tested the API roots before the site's, and the catalog lies under the API prefix `/.well-known/`
+     while being an exact site path, so it was skipped without a word. The review of pull request #32 found
+     this; see "After the stage" below;
    - "the docs, /llms.txt, /openapi.json and the MCP challenge answer as D98 says: 6 requests";
    - the data check skipped (no `SMOKE_KEY`), as in production's run.
 3. **About 04:14, the counterfactual.** `deploy/smoke.mjs` as it is at `94529bf`, run against the same stage
@@ -65,6 +69,15 @@ build is `f4cc77512c64`, the build production's failed deploy served.
    consumers, the seven Workers, the four queues, the KV namespace and the R2 bucket (0 objects). Its
    leftover check listed the account: Workers, R2, KV, queues, domains and Durable Object namespaces
    named `viz-docsfix-`: **none**.
+
+**After the stage (2026-12-10, nothing redeployed).** The review of pull request #32 found that `checkApp`
+skipped `/.well-known/api-catalog` (above). `checkApp` now tests the site's roots first, so an exact site path
+under an API root is the site's (`/mcp/server-card` would have been skipped the same way had the document
+linked it). The unit tests now show the catalog fetched (`test/app-serve.test.mjs` against the real gateway in
+local workerd, `test/app-http.test.mjs`), a broken case shows a 404 from it reported, and a fifth "smoke docsfix"
+mutant puts the API test back first: killed. The stage was not deployed again, so the catalog's answer on
+Cloudflare through `checkApp` is not measured here; the docs check of step 2 does not fetch it either (it checks only that `/docs`'s Link header names
+`rel="api-catalog"`).
 
 **Cost.** Not read from the analytics API: the stage lived under four minutes, and a deleted Worker's rows
 are kept under `__unknown__` with every other deleted script's, so its share cannot be told apart after the
