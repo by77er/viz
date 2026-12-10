@@ -15,6 +15,7 @@ import {
   type OAuthScope,
   credentialExpiresAt,
   hostAliases,
+  oauthResources,
 } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { B62, randomId } from './util'
@@ -37,16 +38,19 @@ export interface OAuthEnv {
   OAUTH_CLIENT_KEY?: string
   /**
    * The hosts the gateway keeps as aliases of the public origin (D75), as deploy/configure.mjs gives
-   * them to the gateway: JSON `[{ host, deprecated }]`. Read for the hosts a client id URL may not
-   * name (D99). Absent: none; unreadable: none, and logged.
+   * them to the gateway: JSON `[{ host, deprecated }]`. Each is also a resource tokens are issued for
+   * (`https://<host>/mcp`, D102), and none may be a client id URL's host (D99). Absent: none;
+   * unreadable: none, and logged.
    */
   VIZ_HOST_ALIASES?: string
 }
 
 export interface OAuthConfig {
   issuer: string
-  /** The one resource tokens are issued for: the agent surface's MCP endpoint. */
+  /** The resource tokens are issued for when a client names none: the agent surface's MCP endpoint at the public origin. */
   resource: string
+  /** Every resource tokens are issued for (D102): `resource`, then the MCP endpoint at each host alias. */
+  resources: string[]
   clientKey: string | null
   /** This deployment's host names: the issuer's, then each alias's. A client id URL may name none of them (D99). */
   hosts: string[]
@@ -69,7 +73,13 @@ export function oauthConfig(env: OAuthEnv): OAuthConfig {
   } catch {
     // An unusable PUBLIC_URL: every check against it fails anyway.
   }
-  return { issuer, resource: `${issuer}/mcp`, clientKey: key, hosts: [host, ...aliases].filter((h) => h !== '') }
+  const resources = oauthResources(issuer, aliases)
+  return { issuer, resource: resources[0]!, resources, clientKey: key, hosts: [host, ...aliases].filter((h) => h !== '') }
+}
+
+/** The configured resource `r` names (D102), as configured, or null when it names none of them. */
+export function servedResource(cfg: Pick<OAuthConfig, 'resources'>, r: string): string | null {
+  return cfg.resources.find((x) => sameResource(r, x)) ?? null
 }
 
 /**

@@ -86,6 +86,15 @@ test('production: the gateway, and only it, holds both custom domains, viz first
   assert.equal(gen('viz-ingest').config.main, '../../../stack/src/index.ts')
 })
 
+test('D102: viz-control and viz-mcp, which declare VIZ_HOST_ALIASES, get the gateway\'s list; a Worker that does not declare it gets none; a stage gets []', () => {
+  const g = gen('viz-gateway').config.vars.VIZ_HOST_ALIASES
+  for (const w of ['viz-control', 'viz-mcp']) {
+    assert.equal(gen(w).config.vars.VIZ_HOST_ALIASES, g, w)
+    assert.equal(gen(w, 'trial').config.vars.VIZ_HOST_ALIASES, '[]', w)
+  }
+  assert.equal(Object.hasOwn(gen('viz-ingest').config.vars ?? {}, 'VIZ_HOST_ALIASES'), false)
+})
+
 test('D75: the gateway decides by host: PUBLIC_URL is viz, vis is an alias with its deprecation date; a stage has none', () => {
   const g = gen('viz-gateway').config.vars
   assert.equal(g.PUBLIC_URL, 'https://viz.bitcru.sh')

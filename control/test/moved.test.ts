@@ -1,6 +1,8 @@
 /**
- * D75: the public address moved from vis.bitcru.sh to viz.bitcru.sh, so the resource is now
- * https://viz.bitcru.sh/mcp. What a client registered and approved under the old address meets:
+ * D75: the public address moved from vis.bitcru.sh to viz.bitcru.sh. Since D102 vis.bitcru.sh is
+ * still served as an alias, and its /mcp is a resource of its own (test/alias.test.ts), so the
+ * address that "moved" here is one this deployment no longer serves at all: an origin it left, or an
+ * alias taken out of VIZ_HOST_ALIASES. What a client registered and approved under such an address meets:
  *   - its client id (a signed registration, which names no issuer) is still accepted at /oauth/authorize;
  *   - asking for the old resource there is invalid_target;
  *   - its access tokens are inactive (audience) at the new resource;
@@ -15,7 +17,7 @@ import { OAUTH_SCOPES } from '../../contracts/oauth'
 import { makeKey, newTenant, stubOf } from './helpers'
 import { RESOURCE, approve, authorize, codeOf, connect, exchange, introspect, newClient, pkce, refresh } from './oauth'
 
-const OLD = 'https://vis.bitcru.sh/mcp'
+const OLD = 'https://old-viz.example.com/mcp'
 const moveGrant = (tenant: string, grant: string) =>
   runInDurableObject(stubOf(tenant), (_i, s) => void s.storage.sql.exec('UPDATE oauth_grants SET resource = ? WHERE tenant = ? AND id = ?', OLD, tenant, grant))
 const tokens = (tenant: string) => runInDurableObject(stubOf(tenant), (_i, s) => s.storage.sql.exec('SELECT kind, rotated_at FROM oauth_tokens WHERE tenant = ? ORDER BY kind', tenant).toArray())

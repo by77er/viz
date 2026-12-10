@@ -32,6 +32,9 @@
     // OAUTH_CLIENT_KEY (32+ random characters, set with `wrangler secret put`, never here) signs
     // client registrations; without it /oauth/register answers 503 and is not advertised.
     "PUBLIC_URL": "https://viz.bitcru.sh",
+    // The gateway's host aliases (D75), filled by deploy/configure.mjs: tokens are also issued for
+    // https://<alias>/mcp (D102), and no client id URL may name one of these hosts (D99).
+    "VIZ_HOST_ALIASES": "[]",
     // The shared pool's map, as edge has it; a tenant's first own map gets an epoch above it.
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
     // Operator ceilings on tenant limits, e.g. {"active_series":5000000}. One deployment-wide

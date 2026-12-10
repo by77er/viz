@@ -33,6 +33,7 @@ import {
   parseScope,
   pkceMatches,
   sameResource,
+  servedResource,
   sameString,
   seal,
   sealAad,
@@ -247,7 +248,8 @@ const approve: Op = (t, c) => {
   if (!c.id.subject.startsWith('key:')) throw new Problem(403, 'approver-not-a-key', 'Only an API key of a person can approve access for an application today.', 'Approve with a person\'s key (kind "key") that has the admin scope.')
   if (p.code === null) throw new Problem(503, 'oauth-unavailable', 'OAuth is not configured on this deployment: it has no OAUTH_CLIENT_KEY, so nothing can be issued.', 'Ask the operator to deploy viz-control with its generated OAUTH_CLIENT_KEY (deploy/README.md).')
   const cfg = t.oauth
-  if (!sameResource(req.resource, cfg.resource)) throw invalid('The request is for a resource this server does not issue tokens for.', `Tokens are issued for ${cfg.resource} only. Ask the application to connect to that address.`, { field: 'request' })
+  const resource = servedResource(cfg, req.resource)
+  if (resource === null) throw invalid('The request is for a resource this server does not issue tokens for.', `Tokens are issued for ${cfg.resources.join(', ')} only. Ask the application to connect to one of those addresses.`, { field: 'request' })
 
   // The client: bound in this tenant already, or a signed registration young enough to bind now. A
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
@@ -328,7 +330,7 @@ const approve: Op = (t, c) => {
   const key = newKey(t, c.actor, c.now, { name: `${GRANT_KEY_PREFIX}${p.grantId}`, scopes: granted, kind: 'agent', expiresAt }, p.key)
   t.run(
     'INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    t.tenant, p.grantId, client.id, JSON.stringify(granted), cfg.resource, key.view.id as string, c.now, JSON.stringify(c.actor), expiresAt,
+    t.tenant, p.grantId, client.id, JSON.stringify(granted), resource, key.view.id as string, c.now, JSON.stringify(c.actor), expiresAt,
   )
   const codeExpires = c.now + OAUTH_LIFETIMES.codeSeconds * 1000
   t.run(
@@ -440,7 +442,7 @@ export async function exchangeCode(t: Tenant, req: TokenRequest, now: number): P
     if (req.redirect_uri !== row.redirect_uri) return refuse(fail('invalid_grant', 'redirect_uri is not the one the authorization request used.'))
     if (!pkceMatches(req.code_verifier!, row.challenge)) return refuse(fail('invalid_grant', 'code_verifier does not match the code_challenge.'))
     // D75: a code approved before the public address moved is for the old resource; its tokens would be refused there.
-    if (!sameResource(g.resource, t.oauth.resource)) return refuse(fail('invalid_grant', `The code is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`))
+    if (servedResource(t.oauth, g.resource) === null) return refuse(fail('invalid_grant', `The code is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`))
     if (req.resource !== undefined && !sameResource(req.resource, g.resource)) return refuse(fail('invalid_target', 'The resource is not the one this code was issued for.'))
     touch(t, g, now)
     return { grant: g, sealed: row.sealed, scopes: JSON.parse(g.scopes) as OAuthScope[] }
@@ -472,7 +474,7 @@ export async function refreshTokens(t: Tenant, req: TokenRequest, now: number): 
     // D75: a grant approved for a resource this server no longer issues tokens for (<old origin>/mcp,
     // from before the public address moved) gets none: the resource would refuse them (audience), and
     // the client would refresh again and again. invalid_grant sends it to authorize anew. Nothing is spent.
-    if (!sameResource(g.resource, t.oauth.resource)) return { error: fail('invalid_grant', `This grant is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`) }
+    if (servedResource(t.oauth, g.resource) === null) return { error: fail('invalid_grant', `This grant is for ${g.resource}, which this server no longer serves. Connect again: the resource is ${t.oauth.resource}.`) }
     if (req.resource !== undefined && !sameResource(req.resource, g.resource)) return { error: fail('invalid_target', 'The resource is not the one this grant is for.') }
     const held = JSON.parse(g.scopes) as OAuthScope[]
     let scopes = held

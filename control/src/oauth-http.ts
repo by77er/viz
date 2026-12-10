@@ -1,6 +1,6 @@
 import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES, type OAuthScope, type TenantOAuthRpc, type TokenRequest, isClientIdUrl, parseCredential, redirectUriMatches } from '../../contracts/oauth'
 import { clientDocument, signDocument } from './cimd'
-import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
+import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
 import { LISTED, type RateLimitEnv, type Refusal, limitCredential, limitSource } from './ratelimit'
 import type { Tenant } from './tenant'
@@ -302,11 +302,11 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   if ('unknown' in scope) return back('invalid_scope', `Unknown scope(s): ${scope.unknown.join(' ')}. Offered: ${OAUTH_SCOPES.join(' ')}.`)
   const resources = q.getAll('resource')
   if (resources.length > 1) return back('invalid_target', 'One resource only.')
-  if (resources.length === 1 && (canonicalResource(resources[0]!) === null || !sameResource(resources[0]!, cfg.resource))) {
-    return back('invalid_target', `This server issues tokens only for ${cfg.resource}.`)
-  }
+  // One of the configured resources (D102), the public origin's when the client names none.
+  const resource = resources.length === 1 ? (canonicalResource(resources[0]!) === null ? null : servedResource(cfg, resources[0]!)) : cfg.resource
+  if (resource === null) return back('invalid_target', `This server issues tokens only for ${cfg.resources.join(', ')}.`)
 
-  const request: AuthzRequest = { v: 1, client_id: clientId!, redirect_uri: redirectUri, scope: scope.ok, code_challenge: challenge, state, resource: cfg.resource }
+  const request: AuthzRequest = { v: 1, client_id: clientId!, redirect_uri: redirectUri, scope: scope.ok, code_challenge: challenge, state, resource }
   // D99: what the document said, signed, for the approval to check without fetching it again.
   if (reg.document !== null) request.client_doc = await signDocument(cfg.clientKey!, { v: 1, cid: reg.document, name: reg.name, uris: reg.uris, iat: Math.floor(Date.now() / 1000) })
   const handle = encodeRequest(request)
@@ -329,7 +329,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
     '              anyone can make a link to this page and send it to you.',
     'Asks for:',
     ...scope.ok.map((s) => `              ${s.padEnd(pad)}  ${SCOPE_TEXT[s]}`),
-    `Resource:     ${cfg.resource}`,
+    `Resource:     ${resource}`,
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days; revocable at any time.`,
     '              It never gets a scope the approving key does not hold.',
     '',
