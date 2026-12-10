@@ -84,11 +84,14 @@ export function canonical(method: string, url: URL): string {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-/** What every path says after the expiry, with the date in the app's style ("16 Dec 2026, 00:00 UTC"). */
+/**
+ * What every path says after the expiry, with the date in the app's style ("16 Dec 2026, 00:00 UTC"). Under the page's
+ * title "This demo has ended", so it does not say "this demo" again, and it names the shop as the notice does (review 3 N3-2).
+ */
 export function endedText(expiresAt: number): string {
   const d = new Date(expiresAt)
   const hm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
-  return `This demo was a recording of the demo shop, and it ended on ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC. Nothing is served here any more.`
+  return `A recording of the synthetic demo shop, shown until ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC. Nothing is served here any more.`
 }
 
 const notRecorded = (path: string) => failure(NOT_RECORDED, `Not in this recording: ${path} was not recorded.`)

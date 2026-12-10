@@ -37,7 +37,7 @@ const MUTANTS = [
   ['recording: the rules filter ignores the type', "(type === null || r.type === (type === 'alert' ? 'alerting' : 'recording'))", 'true', 'api.ts'],
   ['recording: the dashboards filter ignores the tag', '  if (tag) items = items.filter(', '  if (false) items = items.filter(', 'api.ts'],
   ['cost: the engine routes are not limited', '      if (now < f.expiresAt && env.QUERY_RATE && ENGINE_PATHS.test(path)) {', '      if (false) {', 'worker.ts'],
-  ['truthful: the end is said as an ISO timestamp', '  return `This demo was a recording of the demo shop, and it ended on ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC.', '  return `This demo was a recording of the demo shop, and it ended on ${d.toISOString()}.', 'api.ts'],
+  ['truthful: the end is said as an ISO timestamp', '  return `A recording of the synthetic demo shop, shown until ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hm} UTC. Nothing is served here any more.`', '  return `A recording of the synthetic demo shop, shown until ${d.toISOString()}.`', 'api.ts'],
   // Review 2 (D97): the ended page (B1), where the metrics begin (M2), and the notice (n2).
   ['ended: the page has no viewport, so a phone shrinks it (B1)', '<meta name="viewport" content="width=device-width, initial-scale=1">', '', 'ended.ts'],
   ['ended: the page is plain text (B1)', "  'Content-Type': 'text/html; charset=utf-8',", "  'Content-Type': 'text/plain; charset=utf-8',", 'ended.ts'],
@@ -48,6 +48,10 @@ const MUTANTS = [
   ['ended: the API\'s paths get the page, not their JSON (B1)', "    if (path.startsWith('/api/') || path.startsWith('/loki/')) {", "    if (now < f.expiresAt && (path.startsWith('/api/') || path.startsWith('/loki/'))) {", 'worker.ts'],
   ['descriptor: where the metrics begin is left out (M2)', 'heldFrom: iso(f.heldFrom), ', '', 'api.ts'],
   ['notice: the data is not said to be synthetic (n2)', "export const NOTICE = 'A recording of the synthetic demo shop'", "export const NOTICE = 'A recording of the demo shop'", 'api.ts'],
+  // Review 3 (D97): the ended page's gutter and words.
+  ['ended: the wide gutter is the narrow one (N3-3)', "padding:${length(space, 'space-8')} ${length(space, 'space-6')}", "padding:${length(space, 'space-8')} ${length(space, 'space-4')}", 'ended.ts'],
+  ['ended: the gutter does not narrow on a phone (N3-3)', "    `@media (max-width:${narrow}){main{padding-inline:${length(space, 'space-4')}}}`,\n", '', 'ended.ts'],
+  ['ended: the sentence says "this demo" again, without "synthetic" (N3-2)', 'A recording of the synthetic demo shop, shown until', 'This demo was a recording of the demo shop, shown until', 'api.ts'],
   ['files: a document is served without the robots header', "  for (const [k, v] of Object.entries(NO_INDEX)) out.set(k, v)\n", '', 'worker.ts'],
 ]
 

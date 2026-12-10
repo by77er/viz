@@ -192,7 +192,7 @@ describe('what a recording cannot answer', () => {
     expect(html).toMatch(/^<!doctype html>/)
     expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">')
     // The sentence, with the date in the app's style.
-    expect(html).toContain('This demo was a recording of the demo shop, and it ended on 1 Dec 2026, 00:00 UTC. Nothing is served here any more.')
+    expect(html).toContain('A recording of the synthetic demo shop, shown until 1 Dec 2026, 00:00 UTC. Nothing is served here any more.')
     // Every value is the design system's: the sans and the body style, ground and ink in each theme.
     const body = tokens.type.groups.flatMap((g) => g.styles).find((x) => x.name === 'body')!
     const colour = (n: string) => tokens.color.tokens.find((x) => x.name === n)!.value as { light: string; dark: string }
@@ -204,6 +204,12 @@ describe('what a recording cannot answer', () => {
       expect(dark, n).toContain(`--${n}:${colour(n).dark}`)
     }
     expect(html).toContain('background:var(--ground);color:var(--ink)')
+    // The shell's gutter: space-6, and space-4 below breakpoint-narrow (review 3 N3-3); the title does not repeat in the sentence (N3-2).
+    const space = (n: string) => tokens.spacing.tokens.find((x) => x.name === n)!.value
+    const narrow = parseFloat(tokens.breakpoint.tokens.find((x) => x.name === 'breakpoint-narrow')!.value) - 1
+    expect(html).toContain(`padding:${space('space-8')} ${space('space-6')}`)
+    expect(html).toContain(`@media (max-width:${narrow}px){main{padding-inline:${space('space-4')}}}`)
+    expect(html.match(/This demo/g)?.length).toBe(2) // the title and the document's title, not the sentence
     // Its font is the one file still served after the end, and only after it.
     const font = await worker.fetch(new Request(`${BASE}/ended/sans.woff2`), ended)
     expect(font.status).toBe(200)

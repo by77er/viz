@@ -53,12 +53,16 @@ function css(): string {
   const face = sans ? `@font-face{font-family:"${sans.family}";src:url(${ENDED_FONT_PATH}) format("woff2");font-weight:${sans.weight};font-display:swap}` : ''
   const space = tokens.spacing as { tokens: { name: string; value: string }[] }
   const size = tokens.size as { tokens: { name: string; value: string }[] }
+  // The shell's gutter (.vz-page): space-6, and space-4 below breakpoint-narrow (review 3 N3-3). A media condition
+  // cannot read a custom property, so the width is written from the token, as the system's CSS does (639px).
+  const narrow = `${parseFloat(length(tokens.breakpoint as { tokens: { name: string; value: string }[] }, 'breakpoint-narrow')) - 1}px`
   return [
     face,
     `:root{color-scheme:light dark;${vars('light')}}`,
     `@media (prefers-color-scheme:dark){:root{${vars('dark')}}}`,
     `body{margin:0;background:var(--ground);color:var(--ink);font-family:${tokens.type.families.sans};${font(typeStyle('body'))}}`,
-    `main{max-width:${length(size, 'measure')};padding:${length(space, 'space-8')} ${length(space, 'space-4')}}`,
+    `main{max-width:${length(size, 'measure')};padding:${length(space, 'space-8')} ${length(space, 'space-6')}}`,
+    `@media (max-width:${narrow}){main{padding-inline:${length(space, 'space-4')}}}`,
     `h1{margin:0 0 ${length(space, 'space-2')};${font(typeStyle('heading'))}}`,
     `p{margin:0}`,
   ].join('')
