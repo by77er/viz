@@ -1631,6 +1631,16 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 
 All measured here unless it says Cloudflare.
 
+- **The smoke test's web app check and the docs (2026-12-10).** The production deploy of `94529bf` failed its smoke
+  test and rolled back: `checkApp` took the app document's links to the public site and `/mcp` for files of the build.
+  Fixed (`checkApp` asks a site path as the site's and never fetches an API path), with the fixture build's document
+  holding what `app/index.html` names. Before the fix, `test/app-serve.test.mjs` against the real gateway in local
+  workerd reproduced production's 13 problems (with 502 for `/mcp`: no backend bound); after it, `npx vitest run`
+  **418 of 418**, `node --test 'test/*.test.mjs'` **245 of 245**, `npx tsc --noEmit` clean. Four new mutants in
+  `scripts/mutants-app.mjs` ("smoke docsfix"), **4 of 4 killed**; the harness's `--check` 228 of 228. Measured on
+  Cloudflare, on a stage (`spikes/s21-docsfix-stage/`): the fixed smoke test passed, the web app check included, and
+  the smoke test of `94529bf` failed there with production's 13 problems; the stage is destroyed, nothing named
+  `viz-docsfix-` left.
 - **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
   (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
   command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module

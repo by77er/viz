@@ -1,6 +1,6 @@
 # S21: the app smoke check against a stage that serves the docs (2026-12-10)
 
-**Status: planned; nothing is deployed yet.**
+**Status (2026-12-10 04:15 UTC): done; the stage is destroyed and nothing named `viz-docsfix-` remains.** The fixed smoke test passed against the stage, the web app check included; the smoke test of `94529bf` failed against the same stage with production's 13 problems.
 
 ## Why
 
@@ -38,3 +38,35 @@ US$1 worst case** (S16, an app stage with four releases, measured about US$0.003
 `node deploy/resources.mjs destroy --stage docsfix` as soon as the smoke test has passed, then the
 account's Workers, buckets, KV namespaces and queues are listed for anything named `viz-docsfix-`, which
 must be nothing. The account's workers subdomain is not written here or anywhere in the repository.
+
+## What was deployed and run
+
+All times UTC, 2026-12-10. The release id is the branch's commit `6cc20b1` (`VIZ_RELEASE_SHA`); the web app
+build is `f4cc77512c64`, the build production's failed deploy served.
+
+1. **04:10:51 to 04:11:11, refused (exit 3).** `deploy.sh --stage docsfix` created the stage's resources (R2
+   bucket `viz-docsfix-lake`, KV namespace `viz-docsfix-config`, queues `viz-docsfix-flush`, `-flush-dlq`,
+   `-maint`, `-maint-dlq`, and six rate limit namespace ids for viz-docsfix-control's OAuth bindings), then
+   the release refused before uploading anything: a new stage's Durable Object migrations must be
+   acknowledged.
+2. **04:11:27 to 04:13:14, deployed (exit 0).** The same, with `VIZ_ACK_MIGRATIONS="viz-publisher@v1
+   viz-ingest@v1 viz-control@v1 viz-query@v1 viz-ruler@v2"`: seven Workers `viz-docsfix-{publisher,ingest,
+   control,query,ruler,mcp,gateway}` uploaded and promoted, then `deploy.sh`'s smoke test, **passed**:
+   - `/healthz` healthy after 1 attempt;
+   - "the web app (build f4cc77512c64) is served as app/serve.json says: 31 requests, every file with the
+     bytes the release staged": the site links (`/index.md`, `/llms.txt`, `/docs`, `/docs/mcp`,
+     `/openapi.json`, `/.well-known/api-catalog`) asked as the site's, `/mcp` not asked;
+   - "the docs, /llms.txt, /openapi.json and the MCP challenge answer as D98 says: 6 requests";
+   - the data check skipped (no `SMOKE_KEY`), as in production's run.
+3. **About 04:14, the counterfactual.** `deploy/smoke.mjs` as it is at `94529bf`, run against the same stage
+   (from a copy of the tree outside git, the stage's generated manifest): **FAILED at the web app, 13
+   problems**, the production log's 13 line for line, `GET /mcp: 405; the document asks for it` included.
+4. **04:14:35 to 04:14:43, destroyed.** `node deploy/resources.mjs destroy --stage docsfix`: the four queue
+   consumers, the seven Workers, the four queues, the KV namespace and the R2 bucket (0 objects). Its
+   leftover check listed the account: Workers, R2, KV, queues, domains and Durable Object namespaces
+   named `viz-docsfix-`: **none**.
+
+**Cost.** Not read from the analytics API: the stage lived under four minutes, and a deleted Worker's rows
+are kept under `__unknown__` with every other deleted script's, so its share cannot be told apart after the
+fact. By the counts above (one release, two smoke runs of about 40 requests each, no load) it is far under the
+modelled US$0.01, and under the stated worst case of US$1.
