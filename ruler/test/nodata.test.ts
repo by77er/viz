@@ -224,7 +224,8 @@ describe('in the Ruler object', () => {
     expect((await alertsOf(stub, tenant)).map((a) => a.state)).toEqual(['firing'])
     expect(ok(await stub.snapshot(tenant)).groups[0]!.rules[0]).toMatchObject({ health: 'ok', noData: true })
     expect(w.ingestCalls.flat().map((u) => u.status)).toEqual(['firing'])
-    expect(ok(await stub.health(tenant)).counters.sqlRowsWritten - writes).toBeLessThanOrEqual(4) // heartbeats only
+    // Heartbeats, and one rule_health row when the rule's no-data flag turned on (D95); nothing for the alert.
+    expect(ok(await stub.health(tenant)).counters.sqlRowsWritten - writes).toBeLessThanOrEqual(5)
     await evictDurableObject(stub)
     await nextTick(stub, tenant)
     expect((await alertsOf(stub, tenant)).map((a) => a.state)).toEqual(['firing'])

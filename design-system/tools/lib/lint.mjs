@@ -4,7 +4,7 @@
 //   0 of any unit (no amount); 1lh (the current line's own height, used to centre a mark on a first line); whole numbers (a count, an order,
 //   a multiple or a fraction 1/n of a token inside calc()); integer fr (proportions of a layout); 0%, 50%, 100% only where they are geometry
 //   (sizes, positions, translate, background-position, clip-path, the select's two hard-stop gradients); transparent and currentColor;
-//   z-index of two digits; line-height: 1; linear only in an animation driven by a scroll timeline (it maps scroll to the edge, not time);
+//   line-height: 1; linear only in an animation driven by a scroll timeline (it maps scroll to the edge, not time);
 //   data custom properties (DATA_PROPS) in style attributes; in script, values built at run time (a ${…} or a concatenation).
 // Everything else is reported, by kind. A line containing `token-lint-ignore: <reason>` is skipped; the reason is required.
 // v7 (the v6 review's mutants Y1 to Y20): names are read unescaped (`\72 ed` is red); the keyword widths thin, medium and thick are
@@ -64,7 +64,7 @@ function lintValue(node, ctx, report) {
         if (prop === 'font-weight') { report('weight', n.value); return }
         if (/line-clamp$/.test(prop)) { report('line clamp', n.value); return }
         if (prop === 'line-height') { if (v !== 1) report('line height', n.value); return }
-        if (prop === 'z-index') { if (!Number.isInteger(v) || Math.abs(v) > 99) report('z-index', n.value); return }
+        if (prop === 'z-index') return // the property rule reports the whole value: a layer token or nothing
         if (prop === 'opacity' || prop === 'zoom') { report(prop, n.value); return }
         if (/^animation(-iteration-count)?$/.test(prop) && v > 1) { report('loop', `${prop}: ${n.value} repeats: nothing loops (Motion)`); return }
         if (!Number.isInteger(v)) report('number', n.value); return }
@@ -106,6 +106,13 @@ function lintValue(node, ctx, report) {
 function lintProperty(prop, value, ctx, report) {
   const text = csstree.generate(value).trim(), id = text.toLowerCase()
   if (prop === 'opacity') report('opacity', `opacity: ${text}`)
+  // v10: the stacking order is the layer tokens' (project/README.md, Layers); a number, an offset from a layer or another token is a literal
+  if (prop === 'z-index') {
+    const z = id.replace(/\s+/g, ''), layer = z.match(/^var\(--(layer-[a-z]+)\)$/)
+    if (!/^(auto|inherit|initial|unset|revert|revert-layer)$/.test(z) && !layer) report('z-index', `${text}: a number or another value where a layer token belongs, var(--layer-…) (Layers)`)
+    // a misspelt or made-up layer computes to auto, the depth bug the scale exists to prevent (design review of explore-layers, n1)
+    else if (layer && TOKEN_NAMES.size && !TOKEN_NAMES.has(layer[1])) report('z-index', `${text}: ${layer[1]} is not a layer token (Layers: ${[...TOKEN_NAMES].filter((n) => n.startsWith('layer-')).join(', ')})`)
+  }
   if (/^(filter|backdrop-filter|-webkit-backdrop-filter)$/.test(prop) && id !== 'none') report('filter', `${prop}: ${text}`)
   if (prop === 'mix-blend-mode' && id !== 'normal') report('blend', `${prop}: ${text}`)
   if (prop === 'text-shadow' && id !== 'none') report('shadow', `text-shadow: ${text}`)
@@ -202,6 +209,8 @@ export function lintScript(text, { file, line0 = 0, report, tokens, test = false
       else if (/^(duration|delay|end-delay)$/.test(p) && m[5] && +m[5] !== 0) report('duration', file, ln(i), [`animate(): ${p}: ${v} ms written out: read a duration token`])
       else if (/^(easing)$/.test(p)) { if (v && !/var\(/.test(v)) report('easing', file, ln(i), [`animate(): easing: ${v}`]) }
       else if (!/^(iterations|duration|delay|end-delay|fill|direction|composite|offset|id|pseudo-element|iteration-start|playback-rate|timeline|range-start|range-end)$/.test(p)) decl(`${p}: ${v}`, i) } }
+  // a z-index in an object of styles anywhere (a CSS-in-JS theme such as EditorView.theme, a JSX style object): { zIndex: 500 }, { 'z-index': '5' }
+  for (const m of code.matchAll(/(?:^|[,{\s])(?:zIndex|(['"])z-index\1)\s*:\s*(?:(['"`])((?:(?!\2).)*)\2|(-?[\d.]+)\b)/g)) { if (!skip(m.index)) decl(`z-index: ${m[3] ?? m[4]}`, m.index) }
   // Object.assign(el.style, { … })
   for (const m of code.matchAll(/Object\.assign\(\s*[\w$.[\]'"]*\.style\s*,\s*\{([^}]*)\}/g)) { if (!skip(m.index)) props(m[1], m.index) }
   // el.animate(keyframes, options): every property and option written in the call
