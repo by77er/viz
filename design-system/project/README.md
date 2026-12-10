@@ -45,6 +45,24 @@
 - A panel is a region with a 1px `ink` rule above its title. It has no box, fill or shadow. Do not put a panel inside a panel.
 - `shadow-overlay` is the only shadow, and it means "this floats".
 
+## Layers
+
+What floats is drawn over what it floats on, whole: nothing round it clips it and nothing beside it covers it. The order is one scale of `layer` tokens, and every `z-index` is one of them (`check.mjs` fails a number, an offset from a layer, a layer name that is not one of these, or any other value; and fails the tokens if they are not in this order):
+
+| Token | Value | What sits there |
+|---|---|---|
+| `layer-raised` | 1 | A part over its neighbours inside one component, never over another component: a segment's focus ring, a folded row's control over the row's link, a tree toggle over its span's link, a chart's error over its plot. |
+| `layer-sticky` | 2 | What stays while its region scrolls under it: a table's first column. Above every raised part, so a cell scrolled under it never shows through. |
+| `layer-progress` | 3 | A region's progress line over the top strip of what it refreshes, sticky cells included (Panel). |
+| `layer-notice` | 10 | A floating notice (Notice, `data-floating`). |
+| `layer-popover` | 20 | What opens from a control and belongs to it: a menu and its sheet, the query editor's suggestions with their details, an error's tooltip. Over a floating notice, because the person is using it. |
+| `layer-overlay` | 30 | A scrim and the dialog on it (`vz-scrim`): everything under it is unavailable, its menus and suggestions included. |
+| `layer-skip` | 40 | The skip link while it has focus. |
+
+- **The browser's top layer is above all of these.** A native modal `dialog` (`showModal`) and a popover (`popover`, `showPopover`) are drawn there, over every layer, in the order they opened. Use it for an overlay that must escape a box that clips or scrolls (a row's menu in a table that scrolls sideways: Settings, Keys) and for a modal dialog.
+- **An overlay is drawn where no box clips it.** A box that scrolls or clips (`overflow` other than `visible`, paint containment, a chart's `content-visibility`) cuts what is placed inside it, whatever its layer, and a stacking context round an overlay (a `z-index`, `transform`, `filter`, `opacity` below 1, `contain`, `container-type`) caps its layer at its own. An overlay that opens inside such a box is placed in the document's body, fixed to the window (the query editor's suggestions), or in the top layer.
+- A layer orders things that can be on screen together. Two overlays of one layer are never open at once: opening one closes the other, because each closes when focus or a press leaves it.
+
 ## States
 
 Every interactive element defines: rest, hover, focus-visible, pressed, disabled, and busy if it starts work. That includes the small ones: legend rows, sortable heads, menu rows, quiet buttons, a link. A press is `pressed` (or the tone's `-pressed`), painted in the next frame, never eased, and it outranks hover, **for every pointer**: a page loads `viz-press.js`, which marks the pressed control `data-pressed` from `pointerdown`, because browsers apply `:active` to a finger only at the release (v5 review, M3); every `:active` rule has its `[data-pressed]` twin. A scroll that starts on a control shows its press until the browser takes the gesture as a scroll (12 to 84 ms in the v6 review), as native controls do; holding the mark back until the finger is still would put every press a frame late, which the first budget row forbids (v6 review, m2: accepted, and said here). Busy (`aria-busy`) holds the pressed fill, never eases, and ignores a second press. A choice that holds (a checked menu row, a chosen segment, a chosen legend row, the table row whose detail is shown) is marked by weight and a tick, an underline or an edge on `rule`, never blue.
