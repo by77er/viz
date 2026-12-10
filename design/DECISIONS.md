@@ -6458,7 +6458,11 @@ Reviewed 2026-12-10 by two reviewers who had not seen the reasoning: security, m
 replacing any row: an HTML 404 for a person under `/docs/` (the JSON one for everyone else), a CORS preflight on the machine
 files, noindex and `Disallow: /` off the canonical origin, a sandboxing CSP on every file that is not a page, and `private`
 caching for answers chosen by `Accept`. The constraint that follows, no shared cache in front of the gateway, is in
-`deploy/README.md`.
+`deploy/README.md`. A second design review (`design-system/reviews/public-docs/review-2.md`, by another reviewer who had not seen the reasoning) rejected the revision on one
+blocker and two majors, all in presentation (the 404's ways forward, the mono weight of table keys, the contents' focus ring);
+the revision that answers them changes no row: the 404 names its nearest page by title in a list of standalone links, so the
+gateway now fills that list from `site.notFound.titles`, and the system's standalone link is at least `control-touch` wide with
+a coarse pointer.
 
 Measured here: the page weight and first paint of the docs are in `design-system/reviews/public-docs/README.md`. Not measured:
 anything on Cloudflare in this work (no deploy); the MCP 401 the smoke test expects is what mcp's source and tests say and what the research measured on production.

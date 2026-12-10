@@ -35,8 +35,10 @@ served (405 otherwise); `/docs/x/` answers 308 to `/docs/x`. An answer chosen by
 gateway's public URL is not `https://viz.bitcru.sh` (a stage), the origin in every body is replaced and the ETag recomputed,
 except in `rel="canonical"`; robots.txt there disallows everything and every answer carries `X-Robots-Tag: noindex`.
 
-A path under `/docs/` that is not a page, asked by a client that prefers `text/html`, gets a 404 page with the contents, the
-asked path (escaped) and the nearest page when one is close (`site.notFound` in `site.json`, filled by the gateway). Any
+A path under `/docs/` that is not a page, asked by a client that prefers `text/html`, gets a 404 page with the contents and
+the asked path (escaped) as its sub ("`/docs/errors` is not a page."); its ways forward are a list of standalone links, the
+nearest page by its title when one is close ("Errors, limits and retries"), then "Overview" (`site.notFound` in `site.json`,
+with the pages' titles, filled by the gateway). Any
 other client gets the gateway's JSON 404, as for every unknown path.
 
 The app's own document (`app/index.html`) carries the same discovery: `<link>` elements to `/index.md`, `/llms.txt`,
@@ -139,8 +141,8 @@ regenerates, and then:
 
 ## Verification
 
-Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision for the two reviews of D98. Each vitest run had
-a module cache of its own:
+Run on 2026-12-10, Node 22.23, this checkout (measured here), after the revision for design review 2 of D98. Each vitest run
+had a module cache of its own:
 
 - `cd docs && npm test`: 24 tests, 24 pass, 0 todo (every tool has an example today).
 - `cd docs && npm run check`: `docs/site.json is current`.
@@ -151,7 +153,12 @@ a module cache of its own:
 - `cd deploy && npx tsc --noEmit`: exit 0.
 - `cd app`: `tsc --noEmit` exit 0; vitest 297 pass.
 - `cd design-system && npm test`: 148 pass, 60 skipped (the slow set, `VIZ_SLOW`). `tools/check.mjs` over the changed files:
-  890/890, 0 literals, 31 previews with 0 failures; `check:app`: 776/776, 0 literals.
+  890/890, 0 literals, 31 previews with 0 failures; `check:app`: 776/776, 0 literals. `tools/audit.mjs --quick` (every preview, the reference,
+  the fixture and the compositions; 4 configurations): 127 findings, every one the system's folded-row "Actions…" button
+  under its key link's hit area (Table, the reference, the folded-list composition), which origin/main has too (35 on the
+  Table preview alone): not from this change, recorded in `design-system/reviews/public-docs/README.md`. The same audit on
+  this branch before review 2's revision: 175, the extra 48 the contents' cut rings (N3), mono at 600 (N2) and "Close
+  contents" over the last link (N8).
 
 ## Mutants
 
@@ -161,17 +168,22 @@ in its file exactly once is reported as not applied, and `deploy/test/mutants-ch
 is. The generator's mutants that change a page or the generator rebuild `site.json` in the copy first, so freshness cannot be
 what catches them (D11 is the exception: it tests freshness).
 
-- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D28, the generator, the pages and the examples. **28 of 28
-  killed** (2026-12-10; D28 run separately after it was added). D16 to D27 are the design review's forms (fold, key, numbers,
+- **`docs/scripts/mutants.mjs`** (`npm run mutants`): D1 to D31, the generator, the pages and the examples. **31 of 31
+  killed** (2026-12-10, all 31 run again after design review 2). D16 to D27 are the design review's forms (fold, key, numbers,
   `<wbr>` in a word and inside an escape, folded code, the contents' depth, the 404's marks and canonical, the script's Tab
   stops and Close contents, a tool without an example); D15 is an example for a tool the server does not have; D28 the list of
-  tools that write.
+  tools that write; D29 to D31 review 2's (a break inside a host name, a date that breaks at its hyphens, the 404's ways
+  forward as a sentence). D30's first run was "killed" by a syntax error, not a test: the harnesses applied a mutant with
+  `String.replace`, which reads `$&` in the replacement as the matched text. All three harnesses now replace literally; no
+  other mutant's replacement holds a `$` pattern, and D30 rerun is killed by the render test.
 - **`deploy/gateway/scripts/mutants.mjs`**: the gateway's mutants, with `site.ts` as a second file: G1 to G8 (negotiation, the
   page policy, the exact paths, `Vary` on `/`, the entrypoint exports, the app claiming a site path), the security review's
   S2 to S6 (a tag that never matches, the origin from the request, Markdown to any method, a 304 without `Vary`, no preflight
   or one without `If-None-Match`, a preflight on a page, the canonical robots.txt or no noindex or a rewritten canonical link
   on a stage, files without their policy, a public negotiated answer), the 404's (none, for anyone, unescaped, cached, a 200),
-  `nosniff` and the body cache's key. **95 of 95 killed**, each with a fresh vitest module cache.
+  `nosniff` and the body cache's key, and review 2's `site N1` (the 404 names the nearest page by its path). **96 of 96
+  killed**, each with a fresh vitest module cache: 95 on 2026-12-10 before review 2, then the 31 whose names hold "site"
+  (N1 among them, the ones in `site.ts` and the site paths in `index.ts`) again after it.
 - **`deploy/scripts/mutants-app.mjs`**: the deploy's mutants of the app's path, and the docs' (S1 to S9 below). **224 of 224 killed**, in two passes (the script's `VIZ_MUTANT_TESTS`): 215 by the
   suites without `test/app-serve.test.mjs`, then the 9 survivors with it alone (and S9 with its own `smoke.test.mjs`): all killed,
   S9 only after a test was added. S9 (`--no-docs` ignored) survived because the tests called `smoke()` with the option and
