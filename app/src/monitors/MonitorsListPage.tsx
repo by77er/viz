@@ -14,15 +14,6 @@ import { Ago, Status } from './Status'
 export const listKey = (connectionId: string, filter: MonitorFilter) => ['monitors', connectionId, filter] as const
 
 const FILTER_WORDS: Record<MonitorFilter, string> = { attention: 'Needs attention', silenced: 'Silenced', all: 'All' }
-const COUNT_WORDS: [string, string][] = [
-  ['firing', 'firing'],
-  ['no_data', 'without data'],
-  ['error', 'cannot be evaluated'],
-  ['pending', 'pending'],
-  ['warming', 'warming up'],
-  ['unknown', 'not evaluated yet'],
-  ['ok', 'not firing'],
-]
 
 export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; onOpen?: (id: string) => void }) {
   const navigate = useNavigate()
@@ -61,7 +52,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
   const rows = useMemo(() => (data ? sortMonitors(data.monitors) : []), [data])
   const forbidden = error !== null && errorKind(error) === 'scope'
   const firstRun = !!data && data.total === 0
-  const counts = data ? COUNT_WORDS.filter(([k]) => (data.counts[k] ?? 0) > 0).map(([k, w]) => `${data.counts[k]} ${w}`) : []
+  const firing = data?.counts.firing ?? 0
   const stale = list.isPlaceholderData
 
   return (
@@ -69,24 +60,37 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
       <header className="vz-page-head">
         <div>
           <h1 className="vz-page-title">Monitors</h1>
-          <p className="vz-page-sub" data-testid="monitors-sub">
-            {data && data.total > 0 ? (
-              <>
-                <span className="vz-qty">{data.total}</span> monitors: {counts.join(', ')}.{' '}
-                {data.lastEvaluationMs ? (
-                  <>
-                    Evaluated <Ago ms={data.lastEvaluationMs} />.
-                  </>
-                ) : null}
-              </>
-            ) : (
-              ' '
-            )}
-          </p>
+          {/* The count and how fresh the list is, one line each, kept from the first frame (PageHeader, "List pages"): waiting while the list is first asked for, not drawn in a first run or an error, where there is nothing to count. Each line is short enough for one line at 320 px (second review, N2, N3); the states one by one are the table's. */}
+          {data && data.total > 0 ? (
+            <p className="vz-page-sub" data-lines="2" data-testid="monitors-sub">
+              <span className="vz-qty">{data.total}</span> {data.total === 1 ? 'monitor' : 'monitors'},{' '}
+              {firing > 0 ? (
+                <>
+                  <span className="vz-qty">{firing}</span> firing
+                </>
+              ) : (
+                'none firing'
+              )}
+              .<br />
+              {data.lastEvaluationMs ? (
+                <>
+                  Evaluated <Ago ms={data.lastEvaluationMs} />.
+                </>
+              ) : null}
+            </p>
+          ) : !data && !error ? (
+            <p className="vz-page-sub" data-lines="2" data-waiting="" data-testid="monitors-sub" />
+          ) : null}
         </div>
-        {!forbidden && !firstRun && (
-          <div className="vz-controls">
-            <div className="vz-segmented" role="group" aria-label="Which monitors" data-testid="monitors-filter">
+      </header>
+
+      {!forbidden && !firstRun && (
+        <div className="vz-controls vz-filters" data-testid="monitors-filters">
+          <div className="vz-field">
+            <span className="vz-label" id="monitors-filter-label">
+              Show
+            </span>
+            <div className="vz-segmented" role="group" aria-labelledby="monitors-filter-label" data-testid="monitors-filter">
               {(['attention', 'silenced', 'all'] as const).map((f) => (
                 <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)} data-filter={f}>
                   {FILTER_WORDS[f]}
@@ -94,8 +98,8 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
               ))}
             </div>
           </div>
-        )}
-      </header>
+        </div>
+      )}
 
       <section className="vz-panel-body" aria-label="Monitors" aria-busy={waiting} data-testid="monitors-region">
         {wait.shown && (
@@ -148,8 +152,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
           <div className="vz-empty" role="status" data-testid="monitors-empty">
             <p className="vz-empty-title">{filter === 'silenced' ? 'No monitor is silenced' : 'Nothing needs attention'}</p>
             <p>
-              {filter === 'silenced' ? 'No monitor has every alert silenced. ' : 'No monitor is firing, pending, without data or failing to evaluate. '}
-              There {data.total === 1 ? 'is 1 monitor' : `are ${data.total} monitors`} in all.
+              {filter === 'silenced' ? 'No monitor has every alert silenced.' : 'No monitor is firing, pending, without data or failing to evaluate.'}
             </p>
             <div className="vz-controls">
               <button className="vz-button" data-size="sm" onClick={() => setFilter('all')} data-focus-after="[data-filter=all]" data-testid="monitors-show-all">
@@ -162,7 +165,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
             <p className="vz-table-caption" data-testid="monitors-caption">
               {filter === 'all' ? (
                 <>
-                  <span className="vz-qty">{rows.length}</span> monitors, attention first
+                  Attention first
                 </>
               ) : (
                 <>

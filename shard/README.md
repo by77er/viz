@@ -413,7 +413,9 @@ once in four runs (`ok` expected, `backpressure` received). It now uses a 1.5 s 
 (`e730e93`). Identified from the failure and the test's timing, not reproduced here before the fix.
 Since the fix, `test/reserve.test.ts` passed 18 of 18 in five runs on the shared machine while other
 builds held it (alone four times, once in the whole suite), each with a fresh module cache: no
-failure, which bounds nothing tightly (the review saw 1 in 4).
+failure, which bounds nothing tightly (the review saw 1 in 4). Since 2026-12-09 the test steps the
+shard's clock and waits for no timer ("The test clock", under "Ingest byte rate of spans and
+logs"), so its outcome no longer depends on the runner's speed.
 
 ### Mutants of D82
 
@@ -595,8 +597,8 @@ The engine-dependent files (`bounds`, `bounds.edge`, `signals`, `tail`) load
 build of `engine/` at `46a61e6` (unchanged up to this branch's head; D85 changes nothing in
 `engine/`), sha256 `69e9ff30…58dc38`, copied from a sibling worktree on the same commit (the
 re-check used the same file). Without a matching build those 15 tests fail with `module ABI 2,
-binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (23 tests; the level
-drains continuously, so they stay clear of the allowance's edge): the refusal and its `Retry-After`
+binding expects 4`; the other 12 files do not need it. `test/rate.test.ts` (23 tests then, on the
+wall clock; since 2026-12-09 on a clock the tests step, see "The test clock" below): the refusal and its `Retry-After`
 ((level − window), as bytes (bytes − allowance) / rate), nothing stored, duplicates answered as such; per tenant (another
 tenant, a tenant differing by case, a level already in memory, another tenant's bytes waiting in the
 open group or held by a grant); the level draining; an overdraft holding the tenant off for its
@@ -681,6 +683,127 @@ mutated: the rebuild's early stop beyond H6 (reading every row is equivalent in 
 | S9: commit does not count stored bytes | 9 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" |
 | S12: a rate of 0 accepted | 1 failed; first: `test/rate.test.ts` "refuses a bytesPerSecond that is not a positive safe integer, never guessing one" |
 | S13: rate refusal not retryable (invalid) | 13 failed; first: `test/rate.test.ts` "admits below the allowance, refuses at or above it with nothing stored, and says when the level will be below it" (the first run was an invalid mutant, a syntax error that loaded no tests; corrected and rerun) |
+
+**The test clock (2026-12-09).** CI of PR #27, which does not touch `shard/`, failed two tests of
+`test/rate.test.ts`: "admits below the allowance…" (`expected 1780 to be greater than 1800`) and
+"the level drains at the rate" (an append expected `backpressure` was `ok`). The log's line numbers
+(67 and 117) point into other tests ("is per tenant" and the R5 probe); the names are the failures. **Root cause:** the tests
+read the wall clock (`Date.now()`, sleeps) while the level they test drains one millisecond per
+millisecond of it, and each kept a margin between the level and the allowance that a slow runner
+could spend between two calls: 200 ms for the first test's `Retry-After` bound (1,780 means 221 ms
+passed between the first append and the refusal), 100 ms in "drains" (400 ms of debt against a
+300 ms window), 1 s in "is per tenant", 0.67 s in the K6 test, 0.52 s in the cached-and-rebuilt
+test. The outcome was a function of the runner's speed, not a flake.
+
+`Shard.clock` (`src/shard.ts`) is the time a request is admitted at: `append`, `reserve` and the
+grant sweep of `stats` read it, so the level, a batch's `at` and a grant's expiry follow it. It is
+`() => Date.now()` in production. A test assigns it on the instance through `runInDurableObject`
+(as the registration tests assign `ledgerNs`), holds it still and steps it. It is an instance field,
+not a method: Workers RPC exposes only what the class's prototype defines, so no caller of a stub,
+which is every caller in production, can call, read or set it (workerd: "The RPC receiver's
+prototype does not implement "clock", but the receiver instance does"), and `configure({ clock })`
+is refused as not a configuration field. A test checks both, and that a shard nobody set stamps
+its batches with the wall clock. An eviction makes a new instance on the wall clock, so the tests
+set the clock again after each one. The alarm and the registrations still read `Date.now`; the
+alarm compares a batch's `at` against it, which no rate test depends on beyond "less than 15
+minutes passed". Not chosen: a `now()` method (reachable over RPC), or a clock stored in SQLite
+(production would read a test row on every request).
+
+Tests changed:
+
+- `test/rate.test.ts` (24 tests: the 23 and the clock's own). Every shard is on the clock and no
+  test sleeps. `Retry-After` is checked exactly (2,001, 101, 490,001, 499,901, 5,001, 201, 1,701,
+  601 and 521 ms) instead of within ranges, and "admits below the allowance…" and "the level
+  drains at the rate" step to one millisecond before
+  it (refused, `retryAfterMs: 1`) and to it (admitted). R5, the reviewer's probe (1,024 B/s, a
+  0.5 s window, requests of four 200,000-byte batches reserved together): the client probes every
+  200 ms for the first 3 s whatever the `Retry-After` says, then 1 ms before and at each
+  `Retry-After` for 40 minutes of the clock, crossing three of them; after every admission the
+  stored bytes are at most rate x elapsed + 512 + 800,000. The first `Retry-After` is 780,751 ms,
+  and exactly 4 requests are admitted (one per 781.25 s, the rate). R4: the background appends
+  (30 bytes per 50 ms) and the large request's retries (at its `Retry-After`, at most 400 ms) are
+  interleaved on the clock. The two open-group tests call `append` on the instance and commit the
+  group with `flushGroup` (its window an hour otherwise): over RPC with a 50 ms window a slow runner
+  could commit the group before the second append was checked, and the test then passed without
+  testing the open group.
+- `test/reserve.test.ts`: "a grant expires after reservationTtlMs" and "m-3: a grant lives
+  reservationTtlMs from its last use" step the clock (a grant alive at its TTL less 1 ms and gone at
+  its TTL; the third use 1,499 ms after the second and 2,399 ms after `reserve`) instead of timers
+  of 40 and 900 ms (m-3 had flaked before, "m-6, the flaky test").
+- `test/registration.test.ts`, whose code reads the wall clock (no shard clock): "a tenant whose
+  ledger hangs…" holds the slow ledger on a gate the test opens at the end (`registerTimeoutMs`
+  600 s), instead of sleeping 3 s and requiring answers within 1.5 s and 2.5 s; an append that
+  waited for the ledger would not be answered, which a 20 s deadline reports. "a sender that
+  hammers a new stream…": at most 1 + log2(1 + t / 250 ms) ledger calls in the t the 100 appends
+  took (the backoff doubles from 250 ms), instead of 2, which held only while they took under
+  0.75 s.
+
+**How it was verified** (2026-12-09, local workerd, 2 workers, a fresh `--fsModuleCachePath` per run,
+the engine build of `46a61e6` as above; measured here): `npx vitest run` 16 files, **185 passed**
+(184 and the clock's test); `npx tsc --noEmit` clean. **Under load:** with two busy loops on two of
+the machine's four cores for the duration (load average 2.5 to 3.25), `test/rate.test.ts` passed **5
+of 5** runs in a row (24 of 24 each), and `test/reserve.test.ts` with `test/registration.test.ts`
+3 of 3 (33 of 33 each). **A slow runner, injected:** with a 1.5 s wait before each append of "is
+per tenant" (eight waits, in a copy outside git), the test passes on the clock; the same
+injection into origin/main's test fails (`expected { status: 'ok' } to match object { status:
+'backpressure' }`, at b's second append). The busy loops alone did not reproduce the CI failure
+on origin/main's tests here: 3 of 3 runs passed, so this machine under two busy cores is faster
+than the CI runner was.
+
+**Mutants** (`node scripts/mutants.mjs D85` and `clock:` on a copy outside git, each run with a
+module cache of its own; baseline on the copy: `rate`, `compat` and `reserve` 51 passed). D85's
+mutants are now in the script (they were only described here): **30 of 30 killed** (B1 to B7, H1
+to H6, H8, N3, K2, K3, K6, S1 to S3, S4b, S7, S8, S12, S13, C7 to C9, V1; H7 is B7 and S9 is B5).
+The clock: **5 of 5 killed**.
+
+| Mutant | Caught by (first two failing tests) |
+|---|---|
+| clock: production does not read the wall clock (`() => 0`) | "is the wall clock unless a test sets it on the instance, and a caller of the stub can neither call, read nor configure it" |
+| clock: a method of the class (reachable over RPC), not an instance field | the same test |
+| clock: `append` reads the wall clock | "admits below the allowance…", "the level drains at the rate" |
+| clock: `reserve` reads the wall clock | `test/reserve.test.ts` "a grant expires after reservationTtlMs…", "m-3: a grant lives reservationTtlMs from its last use…" |
+| clock: `stats` sweeps grants by the wall clock | the same two |
+| D85 H1: an overdraft held off one window only | "an overdraft is admitted below the allowance…", "large requests do not get past the rate…" (R5) |
+| D85 H3: the level never drains | "admits below the allowance…", "the level drains at the rate" |
+| D85 K2: open-group bytes of every tenant counted | "another tenant waiting in the open group does not count (review M-4, K2)" |
+| D85 S2: the rate not checked at `reserve` | "large requests do not get past the rate…" (R5), "reserve checks a request's batches together…" |
+
+The other 26 are listed with their catching tests in the run's output (each killed by the tests
+named for it in the tables above, or by more).
+
+The changed registration and reserve tests, the same way (`node scripts/mutants.mjs D61` and
+`'reserve ('`): **D61 11 of 11 killed**, among them "an append parks on the registration instead
+of being refused", now caught by the gated ledger ("a tenant whose ledger hangs…": its 20 s
+deadline), and "no single-flight"; **reserve 18 of 18 applied killed**, among them S6 (grants never
+expire) and S17 (a grant expires from `reserve`), by the two tests on the clock. Three reserve
+mutants did not apply, as on origin/main before this change: S2, S12 and S19 match code that D82
+rewrote (`node scripts/mutants.mjs --check` also reports "group commit: the tenant cap ignores bytes
+waiting in the group"); their patterns are stale, not survivors, and were not rewritten here.
+
+**Other wall-clock dependence found, not changed.** In `shard/`: polling loops that wait for a
+condition with a generous deadline (`registered()`, 10 s; the signals test's 200 x 20 ms; a
+registration test's wait for its call to start), which fail only if the runner is that slow; "the
+registration calls share one ledger call" (`test/registration.test.ts`, five concurrent reads
+sharing one 300 ms call: a second call needs over 300 ms between two of the five dispatches); and
+tests whose waits can only run long in the safe direction (`shard.test.ts`'s 3 ms for a later
+incarnation, `trigger.test.ts`'s alarm within 5 s). In other components (listed, not fixed):
+`edge/test/rate.test.ts` against the real shard on the wall clock (margins of minutes: 1 B/s
+against requests over a kilobyte); `control/test/ratelimit.test.ts` "the Worker refuses a
+credential only once its expiry and 60 s more have passed" (mints a credential at the start of the
+current minute: a run that starts in the last moments of a minute and crosses the next one fails),
+its 10 s window test (three requests must land in one miniflare window) and its elapsed-time
+bounds (`4 x CHECK_BUDGET_MS + 500`, `CHECK_BUDGET_MS`); elapsed-time bounds in
+`ledger/test/segments.test.ts` (1.5 s, 5 s), `janitor/test/publication.test.ts` (5 s),
+`publisher/test/triggers.test.ts` (2 s), `control/test/deadlist.test.ts` (1 s),
+`flush/test/throughput.test.ts` (2 s), `mcp/test/examples.test.ts` (2 s) and
+`mcp/test/backtest.test.ts` (4 s), and `deploy/gateway/test/gateway.test.ts` (at least 550 ms,
+the safe direction).
+
+**Risk.** The rate and grant tests no longer see real time pass between calls: that the
+production clock is `Date.now` is checked by one test (and its mutant), and nothing here runs the
+level against the wall clock under load any more. A request path that read `Date.now()` directly
+instead of the clock would make those tests' exact values wrong, which the mutants "append/reserve
+reads the wall clock" show is caught.
 
 **Known risks.** The rebuild reads the tenant's rated rows back as far as a level could still be
 draining: the window plus `tenantMaxBytes` (64 MiB) at each row's rate, at most what the alarm keeps
@@ -979,10 +1102,12 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
     step; a ledger rebuild that rolls a committed registration back is re-registered and still
     refused until logged; after the shard is accepted the ledger, emptied and rebuilt, still
     names the stream.
-  - **review M-1**: with one tenant's ledger hanging (3 s per call), 40 appends of that tenant
-    are all refused within 1.5 s and 40 appends of another tenant of the same shard are all
-    acknowledged meanwhile; one ledger call for the 40; nothing in flight, pending or stored. A
-    sender hammering a new stream with the default backoff makes at most 2 calls in 100 appends;
+  - **review M-1**: with one tenant's ledger hanging (since 2026-12-09 until the test releases
+    it, at the end; before, 3 s per call with the answers timed), 40 appends of that tenant are
+    all refused and 40 appends of another tenant of the same shard, with 10 more of the first,
+    are all answered while it hangs; one ledger call for the 50; nothing in flight, pending or
+    stored. A sender hammering a new stream with the default backoff makes at most
+    1 + log2(1 + t / 250 ms) calls in the t its 100 appends take (2 below 0.75 s);
     concurrent reads after a loss and concurrent `ensureStream` calls share one call.
   - **review M-2, the shard's side**: the refusal is `backpressure` / `registering` with a
     `Retry-After` of 500–1000 ms, never a scope edge answers 429.
