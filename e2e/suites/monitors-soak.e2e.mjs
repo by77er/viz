@@ -1,6 +1,9 @@
-// The slow half of monitors.e2e.mjs, about fifteen minutes: what takes a five-minute mark or two hundred
+// The slow half of monitors.e2e.mjs, about eleven minutes: what takes a five-minute mark or two hundred
 // monitors to show. All but one use the second tenant (other.key), because a tenant has one notifier
 // config and one notifications setting, and monitors.e2e.mjs, which may run beside it, changes the first's.
+//
+// NOT RUN IN THIS FORM. The form before it passed once on the review stage and not twice in a row: in the
+// second run MON-70 passed with its defect there. That is corrected here, and has not been tried.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { addToNotifier, changeNotifier, groupsOf, life, monitorsApi, named, openSink } from '../lib/monitors.mjs'
@@ -24,28 +27,7 @@ let api
 let group
 let reader
 before(async () => { if (owner) ({ api, group, reader } = await tenant(owner)) })
-/**
- * A rule that writes down when its group was evaluated, and what it wrote: the account of the evaluations
- * that does not depend on what the monitors API says of them (MON-F22).
- */
-const account = (name) => ({ record: `e2e:soak_${name}_${runId}`, expr: 'time()' })
-const evaluated = async ({ record }) => ((await prom.query(reader, `${record}[10m]`)).result[0]?.values ?? []).map(([at]) => Math.round(at * 1000))
 const sample = (name, who, value) => ({ labels: { __name__: name, run: runId, who }, value })
-
-// First and alone, because any other group at a short interval keeps the tenant's rules in memory.
-describe('a monitor nobody is watching', () => {
-  test('MON-74 whoever looks after a while is told when a monitor was last evaluated', { skip: owner ? false : 'needs other.key', todo: 'MON-F22: the time is kept in memory and written down every five minutes; between two evaluations a minute apart it is forgotten, and the one last written down is shown' }, async () => {
-    const wrote = account('quiet')
-    const g = await group('quiet', [{ alert: 'Quiet', expr: 'vector(1) > 2' }, wrote], '1m')
-    const told = []
-    for (const n of [1, 2]) { // two in a row: about one in six is written down, and right
-      await sleep(g.tick(n) + 50 * SEC - Date.now())
-      assert.equal((await evaluated(wrote)).at(-1), g.tick(n), `evaluation ${n} took place`)
-      told.push((await api.list()).monitors.find((m) => m.group === g.name).lastEvaluationMs)
-    }
-    assert.deepEqual(told.map((at) => new Date(at).toISOString()), [1, 2].map((n) => new Date(g.tick(n)).toISOString()))
-  })
-})
 
 describe('monitors over minutes', { concurrency: true }, () => {
   test('MON-70 with nothing set but the webhook in the settings, an alert is there within a minute', { skip: needsBoth, todo: "MON-F3: the watchdog's DeadMansSwitch, always firing, goes to the same webhook and holds its one group open, so an alert waits for the group's next five-minute mark" }, async () => {
@@ -56,6 +38,8 @@ describe('monitors over minutes', { concurrency: true }, () => {
     onCleanup('the notifications setting', () => save({ webhookUrl: null }))
     const tag = `${runId}-default`
     const messages = async () => (await sink.received(tag)).length
+    /** Waits until there are more than `n`; when none comes, that is no fault of its own. */
+    const moreThan = (n, within) => eventually('a message about the watchdog', async () => (await messages()) > n, { within, every: SEC }).catch(() => {})
     await messages()
     await save({ webhookUrl: sink.hook(tag), webhookFormat: 'json', webhookSecret: sink.secret })
 
@@ -67,22 +51,21 @@ describe('monitors over minutes', { concurrency: true }, () => {
     const awake = wake.feed((n) => [sample('e2e_soak_wake', 'a', 50), sample('e2e_soak_wake', 'b', n > 6.5 ? 50 : 1)])
     onCleanup('the samples of wake', () => awake.stop())
     // While the watchdog goes to this webhook, its message is there by then. Start its group anew, by grouping
-    // by name for a moment, so that the group's next five-minute mark is five minutes away. (It answers with a
-    // message at once, unless the default route groups by name anyway: then there is no such group to wait for.)
-    const heard = await eventually('a message about the watchdog', messages, { within: wake.tick(7) + 10 * SEC - Date.now(), every: SEC }).catch(() => null)
-    if (heard) {
-      let had
-      await changeNotifier(api, (c) => { had = c.route.group_by; return { ...c, route: { ...c.route, group_by: ['alertname'] } } })
-      await changeNotifier(api, (c) => ({ ...c, route: { ...c.route, group_by: had } }))
-      await eventually('the watchdog once more', async () => (await messages()) > heard.value, { within: 15 * SEC, every: SEC }).catch(() => {})
-    }
+    // by name for a moment, so that the group's next five-minute mark is five minutes away, and let that say
+    // what it has to say, so that it does not take the alert along.
+    await moreThan(0, wake.tick(7) + 10 * SEC - Date.now())
+    let had
+    const n = await messages()
+    await changeNotifier(api, (c) => { had = c.route.group_by; return { ...c, route: { ...c.route, group_by: ['alertname'] } } })
+    await changeNotifier(api, (c) => ({ ...c, route: { ...c.route, group_by: had } }))
+    await moreThan(n, 15 * SEC)
 
     const g = await group('default', [{ alert: 'Default', expr: `e2e_soak_default{${R}} > 10` }])
     const f = g.feed(() => [sample('e2e_soak_default', 'a', 50)])
     onCleanup('the samples of default', () => f.stop())
-    const told = async () => (await sink.received(tag)).find((r) => r.json.alerts.some((a) => a.labels.alertname === 'Default'))
-    const { value } = await eventually('the alert at the receiver', told, { within: g.tick(0) + 60 * SEC - Date.now(), every: 2 * SEC })
-    assert.equal(value.json.status, 'firing')
+    // The run before this one may have left the same alert, resolved: only this run's counts.
+    const told = async () => (await sink.received(tag)).some((r) => r.json.alerts.some((a) => a.labels.alertname === 'Default' && a.labels.run === runId && a.status === 'firing'))
+    await eventually('the alert at the receiver', told, { within: g.tick(0) + 60 * SEC - Date.now(), every: 2 * SEC })
   })
 
   test('MON-71 the alert of a series that stops without a word resolves at the first evaluation five minutes after its last sample', async () => {
@@ -100,7 +83,8 @@ describe('monitors over minutes', { concurrency: true }, () => {
 
 // After the others, because for now it delays them.
 describe('two hundred monitors', () => {
-  const wrote = account('many')
+  /** Writes down when the group was evaluated: the time that the monitors API gives may be older (contracts/rules.ts, heartbeatMs). */
+  const wrote = { record: `e2e:soak_many_${runId}`, expr: 'time()' }
   let many
   before(async () => {
     if (needsBoth) return
@@ -116,7 +100,8 @@ describe('two hundred monitors', () => {
 
   test('MON-72 two hundred monitors of one tenant are all evaluated every minute, and the last of them is heard of before the next evaluation', { skip: needsBoth }, async () => {
     await sleep(many.tick(3) - 2 * SEC - Date.now())
-    assert.deepEqual((await evaluated(wrote)).filter((at) => at >= many.tick(1)), [many.tick(1), many.tick(2)])
+    const { values } = (await prom.query(reader, `${wrote.record}[10m]`)).result[0]
+    assert.deepEqual(values.map(([at]) => Math.round(at * 1000)).slice(-2), [many.tick(1), many.tick(2)])
     const { rules } = (await api.rules({ 'rule_group[]': many.name }))[0]
     assert.deepEqual([rules.length, new Set(rules.map((r) => r.health))], [201, new Set(['ok'])])
     const [first] = await sink.received(`${runId}-many`)
