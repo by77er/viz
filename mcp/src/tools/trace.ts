@@ -333,8 +333,9 @@ const regexpText = (s: string): string => s.replace(/[\\.+*?()|[\]{}^$]/g, '\\$&
 /** How a trace's lines were found: by the trace id they were sent with, or by the id in their text; under the trace's services, or any. */
 const LOG_QUERIES = {
   label: (sel: string, id: string) => `${sel} | trace_id="${id}"`,
-  // Some clients write the id in capitals, or without its leading zeros.
-  text: (sel: string, id: string) => `${sel} |~ "(?i)${id.replace(/^0+/, '')}"`,
+  // Some clients write the id in capitals, or an id of 64 bits without the zeros before it. Never fewer
+  // than its last 16 digits: a line with a 1 in it is not a line of trace 1.
+  text: (sel: string, id: string) => `${sel} |~ "(?i)${id.replace(/^0{1,16}/, '')}"`,
 } as const
 type LogQuery = keyof typeof LOG_QUERIES
 /** Labels that streams without a `service_name` are looked for by. */

@@ -332,6 +332,13 @@ describe('get_trace: the log lines of the trace', () => {
     expect(items(other)[0].line).toContain('GET /checkout 502')
   })
 
+  it('a short id is looked for with its zeros, not as the few digits it ends with', async () => {
+    const short = '1'.padStart(32, '0')
+    has([{ ...FAILED[1]!, traceId: short, parentId: undefined }], [{ at: at(5), stream: { service_name: 'checkout' }, line: 'order 1201 took 31 ms' }, { at: at(6), stream: { service_name: 'checkout' }, line: 'trace=0000000000000001 done' }])
+    const r = await trace({ trace_id: '1', view: 'logs' })
+    expect(items(r).map((x) => x.line)).toEqual(['trace=0000000000000001 done'])
+  })
+
   it('says when there are none, and where it looked', async () => {
     has(FAILED, [{ at: at(5), stream: { service_name: 'web' }, line: 'no id here' }])
     const r = await trace({ view: 'logs' })
