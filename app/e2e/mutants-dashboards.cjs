@@ -113,6 +113,7 @@ const LIST = [
   ['[n-d3] the dashboard\'s text says "changed by" without when', ['dashboard'], 'src/dashboards/DashboardsPage.tsx', '`Revision ${doc.data.number}, changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ', '`Revision ${doc.data.number}, changed by ', 'r4'],
   ['[n-d3] an empty panel\'s text form says "in" a range', ['panels'], 'src/dashboards/textForm.ts', "out.push(`No series matched. Nothing matched this panel's query from ${range}.`)", 'out.push(`No series matched in ${range}.`)', 'r4'],
   ['[n-d2] a heatmap\'s text form counts series in its bounds\' unit', ['panels'], 'src/dashboards/textForm.ts', "panel.kind === 'heatmap' && digest.series.length > 0", "panel.kind === 'never' && digest.series.length > 0", 'r4'],
+  ['[isolated] the place kept for "Text form" beside a failed panel is seen', ['panels'], 'src/dashboards/PanelView.tsx', '<div className="vz-details is-reserved" aria-hidden="true">', '<div className="vz-details" aria-hidden="true">'],
   // ---- [reload]
   ['[reload] a failed panel does not keep the place of its text form (what is under it moves up when the failure comes)', ['reload'], 'src/dashboards/PanelView.tsx', '{drawn && (failed || !result) && (', '{drawn && !failed && !result && ('],
   ['[reload] a figure waits one line tall, whatever its words take', ['reload'], 'src/dashboards/PanelView.tsx', '{reducerWords(panel.options?.reduce)} of {range}.', '{reducerWords(panel.options?.reduce)}'],
