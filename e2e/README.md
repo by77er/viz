@@ -15,12 +15,17 @@ Against a stage (never against production by accident: the harness refuses `viz.
 `VIZ_E2E_PRODUCTION=1` says it is meant, because the suites write data, keys and monitors):
 
 ```sh
-deploy/deploy.sh --stage e2e                                    # about 2 minutes; deploy/README.md
-mkdir -m 700 -p ~/.viz-e2e                                      # keys: 0600 files, never in the repository
-node deploy/bootstrap.mjs --stage e2e --tenant e2e   --key-file ~/.viz-e2e/owner.key
-node deploy/bootstrap.mjs --stage e2e --tenant other --key-file ~/.viz-e2e/other.key
-node e2e/run.mjs --stage e2e --keys ~/.viz-e2e
-node deploy/resources.mjs destroy --stage e2e                   # when done
+deploy/e2e.sh all --stage <name> --out <dir>                    # deploys the stage, runs every suite, deletes the stage
+```
+
+The workflow "End to end" (GitHub, Actions, "Run workflow", on `main` only) does the same on a stage called `e2e` and keeps
+the results. What both do and what they cost: `deploy/README.md`, "End to end, on a stage". To keep a stage and run suites on
+it again and again:
+
+```sh
+deploy/e2e.sh up     --stage <name> --state ~/.viz-e2e          # about 3 minutes; the keys go into 0600 files there, never into the repository
+node e2e/run.mjs     --stage <name> --keys ~/.viz-e2e --sink ~/.viz-e2e/sink --only query
+deploy/e2e.sh down   --stage <name> && rm -r ~/.viz-e2e         # when done; the next `up` refuses a directory that still holds keys
 ```
 
 `--only ingest,query` runs some suites, `--name 'ING-0[1-4]'` some tests. `--url <origin>` takes the
@@ -64,4 +69,5 @@ they are meant:
 
 ## Not implemented
 
-- Nothing here runs in CI: a run needs a stage, which needs the Cloudflare credentials.
+- No pull request and no deploy runs the suites, and nothing starts them by itself: they need a stage, which needs the
+  Cloudflare credentials and costs money. A person starts them ("Run it"). CI runs the harness's own tests (`npm test`).

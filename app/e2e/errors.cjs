@@ -18,9 +18,9 @@
 //   401, 403                  the advice names the key; the button opens Settings
 //   a warning                 the banner says the result may be incomplete
 const lib = require('./lib.cjs')
-const { chromium, APP, MOCK, Q_RATE, Q_CPU, url, startServers, setMockFailure } = lib
+const { APP, MOCK, Q_RATE, Q_CPU, url, startServers, setMockFailure } = lib
 
-const { check, results, failed } = lib.makeChecker()
+const { check, timed, results, failed } = lib.makeChecker()
 
 async function ready(page) {
   await page.waitForSelector('[data-testid=chart] tbody tr[data-key]')
@@ -37,12 +37,12 @@ async function settled(page, timeout = 15000) {
 
 async function main() {
   const stop = await startServers()
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
     const page = await ctx.newPage()
     const pageErrors = []
-    page.on('pageerror', (e) => pageErrors.push(e.message))
+    lib.onPageError(page, (e) => pageErrors.push(e.message))
     const requests = []
     page.on('request', (r) => requests.push(r))
 
@@ -61,7 +61,8 @@ async function main() {
     const took = Date.now() - t0
     const advice = await text(page, '[data-testid=error-advice]')
     const tries = queryRanges(requests) - n0
-    check('busy four times: four tries in about 7 s (1 + 2 + 4), then the error state says so, and that the answer was not the API\'s', tries === 4 && took > 6500 && took < 12000 && /^The answer was HTTP 503 with no API error in it\. The API stayed busy: the query was sent 4 times over [78] s/.test(advice) && !/Change the query/.test(advice), `${tries} tries in ${took} ms; "${advice}"`)
+    check('busy four times: four tries in about 7 s (1 + 2 + 4), then the error state says so, and that the answer was not the API\'s', tries === 4 && took > 6500 && /^The answer was HTTP 503 with no API error in it\. The API stayed busy: the query was sent 4 times over \d+ s/.test(advice) && Math.abs(Number(/over (\d+) s/.exec(advice)[1]) - took / 1000) < 1.5 && !/Change the query/.test(advice), `${tries} tries in ${took} ms; "${advice}"`)
+    timed('… and the tries end within 12 s', took < 12000, `${took} ms`)
     check('busy: the error state offers to run the query again', /Run the query again/.test(await text(page, '[data-testid=error-fix]')))
 
     // ---- the real API's own busy refusal carries Retry-After: 1: every retry goes after 1 s.
@@ -73,7 +74,8 @@ async function main() {
     const busyLine1 = await text(page, '[data-testid=progress-text]')
     await page.waitForSelector('[data-testid=error-state]', { timeout: 20000 })
     const took1 = Date.now() - t0
-    check('busy with Retry-After: 1 (the real API\'s): asked again after 1 s each time, four tries in about 3 s', /^The API is busy \(HTTP 503\)\. Asking again in 1 s\.$/.test(busyLine1) && queryRanges(requests) - n0 === 4 && took1 > 2500 && took1 < 7000, `${busyLine1}; ${queryRanges(requests) - n0} tries in ${took1} ms`)
+    check('busy with Retry-After: 1 (the real API\'s): asked again after 1 s each time, four tries in about 3 s', /^The API is busy \(HTTP 503\)\. Asking again in 1 s\.$/.test(busyLine1) && queryRanges(requests) - n0 === 4 && took1 > 2500, `${busyLine1}; ${queryRanges(requests) - n0} tries in ${took1} ms`)
+    timed('… and the tries end within 7 s', took1 < 7000, `${took1} ms`)
 
     // ---- busy once with Retry-After: 1, then an answer: the result, and no error.
     await setMockFailure('storage', 1)

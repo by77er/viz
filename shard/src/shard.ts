@@ -63,7 +63,10 @@ export interface ShardConfig {
    * shard is under write pressure (spec/README.md F5). Younger recorded payloads still count.
    */
   reclaimMinAgeMs: number
-  /** Remember fingerprints this long, independent of discard, for client retries. */
+  /**
+   * Remember fingerprints at least this long, independent of discard, for client retries. They are
+   * forgotten a fifteenth of this at a time (`FORGET_GROUPS`), so up to that much later.
+   */
   fingerprintTtlMs: number
   /** A seal notification that could not be sent is tried again after this long. */
   notifyRetryMs: number
@@ -125,7 +128,7 @@ export interface ShardConfig {
    * The burst of the ingest byte rate (D85; contracts/BATCH.md "Ingest byte rate"): a tenant's level,
    * in time, drains one second per second, and a batch is refused while the level is at or above
    * this (in bytes, `bytesPerSecond` x this, the allowance). The level is rebuilt from the batch
-   * rows, which the alarm keeps `fingerprintTtlMs` (15 minutes) after their payload is given up.
+   * rows, which the alarm keeps for at least `fingerprintTtlMs` (15 minutes) after they came.
    */
   rateWindowMs: number
 }
@@ -221,6 +224,12 @@ export function configFault(key: string, value: unknown): string | null {
 export function pairFault(cfg: ShardConfig): string | null {
   return cfg.reservationTtlMs < cfg.rateWindowMs ? null : `reservationTtlMs (${cfg.reservationTtlMs}) must be less than rateWindowMs (${cfg.rateWindowMs})`
 }
+
+/**
+ * The rows kept to recognise a retry are forgotten in this many groups per `fingerprintTtlMs`: a
+ * minute's worth at a time, 15 to 16 minutes after they came, with one alarm a minute.
+ */
+const FORGET_GROUPS = 15
 
 /** A `bytesPerSecond` the shard enforces (D85): a positive safe integer. */
 const validRate = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1
@@ -2027,7 +2036,7 @@ export class Shard extends DurableObject<ShardEnv> {
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
     if (!this.marked && this.env.CONFIG && this.anyPending()) due = Math.min(due, Date.now() + this.cfg.notifyRetryMs)
-    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + this.cfg.fingerprintTtlMs)
+    for (const at of this.fingerprintsFrom.values()) due = Math.min(due, this.forgetAt(at))
     // A registration's next call (or the deadline of one in flight): the same one alarm (D61).
     for (const r of this.regs.values()) due = Math.min(due, r.at)
     const current = await this.ctx.storage.getAlarm()
@@ -2047,16 +2056,49 @@ export class Shard extends DurableObject<ShardEnv> {
   private discardThrough(tenant: string, s: Stream, hi: number): number {
     if (hi <= s.discardedThrough || hi > s.recordedThrough) return 0
     const sql = this.ctx.storage.sql
-    const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi).one()
-    sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
-    sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq <= ? AND payload IS NOT NULL`, tenant, hi)
-    sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
+    // From the last discard on: the rows before it are only kept to recognise a retry, and reading
+    // those here would cost every discard the tenant's last 15 minutes.
+    const lo = s.discardedThrough
+    const freed = sql.exec(`SELECT COALESCE(SUM(bytes), 0) AS b, MIN(at) AS at FROM batch WHERE tenant = ? AND seq > ? AND seq <= ? AND payload IS NOT NULL`, tenant, lo, hi).one()
+    // All three or none: the next discard starts above the mark, so it would not find a payload left below it.
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`UPDATE stream SET discarded_through = ? WHERE tenant = ?`, hi, tenant)
+      sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = ? AND seq > ? AND seq <= ? AND payload IS NOT NULL`, tenant, lo, hi)
+      sql.exec(`DELETE FROM segment WHERE tenant = ? AND seq_hi <= ?`, tenant, hi)
+    })
     s.discardedThrough = hi
     s.bufferedBytes -= freed.b as number
     s.retainedBytes = Math.max(0, s.retainedBytes - (freed.b as number))
     this.totalBytes -= freed.b as number
     if (freed.at !== null) this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))
     return freed.b as number
+  }
+
+  /**
+   * When an alarm is set for the rows from `oldest` on: once it has been kept `fingerprintTtlMs`, and
+   * a group of a `FORGET_GROUPS`th of that has gathered behind it. An alarm for each row alone would
+   * be as many alarms as the tenant sent requests. An alarm that runs earlier for another reason
+   * drops what is due by then.
+   */
+  private forgetAt(oldest: number): number {
+    return oldest + this.cfg.fingerprintTtlMs + Math.floor(this.cfg.fingerprintTtlMs / FORGET_GROUPS)
+  }
+
+  /**
+   * Drop the rows of `tenant` that are kept only to recognise a retry (their payload is given up)
+   * and have been for `fingerprintTtlMs`. Those rows are the stream's first, through
+   * `discardedThrough`, in the order they came: this reads the rows it drops and one more, whatever
+   * the tenant sent in the last 15 minutes. After a clock step back a row can be older than the one
+   * before it; it is then kept until that one goes, never dropped early.
+   */
+  private forget(tenant: string, s: Stream, now: number): void {
+    const sql = this.ctx.storage.sql
+    const kept = sql
+      .exec(`SELECT seq, at FROM batch WHERE tenant = ? AND seq <= ? AND at + ? > ? ORDER BY seq LIMIT 1`, tenant, s.discardedThrough, this.cfg.fingerprintTtlMs, now)
+      .toArray()[0]
+    sql.exec(`DELETE FROM batch WHERE tenant = ? AND seq < ?`, tenant, kept ? (kept.seq as number) : s.discardedThrough + 1)
+    if (kept) this.fingerprintsFrom.set(tenant, kept.at as number)
+    else this.fingerprintsFrom.delete(tenant)
   }
 
   /** Housekeeping. Idempotent: alarms are at-least-once. */
@@ -2086,13 +2128,11 @@ export class Shard extends DurableObject<ShardEnv> {
         .one().hi as number | null
       if (hi !== null) this.discardThrough(tenant, s, hi)
       // 3. Forget fingerprints of discarded batches once clients can no longer be retrying
-      //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12).
-      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {
-        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)
-        const left = sql.exec(`SELECT MIN(at) AS at FROM batch WHERE tenant = ? AND payload IS NULL`, tenant).one().at as number | null
-        if (left === null) this.fingerprintsFrom.delete(tenant)
-        else this.fingerprintsFrom.set(tenant, left)
-      }
+      //    (per tenant, as every statement on tenant data is: AGENTS.md, review R-12). The alarm is
+      //    set for a group of them (`forgetAt`), but whatever it runs for, it drops what is due of
+      //    every tenant, so that the tenants of a shard share alarms.
+      const oldest = this.fingerprintsFrom.get(tenant)
+      if (oldest !== undefined && oldest + this.cfg.fingerprintTtlMs <= now) this.forget(tenant, s, now)
     }
     // 4. Seals made above, and anything a previous attempt could not send.
     await this.deliver()
