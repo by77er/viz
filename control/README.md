@@ -416,11 +416,12 @@ the first write of a stream until the tenant's ledger has logged it (D61), and t
 503. So control has viz-ingest register them ahead, through its entrypoint `TenantStreams`
 (`contracts/ingest.ts`; the binding `STREAMS`, no Durable Object class of another Worker):
 - **A new tenant.** `provision` asks before it makes the first key, for the shared pool. The bootstrap
-  route waits for it: usually well under a second, at most five.
+  route waits for it: 1.4 s on Cloudflare (`spikes/s27-registration/`), and up to five while the tenant's
+  ledger cannot write its log.
 - **A changed pool map.** `PUT /settings/pool` asks before the change is made and published, for the
-  map the change would store. That map comes from a trial of the change itself, rolled back. The key is
-  checked again after the wait, because it may have been disabled meanwhile. A dry run, a refusal and
-  a map that changes nothing ask nothing.
+  map the change would store, and takes as much longer. That map comes from a trial of the change itself,
+  rolled back. The key is checked again after the wait, because it may have been disabled meanwhile. A dry
+  run, a refusal and a map that changes nothing ask nothing.
 - **It never fails what it is done for.** A viz-ingest that is down, slow, or a release without the
   entrypoint: the tenant is created and the map published all the same, and a note is kept
   (`tenant_meta` `streams.owed`). The object's one alarm asks again after 2 s, then twice as long each

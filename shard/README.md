@@ -858,21 +858,40 @@ node --experimental-strip-types --no-warnings bench/walk.node.mjs   # the bounds
 node --experimental-strip-types --no-warnings bench/skipread.node.mjs  # where the bounds are kept: bytes read to skip, rows written (workerd)
 ```
 
-**D111, 2026-12-24 (production in mode `logged`; streams that hold nothing cost an append nothing): 187 passed, 0
-failed (16 files); `tsc --noEmit` clean** (CI, commit `8a5744c9`). New, in `test/registration.test.ts`: "those that
-hold nothing add no statement to another tenant's append, the alarm or the cron's question; one that is written to is
-looked after as any other" and "nor to an append while no segment waits to be recorded…". They count the SQL
-statements of an append, an alarm and `pendingTenants` in a shard with one tenant, then with forty registered streams
-beside it that never held a batch, and require the same numbers; then one of the forty is written to, and must be
-sealed and named to the cron. The timing is `BENCH=manystreams` (`bench/results/manystreams.txt`). The test of the
-refusal's `Retry-After` ("`backpressure` with scope `registering`…") is rewritten for what it says since D111.
+**D111, 2026-12-24 (production in mode `logged`): 201 passed, 0 failed (16 files); `tsc --noEmit` clean**
+(CI, commit `72eac9c2`). New, in `test/registration.test.ts`:
+
+- *Streams that hold nothing cost the shard's others nothing* (2). They count the SQL statements of an append, an
+  alarm and `pendingTenants` in a shard with one tenant, then with forty registered streams beside it that never held
+  a batch, and require the same numbers; then one of the forty is written to, and must be sealed and named to the
+  cron. The timing is `BENCH=manystreams` (`bench/results/manystreams.txt`).
+- *Ledgers that are slow, silent or failing* (14). Until D111 that code ran for lost streams only. They count the
+  alarms run and set, with one silent ledger (it was 2,814 alarms in 5 s), with forty that take a while, with forty
+  that have not logged yet, and with none left to ask about; require another tenant's batch to be sealed on time
+  beside six silent ledgers (12 of them had delayed it from 2 s to between 18 and 28 s); end the instance in the
+  middle of a call three times; look at the alarm after each way a call can end; use up every slot with ledgers that
+  fail or do not answer, then register a tenant whose ledger is well; and time a stream that was asked about twelve
+  times before its ledger logged it (its writes had been refused for up to 30 s more).
+- The refusal's `Retry-After` ("`backpressure` with scope `registering`…") is tested for what it says since D111.
+
+`evictDurableObject` waits for the object's calls to end. A test that needs a call lost in the middle aborts the
+instance (`crash`); the one of D61 that says so had waited for the call to give up instead.
 
 **Mutants of D111 and of D61** (`node scripts/mutants.mjs D111` and `D61`, on a GitHub runner, in a full copy of the
-checkout without `.git` in which the unmutated file passed first): **18 of 18 killed.** The eleven of D61 are the ones
+checkout without `.git` in which the unmutated file passed first): **30 of 30 killed.** The eleven of D61 are the ones
 listed below, run again because production now depends on them. Those of D111:
 
 | Mutant (`src/shard.ts`) | Caught by |
 |---|---|
+| a call in flight past its deadline leaves it there | "one silent ledger: an alarm for each deadline of its calls…", "forty new tenants at once whose ledgers take a while each…" |
+| the alarm waits for the calls it starts | "silent ledgers hold up nobody else…", "a call that the alarm started is made again by the next one…" |
+| the alarm asks about each registration at its own time, never about those due a moment later | "forty new tenants at once whose ledgers take a while each…" |
+| a call starts without an alarm for the case that it is lost | "a fresh stream whose registration call was lost with the instance…" |
+| after a call no alarm is set for the next question | "a tenant whose ledger hangs is refused at once…", "forty new tenants whose ledgers have not logged them yet…" |
+| the alarm stays when the last stream is registered; a registered stream stays on the schedule; a call in flight has no deadline of its own | "streams registered ahead, and nothing else: one alarm is set, in case a call is lost…". The last two survived until that test was added |
+| a call that failed keeps its slot | "ledgers that fail keep no slot…". It survived until that test was added |
+| "not logged yet" waits by the number of questions; after errors it does | "however often it was asked about while its ledger had not logged it…", "…while its ledger failed…" |
+| a refusal does not say when the ledger is asked again | "however often it was asked about…, and the refusals said when" |
 | an append looks into every stream that holds nothing; the cron's question does; the alarm does | "those that hold nothing add no statement…" |
 | the look for pending segments goes into every stream that holds nothing | "nor to an append while no segment waits to be recorded…". It survived until that test was added: the shard makes this look only while nothing of its own is sealed |
 | a stream with one batch is taken for one that holds nothing | "…one that is written to is looked after as any other" |
@@ -1175,9 +1194,10 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
   milliseconds, so these are lower bounds for Cloudflare: the spec's **modelled** 0.5–1.5 s
   assumed a 180–494 ms segment PUT and a 0.5 s Retry-After; with edge's whole seconds the
   modelled figure is **1–2 s** (review m-9), each refusal one shard→ledger round trip that is
-  **not measured from a shard** (15–47 ms Worker→ledger on Cloudflare, s4). The experiment that
-  settles it: fresh streams started on Cloudflare, first send to first acknowledgement, n ≥ 30,
-  idle ledger and one under eight writers (spec "What remains unproven").
+  **not measured from a shard** (15–47 ms Worker→ledger on Cloudflare, s4). **Measured on Cloudflare
+  since** (S27, 2026-12-24, idle ledgers): 100 first writes to new streams of tenants that had no
+  ledger yet, each told to come back after 2 s, were acknowledged 2.4 s after the first send (median;
+  at most 2.6), one refusal each. A ledger under eight writers was not tried.
 - **Appends per second of established streams**, this release in mode `logged` (streams
   confirmed) against the release before (frozen, `bench/prereg/`), same clients and batches,
   4 s, three runs each, every run storing exactly what it acknowledged: 1 client 748 / 771 /

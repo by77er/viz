@@ -6849,11 +6849,14 @@ shards it may never write to. After every group commit a shard asked SQLite two 
 same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
 risks").
 
-**What it costs.** Counted in workerd on the real control, edge, shard and ledger code
-(`stack/test/gateway/cost.e2e.test.ts`): a new tenant's six streams write 127 rows more at its creation (36 in
-the shards, 91 in its ledger, alarms included) and 2 objects to R2. A tenant that writes to all six pays for the
-same registrations at its first flushes without this; one that never uses a signal pays for streams it does not
-need. The figures from Cloudflare, before and after, are in `spikes/s27-registration/README.md`.
+**What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
+longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes about 32 requests and 7 alarms
+more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
+These are from the code before the shard's repairs named in 2, which ask a little more often. Counted in workerd,
+where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it was 127 rows with an R2 that
+answers at once and up to 175 with a slow one (before the repairs): the longer the ledger takes to log, the more
+often it is asked. A tenant that writes to all six streams pays for the same registrations at its first flushes
+without this; one that never uses a signal pays for streams it does not need.
 
 **Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
 tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
@@ -6863,4 +6866,6 @@ pool's shards exist already.
 tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
 held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
 pools of their own write from another continent than they are managed from (then a location hint in the
-map); stream retirement is built (D61, m-3), which must also undo a registration nobody used.
+map); stream retirement is built (D61, m-3), which must also undo a registration nobody used. Until then a
+tenant that is given a pool of its own before it has written anything keeps its six empty streams in the shared
+pool, and each of its queries goes on asking those shards (4 shards asked instead of 2, seen in a test).

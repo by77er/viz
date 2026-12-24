@@ -145,7 +145,7 @@ shared pool.
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
 | Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
 | Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
-| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503 with the shard's `Retry-After` (2 s, which is what a registration usually takes; 1 s once one takes longer), "a new stream is being registered"; nothing of the request is stored in that slot | same |
+| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503 with the shard's `Retry-After` (2 s, which is what a registration usually takes; once one takes longer, the time until the shard asks its ledger again, 1 s at first), "a new stream is being registered"; nothing of the request is stored in that slot | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
@@ -874,14 +874,14 @@ it). `node scripts/mutants.mjs --check`: all 127 patterns apply.
 
 ### Streams registered ahead, and the refusal's own words (D111, 2026-12-24)
 
-`npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **183 passed (17 files)**; `npx tsc --noEmit` clean.
-New: `test/streams.test.ts` (10) and one test in `test/overload.test.ts`. The shards here have no ledger, so
+`npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **184 passed (17 files)**; `npx tsc --noEmit` clean.
+New: `test/streams.test.ts` (11) and one test in `test/overload.test.ts`. The shards here have no ledger, so
 these tests cover who is asked, how often and for how long; that a stream is registered in the end, and
 what a sender then sees on each path, is tested with the real ledger in `stack/test/registration.test.ts`
 and through control in `stack/test/gateway/registration.e2e.test.ts`.
 
 **Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a GitHub runner, in a full copy of the
-checkout without `.git` in which the whole unmutated suite passed first, a fresh module cache each): **17 of 17
+checkout without `.git` in which the unmutated tests passed first, a fresh module cache each): **18 of 18
 killed.**
 
 | Mutant (`src/streams.ts` unless named) | Caught by |
@@ -890,6 +890,7 @@ killed.**
 | a shard that answers "not registered" is taken as done; asked once, never again; a registered one is asked again | "asks the shards still waiting again, and only those…" |
 | a shard that fails is taken as done; one that hangs is waited for without end | "answers in time whatever the shards do…" |
 | more than six calls at once | "holds at most six calls at once" |
+| a shard there was no time to ask is taken as done | "a shard there was no time to ask is not counted as registered…". It survived until that test was added |
 | the caller is not checked | "refuses a binding that does not name control…" |
 | the tenant id is not checked; a map edge would not route with is used; no limit on the slots | "refuses a tenant or a map edge would not route with…" |
 | a registration under way is called an overload (`src/route.ts`) | "a stream being registered (D61)…" |

@@ -1430,7 +1430,9 @@ secret `VIZ_BOOTSTRAP` = `{tenant, tokenSha256, expiresAt: now + 10 min}` with `
 secret put`, value on stdin. It calls `POST /api/v1/bootstrap` with the token as a bearer
 credential; the gateway compares SHA-256 digests in constant time and calls
 `Tenant.provision(tenant)` on viz-control's Tenant object, which refuses a tenant that
-already has a key (409). The tenant is part of the secret, never of the request: a body or a
+already has a key (409). `provision` first has the tenant's streams registered, so that no first
+write is refused (D111): that takes 1.4 s, and up to five while the tenant's ledger cannot write its
+log; the tenant is made either way. The tenant is part of the secret, never of the request: a body or a
 query string is refused (400), as control refuses a tenant in a request. If that object's
 storage belongs to a newer release (a rollback across a forward-only control release,
 `contracts/COMPATIBILITY.md` §2.4), `provision` refuses with `schema_too_new` and the route

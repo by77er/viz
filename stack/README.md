@@ -400,11 +400,13 @@ ruler writes recorded samples and `ALERTS` through (`test/paths.ts`):
 - **`test/gateway/registration.e2e.test.ts` (4)**: from the bootstrap route on, through viz-control. A new tenant's
   first writes are stored at the first attempt; one made while viz-ingest has no such entrypoint is made all the
   same, refused once per stream or, once the alarm has asked again, not at all; a changed pool map.
-- **`test/gateway/cost.e2e.test.ts` (1)**: what the call adds to the creation of a tenant, counted in workerd. For
-  its six streams: 127 rows written (36 by the shards, 91 by the tenant's ledger, one for each alarm set
-  included), 31 calls and alarms in shards and ledger, 2 R2 writes; the same in three runs. Control's own object
-  does the same with the call and without. The test holds the rows below 30 a stream. On Cloudflare the shards are
-  asked more often, since the ledger's log takes longer there (`spikes/s27-registration/`).
+- **`test/gateway/cost.e2e.test.ts` (1)**: what the call adds to the creation of a tenant, counted in workerd, with
+  an R2 that answers at once and with one whose PUT takes 0.4 s. For its six streams, before the shard's repairs of
+  24 December: 127 rows written with the fast one (36 by the shards, 91 by the tenant's ledger, one for each alarm
+  set included), 151, 163 and 175 with a PUT of 0.2, 0.4 and 0.8 s, since a shard sets its alarm for each question
+  it asks; 31 calls and alarms in shards and ledger; 2 PUT and 6 LIST in R2, the ledger's start. Control's own
+  object does the same with the call and without. The test holds the rows below 35 a stream and the R2 operations
+  below 11. What Cloudflare counted: `spikes/s27-registration/`.
 
 **Mutants** (`node scripts/mutants.mjs registration`, on a GitHub runner, in a full copy of the checkout without
 `.git` in which both unmutated files passed first): **8 of 8 killed.**
