@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { TENANT_STREAMS_CALLERS, TENANT_STREAMS_ENTRYPOINT, TENANT_STREAMS_WAIT_MS, type TenantPool, type TenantStreamsResult, type TenantStreamsRpc } from '../../contracts/ingest'
 import config from '../wrangler.jsonc?raw'
 import type { Tenant } from '../src/tenant'
-import { call, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
+import { call, env, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 
 const OK: TenantStreamsResult = { v: 1, status: 'registered', streams: 6 }
 const PENDING: TenantStreamsResult = { v: 1, status: 'pending', streams: 6, registered: 4 }
@@ -177,6 +177,30 @@ describe('a new tenant', () => {
     await due(tenant)
     expect(await runDurableObjectAlarm(stubOf(tenant))).toBe(true)
     expect(w.asked).toMatchObject([{ tenant, pool: null }])
+    expect(await note(tenant)).toBeNull()
+  })
+
+  it('the alarm publishes a key change that KV refused before it asks viz-ingest, which may hang', async () => {
+    const tenant = fresh()
+    const w = await watch(tenant, () => Promise.reject(new Error('down')))
+    const { key: admin } = await stubOf(tenant).provision(tenant)
+    const k = await makeKey(admin, ['write'])
+    const kv = (to: 'down' | 'up') => runInDurableObject(stubOf(tenant), (i: Tenant) => {
+      const down = () => Promise.reject(new Error('kv down'))
+      i.kv = to === 'up' ? env.CONFIG : ({ get: down, put: down, delete: down } as unknown as KVNamespace)
+    })
+    await kv('down')
+    expect((await post(admin, `/keys/${k.id}/disable`)).body.kv).toBe('pending')
+    await kv('up')
+    let disabledWhenAsked: unknown
+    w.answer = async () => {
+      disabledWhenAsked = (await kvGet(`key:${k.keyId}`)).disabled
+      return OK
+    }
+    await due(tenant)
+    expect(await runDurableObjectAlarm(stubOf(tenant))).toBe(true)
+    expect(w.asked).toHaveLength(2)
+    expect(disabledWhenAsked).toBe(true)
     expect(await note(tenant)).toBeNull()
   })
 

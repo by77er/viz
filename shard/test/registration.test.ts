@@ -389,28 +389,36 @@ describe('skew and rollback (contracts/COMPATIBILITY.md; shard/README.md "Rollou
 
 /** Control registers a new tenant's streams before its senders write, so a shard of the shared pool holds one for every tenant it serves. */
 describe('streams registered ahead of their senders (D111)', () => {
+  /** SQL statements that `f` runs in the shard. */
+  const statements = (s: Stub, f: (i: Shard) => Promise<unknown>) => runInDurableObject(s, async (i: Shard, st) => {
+    const sql = st.storage.sql
+    const real = sql.exec
+    let k = 0
+    sql.exec = function (this: unknown, q: string, ...args: unknown[]) {
+      k++
+      return real.call(sql, q, ...args)
+    } as typeof sql.exec
+    try {
+      await f(i)
+      return k
+    } finally {
+      sql.exec = real
+    }
+  })
+  const appended = (s: Stub, tenant: string, fp: string) => statements(s, (i) => i.append({ tenant, epoch: 1, fingerprint: fp, payload: new Uint8Array(64).fill(1), rows: 1 }))
+  /** Forty tenants' streams, registered and never written to; the shard loads them when it next starts. */
+  async function idleBeside(s: Stub, tenant: string): Promise<string[]> {
+    const idle = Array.from({ length: 40 }, (_, i) => `idle-${i}-${tenant}`)
+    await runInDurableObject(s, (_i: Shard, st) => {
+      for (const [i, t] of idle.entries()) st.storage.sql.exec(`INSERT INTO stream (tenant, incarnation, epoch, sealed_through, recorded_through, discarded_through, registered) VALUES (?, ?, 1, 0, 0, 0, ?)`, t, 1_000 + i, 1_000 + i)
+    })
+    return idle
+  }
+
   it('those that hold nothing add no statement to another tenant\'s append, the alarm or the cron\'s question; one that is written to is looked after as any other', async () => {
     const { s, tenant, l } = await setup({ sealAgeMs: 0 })
     while (!(await s.ensureStream(tenant)).registered) await l.drain()
-    const statements = (f: (i: Shard) => Promise<unknown>) => runInDurableObject(s, async (i: Shard, st) => {
-      const sql = st.storage.sql
-      const real = sql.exec
-      let k = 0
-      sql.exec = function (this: unknown, q: string, ...args: unknown[]) {
-        k++
-        return real.call(sql, q, ...args)
-      } as typeof sql.exec
-      try {
-        await f(i)
-        return k
-      } finally {
-        sql.exec = real
-      }
-    })
-    const each = async (fp: string) => {
-      const append = await statements((i) => i.append({ tenant, epoch: 1, fingerprint: fp, payload: new Uint8Array(64).fill(1), rows: 1 }))
-      return { append, question: await statements((i) => i.pendingTenants()), alarm: await statements((i) => i.alarm()) }
-    }
+    const each = async (fp: string) => ({ append: await appended(s, tenant, fp), question: await statements(s, (i) => i.pendingTenants()), alarm: await statements(s, (i) => i.alarm()) })
     // The first append of an instance and the first seal of a shard do more: compare what comes after them.
     const restarted = async (fp: string) => {
       await evictDurableObject(s)
@@ -419,10 +427,7 @@ describe('streams registered ahead of their senders (D111)', () => {
     }
     const alone = await restarted('a')
     expect(alone.append).toBeGreaterThan(0)
-    const idle = Array.from({ length: 40 }, (_, i) => `idle-${i}-${tenant}`)
-    await runInDurableObject(s, (_i: Shard, st) => {
-      for (const [i, t] of idle.entries()) st.storage.sql.exec(`INSERT INTO stream (tenant, incarnation, epoch, sealed_through, recorded_through, discarded_through, registered) VALUES (?, ?, 1, 0, 0, 0, ?)`, t, 1_000 + i, 1_000 + i)
-    })
+    const idle = await idleBeside(s, tenant)
     expect(await restarted('b')).toEqual(alone)
     expect((await s.describe(idle[39]!))!.registered).toBe(true)
 
@@ -431,5 +436,19 @@ describe('streams registered ahead of their senders (D111)', () => {
     await runInDurableObject(s, (i: Shard) => i.alarm())
     expect((await s.describe(idle[7]!))!.sealedThrough).toBe(1)
     expect((await s.pendingTenants()).map((p) => p.tenant)).toEqual(expect.arrayContaining([tenant, idle[7]!]))
+  })
+
+  it('nor to an append while no segment waits to be recorded, when the shard looks for one in every stream', async () => {
+    const { s, tenant, l } = await setup()
+    while (!(await s.ensureStream(tenant)).registered) await l.drain()
+    const restarted = async (fp: string) => {
+      await evictDurableObject(s)
+      await appended(s, tenant, `${fp}-first`)
+      return appended(s, tenant, fp)
+    }
+    const alone = await restarted('a')
+    await idleBeside(s, tenant)
+    expect(await restarted('b')).toBe(alone)
+    expect((await s.describe(tenant))!.sealedThrough).toBe(0)
   })
 })
