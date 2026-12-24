@@ -32,7 +32,6 @@ and `design/DECISIONS.md` (each decision, its alternatives and what would change
 | `compact/` | Merges a tenant's small files into fewer, larger ones |
 | `janitor/` | Retention, expiry and physical deletion |
 | `stack/` | The write path deployed as one script, with its queues, cron and soak test |
-| `e2e/` | End-to-end tests of a deployed viz, through its public URL |
 | **Read path and engines** | |
 | `query/` | Prometheus HTTP API Worker, with query leaves as Durable Objects; Tempo and Loki HTTP APIs behind `QUERY_SIGNALS`, on in production from #21 (D91) |
 | `engine/` | Rust engine crates compiled to WebAssembly: storage, PromQL, query, TraceQL, LogQL (the last two clean-room; they read the span and log files storage writes, and the query Worker serves them behind `QUERY_SIGNALS`, on in production from #21, D91) |

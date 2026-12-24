@@ -97,7 +97,7 @@ test('every directory a component installs from is imported by one of its tests 
   assert.match(readFileSync(join(REPO_ROOT, 'edge/scripts/otel-corpus.mjs'), 'utf8'), /from 'protobufjs'/)
 })
 
-test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (CI has none)', () => {
+test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (those are deploy/ci/browsers.mjs\'s)', () => {
   const root = fakeCheckout([...TS.map((c) => c.dir), 'contracts'])
   try {
     const m = matrix(root)
@@ -113,11 +113,7 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
     // The docs: no TypeScript of their own; their tests import mcp/'s packages (the server answers tools/list).
     const docs = m.ts.find((t) => t.dir === 'docs')
     assert.deepEqual([docs.npm, docs.tsc, docs.install], [true, false, 'mcp'])
-    // The end-to-end harness: its own tests only. The suites need a deployed stage, and CI holds no credentials.
-    const e2e = m.ts.find((t) => t.dir === 'e2e')
-    assert.deepEqual([e2e.npm, e2e.tsc, e2e.commands], [true, false, ''])
-    assert.equal(JSON.parse(readFileSync(join(REPO_ROOT, 'e2e/package.json'), 'utf8')).scripts.test, 'node --test "test/*.test.mjs"')
-    for (const t of m.ts.filter((t) => !['design-system', 'docs', 'e2e'].includes(t.dir))) assert.equal(t.tsc, true, t.dir)
+    for (const t of m.ts.filter((t) => t.dir !== 'design-system' && t.dir !== 'docs')) assert.equal(t.tsc, true, t.dir)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -134,7 +130,7 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
   const dsScripts = JSON.parse(readFileSync(join(REPO_ROOT, 'design-system/package.json'), 'utf8')).scripts
   assert.match(dsScripts.test, /^node --test /)
   assert.match(readFileSync(join(REPO_ROOT, 'docs/lib/hooks.mjs'), 'utf8'), /@modelcontextprotocol\\\/server/)
-  // Nothing CI runs for these launches a browser: no package depends on one.
+  // Nothing these jobs run launches a browser: no package depends on one (Playwright is deploy/ci/browsers/'s alone).
   for (const d of ['app', 'design-system', 'docs']) {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, d, 'package.json'), 'utf8'))
     assert.ok(!Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /playwright|puppeteer/.test(n)), d)

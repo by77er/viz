@@ -30,7 +30,7 @@ and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
 | `src/config.ts` | Bindings, per-tenant limits (`limits:<tenant>` in KV) and their defaults; `QUERY_SIGNALS` |
 | `src/sigroutes.ts`, `src/sigparams.ts` | Tempo's and Loki's paths, parameters and defaults (traces and logs, behind `QUERY_SIGNALS`) |
 | `src/signals.ts` | Traces and logs: one ledger version of the span or log tables, file plans from the index fragments, files through the leaves, the signal's shard tails, the engine |
-| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, the shard signal filter coded against (off until it lands), and `LOG_METADATA_VALUE_BYTES`, the longest metadata value of a log record that a tail read decodes (the evidence of a release floor, D116) |
+| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, and the shard signal filter coded against (off until it lands) |
 | `CLEANROOM.md` | The documentation the Tempo and Loki endpoints were written from |
 | `test/signals.test.ts`, `test/signals-load.ts` | Traces and logs: every endpoint against the engines' in-memory answers over three seeds, pruning on and off, tenancy, caps, signals in tails, the seam, the flag, one byte budget over a signal's shards; D81: bloom filters on and off, `trace_index` in waves (every search and metrics case a file a wave), the waves' trigger and refusals, `split`, trace by ID as protobuf read back by edge's decoder, trace by ID over units this release wrote (35 tests) |
 | `test/signals.e2e.test.ts` | Traces and logs end to end: the corpus's OTLP and Loki push requests through edge, the shards, the real flush and the ledger, then every case against the in-memory answers, with and without the shards' signal filter (2 tests) |
@@ -87,7 +87,7 @@ password of Basic auth.
 | `/api/v1/status/tsdb` | GET | Prometheus' cardinality statistics, over a window of the tenant's data (default the last day; `start`, `end` or `range`, viz extensions), `limit` items per list (default 10, at most 10,000). "Cardinality report" below |
 | `/api/v1/plan` | GET, POST | what a query would read and how it would run, without running it: the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, and the `refusal` the limits would give before fetching (or null). One ledger read; no shard, leaf or R2 object is touched, so the tail is not in it. Asked for by the MCP server's `validate_query` |
 | `/api/v1/status/cardinality` | GET | viz's report: `range` (default `1d`) before `end` (default now), `lookback` (default the range), `limit`: top metrics with the labels behind their cardinality, top label names and pairs, series created in the range |
-| `/healthz` | GET, HEAD | no key |
+| `/healthz` | GET, HEAD | no key: the Worker's release and the bindings it found and lacks (`contracts/health.ts`), 503 when one it needs is missing. The gateway asks it and does not forward it |
 
 - **Parameters as Prometheus parses them.** Times are Unix seconds (`1795003200`,
   `1795003200.123`, `1.7950032e9`) or RFC 3339 with fraction and offset. `step` and

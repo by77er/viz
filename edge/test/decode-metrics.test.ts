@@ -11,8 +11,9 @@ import { Collector, buildBatches } from '../src/batch'
 import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { BUILT, DECODE, checkJsonTokens } from '../src/meter'
 import { decodeOtlpJson, decodeOtlpProto } from '../src/otlp'
+import { validUtf8 } from '../src/pb'
 import { DEFAULT_MAP, decodeVZB1, makeKey, newTenant, postOtlp, tail } from './helpers'
-import { NS, SVC, broken, cat, emptyObjects, fixed64, json, jsonTokens, kvArray, kvs, ld, metricsReq, nested, nestedJson, rep, status, str, te } from './wire'
+import { NS, SVC, cat, emptyObjects, json, jsonTokens, kvArray, kvs, ld, metricsReq, rep, status, str, te } from './wire'
 
 const N = DECODE.maxValues
 const SERIES_TOO_LARGE = 'label set too large to fit one batch'
@@ -99,8 +100,13 @@ describe('decode limits (metrics): an item with more than 65,536 values', () => 
   })
 
   it('still reads the rest of a point it has stopped building: a malformed body is 400', () => {
-    // A length past the end, and a wire type that is no longer used, in an attribute it no longer builds.
-    for (const broken of [Uint8Array.of(0x0a, 5, 0x61), Uint8Array.of(0x0b)]) expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, broken))])))).toBe(400)
+    // Invalid UTF-8 (fatal decoding) in a key and in a value it no longer builds.
+    expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, ld(0x0a, Uint8Array.of(0xc0, 0x80))))])))).toBe(400)
+    expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, ld(0x12, ld(0x0a, Uint8Array.of(0xed, 0xa0, 0x80)))))])))).toBe(400)
+    // Nested deeper than 16 after the limit.
+    let inner: Uint8Array = new Uint8Array(0)
+    for (let i = 0; i < 18; i++) inner = ld(0x2a, ld(0x0a, inner))
+    expect(status(() => run(false, metricsReq(SVC, [cat(rep([0x3a, 0], N + 10), ld(0x3a, cat(str(0x0a, 'k'), ld(0x12, inner))))])))).toBe(400)
     // JSON keeps checking every value's type.
     expect(status(() => run(true, json(`{"resourceMetrics":[{"resource":{"attributes":[${emptyObjects(N + 10)},{"key":"a","value":{"intValue":"x"}}]}}]}`)))).toBe(400)
   })
@@ -161,41 +167,26 @@ describe('decode limits (metrics): a request', () => {
   })
 })
 
-describe('one bad attribute costs its point, not the request (metrics)', () => {
-  it('a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored', () => {
-    const attribute = (depth: number, map: boolean) => cat(str(0x0a, 'k'), ld(0x12, nested(depth, map)))
-    const text = (resource: string, points: string[]) => json(`{"resourceMetrics":[{"resource":{"attributes":[${resource}]},"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[${points.map((a) => `{"timeUnixNano":"${NS}","asDouble":1,"attributes":[${a}]}`)}]}}]}]}]}`)
-    const refused = { rows: 1, reasons: `1 ${SERIES_TOO_LARGE}` }
-    for (const map of [false, true]) {
-      const attr = (depth: number) => `{"key":"k","value":${nestedJson(depth, map)}}`
-      // 16 deep is stored, as ever.
-      expect(run(false, metricsReq(SVC, [ld(0x3a, attribute(16, map)), new Uint8Array(0)]))).toMatchObject({ rows: 2, rejected: 0 })
-      expect(run(true, text('', [attr(16), '']))).toMatchObject({ rows: 2, rejected: 0 })
-      // 17, and any depth: what lies deeper is not followed.
-      for (const depth of [17, 2000]) {
-        expect(run(false, metricsReq(SVC, [ld(0x3a, attribute(depth, map)), new Uint8Array(0)])), `${depth}`).toMatchObject(refused)
-        expect(run(true, text('', [attr(depth), ''])), `${depth}`).toMatchObject(refused)
-        // In a resource it is in every point of it; another resource of the request is untouched.
-        expect(run(false, cat(metricsReq(ld(0x0a, attribute(depth, map)), [new Uint8Array(0)]), metricsReq(SVC, [new Uint8Array(0)])))).toMatchObject(refused)
-        expect(run(true, text(attr(depth), ['', '']))).toMatchObject({ rows: 0, reasons: `2 ${SERIES_TOO_LARGE}` })
+describe('validUtf8', () => {
+  it('agrees with a fatal TextDecoder on 20,000 random byte strings, biased to the edges of multi-byte forms', () => {
+    const td = new TextDecoder('utf-8', { fatal: true })
+    let seed = 12345
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296)
+    const edges = [0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xed, 0xee, 0xef, 0xf0, 0xf4, 0xf5, 0xff]
+    let invalid = 0
+    for (let k = 0; k < 20_000; k++) {
+      const b = Uint8Array.from({ length: 1 + Math.floor(rnd() * 6) }, () => (rnd() < 0.7 ? edges[Math.floor(rnd() * edges.length)]! : Math.floor(rnd() * 256)))
+      let want = true
+      try {
+        td.decode(b)
+      } catch {
+        want = false
       }
+      if (!want) invalid++
+      expect(validUtf8(b, 0, b.length), Array.from(b, (x) => x.toString(16)).join(' ')).toBe(want)
     }
-  })
-
-  it('bytes that are not UTF-8 are stored as U+FFFD, in a metric\'s name and in the key and value of an attribute, as in traces and logs', async () => {
-    const point = (attribute: Uint8Array) => ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n), attribute)))
-    const metric = (name: Uint8Array, attribute: Uint8Array) => ld(0x12, cat(ld(0x0a, name), point(attribute)))
-    const proto = ld(0x0a, cat(ld(0x0a, SVC), ld(0x12, cat(metric(te.encode('good'), new Uint8Array(0)), metric(broken('a~b'), ld(0x3a, cat(ld(0x0a, broken('k~')), ld(0x12, ld(0x0a, broken('v~'))))))))))
-    const gauge = (name: string, attributes: string) => `{"name":"${name}","gauge":{"dataPoints":[{"timeUnixNano":"${NS}","asDouble":0,"attributes":[${attributes}]}]}}`
-    const text = broken(`{"resourceMetrics":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"svc"}}]},"scopeMetrics":[{"metrics":[${gauge('good', '')},${gauge('a~b', '{"key":"k~","value":{"stringValue":"v~"}}')}]}]}]}`)
-    for (const [type, body] of [['application/x-protobuf', proto], ['application/json', text]] as const) {
-      const tenant = newTenant('dec')
-      const res = await postOtlp(await makeKey(tenant), body, type)
-      expect([res.status, await res.text()], type).toEqual([200, type === 'application/json' ? '{}' : ''])
-      expect((await tail(DEFAULT_MAP, tenant)).map((x) => x.labels).sort((x, y) => (x.__name__! < y.__name__! ? -1 : 1)), type).toEqual([
-        { __name__: 'a_b', job: 'svc', k_: 'v\uFFFD' },
-        { __name__: 'good', job: 'svc' },
-      ])
-    }
+    expect(invalid).toBeGreaterThan(5000)
+    const s = te.encode('ascii, é, 日本, 😀')
+    expect(validUtf8(s, 0, s.length)).toBe(true)
   })
 })

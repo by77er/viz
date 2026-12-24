@@ -87,14 +87,6 @@ pub const SIGNAL_ROW_GROUP_BYTES: usize = 16 << 20;
 /// most [`LINE_CHUNK_BYTES`] at a time, so no page exceeds 1 MiB (`contracts/LOGS.md` §4).
 pub const LINE_PAGE_CUT_BYTES: usize = 786_432 - 16;
 pub const LINE_CHUNK_BYTES: usize = 262_148;
-/// `metadata` values: handed to the writer in pieces of whole rows of at most this many encoded
-/// bytes (a row that has more is a piece of its own), so that a data page holds at most 256 KiB
-/// and one piece more, and the dictionary page 1 MiB and one piece more (`contracts/LOGS.md` §4).
-/// The writer looks at a page's size only between the writes it cuts a piece into, and once it
-/// has given up its dictionary it still cuts them as large as the dictionary would have taken:
-/// handed a whole row group, it can put all of it into one page. A merge holds a page of every
-/// input open.
-pub const METADATA_CHUNK_BYTES: usize = 64 << 10;
 
 /// Writer settings; the default is the contracts' layout.
 #[derive(Debug, Clone)]
@@ -235,9 +227,6 @@ pub(crate) enum Leaf {
     /// A required byte-array column written in pieces of at most this many encoded bytes
     /// (`line`), so that pages can be bounded.
     BytesChunked(Vec<ByteArray>, usize),
-    /// A byte-array column under a list or map, written in pieces of whole rows of at most this
-    /// many encoded bytes (`metadata`'s values), for the same reason.
-    BytesByRow(Vec<ByteArray>, Levels, usize),
     Fixed(Vec<FixedLenByteArray>, Levels),
 }
 
@@ -289,26 +278,6 @@ pub(crate) fn write_group(w: &mut SerializedFileWriter<Sink>, leaves: Vec<Leaf>)
                     }
                     c.write_batch(&v[start..end], None, None).map_err(perr)?;
                     start = end;
-                }
-            }
-            (ColumnWriter::ByteArrayColumnWriter(c), Leaf::BytesByRow(v, l, max)) => {
-                let (def, rep) = (l.def.unwrap_or_default(), l.rep.unwrap_or_default());
-                let present = c.get_descriptor().max_def_level();
-                // A piece: the levels from `at` to `end` and the values from `val` to `last`.
-                let (mut at, mut val) = (0, 0);
-                while at < def.len() {
-                    let (mut end, mut last, mut bytes) = (at, val, 0);
-                    while end < def.len() {
-                        let next = (end + 1..def.len()).find(|&i| rep[i] == 0).unwrap_or(def.len());
-                        let n = def[end..next].iter().filter(|d| **d == present).count();
-                        let row: usize = v[last..last + n].iter().map(|x| 4 + x.len()).sum();
-                        if end > at && bytes + row > max {
-                            break;
-                        }
-                        (end, last, bytes) = (next, last + n, bytes + row);
-                    }
-                    c.write_batch(&v[val..last], Some(&def[at..end]), Some(&rep[at..end])).map_err(perr)?;
-                    (at, val) = (end, last);
                 }
             }
             (ColumnWriter::FixedLenByteArrayColumnWriter(c), Leaf::Fixed(v, l)) => {

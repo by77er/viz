@@ -37,11 +37,6 @@ export class Meter {
     return ++this.used <= this.cap
   }
 
-  /** The item holds a value nested deeper than is taken: over its limit, however few values it has. */
-  exceed(): void {
-    this.used = Math.max(this.used, this.cap + 1)
-  }
-
   get over(): boolean {
     return this.used > this.cap
   }

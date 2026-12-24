@@ -7,8 +7,7 @@
 //! (random attributes of every type, NaN, -0 and infinities, Unicode, duplicates within and across
 //! units, starts across an hour and a day boundary), flushed one unit at a time, then every
 //! partition merged as compaction merges it (`spans` per hour, `trace_index` and `logs` per day,
-//! inputs in unit order). A few log rows carry a metadata value of up to 65,000 bytes (contracts/BATCH.md,
-//! "Longer metadata values"). DIR/manifest.json lists each output with its inputs in precedence order
+//! inputs in unit order). DIR/manifest.json lists each output with its inputs in precedence order
 //! and its index fragment; the Python check reads inputs and outputs with PyArrow and DuckDB and
 //! computes what the output must hold from the inputs itself.
 use std::collections::BTreeMap;
@@ -56,20 +55,6 @@ fn text(r: &mut Rng, max: u64) -> String {
         }
     }
     s
-}
-
-/// Words, 1 to `max` bytes of them.
-fn long_text(r: &mut Rng, max: u64) -> String {
-    let want = 1 + r.int(max) as usize;
-    let mut s = String::new();
-    while s.len() < want {
-        s.push_str(&text(r, 8));
-        s.push('\n');
-    }
-    while s.len() > want {
-        s.pop();
-    }
-    if s.is_empty() { "x".into() } else { s }
 }
 
 fn value(r: &mut Rng) -> Value<String> {
@@ -176,9 +161,6 @@ fn log_batch(r: &mut Rng, base: i64) -> (Vec<LogStream<String>>, Vec<LogRow<Stri
             let mut md: BTreeMap<String, String> = BTreeMap::new();
             for _ in 0..r.int(3) {
                 md.insert(r.pick(&["user", "trace_id", "pod", "level"]).to_string(), text(r, 2));
-            }
-            if r.chance(0.02) {
-                md.insert("stack".into(), long_text(r, 65_000));
             }
             LogRow {
                 entry: r.int(n_streams as u64) as u32,

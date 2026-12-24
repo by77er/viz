@@ -8,9 +8,11 @@
 //
 //   node scripts/mutants-secrets.mjs [text]   (from deploy/, in a COPY outside any git work tree;
 //                                              with text, only the mutants whose name contains it)
+//   node scripts/mutants-secrets.mjs --check  (anywhere, also in the work tree: changes nothing; lists
+//                                              the mutants whose text is not in their file exactly once)
 //
-// The copy needs only deploy/ with node_modules linked: the test brings its own fake wrangler and
-// fake Cloudflare API, and writes its manifest under the copy's generated/.
+// The copy needs deploy/ with node_modules linked, and contracts/, whose site.json the tests load through lib/app.mjs. The tests
+// bring their own fake wrangler and fake Cloudflare API, and write their manifest under the copy's generated/.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,7 +37,7 @@ const MUTANTS = [
     // Since D69 an ensureSecrets call without this run's VIZ_DEPLOY_RUN is refused before any put (the first form of this
     // mutant became equivalent), so the plan puts directly, as a careless change would.
     "  const secrets = planSecrets(await secretsNow(specs, live, SECRET_API), rotate, plan.steps)\n  for (const sc of secrets) if (sc.action === 'create') await wrangler(['versions', 'secret', 'put', sc.name, '--name', sc.worker], { input: 'p'.repeat(43), quiet: true }).catch(() => {})\n"],
-  ['an unknown name to rotate is ignored instead of refused', 'release.mjs', ', ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned)]', ', ...floors.problems, ...keyGateRefusals(gate, planned)]'],
+  ['an unknown name to rotate is ignored instead of refused', 'release.mjs', ', ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]', ', ...keyGateRefusals(gate, planned), ...domains]'],
   ['lib/wrangler.mjs: the value is not written to stdin', 'lib/wrangler.mjs', '    if (input !== undefined) child.stdin.end(input)', '    if (input !== undefined) child.stdin.end()'],
   // review of D53 (design/reviews/d44-d52-d53-d60.md)
   ["m-10: a run with a secret on stdin keeps the deploy's own log settings (sanitising off, debug log on disk)", 'lib/wrangler.mjs', ", ...(input !== undefined ? SECRET_RUN_ENV : {}) },", ' },'],
@@ -44,14 +46,14 @@ const MUTANTS = [
   ["m-11: the keyed version's VIZ_DEPLOY_RUN is not checked after the put (another run's upload is keyed and promoted)", 'lib/secrets.mjs', '    if (plainVar(made, RUN_VAR) !== run) {', '    if (false) {'],
   ["m-11: the newest version's VIZ_DEPLOY_RUN is not checked before the put", 'lib/secrets.mjs', '    if (plainVar(base, RUN_VAR) !== run) {', '    if (false) {'],
   ['m-11: uploads do not carry VIZ_DEPLOY_RUN', 'release.mjs', "'--tag', tag, '--message', message, ...runVar], { label: step.name })", "'--tag', tag, '--message', message], { label: step.name })"],
-  ["m-11: phase 2's wrangler deploy does not carry VIZ_DEPLOY_RUN", 'release.mjs', '...doMode(manifest), ...runVar], { label: step.name })', '...doMode(manifest)], { label: step.name })'],
+  ["m-11: phase 2's wrangler deploy does not carry VIZ_DEPLOY_RUN", 'release.mjs', '...doMode(manifest), ...runVar])\n', '...doMode(manifest)])\n'],
   // measured on Cloudflare, 2026-11-19, spike S9
-  ['S9: a version just created is read once, not again until it shows', 'lib/secrets.mjs', '    if (ready(info) || left <= 0) return info', '    return info'],
+  ['S9: a version just created is read once, not again until it shows', 'lib/secrets.mjs', '    if (ready(result) || left <= 0) return result', '    return result'],
   ['S9: a rollback across the key\'s creation is not refused', 'lib/secrets.mjs', '      if (carrier && !accept.has(spec.name)) {', '      if (false) {'],
   ['S9: --accept-secret-loss is ignored (the refused rollback cannot be done on purpose)', 'lib/secrets.mjs', '      if (carrier && !accept.has(spec.name)) {', '      if (carrier) {'],
   ['S9: a rollback across a rotation is not refused (Cloudflare answers 10220 after the callers were moved)', 'lib/secrets.mjs', '    if (put) {', '    if (false) {'],
   ['S9: the secret check of a rollback is never run', 'release.mjs', '    problems.push(...secretRollbackProblems({', '    problems.push(...(() => [])({'],
-  ['S9: a failed promotion restores viz-control across its own rotation', 'release.mjs', '      const back = promoted.filter((n) => !keyed.has(n))', '      const back = promoted'],
+  ['S9: a failed promotion restores viz-control across its own rotation', 'release.mjs', 'const back = promoted.filter((n) => !keyed.has(n) && !previous.absent.includes(n))', 'const back = promoted.filter((n) => !previous.absent.includes(n))'],
   ['a serving version that cannot be read is taken as not carrying the key', 'lib/secrets.mjs', '      if (!info) throw new Error(`${spec.worker}: serving version', '      if (!info) continue\n      if (!info) throw new Error(`${spec.worker}: serving version'],
   // Review of D69 (design/reviews/d69-deploy-safety.md)
   ['m-5: a refusal on the wrangler deploy path (phase 2) says nothing is promoted', 'release.mjs', "deployed: step.via === 'deploy', gate, log })", 'deployed: false, gate, log })'],
@@ -62,7 +64,7 @@ const MUTANTS = [
   ['m-7: a Cloudflare API request has no timeout', 'lib/cf.mjs', ', signal: AbortSignal.timeout(timeoutMs()) }', ' }'],
   ['M-1: the rotation refusal advises a bare record without viz-control again', 'lib/secrets.mjs', '`Nothing was moved. Fix forward; or restore the other Workers only', '`Nothing was moved. Roll back with a record that leaves ${spec.worker} out (its serving version stays, a callee newer than its callers), or fix forward. Or restore the other Workers only'],
   // D70's gate on the key (review of D70, M-2)
-  ['D70 gate: the key is created on a viz-control without its rate limits (no up-front refusal)', 'release.mjs', ', ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned)]', ', ...rotateProblems(rotate, specs)]'],
+  ['D70 gate: the key is created on a viz-control without its rate limits (no up-front refusal)', 'release.mjs', ', ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]', ', ...rotateProblems(rotate, specs), ...domains]'],
   ['D70 gate: the put itself does not check the gate', 'lib/secrets.mjs', '  if (refused.length) throw new SecretRefused(', '  if (false) throw new SecretRefused('],
   ['D70 gate: a stage passes without its bindings and without --oauth-without-rate-limits', 'lib/secrets.mjs', '    if (manifest.stage && manifest.oauthWithoutRateLimits === true && w?.oauth?.withoutRateLimits === true) continue', '    if (manifest.stage) continue'],
   ['D70 gate: production passes with the stage flag', 'lib/secrets.mjs', '    if (manifest.stage && manifest.oauthWithoutRateLimits === true && w?.oauth?.withoutRateLimits === true) continue', '    if (manifest.oauthWithoutRateLimits === true && w?.oauth?.withoutRateLimits === true) continue'],
@@ -72,6 +74,14 @@ const MUTANTS = [
   ['D70: the record does not say a stage left the rate limits out', 'release.mjs', '    oauthWithoutRateLimits: manifest.oauthWithoutRateLimits === true,', '    oauthWithoutRateLimits: false,'],
   ['m-11: every run has the same VIZ_DEPLOY_RUN', 'release.mjs', "`gh${process.env.GITHUB_RUN_ID}.${process.env.GITHUB_RUN_ATTEMPT ?? 1}-` : ''}${randomUUID()}`", "`gh${process.env.GITHUB_RUN_ID}.${process.env.GITHUB_RUN_ATTEMPT ?? 1}-` : ''}00000000-0000-4000-8000-000000000000`"],
 ]
+
+// --check: which mutants no longer apply to the source. Changes nothing, so it may run in the work tree.
+if (process.argv[2] === '--check') {
+  const stale = MUTANTS.filter(([, file, from]) => readFileSync(join(DEPLOY_DIR, file), 'utf8').split(from).length !== 2)
+  for (const [name, file] of stale) console.log(`NOT APPLIED  ${name} (pattern not found exactly once in ${file})`)
+  console.log(`${MUTANTS.length - stale.length} of ${MUTANTS.length} mutants apply`)
+  process.exit(stale.length ? 1 : 0)
+}
 
 try {
   execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: DEPLOY_DIR, stdio: 'pipe' })
@@ -95,7 +105,7 @@ const run = () => {
 }
 
 const base = run()
-if (base.failed) {
+if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
   process.exit(1)
 }
@@ -110,7 +120,7 @@ for (const [name, file, from, to] of chosen) {
     console.log(`NOT APPLIED  ${name} (pattern not found exactly once in ${file})`)
     continue
   }
-  writeFileSync(path, original.replace(from, to))
+  writeFileSync(path, original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
   let r
   try {
     r = run()

@@ -15,11 +15,10 @@
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { FileEntry, LiveFile } from '../../contracts/ledger'
-import { encodeLogBatch } from '../../engine/wasm/test/signal'
 import { clearLimitsCache } from '../src/config'
 import { Lease, type Planned, hooks, reserveBytes } from '../src/coordinator'
 import query, { engine } from '../src/index'
-import { LOG_METADATA_VALUE_BYTES, shardSignalFilter, signalOfShard } from '../src/shards'
+import { shardSignalFilter, signalOfShard } from '../src/shards'
 import { coalesceReads, openWaveSessions, readsInWaves, split } from '../src/signals'
 import { tailHooks } from '../src/tail'
 import seed1 from './fixtures/signals/seed-1.json'
@@ -716,36 +715,6 @@ describe('signals in shard tails', () => {
     tailHooks.previousRelease = () => true
     const r = await runAll(w.a, { ...fx, cases: fx.cases.filter((_, k) => k % 4 === 0) })
     expect(r.failures).toEqual([])
-  })
-})
-
-describe('long metadata values of log records (contracts/BATCH.md, "Longer metadata values")', () => {
-  it('a value as long as shards.ts says query reads is answered whole from the tail, and from the file flush makes of it', async () => {
-    const w = await world()
-    const t = w.a
-    const at = BigInt(Date.now() - 60_000) * 1_000_000n
-    const long = (i: number) => `${i} `.padEnd(LOG_METADATA_VALUE_BYTES, 'at com.example.Shop.checkout ')
-    const x = Array.from({ length: 10 }, (_, i) => (i % 2 ? long(i) : `${i}`))
-    await ledgerOf(t).loggedWatermarks() // the ledger starts before the tenant has an object in R2
-    await appendBatches(w, t, `${w.map.pool}/logs/0`, [encodeLogBatch([{ labels: { service_name: 'long' } }], x.map((v, i) => ({ entry: 0, ts: at + BigInt(i), line: `line ${i}`, metadata: [['x', v]] })))])
-    const ask = async (query: string) => {
-      const res = await api(t.key, '/loki/api/v1/query_range', [['query', query], ['start', String(at)], ['end', String(at + 100n)], ['limit', '100']])
-      const text = await res.text()
-      expect(res.status, text.slice(0, 300)).toBe(200)
-      const { data } = JSON.parse(text) as { data: { result: { stream: Record<string, string>; values: [string, string][] }[] } }
-      const rows = data.result.flatMap((s) => s.values.map(([, line]) => ({ line, x: s.stream.x }))).sort((a, b) => (a.line < b.line ? -1 : 1))
-      return { rows, tail: cost(res, 'Tail-Batches'), files: cost(res, 'Files-Read') }
-    }
-    for (const where of ['tail', 'file'] as const) {
-      const all = await ask('{service_name="long"}')
-      expect([all.tail, all.files], where).toEqual(where === 'tail' ? [1, 0] : [0, 1])
-      expect(all.rows.map((r) => r.line), where).toEqual(x.map((_, i) => `line ${i}`))
-      expect(all.rows.map((r, i) => r.x === x[i]), where).toEqual(x.map(() => true))
-      // The engine sees all of it too, not only the answer.
-      const one = await ask('{service_name="long"} | x=~"7 at com.+"')
-      expect(one.rows.map((r) => [r.line, r.x === x[7]]), where).toEqual([['line 7', true]])
-      if (where === 'tail') await flushSignals(w, t)
-    }
   })
 })
 

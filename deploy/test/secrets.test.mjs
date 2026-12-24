@@ -435,7 +435,8 @@ test('S9: a failed promotion after viz-control got a rotated key leaves viz-cont
   assert.match(log, new RegExp(`${CONTROL}: left on this release's version: its generated secret was rotated by it`))
   const s = readState()
   assert.notEqual(serving(s, CONTROL).secrets[KEY], OLD, 'viz-control keeps the rotated key')
-  assert.deepEqual(callsLike(s, 'versions deploy').filter((c) => c.argv.includes('--name')), [], 'nothing restored')
+  // The gateway served its new version when its triggers failed, so it goes back: it is the one that calls viz-control.
+  assert.deepEqual(callsLike(s, 'versions deploy').filter((c) => c.argv.includes('--name')).map((c) => c.argv[c.argv.indexOf('--name') + 1]), [GATEWAY], 'and only the gateway is restored')
 })
 
 test('a serving version that cannot be read stops the release: whether the key is set is unknown, so none is made', async () => {

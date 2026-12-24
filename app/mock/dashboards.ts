@@ -243,12 +243,18 @@ interface Actor {
   kind: 'key' | 'agent'
   name: string | null
 }
-/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them.) */
+/** Who changed each dashboard last, in the mock. (In the real stack it is the key that seeded them: the owner's, or an agent's where `kind` says so.) */
 const CHANGED: Record<string, { at: string; by: Actor; created: string }> = {
   services_overview: { at: '2026-11-24T16:12:08.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-09-02T09:30:00.000Z' },
   service_red: { at: '2026-11-18T13:20:41.000Z', by: { subject: 'key:mockAgent0000001', kind: 'agent', name: 'incident-agent' }, created: '2026-10-11T11:05:00.000Z' },
   pod_capacity: { at: '2026-11-02T08:01:00.000Z', by: { subject: 'key:mockLee000000001', kind: 'key', name: 'Lee' }, created: '2026-11-02T08:01:00.000Z' },
   checkout_path: { at: '2026-10-29T17:45:30.000Z', by: { subject: 'key:mockDana00000001', kind: 'key', name: 'Dana' }, created: '2026-10-29T17:45:30.000Z' },
+}
+
+/** The name of the agent that changed a dashboard last, null when a person did: real/seed.ts creates that dashboard with an agent's key. */
+export function agentOf(id: string): string | null {
+  const by = CHANGED[id]?.by
+  return by?.kind === 'agent' ? by.name : null
 }
 
 function view(d: SeedDashboard): Record<string, unknown> {

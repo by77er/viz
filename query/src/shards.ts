@@ -36,15 +36,6 @@ export function signalOfShard(name: string): Signal {
   return m ? (m[1] as Signal) : 'metrics'
 }
 
-/**
- * The longest structured metadata value of a log batch that a tail read decodes: what the engine
- * query is built with reads (contracts/BATCH.md, "Longer metadata values"). One longer value fails
- * every query over that shard's tail, so `edge` may write none before every query Worker that could
- * run reads them: this export is the evidence of the floor `log-metadata-values`
- * (deploy/workers.json), and test/signals.test.ts holds it against the engine.
- */
-export const LOG_METADATA_VALUE_BYTES = 65_535
-
 const SIGNAL_BYTE: Record<Signal, 1 | 2 | 3> = { metrics: 1, traces: 2, logs: 3 }
 
 /** A tail batch's signal byte (contracts/BATCH.md: offset 4), or null when it is no `VZB1` batch. */

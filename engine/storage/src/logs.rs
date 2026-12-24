@@ -4,7 +4,7 @@ use crate::json::labels_to_json;
 use crate::otel::{self, LogRow, LogStream};
 use crate::otelpq::{
     ba, col, cut_groups, day_of_ns, fba, foot, json_str, perr, props, schema, write_group, Leaf, Sink, Levels, SResult, SignalError, SignalFile, SignalTable,
-    SignalWriteOptions, LINE_CHUNK_BYTES, LINE_PAGE_CUT_BYTES, METADATA_CHUNK_BYTES, NS_PER_DAY,
+    SignalWriteOptions, LINE_CHUNK_BYTES, LINE_PAGE_CUT_BYTES, NS_PER_DAY,
 };
 use crate::tokens::{TokenFilterBuilder, TOKEN_FILTER_META};
 use parquet::file::metadata::{KeyValue, SortingColumn};
@@ -222,7 +222,7 @@ impl LogsFileWriter {
             Leaf::Bytes(g.iter().map(|r| ba(&st(r).labels)).collect(), Levels::none()),
             Leaf::BytesChunked(g.iter().map(|r| ba(r.row.line)).collect(), LINE_CHUNK_BYTES),
             Leaf::Bytes(g.iter().flat_map(|r| r.row.metadata.iter().map(|(n, _)| ba(n))).collect(), md.clone()),
-            Leaf::BytesByRow(g.iter().flat_map(|r| r.row.metadata.iter().map(|(_, v)| ba(v))).collect(), md, METADATA_CHUNK_BYTES),
+            Leaf::Bytes(g.iter().flat_map(|r| r.row.metadata.iter().map(|(_, v)| ba(v))).collect(), md),
             opt_i64(&|r| (r.observed_ts != 0).then_some(r.observed_ts)),
             opt_i32(&|r| (r.severity_number != 0).then_some(r.severity_number as i32)),
             {

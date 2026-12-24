@@ -26,10 +26,9 @@ const te = new TextEncoder()
 const dayOfNs = (ns: bigint): string => new Date(Number(ns / 1_000_000n)).toISOString().slice(0, 10)
 const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 
-/** Accept spans and records up to four days old (the soak writes four UTC days), as `INGEST` does for samples, and metadata values as long as the format holds. */
+/** Accept spans and records up to four days old (the soak writes four UTC days), as `INGEST` does for samples. */
 export const SIGNAL_INGEST = {
   INGEST_SIGNALS: 'traces,logs',
-  INGEST_LOG_VALUE_BYTES: '65535',
   INGEST_LIMITS: JSON.stringify({ acceptBackMs: 4 * DAY_MS + 3_600_000, spanAcceptBackMs: 4 * DAY_MS + 3_600_000, logAcceptBackMs: 4 * DAY_MS + 3_600_000 }),
 }
 

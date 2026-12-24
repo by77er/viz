@@ -49,7 +49,7 @@ function client(over: Record<string, unknown>) {
     refresh: (clientId: string, token: string, extra: Record<string, string> = {}) => send('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, refresh_token: token, ...extra }),
     revoke: (clientId: string, token: string) => send('/oauth/revoke', { client_id: clientId, token }),
     introspect: (token: string, resource = RESOURCE) => introspectFor(e as never, 'viz-mcp', token, resource),
-    health: async () => (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).text(),
+    health: async () => ((await (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).json()) as { says: string[] }).says.join('\n'),
   }
 }
 

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { getSchema } from '../../dashboard/src/index.ts'
-import { createWorker, health } from '../src/index'
+import { createWorker } from '../src/index'
 import { BASE, type Harness, type Key, NOW, controlCall, createDashboard, example, harness, makeKey, mcp, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { monitorView } from './fake/services'
 import { dataRegions } from '../src/untrusted'
@@ -397,11 +397,12 @@ describe('/healthz', () => {
   it('200 with the key store, the three services and control\'s OAuthIntrospection entrypoint bound, 503 naming what is missing, no credential needed', async () => {
     const fetcher = { fetch: async () => new Response('x') }
     const all = { CONFIG: {} as KVNamespace, QUERY: fetcher, CONTROL: fetcher, RULER: fetcher, OAUTH: {} as never }
-    const res = await createWorker().fetch!(new Request(`${BASE}/healthz`) as never, all as never, {} as never)
-    expect([res.status, await res.text()]).toEqual([200, 'ok\n'])
-    const without = health(new Request(`${BASE}/healthz`), { ...all, RULER: undefined, QUERY: undefined })
-    expect([without.status, await without.text()]).toEqual([503, 'missing binding: QUERY, RULER\n'])
-    expect(await health(new Request(`${BASE}/healthz`), { ...all, OAUTH: undefined }).text()).toBe('missing binding: OAUTH\n')
-    expect(health(new Request(`${BASE}/healthz`, { method: 'POST' }), all).status).toBe(405)
+    const ask = (over: object = {}, method = 'GET') => createWorker().fetch!(new Request(`${BASE}/healthz`, { method }) as never, { ...all, ...over } as never, {} as never)
+    const res = await ask({ VIZ_RELEASE: 'r1' })
+    expect([res.status, await res.json()]).toEqual([200, { v: 1, ok: true, release: 'r1', bindings: ['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'], missing: [], absent: [] }])
+    const without = await ask({ RULER: undefined, QUERY: undefined })
+    expect([without.status, ((await without.json()) as { missing: string[] }).missing]).toEqual([503, ['QUERY', 'RULER']])
+    expect(((await (await ask({ OAUTH: undefined })).json()) as { missing: string[] }).missing).toEqual(['OAUTH'])
+    expect((await ask({}, 'POST')).status).toBe(405)
   })
 })

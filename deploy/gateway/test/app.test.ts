@@ -305,11 +305,11 @@ describe('the app on an alias host (D75 with D74): served on the canonical host 
     expect([res.status, res.headers.get('x-viz-route')]).toEqual([200, 'app'])
   })
 
-  it('aliases configured but unreadable: a document on a host that may be an alias is 503, never the page; on viz it is served', async () => {
+  it('aliases configured but unreadable: a document on a host that may be an alias is 500, never the page; on viz it is served', async () => {
     const bad = { ...(env as unknown as Env), VIZ_HOST_ALIASES: 'not json' }
     for (const path of DOCUMENTS) {
       const res = await handle(new Request(`${ALIAS}${path}`), bad)
-      expect(res.status, path).toBe(503)
+      expect(res.status, path).toBe(500)
       expect(await res.text(), path).not.toContain('<!doctype')
       expect((await handle(new Request(`${BASE}${path}`), bad)).status, path).toBe(200)
     }

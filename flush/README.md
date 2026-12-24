@@ -10,7 +10,7 @@ that the tenant's ledger lists (`design/DESIGN.md` §4.3). It keeps no state.
 | `src/index.ts` | The Worker: `Flush` entrypoint (RPC `flushTenant(tenant, shardName)`; `POST /flush`; `queue`), one engine per isolate |
 | `src/consumer.ts` | `consumeFlushBatch`: the flush queue's consumer; `consumeDeadLetters`, `listDeadLetters` |
 | `src/sweep.ts` | `sweepPending`: re-enqueue streams whose segments are still pending, found through KV markers, at most `maxShards` per sweep; `shardsFromPoolMaps` (with the derived pools of the signals `INGEST_SIGNALS` enables), `rotation` |
-| `src/formats.ts` | `FORMATS` and `READS`: the formats flush writes and reads, by version (contracts/COMPATIBILITY.md §3.1); `LOG_METADATA_VALUE_BYTES`: the longest metadata value of a log record that its engine reads, on whose evidence a release may let edge write such values (D116, `deploy/README.md`) |
+| `src/formats.ts` | `FORMATS` and `READS`: the formats flush writes and reads, by version (contracts/COMPATIBILITY.md §3.1) |
 | `test/flush.test.ts` | 21 tests in workerd against the real `Shard` and `Ledger` objects and a simulated R2, one of them the protocol model's F12 |
 | `test/consumer.test.ts` | 18 tests of the consumer, the dead-letter path, the sweep, and the review's R-11(b) and R-12 |
 | `test/golden.test.ts`, `test/golden/` | 5 tests: golden files of every format written, and the readers' refusals |

@@ -4,12 +4,9 @@
 // the sink's path token and the webhook secret live only in files of the --state directory
 // (mode 0600), and in the Workers' secrets.
 //
-//   node deploy/trial/trial2.mjs sink-up   --stage S --state DIR --expires ISO   receiver Worker viz-S-sink
+//   node deploy/trial/trial2.mjs sink-up   --stage S --state DIR --expires ISO   receiver Worker viz-S-sink + KV viz-S-sink
 //   node deploy/trial/trial2.mjs run       --stage S --state DIR [--runs 20]      needs DIR/admin.key (bootstrap.mjs --key-file)
-//   node deploy/trial/trial2.mjs sink-down --stage S                              delete the receiver Worker and its Durable Objects
-//
-// `sink-up` writes the receiver's address (sink.url) and its two secrets (sink.token,
-// webhook.secret) to DIR; the end-to-end suites read them there (e2e/run.mjs --sink DIR).
+//   node deploy/trial/trial2.mjs sink-down --stage S                              delete the receiver Worker and its KV
 //
 // `run`: keys through control; the default destination (control's notification settings) set
 // to the sink, signed; the tenant's routing naming viz:default; data by Remote Write; a
@@ -44,6 +41,8 @@ export async function sinkUp({ stage, state, expires }) {
   if (!Number.isFinite(Date.parse(expires))) throw new Error('--expires must be an ISO time')
   mkdirSync(state, { recursive: true, mode: 0o700 })
   const name = sinkName(stage)
+  let ns = (await cfList('/storage/kv/namespaces')).find((n) => n.title === name)
+  if (!ns) ns = (await cf('POST', '/storage/kv/namespaces', { title: name })).result
   const dir = join(GENERATED_DIR, targetName(stage))
   mkdirSync(dir, { recursive: true })
   const config = join(dir, 'sink.jsonc')
@@ -53,8 +52,7 @@ export async function sinkUp({ stage, state, expires }) {
     compatibility_date: '2026-10-01',
     workers_dev: true,
     preview_urls: false,
-    durable_objects: { bindings: [{ name: 'RECEIVED', class_name: 'Received' }] },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['Received'] }],
+    kv_namespaces: [{ binding: 'RECEIVED', id: ns.id }],
     vars: { EXPIRES_AT: expires },
   }, null, 2))
   await wrangler(['deploy', '--config', config], { label: name })
@@ -64,9 +62,8 @@ export async function sinkUp({ stage, state, expires }) {
     await wrangler(['secret', 'put', secret, '--name', name], { input: readSecretFile(path), label: `${name} secret`, quiet: true })
   }
   const url = `https://${name}.${await workersSubdomain()}.workers.dev`
-  writeSecretFile(join(state, 'sink.url'), url)
-  log(`sink: ${name} deployed; its address and secrets are in ${state}`)
-  return { name, url }
+  log(`sink: ${name} deployed at ${url} (KV ${name}); secrets set from ${state}`)
+  return { name, url, kv: name }
 }
 
 export async function sinkDown({ stage }) {
@@ -74,7 +71,6 @@ export async function sinkDown({ stage }) {
   const name = sinkName(stage)
   const done = []
   if (await deleteScript(name)) done.push(`Worker ${name}`)
-  // A receiver deployed before its records moved to Durable Objects kept them in KV.
   for (const ns of await cfList('/storage/kv/namespaces')) {
     if (ns.title !== name) continue
     await cf('DELETE', `/storage/kv/namespaces/${ns.id}`)
@@ -202,7 +198,7 @@ export async function run({ stage, state, runs = 20 }) {
   waving = false
   await wave
 
-  // What the sink received: read until two reads agree, so that a late request is not missed.
+  // What the sink received (KV list is eventually consistent: read until two reads agree).
   let received = []
   for (let i = 0, last = -1; i < 12; i++) {
     const r = await req(sinkUrl, token, 'GET', '/received')

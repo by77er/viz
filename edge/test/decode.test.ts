@@ -8,13 +8,13 @@
  * the bodies are written by hand (test/wire.ts).
  */
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_LIMITS, type Limits, METADATA_VALUE_BYTES } from '../src/limits'
+import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { LogCollector, LogReject, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from '../src/logs'
 import { BUILT, DECODE } from '../src/meter'
 import { SpanCollector, SpanReject, decodeTracesJson, decodeTracesProto } from '../src/spans'
 import { DEFAULT_MAP, makeKey, newTenant, snappyCompress } from './helpers'
 import { decodeLogBatch, decodeSpanBatch, partialProto, postSignal, storedLogs, storedSpans } from './otelhelpers'
-import { NS, SVC, broken, cat, emptyObjects, fixed64, json, jsonTokens, kvArray, kvs, ld, lokiReq, nested, nestedJson, record, rep, request, span, status, str } from './wire'
+import { NS, SVC, cat, emptyObjects, fixed64, json, jsonTokens, kvArray, kvs, ld, lokiReq, record, rep, request, span, status, str } from './wire'
 
 const N = DECODE.maxValues
 
@@ -157,65 +157,14 @@ describe('decode limits: an item with more than 65,536 values', () => {
   })
 
   it('still reads the rest of an item it has stopped building: a malformed body is 400', () => {
-    // A length past the end in an attribute it no longer builds.
+    let deep = ld(0x12, new Uint8Array(0))
+    for (let i = 0; i < 18; i++) deep = ld(0x12, ld(0x32, ld(0x0a, cat(str(0x0a, 'x'), deep))))
+    const tooDeep = cat(str(0x0a, 'k'), deep)
+    expect(status(() => run('traces', false, request(SVC, ld(0x12, span(0, cat(rep([0x4a, 0], N + 10), ld(0x4a, tooDeep)))))))).toBe(400)
+    expect(status(() => run('logs', false, request(SVC, record(cat(rep([0x32, 0], N + 10), ld(0x32, tooDeep))))))).toBe(400)
     expect(status(() => run('traces', false, request(SVC, ld(0x12, span(0, cat(rep([0x4a, 0], N + 10), Uint8Array.of(0x4a, 5, 0x0a)))))))).toBe(400)
-    expect(status(() => run('logs', false, request(SVC, record(cat(rep([0x32, 0], N + 10), ld(0x32, Uint8Array.of(0x0a, 5)))))))).toBe(400)
     // JSON keeps checking every value's type.
     expect(status(() => run('traces', true, json(`{"resourceSpans":[{"resource":{"attributes":[${emptyObjects(N + 10)},{"key":5}]}}]}`)))).toBe(400)
-  })
-
-  it('a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored', () => {
-    const kv = (depth: number, map: boolean) => cat(str(0x0a, 'k'), ld(0x12, nested(depth, map)))
-    const attr = (depth: number, map: boolean) => `{"key":"k","value":${nestedJson(depth, map)}}`
-    const spans = (resource: string, own: string[]) => json(`{"resourceSpans":[{"resource":{"attributes":[${resource}]},"scopeSpans":[{"spans":[${own.map((a, i) => `{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"010203040506070${i}","startTimeUnixNano":"${NS}","attributes":[${a}]}`)}]}]}]}`)
-    const records = (resource: string, own: string[]) => json(`{"resourceLogs":[{"resource":{"attributes":[${resource}]},"scopeLogs":[{"logRecords":[${own.map((x) => `{"timeUnixNano":"${NS}"${x}}`)}]}]}]}`)
-    for (const map of [false, true]) {
-      /** Two items, the first with the value in it: as a span's or record's attribute, an event's, a body, the resource's and the scope's. */
-      const shapes = (depth: number): [name: string, signal: Signal, json: boolean, body: Uint8Array, reason: string, stored: number][] => [
-        ['span attribute', 'traces', false, request(SVC, cat(ld(0x12, span(0, ld(0x4a, kv(depth, map)))), ld(0x12, span(1)))), SpanReject.values, 1],
-        ['event attribute', 'traces', false, request(SVC, cat(ld(0x12, span(0, ld(0x5a, ld(0x1a, kv(depth, map))))), ld(0x12, span(1)))), SpanReject.values, 1],
-        ['resource of spans', 'traces', false, request(ld(0x0a, kv(depth, map)), cat(ld(0x12, span(0)), ld(0x12, span(1)))), SpanReject.entryValues, 0],
-        ['span attribute, JSON', 'traces', true, spans('', [attr(depth, map), '']), SpanReject.values, 1],
-        ['resource of spans, JSON', 'traces', true, spans(attr(depth, map), ['', '']), SpanReject.entryValues, 0],
-        ['record attribute', 'logs', false, request(SVC, cat(record(ld(0x32, kv(depth, map))), record())), LogReject.values, 1],
-        ['record body', 'logs', false, request(SVC, cat(record(ld(0x2a, nested(depth, map))), record())), LogReject.values, 1],
-        ['scope of records', 'logs', false, request(SVC, cat(ld(0x0a, ld(0x1a, kv(depth, map))), record(), record())), LogReject.resourceValues, 0],
-        ['record attribute, JSON', 'logs', true, records('', [`,"attributes":[${attr(depth, map)}]`, '']), LogReject.values, 1],
-        ['record body, JSON', 'logs', true, records('', [`,"body":${nestedJson(depth, map)}`, '']), LogReject.values, 1],
-        ['resource of records, JSON', 'logs', true, records(attr(depth, map), ['', '']), LogReject.resourceValues, 0],
-      ]
-      for (const [name, signal, isJson, body] of shapes(16)) expect(run(signal, isJson, body), `${name}, 16 deep`).toMatchObject({ rows: 2, rejected: 0 })
-      // Any depth: what lies deeper is not followed.
-      for (const depth of [17, 2000]) {
-        for (const [name, signal, isJson, body, reason, stored] of shapes(depth)) expect(run(signal, isJson, body), `${name}, ${depth} deep`).toMatchObject({ rows: stored, reasons: `${2 - stored} ${reason}` })
-      }
-    }
-  })
-
-  it('bytes that are not UTF-8 are stored as U+FFFD, and cost nothing else', () => {
-    const attr = cat(ld(0x0a, broken('k~')), ld(0x12, ld(0x0a, broken('v~'))))
-    const spans = [
-      request(SVC, cat(ld(0x12, span(0, cat(ld(0x2a, broken('n~')), ld(0x4a, attr)))), ld(0x12, span(1)))),
-      broken(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"0102030405060708","startTimeUnixNano":"${NS}","name":"n~","attributes":[{"key":"k~","value":{"stringValue":"v~"}}]},{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"0102030405060709","startTimeUnixNano":"${NS}"}]}]}]}`),
-    ]
-    for (const [i, body] of spans.entries()) {
-      const c = collect('traces', i === 1, body)
-      expect(c).toMatchObject({ nRows: 2, rejectedTotal: 0 })
-      const [s] = storedOf(c).flatMap(decodeSpanBatch)
-      expect([s!.name, s!.attrs.filter(([k]) => !k.startsWith('viz.'))]).toEqual(['n\uFFFD', [['k\uFFFD', 's', 'v\uFFFD']]])
-    }
-    const logs: [Signal, boolean, Uint8Array][] = [
-      ['logs', false, request(SVC, cat(record(cat(ld(0x2a, ld(0x0a, broken('l~'))), ld(0x32, attr))), record()))],
-      ['logs', true, broken(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"${NS}","body":{"stringValue":"l~"},"attributes":[{"key":"k~","value":{"stringValue":"v~"}}]},{"timeUnixNano":"${NS}"}]}]}]}`)],
-      ['loki', false, lokiReq('{job="a"}', [cat(ld(0x12, broken('l~')), ld(0x1a, cat(ld(0x0a, broken('k~')), ld(0x12, broken('v~'))))), str(0x12, 'ok')])],
-      ['loki', true, broken(`{"streams":[{"stream":{"job":"a"},"values":[["${NS}","l~",{"k~":"v~"}],["${NS}","ok"]]}]}`)],
-    ]
-    for (const [signal, isJson, body] of logs) {
-      const c = collect(signal, isJson, body)
-      expect(c).toMatchObject({ nRows: 2, rejectedTotal: 0 })
-      const [x] = storedOf(c).flatMap(decodeLogBatch)
-      expect([x!.line, x!.metadata], `${signal} ${isJson}`).toEqual(['l\uFFFD', [['k_', 'v\uFFFD']]])
-    }
   })
 
   it('refuses through the Worker with each endpoint\'s status, and stores the rest', async () => {
@@ -272,16 +221,6 @@ describe('decode limits: a request', () => {
     const body = request(SVC, cat(...Array.from({ length: 100 }, () => record(ld(0x2a, str(0x0a, 'x'.repeat(1000)))))))
     expect(run('logs', false, body, { ...DEFAULT_LIMITS, maxDecodedBytes: 200_000 }).rows).toBe(100)
     expect(status(() => run('logs', false, body, { ...DEFAULT_LIMITS, maxDecodedBytes: 50_000 }))).toBe(413)
-  })
-
-  it('logs: a record is refused when its metadata passes 64 KiB, before the rest of it is written', () => {
-    const c = new LogCollector(DEFAULT_LIMITS, Date.now(), METADATA_VALUE_BYTES.max)
-    const long = 'x'.repeat(60_000)
-    decodeLokiJson(json(JSON.stringify({ streams: [{ stream: { job: 'a' }, values: [[String(NS), 'big', Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, long]))], [String(NS), 'ok']] }] })), c)
-    expect([c.nRows, c.rejectionSummary()]).toEqual([1, `1 ${LogReject.mdTooLarge}`])
-    // The buffer all rows are written to: two of those values, not the 3.8 MB of them all.
-    const written = (c as unknown as { heap: { b: Uint8Array } }).heap.b.length
-    expect(written).toBeLessThan(1 << 20)
   })
 
   it('JSON bodies: more than maxJsonTokens structural characters is 413 before parsing, as many is accepted', async () => {

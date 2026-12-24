@@ -1,6 +1,6 @@
 import { type Batch, fnv1a64 } from './batch'
 import { badRequest, tooLarge } from './errors'
-import { type Limits, METADATA_VALUE_BYTES } from './limits'
+import type { Limits } from './limits'
 import {
   type AnyV,
   Buf,
@@ -46,16 +46,11 @@ export const LOG = {
   maxSeverityText: 1024,
   maxLabels: 32,
   maxNameBytes: 1024,
-  /** A stream label's value; a metadata value's own limit is `metadataValueBytes` (src/limits.ts). */
   maxValueBytes: 8192,
   maxMetadata: 128,
   maxMetadataBytes: 65_536,
   rowFixedBytes: 61,
 } as const
-
-function metadataValueReason(max: number): string {
-  return `structured metadata value over ${max.toLocaleString('en-US')} bytes or with a NUL byte`
-}
 
 export const LogReject = {
   noTime: 'log record without a timestamp',
@@ -71,16 +66,16 @@ export const LogReject = {
   labelValue: 'stream label value over 8,192 bytes or with a NUL byte',
   labelDup: 'stream label name repeated',
   noLabels: 'stream without labels',
-  noValues: 'stream without values',
   tooManyLabels: 'stream with more than 32 labels',
   labelSyntax: 'stream labels do not parse as {name="value", ...}',
-  mdName: 'structured metadata name empty or over 1,024 bytes',
-  mdValue: metadataValueReason(METADATA_VALUE_BYTES.min),
+  mdName: 'structured metadata name breaks [A-Za-z_][A-Za-z0-9_]* or is over 1,024 bytes',
+  mdValue: 'structured metadata value over 8,192 bytes or with a NUL byte',
+  mdDup: 'structured metadata name repeated',
   mdTooMany: 'more than 128 structured metadata entries',
   mdTooLarge: 'structured metadata over 64 KiB',
   emptyKey: 'attribute with an empty key',
-  values: 'log record with more than 65,536 values in its body, attributes and metadata (entries and array elements, as received), or with one nested more than 16 deep',
-  resourceValues: 'resource or scope with more than 65,536 attribute values (entries and array elements, as received), or with one nested more than 16 deep',
+  values: 'log record with more than 65,536 values in its body, attributes and metadata (entries and array elements, as received)',
+  resourceValues: 'resource or scope with more than 65,536 attribute values (entries and array elements, as received)',
   labelPairs: 'stream with more than 65,536 labels as received',
 } as const
 
@@ -134,8 +129,6 @@ export interface LogIn {
   severityText: string
   line: string
   metadata: [string, string][]
-  /** What an OTLP record has beside its attributes: stored as metadata while the row has room for it, never a reason to refuse it. */
-  extra: readonly (readonly [string, string])[]
   /** Over the decode limit (src/meter.ts): not all of it was built, and it is refused. */
   over: boolean
 }
@@ -144,63 +137,18 @@ const ZERO16 = new Uint8Array(16)
 const ZERO8 = new Uint8Array(8)
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)
 
-/** A value that cannot be stored: with a NUL byte, or longer than `max` bytes. */
-const badValue = (v: string, max: number): boolean => v.includes('\u0000') || (v.length * 3 > max && utf8(v).length > max)
-
-/** A stream's labels, canonical: empty values dropped, sorted by UTF-8 bytes; or the reason they are refused. A label names a stream, so nothing about it is mended. */
-function labelPairs(raw: readonly [string, string][]): [string, string][] | string {
+/** Canonical name-value pairs: empty values dropped, names checked, sorted by UTF-8 bytes. */
+function pairs(raw: readonly [string, string][], nameReason: string, valueReason: string, dupReason: string): [string, string][] | string {
   const out: [string, string][] = []
   for (const [n, v] of raw) {
     if (v === '') continue
-    if (!NAME.test(n) || n.length > LOG.maxNameBytes) return LogReject.labelName
-    if (badValue(v, LOG.maxValueBytes)) return LogReject.labelValue
+    if (!NAME.test(n) || n.length > LOG.maxNameBytes) return nameReason
+    if (v.includes('\u0000') || (v.length * 3 > LOG.maxValueBytes && utf8(v).length > LOG.maxValueBytes)) return valueReason
     out.push([n, v])
   }
   out.sort((a, b) => cmpUtf8(a[0], b[0]))
-  for (let i = 1; i < out.length; i++) if (out[i - 1]![0] === out[i]![0]) return LogReject.labelDup
+  for (let i = 1; i < out.length; i++) if (out[i - 1]![0] === out[i]![0]) return dupReason
   return out
-}
-
-/**
- * A row's structured metadata, canonical: empty values dropped, names made legal (`labelName`), values that meet under one
- * name joined with `;`, sorted by UTF-8 bytes; or the reason the row is refused. An OTLP record's arrives mapped by `level`,
- * and passes through unchanged; a Loki push's arrives as it was sent.
- */
-function metadataPairs(raw: readonly [string, string][], maxValueBytes: number, valueReason: string): [string, string][] | string {
-  const out: [string, string][] = []
-  for (const [name, v] of raw) {
-    if (v === '') continue
-    const n = NAME.test(name) ? name : labelName(name)
-    if (n === '' || n.length > LOG.maxNameBytes) return LogReject.mdName
-    out.push([n, v])
-  }
-  out.sort((a, b) => cmpUtf8(a[0], b[0]))
-  let names = 0
-  for (const p of out) {
-    if (names > 0 && out[names - 1]![0] === p[0]) out[names - 1]![1] += `;${p[1]}`
-    else out[names++] = p
-  }
-  out.length = names
-  for (const [, v] of out) if (badValue(v, maxValueBytes)) return valueReason
-  return out
-}
-
-/** Add `extra` to a row's canonical metadata, in its order, each entry only if no attribute has its name and the row keeps within its limits with it. */
-function addExtra(md: [string, string][], extra: LogIn['extra'], maxValueBytes: number): void {
-  const size = (list: LogIn['extra'], of: (s: string) => number): number => list.reduce((sum, [n, v]) => sum + of(n) + of(v), 0)
-  const bytes = (s: string): number => utf8(s).length
-  // Three bytes for each UTF-16 unit is the most a string can take: nearly every row has room by that count, which reads no text.
-  const fits = size(md, (s) => 3 * s.length) + size(extra, (s) => 3 * s.length) <= LOG.maxMetadataBytes
-  let room = fits ? 0 : LOG.maxMetadataBytes - size(md, bytes)
-  for (const e of extra) {
-    if (md.length >= LOG.maxMetadata) return
-    const need = fits ? 0 : size([e], bytes)
-    if (need > room || badValue(e[1], maxValueBytes)) continue
-    const at = md.findIndex(([n]) => cmpUtf8(n, e[0]) >= 0)
-    if (at >= 0 && md[at]![0] === e[0]) continue
-    md.splice(at < 0 ? md.length : at, 0, [e[0], e[1]])
-    room -= need
-  }
 }
 
 /** Accumulates the validated log records of one request, grouped by stream. */
@@ -229,11 +177,8 @@ export class LogCollector {
   readonly rejected = new Map<string, number>()
   private readonly minMs: number
   private readonly maxMs: number
-  private readonly mdValueReason: string
 
-  /** `maxMetadataValueBytes`: the longest metadata value to take, `metadataValueBytes` of the deployment (src/limits.ts). */
-  constructor(readonly limits: Limits, now: number, private readonly maxMetadataValueBytes: number = METADATA_VALUE_BYTES.min) {
-    this.mdValueReason = metadataValueReason(maxMetadataValueBytes)
+  constructor(readonly limits: Limits, now: number) {
     // Rows past the decoded-size limit are refused (413), so the heap need not double past it and one more row.
     this.heap = new Buf(1 << 16, limits.maxDecodedBytes + LOG.maxLine + LOG.maxMetadataBytes + 4096)
     this.minMs = Math.max(now - limits.logAcceptBackMs, 0)
@@ -269,11 +214,10 @@ export class LogCollector {
 
   /**
    * The stream for a label set: its index, or the reason its records are refused. `route` is
-   * the routing key; by default it is built from the `job` and `instance` labels, or is the stream
-   * itself when it has neither: one key for all of those would put them all on one shard.
+   * the routing key; by default it is built from the `job` and `instance` labels.
    */
   stream(raw: readonly [string, string][], route?: string): number | string {
-    const labels = labelPairs(raw)
+    const labels = pairs(raw, LogReject.labelName, LogReject.labelValue, LogReject.labelDup)
     if (typeof labels === 'string') return labels
     if (labels.length === 0) return LogReject.noLabels
     if (labels.length > LOG.maxLabels) return LogReject.tooManyLabels
@@ -304,7 +248,7 @@ export class LogCollector {
     for (let i = 0; i < bytes.length; i += 4096) key += String.fromCharCode(...bytes.subarray(i, i + 4096))
     const hit = this.streamByKey.get(key)
     if (hit !== undefined) return hit
-    const r = route ?? (job === '' && instance === '' ? `stream=${id}` : `job=${job}\u0000instance=${instance}`)
+    const r = route ?? `job=${job}\u0000instance=${instance}`
     this.charge(bytes.length + key.length + r.length)
     const idx = this.streamBytes.length
     this.streamBytes.push(bytes)
@@ -351,18 +295,14 @@ export class LogCollector {
     if (x.severityText.length > LOG.maxSeverityText) return undo(LogReject.severityText)
     const stLen = h.str(x.severityText)
     if (stLen > LOG.maxSeverityText) return undo(LogReject.severityText)
-    const md = metadataPairs(x.metadata, this.maxMetadataValueBytes, this.mdValueReason)
+    const md = pairs(x.metadata, LogReject.mdName, LogReject.mdValue, LogReject.mdDup)
     if (typeof md === 'string') return undo(md)
     if (md.length > LOG.maxMetadata) return undo(LogReject.mdTooMany)
-    if (x.extra.length > 0) addExtra(md, x.extra, this.maxMetadataValueBytes)
     const m0 = h.n
     h.u16(md.length)
     let total = 0
-    for (const [n, v] of md) {
-      total += h.strU16(n) + h.strU16(v)
-      // Refused at the limit, not after the last entry: 128 long values are 8 MB.
-      if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)
-    }
+    for (const [n, v] of md) total += h.strU16(n) + h.strU16(v)
+    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)
     if (this.nRows >= this.limits.maxLogRecords) throw tooLarge(`more than ${this.limits.maxLogRecords} log records in one request`)
     const size = h.n - at
     this.charge(size)
@@ -535,8 +475,6 @@ interface OtlpRecord {
   flags: number
   traceId: Uint8Array
   spanId: Uint8Array
-  eventName: string
-  droppedAttrs: number
   /** Over the decode limit: refused, with what was built of it. */
   over: boolean
 }
@@ -547,51 +485,20 @@ const NO_BODY: AnyV = { k: 'n' }
 /** Never written to: records are given new arrays for the times they carry. */
 const ZERO2: [number, number] = [0, 0]
 
-const newRecord = (): OtlpRecord => ({ time: ZERO2, observed: ZERO2, severity: 0, severityText: '', body: NO_BODY, attrs: [], flags: 0, traceId: EMPTY, spanId: EMPTY, eventName: '', droppedAttrs: 0, over: false })
+const newRecord = (): OtlpRecord => ({ time: ZERO2, observed: ZERO2, severity: 0, severityText: '', body: NO_BODY, attrs: [], flags: 0, traceId: EMPTY, spanId: EMPTY, over: false })
 
 /** Reuse one record object for every record of a request: nothing keeps it after `addOtlp`. */
 function clearRecord(x: OtlpRecord): void {
   x.time = x.observed = ZERO2
-  x.severity = x.flags = x.droppedAttrs = 0
-  x.severityText = x.eventName = ''
+  x.severity = x.flags = 0
+  x.severityText = ''
   x.body = NO_BODY
   x.attrs.length = 0
   x.traceId = x.spanId = EMPTY
   x.over = false
 }
 
-/** An instrumentation scope as its records need it. */
-interface Scope {
-  /** Its attributes as metadata, or the reason its records are refused. */
-  meta: Map<string, string> | string
-  name: string
-  version: string
-  droppedAttrs: number
-}
-
-/** What a record has beside its attributes, as metadata, in the order its row takes them (contracts/LOGS.md §1). */
-function beside(scope: Scope, eventName: string, droppedAttrs: number): [string, string][] {
-  const count = (n: number): string => (n === 0 ? '' : String(n))
-  const all: [string, string][] = [
-    ['scope_name', scope.name],
-    ['scope_version', scope.version],
-    ['event_name', eventName],
-    ['dropped_attributes_count', count(droppedAttrs)],
-    ['scope_dropped_attributes_count', count(scope.droppedAttrs)],
-  ]
-  return all.filter(([, v]) => v !== '')
-}
-
-/** What the records of one resource and scope have in common: the metadata levels under a record's own, and what stands beside the attributes. */
-interface Common {
-  levels: Map<string, string>[]
-  scope: Scope
-  /** `beside` for a record with neither an event name nor dropped attributes: nearly every one. */
-  extra: [string, string][]
-}
-const common = (res: Res, scope: Scope): Common => ({ levels: [res.meta as Map<string, string>, scope.meta as Map<string, string>], scope, extra: beside(scope, '', 0) })
-
-function addOtlp(c: LogCollector, stream: number, base: Common, rec: OtlpRecord): void {
+function addOtlp(c: LogCollector, stream: number, base: Map<string, string>[], rec: OtlpRecord): void {
   const own = level(rec.attrs)
   if (typeof own === 'string') return c.reject(own)
   const hasTime = rec.time[0] !== 0 || rec.time[1] !== 0
@@ -609,8 +516,7 @@ function addOtlp(c: LogCollector, stream: number, base: Common, rec: OtlpRecord)
     severityText: rec.severityText,
     // A record over the decode limit is refused before its line or metadata are looked at.
     line: rec.over || rec.body.k === 'n' ? '' : plainText(rec.body),
-    metadata: rec.over ? [] : mergeLevels(...base.levels, own),
-    extra: rec.eventName === '' && rec.droppedAttrs === 0 ? base.extra : beside(base.scope, rec.eventName, rec.droppedAttrs),
+    metadata: rec.over ? [] : mergeLevels(...base, own),
     over: rec.over,
   })
 }
@@ -626,8 +532,8 @@ function otlpResource(c: LogCollector, attrs: KV[]): Res {
 }
 
 /** Why the records of this resource and scope are refused, or null. */
-function refusal(res: Res, scope: Scope): string | null {
-  return typeof res.stream === 'string' ? res.stream : typeof res.meta === 'string' ? res.meta : typeof scope.meta === 'string' ? scope.meta : null
+function refusal(res: Res, scope: Map<string, string> | string): string | null {
+  return typeof res.stream === 'string' ? res.stream : typeof res.meta === 'string' ? res.meta : typeof scope === 'string' ? scope : null
 }
 
 // ───────────────────────────── OTLP protobuf ─────────────────────────────
@@ -635,8 +541,6 @@ function refusal(res: Res, scope: Scope): string | null {
 //   ExportLogsServiceRequest { repeated ResourceLogs resource_logs = 1; }
 //   ResourceLogs { Resource resource = 1; repeated ScopeLogs scope_logs = 2; }
 //   ScopeLogs    { InstrumentationScope scope = 1; repeated LogRecord log_records = 2; }
-//   InstrumentationScope { string name = 1; string version = 2; repeated KeyValue attributes = 3;
-//                          uint32 dropped_attributes_count = 4; }
 //   LogRecord    { fixed64 time_unix_nano = 1; SeverityNumber severity_number = 2;
 //                  string severity_text = 3; AnyValue body = 5; repeated KeyValue attributes = 6;
 //                  uint32 dropped_attributes_count = 7; fixed32 flags = 8; bytes trace_id = 9;
@@ -693,9 +597,6 @@ function resourceLogs(r: PbReader, c: LogCollector, x: OtlpRecord): void {
     const sstart = r.pos
     const sm = c.scopeMeter.reset()
     const sattrs: KV[] = []
-    let name = ''
-    let version = ''
-    let droppedAttrs = 0
     let records = 0
     while (r.pos < send) {
       const t = r.uint32()
@@ -703,13 +604,10 @@ function resourceLogs(r: PbReader, c: LogCollector, x: OtlpRecord): void {
         const scend = r.len()
         while (r.pos < scend) {
           const st = r.uint32()
-          if (st === 0x0a) name = pbString(r)
-          else if (st === 0x12) version = pbString(r)
-          else if (st === 0x1a) {
+          if (st === 0x1a) {
             const kv = pbKeyValue(r, sm)
             if (kv) sattrs.push(kv)
-          } else if (st === 0x20) droppedAttrs = r.uint32()
-          else r.skip(st & 7)
+          } else r.skip(st & 7)
         }
         r.done(scend)
       } else if (t === 0x12) {
@@ -720,13 +618,13 @@ function resourceLogs(r: PbReader, c: LogCollector, x: OtlpRecord): void {
     r.done(send)
     if (records === 0) continue
     res ??= otlpResource(c, attrs)
-    const scope: Scope = { meta: sm.over ? LogReject.resourceValues : level(sattrs), name, version, droppedAttrs }
+    const scope = sm.over ? LogReject.resourceValues : level(sattrs)
     const why = refusal(res, scope)
     if (why !== null) {
       c.reject(why, records)
       continue
     }
-    const base = common(res, scope)
+    const base = [res.meta as Map<string, string>, scope as Map<string, string>]
     r.pos = sstart
     while (r.pos < send) {
       const t = r.uint32()
@@ -765,9 +663,6 @@ function pbRecord(r: PbReader, m: Meter, x: OtlpRecord): void {
         if (kv) x.attrs.push(kv)
         break
       }
-      case 0x38:
-        x.droppedAttrs = r.uint32()
-        break
       case 0x45:
         x.flags = pbFixed32(r)
         break
@@ -780,9 +675,6 @@ function pbRecord(r: PbReader, m: Meter, x: OtlpRecord): void {
       case 0x59:
         r.fixed64()
         x.observed = [r.lo, r.hi]
-        break
-      case 0x62:
-        x.eventName = pbString(r)
         break
       default:
         r.skip(tag & 7)
@@ -817,23 +709,17 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
     for (const slRaw of list(rl.scopeLogs, 'scopeLogs')) {
       const sl = object(slRaw, 'scopeLogs[]')
       const sm = c.scopeMeter.reset()
-      const own = object(sl.scope, 'scope')
-      const sattrs = jsonAttrs(own.attributes, sm)
+      const sattrs = jsonAttrs(object(sl.scope, 'scope').attributes, sm)
       const records = list(sl.logRecords, 'logRecords')
       if (records.length === 0) continue
       res ??= otlpResource(c, attrs)
-      const scope: Scope = {
-        meta: sm.over ? LogReject.resourceValues : level(sattrs),
-        name: text(own.name, 'scope name'),
-        version: text(own.version, 'scope version'),
-        droppedAttrs: jsonU32(own.droppedAttributesCount, 'droppedAttributesCount'),
-      }
+      const scope = sm.over ? LogReject.resourceValues : level(sattrs)
       const why = refusal(res, scope)
       if (why !== null) {
         c.reject(why, records.length)
         continue
       }
-      const base = common(res, scope)
+      const base = [res.meta as Map<string, string>, scope as Map<string, string>]
       for (const raw of records) {
         const x = object(raw, 'logRecords[]')
         const rm = c.recordMeter.reset()
@@ -847,8 +733,6 @@ export function decodeLogsJson(body: Uint8Array, c: LogCollector): void {
         rec.flags = jsonU32(x.flags, 'flags')
         rec.traceId = jsonId(x.traceId, 'traceId')
         rec.spanId = jsonId(x.spanId, 'spanId')
-        rec.eventName = text(x.eventName, 'eventName')
-        rec.droppedAttrs = jsonU32(x.droppedAttributesCount, 'droppedAttributesCount')
         rec.over = rm.over
         addOtlp(c, res.stream as number, base, rec)
       }
@@ -945,12 +829,7 @@ export function parseLabelSet(s: string, max = Number.POSITIVE_INFINITY): [strin
   return i === s.length ? out : null
 }
 
-/** A push that holds no stream: its sender has something else in mind, and a 204 would say that it is stored. */
-const noStreams = (): never => {
-  throw badRequest('no streams in the push')
-}
-
-/** The stream of a pushed stream's labels, or the reason its entries are refused. */
+/** Labels of a pushed stream; a repeated name is refused here (the `pairs` check also sees it). */
 function lokiStream(c: LogCollector, labels: [string, string][] | null | typeof TOO_MANY_PAIRS): number | string {
   if (labels === null) return LogReject.labelSyntax
   if (labels === TOO_MANY_PAIRS) return LogReject.labelPairs
@@ -968,15 +847,13 @@ export function decodeLokiProto(body: Uint8Array, c: LogCollector): void {
   const r = new PbReader(body)
   const m = c.recordMeter
   const md: [string, string][] = []
-  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, extra: [], over: false }
-  let streams = 0
+  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, over: false }
   while (r.pos < r.end) {
     const tag = r.uint32()
     if (tag !== 0x0a) {
       r.skip(tag & 7)
       continue
     }
-    streams++
     const end = r.len()
     const start = r.pos
     let labels = ''
@@ -1058,7 +935,6 @@ export function decodeLokiProto(body: Uint8Array, c: LogCollector): void {
     }
     r.pos = end
   }
-  if (streams === 0) noStreams()
   c.seal()
 }
 
@@ -1070,20 +946,14 @@ const malformed = (what: string): never => {
 export function decodeLokiJson(body: Uint8Array, c: LogCollector): void {
   checkJsonTokens(body, c.limits.maxJsonTokens)
   const root = parseJson(body, 'Loki push JSON')
-  const streams = root.streams ?? []
-  if (!Array.isArray(streams)) malformed('streams is not an array')
-  if ((streams as unknown[]).length === 0) noStreams()
+  const streams = root.streams
+  if (streams !== undefined && streams !== null && !Array.isArray(streams)) malformed('streams is not an array')
   const m = c.recordMeter
   const md: [string, string][] = []
-  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, extra: [], over: false }
-  for (const sRaw of streams as unknown[]) {
+  const x: LogIn = { ts: null, observed: ZERO2, traceId: EMPTY, spanId: EMPTY, flags: 0, severity: 0, severityText: '', line: '', metadata: md, over: false }
+  for (const sRaw of (streams as unknown[] | undefined) ?? []) {
     if (typeof sRaw !== 'object' || sRaw === null || Array.isArray(sRaw)) malformed('a stream is not an object')
     const s = sRaw as Record<string, unknown>
-    // Loki's older form has `labels` and `entries` instead. Read as a stream of nothing, it would be acknowledged and lost.
-    if (s.values === undefined) {
-      c.reject(LogReject.noValues)
-      continue
-    }
     const labelsRaw = s.stream ?? {}
     if (typeof labelsRaw !== 'object' || labelsRaw === null || Array.isArray(labelsRaw)) malformed('stream is not an object')
     const labels: [string, string][] = []

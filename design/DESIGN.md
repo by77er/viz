@@ -1129,6 +1129,12 @@ are never replaced except by a deploy told to (D53). A key seen on the serving v
 version newer than the serving one (left by a rollback) but missing from the upload stops the
 release rather than being made anew; wrangler runs that get a secret on
 stdin write no debug log and redact request bodies whatever the environment says.
+A deploy that fails goes back to the last release that passed its smoke test, whole, also when the deploy before it was
+stopped half-way and what serves is a mix of two releases: the versions that passed are kept as one object in the
+deployment's own bucket, where a workflow run, a laptop and a stage read the same record, and a deploy says before it
+uploads anything what it would go back to, or that nothing would be put back (D120). The gateway's public `/healthz` asks
+every Worker for its release and for the bindings it found (`contracts/health.ts`): it names a Worker that does not answer,
+lacks a binding or serves another release, and says nothing about whether data flows.
 
 **Where production stands (2026-11-28).** The release described next was deployed on 2026-11-28
 (375e9ba, pull request #9, Deploy run 46125868615), after spike S13 ran it on a stage and settled

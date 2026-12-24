@@ -69,23 +69,6 @@
       }
     },
     {
-      "name": "log-metadata-values",
-      "writer": "viz-ingest",
-      "var": "INGEST_LOG_VALUE_BYTES",
-      "why": "with it, edge stores structured metadata values of more than 8,192 bytes in the log batches of the shards (D116; contracts/BATCH.md, Longer metadata values), and an engine from before D116 refuses the whole batch that holds one. Turning it off leaves those batches in the shards until flush has taken them, and in the dead letters as long as those are kept",
-      "$comment": "log files need no floor: no release's reader of them checks how long a value is, so viz-publisher and compaction are not named",
-      "floors": {
-        "viz-query": {
-          "evidence": ["query/src/shards.ts#LOG_METADATA_VALUE_BYTES"],
-          "why": "D116: the first viz-query whose engine decodes such a value. An older one fails every log query that reads the tail of a shard holding one, until the shard has been flushed"
-        },
-        "viz-ingest": {
-          "evidence": ["flush/src/formats.ts#LOG_METADATA_VALUE_BYTES"],
-          "why": "D116: the first flush whose engine decodes such a value. An older one cannot encode the segment that holds one, and everything of that tenant's shard after it waits behind it: stuck, not lost"
-        }
-      }
-    },
-    {
       "name": "oauth-public",
       "writer": "viz-control",
       "var": "OAUTH_PUBLIC",

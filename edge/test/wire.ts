@@ -28,8 +28,6 @@ export const cat = (...xs: Uint8Array[]): Uint8Array<ArrayBuffer> => {
 /** A length-delimited field: tag byte, length, bytes. */
 export const ld = (tag: number, b: Uint8Array): Uint8Array<ArrayBuffer> => cat(Uint8Array.from([tag, ...varint(b.length)]), b)
 export const str = (tag: number, s: string): Uint8Array<ArrayBuffer> => ld(tag, te.encode(s))
-/** The text's bytes, with a byte that no UTF-8 text has in the place of every `~`. */
-export const broken = (s: string): Uint8Array<ArrayBuffer> => te.encode(s).map((b) => (b === 0x7e ? 0xff : b)) as Uint8Array<ArrayBuffer>
 /** `unit` repeated `n` times. */
 export const rep = (unit: Uint8Array | number[], n: number): Uint8Array<ArrayBuffer> => {
   const u = Uint8Array.from(unit)
@@ -47,15 +45,6 @@ export const fixed64 = (tag: number, v: bigint): Uint8Array<ArrayBuffer> => {
 export const kvs = (k: string, v: string): Uint8Array<ArrayBuffer> => cat(str(0x0a, k), ld(0x12, str(0x0a, v)))
 /** KeyValue { key, value { array_value { n empty AnyValues } } }: 1 + n values. */
 export const kvArray = (k: string, n: number): Uint8Array<ArrayBuffer> => cat(str(0x0a, k), ld(0x12, ld(0x2a, rep([0x0a, 0], n))))
-/** An AnyValue around the integer 1, `depth` lists deep, or maps: 0 is the integer itself. Built from the inside out, so any depth will do. */
-export const nested = (depth: number, map = false): Uint8Array<ArrayBuffer> => {
-  let v: Uint8Array<ArrayBuffer> = Uint8Array.of(0x18, 1)
-  for (let i = 0; i < depth; i++) v = map ? ld(0x32, ld(0x0a, cat(str(0x0a, 'x'), ld(0x12, v)))) : ld(0x2a, ld(0x0a, v))
-  return v
-}
-/** The same as OTLP JSON. */
-export const nestedJson = (depth: number, map = false): string =>
-  (map ? '{"kvlistValue":{"values":[{"key":"x","value":' : '{"arrayValue":{"values":[').repeat(depth) + '{"intValue":"1"}' + (map ? '}]}}' : ']}}').repeat(depth)
 /** A resource attribute `service.name = svc`. */
 export const SVC = ld(0x0a, kvs('service.name', 'svc'))
 /** ExportMetricsServiceRequest: one resource, one scope, one gauge `m` with these points (each at now, value 0). */

@@ -67,7 +67,7 @@ test('a stage prefixes every Worker and resource and uses workers.dev for the ga
   const g = gen('viz-gateway', 'trial').config
   assert.equal(g.workers_dev, true)
   assert.equal(g.routes, undefined)
-  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-query', 'viz-trial-ruler'])
+  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-publisher', 'viz-trial-query', 'viz-trial-ruler'])
   assert.equal(g.durable_objects.bindings[0].script_name, 'viz-trial-control')
   const i = gen('viz-ingest', 'trial').config
   assert.deepEqual(queuesOf(i).sort(), ['viz-trial-flush', 'viz-trial-flush-dlq', 'viz-trial-maint', 'viz-trial-maint-dlq'])
@@ -241,15 +241,6 @@ test('configure writes every config and a manifest in dependency order', () => {
   assert.ok(m.workers.filter((w) => !w.deploy).every((w) => w.reason))
 })
 
-test('the health path recorded for each backend is the one the gateway asks through its binding', () => {
-  // gateway/src/index.ts HEALTH_PATHS, read from the source (it is TypeScript for workerd).
-  const src = readFileSync(join(REPO_ROOT, 'deploy', 'gateway', 'src', 'index.ts'), 'utf8')
-  const block = /export const HEALTH_PATHS[^=]*= \{([^}]*)\}/.exec(src)[1]
-  const asked = Object.fromEntries([...block.matchAll(/(\w+): '([^']+)'/g)].map((m) => [m[1], m[2]]))
-  assert.deepEqual(Object.keys(asked).sort(), ['control', 'ingest', 'mcp', 'query', 'ruler'])
-  for (const [backend, path] of Object.entries(asked)) assert.equal(worker(`viz-${backend}`).health, path, `viz-${backend}`)
-})
-
 test('every service a Worker binds is deployed before it, and resolves to a deployed Worker of the same stage', () => {
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
   for (const w of m.workers.filter((x) => x.deploy)) {
@@ -291,8 +282,6 @@ test('viz-publisher is deployed, first, with its health route; nothing deployed 
   assert.equal(pub.deploy, true)
   assert.equal(plan.workers.findIndex((w) => w.name === 'viz-publisher'), 0)
   assert.equal(pub.health, '/healthz')
-  // The route the record names is the one publisher/src/index.ts serves (its test calls it).
-  assert.match(readFileSync(join(REPO_ROOT, 'publisher', 'src', 'index.ts'), 'utf8'), /pathname !== '\/healthz'/)
   const c = gen('viz-publisher', 'trial').config
   assert.equal(c.name, 'viz-trial-publisher')
   assert.equal(c.r2_buckets[0].bucket_name, 'viz-trial-lake')
@@ -564,14 +553,14 @@ test('formats: a Worker that writes a version it does not read, or one format at
   }
 })
 
-test('floors: viz-query and viz-ingest are stamped at the floors of INGEST_SIGNALS and INGEST_LOG_VALUE_BYTES on the evidence of their sources; a declaration the code does not bear out is refused', () => {
+test('floors: viz-query and viz-ingest are stamped at the floor of INGEST_SIGNALS on the evidence of their sources; a declaration the code does not bear out is refused', () => {
   const rules = floorRules(plan, 'citest')
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
   for (const w of m.workers.filter((x) => x.deploy)) {
     const stamped = ['viz-query', 'viz-ingest'].includes(w.canonical)
-    const at = stamped ? ['signal-data', 'log-metadata-values'] : w.canonical === 'viz-control' ? ['oauth-public'] : []
+    const at = stamped ? ['signal-data'] : w.canonical === 'viz-control' ? ['oauth-public'] : []
     assert.deepEqual(w.floors, at, w.name)
-    assert.equal(readJsonc(join(REPO_ROOT, w.config)).vars[FLOORS_VAR], at.length ? JSON.stringify({ v: 1, at: [...at].sort() }) : undefined, w.name)
+    assert.equal(readJsonc(join(REPO_ROOT, w.config)).vars[FLOORS_VAR], at.length ? JSON.stringify({ v: 1, at }) : undefined, w.name)
   }
   // Evidence missing: an error at configure, never a stamp.
   const bad = floorRules({ ...plan, rollback_floors: [{ ...plan.rollback_floors[0], floors: { ...plan.rollback_floors[0].floors, 'viz-query': { evidence: ['query/src/shards.ts#noSuchExport'], why: 'x' } } }] }, 'citest')
@@ -585,17 +574,6 @@ test('floors: viz-query and viz-ingest are stamped at the floors of INGEST_SIGNA
   // configure() itself runs that check, before writing anything.
   const wrongPlan = { ...plan, rollback_floors: [{ ...plan.rollback_floors[0], floors: { 'viz-publisher': { schema: 'publisher.Nope', at_least: 4, why: 'x' } } }] }
   assert.throws(() => configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true, plan: wrongPlan }), /names schema publisher\.Nope/)
-})
-
-test('floors: what viz-query and viz-ingest are declared to read of a log record\'s metadata value (log-metadata-values) is as long as edge can ever be set to write', () => {
-  const rule = plan.rollback_floors.find((r) => r.name === 'log-metadata-values')
-  assert.deepEqual([rule.writer, rule.var, Object.keys(rule.floors)], ['viz-ingest', 'INGEST_LOG_VALUE_BYTES', ['viz-query', 'viz-ingest']])
-  const evidence = Object.values(rule.floors).flatMap((f) => f.evidence.map((e) => parseSource(e, rule.name)))
-  const { values: [written, ...read] } = evaluateExports([{ module: 'edge/src/limits.ts', name: 'METADATA_VALUE_BYTES' }, ...evidence])
-  assert.equal(read.length, 2)
-  for (const n of read) assert.equal(n, written.max)
-  // Production does not write them yet: this release brings the readers (contracts/COMPATIBILITY.md §3.3).
-  assert.equal(gen('viz-ingest').config.vars.INGEST_LOG_VALUE_BYTES, undefined)
 })
 
 test('floors: the publisher\'s floor, schema 4, is the release that first reads the span and log tables (the frozen releases in publisher/test/)', () => {

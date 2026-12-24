@@ -2,7 +2,7 @@
  * The write path in one script: senders → edge → Shard → flush → R2 Parquet → Ledger,
  * and everything that keeps it moving without being called:
  *
- *   default export   fetch      the edge Worker (every ingest path, and `GET /healthz`: edge/README.md, "Endpoints")
+ *   default export   fetch      the edge Worker (`POST /api/v1/write`, `POST /v1/metrics`, `GET /healthz`)
  *                    queue      the flush queue (a shard's seal → `flushTenant`), the
  *                               maintenance queue (compaction, retention, deletion), and
  *                               both dead-letter queues
@@ -17,11 +17,15 @@
  * calls it (D15).
  *
  * Nothing here adds behaviour of its own beyond `maintain.ts` (the order of the
- * maintenance jobs and their marker): it puts the components behind one set of bindings.
+ * maintenance jobs and their marker) and the answer to `GET /healthz`, which looks for the
+ * bindings of all of it (`bindings.ts`) where edge's own looks for edge's: it puts the components
+ * behind one set of bindings.
  */
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import edge from '../../edge/src/index'
 import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
 import type { FlushMessage } from '../../shard/src/shard'
+import { BINDINGS } from './bindings'
 import { type DueResult, type MaintEnv, type MaintMessage, type MaintOptions, consumeMaintBatch, enqueueDue, noteFlushed } from './maintain'
 
 export { Shard } from '../../shard/src/shard'
@@ -158,7 +162,8 @@ export async function handleScheduled(env: StackEnv, now = Date.now()): Promise<
 }
 
 export default {
-  fetch: (req, env) => edge.fetch(req, env),
+  // A write is a POST and goes straight to edge; only a GET or HEAD is looked at for the health path.
+  fetch: (req, env) => ((req.method === 'GET' || req.method === 'HEAD') && new URL(req.url).pathname === HEALTH_PATH ? answerHealth(req, env, BINDINGS) : edge.fetch(req, env)),
   queue: (batch, env) => handleQueue(batch, env),
   scheduled: async (_controller, env, ctx) => {
     // Both sweeps have run whatever failed; the invocation is then marked failed, so the

@@ -21,7 +21,7 @@
  *   /.well-known/oauth-protected-resource[/mcp]                 → MCP     (OAuth protected resource metadata, RFC 9728)
  *   /.well-known/oauth-authorization-server, /oauth/register,
  *   /oauth/authorize, /oauth/token, /oauth/revoke               → CONTROL (the OAuth authorization server for MCP clients, D44)
- *   /healthz                                                    → this Worker: asks each backend's health route
+ *   /healthz                                                    → this Worker: asks each Worker behind it for its health (health.ts)
  *   /api/v1/bootstrap (POST)                                    → this Worker: first key of a tenant, only while
  *                                                                 the one-time secret VIZ_BOOTSTRAP is set
  *   the web app's documents (/, /explore, …: GET and HEAD)      → this Worker: the document of the build this
@@ -50,7 +50,7 @@
  *     other path) a 308 to the same path and query on the canonical host: one issuer only.
  * Any other host (a test, a stage) is served as the canonical host: production routes only its two
  * custom domains to this Worker (no workers.dev, no preview URLs), and the issuer is PUBLIC_URL
- * whatever the Host. Aliases configured but unreadable: an alias host gets 503, never a guess.
+ * whatever the Host. Aliases configured but unreadable: an alias host gets 500, never a guess.
  *
  * Transparency: the request object is passed on as it arrived (method, URL, headers, body
  * stream), and the backend's response is returned with its status, status text, headers and
@@ -58,6 +58,7 @@
  */
 
 import API_ROOTS from './api-roots.json'
+import { deploymentHealth } from './health'
 import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
 export interface Env {
@@ -66,6 +67,8 @@ export interface Env {
   CONTROL: Fetcher
   RULER: Fetcher
   MCP: Fetcher
+  /** viz-publisher, asked for its health only (health.ts): no request is routed to it. */
+  PUBLISHER?: Fetcher
   /** control's Tenant Durable Object, bound by script_name. Used only by /api/v1/bootstrap. */
   TENANT: DurableObjectNamespace
   /**
@@ -178,20 +181,11 @@ export function routeOf(path: string): Route | null {
   return null
 }
 
-/** The health route each backend serves without a credential, reached only through its service binding. */
-export const HEALTH_PATHS: Record<Backend, string> = {
-  ingest: '/healthz',
-  query: '/healthz',
-  control: '/healthz',
-  ruler: '/healthz',
-  mcp: '/healthz',
-}
-
 export const ENTRYPOINTS = {
   ingest: [
     'POST /api/v1/write (Prometheus Remote Write 1.0)',
-    'POST /api/v1/push (the same, at the path that senders to Mimir and Cortex use)',
     'POST /v1/metrics (OTLP/HTTP metrics)',
+    'POST /api/v1/push',
     'POST /v1/traces, POST /v1/logs (OTLP/HTTP traces and logs; when the deployment enables them)',
     'POST /loki/api/v1/push (Loki push; when the deployment enables logs)',
   ],
@@ -224,7 +218,6 @@ export const ENTRYPOINTS = {
 }
 
 const BINDING: Record<Backend, keyof Pick<Env, 'INGEST' | 'QUERY' | 'CONTROL' | 'RULER' | 'MCP'>> = { ingest: 'INGEST', query: 'QUERY', control: 'CONTROL', ruler: 'RULER', mcp: 'MCP' }
-const HEALTH_TIMEOUT_MS = 5_000
 const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/ // contracts/ledger.ts TENANT_ID
 
 function json(status: number, body: unknown, route: string, extra: Record<string, string> = {}): Response {
@@ -252,28 +245,10 @@ async function forward(req: Request, env: Env, backend: Backend): Promise<Respon
   return out
 }
 
-async function probe(env: Env, backend: Backend): Promise<{ ok: boolean; status: number | null; ms: number; error?: string }> {
-  const start = Date.now()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS)
-  try {
-    const res = await env[BINDING[backend]].fetch(new Request(`https://gateway.internal${HEALTH_PATHS[backend]}`, { signal: ctrl.signal }))
-    await res.body?.cancel()
-    return { ok: res.status === 200, status: res.status, ms: Date.now() - start }
-  } catch (e) {
-    return { ok: false, status: null, ms: Date.now() - start, error: ctrl.signal.aborted ? 'timeout' : 'no answer' }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
-  const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']
-  const results = await Promise.all(names.map((b) => probe(env, b)))
-  const backends = Object.fromEntries(names.map((b, i) => [b, results[i]]))
-  const healthy = results.every((r) => r.ok)
-  return json(healthy ? 200 : 503, { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }, 'health')
+  const found = await deploymentHealth(env)
+  return json(found.status === 'healthy' ? 200 : 503, found, 'health')
 }
 
 // ---- bootstrap ----
@@ -512,8 +487,7 @@ export async function handle(req: Request, env: Env, now = Date.now()): Promise<
     // Misconfigured: the canonical host (and any host that is not an alias) is still served; a host that may be an alias is not guessed at.
     if (origin === null || url.host !== new URL(origin).host) {
       console.error('gateway: VIZ_HOST_ALIASES or PUBLIC_URL is not usable')
-      // 503 and not 500: this answers data paths too, and OpenTelemetry senders drop what is answered 500 (D116).
-      return json(503, { status: 'error', errorType: 'unavailable', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway', { 'Retry-After': '30' })
+      return json(500, { status: 'error', errorType: 'internal', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway')
     }
   } else {
     const alias = aliases.find((a) => a.host === url.hostname)

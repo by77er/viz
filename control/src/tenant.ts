@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { DEPLOY_TENANT, type DeployKey, deployKeyOf, deployKeyRecord } from '../../contracts/deploy-key.mjs'
 import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { TENANT_ID } from '../../contracts/ledger'
 import { openSchema, refusalOf, type SchemaState, type SchemaTooNew, SchemaTooNewError } from '../../contracts/schema'
@@ -8,10 +9,10 @@ import type { Actor, Identity } from './identity'
 import { auditOps } from './ops-audit'
 import { dashboardOps } from './ops-dashboards'
 import { expireProposals, proposalOps } from './ops-proposals'
-import { issueServiceKey, keyOps, newKey, purgeStaleSecrets } from './ops-keys'
+import { adoptDeployKey, issueServiceKey, keyOps, newKey, purgeStaleSecrets } from './ops-keys'
 import { mayApply, purgeDashboards } from './ops-dashboards'
 import { notificationTarget, settingsOps } from './ops-settings'
-import { SERVICE_INSTANCE, SERVICE_KEYS, type NotificationTargetResult, type ServiceKeyResult, type TenantServiceRpc } from '../../contracts/control'
+import { SERVICE_INSTANCE, SERVICE_KEYS, SERVICE_KEY_PREFIX, type NotificationTargetResult, type ServiceKeyResult, type TenantServiceRpc } from '../../contracts/control'
 import { type IntrospectionResult, type RevokeResult, type TenantOAuthRpc, type TokenRequest, type TokenResult, parseCredential } from '../../contracts/oauth'
 import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
@@ -45,10 +46,20 @@ export interface Ctx {
   prepared?: unknown
 }
 
+/** Who a live key is: `resolveKey`'s answer. */
+export interface LiveKey {
+  subject: string
+  kind: 'agent' | 'key'
+  name: string
+  scopes: string[]
+}
+
 export type Op = (t: Tenant, c: Ctx) => OpResult
 export type Row = Record<string, SqlStorageValue>
 
 const SYSTEM: Actor = { subject: 'system', kind: 'system', name: null }
+/** The `<keyId>` of a key (edge/src/auth.ts). */
+const KEY_ID = /^[A-Za-z0-9]{1,64}$/
 /** How soon the alarm retries a KV publication that failed. */
 const OUTBOX_RETRY_MS = 30_000
 /** `tenant_meta` key: a maintenance request is owed for the retention record of this revision (D89; 0: none named). */
@@ -425,17 +436,26 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
   // ---- RPC ----
 
+  /** Open (create) the storage of an object nobody has written to: the first write it ever makes. */
+  private openStorage(): void {
+    if (!this.unopened) return
+    this.schema = openSchema(this.ctx.storage, TENANT_SCHEMA)
+    this.unopened = false
+  }
+
+  /** Say whose object this is. Inside a transaction. */
+  private bindTo(tenant: string, now: number): void {
+    this.run("INSERT OR IGNORE INTO tenant_meta (tenant, k, v) VALUES (?, 'bound', ?)", tenant, String(now))
+    this.tenant = tenant
+  }
+
   /**
    * Create the tenant and its first admin key. This is the operator's entry point and is
    * reachable only through the Durable Object binding: no HTTP route leads here, because
    * an HTTP route would have to take a tenant from the request.
    */
   async provision(tenant: string, keyName = 'first admin key'): Promise<{ key: string; id: string }> {
-    if (this.unopened && TENANT_ID.test(tenant)) {
-      // The first write this object ever makes: open (create) its storage now.
-      this.schema = openSchema(this.ctx.storage, TENANT_SCHEMA)
-      this.unopened = false
-    }
+    if (TENANT_ID.test(tenant)) this.openStorage()
     const refused = this.refusal()
     if (refused) throw new SchemaTooNewError(refused)
     if (!TENANT_ID.test(tenant)) throw new Error('tenant id must match [A-Za-z0-9_-]{1,64}')
@@ -443,9 +463,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     const now = Date.now()
     const actor: Actor = { subject: 'system:provision', kind: 'system', name: null }
     const out = this.ctx.storage.transactionSync(() => {
-      this.run("INSERT OR IGNORE INTO tenant_meta (tenant, k, v) VALUES (?, 'bound', ?)", tenant, String(now))
-      this.tenant = tenant
-      if (this.one('SELECT id FROM keys WHERE tenant = ? LIMIT 1', tenant)) throw new Error('tenant already provisioned; create further keys through the API')
+      this.bindTo(tenant, now)
+      // A key viz issued to one of its own services (`service:`, which no person can take as a name) does not make a tenant somebody's.
+      if (this.one('SELECT id FROM keys WHERE tenant = ? AND substr(name, 1, ?) <> ? LIMIT 1', tenant, SERVICE_KEY_PREFIX.length, SERVICE_KEY_PREFIX)) throw new Error('tenant already provisioned; create further keys through the API')
       const k = newKey(this, actor, now, { name: keyName, scopes: ['admin'], kind: 'key', expiresAt: null })
       this.audit(actor, now, 'tenant.provision', 'tenant', tenant, null, { firstKey: k.view })
       return k
@@ -457,8 +477,28 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     return { key: out.secret, id: out.view.id as string }
   }
 
+  /**
+   * Take on a key that a deploy made to check what it deployed (contracts/deploy-key.mjs, design/DECISIONS.md D120), and
+   * answer as `resolveKey` does: only in the deploy's own tenant, with the scopes and within the lifetime the contract
+   * fixes. The caller (`identify`) has verified the secret against the KV record this comes from; what it says is checked
+   * again here. The one way besides `provision` in which an object nobody has written to gets storage.
+   */
+  async adoptDeployKey(tenant: string, keyId: string, key: DeployKey): Promise<LiveKey | null | SchemaTooNew> {
+    const now = Date.now()
+    const terms = tenant === DEPLOY_TENANT && KEY_ID.test(keyId) ? deployKeyOf(deployKeyRecord(key?.secretSha256, key?.endsAt), now) : null
+    if (!terms || (this.tenant !== '' && this.tenant !== tenant)) return null
+    this.openStorage()
+    const refused = this.refusal()
+    if (refused) return refused
+    this.ctx.storage.transactionSync(() => {
+      this.bindTo(tenant, now)
+      adoptDeployKey(this, now, keyId, terms)
+    })
+    return this.resolveKey(tenant, keyId)
+  }
+
   /** The authoritative answer for an API key that KV says is good. Null: not live. `schema_too_new`: ask again later, it is not a "no". */
-  async resolveKey(tenant: string, keyId: string): Promise<{ subject: string; kind: 'agent' | 'key'; name: string; scopes: string[] } | null | SchemaTooNew> {
+  async resolveKey(tenant: string, keyId: string): Promise<LiveKey | null | SchemaTooNew> {
     const refused = this.refusal()
     if (refused) return refused
     if (this.tenant === '' || tenant !== this.tenant) return null

@@ -153,8 +153,6 @@ fn log_decoder_refuses_each_rule() {
     assert!(msg(log_err(|b| b.streams[0].labels[0].0 = "a.b".into())).contains("label-name rule"));
     assert!(msg(log_err(|b| b.streams[0].labels[0].1 = String::new())).contains("empty"));
     assert!(msg(log_err(|b| b.streams[0].labels[0].1 = "a\0b".into())).contains("NUL"));
-    // A stream label's value keeps its own limit, 8,192 bytes; a metadata value's is its row's.
-    assert!(msg(log_err(|b| b.streams[0].labels[0].1 = "x".repeat(8193))).contains("over 8192 bytes"));
     assert!(msg(log_err(|b| b.streams[0].labels.reverse())).contains("not sorted"));
     assert!(msg(log_err(|b| b.streams[0].labels = (0..33).map(|k| (format!("l{k:02}"), "v".into())).collect())).contains("33 labels"));
     assert!(msg(log_err(|b| b.rows[0].line = "x".repeat(262_145))).contains("at most 262144"));
@@ -165,8 +163,6 @@ fn log_decoder_refuses_each_rule() {
     assert!(msg(log_err(|b| b.rows[0].metadata = vec![("ok".into(), String::new())])).contains("empty"));
     assert!(msg(log_err(|b| b.rows[0].metadata = (0..129).map(|k| (format!("m{k:03}"), "v".into())).collect())).contains("129 entries"));
     assert!(msg(log_err(|b| b.rows[0].metadata = (0..9).map(|k| (format!("m{k}"), "v".repeat(8000))).collect())).contains("at most 65536"));
-    assert!(msg(log_err(|b| b.rows[0].metadata = vec![("ab".into(), "v".repeat(65_535))])).contains("at most 65536"));
-    assert!(msg(log_err(|b| b.rows[0].metadata = vec![("a".into(), format!("{}\0", "v".repeat(20_000)))])).contains("NUL"));
     assert!(matches!(log_err(|b| b.rows[0].entry = 5), SignalBatchError::EntryOutOfRange { index: 5, .. }));
 }
 
@@ -758,81 +754,6 @@ fn line_pages_are_at_most_one_mib() {
         assert!(read_logs(&f.bytes).unwrap().iter().all(|r| r.line.len() <= 262_144));
     }
     assert!(pages >= 10, "{pages} pages");
-}
-
-/// A stack trace: `n` bytes of lines of which every trace of a service has most in common.
-fn trace_text(seed: usize, n: usize) -> String {
-    let mut s = String::with_capacity(n + 80);
-    for i in 0.. {
-        if s.len() >= n {
-            break;
-        }
-        s.push_str(&format!("    at handler{i} (/srv/app/src/module{}.js:{}:{seed})\n", (i * 7 + seed) % 97, i * 13 % 1000));
-    }
-    s.truncate(n);
-    s
-}
-
-/// One metadata value may take its row's whole 64 KiB (an exception's stack trace): stored, read
-/// back and merged whole, in pages small enough for a merge to hold one of every open file.
-#[test]
-fn a_metadata_value_may_take_its_rows_whole_64_kib() {
-    let streams = vec![LogStream { stream_id: otel::stream_id(&[("service_name", "a")]), labels: vec![("service_name".to_string(), "a".to_string())] }];
-    // Mostly traces near the limit, some just over the old one of 8,192 bytes, some short; the
-    // second file has 400 rows with short values before them (written with the long ones, they
-    // make the writer take many rows at a time).
-    let sizes = [65_514usize, 20_000, 65_514, 8_193, 40_000, 12];
-    let short_rows = [0usize, 400];
-    let rows_of = |file: usize| -> Vec<LogRow<String>> {
-        (0..short_rows[file] + 200)
-            .map(|k| {
-                let mut r = log_row(0, MIDNIGHT + (file * 1000 + k) as i64, &format!("request {k} failed"));
-                r.metadata = match k.checked_sub(short_rows[file]) {
-                    None => vec![("k".into(), format!("v{k}"))],
-                    Some(0) => vec![("m".into(), trace_text(file, otel::MAX_METADATA_VALUE_BYTES))],
-                    Some(n) => vec![("exception_stacktrace".into(), trace_text(file * 1000 + k, sizes[n % sizes.len()])), ("k".into(), "v".into())],
-                };
-                if r.metadata[0].1.len() == 40_000 {
-                    // Two long values: a row's values stay together, whichever of them is too many.
-                    r.metadata.insert(0, ("a".into(), trace_text(k, 25_000)));
-                }
-                r
-            })
-            .collect()
-    };
-    let mut files = Vec::new();
-    let mut all = Vec::new();
-    for file in 0..2 {
-        let rows = rows_of(file);
-        let batches: Vec<Vec<u8>> = rows.chunks(10).map(|c| otel::encode_logs(&streams, c).unwrap()).collect();
-        let mut out = encode_logs(&batches.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
-        assert_eq!(out.len(), 1);
-        files.push(out.pop().unwrap());
-        all.extend(rows);
-    }
-    let merged = viz_storage::merge_signal_files(SignalTable::Logs, &[&files[0].bytes, &files[1].bytes]).unwrap();
-    let mut pages = [0usize; 2];
-    for (bytes, want) in [(&files[0].bytes, &all[..200]), (&files[1].bytes, &all[200..]), (&merged.bytes, &all[..])] {
-        let back = read_logs(bytes).unwrap();
-        assert_eq!(back.len(), want.len());
-        for (b, w) in back.iter().zip(want) {
-            assert!(b.ts == w.ts && b.line == w.line && b.metadata == w.metadata, "row at {}", w.ts);
-        }
-        let r = SerializedFileReader::new(bytes::Bytes::copy_from_slice(bytes)).unwrap();
-        for g in 0..r.num_row_groups() {
-            assert_eq!(r.metadata().row_group(g).column(6).column_path().string(), "metadata.key_value.value");
-            let mut pr = r.get_row_group(g).unwrap().get_column_page_reader(6).unwrap();
-            while let Some(p) = pr.get_next_page().unwrap() {
-                // Cut once it is over its limit, so by at most one piece (here a row) and its levels.
-                let dict = p.page_type() == parquet::basic::PageType::DICTIONARY_PAGE;
-                let limit = if dict { 1 << 20 } else { 256 << 10 };
-                let max = limit + otel::MAX_METADATA_BYTES + 1024;
-                assert!(p.buffer().len() <= max, "{:?} of {} bytes", p.page_type(), p.buffer().len());
-                pages[dict as usize] += 1;
-            }
-        }
-    }
-    assert!(pages[0] > 10 && pages[1] > 0, "{pages:?} data and dictionary pages");
 }
 
 /// Row groups are cut at the row cap and at the byte cap.

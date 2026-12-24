@@ -630,10 +630,10 @@ destination changes, groups are re-derived as on `setConfig`.
   Nothing in the ruler or the notifier logs a URL, a key or a secret.
 
 **Health.** `GET /healthz` (and `HEAD`), outside the API and without a credential, as the other
-viz Workers serve it: 200 `ok` with `CONFIG`, `RULER`, `NOTIFIER`, `RULER_INDEX`, `TENANT`,
-`QUERY` (or an `EVALUATOR`) and `SINK` (or, in a config from before it, `INGEST`) bound, 503
-naming the missing ones; it calls nothing. The gateway asks
-it through its `RULER` binding.
+viz Workers serve it (`contracts/health.ts`): the Worker's release and the bindings it found and lacks;
+200 with `CONFIG`, `RULER`, `NOTIFIER`, `RULER_INDEX`, `TENANT`, `QUERY` (or an `EVALUATOR`) and
+`SINK` (or, in a config from before it, `INGEST`) bound (`src/bindings.ts`), else 503; it calls
+nothing. The gateway asks it through its `RULER` binding.
 
 **A staged trial stops by itself.** `VIZ_STAGE_EXPIRES_AT` (set by `deploy/configure.mjs
 --expires` for a stage only): after it the Ruler's and the Notifier's alarms delete themselves
