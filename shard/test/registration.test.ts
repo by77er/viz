@@ -16,15 +16,12 @@
  *   review m-1, m-5, m-7                   the alert, the cap on calls in flight, S5 healing
  *   skew and rollback                      a ledger of the release before D61 (no `logged`); the
  *                                          shard release before D61 on the same storage, and back
- *   registered ahead of its senders (D111) a stream that holds nothing costs the shard's others nothing
- *   ledgers that are slow or silent (D111) few alarms, nobody else held up, nothing lost with the
- *                                          instance, and a stream open soon after its ledger has logged it
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Ledger } from '../../ledger/src/ledger'
-import { type AppendResult, SHARD_SCHEMA, Shard, type ShardConfig } from '../src/shard'
+import { type AppendResult, SHARD_SCHEMA, type Shard, type ShardConfig } from '../src/shard'
 import { Shard as ShardPrereg } from '../bench/prereg/shard'
 
 type Stub = DurableObjectStub<Shard>
@@ -197,7 +194,7 @@ describe('review M-1: the registration is off the append path', () => {
     expect(calls).toBe(2)
   })
 
-  it('with the default pauses, a sender that hammers a new stream makes one ledger call per pause, not one per append', async () => {
+  it('with the default backoff, a sender that hammers a new stream makes one ledger call per backoff, not one per append', async () => {
     const { s, tenant } = await setup({ registerBackoffMs: 250, registerBackoffMaxMs: 30_000 })
     let calls = 0
     await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: (ref) => { calls++; return real.registerStream(ref) } })))
@@ -205,36 +202,25 @@ describe('review M-1: the registration is off the append path', () => {
     for (let i = 0; i < 100; i++) expect(await put(s, tenant, `h${i}`)).toMatchObject({ scope: 'registering' })
     const made = calls
     const elapsed = Date.now() - t0
-    // A call starts at least 250 ms after the one before it ended, however slow the runner; one per
-    // append would be 100.
+    // Call k + 1 starts at least 250 x 2^(k-1) ms after call k (the backoff doubles), so within
+    // `elapsed` at most 1 + log2(1 + elapsed / 250) calls: 2 within 0.75 s, 3 within 1.75 s,
+    // however slow the runner; one per append would be 100. (Until 2026-12-09 the bound was 2,
+    // which held only while the 100 appends took less than 0.75 s.)
     expect(made).toBeGreaterThanOrEqual(1)
-    expect(made).toBeLessThanOrEqual(1 + Math.floor(elapsed / 250))
+    expect(made).toBeLessThanOrEqual(1 + Math.floor(Math.log2(1 + elapsed / 250)))
   })
 })
 
 describe('review M-2 (the shard\'s side): the refusal is its own retryable scope', () => {
-  it('`backpressure` with scope `registering`, never `tenant` or `shard` (which edge answers 429); it says to come back when the registration is usually done, then every registerRetryAfterMs, each with up to as much again of jitter', async () => {
-    const { s, tenant } = await setup({ registerRetryAfterMs: 200, registerExpectedMs: 1_500 })
-    const t0 = Date.now()
-    let since = Infinity // when the registration began: within the first append
-    const refusedFor = async (fp: string) => {
-      const from = Date.now()
-      const r = await put(s, tenant, fp)
-      since = Math.min(since, Date.now())
-      expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
-      return { from, to: Date.now(), ms: (r as Extract<AppendResult, { status: 'backpressure' }>).retryAfterMs }
-    }
+  it('`backpressure` with scope `registering` and a Retry-After between registerRetryAfterMs and twice it; never `tenant` or `shard` (which edge answers 429)', async () => {
+    const { s, tenant } = await setup({ registerRetryAfterMs: 500 })
     for (let i = 0; i < 20; i++) {
-      const { from, to, ms } = await refusedFor(`r${i}`)
-      expect(ms).toBeGreaterThanOrEqual(Math.max(200, 1_500 - (to - t0)))
-      expect(ms).toBeLessThan(Math.max(200, 1_500 - (from - since)) + 200)
-    }
-    // Later than usual: no longer told to wait for what should have been done by now.
-    await sleep(since + 1_600 - Date.now())
-    for (let i = 0; i < 20; i++) {
-      const { ms } = await refusedFor(`s${i}`)
-      expect(ms).toBeGreaterThanOrEqual(200)
-      expect(ms).toBeLessThan(400)
+      const r = await put(s, tenant, `r${i}`)
+      expect(r.status).toBe('backpressure')
+      const b = r as Extract<AppendResult, { status: 'backpressure' }>
+      expect(b.scope).toBe('registering')
+      expect(b.retryAfterMs).toBeGreaterThanOrEqual(500)
+      expect(b.retryAfterMs).toBeLessThan(1000)
     }
   })
 })
@@ -397,256 +383,5 @@ describe('skew and rollback (contracts/COMPATIBILITY.md; shard/README.md "Rollou
     await useLedgers(s, undefined)
     expect(await s.tailRead(tenant, 5, 0)).toEqual({ status: 'incarnation_mismatch', incarnation: 0 })
     expect(await s.ensureStream(tenant)).toEqual({ incarnation: 0, registered: false })
-  })
-})
-
-/** Control registers a new tenant's streams before its senders write, so a shard of the shared pool holds one for every tenant it serves. */
-describe('streams registered ahead of their senders (D111)', () => {
-  /** SQL statements that `f` runs in the shard. */
-  const statements = (s: Stub, f: (i: Shard) => Promise<unknown>) => runInDurableObject(s, async (i: Shard, st) => {
-    const sql = st.storage.sql
-    const real = sql.exec
-    let k = 0
-    sql.exec = function (this: unknown, q: string, ...args: unknown[]) {
-      k++
-      return real.call(sql, q, ...args)
-    } as typeof sql.exec
-    try {
-      await f(i)
-      return k
-    } finally {
-      sql.exec = real
-    }
-  })
-  const appended = (s: Stub, tenant: string, fp: string) => statements(s, (i) => i.append({ tenant, epoch: 1, fingerprint: fp, payload: new Uint8Array(64).fill(1), rows: 1 }))
-  /** Forty tenants' streams, registered and never written to; the shard loads them when it next starts. */
-  async function idleBeside(s: Stub, tenant: string): Promise<string[]> {
-    const idle = Array.from({ length: 40 }, (_, i) => `idle-${i}-${tenant}`)
-    await runInDurableObject(s, (_i: Shard, st) => {
-      for (const [i, t] of idle.entries()) st.storage.sql.exec(`INSERT INTO stream (tenant, incarnation, epoch, sealed_through, recorded_through, discarded_through, registered) VALUES (?, ?, 1, 0, 0, 0, ?)`, t, 1_000 + i, 1_000 + i)
-    })
-    return idle
-  }
-
-  it('those that hold nothing add no statement to another tenant\'s append, the alarm or the cron\'s question; one that is written to is looked after as any other', async () => {
-    const { s, tenant, l } = await setup({ sealAgeMs: 0 })
-    while (!(await s.ensureStream(tenant)).registered) await l.drain()
-    const each = async (fp: string) => ({ append: await appended(s, tenant, fp), question: await statements(s, (i) => i.pendingTenants()), alarm: await statements(s, (i) => i.alarm()) })
-    // The first append of an instance and the first seal of a shard do more: compare what comes after them.
-    const restarted = async (fp: string) => {
-      await evictDurableObject(s)
-      await each(`${fp}-first`)
-      return each(fp)
-    }
-    const alone = await restarted('a')
-    expect(alone.append).toBeGreaterThan(0)
-    const idle = await idleBeside(s, tenant)
-    expect(await restarted('b')).toEqual(alone)
-    expect((await s.describe(idle[39]!))!.registered).toBe(true)
-
-    // The first batch of one of them: sealed by the alarm, and named to the cron.
-    expect(await put(s, idle[7]!, 'x')).toMatchObject({ status: 'ok', seq: 1 })
-    await runInDurableObject(s, (i: Shard) => i.alarm())
-    expect((await s.describe(idle[7]!))!.sealedThrough).toBe(1)
-    expect((await s.pendingTenants()).map((p) => p.tenant)).toEqual(expect.arrayContaining([tenant, idle[7]!]))
-  })
-
-  it('nor to an append while no segment waits to be recorded, when the shard looks for one in every stream', async () => {
-    const { s, tenant, l } = await setup()
-    while (!(await s.ensureStream(tenant)).registered) await l.drain()
-    const restarted = async (fp: string) => {
-      await evictDurableObject(s)
-      await appended(s, tenant, `${fp}-first`)
-      return appended(s, tenant, fp)
-    }
-    const alone = await restarted('a')
-    await idleBeside(s, tenant)
-    expect(await restarted('b')).toBe(alone)
-    expect((await s.describe(tenant))!.sealedThrough).toBe(0)
-  })
-})
-
-/**
- * A registration waits for the tenant's ledger, which may be slow (it writes to R2), silent, or failing,
- * for one tenant or for many at once. With registration before writes on, that is every new stream's
- * business (D111), and the shard is shared.
- */
-describe('ledgers that are slow, silent or failing (D111)', () => {
-  const never = () => new Promise<never>(() => {})
-  const SILENT = { registerStream: never, loggedWatermarks: never }
-  type Reg = { at: number; since: number; inFlight: Promise<boolean> | null; attempts: number }
-  const reg = (i: Shard, tenant: string) => (i as unknown as { regs: Map<string, Reg> }).regs.get(tenant)
-
-  /** Alarms this shard runs, and alarms it sets, from here on, as long as this instance lives. */
-  async function alarmsOf(s: Stub, name: string): Promise<{ run: number; set: number }> {
-    const count = { run: 0, set: 0 }
-    const real = Shard.prototype.alarm
-    vi.spyOn(Shard.prototype, 'alarm').mockImplementation(function (this: Shard) {
-      if ((this as unknown as { ctx: DurableObjectState }).ctx.id.name === name) count.run++
-      return real.call(this)
-    })
-    await runInDurableObject(s, (_i, st) => {
-      const set = st.storage.setAlarm.bind(st.storage)
-      Object.defineProperty(st.storage, 'setAlarm', { configurable: true, value: (at: number) => { count.set++; return set(at) } })
-    })
-    return count
-  }
-
-  it('one silent ledger: an alarm for each deadline of its calls, not one after the other without a pause', async () => {
-    const { s, name, tenant } = await setup({ registerTimeoutMs: 400, registerBackoffMaxMs: 1_000 })
-    await useLedgers(s, wrappedLedgers(() => SILENT))
-    const alarms = await alarmsOf(s, name)
-    expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
-    // Its call takes 0.8 s (the registration, then the question what the ledger has of this shard), longer than the
-    // 0.42 s after which it would be taken for lost.
-    await sleep(3_000)
-    expect(alarms.run).toBeGreaterThanOrEqual(2)
-    expect(alarms.run).toBeLessThanOrEqual(15)
-    expect(alarms.set).toBeLessThanOrEqual(30)
-    expect((await s.stats()).registering).toBe(1)
-  })
-
-  it('forty new tenants at once whose ledgers take a while each: a few alarms, though most calls wait past their deadline for a slot', async () => {
-    const { s, name } = await setup({ registerTimeoutMs: 400 })
-    await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => { await sleep(150); return { ...(await real.registerStream(ref)), logged: true } } })))
-    const tenants = Array.from({ length: 40 }, () => `t-${id()}`)
-    const alarms = await alarmsOf(s, name)
-    for (const t of tenants) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
-    for (const t of tenants) await registered(s, t, 20_000)
-    expect(alarms.run).toBeGreaterThanOrEqual(2) // four calls at a time, 0.15 s each: 1.5 s, the deadline at 0.42 s
-    expect(alarms.run).toBeLessThanOrEqual(25)
-    expect(alarms.set).toBeLessThanOrEqual(50)
-  })
-
-  it('forty new tenants whose ledgers have not logged them yet are asked about together, a few times a second', async () => {
-    const { s, name } = await setup({ registerBackoffMs: 250, registerBackoffMaxMs: 30_000 })
-    const tenants = Array.from({ length: 40 }, () => `t-${id()}`)
-    const alarms = await alarmsOf(s, name)
-    const t0 = Date.now()
-    for (const t of tenants) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
-    await sleep(2_000)
-    const { run } = alarms
-    // Each alarm asks for all that are due within the next quarter second, so the pause between two is about that long.
-    expect(run).toBeGreaterThanOrEqual(3)
-    expect(run).toBeLessThanOrEqual(3 + Math.ceil((Date.now() - t0) / 200))
-  })
-
-  it('silent ledgers hold up nobody else: another tenant\'s batch is sealed when it is due', async () => {
-    const cfg = { sealAgeMs: 300, registerTimeoutMs: 60_000 }
-    const { s, tenant, l } = await setup(cfg)
-    await s.ensureStream(tenant)
-    await l.drain()
-    await registered(s, tenant)
-    const silent = Array.from({ length: 6 }, () => `silent-${id()}`)
-    const ledgers = wrappedLedgers((t) => (silent.includes(t) ? SILENT : {}))
-    await useLedgers(s, ledgers)
-    for (const t of silent) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
-    // Those calls go with their instance, so that it is the alarm that makes them again.
-    await evictDurableObject(s)
-    await useLedgers(s, ledgers)
-    const t0 = Date.now()
-    expect(await put(s, tenant, 'b0')).toMatchObject({ status: 'ok' })
-    const segments = () => runInDurableObject(s, (_i, st) => st.storage.sql.exec(`SELECT COUNT(*) AS n FROM segment WHERE tenant = ?`, tenant).one().n as number)
-    while ((await segments()) === 0) {
-      expect(Date.now() - t0, 'the batch was not sealed').toBeLessThan(10_000)
-      await sleep(50)
-    }
-    const calls = await runInDurableObject(s, (i: Shard) => silent.filter((t) => reg(i, t)?.inFlight).length)
-    expect(calls, 'the alarm has asked for all six, and none has answered').toBe(6)
-  })
-
-  it('a call that the alarm started is made again by the next one when the instance goes in the middle of it', async () => {
-    const { s, tenant, l } = await setup({ registerTimeoutMs: 60_000 })
-    const inFlight = () => runInDurableObject(s, async (i: Shard, st) => ({ calling: !!reg(i, tenant)?.inFlight, alarm: await st.storage.getAlarm() }))
-    await useLedgers(s, wrappedLedgers(() => SILENT))
-    expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
-    for (let i = 0; i < 3; i++) {
-      await evictDurableObject(s)
-      await useLedgers(s, wrappedLedgers(() => SILENT))
-      expect(await runDurableObjectAlarm(s), 'an alarm was set').toBe(true)
-      const now = await inFlight()
-      expect(now.calling, 'the alarm has begun a call and has not waited for it').toBe(true)
-      expect(now.alarm, 'the next alarm is set while the call is in flight').not.toBeNull()
-    }
-    await evictDurableObject(s)
-    expect(await runDurableObjectAlarm(s)).toBe(true) // the real ledger now
-    for (let i = 0; !(await s.describe(tenant))!.registered; i++) {
-      expect(i, 'never registered').toBeLessThan(100)
-      await l.drain()
-      await sleep(50)
-    }
-    expect(await put(s, tenant, 'x')).toMatchObject({ status: 'ok' })
-  })
-
-  const THEIRS = Number.MAX_SAFE_INTEGER - 10
-  it.each([
-    ['an answer that it is not logged yet', () => ({})],
-    ['an error', () => ({ registerStream: () => Promise.reject(new Error('refused')), loggedWatermarks: async () => [] })],
-    ['no answer in time', () => SILENT],
-    ['a refusal because the ledger has a newer one, after which the stream begins again above it', (name) => ({ registerStream: () => Promise.reject(new Error('lower')), loggedWatermarks: async () => [{ shard: name, incarnation: THEIRS }] as never })],
-  ] as [string, (name: string) => Partial<Pick<Ledger, 'registerStream' | 'loggedWatermarks'>>][])('after %s, the alarm is set for the next question', async (end, ledger) => {
-    // Pauses so long that the state after the call stands still. The alarm set before the call is later than what is due after it.
-    const { s, name, tenant } = await setup({ registerTimeoutMs: 500, registerBackoffMs: 5_000, registerBackoffMaxMs: 30_000 })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    await useLedgers(s, wrappedLedgers(() => ledger(name)))
-    expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
-    const state = () => runInDurableObject(s, async (i: Shard, st) => ({ calls: reg(i, tenant)!.attempts, calling: reg(i, tenant)!.inFlight !== null, at: reg(i, tenant)!.at, alarm: await st.storage.getAlarm() }))
-    const ended = async () => (end.startsWith('a refusal') ? (await s.describe(tenant))!.incarnation === THEIRS + 1 : await state().then((x) => x.calls === 1 && !x.calling))
-    for (const until = Date.now() + 10_000; !(await ended()); await sleep(20)) expect(Date.now(), 'the call never ended').toBeLessThan(until)
-    await sleep(100)
-    const now = await state()
-    expect(now.alarm).not.toBeNull()
-    expect(now.alarm!).toBeLessThanOrEqual(now.at + 250)
-  })
-
-  it('once every stream is registered no alarm is left', async () => {
-    const { s } = await setup({ registerBackoffMs: 250 })
-    await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => ({ ...(await real.registerStream(ref)), logged: true }) })))
-    const tenants = Array.from({ length: 5 }, () => `t-${id()}`)
-    expect((await Promise.all(tenants.map((t) => s.ensureStream(t)))).every((r) => r.registered)).toBe(true)
-    await sleep(100)
-    expect(await runInDurableObject(s, (_i, st) => st.storage.getAlarm())).toBeNull()
-  })
-
-  it.each([
-    ['its ledger had not logged it', false],
-    ['its ledger failed', true],
-  ])('however often it was asked about while %s, a stream is open soon after it is logged, and the refusals said when', async (_why, failing) => {
-    const { s, name, tenant, l } = await setup({ registerBackoffMs: 250, registerBackoffMaxMs: 30_000, registerExpectedMs: 0, registerRetryAfterMs: 100 })
-    let broken = failing
-    await useLedgers(s, wrappedLedgers((_t, real) => ({
-      registerStream: (ref) => (broken ? Promise.reject(new Error('no storage')) : real.registerStream(ref)),
-      loggedWatermarks: async () => [],
-    })))
-    const t0 = Date.now()
-    let saidLater = 0
-    // As control does ahead of the senders, who come meanwhile.
-    for (let i = 0; i < 12; i++) {
-      expect(await s.ensureStream(tenant)).toMatchObject({ registered: false })
-      const { left, said } = await runInDurableObject(s, async (inst: Shard) => {
-        const r = reg(inst, tenant)!
-        const wait = r.inFlight ? 0 : r.at - Date.now()
-        const a = await inst.append({ tenant, epoch: 1, fingerprint: `h${i}`, payload: new Uint8Array(8), rows: 1 })
-        return { left: wait, said: (a as { retryAfterMs: number }).retryAfterMs }
-      })
-      expect(said, 'not before the ledger is asked again').toBeGreaterThanOrEqual(left - 20)
-      if (left > 300) saidLater++
-      await sleep(200)
-    }
-    expect(saidLater, 'some refusals had more to say than the least').toBeGreaterThan(0)
-    broken = false
-    if (!failing) await l.drain()
-    const from = Date.now()
-    if (failing) {
-      // It answers again: the shard's next question registers the stream, the one after finds it logged.
-      while ((await ledgerIncarnation(l, name)) === undefined) {
-        expect(Date.now() - from, 'the ledger was not asked again').toBeLessThan(6_000)
-        await sleep(50)
-      }
-      await l.drain()
-    }
-    await registered(s, tenant, 6_000)
-    // Asked again after at most as long as it had taken; by the number of questions it would have been half a minute.
-    expect(Date.now() - from).toBeLessThan((from - t0) * 1.5 + 2_000)
   })
 })

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { resolve, validate, PANEL_KINDS } from '../../../dashboard/src/index.ts'
+import { UNITS } from '../../../dashboard/src/types.ts'
 import { SEED_DASHBOARDS } from '../../mock/dashboards'
+import { figureWords } from '../charts/spec'
 import { stringifySearch } from '../lib/urlState'
 import { fixedZone } from '../lib/timeInput'
 import {
@@ -94,7 +96,7 @@ describe('time', () => {
   it('a range in words, as the time fields read it', () => {
     const utc = fixedZone(0)
     const now = Date.UTC(2026, 10, 27)
-    expect(rangeWords(T0, T1, now, utc)).toBe('18 Nov, 09:30 to 12:30')
+    expect(rangeWords(T0, T1, now, utc)).toBe('18 Nov 09:30 to 12:30')
     expect(rangeWords(T0 - 86400, T1, now, utc)).toBe('17 Nov 09:30 to 18 Nov 12:30')
   })
 })
@@ -143,14 +145,21 @@ describe('layout', () => {
 
 describe('units, variables, names', () => {
   it('a model unit as the chart takes it', () => {
-    expect(chartUnitOf('ratio')).toEqual({ name: '%', scale: 100 })
-    expect(chartUnitOf('s')).toEqual({ name: 's', scale: 1 })
-    expect(chartUnitOf('us')).toEqual({ name: 's', scale: 1e-6 })
-    expect(chartUnitOf('bytes')).toEqual({ name: 'B', scale: 1 })
-    expect(chartUnitOf('bytes/s', 5 * 1024 ** 2)).toEqual({ name: 'MiB/s', scale: 1 / 1024 ** 2 })
-    expect(chartUnitOf('req/s')).toEqual({ name: 'req/s', scale: 1 })
-    expect(chartUnitOf('count')).toEqual({ name: '', scale: 1 })
-    expect(chartUnitOf(undefined)).toEqual({ name: '', scale: 1 })
+    const read = (unit: Parameters<typeof chartUnitOf>[0], v: number) => figureWords(chartUnitOf(unit), v)
+    expect(read('ratio', 0.0421)).toBe('4.21%')
+    expect(read('percent', 4.21)).toBe('4.21%')
+    expect(read('s', 1.5)).toBe('1.5 s')
+    expect(read('ms', 1500)).toBe('1,500 ms')
+    expect(read('us', 425)).toBe('425 µs')
+    expect(read('bytes', 5 * 1024 ** 2)).toBe('5 MiB')
+    expect(read('bytes/s', 5 * 1024 ** 2)).toBe('5 MiB/s')
+    expect(read('req/s', 312)).toBe('312 req/s')
+    expect(read('celsius', 21.5)).toBe('21.5 °C')
+    expect(read('usd', 12)).toBe('12 USD')
+    expect(read('count', 1234)).toBe('1,234')
+    expect(read(undefined, 7)).toBe('7')
+    // Every unit of the model has a name that a person reads: none is shown as the model's word for "no unit".
+    for (const unit of UNITS) expect(chartUnitOf(unit)).not.toMatch(/^(none|count|percent|bytes|celsius|usd)/)
   })
   it('reads label_values(...) and nothing else as a variable\'s query', () => {
     expect(labelValuesOf('label_values(http_requests_total, service)')).toEqual({ label: 'service', match: 'http_requests_total' })

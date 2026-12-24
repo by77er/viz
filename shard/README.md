@@ -16,7 +16,7 @@ dedicated tenants run the same code.
 | `src/pool.ts` | Pool maps and routing: which slots a tenant may use, which slot a sender goes to; `validPoolName`; `validBasePool`, the one rule for a pool map's pool that edge reads maps with and control writes them with (D66); `dedicatedPool`; the derived pools of spans and logs (`signalPool`, `enabledSignals`) |
 | `scripts/mutants.mjs` | Mutation check of the newer properties (runs only on a copy outside the git checkout) |
 | `test/` | 120 tests in 13 files, run inside the Workers runtime, against the real ledger in the same script (`wrangler.test.jsonc`, `test/worker.ts`), as in viz-ingest |
-| `bench/` | The counterfactual in workerd: this shard against the frozen as-built one (`bench/asbuilt/`, `dc2a1c3`); a 20 MB tail read whole and filtered (`tail.bench.test.ts`, results in `bench/results/tail.txt`); registration before writes (`registration.bench.test.ts`, against the release before it frozen in `bench/prereg/`; results in `bench/results/registration.log`); a span or log query against eight hours of tail, and appends against the release before D72 frozen in `bench/prebounds/` (`signaltail.bench.test.ts`, `walk.node.mjs`; results in `bench/results/signaltail.txt`); appends beside thousands of registered streams that hold nothing (`manystreams.bench.test.ts`; results in `bench/results/manystreams.txt`) |
+| `bench/` | The counterfactual in workerd: this shard against the frozen as-built one (`bench/asbuilt/`, `dc2a1c3`); a 20 MB tail read whole and filtered (`tail.bench.test.ts`, results in `bench/results/tail.txt`); registration before writes (`registration.bench.test.ts`, against the release before it frozen in `bench/prereg/`; results in `bench/results/registration.log`); a span or log query against eight hours of tail, and appends against the release before D72 frozen in `bench/prebounds/` (`signaltail.bench.test.ts`, `walk.node.mjs`; results in `bench/results/signaltail.txt`) |
 
 ## What is implemented
 
@@ -54,29 +54,20 @@ dedicated tenants run the same code.
   stream that holds acknowledged rows, whatever the ledger loses (spec F6(b), F1). How:
   - `append` to a stream that is not confirmed: the stream row is created (fresh incarnation,
     `registered = 0`), a registration call is started in the background if none is in flight
-    and it is time to ask again, and the append is answered at once `{ status: 'backpressure',
-    scope: 'registering', retryAfterMs }`: what is left of the time a registration usually takes
-    on Cloudflare (`registerExpectedMs`, 1.5 s), or the time until the shard asks the ledger again
-    if that is longer, at least 500 ms, plus up to 500 ms of jitter. So edge says 2 s at first, then
-    1 s, and more only to a stream that has waited long (D111). Before any quota, metering
+    and its backoff is over, and the append is answered at once `{ status: 'backpressure',
+    scope: 'registering', retryAfterMs }` (500–1000 ms, jittered): before any quota, metering
     or group, with no await; nothing is stored, counted or held (review M-1; D37's bound is
     unchanged). A stream that already holds acknowledged rows (made by the release before D61,
     or in `lazy` mode) keeps accepting while it is confirmed in the background: refusing it
     would remove no exposure.
   - The registration: at most one call per stream at a time (single-flight), at most
     `maxRegistrations` (4) calls per shard in flight over all tenants (review m-5: a shard's
-    six outbound connections), each waiting at most `registerTimeoutMs` (5 s). On
+    six outbound connections), each waiting at most `registerTimeoutMs` (5 s), retried with
+    backoff from 250 ms doubling to 30 s by the shard's one alarm (its deadline joins `arm()`;
+    the alarm is set before each call, so a call lost with the instance is made again). On
     `logged: true` the incarnation is written to `stream.registered` (one row write) and the
     schedule dropped. What must be registered is rebuilt from storage in `load()`. An answer
     without `logged` (a ledger of the release before) is not logged.
-  - Until then the shard's one alarm asks again (`askAgain`). "Registered, not logged yet" is no
-    failure: the next question is 250 ms later in the first second, then after a quarter of the time
-    the registration has taken so far. After an error it is as long after as the errors have gone on,
-    so the pause doubles. Both end at 30 s, and both go by the time, not by the number of questions:
-    control and readers ask as well, and must not use the pauses up. The alarm starts the calls and
-    does not wait for them, so a silent ledger delays nobody else's seal, notice or discard. It is
-    set before each call, so one that is lost with the instance is made again, and moved on
-    when a call outlasts it.
   - `tailRead` naming an incarnation the shard has lost: it starts a fresh stream (the row
     first, before any await, so concurrent reads get the same one; newer than the one named,
     whatever the clock), awaits one registration call, and answers `incarnation_mismatch`
@@ -463,26 +454,18 @@ hold, and why each combination is safe:
 | edge before the mapping | shard in mode `logged` | `registering` would be answered **429**, which Remote Write senders may drop (review M-2). **Must not happen**: hence the two releases below |
 | shard (either) | storage of the other | schema 2 is additive (compat 1). Rollback and roll-forward on the same storage, with the release before running as the old code, tested: every stream accepts afterwards, a confirmed registration stays confirmed (`registration.test.ts`) |
 
-So the order is two releases (readers before writers, COMPATIBILITY.md §3.3), and both are done:
+So the order is two releases (readers before writers, COMPATIBILITY.md §3.3):
 
-1. **Release A** (production since 2026-11-28, `375e9ba`): the ledger answers `logged` and
-   `loggedIncarnation`; the shard registers on reads and `ensureStream`, has the `logged` mode, and
-   runs `lazy` (no new status is sent); the janitor's F16 fix; and **edge maps `registering` to
-   503** ("Needed changes elsewhere" 1). A is safe to roll back: no format or status reaches a
-   reader that does not know it, and schema 2 is additive.
-2. **Release B** (D111, 2026-12-24): viz-ingest's vars have `"SHARD_REGISTRATION": "logged"`, and
-   control has a new tenant's streams registered before its senders write (`TenantStreams`,
-   edge/README.md). A is the rollback floor: `deploy/workers.json`, rule `registration-before-writes`,
-   refuses a rollback below it, which would put an edge that answers 429 in front of shards that may
-   still run B for the code-update delay. Rolling B back to A is safe at any time (the var goes;
-   streams keep their `registered` value; appends are lazy again).
-
-**Tenants from before release B are never refused on a stream that holds rows**, whatever state its
-registration is in: it takes writes while it is confirmed in the background. Tested on storage the
-`lazy` mode wrote, for every signal: a stream the ledger never heard of, one it knows from a flush, one
-that holds no payload any more, one whose first unit is not logged; through the switch, a rollback of
-it, a stream started during the rollback, and the switch again (`stack/test/registration.test.ts`).
-What such a tenant can meet is one 503 on the first write to a slot it never used.
+1. **Release A** (this code): the ledger answers `logged` and `loggedIncarnation`; the shard
+   registers on reads and `ensureStream`, has the `logged` mode, and runs `lazy` (no new
+   status is sent); the janitor's F16 fix; and **edge maps `registering` to 503** ("Needed
+   changes elsewhere" 1, being done in edge/ by its owner). A is safe to roll back: no format
+   or status reaches a reader that does not know it, and schema 2 is additive.
+2. **Release B**: viz-ingest's vars get `"SHARD_REGISTRATION": "logged"` ("Needed changes
+   elsewhere" 3). Only once A is live everywhere and is the rollback floor (D46): a rollback
+   below A would put an edge that answers 429 in front of shards that may still run B for the
+   code-update delay. Rolling B back to A is safe at any time (the var goes; streams keep
+   their `registered` value; appends are lazy again).
 
 ## Flush triggering
 
@@ -853,30 +836,9 @@ npm run bench                   # the workerd counterfactual (bench/)
 BENCH=tail npm run bench        # a 20 MB tail, read whole and filtered
 BENCH=registration npm run bench  # registration before writes (D61)
 BENCH=signaltail npm run bench    # a span or log query against eight hours of tail; appends (D72)
-BENCH=manystreams npm run bench   # appends beside thousands of registered streams that hold nothing (D111)
 node --experimental-strip-types --no-warnings bench/walk.node.mjs   # the bounds walk alone (Node)
 node --experimental-strip-types --no-warnings bench/skipread.node.mjs  # where the bounds are kept: bytes read to skip, rows written (workerd)
 ```
-
-**D111, 2026-12-24 (production in mode `logged`; streams that hold nothing cost an append nothing): 187 passed, 0
-failed (16 files); `tsc --noEmit` clean** (CI, commit `8a5744c9`). New, in `test/registration.test.ts`: "those that
-hold nothing add no statement to another tenant's append, the alarm or the cron's question; one that is written to is
-looked after as any other" and "nor to an append while no segment waits to be recorded…". They count the SQL
-statements of an append, an alarm and `pendingTenants` in a shard with one tenant, then with forty registered streams
-beside it that never held a batch, and require the same numbers; then one of the forty is written to, and must be
-sealed and named to the cron. The timing is `BENCH=manystreams` (`bench/results/manystreams.txt`). The test of the
-refusal's `Retry-After` ("`backpressure` with scope `registering`…") is rewritten for what it says since D111.
-
-**Mutants of D111 and of D61** (`node scripts/mutants.mjs D111` and `D61`, on a GitHub runner, in a full copy of the
-checkout without `.git` in which the unmutated file passed first): **18 of 18 killed.** The eleven of D61 are the ones
-listed below, run again because production now depends on them. Those of D111:
-
-| Mutant (`src/shard.ts`) | Caught by |
-|---|---|
-| an append looks into every stream that holds nothing; the cron's question does; the alarm does | "those that hold nothing add no statement…" |
-| the look for pending segments goes into every stream that holds nothing | "nor to an append while no segment waits to be recorded…". It survived until that test was added: the shard makes this look only while nothing of its own is sealed |
-| a stream with one batch is taken for one that holds nothing | "…one that is written to is looked after as any other" |
-| a first refusal says to come back before a registration can be done; every refusal says to wait for a whole registration | "`backpressure` with scope `registering`…; it says to come back when the registration is usually done, then every registerRetryAfterMs…" |
 
 **Last run, 2026-11-26, after the re-check of D72
 (`design/reviews/d72-shard-bounds-r2.md`): 120 passed, 0 failed (13 files); `tsc --noEmit` clean.**
@@ -1144,11 +1106,11 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
     it, at the end; before, 3 s per call with the answers timed), 40 appends of that tenant are
     all refused and 40 appends of another tenant of the same shard, with 10 more of the first,
     are all answered while it hangs; one ledger call for the 50; nothing in flight, pending or
-    stored. A sender hammering a new stream makes at most 1 + t / 250 ms calls in the t its 100
-    appends take; concurrent reads after a loss and concurrent `ensureStream` calls share one call.
+    stored. A sender hammering a new stream with the default backoff makes at most
+    1 + log2(1 + t / 250 ms) calls in the t its 100 appends take (2 below 0.75 s);
+    concurrent reads after a loss and concurrent `ensureStream` calls share one call.
   - **review M-2, the shard's side**: the refusal is `backpressure` / `registering` with a
-    `Retry-After` that says when a registration is usually done, then every 500–1000 ms (D111;
-    until then 500–1000 ms from the first on), never a scope edge answers 429.
+    `Retry-After` of 500–1000 ms, never a scope edge answers 429.
   - **spec test 3, shard half** (`LIVE_R2`): after a storage loss a read naming the lost
     stream is answered with a fresh, newer stream that the ledger already has; concurrent reads
     get the same one; read from 0 it is empty; once logged it takes writes. A registration call
@@ -1517,10 +1479,10 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
   of what a query with `=~` selects (the engine still applies the query's matchers).
 
 - **Map-epoch handover**: draining shards and moving fingerprints on a map change.
-- **The default mode is still `lazy`** ("Rollout"): a deployment that does not set
-  `SHARD_REGISTRATION` keeps F6(b) possible for appends. viz's own configurations all set it (D111).
-  What is on in every mode: reads and the janitor register a lost stream's fresh incarnation (spec
-  F6 liveness, F16).
+- **Registration before writes is OFF in production until release B** ("Rollout"): the
+  default mode is `lazy`, so F6(b) stays possible for appends until edge maps `registering`
+  and `SHARD_REGISTRATION` is `logged`. What IS on in every mode: reads and the janitor
+  register a lost stream's fresh incarnation (spec F6 liveness, F16).
 - **A forgotten registration is not re-registered** (review m-2). `stream.registered` is kept
   for ever; it can be wrong only if the ledger forgets a LOGGED registration, which the
   protocol never does: only a lost or replaced log (a tenant deleted and created again under
@@ -1536,13 +1498,13 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
   not built; the fix is a stream-retirement change in the ledger (a new `LedgerChange` kind:
   a log format change, readers first, two releases), after which the read path no longer
   creates anything for a stream the ledger has dropped, and deletion must fence both paths.
-- **Registration ahead of senders is control's** (review m-4, done by D111): a new tenant's streams and
-  those of a changed pool map. Nobody registers ahead for a tenant created before D111 that writes to a
-  slot it never used, for a change of the deployment's `DEFAULT_POOL`, or for a shard that lost its
-  storage: the first write there is refused for about a second.
+- **Registration ahead of map changes and at tenant creation** (review m-4): `ensureStream`
+  exists for it; the callers (the map-change procedure and tenant creation, in control/ and
+  edge/) do not call it yet ("Needed changes elsewhere" 4). Until they do, every (tenant, new
+  slot) pair is refused for about a second when senders first write to it.
 - **Long-poll** (the review's suggestion that the ledger answer once logged): not done. The
-  shard asks a few times, 250 ms apart, for a stream nobody registered ahead, and the sender's
-  `Retry-After` dominates its first acknowledgement.
+  shard's backoff (250 ms, doubling) already makes one or two calls per stream, and the
+  sender's `Retry-After` dominates the first acknowledgement.
 - **CPU fairness.** Byte budgets and the in-flight limit are per shard; a tenant sending many
   tiny requests still shares the object's single thread with its neighbours. Not measured.
 - **Tuning on Cloudflare.** The in-flight limit (64), pending bytes (16 MB) and group window
@@ -1597,12 +1559,6 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
   with the seal notification (one queue send) and the marker (one KV write) either way.
 - **The registration's round trip from a pooled shard to a ledger elsewhere is not
   measured**: a pooled shard serves tenants whose ledgers may be on another continent.
-- **Every append asks SQLite two or three questions about each stream of the shard that ever held a
-  batch** (`arm`, after every group commit; the alarm and `pendingTenants` too): about 13 µs a stream
-  here, so 7 ms an append in a shard with 500 such tenants (measured before D111's exemption for
-  streams that hold nothing, which cost the same: `bench/results/manystreams.txt`). A shared pool with
-  hundreds of tenants that write feels it. The fix would be to keep each stream's next deadline in
-  memory; not built.
 
 ## Contract issues
 
@@ -1777,18 +1733,15 @@ page on main since pull request #9's design commit.
    The existing test "a shard whose stream was recreated … a shard behind the ledger is 503"
    is unchanged by D61 (it rewrites an existing stream's incarnation in memory; the read path
    creates a stream only when the shard holds none).
-   **Done**: `query/test/fence.test.ts`, "registration before writes (D61)", with the shards in the
-   mode production runs, by the Worker's var; the two mutants are the last two of
-   `query/tools/mutants.mjs` (query/README.md, "Mutation check").
-3. **Release B: done (D111)**, `stack/wrangler.jsonc` `vars`. The floor is a rule in
-   `deploy/workers.json` (deploy/README.md, "Rollback floors", the third rule), and the release
-   record names it.
-4. **Tenant creation and pool maps** (review m-4): **done (D111)**. control asks viz-ingest's
-   entrypoint `TenantStreams` (contracts/ingest.ts, `edge/src/streams.ts`), which calls
-   `ensureStream(tenant)` on every slot of the tenant, in the metrics pool and both signal pools,
-   until each answers `registered: true` or four seconds have passed. Differing from what stood
-   here: the map is published also when they are not all registered by then (one 503 for a sender is
-   less than a map change that cannot be made while a ledger is down), and control asks again later.
+3. **Release B** (`stack/wrangler.jsonc` `vars`, or `deploy/workers.json` for viz-ingest):
+   `"SHARD_REGISTRATION": "logged"`, only once release A (with item 1) is live everywhere and
+   is the rollback floor (D46). Its release record must say that a rollback below A is
+   refused.
+4. **`control/` (or wherever pool maps are written) and tenant creation** (review m-4): call
+   `ensureStream(tenant)` on every slot of the tenant's new pool map, and publish the map's new
+   epoch only once each answers `registered: true` (retry while it does not; the shard's own
+   backoff paces the ledger calls). Then a refusal happens only after a shard loses its
+   storage.
 
 ### Filtered and paged tail reads (D48)
 
