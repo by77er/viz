@@ -58,7 +58,7 @@ The system is correct when these hold. Full, precise statements are in `research
 | Performance | k6 with Remote Write and OTLP extensions, `avalanche`, `telemetrygen`; continuous benchmarks; a 128 MB ceiling test | nightly; gates on release |
 | Cost | A metering proxy on every binding; per-query "cost golden files" that fail CI when a change adds R2 operations or subrequests | every PR |
 | Security | Tenant-id fuzzing on every API; authorisation matrix; prompt-injection corpus for agentic monitors; adapter sandbox tests | every PR |
-| Frontend | Playwright end-to-end and visual regression; data-to-geometry golden tests for charts; axe; dashboard-spec round-trip and schema tests | every PR |
+| Frontend | Playwright end-to-end and visual regression; data-to-geometry golden tests for charts; axe; dashboard-spec round-trip and schema tests | every PR; what needs a browser, on a PR that changes what it reads, in Chromium, and weekly in Firefox and WebKit (D109) |
 | Agents | Golden tasks for dashboard authoring; replay of seeded incidents (OpenTelemetry Demo fault flags) for agentic monitors; rubric scoring; token and cost budgets | nightly |
 | Production | A canary tenant writes known data and reads it back continuously; a row-count audit reconciles ingest → ledger → published snapshot; viz monitors itself from a separate tenant | always |
 

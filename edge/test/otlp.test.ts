@@ -123,7 +123,7 @@ describe('OTLP/HTTP metrics', () => {
       const res = await postOtlp(key, body, PROTO, { ...wide, headers })
       expect(res.status).toBe(200)
       const partial = parseResponse(new Uint8Array(await res.arrayBuffer()))
-      expect(partial).toEqual({ rejected: fixtures.otlp.rejected, message: expect.stringMatching(/^1 exponential histogram \(not stored: .*\), first in rpc_size_bytes$/) })
+      expect(partial).toEqual({ rejected: fixtures.otlp.rejected, message: '2 histograms are not supported' })
       // …and timestamps with a 999999 ns remainder are floored to the millisecond exactly.
       expect(canon(await tail(DEFAULT_MAP, tenant))).toEqual(canon(fixtures.otlp.expect.map((e) => ({ labels: e.labels as unknown as Record<string, string>, ts: e.ts, bits: bitsOf(e.value) }))))
     }
@@ -132,8 +132,6 @@ describe('OTLP/HTTP metrics', () => {
   it('reports everything it does not store in partial_success, never silently', async () => {
     const now = Date.now()
     const point = (ms: number) => ({ timeUnixNano: nanos(ms), asDouble: 1 })
-    const odd = { timeUnixNano: nanos(now), count: 1, bucketCounts: [1, 0], explicitBounds: [1, 2] }
-    const twice = { timeUnixNano: nanos(now), count: 1, quantileValues: [{ quantile: 0.5, value: 1 }, { quantile: 0.5, value: 2 }] }
     const req = {
       resourceMetrics: [
         {
@@ -142,9 +140,9 @@ describe('OTLP/HTTP metrics', () => {
             {
               metrics: [
                 { name: 'ok', gauge: { dataPoints: [point(now), point(now - 1)] } },
-                { name: 'hist', histogram: { aggregationTemporality: 2, dataPoints: [odd, odd, odd] } },
+                { name: 'hist', histogram: { aggregationTemporality: 2, dataPoints: [point(now), point(now), point(now)] } },
                 { name: 'exp', exponentialHistogram: { aggregationTemporality: 2, dataPoints: [point(now)] } },
-                { name: 'summ', summary: { dataPoints: [twice, twice] } },
+                { name: 'summ', summary: { dataPoints: [point(now), point(now)] } },
                 { name: 'delta', sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [point(now), point(now), point(now), point(now)] } },
                 { name: 'unspecified', sum: { isMonotonic: true, dataPoints: [point(now)] } },
                 { name: 'old', gauge: { dataPoints: [point(now - 2 * 3600_000), point(now)] } },
@@ -161,7 +159,7 @@ describe('OTLP/HTTP metrics', () => {
       { labels: { job: 'svc', __name__: 'ok' }, ts: now - 1, bits: bitsOf(1) },
       { labels: { job: 'svc', __name__: 'old' }, ts: now, bits: bitsOf(1) },
     ])
-    const reasons = ['3 histogram whose bucket counts do not match its bounds', '1 exponential histogram (not stored: ', '2 summary that gives one quantile twice', '4 data point with delta temporality (cumulative is required: ', '1 sum or histogram without an aggregation temporality', '1 timestamp older than the accept window', '1 timestamp too far in the future', '1 data point without a value']
+    const reasons = ['3 histograms are not supported', '1 exponential histograms are not supported', '2 summaries are not supported', '4 delta temporality sums are not supported', '1 sum without an aggregation temporality', '1 timestamp older than the accept window', '1 timestamp too far in the future', '1 data point without a value']
 
     for (const json of [false, true]) {
       const tenant = newTenant()
