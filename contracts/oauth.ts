@@ -82,6 +82,19 @@ export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
   'monitors:read': 'read monitors and their alerts',
 }
 
+/**
+ * What a scope includes: whoever holds it can do these too, whether they are named or not (`control/src/routes.ts` and
+ * `mcp/src/auth.ts` decide so; a test in each holds this table to them). A person who approves is told, and nothing says of an
+ * included scope that it was left out.
+ */
+export const OAUTH_SCOPE_INCLUDES: Readonly<Record<OAuthScope, readonly OAuthScope[]>> = {
+  read: [],
+  'dashboards:read': [],
+  'dashboards:write': ['dashboards:read'],
+  'dashboards:apply': ['dashboards:read', 'dashboards:write'],
+  'monitors:read': [],
+}
+
 /** What a client gets when it names no scope, and what the resource advertises as enough to start: read only. */
 export const OAUTH_DEFAULT_SCOPES = ['read', 'dashboards:read', 'monitors:read'] as const satisfies readonly OAuthScope[]
 
@@ -478,8 +491,10 @@ export interface OAuthGrantView {
  *   OAUTH_REQUEST_TYPE   for the approval page: `OAuthRequestView`, or an `OAuthRequestProblem`. The page
  *                        shows these and nothing it reads from its own address, which anyone can write.
  *   anything else        the plain text a person or an agent reads in a terminal, with the request to
- *                        approve through the control API. The default: a wildcard, `application/json` and no `Accept`
- *                        at all are answered as before D107.
+ *                        approve through the control API. The default: for a wildcard, `application/json` and no `Accept`
+ *                        at all, as before D107. Its words are for people and change; its last line is `request: ` and
+ *                        what `POST /api/v1/control/oauth/approve` takes, for a program that reads it (one written now asks for
+ *                        `OAUTH_REQUEST_TYPE`).
  *
  * No form redirects by HTTP, and none sends anything to the application by itself.
  */
@@ -501,7 +516,7 @@ export interface OAuthRequestView {
   /** What `POST /api/v1/control/oauth/approve` takes back, unchanged. Never put in an address. */
   request: string
   client: {
-    /** The name the application gives itself. Nobody checked it: at most `clientNameLength` characters, control, invisible and bidirectional ones removed; not escaped. */
+    /** The name the application gives itself. Nobody checked it: one line of at most `clientNameLength` characters, without those that show as nothing or change direction (text.ts); not escaped. */
     name: string
     /**
      * Where the application's metadata document was read (D99): the client id URL and its host, the one thing control
@@ -551,7 +566,13 @@ export type OAuthRequestRefusal =
   /** Over a rate limit (429, `Retry-After`). */
   | 'too-many-requests'
 
-/** A request that cannot be approved: a problem (RFC 9457, `application/problem+json`) with the status and the words of the text form. */
+/**
+ * A request that cannot be approved: a problem (RFC 9457, `application/problem+json`) with the status and the words of the text form.
+ *
+ * `detail` and `fix` are viz's own sentences and hold no text of the request, which anyone can write: a refusal says what kind of thing
+ * is wrong, not what was sent. One exception, for whoever wrote the application: a single scope that is not offered is named when it
+ * looks like one (`[a-z0-9:._-]`, at most 40 characters). The token, revocation and registration endpoints hold to the same.
+ */
 export interface OAuthRequestProblem {
   type: string
   title: string
@@ -579,25 +600,29 @@ export interface OAuthEarlierConnection {
 }
 
 /**
- * The body of `POST /api/v1/control/oauth/approve`: `request` (the handle), and as wanted `scopes` (fewer than asked for), `ends`
- * (grants out of `earlier` below, ended in the same transaction) and `dryRun`.
+ * The body of `POST /api/v1/control/oauth/approve`: `request` (the handle), and as wanted `scopes` (fewer than asked for: some of them, or
+ * in the place of one a narrower one that it includes), `ends` (grants out of `earlier` below, ended in the same transaction) and `dryRun`.
  *
  * The answer (201), the consent preview when `dryRun` is true
  * (then `redirect` is null and nothing is stored). The approver may be a person who saw the text form
  * of `/oauth/authorize`, or one who did not see it at all, so the answer carries what the page
  * says (design review of the consent page, C3).
  *
- * One approval per request (D107). A request is known by its `code_challenge`, which a client makes anew for
+ * One approval per request (D107). A request is known by its application and its `code_challenge`, which a client makes anew for
  * each (OAuth 2.1 §4.1.1). Approved again while the code of the first approval is unused, the
  * first grant ends (`revokeReason` `replaced`) and a new code is issued, so an answer that was lost can
- * be asked for again. Once the code was used: 409 `already-approved`, a dry run included. Control remembers as long as it
+ * be asked for again. Once the code was used: 409 `already-approved`, a dry run included, and also when the grant it made has ended
+ * since. Control remembers as long as it
  * keeps the code, at least `codeSeconds`; a later approval makes a grant whose code nobody waits for, which ends
  * after `codeSeconds` (`not-exchanged`).
+ *
+ * A refusal at a limit of the tenant (409 `too-many-grants`, `too-many-clients`, `too-many-keys`, 429 `too-many-approvals`) carries `earlier`
+ * and `withheld` as this answer would, so that the person can make room with `ends`, and is not shown as allowed what the key does not hold.
  */
 export interface OAuthApproveAnswer {
   outcome: 'approved'
   grant: OAuthGrantView
-  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. */
+  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. None that a granted one includes (`OAUTH_SCOPE_INCLUDES`). */
   withheld: OAuthScope[]
   /**
    * The application's earlier connections, newest first, that stay as they are. An application that signs in again gets a new grant,
