@@ -3674,13 +3674,20 @@ person's admin key and was already bounded exactly (20 a tenant an hour).
 
   | Binding | Key | Proposed limit per 60 s, per Cloudflare location | Where | What it bounds |
   |---|---|---|---|---|
-  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Since 2026-12-24 each of the three has a count of its own, for each kind of sender (`Sec-Fetch-Site`) | one network's Worker CPU: 2 a second for each |
-  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64 | one host's routed /48 (65,536 /64s): ten networks' worth |
+  | `OAUTH_RL_SOURCE` | client network: IPv4 address or IPv6 /64, from `CF-Connecting-IP` | 120 | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD) before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Since 2026-12-24 each of the three has a count of its own (below) | one network's Worker CPU: 2 a second for each use, 6 in all |
+  | `OAUTH_RL_SOURCE_48` | IPv6 /48 | 1,200 | the same, after the /64, for each use | one host's routed /48 (65,536 /64s): ten networks' worth |
   | `OAUTH_RL_CREDENTIAL` | the presented code, refresh token or access token (SHA-256 prefix), tagged, not expired, not listed dead | 5 | `/oauth/token` and `/oauth/revoke` | one credential's object requests: a code or token is presented once, plus retries |
   | `OAUTH_RL_TENANT` | its tenant | 6,000 | the same, after the credential | a fuse: OAuth token traffic on one object, 100 a second |
   | `OAUTH_RL_BEARER` | the access token (SHA-256 prefix), tagged, not expired, not listed dead | 1,200 | introspection (`OAuthIntrospection`) | one agent's `/mcp` requests: 20 a second |
   | `OAUTH_RL_BEARER_TENANT` | its tenant | 30,000 | introspection, after the token | a fuse: introspection on one object, 500 a second |
 
+  - **A network's requests are counted for each use** (added 2026-12-24): registrations, the authorization page, and what
+    `/oauth/token` and `/oauth/revoke` refuse by themselves, so that one cannot spend another's. And what a page of another site asks of
+    `/oauth/authorize` other than as a window that a person sees (`Sec-Fetch-Site`, `-Mode`, `-Dest`) is answered with 403 before it is counted.
+    *Alternatives:* one count for all three, as before; a count for each kind of sender too, which was in the first version of
+    this change and which its review turned down, because only a browser is bound to what these headers say and a program could choose
+    among as many limits as there are senders; that and a total beside it, which needs one more binding with a larger limit, for
+    something the 403 already does. *Would change if* the authorization page came to ask for what it shows by itself, which would be a use of its own.
   - **The narrower key is asked first**, and a refused call does not count. So one credential
     spends its own allowance and at most that much of its tenant's fuse a minute, in each location.
     A request refused by a fuse has still been counted against its credential.
