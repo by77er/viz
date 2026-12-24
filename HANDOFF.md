@@ -4,6 +4,34 @@ Written for whoever resumes this work (the owner said about a week). It lives on
 branch only and is deleted when the work it lists is done; it is not for `main`. The session's
 scratch directory does not survive the pause, so everything needed is in the repository.
 
+## Paused 2026-12-24, 05:46 UTC, by the owner: what is done, what is left, how to resume
+
+Nothing runs and nothing restarts by itself. Everything below this section is older.
+
+**Done.** `main` is at `1d3125a1` (#36 to #39 of the platform review's repairs) and is what production runs; `/healthz` was healthy
+at 05:53 UTC. The reviews that may be public are in `design/reviews/platform-2026-12/` on `main` and on two branches: `…-e2e`
+(#40, monitors, web app, operations) and `…-registration`.
+
+**Left, in this order.**
+
+1. The changes that are held back from this public repository until each is ready to merge. They come first. Two are finished and
+   tested, one waits for its independent review, four are in work. Their list is in the private notes (below).
+2. #40: its review check is red, rightly. The review's README and the row in `design/REVIEW.md` say that every known defect is a
+   `todo` test, but OPS-F1 to F5, F7, F8, F11, F18, MON-F13 and MON-F22 have none: name them there with the place that tracks them,
+   or write the tests. Documents and tests only.
+3. The branch `…-traceql` (QRY-F1, a blocker for Grafana's trace panels, and QRY-F8): repaired and committed, not pushed; its Rust,
+   query and gateway tests are to run on the head with `main` merged in.
+4. The public demo's recording, then the rest of the platform review's findings and the missing views, one pull request each.
+
+**On Cloudflare.** Two test stages still exist: `demo` (its timers stop on 24 December at 23:30 UTC) and `review` (expires on
+26 December at 06:00 UTC). To delete one: `node deploy/resources.mjs destroy --stage <name>`. Never destroy `viz-demo-frozen`, the
+public demo.
+
+**How to resume.** In the session that did the work: say so, and it goes on. In a new one: the newest `work-<time>.tgz` in the
+private R2 bucket `viz-work-backup` holds, for each worktree, `head` (commit and branch), `commits.bundle` (what is on no remote
+branch), `changes.patch` and `new-files.tar`; `notes/notes.tar` holds the notes: read `lead/PAUSED.md` first, then `BRIEF.md`,
+`TRIAGE.md` and `handover/`. Objects are deleted 60 days after they were written. Delete the bucket when the work is done.
+
 ## State 2026-12-06 ~02:00 UTC: core functionality complete
 
 - **Traces and logs are on in production** (#21, owner's go-ahead 2026-12-06; D91's ceilings
