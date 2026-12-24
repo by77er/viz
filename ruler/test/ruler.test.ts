@@ -500,8 +500,6 @@ describe('tenant isolation', () => {
     expect(await notifier.listSilences(other)).toEqual(wrong)
     expect(await notifier.listAlerts(other)).toEqual(wrong)
     expect(await notifier.outbox(other)).toEqual(wrong)
-    expect(await notifier.retryDeadLetter(other, 1)).toEqual(wrong)
-    expect(await notifier.discardDeadLetter(other, 1)).toEqual(wrong)
     expect(await notifier.health(other)).toEqual(wrong)
   })
 

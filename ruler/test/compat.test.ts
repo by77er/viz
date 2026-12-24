@@ -109,14 +109,15 @@ describe('versioned storage: storage written by the pre-versioning release', () 
     seen.notifier.dump.rows.meta = meta.filter((r) => r.k !== 'marks')
     // Adopted as version 1, then migrated to the latest: every later migration is additive
     // (`compat` stays 1, so the pre-versioning-era release 1 may still open it) and adds only
-    // empty tables; no row the old release wrote changes.
+    // empty tables and empty columns; no row the old release wrote changes.
     const SPECS = { ruler: RULER_SCHEMA, notifier: NOTIFIER_SCHEMA, index: INDEX_SCHEMA }
     for (const name of ['ruler', 'notifier', 'index'] as const) {
       const after = seen[name]
       expect(after.row, name).toMatchObject({ version: SPECS[name].migrations.length, compat: 1 })
       const added = Object.keys(after.dump.rows).filter((t) => !(t in V0[name].rows))
       for (const t of added) expect(after.dump.rows[t], `${name}: table ${t} added by a later migration`).toEqual([])
-      expect(canon(Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)))), name).toEqual(canon(V0[name].rows))
+      const old = (t: string, r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([column, v]) => column in V0[name].rows[t]![0]! || v !== null))
+      expect(canon(Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)).map(([t, rows]) => [t, rows.map((r) => old(t, r))]))), name).toEqual(canon(V0[name].rows))
     }
 
     // It keeps working: the next tick changes nothing (still down), and the two notifications the old

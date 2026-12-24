@@ -4,7 +4,7 @@
  *
  * Properties held here:
  *   - a notification is only ever sent to an address the tenant's settings hold when it is sent;
- *   - one whose destination is gone is given up on, and the monitor's history says why;
+ *   - one whose destination is gone goes too, and the monitor's history says why;
  *   - an address stored before the rule for them costs nobody else a notification, and is named;
  *   - a redirect is not followed;
  *   - the alarm is never armed for a time already past by work it will not do.
@@ -23,6 +23,8 @@ import { MIN, newTenant, notifierStub, ok, runNotifierUntil } from './helpers'
 const SEC = 1000
 const SECRET = 'a-signing-secret-of-this-receiver-0001'
 const hook = (name: string) => `https://${name}.example.com/hook`
+/** What the history says of a notification whose destination was removed after it had failed (`waiting`). */
+const REMOVED = `HTTP 500; ${DESTINATION_REMOVED}`
 
 beforeEach(() => {
   world.now = T0
@@ -79,22 +81,17 @@ async function dueAlarms(s: Awaited<ReturnType<typeof waiting>>, max = 20): Prom
 }
 
 describe('a notification still waiting when the configuration changes', () => {
-  it('its receiver was removed: it is given up on at once, the history says why, and nothing more goes to the old address', async () => {
+  it('its receiver was removed: it goes at once, the history says why, and nothing more goes to the old address', async () => {
     const s = await waiting(config([{ url: hook('old'), secret: SECRET }]))
     expect(await s.outbox()).toMatchObject([{ status: 'pending', url: hook('old') }])
     ok(await s.stub.setConfig(s.tenant, { route: { receiver: 'other' }, receivers: [{ name: 'other', webhook_configs: [{ url: hook('other') }] }] }))
     // In the same transaction as the change: before any alarm has run.
-    expect(await s.outbox()).toEqual([{ status: 'dead', attempts: 1, url: hook('old'), integration: 'webhook[0]', lastError: DESTINATION_REMOVED }])
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: DESTINATION_REMOVED }])
-    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1 })
+    expect(await s.outbox()).toEqual([])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: REMOVED }])
     s.w.respond = () => 200
     await s.until(T0 + 10 * MIN)
-    expect(s.sent().filter((r) => r.url === hook('old'))).toEqual([])
-    // There is nowhere to retry it to; it can still be discarded.
-    const id = ok(await s.stub.outbox(s.tenant)).entries[0]!.id
-    expect(await s.stub.retryDeadLetter(s.tenant, id)).toEqual({ status: 'not_found' })
-    expect(await s.outbox()).toMatchObject([{ status: 'dead' }])
-    expect(await s.stub.discardDeadLetter(s.tenant, id)).toEqual({ status: 'ok' })
+    // The alert still fires, and the new receiver has not heard of it.
+    expect(s.sent().map((r) => r.url)).toEqual([hook('other')])
   })
 
   it('its address was replaced: it goes to the new one, signed, with all its attempts, and never again to the old one', async () => {
@@ -120,17 +117,14 @@ describe('a notification still waiting when the configuration changes', () => {
     const keyOf = (url: string) => s.w.received.find((r) => r.url === url)!.key
     const [a, b] = [keyOf(hook('a')), keyOf(hook('b'))]
     ok(await s.stub.setConfig(s.tenant, config([{ url: hook('b'), secret: SECRET }])))
-    expect(await s.outbox()).toMatchObject([
-      { status: 'dead', url: hook('a'), integration: 'webhook[0]', lastError: DESTINATION_REMOVED },
-      { status: 'pending', url: hook('b'), integration: 'webhook[0]' },
-    ])
+    expect(await s.outbox()).toMatchObject([{ status: 'pending', url: hook('b'), integration: 'webhook[0]' }])
     s.w.respond = () => 200
     await s.until(T0 + 10 * MIN)
     expect(s.sent().map((r) => [r.url, r.key])).toEqual([[hook('b'), b]])
     expect(a).not.toBe(b)
     expect(await verifySignature(SECRET, s.sent()[0]!.signature!, s.sent()[0]!.key!, s.sent()[0]!.raw!, s.sent()[0]!.at)).toBe(true)
     // The history keeps the names the two had when they were decided.
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: DESTINATION_REMOVED }, { integration: 'webhook[1]', delivered: true, failed: null }])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: REMOVED }, { integration: 'webhook[1]', delivered: true, failed: null }])
   })
 
   it('while a request is out: what that request brings does not undo the change, and the rows behind it are not sent to the old address', async () => {
@@ -145,7 +139,8 @@ describe('a notification still waiting when the configuration changes', () => {
     }
     await s.until(T0 + 10 * MIN)
     expect([saved, s.sent().length]).toEqual([1, 1])
-    expect((await s.outbox()).map((e) => [e.status, e.lastError])).toEqual([['dead', DESTINATION_REMOVED], ['dead', DESTINATION_REMOVED]])
+    expect(await s.outbox()).toEqual([])
+    expect((await s.history()).map((e) => e.failed)).toEqual([REMOVED, REMOVED])
     // Accepted by the receiver after all: that is what the history says.
     const u = await waiting(config([{ url: hook('a') }]))
     u.w.respond = async () => {
@@ -164,7 +159,7 @@ describe('a notification still waiting when the configuration changes', () => {
     s.w.respond = async (r) => {
       if (r.url !== hook('old')) return 200
       await saveMeanwhile(s.tenant, config([{ url: hook('new') }]))
-      return 404 // permanent, for the old address
+      return 404 // a refusal, by the old address
     }
     await s.until(T0 + 10 * MIN)
     expect(s.sent().map((r) => r.url)).toEqual([hook('old'), hook('new')])
@@ -198,9 +193,8 @@ describe('an address stored before the rule for them (contracts/webhook.ts)', ()
       { integration: 'webhook[2]', delivered: true, failed: null },
       { integration: 'webhook[3]', delivered: true, failed: null },
     ])
-    // Not tried again, by the alarm or by hand.
-    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1 })
-    expect(await s.stub.retryDeadLetter(s.tenant, ok(await s.stub.outbox(s.tenant)).entries[0]!.id)).toEqual({ status: 'not_found' })
+    // One row says so, however many ticks pass, and no alarm comes for it. (The one that is armed is for the repeat.)
+    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: T0 + 240 * MIN })
     expect(await problemsOf(s.stub, s.tenant)).toEqual([['ops', [
       'the address must be https: over http, anyone on the way can read and change what is sent. It is still used, until this receiver is next saved',
       'the address must name a public host, not an IP address. Nothing can arrive there, so every notification for it fails',
@@ -235,15 +229,16 @@ describe('an address stored before the rule for them (contracts/webhook.ts)', ()
 })
 
 describe('a receiver that redirects', () => {
-  it('is not followed, whatever the kind of redirect: the notification fails at once, and the history says what to do without quoting where it points', async () => {
+  it('is not followed, whatever the kind of redirect: the notification counts as failed at once, and the history says what to do without quoting where it points', async () => {
     for (const status of [301, 302, 303, 307, 308]) {
       const s = await waiting(config([{ url: hook('moved'), secret: SECRET }]))
       s.w.respond = (r) => (r.url === hook('moved') ? { status, location: `https://elsewhere.example.com/T0K3N-${status}` } : 200)
-      await s.until(world.now + 10 * MIN)
-      expect(s.sent().map((r) => r.url), String(status)).toEqual([hook('moved')])
+      await s.until(world.now + SEC)
       const why = `HTTP ${status}: the receiver points to another address, and viz does not follow; save the address it points to`
-      expect(await s.outbox()).toMatchObject([{ status: 'dead', attempts: 2, lastError: why }])
       expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: why }])
+      await s.until(world.now + 30 * SEC)
+      expect(await s.outbox()).toMatchObject([{ status: 'pending', lastError: why }])
+      expect(new Set(s.sent().map((r) => r.url)), String(status)).toEqual(new Set([hook('moved')]))
     }
   })
 })
@@ -265,7 +260,7 @@ describe('a notification an earlier release left waiting', () => {
 })
 
 describe('the alarm is armed only for work it will do', () => {
-  it('rows an earlier release left waiting without a destination are given up on, once', async () => {
+  it('rows an earlier release left waiting without a destination go, and leave the reason in the history', async () => {
     const s = await waiting(config([{ url: hook('old') }]))
     // What such storage looks like: the row waits, and no config names its receiver.
     await runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`DELETE FROM meta WHERE k = 'config'`))
@@ -273,8 +268,8 @@ describe('the alarm is armed only for work it will do', () => {
     world.now += 10 * MIN
     expect(await dueAlarms(s)).toEqual({ ran: 1, nextInMs: null })
     expect(s.sent()).toEqual([])
-    expect(await s.outbox()).toMatchObject([{ status: 'dead', lastError: DESTINATION_REMOVED }])
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: DESTINATION_REMOVED }])
+    expect(await s.outbox()).toEqual([])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: REMOVED }])
   })
 
   it('under a stored config this release cannot use, waiting notifications are kept, looked at now and then, and sent once it can', async () => {

@@ -19,6 +19,7 @@ import {
   type DetectorGuide,
   type AlertNotifyState,
   type ConditionOp,
+  type DeliveryFailure,
   type DescribeResult,
   type GroupSnapshot,
   type MonitorAlertView,
@@ -363,6 +364,7 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
         inhibited: n?.inhibited ?? false,
         lastNotifiedAt: n?.lastNotifiedAt ?? null,
         nextRepeatAt: n?.nextRepeatAt ?? null,
+        lastFailure: n?.lastFailure ?? null,
         handedOff: n?.known ?? false,
       }
     })
@@ -373,6 +375,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
   const silences = alerts.map((a) => a.silencedUntil)
   const allSilenced = alerts.length > 0 && silences.every((s) => s !== null)
   const min = (xs: number[]): number | null => (xs.length > 0 ? Math.min(...xs) : null)
+  const told = firing.map((a) => a.lastNotifiedAt).filter((at) => at !== null)
+  const failures = firing.map((a) => a.lastFailure).filter((f) => f != null)
   const c = rule.monitor?.condition ?? null
   return {
     id: monitorIdOf(group.name, rule),
@@ -407,6 +411,8 @@ export function monitorView(group: GroupSnapshot, shard: string, snap: RuleSnaps
     lastEvaluationMs: snap.lastEvaluationMs,
     acknowledged: allAcked ? (acks as Acknowledgement[]).reduce((a, b) => (a.at <= b.at ? a : b)) : null,
     silencedUntil: allSilenced ? Math.min(...(silences as number[])) : null,
+    lastNotifiedAt: told.length > 0 ? Math.max(...told) : null,
+    lastFailure: failures.reduce<DeliveryFailure | null>((a, b) => (a && a.at >= b.at ? a : b), null),
     alerts,
     historyRecorded: rule.monitor !== undefined,
     anomaly:

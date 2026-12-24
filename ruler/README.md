@@ -642,9 +642,8 @@ destination changes, groups are re-derived as on `setConfig`, and waiting notifi
   in the outbox: every attempt sends the same bytes under the same key, signed again with the
   attempt's time (`X-Viz-Signature`). Neither carries the URL, the secret or a key (golden
   `test/golden/formats/http.webhook-json.v1.json`).
-- **Retries** are the existing outbox's: seeded exponential backoff, a 4xx other than 408/429
-  is permanent, dead letters after `max_attempts`. At least once; a receiver that de-duplicates
-  on the key processes each notification once.
+- **Tries** are the outbox's (part 19): with a growing pause, for as long as there is something to
+  say. At least once; a receiver that de-duplicates on the key processes each notification once.
 - **No secret in what is stored or shown.** A delivery error is stored (`last_error`, the
   monitors' history, the outbox RPC) as the error's kind and message with every URL cut out
   (`<url>`): a runtime's network error may quote the URL, and a URL can carry a credential.
@@ -1119,7 +1118,7 @@ accepted (`compileConfig`, `stored`), and the address keeps its place in the lis
 
 | Stored address | What becomes of it |
 |---|---|
-| over `http:`, with a user name or a password, or longer than 2,000 characters | still sent to, until its receiver is next saved |
+| over `http:`, with a user name or a password, or longer than 2,000 characters | still sent to, until its receiver is next saved. The user name and the password are not sent, and never were: `fetch` leaves them out (seen in local workerd) |
 | an IP address, or a name that is not public | nothing can arrive there: each notification for it fails at once, with the reason in the monitor's history |
 
 Both are named wherever a receiver is shown (`integrations[].problem`: the notifier's config, a
@@ -1158,15 +1157,16 @@ the same transaction (`Notifier.settle`):
 - **The address is still one of the receiver's:** it goes there, wherever in the list it stands now.
 - **It was replaced:** the row goes to the address now in its place, at once, with all its attempts
   before it, under the same `Idempotency-Key` and signed with the new entry's secret.
-- **It was removed** (the entry, the receiver, or the webhook in control): the row is given up on
-  (`dead`), and the history of each monitor it was for says "the destination was removed before this
-  could be delivered". `retryDeadLetter` answers `not_found` for it: there is nowhere to retry it to.
-  The same becomes of a row whose address nothing can arrive at, with that as its reason.
+- **It was removed** (the entry, the receiver, or the webhook in control): the row goes, and the
+  history of each monitor it was for says "the destination was removed before this could be delivered".
+- **Nothing can arrive at its address:** the row stays (`dead`) and is not tried; the history has the
+  reason. It goes when the address is replaced, or when there is nothing left to say.
 
-So nothing is sent to an address the settings no longer hold, and a waiting row that is due is always
-work the alarm does: `rearm` never arms for a time that `drain` would pass over. What a request
-brings that was out while the configuration changed: a 2xx is a delivery; a failure counts against
-the address it was sent to, and changes nothing the change has settled.
+What a destination has been told (part 19) moves with its address in the same way. Nothing is sent to
+an address the settings no longer hold, and a waiting row that is due is always work the alarm does:
+`rearm` never arms for a time that `drain` would pass over. What a request brings that was out while
+the configuration changed: a 2xx is a delivery; a failure counts against the address it was sent to,
+and changes nothing the change has settled.
 
 Two cases come from other releases. A row that an earlier release left with a destination that has
 gone or changed is settled when it comes due. A stored configuration that this release cannot compile
@@ -1185,6 +1185,61 @@ threw ends after a few tries. What failed may fail again, so the next try waits:
 - **Ruler:** five tries, 1 s to 30 s apart, then the normal schedule. Hand-off rows that wait are due
   at once after a tick that worked. After one that died they wait 30 s, because the tick may have died
   before it came to them, and would again.
+
+### 19. When somebody has been told (D112)
+
+**Told is what was accepted.** A destination has been told something once it answered 2xx. Only then
+does the notification log of the group hold for it, does `repeat_interval` count, and does a monitor
+say `lastNotifiedAt`. Until then the notification waits in the outbox, one for each group and
+destination, and is tried again.
+
+**Every tick of the group decides anew**, from what the destination had really been told:
+
+- *The same to say:* the notification that waits stays, with its key and its bytes.
+- *Something else:* a newer one takes its place and says all that the destination has missed.
+- *Nothing* (the alert is over, silenced, acknowledged, or fires again after its end was not told): it
+  is withdrawn.
+
+So a receiver that comes back after an hour hears one message with the state now, not one for each
+change, and nothing about alerts that came and went meanwhile. What it had been told before, it is
+told the end of: an alert that is over is kept for that, a day at most (`END_KEPT_MS`), and makes room
+when a tenant is at `maxAlerts`. A destination that has heard of an end is not told it again while the
+alert is kept for another one, or for the inhibition rules.
+
+**A try without an answer may have arrived:** nothing within `timeout`, a connection that broke, a 504,
+Cloudflare's 520 and 524, or an object that stopped while the request was out (`meta`, k `sending`,
+names the rows of the pass). What such a try said counts as perhaps heard: its end is told too, and an
+end that perhaps arrived is taken back when the alert fires again. A receiver that answers with an
+error of its own has not taken it.
+
+**How often it is tried** (`waitMs`), with a seeded jitter of half to the whole of the wait:
+
+| The address has failed | Wait until the next try |
+|---|---|
+| for the first time | `base_backoff` (1 s), then twice as long each time, up to a minute |
+| for longer than 100 minutes | a hundredth of that time, up to `max_backoff` (5 min) |
+
+Every notification has its wait, so one that a receiver chokes on holds up no other; and every address
+has one (`meta`, k `failing`), so one that is gone costs the same however much waits for it. A receiver
+that refuses (3xx, or 4xx other than 408 and 429) may mean only that message: a notification that was
+never tried does not wait for it.
+
+**What the history says.** A notification counts as failed, with the reason, once the receiver has
+refused it or `max_attempts` tries at its address were in vain; everything that waits for the same
+address says so too. It is tried on, and when it arrives the entry says so instead. One that is given
+up on says why after the last answer, for example `HTTP 503; the alert was over before this could be
+delivered` (`GIVEN_UP`).
+
+**What a monitor says.** For each firing alert: `lastNotifiedAt`, when a destination last accepted a
+notification that lists it; `nextRepeatAt`, only of destinations that nothing waits for; and
+`lastFailure`, the destination that should have been told and has not accepted it: when it was last
+tried, receiver, integration, Slack channel, the reason, and when it is tried next. The monitor itself
+carries the latest of the first and the newest of the last, so a list can say that nobody was told.
+
+**Stored.** `outbox.about` (schema version 2) holds what it takes to decide again; a row of an earlier
+release has none, and counts as one whose destination may have heard anything. One that such a release
+had given up on is tried again if its alert still fires. After a rollback that release goes on with the
+rows by its own rules: `max_attempts` ends them.
 
 ### Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 
@@ -1209,6 +1264,12 @@ threw ends after a few tries. What failed may fail again, so the next try waits:
   keys, alert fingerprints, `hash64`), the notification idempotency key, the registry
   partition and group placement, the webhook body with its `X-Viz-Signature`, and the rule-file
   export. A change to any of them is caught by a golden test (mutants 57–59).
+- **When somebody has been told** (part 19, D112) adds, additively: `Notifier` migration 2 (the
+  column `outbox.about`, null in the rows of earlier releases; `readableFrom` 1: `compat` stays 1, so
+  the release before can open the storage and stays a rollback target; golden
+  `test/golden/schema/notifier.v2.json`), two rows of `meta` (`failing`, `sending`) that a release
+  before does not read, and two optional fields of a stored group: `n0`, and `at` in an entry of its
+  log.
 - **Rule health** (part 16, D95) adds, additively: `Ruler` migration 4 (the table `rule_health`,
   `readableFrom` 1: `compat` stays 1, so releases knowing migrations 1, 1–2 or 1–3 can open it and
   stay rollback targets; golden `test/golden/schema/ruler.v4.json`; storage at version 3 upgrades
@@ -1267,7 +1328,7 @@ memory is swapped after commit and rebuilt from SQLite in the constructor.
 resolved notifications, `send_resolved`, webhook (Alertmanager v4 body) and Slack. Decision,
 notification log and outbox row in one transaction; `Idempotency-Key` =
 hash(tenant, receiver, integration, group key, group creation time, state hash,
-notification number); seeded backoff; dead letters.
+notification number); seeded backoff (part 19).
 
 **Dead-man's switch, health, classification, limits** as before: shard 0 carries
 `DeadMansSwitch`; `health()` per group; cost class `tail` / `recent` / `rollup` at save;
@@ -1275,6 +1336,9 @@ limits on groups, rules, alerts, annotations, silences; every SQL statement on t
 data names the tenant.
 
 ## Not implemented
+
+- **Telling somebody by another way that a receiver is gone** (part 19). The monitor, its history and
+  the list of monitors say who could not be told and why; nothing is sent anywhere else about it.
 
 - **The detector status of anomaly and SLO rules after a restart** (part 16). A rule's health
   is stored; its detector's own status of the last evaluation (`anomaly.status` and `scored`,
@@ -1378,6 +1442,7 @@ npm test                # 449 tests in 26 files, in workerd, at most 2 workers (
 TEST_ANOMALY_STATE_WRITE=2 npx vitest run --maxWorkers=2   # the same 419 (not re-run for D95) with every test Ruler object writing store.anomaly-state v2 (the next release's gate): all pass
 npx tsc --noEmit        # clean (2026-12-09)
 cd ../deploy && node --test --test-concurrency=2 'test/*.test.mjs'   # the deploy scripts' tests, among them the release's schema and format checks (release-checks, release, upgrade-production): 236 of 236 pass with ruler schema 4 and store.rule-health v1 (2026-12-09); deploy's vitest half (the gateway) was not run, nothing it covers changed
+node scripts/alertmanager.mjs <binary>   # what the released Alertmanager does with the failing receivers of test/fixtures/outages.json, in real time (about 6 minutes; needs no network): writes test/fixtures/outages.alertmanager-0.29.0.json, which test/alertmanager.test.ts compares with. The binary is the one in alertmanager-0.29.0.linux-amd64.tar.gz of the official release (Apache-2.0; sha256 of the binary 8eb573815ff19c822427b2c8f0028774cef6446501fc64fb18aa4a09ff22a6b4), fetched by hand and never committed
 npm run independent     # capture, then Prometheus' own code (Go, tools/promcheck): 2 Go tests pass (not re-run in the anomaly change)
 npm run mutants         # 227 mutants (50 earlier + 9 for versioning + 22 for anomaly rules + 12 for the production wiring + 22 for SLO rules, warm-ups and backtests + 7 for streaming + 8 for CPU + 15 for the recorded-samples entrypoint + 12 for the anomaly defaults of D33 + 11 for planning what is fetched, ported from PR #3 + 5 for `over_budget` naming its budget + 12 for windowed state as ring blocks and its readers-first gate + 6 for the head's block list, review of D60 + 2 for the move test's wait + 20 for persisted rule health, D95 + 10 for its review + 4 for its second round), on a scratch copy; vitest runs with at most 2 workers
 node --experimental-strip-types tools/anomaly-default/nab-window.ts   # held-out NAB at windows 1,000 and 1,500 (about 1 minute; needs anomaly/bench/fetch-nab.sh)
@@ -1405,6 +1470,9 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `http.test.ts` | 24 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
 | `monitors.test.ts` | 22 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
+| `delivery.test.ts` | 35 | part 19: receivers that are away and come back (told within a minute, one message with the state now, nothing about what came and went, the end of what was told before, given up on after a day); what counts as told, for the repeat, on the page and in the history; tries without an answer, whose end is told and taken back; an end told once although the alert is kept; what a dead or a refusing receiver costs, itself and others; destinations that move, are added, or are no longer routed to; rows of the release before |
+| `belief.test.ts` | 1 | part 19, at random: 24 seeds of 90 minutes with outages, refusals, lost requests, lost answers, crashes at three points and evictions; ten calm minutes later each receiver believes what fires and nothing else, and nothing waits |
+| `alertmanager.test.ts` | 12 | part 19 against the released Alertmanager 0.29.0: 11 scenarios of failing receivers, what each accepted compared, with the two cases where viz means to differ named |
 | `nodata.test.ts` | 19 | part 3, in the pure function and in the object |
 | `backtest.test.ts` | 10 | part 4 |
 | `yaml.test.ts` | 41 | part 5; what the emitter writes holds no character that YAML readers refuse, in values and in comments |
@@ -2208,15 +2276,22 @@ at cents for tail-class rules and dollars for the rest.
 ## Deviations from Alertmanager
 
 - **Flush ticks are a fixed grid** (`creation + group_wait + k·group_interval`).
-- **Repeat** fires when `repeat_interval` *or more* has passed.
+- **Repeat** fires when `repeat_interval` *or more* has passed, counted from the tick in which the
+  last notification was accepted.
 - **The notification log lives in the group** and goes when the group empties.
 - **Acknowledgement** is viz's: it suppresses repeats of that alert until it resolves.
   Alertmanager has none (it is usually done in the paging tool).
 - **Silences from an alert** match every label of that alert exactly and can be undone
   (deleted) for 60 s; other silences can be created and expired, not edited.
-- **Delivery:** `Idempotency-Key`, `X-Viz-Signature`, seeded backoff, dead letters; besides
-  Alertmanager's body, a plain JSON form (`format: json`, `viz.notification/v1`) with each
-  alert's value; the receiver `viz:default` is the destination set in the control plane.
+- **Delivery:** `Idempotency-Key`, `X-Viz-Signature`, seeded backoff; besides Alertmanager's body, a
+  plain JSON form (`format: json`, `viz.notification/v1`) with each alert's value; the receiver
+  `viz:default` is the destination set in the control plane.
+- **A receiver that fails** (part 19) is tried again after seconds, then minutes, whatever it answered;
+  Alertmanager waits for the next `group_interval` after a 4xx. While a destination is away, alerts that
+  come and go are not told to it at all. Alertmanager names their end if something else of the group
+  fires then. An end that a destination is owed is kept for a day; Alertmanager keeps it in memory until
+  it is told. A try that was not answered may have arrived, so viz says the end of what it said;
+  Alertmanager says nothing about an alert that no receiver confirmed.
 - **Regular expressions** are JavaScript's, anchored, at most 1,024 characters.
 - **Payloads:** `generatorURL` empty; at most 500 alerts per webhook body.
 - **Addresses:** https and a public host name only, and redirects are not followed (part 17).

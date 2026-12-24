@@ -6782,7 +6782,9 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-## D112. A webhook points to a public host over https, redirects are not followed, and an address stored before the rule keeps its place
+## D112. A webhook points to a public host over https, and a destination has been told what it accepted
+
+### Where a webhook may point
 
 **Decision.** One function, `webhookUrlProblem` in `contracts/webhook.ts`, says where a webhook may
 point. The ruler applies it to every receiver of a notifier config, control to the default destination.
@@ -6812,7 +6814,8 @@ point. The ruler applies it to every receiver of a notifier config, control to t
 the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
 receiver's place so that nobody is told. An address that can never be reached is better refused in
 front of the person who types it than found out when an alert does not arrive. The rule would say
-nothing about the second hop if redirects were followed. Stored addresses are treated by what they do
+nothing about the second hop if redirects were followed, and a 302 turns the request into a `GET`
+without its body: the receiver gets nothing and answers 200. Stored addresses are treated by what they do
 today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
 noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
 on. Every destination is a stored row and up to `max_attempts` requests for each notification, and a
@@ -6843,3 +6846,56 @@ feature of its own, not an exception to the rule).
 not read. After a rollback a config is shown as that release did, and an address sent to it in the new
 shown form would be saved as it stands; this release then names it as a problem and fails its
 notifications with the reason.
+
+### When somebody has been told
+
+**Decision.** A destination has been told something once it answered 2xx, and not before.
+
+1. **Only what was accepted counts:** for the notification log a group decides from, for
+   `repeat_interval`, and for what a monitor says (`lastNotifiedAt`, and beside it `lastFailure`).
+2. **What was not accepted is decided anew at every tick of its group**, from what the destination had
+   been told before. The same notification goes on waiting, with its key and its bytes; or a newer one
+   takes its place; or there is nothing left to say, and it is withdrawn.
+3. **It is tried for as long as it is true,** whatever the receiver answered. The pause grows to a
+   minute, and at an address that has failed for more than 100 minutes to a hundredth of that time, at
+   most `max_backoff` (5 min). The address has a pause of its own, so one that is gone is asked once
+   for all that waits for it. `max_attempts` says when the history calls a notification failed; a
+   refusal (3xx, 4xx) is called that at once.
+4. **A try without an answer may have arrived.** What it said is ended or taken back like something
+   that was heard.
+5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
+   and went while a destination did not answer is not told to it.
+
+**Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. Before,
+the log held a notification from the moment it was decided: one that was refused, or that failed eight
+times in a minute and a half, was given up on, and its group had nothing more to say until
+`repeat_interval`, four hours by default. Alertmanager writes its log after the delivery, and so tells
+the receiver when it is back. A person who opens a monitor must be able to see that nobody was told.
+
+**Not covered.** A receiver that answers 2xx and drops the message. A notification that arrived without
+an answer and was then replaced is heard twice, under two keys: the newer one repeats what still holds.
+
+**Alternatives.** (a) Alertmanager's own way: try for one `group_interval`, stop at once at a 4xx, and
+decide again at the next flush. A receiver that answers 404 for a minute while it is deployed is then
+told five minutes later, and a retry holds its group. (b) Deliver every notification in order, however
+old: after an hour's outage a receiver would get a pile of messages, most of them no longer true. (c)
+Keep the log as it was and only raise `max_attempts`: the longest outage it covers is still a number
+somebody chose, and what is told after it may be over. (d) Try on without end at a fixed pause: a
+receiver that is gone for good costs the most, for every tenant that has one. (e) Say the end of every
+alert, heard of or not: a "resolved" about something nobody was told is a riddle at night.
+
+**Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
+5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
+$0.06 to $0.30 a month, for each address and however many alerts wait. To settle: the object's rows and
+duration from the analytics API over a day with one dead address.
+
+**Would change if.** The tries at dead addresses show in the bill (then a longer pause after a day, or
+the address is switched off and its owner told by another way); receivers need every change and not
+the state (then a log of changes to read, not more messages).
+
+**Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
+1), two rows of `meta` (k `failing`, `sending`) and `at` in the entries of a group's log. A row of an
+earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
+told, and one that was given up on is tried again if its alert still fires. After a rollback the
+earlier release reads the log as if everything in it had been told, and tries what waits until
+`max_attempts`; what it gives up on then is taken up again by this release.

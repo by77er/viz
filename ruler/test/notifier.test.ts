@@ -294,7 +294,7 @@ describe('silences', () => {
   })
 })
 
-describe('the outbox: retries, backoff, dead letters', () => {
+describe('the outbox: tries and the pauses between them', () => {
   const fast = baseConfig({ group_wait: '0s' }, { delivery: { max_attempts: 4, base_backoff: '1s', max_backoff: '1m', timeout: '5s' } })
 
   it('retries a failing receiver with exponential, seeded backoff under one idempotency key', async () => {
@@ -321,44 +321,36 @@ describe('the outbox: retries, backoff, dead letters', () => {
     expect(entry.nextAttemptAt - T0).toBe(gaps[0])
   })
 
-  it('dead-letters after max_attempts, shows it through RPC, and can retry it with the same key or discard it', async () => {
+  it('goes on after max_attempts, ever more slowly and under the same key, and says it all through RPC', async () => {
     const t = await start(fast)
     t.w.respond = () => 500
     await t.send(T0, upd(A('a'), 'firing', T0))
     await t.run(T0 + HOUR)
-    expect(t.w.received.length).toBe(4)
-    const dead = ok(await t.stub.outbox(t.tenant)).entries
-    expect(dead).toEqual([expect.objectContaining({ status: 'dead', attempts: 4, lastError: 'HTTP 500' })])
-    expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1 })
-    t.w.respond = () => 200
-    expect(await t.stub.retryDeadLetter(t.tenant, 999)).toEqual({ status: 'not_found' })
-    expect(await t.stub.retryDeadLetter(t.tenant, dead[0]!.id)).toEqual({ status: 'ok' })
-    await t.run(world.now)
-    expect(t.w.received.length).toBe(5)
+    const at = t.w.received.map((r) => r.at)
+    expect(at.length).toBeGreaterThan(60)
+    expect(Math.max(...at.slice(1).map((x, i) => x - at[i]!))).toBeLessThanOrEqual(MIN)
     expect(new Set(t.w.received.map((r) => r.key)).size).toBe(1)
+    const waiting = ok(await t.stub.outbox(t.tenant)).entries
+    expect(waiting).toEqual([expect.objectContaining({ status: 'pending', attempts: at.length, lastError: 'HTTP 500', createdAt: T0 })])
+    expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 1, oldestUndeliveredAgeMs: HOUR, deadLetters: 0, alarmAtMs: waiting[0]!.nextAttemptAt })
+    t.w.respond = () => 200
+    await t.run(world.now + MIN)
+    expect(t.w.received.slice(at.length).map((r) => r.key)).toEqual([waiting[0]!.idempotencyKey])
     expect(ok(await t.stub.health(t.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
-    // A dead letter can also be discarded.
-    t.w.respond = () => 500
-    await t.send(world.now + MIN, upd({ alertname: 'Other' }, 'firing', world.now + MIN))
-    await t.run(world.now + HOUR)
-    const d2 = ok(await t.stub.outbox(t.tenant)).entries.find((e) => e.status === 'dead')!
-    expect(await t.stub.discardDeadLetter(t.tenant, d2.id)).toEqual({ status: 'ok' })
-    expect(await t.stub.discardDeadLetter(t.tenant, d2.id)).toEqual({ status: 'not_found' })
-    expect(ok(await t.stub.health(t.tenant)).deadLetters).toBe(0)
   })
 
-  it('a 4xx (other than 408/429) is dead-lettered at once: resending the same request cannot help', async () => {
-    const t = await start(fast)
-    t.w.respond = () => 404
-    await t.send(T0, upd(A('a'), 'firing', T0))
-    await t.run(T0 + HOUR)
-    expect(t.w.received.length).toBe(1)
-    expect(ok(await t.stub.outbox(t.tenant)).entries[0]).toMatchObject({ status: 'dead', attempts: 1, lastError: 'HTTP 404' })
-    const u = await start(fast)
-    u.w.respond = (_r, n) => (n === 0 ? 429 : 200)
-    await u.send(T0, upd(A('a'), 'firing', T0))
-    await u.run(T0 + HOUR)
-    expect(u.w.received.length).toBe(2)
+  it('a 4xx other than 408 and 429 counts as failed at once, as resending the same request seldom helps; it is tried on all the same', async () => {
+    for (const [status, failed] of [[400, 'HTTP 400'], [404, 'HTTP 404'], [410, 'HTTP 410'], [408, null], [429, null], [500, null]] as const) {
+      const t = await start(fast)
+      t.w.respond = (_r, n) => (n === 0 ? status : 200)
+      const entries = async () => ok(await t.stub.notificationLog(t.tenant, 'm_1')).entries.map((e) => (e.kind === 'notified' ? [e.failed, e.deliveredAt !== null] : e.kind))
+      await t.send(T0, { ...upd(A('a'), 'firing', T0), generator: { group: 'g', rule: 'r', monitor: 'm_1' } as AlertUpdate['generator'] })
+      await t.run(T0)
+      expect(await entries(), String(status)).toEqual([[failed, false]])
+      await t.run(T0 + 2 * SEC)
+      expect(await entries(), String(status)).toEqual([[null, true]])
+      expect(t.w.received.length).toBe(2)
+    }
   })
 
   it('a dead receiver does not hold up another receiver', async () => {

@@ -2267,6 +2267,52 @@
      }
     }
    },
+   "DeliveryFailure": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "description": "A destination that should have been told that an alert fires, and has not accepted a notification of it: the last try there. Null when nothing is outstanding.",
+    "required": [
+     "at",
+     "receiver",
+     "integration",
+     "channel",
+     "reason",
+     "nextAttemptAt"
+    ],
+    "properties": {
+     "at": {
+      "type": "integer",
+      "description": "When it was last tried, unix milliseconds"
+     },
+     "receiver": {
+      "type": "string"
+     },
+     "integration": {
+      "type": "string",
+      "description": "`webhook[0]`, `slack[1]`: the kind and the place in the receiver's list"
+     },
+     "channel": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The Slack channel; null for a webhook"
+     },
+     "reason": {
+      "type": "string",
+      "description": "For example `HTTP 503`; never quotes the address"
+     },
+     "nextAttemptAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "When it is tried again; null when it is not, because nothing can arrive at its address"
+     }
+    }
+   },
    "MonitorAlert": {
     "type": "object",
     "required": [
@@ -2337,14 +2383,17 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When a destination last accepted a notification that lists the alert as firing, unix milliseconds; null when none has"
      },
      "nextRepeatAt": {
       "type": [
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When it is notified again if nothing changes, unix milliseconds; null when nothing will repeat"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
      },
      "handedOff": {
       "type": "boolean"
@@ -2526,6 +2575,16 @@
       ],
       "description": "Unix milliseconds"
      },
+     "lastNotifiedAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "The latest `lastNotifiedAt` of its firing alerts"
+     },
+     "lastFailure": {
+      "$ref": "#/components/schemas/DeliveryFailure"
+     },
      "alerts": {
       "type": "array",
       "items": {
@@ -2650,13 +2709,14 @@
        "integer",
        "null"
       ],
-      "description": "Unix milliseconds"
+      "description": "When the receiver accepted it (2xx), unix milliseconds; null until then"
      },
      "failed": {
       "type": [
        "string",
        "null"
-      ]
+      ],
+      "description": "Why it has not arrived. Set once the receiver refused it or `delivery.max_attempts` tries failed; while its alerts fire it is still tried, and this is null again once it arrives. A notification that is given up on also says what came between: the alert was over, a newer notification took its place, the destination was removed."
      },
      "until": {
       "type": "integer",

@@ -50,9 +50,9 @@ export const MUTANTS = [
   {
     name: 'notify before the transaction commits (send from inside the flush transaction)',
     edits: one('src/notifier.ts',
-      't, nextId++, g.key, g.route.receiver, d.integration.key, d.integration.url, idem, JSON.stringify(body), now, now, subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null)\n',
-      't, nextId++, g.key, g.route.receiver, d.integration.key, d.integration.url, idem, JSON.stringify(body), now, now, subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null)\n' +
-        "            void this.fetcher()(d.integration.url, { method: 'POST', headers: { [IDEMPOTENCY_HEADER]: idem }, body: JSON.stringify(body) }).catch(() => {})\n"),
+      'subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null, JSON.stringify(about))\n',
+      'subjects.size > 0 ? JSON.stringify([...subjects.keys()]) : null, JSON.stringify(about))\n' +
+        "          void this.fetcher()(integration.url, { method: 'POST', headers: { [IDEMPOTENCY_HEADER]: idem }, body: JSON.stringify(body) }).catch(() => {})\n"),
     tests: ['test/exactly-once.test.ts'],
   },
   {
@@ -98,7 +98,7 @@ export const MUTANTS = [
   },
   {
     name: 'treat a retryable receiver failure as delivered (at-most-once)',
-    edits: one('src/notifier.ts', '      if (ok) {\n        this.ctx.storage.transactionSync(() => {\n          this.exec(`DELETE FROM outbox', '      if (ok || !permanent) {\n        this.ctx.storage.transactionSync(() => {\n          this.exec(`DELETE FROM outbox'),
+    edits: one('src/notifier.ts', 'if (answer.ok) this.accepted(', 'if (answer.ok || !answer.refused) this.accepted('),
     tests: ['test/exactly-once.test.ts', 'test/notifier.test.ts'],
   },
   {
@@ -123,14 +123,14 @@ export const MUTANTS = [
   },
   {
     name: 'group_interval ignored (flush a changed group as soon as an alarm runs)',
-    edits: one('src/notifier.ts', "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick)) continue\n      if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick)) continue\n      if (a.status === 'firing') firing.push(fp)"),
+    edits: one('src/notifier.ts', "      if (!a || a.receivedAt > tick) continue\n      if (this.muted(a, tick)) muted.add(fp)\n      else if (this.firingAsOf(a, tick)) firing.push(fp)", "      if (!a) continue\n      if (this.muted(a, tick)) muted.add(fp)\n      else if (a.status === 'firing') firing.push(fp)"),
     tests: ['test/notifier.test.ts'],
   },
 
   // ───────────── this task: the ten asked for, and the ones around them ─────────────
   {
     name: 'acknowledge does not stop repeats',
-    edits: one('src/notifier.ts', 'payloadFiring = firing.filter((fp) => !this.alerts.get(fp)?.ack)', 'payloadFiring = firing'),
+    edits: one('src/notifier.ts', 'const untaken = firing.filter((fp) => !this.alerts.get(fp)?.ack)', 'const untaken = firing'),
     tests: ['test/ack.test.ts'],
   },
   {
@@ -304,7 +304,7 @@ export const MUTANTS = [
   },
   {
     name: 'a retry is signed with the time of the first attempt (a replayable signature)',
-    edits: one('src/notifier.ts', 'await signatureHeader(to.secret, now, row.idem_key, row.body)', 'await signatureHeader(to.secret, row.created_at, row.idem_key, row.body)'),
+    edits: one('src/notifier.ts', 'await signatureHeader(to.secret, this.now(), row.idem_key, row.body)', 'await signatureHeader(to.secret, row.created_at, row.idem_key, row.body)'),
     tests: ['test/monitors.test.ts'],
   },
 
@@ -370,7 +370,7 @@ export const MUTANTS = [
   },
   {
     name: 'the idempotency key derivation changes without a format version (a receiver would process a retry twice)',
-    edits: one('src/notifier.ts', 'const idem = hash64(seed) + hash64(`viz-notification\\n${seed}`)', 'const idem = hash64(`viz-notification\\n${seed}`) + hash64(seed)'),
+    edits: one('src/notifier.ts', 'return hash64(seed) + hash64(`viz-notification\\n${seed}`)', 'return hash64(`viz-notification\\n${seed}`) + hash64(seed)'),
     tests: ['test/golden.test.ts'],
   },
   {
@@ -519,7 +519,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, no secret in bodies: the plain JSON body carries the receiver URL (as externalURL)',
-    edits: one('src/notifier.ts', ": d.integration.format === 'json' ? jsonPayload(group, alerts, idem, cap)", ": d.integration.format === 'json' ? jsonPayload({ ...group, externalUrl: d.integration.url }, alerts, idem, cap)"),
+    edits: one('src/notifier.ts', ": integration.format === 'json' ? jsonPayload(group, alerts, idem, cap)", ": integration.format === 'json' ? jsonPayload({ ...group, externalUrl: integration.url }, alerts, idem, cap)"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -529,7 +529,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, no secret in logs: each delivery is logged with its URL',
-    edits: one('src/notifier.ts', '        const res = await this.fetcher()(to.url, {', "        console.log('notifier: delivering', row.receiver, row.integration, to.url)\n        const res = await this.fetcher()(to.url, {"),
+    edits: one('src/notifier.ts', '      const res = await this.fetcher()(to.url, {', "      console.log('notifier: delivering', row.receiver, row.integration, to.url)\n      const res = await this.fetcher()(to.url, {"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -539,7 +539,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, retries: the JSON body is rebuilt for each attempt (an attempt counter in it), so a retry is not the same notification',
-    edits: one('src/notifier.ts', '          body: row.body,\n', "          body: row.body.replace('{\"version\"', `{\"attempt\":${row.attempts},\"version\"`),\n"),
+    edits: one('src/notifier.ts', '        body: row.body,\n', "        body: row.body.replace('{\"version\"', `{\"attempt\":${row.attempts},\"version\"`),\n"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -1285,12 +1285,12 @@ export const MUTANTS = [
   // ───────────── destinations (README part 17): waiting notifications when the configuration changes ─────────────
   {
     name: 'destinations: a saved config leaves the waiting notifications as they are',
-    edits: one('src/notifier.ts', '      for (const a of this.alerts.values()) if (a.status === \'firing\') this.joinGroups(a, now)\n      this.settleAll(before, now)\n', '      for (const a of this.alerts.values()) if (a.status === \'firing\') this.joinGroups(a, now)\n      void before\n'),
+    edits: one('src/notifier.ts', 'this.settle([...this.pendingRows(), ...held], before, now)', 'void held'),
     tests: ['test/destinations.test.ts'],
   },
   {
     name: 'destinations: another destination in control leaves the waiting notifications as they are until they are due',
-    edits: one('src/notifier.ts', '        this.settleAll(before, now)\n', '        void before\n'),
+    edits: one('src/notifier.ts', 'this.adopt(cfg, own !== null && cfg === null, now)', 'this.cfg = cfg; this.rebuildGroups(this.storedGroups())'),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -1315,28 +1315,28 @@ export const MUTANTS = [
   },
   {
     name: 'destinations: a notification given up on leaves no reason in the history',
-    edits: one('src/notifier.ts', '    for (const [failed, gone] of lost) this.markLog(gone, { failed })\n', ''),
+    edits: one('src/notifier.ts', "    this.markLog(rows.map((row) => ({ row, failed: [row.last_error ?? this.failing.get(row.url)?.why, why].filter(Boolean).join('; ') })))\n", '    void why\n'),
     tests: ['test/destinations.test.ts'],
   },
   {
     name: 'destinations: a failure is recorded whatever became of the row meanwhile',
-    edits: one('src/notifier.ts', "WHERE tenant = ? AND id = ? AND status = 'pending' AND url = ? RETURNING id`,", "WHERE tenant = ? AND id = ? AND ? <> '' RETURNING id`,"),
+    edits: one('src/notifier.ts', "WHERE tenant = ? AND id = ? AND status = 'pending' AND url = ?`,", "WHERE tenant = ? AND id = ? AND ? <> ''`,"),
     tests: ['test/destinations.test.ts'],
   },
   {
     name: 'destinations: under a config this release cannot use, the alarm is armed for the waiting notifications all the same',
-    edits: one('src/notifier.ts', 'at = this.unusable ? Math.max(pending, now + UNUSABLE_CONFIG_RETRY_MS) : pending', 'at = pending'),
+    edits: one('src/notifier.ts', 'at = Math.min(at, this.unusable ? Math.max(this.dueAt(row), now + UNUSABLE_CONFIG_RETRY_MS) : this.dueAt(row))', 'at = Math.min(at, this.dueAt(row))'),
     tests: ['test/destinations.test.ts'],
   },
   {
-    name: 'destinations: a notification without a destination can be retried',
-    edits: one('src/notifier.ts', "if (!row || (!this.unusable && 'why' in this.resolve(row, null))) return { status: 'not_found' as const }", "if (!row) return { status: 'not_found' as const }"),
+    name: 'destinations: a notification is sent to an address that nothing can arrive at',
+    edits: one('src/notifier.ts', "unreachable === null ? 'pending' : 'dead'", "'pending'"),
     tests: ['test/destinations.test.ts'],
   },
   // ───────────── alarms that fail (README part 18) ─────────────
   {
     name: 'alarms: a notifier alarm that failed is set again without a pause',
-    edits: one('src/notifier.ts', 'await this.rearm(now, failed ? now + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`) : undefined)', 'await this.rearm(now)'),
+    edits: one('src/notifier.ts', 'await this.rearm(later, failed ? later + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`) : undefined)', 'await this.rearm(later)'),
     tests: ['test/exactly-once.test.ts'],
   },
   {
@@ -1511,12 +1511,12 @@ export const MUTANTS = [
   },
   {
     name: 'addresses: redirects are followed',
-    edits: one('src/notifier.ts', "          redirect: 'manual',\n", ''),
+    edits: one('src/notifier.ts', "        redirect: 'manual',\n", ''),
     tests: ['test/destinations.test.ts'],
   },
   {
-    name: 'addresses: a redirect is tried again and again',
-    edits: one('src/notifier.ts', 'permanent = res.status < 500 && res.status !== 408', 'permanent = res.status >= 400 && res.status < 500 && res.status !== 408'),
+    name: 'addresses: a redirect does not count as failed until it was tried again and again',
+    edits: one('src/notifier.ts', 'refused: status < 500 && status !== 408', 'refused: status >= 400 && status < 500 && status !== 408'),
     tests: ['test/destinations.test.ts'],
   },
   // ───────────── what a read shows of the config, and what is sent back (README part 17) ─────────────
@@ -1624,6 +1624,217 @@ export const MUTANTS = [
     name: 'the rule: the shortened form viz shows is taken for an address',
     edits: one('../contracts/webhook.ts', 'if (value.includes(SHORTENED)) return', 'if (value === SHORTENED) return'),
     tests: ['test/webhook.test.ts'],
+  },
+  // ───────────── when somebody has been told (README part 19) ─────────────
+  {
+    name: 'told: a notification counts as told from the moment it is decided',
+    edits: one('src/notifier.ts', 'const told = open ? open.about.told : (last ?? null)', 'const told = last ?? null'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the repeat counts from the decision, not from the acceptance',
+    edits: one('src/notifier.ts', 'resolved: union(last.resolved, missed), ts: tick, at }', 'resolved: union(last.resolved, missed), ts: last.ts, at }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification that waits is never decided again',
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o) continue'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification that is due is decided again before it is tried',
+    edits: one('src/notifier.ts', 'if (o && (o.last.ts === tick || due(o.row))) continue', 'if (o && o.last.ts === tick) continue'),
+    tests: ['test/delivery.test.ts', 'test/exactly-once.test.ts', 'test/ack.test.ts'],
+  },
+  {
+    name: 'told: an alert that began again after the tick is missing from what that tick decides',
+    edits: one('src/notifier.ts', '    if (open && [...open.last.firing, ...open.about.lists.resolved].some((fp) => received(fp) > tick)) return null\n', ''),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: a try without an answer counts as not arrived',
+    edits: one('src/notifier.ts', 'return unanswered ? { firing: union(', 'return false ? { firing: union('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an object that stops with a request out forgets that it was sent',
+    edits: one('src/notifier.ts', 'if (about) this.exec(`UPDATE outbox SET about = ?', 'if (!about) this.exec(`UPDATE outbox SET about = ?'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: every notification of a pass that worked counts as sent without an answer',
+    edits: one('src/notifier.ts', "      else this.missed(row, to.url, answer, delivery, this.now())\n    }\n    this.dropMeta('sending')\n", '      else this.missed(row, to.url, answer, delivery, this.now())\n    }\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a gateway that gave up on the receiver counts as the receiver refusing',
+    edits: one('src/notifier.ts', 'unanswered: UNANSWERED.has(status),', 'unanswered: false,'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a destination that was away is told the end of what it never heard of',
+    edits: one('src/notifier.ts', 'knows.has(fp) || ends.has(fp) === (open !== undefined))', 'knows.has(fp) || open !== undefined || !ends.has(fp))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: and is told it right after it is back',
+    edits: one('src/notifier.ts', 'return a.receivedAt <= tick && !this.firingAsOf(a, tick) && !knows.has(fp)', 'return a === undefined'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: and is told it when nothing else is left to say',
+    edits: one('src/notifier.ts', '{ ...told, resolved: settled(), n: open.last.n }', '{ ...told, n: open.last.n }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an end is told again after the alert was muted for a while',
+    edits: one('src/notifier.ts', 'return union((told?.resolved ?? []).filter((fp) => g.members.has(fp) && !fires.has(fp)), over)', 'return over.filter((fp) => !fires.has(fp))'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an end that perhaps arrived is not taken back when the alert fires again',
+    edits: one('src/notifier.ts', 'const takenBack = new Set(maybe.resolved)', 'const takenBack = new Set<string>()'),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: the same notification is replaced at every tick (a new key each time)',
+    edits: one('src/notifier.ts', 'if (open && same(open.last.firing, firing) && same(', "if (open && open.row.status === 'none' && same("),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a notification lists an alert that began again as it was before',
+    edits: one('src/notifier.ts', ' && !firing.some((fp) => received(fp) > open.last.ts)) {', ') {'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: every notification that waits asks its address on its own',
+    edits: one('src/notifier.ts', 'return address && !(address.refused && row.attempts === 0) ? Math.max(row.next_attempt_at, address.next) : row.next_attempt_at', 'return address ? row.next_attempt_at : row.next_attempt_at'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: one message that is refused holds up those that were never tried',
+    edits: one('src/notifier.ts', 'return address && !(address.refused && row.attempts === 0) ?', 'return address ?'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause does not grow with the outage',
+    edits: one('src/notifier.ts', 'const PATIENCE = 100\n', 'const PATIENCE = Infinity\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause grows to `max_backoff` at once',
+    edits: one('src/notifier.ts', 'const PROMPT_MS = 60_000\n', 'const PROMPT_MS = Infinity\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: an address that works again keeps its pause',
+    edits: one('src/notifier.ts', 'if (this.failing.delete(url)) this.putFailing()', 'void url'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the end of an alert is not kept for a destination that is away',
+    edits: one('src/notifier.ts', 'return owed.has(a.fingerprint) ? Math.max(at, end + END_KEPT_MS) : at', 'return at'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: nor for one that was told of it in between',
+    edits: one('src/notifier.ts', '    for (const g of undecided) for (const fp of g.members) out.add(fp)\n', ''),
+    tests: ['test/delivery.test.ts', 'test/belief.test.ts'],
+  },
+  {
+    name: 'told: alerts that are kept take the room of new ones',
+    edits: one('src/notifier.ts', "if (kept.length < excess) return { status: 'overloaded', retryAfterMs: 30_000 }", "return { status: 'overloaded', retryAfterMs: 30_000 }"),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: what waits for an address that failed `max_attempts` times does not say so',
+    edits: one('src/notifier.ts', 'if (n + 1 === delivery.maxAttempts) for', 'if (n + 1 < 0) for'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: nor does what is decided after that',
+    edits: one('src/notifier.ts', '(address && address.n >= cfg.delivery.maxAttempts ? address.why : null)', 'null'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a refusal does not count as failed at once',
+    edits: one('src/notifier.ts', 'const lost = refused || attempts >= delivery.maxAttempts', 'const lost = attempts >= delivery.maxAttempts'),
+    tests: ['test/notifier.test.ts'],
+  },
+  {
+    name: 'told: what was told stays with the place in the list, not with the address',
+    edits: one('src/notifier.ts', '      if (to?.key !== integration) moved = true\n      if (to && !(to.key in log)) log[to.key] = entry\n', '      if (to?.key !== integration) moved = true\n      log[integration] = entry\n'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a key can name two notifications after destinations have moved',
+    edits: one('src/notifier.ts', 'n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }', 'n0: 0 }'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a receiver that its route no longer names is told all the same',
+    edits: one('src/notifier.ts', 'o.last.firing.length > 0)\n    this.withdraw(rerouted', 'o.last.firing.length < 0)\n    this.withdraw(rerouted'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the pause of an address outlives its removal',
+    edits: one('src/notifier.ts', 'for (const url of gone) this.failing.delete(url)', 'for (const url of gone) void url'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: their destination has heard nothing',
+    edits: one('src/notifier.ts', 'maybe: { firing: union(last.firing, last.resolved), resolved: [] }, lists:', 'maybe: { firing: [], resolved: [] }, lists:'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: what was given up on stays so although the alert fires',
+    edits: one('src/notifier.ts', "return open.row.status === 'dead' && unsendable(integration) === null ? { do: 'revive', integration, open } : null", 'return null'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that was overtaken arrives after the newer one',
+    edits: one('src/notifier.ts', 'if (row) this.withdraw(this.exec<Waiting>(', 'if (!row) this.withdraw(this.exec<Waiting>('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that belongs to no group is tried without end',
+    edits: one('src/notifier.ts', '        if (open || !lost) {', '        if (open || row) {'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: old rows: one that belongs to no group and is not tried stays for good',
+    edits: one('src/notifier.ts', 'const stale = loose.filter((row) => row.created_at + END_KEPT_MS <= now)', 'const stale = loose.filter((row) => row.id < 0)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page says that somebody was told when it was only decided',
+    edits: one('src/notifier.ts', 'const told = o ? o.about.told : g.body.log[integration.key]', 'const told = g.body.log[integration.key]'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page announces a repeat for a destination that something waits for',
+    edits: one('src/notifier.ts', 'if (!o) next = Math.min(', 'if (next !== undefined) next = Math.min('),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page does not name the failure of what was not tried itself',
+    edits: one('src/notifier.ts', 'const last = address && !(own && own.at >= address.at) ? address : own', 'const last = own'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: the page does not say which channel',
+    edits: one('src/notifier.ts', 'integration: integration.key, channel: integration.channel, reason: last.why,', 'integration: integration.key, channel: null, reason: last.why,'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a refusing receiver gets the oldest notification again and again, and the others never',
+    edits: one('src/notifier.ts', '.sort((a, b) => a.attempts - b.attempts || a.id - b.id)', '.sort((a, b) => a.id - b.id)'),
+    tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'told: a group that has something to say after a delivery waits for its next tick',
+    edits: one('src/notifier.ts', '      if (undecided.has(g)) {\n        at = Math.min(at, now)\n        continue\n      }\n', ''),
+    tests: ['test/delivery.test.ts'],
   },
 ]
 

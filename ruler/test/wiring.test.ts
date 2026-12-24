@@ -328,10 +328,10 @@ describe('notifications to the destination set in control', () => {
     }
     expect(ran).toBe(1)
     expect(s.w.received.length).toBe(sent)
-    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: null })
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
     const id = (await call(s.monitors.auth, 'GET', '/api/v1/monitors')).json.monitors[0].id
     const history = (await call(s.monitors.auth, 'GET', `/api/v1/monitors/${id}`)).json.history.entries.filter((e: any) => e.kind === 'notified')
-    expect(history).toMatchObject([{ receiver: 'viz:default', deliveredAt: null, failed: DESTINATION_REMOVED }])
+    expect(history).toMatchObject([{ receiver: 'viz:default', deliveredAt: null, failed: `HTTP 500; ${DESTINATION_REMOVED}` }])
   })
 
   it('replaced in control while a delivery is being retried: the delivery goes to the new address, signed with its secret', async () => {
@@ -384,7 +384,7 @@ describe('notifications to the destination set in control', () => {
     const sent = s.w.received.length
     expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 1, deadLetters: 0 })
     await put(null)
-    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: null })
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
     // A destination again, while the alert still fires: it is notified without waiting for anything else to change.
     s.w.respond = () => 200
     await put('https://second.receiver.example.com/h')

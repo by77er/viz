@@ -71,6 +71,8 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name or password in it. Redirects are not followed: a receiver that answers with one has not received the notification, and the monitor's history says so. A receiver has at most 16 destinations.
 
+A destination has been told once it answered 2xx. Until then viz tries again, after seconds at first and every few minutes at last, for as long as there is something to say. A receiver that was away hears one message with the state now, not one for each change, and nothing about alerts that came and went meanwhile. Each firing alert of a monitor, and the monitor itself, carries `lastNotifiedAt`, when somebody was last told, and `lastFailure`: which destination has not been told, why, and when it is tried next. A message can arrive twice when its answer is lost; both have the same `Idempotency-Key` header.
+
 ### Routes {#monitor-routes}
 
 {{block:ruler-routes}}
