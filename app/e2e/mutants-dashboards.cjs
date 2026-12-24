@@ -39,7 +39,7 @@ function makeCopy() {
   fs.mkdirSync(ROOT, { recursive: true })
   for (const f of ['src', 'mock', 'e2e', 'public', 'scripts', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'serve.json']) fs.cpSync(path.join(SOURCE, f), path.join(ROOT, f), { recursive: true })
   fs.symlinkSync(path.join(SOURCE, 'node_modules'), path.join(ROOT, 'node_modules'))
-  for (const sibling of ['design-system', 'dashboard']) {
+  for (const sibling of ['design-system', 'dashboard', 'ruler']) {
     const link = path.join(ROOT, '..', sibling)
     if (!fs.existsSync(link)) fs.symlinkSync(path.resolve(SOURCE, '..', sibling), link)
   }
@@ -90,7 +90,7 @@ const LIST = [
   ['[text] a note\'s strong words are printed with their asterisks', ['panels'], 'src/dashboards/Note.tsx', '<b key={i}>{p.text}</b>', '<span key={i}>**{p.text}**</span>', 'rereview'],
   ['[colour] the dashboard\'s map is not handed to the chart', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '    sessionStorage.setItem(CHART_STORE + name, JSON.stringify(map))\n', '', 'rereview'],
   ['[colour] a series\' identity keeps its metric name (CPU and memory of one pod are two)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', "const own = Object.fromEntries(Object.entries(labels).filter(([k]) => k !== '__name__'))", 'const own = { ...labels }', 'rereview'],
-  ['[speed] a chart off screen is drawn in the task its answer arrives', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => drawNow(place.current))', 'const [show, setShow] = useState(() => true || drawNow(place.current))', 'rereview'],
+  ['[speed] a chart off screen is drawn in the task its answer arrives', ['jump'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => drawNow(place.current))', 'const [show, setShow] = useState(() => true || drawNow(place.current))', 'rereview'],
   ['[speed] the press on a range leaves the panels as they were until the address changes', ['requests'], 'src/dashboards/DashboardsPage.tsx', '      store.expect()\n      afterFrame(() => {\n        askFor(f, t, variables)', '      afterFrame(() => {\n        askFor(f, t, variables)', 'rereview'],
   ['[d1] a stat\'s thresholds are not named', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const limits = useMemo(() => thresholdWords(panel), [panel])', 'const limits = null as string | null', 'rereview'],
   ['[d3] the stale head says "the previous range" without which', ['requests'], 'src/dashboards/PanelView.tsx', 'Showing {rangeWords(result.window.start, result.window.end, now)}, the previous range\n', 'Showing the previous range\n', 'rereview'],
@@ -128,7 +128,8 @@ const part = process.env.PART
 // SET=rereview: only the mutants of the third design review's fixes, recorded in their own file; SET=r4 the fourth's; SET=r5 the fifth's.
 const set = process.env.SET
 const list = (only ? LIST.filter(([name]) => name.includes(only)) : LIST).filter(([, checks]) => part !== 'unit' || checks.includes('unit')).filter((m) => !set || m[5] === set)
-const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })
+// No colours, which vitest adds on a CI machine: the failed tests' names are read from its lines.
+const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', ...env }, maxBuffer: 64 * 1024 * 1024 })
 const BASE = Number(process.env.VIZ_MUTANT_PORT || 18860)
 const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE + 1), VIZ_PROD_PORT: String(BASE + 40) }
 

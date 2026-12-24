@@ -38,8 +38,8 @@ function makeCopy() {
   fs.mkdirSync(ROOT, { recursive: true })
   for (const f of ['src', 'mock', 'e2e', 'public', 'scripts', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'serve.json']) fs.cpSync(path.join(SOURCE, f), path.join(ROOT, f), { recursive: true })
   fs.symlinkSync(path.join(SOURCE, 'node_modules'), path.join(ROOT, 'node_modules'))
-  // What the app imports from beside itself: the design system's build and the dashboard model's source.
-  for (const sibling of ['design-system', 'dashboard']) {
+  // What the app and its unit tests read from beside it: the design system's build, the dashboard model's source, the ruler's OpenAPI.
+  for (const sibling of ['design-system', 'dashboard', 'ruler']) {
     const link = path.join(ROOT, '..', sibling)
     if (!fs.existsSync(link)) fs.symlinkSync(path.resolve(SOURCE, '..', sibling), link)
   }
@@ -157,7 +157,8 @@ const only = process.env.ONLY
 const part = process.env.PART
 const unitOnly = ([, checks]) => checks.length === 1 && checks[0] === 'unit'
 const list = (only ? SET.list.filter(([name]) => name.includes(only)) : SET.list).filter((x) => (part === 'unit' ? unitOnly(x) : part === 'e2e' ? !unitOnly(x) : true))
-const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })
+// No colours, which vitest adds on a CI machine: the failed tests' names are read from its lines.
+const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', ...env }, maxBuffer: 64 * 1024 * 1024 })
 const BASE = Number(process.env.VIZ_MUTANT_PORT || 18860)
 const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE + 1), VIZ_PROD_PORT: String(BASE + 40) }
 

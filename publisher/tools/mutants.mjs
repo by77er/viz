@@ -275,7 +275,7 @@ const testsOf = (m) => m.tests ?? ['test/publisher.test.ts']
 /** Runs these test files in the copy. */
 const run = (tests) => {
   try {
-    return { failed: false, out: execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...tests], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 }) }
+    return { failed: false, out: execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...tests], { cwd: root, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 }) } // no colours, which vitest adds on a CI machine: the failed tests are read from its lines
   } catch (e) {
     return { failed: true, out: `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e.message) }
   }
