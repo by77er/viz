@@ -1805,9 +1805,8 @@ protection of `main` (Settings, Branches); the repository cannot check that sett
 
 ### End to end, on a stage
 
-The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment. (They come to
-`main` with a pull request of their own, after the one that brought this section. In a checkout without them `e2e.sh`
-says so and deploys nothing.) `deploy/e2e.sh` makes that deployment, runs them and deletes it:
+The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment
+(`e2e/README.md`). `deploy/e2e.sh` makes that deployment, runs them and deletes it:
 
 ```
 deploy/e2e.sh all --stage <name> --out <dir> [--only ingest,query]     # needs the two Cloudflare variables
@@ -1861,8 +1860,10 @@ All measured here unless it says Cloudflare.
   `spikes/s25-ci-stage/README.md`. The workflow around them has not run: GitHub starts it from `main` only. Its rules
   (who gets a secret, what is deleted when) are held by `test/workflow.test.mjs`, which evaluates its conditions for every
   way `check` and `suites` can end, and `e2e.sh` by `test/e2e-stage.test.mjs`, with stand-ins for the deploy and real
-  signals. On Cloudflare: all of its suites once (188 tests, 140 passed, 0 failed, 40 known defects, 8 skipped), and one run
-  stopped with Ctrl-C while the suites ran and three times more while it deleted: exit 130, nothing left.
+  signals. On Cloudflare: all the suites there were at that hour once (188 tests, 140 passed, 0 failed, 40 known defects, 8
+  skipped), and one run stopped with Ctrl-C while the suites ran and three times more while it deleted: exit 130, nothing left.
+  The suites as they are on `main` since #35 were run whole on another stage the same day: 316 passed, 0 failed, 113 known
+  defects, 11 skipped, in 28 minutes. The workflow gives them 60.
 - **The smoke test asks `/mcp` of every host it is served on (D109's change, 2026-12-24).** `test/smoke.test.mjs`
   answers as the gateway does on viz and on vis, and breaks one thing at a time in twenty-one ways: each must fail
   the smoke test with one problem that names it. Mutants on it in `scripts/mutants-release.mjs`: of the first eleven one
