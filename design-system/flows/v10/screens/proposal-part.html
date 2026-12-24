@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A proposal, two of three changes · viz</title>
+<!-- Written by flows/v10/compose.mjs. Do not edit: change the script and run it. -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">
+<link rel="stylesheet" href="../../../dist/viz.css">
+<link rel="stylesheet" href="../../../reviews/system-v10/stand-in.css">
+<link rel="stylesheet" href="../screens.css">
+<script src="../../../dist/viz-press.js" defer></script>
+<style>html{background:var(--ground)}body{margin:0}</style></head>
+<body class="vz">
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.75 2.75 2.5 6l3.25 3.25M2.5 6h7.25a3.6 3.6 0 0 1 0 7.25H6.5"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.25 2.75 13.5 6l-3.25 3.25M13.5 6H6.25a3.6 3.6 0 0 0 0 7.25H9.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
+<a class="vz-button vz-skip" href="#main">Skip to content</a>
+<header class="vz-bar">
+  <a class="vz-bar-home" href="dashboards.html" aria-label="viz, home"><svg class="vz-icon vz-logo" aria-hidden="true"><use href="#i-viz"/></svg><span>viz</span></a>
+  <nav class="vz-bar-nav" aria-label="Sections"><a href="explore.html">Explore</a><a href="dashboards.html" aria-current="page">Dashboards</a><a href="monitors.html" aria-label="Monitors: 2 firing, 1 that nobody has">Monitors<span class="vz-bar-count"><span class="vz-mark" data-state="critical"></span>2</span></a></nav>
+  <div class="vz-bar-end">
+    <button class="vz-bar-search" aria-haspopup="dialog" data-tip aria-label="Search"><svg class="vz-icon" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span><kbd class="vz-kbd">Ctrl K</kbd></button>
+    <span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-1" class="vz-button" data-quiet data-tip aria-label="acme-prod: your key, settings and help"><span class="vz-bar-wide">acme-prod</span><svg class="vz-icon vz-bar-wide" aria-hidden="true"><use href="#i-chevron-down"/></svg><svg class="vz-icon vz-bar-narrow" aria-hidden="true"><use href="#i-person"/></svg></button><div class="vz-menu" role="menu" id="v-menu-1" aria-label="acme-prod" data-align="end"><p class="vz-menu-note">You are in acme-prod, with the key dana-laptop. It may read, write and administer.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Settings</button><button role="menuitem" tabindex="-1">Keys</button><button role="menuitem" tabindex="-1">Help</button><button role="menuitem" tabindex="-1">Documentation</button><div role="separator"></div><button role="menuitemradio" tabindex="-1" aria-checked="true">System theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Light theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Dark theme</button><div role="separator"></div><button role="menuitem" tabindex="-1">Sign out</button></div></span>
+  </div>
+</header>
+<main class="vz-view" id="main">
+  <header class="vz-head">
+    <h1 class="vz-head-title">3 changes to Checkout overview</h1>
+    <p class="vz-head-line">Proposed by incident-agent at 13:16, not verified. Applying makes revision 15 and closes the proposal; the change you leave out is dropped.</p>
+    <div class="vz-head-acts"><span class="vz-menu-anchor"><button aria-haspopup="dialog" aria-expanded="false" aria-controls="v-form-2" class="vz-button">Decline…</button><div class="vz-menu vz-menu-form" role="dialog" id="v-form-2" aria-label="Decline 3 changes" data-align="end"><div class="vz-field"><span class="vz-label">Why not</span><div role="radiogroup" aria-label="Why not"><button class="vz-choice" type="button" role="radio" tabindex="-1" aria-checked="false">Not needed</button><button class="vz-choice" type="button" role="radio" tabindex="-1" aria-checked="false">Already done</button><button class="vz-choice" type="button" role="radio" tabindex="-1" aria-checked="false">It is wrong</button><button class="vz-choice" type="button" role="radio" tabindex="-1" aria-checked="false">Another reason</button></div></div>
+    <label class="vz-field"><span class="vz-label">In your words</span><input class="vz-input" value="" autocomplete="off"></label>
+    <p class="vz-help">incident-agent can read your reason. It cannot open this proposal again; it can make another.</p>
+    <div class="vz-controls"><button class="vz-button">Decline 3 changes</button></div></div></span><button class="vz-button" data-tone="blue" data-lead data-to="proposal-decided.html">Apply 2 changes</button></div>
+  </header>
+  <p class="vz-agent">payments-db slowed at 12:58 today, and this dashboard did not say for which statement. These three changes would have.</p>
+  <ul class="vz-changes">
+  <li class="vz-change"><label class="vz-check"><input type="checkbox" checked><span><span class="vz-change-sign" aria-hidden="true">~</span> Change Dependencies, p99</span></label>
+    <p class="vz-change-why">Why: payments-db went from <span class="vz-qty">40 ms</span> to <span class="vz-qty">610 ms</span>, and nothing on the panel marks that as too much.</p>
+    <div class="vz-compare"><figure><figcaption>Now</figcaption><section class="vz-panel" data-span="12" aria-label="Dependencies, p99">
+      <div class="vz-panel-row"><h3 class="vz-panel-title">Dependencies, p99</h3><span class="vz-panel-unit">ms</span><div class="vz-panel-acts"> </div></div>
+      <div class="vz-chart" data-size="sm" data-flow="deps" data-view="flows-deps-panel" data-plot="panel" data-legend="line"></div>
+    </section></figure><figure><figcaption>As proposed</figcaption><section class="vz-panel" data-span="12" aria-label="Dependencies, p99">
+      <div class="vz-panel-row"><h3 class="vz-panel-title">Dependencies, p99</h3><span class="vz-panel-unit">ms</span><div class="vz-panel-acts"><span role="status">Changed</span> </div></div>
+      <div class="vz-chart" data-size="sm" data-flow="deps-500" data-view="flows-deps-500-panel" data-plot="panel" data-legend="line"></div>
+    </section></figure></div></li>
+  <li class="vz-change"><label class="vz-check"><input type="checkbox" checked><span><span class="vz-change-sign" aria-hidden="true">+</span> Add payments-db statements, p99, after Dependencies, p99</span></label>
+    <p class="vz-change-why">Why: a database is slow for one statement or for all, and that decides whom to call.</p>
+    <div class="vz-compare"><figure><figcaption>Now</figcaption><p class="vz-secondary">Nothing stands there. Dependencies, p99 is the last panel before Pods.</p></figure><figure><figcaption>As proposed</figcaption><section class="vz-panel" data-span="12" aria-label="payments-db statements, p99">
+      <div class="vz-panel-row"><h3 class="vz-panel-title">payments-db statements, p99</h3><span class="vz-panel-unit">ms</span><div class="vz-panel-acts"><span role="status">New</span> </div></div>
+      <div class="vz-chart" data-size="sm" data-flow="statements" data-view="flows-statements-panel" data-plot="panel" data-legend="line"></div>
+    </section></figure></div></li>
+  <li class="vz-change"><label class="vz-check"><input type="checkbox"><span><span class="vz-change-sign" aria-hidden="true">−</span> Remove Memory by service</span></label>
+    <p class="vz-change-why">Why: it has not changed by more than 3% in <span class="vz-qty">30 d</span>.</p>
+    <div class="vz-compare"><figure><figcaption>Now</figcaption><section class="vz-panel" data-span="12" aria-label="Memory by service">
+      <div class="vz-panel-row"><h3 class="vz-panel-title">Memory by service</h3><span class="vz-panel-unit">MiB</span><div class="vz-panel-acts"><span role="status">Would be removed</span> </div></div>
+      <div class="vz-chart" data-size="sm" data-flow="memory" data-view="flows-memory-panel" data-plot="panel" data-legend="line"></div>
+    </section></figure><figure><figcaption>As proposed</figcaption><p class="vz-secondary">Nothing. CPU by pod stands alone in Pods.</p></figure></div></li>
+</ul>
+</main>
+<script src="../../../dist/viz-chart.js"></script><script src="../../../flows/fixture.js"></script><script src="../../../reviews/system-v10/stand-in.js"></script><script src="../data.js"></script><script src="../../../src/parts-demo.js"></script>
+</body></html>

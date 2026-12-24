@@ -1,0 +1,21 @@
+/* What these screens need until the system has it; each is asked of its author (README, "What the design system does not have"). */
+.vz-chart[data-plot="frame"] { --chart-plot: calc(var(--plot-view) - var(--space-12)); } /* a chart under a head and a query, whole on the first screen */
+/* The head of what is being changed stays in sight while the page scrolls; on a phone its row of acts does. */
+.flows-stays { position: sticky; top: 0; z-index: var(--layer-progress); margin-block: calc(-1 * var(--space-2)); padding-block: var(--space-2); background: var(--ground); }
+@container (max-width: 639px) {
+  .flows-stays { display: contents; }
+  .flows-stays > .vz-head-line { margin-top: calc(-1 * var(--space-2)); }
+  .flows-stays > .vz-head-acts { position: sticky; top: 0; z-index: var(--layer-progress); margin-block: calc(-1 * var(--space-2)); padding-block: var(--space-2); background: var(--ground); }
+  .vz-chart[data-plot="frame"] { --chart-plot: var(--plot); }
+  /* The frame on a phone: the query came with the chart and is seldom changed there, so what runs it comes when it is changed. */
+  .flows-ask:not([data-open]) > .vz-head-acts { display: none; }
+}
+/* A dashboard that is being changed keeps its row to one line at every width: between a phone and 1200 px Discard is in the menu. */
+@container (max-width: 1199px) { .flows-roomy { display: none; } }
+@container (min-width: 1200px) { .flows-tight { display: none; } }
+/* What opens says so, with the triangle of a log line that opens. */
+.vz-details > summary::before { content: ""; margin-right: var(--space-2); border: var(--space-1) solid transparent; border-right-width: 0; border-left-color: var(--ink-muted); }
+.vz-details[open] > summary::before { margin-right: var(--space-1); border-width: var(--space-1) var(--space-1) 0; border-color: var(--ink-muted) transparent transparent; }
+/* In a sentence a choice is as wide as what is chosen, not as its longest option. */
+.vz-sentence .vz-select { field-sizing: content; }
+.vz-select[aria-invalid="true"] { border-color: var(--status-critical); box-shadow: inset 0 0 0 var(--hairline) var(--status-critical); }

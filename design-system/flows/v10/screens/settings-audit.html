@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Settings, audit log · viz</title>
+<!-- Written by flows/v10/compose.mjs. Do not edit: change the script and run it. -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">
+<link rel="stylesheet" href="../../../dist/viz.css">
+<link rel="stylesheet" href="../../../reviews/system-v10/stand-in.css">
+<link rel="stylesheet" href="../screens.css">
+<script src="../../../dist/viz-press.js" defer></script>
+<style>html{background:var(--ground)}body{margin:0}</style></head>
+<body class="vz">
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.75 2.75 2.5 6l3.25 3.25M2.5 6h7.25a3.6 3.6 0 0 1 0 7.25H6.5"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.25 2.75 13.5 6l-3.25 3.25M13.5 6H6.25a3.6 3.6 0 0 0 0 7.25H9.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
+<a class="vz-button vz-skip" href="#main">Skip to content</a>
+<header class="vz-bar">
+  <a class="vz-bar-home" href="dashboards.html" aria-label="viz, home"><svg class="vz-icon vz-logo" aria-hidden="true"><use href="#i-viz"/></svg><span>viz</span></a>
+  <nav class="vz-bar-nav" aria-label="Sections"><a href="explore.html">Explore</a><a href="dashboards.html">Dashboards</a><a href="monitors.html" aria-label="Monitors: 2 firing, 1 that nobody has">Monitors<span class="vz-bar-count"><span class="vz-mark" data-state="critical"></span>2</span></a></nav>
+  <div class="vz-bar-end">
+    <button class="vz-bar-search" aria-haspopup="dialog" data-tip aria-label="Search"><svg class="vz-icon" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span><kbd class="vz-kbd">Ctrl K</kbd></button>
+    <span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-3" class="vz-button" data-quiet data-tip aria-label="acme-prod: your key, settings and help"><span class="vz-bar-wide">acme-prod</span><svg class="vz-icon vz-bar-wide" aria-hidden="true"><use href="#i-chevron-down"/></svg><svg class="vz-icon vz-bar-narrow" aria-hidden="true"><use href="#i-person"/></svg></button><div class="vz-menu" role="menu" id="v-menu-3" aria-label="acme-prod" data-align="end"><p class="vz-menu-note">You are in acme-prod, with the key dana-laptop. It may read, write and administer.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Settings</button><button role="menuitem" tabindex="-1">Keys</button><button role="menuitem" tabindex="-1">Help</button><button role="menuitem" tabindex="-1">Documentation</button><div role="separator"></div><button role="menuitemradio" tabindex="-1" aria-checked="true">System theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Light theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Dark theme</button><div role="separator"></div><button role="menuitem" tabindex="-1">Sign out</button></div></span>
+  </div>
+</header>
+<main class="vz-view" id="main">
+  <h1 class="vz-sr">Audit log</h1>
+  <div class="vz-explore-row"><nav class="vz-segmented" aria-label="Settings"><a href="settings-keys.html">Keys</a><a href="settings-agents.html">Agents</a><a href="settings-data.html">Data</a><a href="settings-limits.html">Limits</a><a href="settings-audit.html" aria-current="page">Audit log</a></nav><div class="vz-head-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-1" class="vz-button"><span class="vz-button-name">Who</span>anybody<svg class="vz-icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button><div class="vz-menu" role="menu" id="v-menu-1" aria-label="Who" data-align="end"><button role="menuitemradio" tabindex="-1" aria-checked="true">anybody</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Dana</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Sam</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Kim</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Lee</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Ari</button><button role="menuitemradio" tabindex="-1" aria-checked="false">agents</button><button role="menuitemradio" tabindex="-1" aria-checked="false">viz itself</button></div></span><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-2" class="vz-button"><span class="vz-button-name">What</span>everything<svg class="vz-icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button><div class="vz-menu" role="menu" id="v-menu-2" aria-label="What" data-align="end"><button role="menuitemradio" tabindex="-1" aria-checked="true">everything</button><button role="menuitemradio" tabindex="-1" aria-checked="false">dashboards</button><button role="menuitemradio" tabindex="-1" aria-checked="false">proposals</button><button role="menuitemradio" tabindex="-1" aria-checked="false">keys</button><button role="menuitemradio" tabindex="-1" aria-checked="false">applications</button><button role="menuitemradio" tabindex="-1" aria-checked="false">settings</button></div></span></div></div>
+  <p class="vz-head-line">Settings of acme-prod. Changes to monitors, receivers and silences are not in this list yet.</p>
+  <div class="vz-stack"><section class="vz-group"><h2 class="vz-group-title">Today</h2><ol class="vz-timeline"><li><time class="vz-qty">14:52</time><span></span><p>Dana made the key staging collectors. It may send data.</p><a class="vz-link" href="#">What it may</a></li><li><time class="vz-qty">13:16</time><span></span><p>incident-agent proposed 3 changes to Checkout overview.</p><a class="vz-link" href="proposal.html">The proposal</a></li><li><time class="vz-qty">11:04</time><span></span><p>Dana connected “Release helper”. It may read metrics, logs and traces.</p></li></ol></section><section class="vz-group"><h2 class="vz-group-title">17 Nov</h2><ol class="vz-timeline"><li><time class="vz-qty">10:05</time><span></span><p>Sam changed Ingest pipeline, revision 22: “Lag by shard added”.</p><a class="vz-link" href="#">What changed</a></li><li><time class="vz-qty">09:48</time><span></span><p>Kim declined a proposal by incident-agent for Queues: “Not needed”.</p><a class="vz-link" href="#">The proposal</a></li></ol></section><section class="vz-group"><h2 class="vz-group-title">6 Nov</h2><ol class="vz-timeline"><li><time class="vz-qty">11:32</time><span></span><p>Dana changed Checkout overview, revision 14: “The objective drawn at 500 ms”.</p><a class="vz-link" href="history.html">What changed</a></li></ol></section><section class="vz-group"><h2 class="vz-group-title">4 Nov</h2><ol class="vz-timeline"><li><time class="vz-qty">16:05</time><span></span><p>Dana changed Checkout overview, revision 13: “Error budget left added”.</p><a class="vz-link" href="#">What changed</a></li><li><time class="vz-qty">14:31</time><span></span><p>Dana connected “Claude Code”. It may read metrics, logs, traces and dashboards, and propose changes.</p></li><li><time class="vz-qty">09:15</time><span></span><p>Dana made the key dana-laptop. It may read, write and administer.</p></li></ol></section><section class="vz-group"><h2 class="vz-group-title">30 Oct</h2><ol class="vz-timeline"><li><time class="vz-qty">18:20</time><span></span><p>viz removed Old checkout for good, 30 days after Kim deleted it.</p></li></ol></section></div>
+  <div class="vz-controls"><button class="vz-button">Show earlier</button></div>
+</main>
+<script src="../../../dist/viz-chart.js"></script><script src="../../../flows/fixture.js"></script><script src="../../../reviews/system-v10/stand-in.js"></script><script src="../data.js"></script><script src="../../../src/parts-demo.js"></script>
+</body></html>

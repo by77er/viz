@@ -6799,7 +6799,8 @@ flows are in `design-system/flows/v10/README.md`. What binds them:
 - When two people save at the same time, changes that do not touch each other are put together by the app and shown before
   the save. Where both changed the same thing, both are drawn and the person chooses.
 - A proposal is one row for each change, taken or left by itself. An application's name is shown as its own claim.
-- Which alerts go where is a list of sentences, first that fits counts. It stands with the monitors, not in the settings.
+- Which alerts go where is a list of lines, each a sentence when it is changed; the first that fits counts. It stands
+  with the monitors, not in the settings.
 
 **Alternatives.** (a) An editor of its own for each thing, a panel editor and an alert form: two query editors that drift
 apart, and the chart that prompted the change is no longer on the screen. (b) Dialogs for the small forms: they cover the
