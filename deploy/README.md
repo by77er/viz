@@ -17,7 +17,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `lib/schemas.mjs` | Reads every Durable Object class's `SchemaSpec` from the component sources (esbuild, no Worker run) for the manifest, the `VIZ_SCHEMAS` var of each version, and the rollback check |
 | `app.mjs`, `lib/app.mjs` | The web app (D74, "The web app"): reads `app/serve.json` (the specification of how the build is served; anything in it this code does not know, or that lies in the API's part of the path space, is refused). `app.mjs handover` builds the app in an export of its sources outside the checkout, where no credential is, and writes the build with a description (`dist/`, `build.json`); `app.mjs build --from` takes that as data, verifies it against the checkout, stages what wrangler uploads (the build's files and a generated `_headers`, never `index.html`), writes the stamp `generated/<target>/app.json`, keeps the earlier builds' files a page already open may ask for, and says why a build may not be released ("Who can read the Cloudflare token") |
 | `deploy.sh` | The whole deploy: WASM, `npm ci` (no install scripts, no credentials in their environment), the web app's build taken over or made without credentials, resources, configure, release, smoke test, automatic rollback. `--install-only`: the installs alone, for a step without secrets |
-| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
+| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75; `/mcp` and its metadata on each host name that host's resource and the one issuer, D102); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
 | `gateway/src/api-roots.json` | The API's part of the path space (`/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`): the gateway routes nothing outside it and serves no document inside it, and `lib/app.mjs` reads the same file to refuse a `serve.json` that puts a file there |
 | `records/app-stage-evidence.json`, `scripts/app-stage-evidence.mjs` | The record that a stage went before the first production release with the web app, and the script that writes a stage's entry from what its deploy left in `generated/` ("A stage before production"). The file does not exist until a stage has been deployed |
 | `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
@@ -172,9 +172,10 @@ viz-control as well as the gateway, `configure.mjs` filling it in every Worker t
 the authorization server at viz issues tokens for it, and those tokens are good on vis only
 (`mcp/test/clients.test.ts`, both official SDKs). Between D75 and D102 such clients had to reconnect at
 `https://viz.bitcru.sh/mcp`, since discovery that started at vis ended at metadata naming viz, which
-RFC 9728 §3.3 tells a client to reject. A grant approved for `https://vis.bitcru.sh/mcp` (before D75,
-or since D102) is good again on vis and only there: its refresh token refreshes and its access token
-is `inactive` (`audience`) at viz's `/mcp`. The rule D75 introduced still holds for any resource the
+RFC 9728 §3.3 tells a client to reject. A grant approved for `https://vis.bitcru.sh/mcp` since D102
+is good on vis and only there: its refresh token refreshes, and its access token
+is `inactive` (`audience`) at viz's `/mcp`. One approved before D75, when vis was the origin, stays
+refused (`ALIAS_GRANTS_NOT_BEFORE_MS`, `contracts/oauth.ts`). The rule D75 introduced still holds for any resource the
 deployment no longer serves: `resource=` naming it is `invalid_target`, its access tokens are
 `inactive`, its refresh tokens and codes `invalid_grant` (`control/test/moved.test.ts`, with an
 origin that is no alias; `control/test/alias.test.ts`; `gateway/test/hosts.test.ts`). D75 and D102
@@ -214,8 +215,15 @@ ingest (`x-viz-route: ingest`, a 401), not redirected, with `Deprecation` and th
 `GET https://vis.bitcru.sh/.well-known/oauth-authorization-server` is a 308 to the same path on viz;
 and, where the release serves the web app, `GET https://vis.bitcru.sh<document>` for every document of
 `app/serve.json` and for a hashed asset no build has is a 308 to the same path on viz, not kept.
+Then what an MCP client does first, on viz and on vis (D102, D103): `POST /mcp` (`initialize`, no
+credential) is a 401 whose challenge names that host's own
+`/.well-known/oauth-protected-resource/mcp` and the scopes; that document is 200, names
+`https://<that host>/mcp` as the resource and `https://viz.bitcru.sh` as its only authorization
+server; `/.well-known/oauth-protected-resource` is the 404 that names it; and vis serves all three
+itself, with `Deprecation` and the successor `Link`. A redirect of any of them on vis is a failure: it
+is what ended a client's sign-in there between D75 and D102.
 A failed check fails the smoke test (the web app's and the data checks still run and are reported), which rolls the release back as any failed smoke test does. The
-smoke test after a rollback skips these checks (`--no-hosts`): the release restored may predate D75.
+smoke test after a rollback skips these checks (`--no-hosts`): the release restored may predate D75 or D102.
 
 ### The app on vis.bitcru.sh (D75 with D74)
 
@@ -1727,6 +1735,11 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 
 All measured here unless it says Cloudflare.
 
+- **The smoke test asks `/mcp` of every host it is served on (D109's change, 2026-12-24).** `test/smoke.test.mjs`
+  answers as the gateway does on viz and on vis, and breaks one thing at a time in twenty-one ways: each must fail
+  the smoke test with one problem that names it. Mutants on it in `scripts/mutants-release.mjs`: of the first eleven one
+  survived, which took a `Link` without `Deprecation`, because the test always left both headers out together. Each is
+  now also left out alone, and a twelfth mutant takes `Deprecation` without the `Link`: **12 of 12 killed**.
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
@@ -1757,7 +1770,8 @@ All measured here unless it says Cloudflare.
   fixed**: six mutants of `scripts/mutants-release.mjs` no longer apply to the source (the four named
   in the D74 entry below and "M-2: the deploy job's gate lets any ref through", "M-2: the rollback
   job's gate lets any ref through"); the harness has no `--check` and is not in
-  `test/mutants-check.test.mjs`, which is how they went unnoticed.
+  `test/mutants-check.test.mjs`, which is how they went unnoticed. (D109's change did both, and pointed the
+  six at the source again: 6 of 6 killed.)
 
 - **The smoke test's web app check and the docs (2026-12-10).** The production deploy of `94529bf` failed its smoke
   test and rolled back: `checkApp` took the app document's links to the public site and `/mcp` for files of the build.
@@ -1783,9 +1797,8 @@ All measured here unless it says Cloudflare.
   (`--fsModuleCachePath` in its temporary directory); "D75: a data path is redirected on vis" was
   re-pointed at the changed line, and two mutants were added. Run on a copy outside git (its
   `hosts.test.ts` first green, 103 of 103): "D102" 2 of 2 killed ("/mcp redirected on vis";
-  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` does not yet check
-  `/mcp` on vis after a deploy (it still checks that the authorization server's metadata there is a
-  308, which holds).
+  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` did not check
+  `/mcp` on vis after a deploy then; it does since D109's change (the first entry above).
 - **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
   (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
   command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module
