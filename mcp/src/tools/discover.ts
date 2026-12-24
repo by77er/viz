@@ -1,7 +1,8 @@
 import type { TempoTagScopes } from '../../../contracts/engine'
-import { LEVELS, type Level, LEVEL_LABELS, levelOf } from '../logs'
+import type { QueryOptions, Result } from '../clients'
+import { LEVELS, type Level, LEVEL_LABELS, SOURCE_LABELS, isLabelName, levelOf, nameStreams, namedBy } from '../logs'
 import { type CursorState, type Item, budgetOf } from '../page'
-import type { Session } from '../session'
+import { type Session, mapBounded } from '../session'
 import { costText, countText, durationText, plural } from '../signals'
 import { type ToolResult, pagedResult } from '../tool'
 import { matrixOf } from '../traces'
@@ -157,97 +158,126 @@ export async function discoverTraces(tool: string, s: Session, args: Record<stri
 
 // ---- logs ----
 
-/** Labels that name what wrote a line, where a stream has no `service_name` (Loki's push API sends its own labels). */
-const SOURCE_LABELS = ['service', 'app', 'job', 'container', 'container_name', 'k8s_container_name', 'k8s_deployment_name', 'namespace', 'host', 'filename'] as const
+/** Labels sources are named by at most, each with a query that counts its lines, and how many of those run at once. */
+const MAX_NAMED_BY = 6
+const COUNTS_AT_ONCE = 3
+/** Label names the streams are looked for by, at most. */
+const MAX_LABELS_ASKED = 500
 
 interface Source {
   label: string
   value: string
   streams: number
-  lines: number
+  /** Null when they could not be counted. */
+  lines: number | null
   levels: Partial<Record<Level, number>>
   /** The label and value that failed lines say their level with, for the example. */
   failed: [string, string] | null
   labels: Map<string, Set<string>>
 }
 
+/**
+ * What writes logs in the range, from the streams themselves: every stream is listed under the label
+ * that names it (`nameStreams`), and lines that could not be counted are said to be missing. An agent
+ * takes "there are no logs" for the end of the matter, so that is said only when no stream has a label.
+ */
 export async function discoverLogs(tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Promise<ToolResult> {
   const q = searchOf(tool, s, args, c, fallbackTokens)
   const r = rangeOf(s, args, c)
+  const failed = (res: Extract<Result<unknown>, { ok: false }>, w: TimeRange) => signalError(res, { lang: 'logql', expr: '', r: w, what: 'the search' })
   const named = await fitting(s, r, (x, o) => s.query.logLabels(windowNs(x), undefined, o))
-  if (!named.res.ok) throw signalError(named.res, { lang: 'logql', expr: '', r: named.w, what: 'the search' })
+  if (!named.res.ok) throw failed(named.res, named.w)
   const labels = (Array.isArray(named.res.data) ? named.res.data : []).filter((x) => typeof x === 'string')
-  // Which labels say where a line is from: service_name, and others only for streams without it.
-  const by = ['service_name', ...SOURCE_LABELS].filter((l) => labels.includes(l)).slice(0, 5)
+  // One selector per label name finds every stream, whatever its labels are.
+  const usable = labels.filter(isLabelName)
+  const asked = [...SOURCE_LABELS.filter((l) => usable.includes(l)), ...usable.filter((l) => !SOURCE_LABELS.includes(l))].slice(0, MAX_LABELS_ASKED)
+  const list = (x: TimeRange, o: QueryOptions) => s.query.logStreams(asked.map((l) => `{${l}=~".+"}`), windowNs(x), o)
+  const found = asked.length ? await fitting(s, named.w, list) : null
+  if (found && !found.res.ok) throw failed(found.res, found.w)
+  let streams = found?.res.ok ? found.res.data : []
+  let w = found?.w ?? named.w
+  const { by } = nameStreams(streams, MAX_NAMED_BY)
+
+  // Lines are counted where the limits allow it: the same lines a query would have to hold.
+  const count = (i: number, over: TimeRange, tries: number) =>
+    fitting(s, over, (x, o) => s.query.logsAt(`sum by (${[...new Set([by[i]!, ...LEVEL_LABELS, 'severity_number'])].join(', ')}) (count_over_time(${namedBy(by, i)}[${Math.max(1, Math.round((x.end - x.start) * 1000))}ms]))`, windowNs(x).end - 1n, o), { query: true, tries })
+  const each = <T>(run: (i: number) => Promise<T>) => mapBounded(by.map((_, i) => i), COUNTS_AT_ONCE, s.started + s.limits.signalDeadlineMs, run)
+  const first = await each((i) => count(i, w, 4))
+  // One range for all that is said: the shortest that was counted.
+  for (const n of first) if (n.ok && n.value.res.ok && n.value.w.start > w.start) w = n.value.w
+  const counts = await each((i) => {
+    const n = first[i]!
+    return n.ok && n.value.w.start >= w.start ? Promise.resolve(n.value) : count(i, w, 1)
+  })
+  if (found && w.start > found.w.start) {
+    const again = await ask(s, (o) => list(w, o))
+    if (again.ok) streams = again.data
+  }
+
   const sources = new Map<string, Source>()
-  const sourceOf = (m: Record<string, string>): Source | null => {
-    const label = by.find((l) => m[l])
-    if (!label) return null
-    const key = `${label}\u0000${m[label]}`
+  const sourceOf = (label: string, value: string): Source => {
+    const key = `${label}\u0000${value}`
     let x = sources.get(key)
-    if (!x) sources.set(key, (x = { label, value: m[label]!, streams: 0, lines: 0, levels: {}, failed: null, labels: new Map() }))
+    if (!x) sources.set(key, (x = { label, value, streams: 0, lines: 0, levels: {}, failed: null, labels: new Map() }))
     return x
   }
-  let w = named.w
-  let problem = ''
-  if (by.length) {
-    const streams = await ask(s, (o) => s.query.logStreams(by.map((l) => `{${l}=~".+"}`), windowNs(w), o))
-    if (!streams.ok) throw signalError(streams, { lang: 'logql', expr: '', r: w, what: 'the search' })
-    for (const m of streams.data) {
-      const x = sourceOf(m)
-      if (!x) continue
-      x.streams++
-      for (const [k, v] of Object.entries(m)) {
-        const set = x.labels.get(k)
-        if (set) set.add(v)
-        else x.labels.set(k, new Set([v]))
-      }
+  const left: Record<string, string>[] = []
+  for (const m of streams) {
+    const label = by.find((l) => m[l])
+    if (!label) {
+      left.push(m)
+      continue
     }
-    // Lines are counted where the limits allow it: the same lines a query would have to hold.
-    const groups = [...new Set([...by, ...LEVEL_LABELS, 'severity_number'])].join(', ')
-    const count = (l: string, i: number, over: TimeRange) =>
-      fitting(s, over, (x, o) => s.query.logsAt(`sum by (${groups}) (count_over_time({${l}=~".+"${i ? `, ${by[0]}=""` : ''}}[${Math.max(1, Math.round((x.end - x.start) * 1000))}ms]))`, windowNs(x).end - 1n, o), { query: true, tries: 4 })
-    let counts = await Promise.all(by.slice(0, 2).map((l, i) => count(l, i, w)))
-    // One range for every count: the shortest that was read.
-    for (const n of counts) if (n.res.ok && n.w.start > w.start) w = n.w
-    counts = await Promise.all(counts.map((n, i) => (n.res.ok && n.w.start < w.start ? count(by[i]!, i, w) : n)))
-    for (const n of counts) {
-      if (!n.res.ok) {
-        problem = refusalText(n.res)
-        continue
-      }
-      if (n.res.data.resultType !== 'vector') continue
-      for (const x of n.res.data.result) {
-        const src = sourceOf(x.metric)
-        if (!src) continue
-        const lines = Number(x.value[1]) || 0
-        const level = levelOf(x.metric)
-        src.lines += lines
-        src.levels[level] = (src.levels[level] ?? 0) + lines
-        const said = LEVEL_LABELS.find((l) => x.metric[l])
-        if (said && (level === 'error' || (level === 'fatal' && !src.failed))) src.failed = [said, x.metric[said]!]
-      }
+    const x = sourceOf(label, m[label]!)
+    x.streams++
+    for (const [k, v] of Object.entries(m)) {
+      const set = x.labels.get(k)
+      if (set) set.add(v)
+      else x.labels.set(k, new Set([v]))
     }
   }
+  const uncounted: { label: string; why: string }[] = []
+  counts.forEach((n, i) => {
+    const res = n.ok ? n.value.res : null
+    if (!res?.ok || res.data.resultType !== 'vector') {
+      uncounted.push({ label: by[i]!, why: res && !res.ok ? refusalText(res) : 'this call had no time left' })
+      for (const x of sources.values()) if (x.label === by[i]) x.lines = null
+      return
+    }
+    for (const x of res.data.result) {
+      const value = x.metric[by[i]!]
+      if (!value) continue
+      const src = sourceOf(by[i]!, value)
+      const lines = Number(x.value[1]) || 0
+      const level = levelOf(x.metric)
+      src.lines = (src.lines ?? 0) + lines
+      src.levels[level] = (src.levels[level] ?? 0) + lines
+      const said = LEVEL_LABELS.find((l) => x.metric[l])
+      if (said && (level === 'error' || (level === 'fatal' && !src.failed))) src.failed = [said, x.metric[said]!]
+    }
+  })
   const all = [...sources.values()]
   const bad = (x: Source): number => (x.levels.fatal ?? 0) + (x.levels.error ?? 0)
   const scored = all.map((x) => ({ x, score: score(q.words, [x.value, ...[...x.labels].flatMap(([k, v]) => [k, ...[...v].slice(0, 20)])], bad(x) > 0) }))
   const hits = scored.filter((x) => x.score > 0)
-  const rows = (hits.length ? hits : scored).sort((a, b) => b.score - a.score || bad(b.x) - bad(a.x) || b.x.lines - a.x.lines || (a.x.value < b.x.value ? -1 : 1)).map((x) => x.x)
+  const rows = (hits.length ? hits : scored).sort((a, b) => b.score - a.score || bad(b.x) - bad(a.x) || (b.x.lines ?? 0) - (a.x.lines ?? 0) || (a.x.value < b.x.value ? -1 : 1)).map((x) => x.x)
   const items = rows.slice(0, q.limit).map((x, i): Item => {
     const own = [...x.labels].filter(([k]) => k !== x.label).sort((a, b) => a[1].size - b[1].size || (a[0] < b[0] ? -1 : 1))
     return {
       key: `s${i}`,
-      text: `${cell(x.label, 80)}=${quoted(x.value, 120)} | ${countText(x.streams)} | ${problem ? '-' : countText(x.lines)} | ${LEVELS.filter((l) => x.levels[l]).map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') || '-'} | ${own.slice(0, 10).map(([k, v]) => (v.size === 1 ? `${cell(k, 60)}=${cell([...v][0]!, 60)}` : `${cell(k, 60)}(${v.size})`)).join(' ')}${own.length > 10 ? ' …' : ''}\n`,
-      data: { label: clean(x.label, { max: MAX.name }), value: clean(x.value, { max: MAX.label }), streams: x.streams, lines: problem ? null : x.lines, levels: x.levels, labels: Object.fromEntries(own.slice(0, 50).map(([k, v]) => [clean(k, { max: MAX.name }), v.size === 1 ? clean([...v][0]!, { max: MAX.label }) : v.size])) },
+      text: `${cell(x.label, 80)}=${quoted(x.value, 120)} | ${countText(x.streams)} | ${x.lines === null ? '-' : countText(x.lines)} | ${LEVELS.filter((l) => x.levels[l]).map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') || '-'} | ${own.slice(0, 10).map(([k, v]) => (v.size === 1 ? `${cell(k, 60)}=${cell([...v][0]!, 60)}` : `${cell(k, 60)}(${v.size})`)).join(' ')}${own.length > 10 ? ' …' : ''}\n`,
+      data: { label: clean(x.label, { max: MAX.name }), value: clean(x.value, { max: MAX.label }), streams: x.streams, lines: x.lines, levels: x.levels, labels: Object.fromEntries(own.slice(0, 50).map(([k, v]) => [clean(k, { max: MAX.name }), v.size === 1 ? clean([...v][0]!, { max: MAX.label }) : v.size])) },
     }
   })
-  const first = rows.find((x) => canCopy(x.value))
-  const example = first ? `{${first.label}=${quoted(first.value)}}${first.failed && canCopy(first.failed[1]) ? ` | ${first.failed[0]}=${quoted(first.failed[1])}` : ' |= "text to find"'}` : null
-  const total = all.reduce((a, x) => a + x.lines, 0)
+  const best = rows.find((x) => canCopy(x.value))
+  const example = best ? `{${best.label}=${quoted(best.value)}}${best.failed && canCopy(best.failed[1]) ? ` | ${best.failed[0]}=${quoted(best.failed[1])}` : ' |= "text to find"'}` : null
+  const total = all.reduce((a, x) => a + (x.lines ?? 0), 0)
+  const counted = all.filter((x) => x.lines !== null).length
+  const names = (l: string[]) => `${l.slice(0, 40).map((x) => cell(x, 80)).join(', ') || 'none'}${l.length > 40 ? ', …' : ''}`
   const prelude =
-    `labels: ${labels.slice(0, 40).map((x) => cell(x, 80)).join(', ') || 'none'}${labels.length > 40 ? ', …' : ''}\n` +
-    (problem ? `lines could not be counted: ${problem}\n` : '') +
+    `labels: ${names(labels)}\n` +
+    (left.length ? `labels of the ${plural(left.length, 'stream')} without a source: ${names([...new Set(left.flatMap((m) => Object.keys(m)))].sort())}\n` : '') +
+    uncounted.map((x) => `lines could not be counted for ${cell(x.label, 80)}: ${x.why}\n`).join('') +
     (example ? `example: ${clean(example, { kind: 'expr', max: MAX.text })}\n` : '') +
     (items.length ? 'sources:\n' : '')
   return pagedResult({
@@ -256,14 +286,16 @@ export async function discoverLogs(tool: string, s: Session, args: Record<string
     args,
     maxTokens: q.maxTokens,
     header:
-      `search_telemetry: logs over ${within(r, w)}: ${plural(all.length, 'source')}, ${plural(all.reduce((a, x) => a + x.streams, 0), 'stream')}${problem ? '' : `, ${plural(total, 'line')}`}. ` +
-      (all.length === 0 ? 'There are no logs in this range: widen it, or check that logs are sent.\n' : `${hits.length ? `${plural(hits.length, 'source')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No source has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most lines, are` : 'all are'} listed`}.\nColumns: source | streams | lines | lines by level | labels (value, or how many)\n`),
+      `search_telemetry: logs over ${within(r, w)}: ${plural(all.length, 'source')}, ${plural(all.reduce((a, x) => a + x.streams, 0), 'stream')}${counted === 0 && all.length ? '' : `, ${plural(total, 'line')}`}${uncounted.length ? ` (${counted ? `of ${plural(counted, 'source')}; ` : ''}the lines of ${countText(all.length - counted)} could not be counted)` : ''}. ` +
+      (left.length ? `${plural(left.length, 'more stream')} ${left.length === 1 ? 'is' : 'are'} not among them, nor in these counts: their labels are below. ` : '') +
+      (usable.length > asked.length ? `Only streams with one of ${countText(asked.length)} of the ${countText(usable.length)} label names were looked for. ` : '') +
+      (labels.length === 0 ? 'There are no logs in this range: widen it, or check that logs are sent.\n' : all.length === 0 ? 'No stream could be listed by the labels below; query them with one in the braces.\n' : `${hits.length ? `${plural(hits.length, 'source')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No source has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most lines, are` : 'all are'} listed`}.\nColumns: source | streams | lines | lines by level | labels (value, or how many)\n`),
     items,
     offset: c?.o ?? 0,
     pinned: pinRange(w),
     prelude: (c?.o ?? 0) === 0 ? prelude : '',
     footer: () => (example ? 'Next: query with "lang": "logql", for example with the example above. Fields inside a line (JSON, key=value) are read with | json or | logfmt.\n' : '') + costText(s.usage),
-    meta: { signal: 'logs', matches: hits.length, range: { start: w.start, end: w.end }, shortened: w !== r },
+    meta: { signal: 'logs', matches: hits.length, range: { start: w.start, end: w.end }, shortened: w.start !== r.start, streams: streams.length, streamsWithoutSource: left.length, sourcesNotCounted: all.length - counted },
     data: { labels: labels.slice(0, 200).map((x) => clean(x, { max: MAX.name })), example: example ? clean(example, { kind: 'expr', max: MAX.text }) : null },
   })
 }

@@ -368,6 +368,75 @@ describe('search_telemetry', () => {
     expect((await logql(r.structured.data.example)).structured.matched).toBe(1)
   })
 
+  describe('logs of any client', () => {
+    /** The answer over lines of these streams, `lines` of each; the word is in none of them, so that all are listed. */
+    const over = async (streams: [labels: Record<string, string>, lines: number][], prom: Parameters<typeof harness>[0] = {}) => {
+      const x = other(prom)
+      x.prom.signals.set(t.tenant, { spans: [], lines: streams.flatMap(([stream, n], i) => Array.from({ length: n }, (_, j) => ({ at: NOW_MS - 60_000 - i * 1000 - j, stream, line: `line ${j}` }))) })
+      const r = await ask('search_telemetry', { q: 'zzz', signal: 'logs', limit: 50, max_tokens: 32000 }, x)
+      expect(r.status, r.text).toBe(200)
+      return r
+    }
+    const rows = (r: CallResult) => items(r).map((x) => [x.label, x.value, x.streams, x.lines])
+
+    it('streams with other labels than service_name are listed by the one that names them best, and counted', async () => {
+      const levels = await over([[{ application: 'shop', env: 'prod', level: 'error' }, 3], [{ application: 'shop', env: 'prod', level: 'info' }, 9]])
+      expect(rows(levels)).toEqual([['application', 'shop', 2, 12]])
+      expect(items(levels)[0].levels).toEqual({ error: 3, info: 9 })
+      expect(levels.structured.data.example).toBe('{application="shop"} | level="error"')
+      // None of the labels it knows: the one every stream has, of two such the one that tells them apart.
+      const pods = await over([[{ pod: 'checkout-7f9', cluster: 'eu' }, 4], [{ pod: 'checkout-a01', cluster: 'eu' }, 5]])
+      expect(rows(pods)).toEqual([['pod', 'checkout-a01', 1, 5], ['pod', 'checkout-7f9', 1, 4]])
+      expect(parts(pods).trusted).toContain(': 2 sources, 2 streams, 9 lines. ')
+      // Only a level: that is still something to select them by.
+      expect(rows(await over([[{ level: 'error' }, 2]]))).toEqual([['level', 'error', 1, 2]])
+      // Each stream under one label, and all of the lines.
+      const mixed = await over([[{ service_name: 'web', app: 'x' }, 1], [{ app: 'shop', host: 'h1' }, 20], [{ host: 'h1' }, 300], [{ rack: 'r7', zone: 'a' }, 4000]])
+      expect(rows(mixed).sort()).toEqual([['app', 'shop', 1, 20], ['host', 'h1', 1, 300], ['rack', 'r7', 1, 4000], ['service_name', 'web', 1, 1]])
+      expect(parts(mixed).trusted).toContain(': 4 sources, 4 streams, 4,321 lines. ')
+    })
+
+    it('whatever the labels: every stream and every line is in the totals, or is said not to be', async () => {
+      const names = ['service_name', 'app', 'job', 'host', 'name', 'pod', 'zone', 'rack', 'level', 'severity', 'k1', 'k2', 'k3', 'k4', 'k5']
+      let seed = 11
+      const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n
+      let without = 0
+      for (let i = 0; i < 60; i++) {
+        const streams = Array.from({ length: 1 + pick(12) }, (_, j): [Record<string, string>, number] => [{ [names[pick(names.length)]!]: `v${pick(3)}`, [names[pick(names.length)]!]: `w${pick(3)}`, ...(pick(3) ? {} : { [names[pick(names.length)]!]: `x${j}` }) }, 1 + pick(5)])
+        const r = await over(streams)
+        const all = new Map(streams.map(([labels]) => [JSON.stringify(Object.entries(labels).sort()), 0]))
+        for (const [labels, n] of streams) all.set(JSON.stringify(Object.entries(labels).sort()), all.get(JSON.stringify(Object.entries(labels).sort()))! + n)
+        const where = `${JSON.stringify(streams)}\n${r.text}`
+        const left = r.structured.streamsWithoutSource as number
+        expect(items(r).reduce((a, x) => a + x.streams, 0) + left, where).toBe(all.size)
+        const lines = items(r).reduce((a, x) => a + x.lines, 0)
+        const sent = [...all.values()].reduce((a, n) => a + n, 0)
+        if (left) {
+          without++
+          expect(lines).toBeLessThan(sent)
+          expect(parts(r).trusted).toMatch(/ \d+ more streams? (?:is|are) not among them, nor in these counts: their labels are below\. /)
+          expect(parts(r).data).toMatch(/^labels of the \d+ streams? without a source: [a-z0-9]/m)
+        } else expect(lines, where).toBe(sent)
+        expect(r.text).not.toContain('There are no logs')
+      }
+      expect(without).toBeGreaterThan(0)
+      expect(without).toBeLessThan(30)
+    })
+
+    it('lines that cannot be counted are not shown as none', async () => {
+      const r = await over([[{ service_name: 'web' }, 7], [{ app: 'shop' }, 5]], { prom: { signalErrors: { '{app=~".+", service_name=""}': [422, 'query exceeded limit max_log_rows: at least 90000 rows in range, the limit is 30000'] } } })
+      expect(rows(r).sort()).toEqual([['app', 'shop', 1, null], ['service_name', 'web', 1, 7]])
+      expect(parts(r).trusted).toContain(': 2 sources, 2 streams, 7 lines (of 1 source; the lines of 1 could not be counted). ')
+      expect(parts(r).data).toContain('app="shop" | 1 | - | - |')
+      expect(parts(r).data).toContain('lines could not be counted for app: query exceeded limit max_log_rows')
+    })
+
+    it('there are none only when no stream has a label', async () => {
+      const r = await over([])
+      expect(parts(r).trusted).toContain('There are no logs in this range')
+    })
+  })
+
   it('words that match nothing: everything there is', async () => {
     const r = await ask('search_telemetry', { q: 'zzz', signal: 'traces' })
     expect(r.structured.matches).toBe(0)

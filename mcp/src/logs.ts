@@ -35,6 +35,8 @@ export function matchedLines(data: LokiStreams): number | null {
   return typeof chunk?.postFilterLines === 'number' && Number.isSafeInteger(chunk.postFilterLines) ? chunk.postFilterLines : null
 }
 
+const isOneOf = (names: readonly string[], k: string): boolean => names.includes(k)
+
 // ---- levels ----
 
 /** Levels, worst first. These words are this server's own: a level it does not know is `other`. */
@@ -81,6 +83,66 @@ export function levelOf(labels: Record<string, string>, line?: string): Level {
   const n = labels.severity_number
   return (n !== undefined ? numberLevel(n) : null) ?? (line !== undefined ? levelInText(line) : null) ?? 'other'
 }
+
+// ---- where a line is from ----
+
+/**
+ * Labels that name what wrote a line, the first one a stream has: `service_name`, which every OTLP
+ * record has, then, for streams pushed with labels of their own, the ones Loki makes a service name
+ * of, in its order (the documentation of `discover_service_name`, read 2026-12-24).
+ */
+export const SERVICE_LABELS = ['service_name', 'service', 'app', 'application', 'app_name', 'name', 'app_kubernetes_io_name', 'container', 'container_name', 'k8s_container_name', 'component', 'workload', 'job', 'k8s_job_name'] as const
+/** Labels that say where a stream is from when it has none of those. */
+const PLACE_LABELS = ['k8s_deployment_name', 'namespace', 'k8s_namespace_name', 'host', 'filename'] as const
+/** All of them, best first. */
+export const SOURCE_LABELS: readonly string[] = [...SERVICE_LABELS, ...PLACE_LABELS]
+
+/** A name that can stand in a stream selector. */
+export const isLabelName = (k: string): boolean => /^[A-Za-z_][A-Za-z0-9_]{0,200}$/.test(k)
+
+/** What names each of some streams: a stream is named by the first label of `by` it has. */
+export interface StreamNames {
+  by: string[]
+  /** Streams that have none of them. */
+  left: Record<string, string>[]
+}
+
+/**
+ * At most `max` labels that name the streams: the known ones first, each only when a stream needs it,
+ * then, for streams that have none of those, the label most of them have. Of two that as many have it
+ * is the one with more values, which tells more of them apart; a level is the last thing to name a
+ * stream by.
+ */
+export function nameStreams(streams: Record<string, string>[], max: number): StreamNames {
+  const by: string[] = []
+  let left = streams
+  const take = (label: string): void => {
+    const rest = left.filter((m) => !m[label])
+    if (rest.length < left.length) by.push(label)
+    left = rest
+  }
+  for (const l of SOURCE_LABELS) if (left.length && by.length < max) take(l)
+  while (left.length && by.length < max) {
+    const seen = new Map<string, { streams: number; values: Set<string> }>()
+    for (const m of left) {
+      for (const [k, v] of Object.entries(m)) {
+        if (!v || !isLabelName(k)) continue
+        const x = seen.get(k) ?? { streams: 0, values: new Set<string>() }
+        seen.set(k, { streams: x.streams + 1, values: x.values.add(v) })
+      }
+    }
+    const isLevel = (k: string): number => (isOneOf(LEVEL_LABELS, k) || k === 'severity_number' ? 1 : 0)
+    const best = [...seen].sort(([a, x], [b, y]) => isLevel(a) - isLevel(b) || y.streams - x.streams || y.values.size - x.values.size || (a < b ? -1 : 1))[0]
+    if (!best) break
+    take(best[0])
+  }
+  return { by, left }
+}
+
+/** The streams `nameStreams` names by `by[i]`, as a selector. */
+export const namedBy = (by: string[], i: number): string => `{${[`${by[i]}=~".+"`, ...by.slice(0, i).map((l) => `${l}=""`)].join(', ')}}`
+
+export const serviceOfLine = (e: LogEntry): string => SERVICE_LABELS.map((k) => e.labels[k]).find((v) => v) ?? ''
 
 // ---- counts over time ----
 
@@ -146,8 +208,6 @@ export const sumOf = (row: number[]): number => row.reduce((a, x) => a + x, 0)
 
 const TRACE_LABELS = ['trace_id', 'traceID', 'traceId', 'traceid', 'TraceId', 'otelTraceID'] as const
 const SPAN_LABELS = ['span_id', 'spanID', 'spanId', 'spanid', 'SpanId', 'otelSpanID'] as const
-const isOneOf = (names: readonly string[], k: string): boolean => names.includes(k)
-
 /**
  * Whether a label need not be shown beside the line: it has a column of its own (level, service,
  * trace), or it says nothing an agent can use. A level or a trace id that the column cannot make
@@ -176,8 +236,6 @@ export function spanOfLine(e: LogEntry): string | null {
   }
   return null
 }
-
-export const serviceOfLine = (e: LogEntry): string => e.labels.service_name ?? e.labels.service ?? e.labels.app ?? e.labels.job ?? ''
 
 /** The labels every entry has with one value: shown once instead of on each line. */
 export function sharedLabels(entries: LogEntry[]): [string, string][] {
