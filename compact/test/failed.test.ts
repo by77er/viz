@@ -145,8 +145,28 @@ describe('what is remembered of failed merges', () => {
     // Another table's files are another table's.
     m.add('logs', ['a3'], 'row_count', T0)
     expect(m.filesOf('spans')).toEqual(new Set(['a1', 'a2', 'a3', 'a4']))
-    m.keepLive('spans', new Set(['a2']))
+    expect(m.refresh('spans', new Set(['a2']), T0)).toEqual([])
     expect(m.all.map((f) => [f.kind, f.files])).toEqual([['spans', ['a2']], ['logs', ['a3']]])
+  })
+
+  it('a merge noted before it starts counts one failure, whether it then fails or never ends; the second is found out once', () => {
+    const m = new FailedMerges()
+    const files = ['a1', 'a2']
+    expect(m.add('spans', files, 'started', T0)).toMatchObject({ times: 1 })
+    expect(m.add('spans', files, 'row_count', T0 + MIN)).toMatchObject({ times: 1, reason: 'row_count' })
+    // Tried again, and the invocation ends under it: nobody says so. Five minutes later it is known.
+    m.add('spans', files, 'started', T0 + HOUR)
+    expect(m.refresh('spans', new Set(files), T0 + HOUR + 4 * MIN)).toEqual([])
+    expect(m.refresh('spans', new Set(files), T0 + HOUR + 5 * MIN)).toMatchObject([{ times: 2, files, reason: 'cut_off' }])
+    expect(m.refresh('spans', new Set(files), T0 + HOUR + 6 * MIN)).toEqual([])
+    expect(m.nextAt(T0 + HOUR)).toBe(T0 + 2 * HOUR)
+    expect(m.add('spans', ['a1'], 'started', T0 + 2 * HOUR)).toMatchObject({ times: 3 })
+    // One that did end, by a run whose note of it was lost: its files are no longer live.
+    expect(m.refresh('spans', new Set(['a2']), T0 + 3 * HOUR)).toEqual([])
+    // One that merged is not held against its files, nor one that lost a race.
+    m.add('logs', ['b1', 'b2'], 'started', T0)
+    m.end('logs', ['b1', 'b2'])
+    expect(m.all.map((f) => [f.kind, f.files, f.times])).toEqual([['spans', ['a2'], 2]])
   })
 
   it('is bounded: a kind rests while eight of its merges wait, and past eight the one due the longest is forgotten', () => {
@@ -165,7 +185,7 @@ describe('what is remembered of failed merges', () => {
 
   it('does not change under its caller: it copies what it is given', () => {
     const given = [{ kind: 'logs' as const, files: ['a', 'b'], tried: 2, times: 1, at: T0, reason: 'exception' as const }]
-    new FailedMerges(given).keepLive('logs', new Set())
+    new FailedMerges(given).refresh('logs', new Set(), T0)
     expect(given[0]!.files).toEqual(['a', 'b'])
   })
 })

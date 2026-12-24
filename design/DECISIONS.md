@@ -6816,6 +6816,23 @@ entry records what keeps them going when a part of them fails.
    nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
    first half fails, the merges run all the same and the message comes back for the rest. If the merges
    changed the ledger, the publisher is nudged again.
+6. **A merge's price is what its files hold.** D82 priced a merge by the rows and the size that the ledger
+   knows of its files. Neither says how much work is in them: a day of constant series was priced at
+   0.12 of what it costs, log lines with many metadata entries at 0.17. After the policy has picked files
+   their Parquet footers are read (the last 128 KiB of each, by range), which say how many values and how
+   many bytes before compression every column has. The price is a factor for each, by table, fitted to
+   merges measured on Cloudflare (S28) so that none that the policy can pick costs more. If it does not
+   fit, the policy picks again. Until a footer is read the price is a guess from rows and size, which
+   decides only which footers are read first.
+7. **What is delivered again does less.** A message that comes back may follow an invocation that a merge
+   ended; nobody can tell. The whole batch then does one merge, for the tenant whose message came back
+   most often if it has one to do, of half the files and half the price for each time it was delivered
+   before. Everything else that is due goes to a message of its own.
+8. **A merge that may take long is noted before it starts**: one priced at 4 s or more, and every merge of a
+   batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
+   removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
+   its files rest as after any failure (point 2), and once the note is five minutes old one line says that
+   the merge was cut off. Two KV writes (US$0.00001) for each such merge.
 
 **Alternatives.**
 
@@ -6839,15 +6856,31 @@ entry records what keeps them going when a part of them fails.
 - *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
   deletion and publication still would.
 
+- *A worst-case price for each row and byte.* A row of spans has from 57 to more than 500 values: priced for
+  the most, ordinary data would be merged two files at a time.
+- *The number of values in the ledger's entries.* It would save the reads. It is a change of the ledger's
+  format for a number that the file itself holds, existing files would not have it, and the footers of a
+  merge's files are at most 1 MiB of the up to 16 that it reads anyway, for US$0.36 per million reads.
+- *A higher CPU limit for the Worker.* It holds for every invocation of viz-ingest, and so also for a request
+  or an object that runs away. A batch needs a price in any case, to know when to stop.
+- *Stopping a merge midway.* It would need a clock that runs while code does.
+- *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
+  tenant's run pays an invocation, and the merge that kills is still tried again as it was.
+
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting
 failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
 stays true, and a merge of other files is another merge. The order costs nothing: what a merge removes
 may be deleted an hour later at the earliest, so the run that merged never deleted it.
 
+A price that is far too low for some data ends invocations, one that is far too high leaves files unmerged,
+and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
+leaves, and a note written beforehand the only one that names the merge.
+
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
 million, a day apart once a merge keeps failing); or merges fail for a reason that belongs to a
 whole table and not to its files, which would deserve a pause by kind and an alert; or the ledger
 gets another reason to keep facts about files that readers do not see; or merges move to an invocation
-of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters.
+of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
 

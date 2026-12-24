@@ -18,7 +18,13 @@ import type { SignalTable } from '../../contracts/ledger'
 export type MergeKind = 'metric' | SignalTable
 
 /** Why a merge failed. A closed list: it is safe to log, where an exception's text is not. */
-export const FAIL_REASONS = ['invalid', 'row_count', 'too_slow', 'too_many_inputs', 'exception', 'conflict'] as const
+export const FAIL_REASONS = [
+  'invalid', 'row_count', 'too_slow', 'too_many_inputs', 'exception', 'conflict',
+  /** Noted before the merge began, so that it counts as failed if the invocation ends under it. */
+  'started',
+  /** The invocation did end under it: it was started and never came to anything (`refresh`). */
+  'cut_off',
+] as const
 export type FailReason = (typeof FAIL_REASONS)[number]
 
 export interface FailedMerge {
@@ -48,6 +54,9 @@ export const retryAt = (f: Pick<FailedMerge, 'times' | 'at'>): number => f.at + 
  * table), a tenant pays for this many merges and then for a few a day, not for one after every flush.
  */
 export const MAX_FAILED = 8
+
+/** A merge started this long ago is no longer running: a step gives up before its swap after `maxStepMs`, 5 minutes. */
+export const GONE_AFTER_MS = 5 * 60_000
 
 /** The content hash in a data file's key: `…-{hash8}.parquet` (contracts/TABLES.md, "Object keys"). */
 export const contentHash = (key: string): string => key.slice(-16, -8)
@@ -92,22 +101,41 @@ export class FailedMerges {
     return this.list.reduce<number | null>((a, f) => (retryAt(f) > now ? earliest(a, retryAt(f)) : a), null)
   }
 
-  /** Forget the files of `kind` that are no longer live: merged by another run, or expired. */
-  keepLive(kind: MergeKind, live: ReadonlySet<string>): void {
+  /**
+   * Forget the files of `kind` that are no longer live: merged by another run, or expired. Returns the
+   * merges of the others that were started and never ended, each of them once: the invocation that
+   * started them is gone.
+   */
+  refresh(kind: MergeKind, live: ReadonlySet<string>, now: number): FailedMerge[] {
     for (const f of this.list) if (f.kind === kind) f.files = f.files.filter((x) => live.has(x))
     this.list = this.list.filter((f) => f.files.length > 0)
+    const cutOff = this.list.filter((f) => f.kind === kind && f.reason === 'started' && f.at + GONE_AFTER_MS <= now)
+    for (const f of cutOff) f.reason = 'cut_off'
+    return cutOff
   }
 
-  /** A merge of `files` failed. They leave whatever failed merge they were part of, and count one failure more than it. */
-  add(kind: MergeKind, files: readonly string[], reason: FailReason, now: number): FailedMerge {
+  /** The files of `kind` leave whatever merge is noted here; returns how often such a merge had failed, the most of them. */
+  private leave(kind: MergeKind, files: readonly string[]): number {
     const mine = new Set(files)
-    let times = 1
+    let times = 0
     for (const f of this.list) {
       if (f.kind !== kind || !f.files.some((x) => mine.has(x))) continue
-      times = Math.max(times, f.times + 1)
+      // One that was only noted to have started has not failed before: what is said of it now is its end.
+      times = Math.max(times, f.reason === 'started' ? f.times - 1 : f.times)
       f.files = f.files.filter((x) => !mine.has(x))
     }
     this.list = this.list.filter((f) => f.files.length > 0)
+    return times
+  }
+
+  /** A merge of `files` came to an end that is no failure: nothing is known against them. */
+  end(kind: MergeKind, files: readonly string[]): void {
+    this.leave(kind, files)
+  }
+
+  /** A merge of `files` failed (or is about to start: `started`). It counts one failure more than what they were part of. */
+  add(kind: MergeKind, files: readonly string[], reason: FailReason, now: number): FailedMerge {
+    const times = this.leave(kind, files) + 1
     const failed: FailedMerge = { kind, files: [...files], tried: files.length, times, at: now, reason }
     this.list.push(failed)
     // Bounded: past the limit, the one that has been due the longest is forgotten.

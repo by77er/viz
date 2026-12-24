@@ -1,7 +1,7 @@
 import type { Engine } from '../../contracts/engine'
 import { type LedgerTable, METRIC_TABLES, TENANT_ID } from '../../contracts/ledger'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_STALE_MAX_ATTEMPTS } from '../../contracts/maintenance'
-import { type CompactPolicy, type CompactRun, compactTenant } from '../../compact/src/compact'
+import { type CompactPolicy, type CompactRun, DEFAULT_POLICY, type StepOptions, compactTenant, filesOf, kindOf } from '../../compact/src/compact'
 import type { FlushResult } from '../../flush/src/flush'
 import { DEFAULT_DELETE_GRACE_MS, DEFAULT_ORPHAN_GRACE_MS, type ExpireResult, type JanitorEnv, type OrphanResult, type PublisherGate, type PurgeResult, expireTenant, purgeTenant, sweepOrphans } from '../../janitor/src/janitor'
 import { NUDGE_TIMEOUT_MS, nudge } from '../../publisher/src/nudge'
@@ -20,7 +20,9 @@ import { readFailed, writeFailed } from './failed'
  * invocation past its CPU limit is stopped where it stands, with no chance to catch anything. So
  * whatever becomes of the merges, storage is freed and the rest is published. Nothing is lost by
  * the order: what a merge removes waits an hour before it may be deleted (`DEFAULT_DELETE_GRACE_MS`),
- * and a run that merged something nudges the publisher once more. (design/DECISIONS.md D113)
+ * and a run that merged something nudges the publisher once more. A message that is delivered again
+ * may follow an invocation that a merge ended, so its batch does one merge in all, a smaller one each
+ * time, and a merge that may take long is noted before it starts. (design/DECISIONS.md D113)
  *
  * Who calls them: the consumer of the maintenance queue (`MAINT_QUEUE`, messages `{tenant}`).
  * Who writes to that queue:
@@ -97,6 +99,10 @@ export interface MaintOptions {
   cpuBudgetMs?: number
   /** Called with each merge's price as it starts (compact/ `StepOptions.charge`): what the run spent, even if it then throws. */
   charge?(modelledCpuMs: number): void
+  /** How often the messages this run answers were delivered before, at most: from 1 on, the run does one merge, halved that often. */
+  deliveredBefore?: number
+  /** A merge priced at this much or more is noted before it starts. Default `NOTED_FROM_MS`. */
+  notedFromMs?: number
   deleteGraceMs?: number
   orphanGraceMs?: number
   /** For the orphan sweep's rule about compaction outputs; default is the compaction policy's `maxStepMs`. */
@@ -313,15 +319,47 @@ export async function tidyTenant(env: MaintEnv, tenant: string, opts: MaintOptio
 const tellPublisher = async (env: MaintEnv, tenant: string, timeoutMs: number): Promise<boolean | null> =>
   env.PUBLISHER ? nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], timeoutMs) : null
 
+/**
+ * A merge priced at this much is noted in KV before it starts: half of the most one may be priced at.
+ * If it ends the invocation, the runs after it know, leave its files out until they are due again, and
+ * then take fewer. A note costs a write or two (US$5 a million), more than a small merge, so those are
+ * noted only in a batch that was delivered before.
+ */
+export const NOTED_FROM_MS = 4_000
+
 /** The tenant's merges, leaving out those known to fail (D113) and keeping what fails now. */
 async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: MaintOptions): Promise<CompactRun> {
   const now = opts.now ?? Date.now()
+  const again = opts.deliveredBefore ?? 0
   const remembered = await readFailed(env, tenant)
+  // Kept at once, not at the end of the run, which the next merge may not reach. If it is not kept,
+  // the next run tries the same merge once more.
+  const keep = () => retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
+  const step: StepOptions & { maxSteps?: number } = {
+    now,
+    policy: opts.compaction,
+    failed: remembered.failed,
+    prices: new Map(),
+    ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}),
+    ...(opts.charge ? { charge: opts.charge } : {}),
+    starting: async (job) => {
+      if (again === 0 && job.modelledCpuMs < (opts.notedFromMs ?? NOTED_FROM_MS)) return
+      remembered.failed.add(kindOf(job), filesOf(job), 'started', now)
+      await keep()
+    },
+  }
+  const ended = async () => keep()
   try {
-    return await compactTenant(env, engine, tenant, { now, policy: opts.compaction, failed: remembered.failed, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
+    if (again === 0) return await compactTenant(env, engine, tenant, { ...step, ended, maxSteps: opts.maxCompactSteps ?? 8 })
+    // Delivered before: one merge, of half the files and half the price for each time it was.
+    const policy = { ...DEFAULT_POLICY, ...opts.compaction }
+    const careful = { ...policy, maxInputPairs: Math.max(2, policy.maxInputPairs >> again), maxStepCpuMs: policy.maxStepCpuMs / 2 ** again }
+    const run = await compactTenant(env, engine, tenant, { ...step, ended, policy: careful, maxSteps: 1 })
+    // What else is due, at any size, is for a message of its own.
+    const rest = await compactTenant(env, engine, tenant, { ...step, cpuBudgetMs: 0, maxSteps: 1 })
+    return { ...run, more: rest.more, nextDueAt: rest.nextDueAt }
   } finally {
-    // Not kept: the next run tries the same merge once more.
-    await retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
+    await keep()
   }
 }
 
@@ -478,9 +516,9 @@ export function summary(r: Partial<MaintReport>): string {
 }
 
 /**
- * D82: the modelled CPU (compact/ `modelledCpuMs`) the merges of ONE maintenance invocation may
- * spend, over all its tenants: half of a Worker's default 30 s CPU limit. S10 measured runs of 8
- * merges at 21 and 28 s, and one killed at the limit; the model is set to over-price (compact/).
+ * D82: what the merges of ONE maintenance invocation may cost by their price (compact/src/price.ts),
+ * over all its tenants: half of a Worker's default 30 s CPU limit. The other half is for an engine or a
+ * machine slower than those the prices were measured on (S28), and for the rest of the run.
  */
 export const MAINT_CPU_BUDGET_MS = 15_000
 
@@ -495,6 +533,8 @@ export interface MaintOutcome {
 interface TenantRun {
   tenant: string
   messages: Message<unknown>[]
+  /** How often a message of it was delivered, this time included: the most of them. */
+  deliveries: number
   opts: MaintOptions
   /** The messages that name a retention record. */
   asking: Message<unknown>[]
@@ -554,7 +594,7 @@ export async function consumeMaintBatch(
     const retention = newest ? { retentionRevision: (newest.body as MaintMessage).retentionRevision!, retentionGiveUp: newest.attempts >= RETENTION_STALE_MAX_ATTEMPTS } : {}
     // One run for the group; it knows a flush wrote objects if any message says so.
     const wrote = opts.wrote === true || messages.some((m) => (m.body as MaintMessage).wrote === true)
-    const run: TenantRun = { tenant, messages, asking, opts: { ...opts, ...retention, wrote } }
+    const run: TenantRun = { tenant, messages, deliveries: Math.max(...messages.map((m) => m.attempts)), asking, opts: { ...opts, ...retention, wrote } }
     try {
       run.tidied = await (opts.tidy ?? tidyTenant)(env, tenant, run.opts)
     } catch (e) {
@@ -567,13 +607,17 @@ export async function consumeMaintBatch(
   // One CPU budget for the whole batch (D82): its runs share the invocation's CPU limit. A run
   // that finds it spent merges nothing; its merges wait for the follow-up message.
   let budget = opts.cpuBudgetMs ?? MAINT_CPU_BUDGET_MS
+  // A batch that was delivered before may have ended the invocation it was in (D113): then the whole
+  // batch does one merge, for the tenant whose message came back most often if it has one to do.
+  runs.sort((a, b) => b.deliveries - a.deliveries)
+  const deliveredBefore = Math.max(0, (runs[0]?.deliveries ?? 1) - 1)
   for (const { tenant, messages, asking, tidied, failed, opts: runOpts } of runs) {
     const outcome: MaintOutcome = { tenant, action: 'done' }
     const stale = failed instanceof StaleRetentionError
     let spent = 0
     // Each merge is charged as it starts (review of D82, m-1): a run that throws after merging
     // (the ledger failing, the marker) spent that CPU too.
-    const merging: MaintOptions = { ...runOpts, cpuBudgetMs: budget, charge: (ms) => { spent += ms } }
+    const merging: MaintOptions = { ...runOpts, cpuBudgetMs: budget, charge: (ms) => { spent += ms }, deliveredBefore }
     try {
       if (!tidied) {
         // Its merges do not wait for what went wrong there, unless the run was refused for the
@@ -589,7 +633,7 @@ export async function consumeMaintBatch(
       outcome.action = 'again'
       outcome.why = e instanceof Error ? e.message : String(e)
     } finally {
-      budget = Math.max(0, budget - spent)
+      budget = deliveredBefore > 0 && spent > 0 ? 0 : Math.max(0, budget - spent)
     }
     if (outcome.report) console.log(summary(outcome.report))
     // Retried: on a stale record, every message of the group (none of them ran); otherwise the one

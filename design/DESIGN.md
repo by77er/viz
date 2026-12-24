@@ -432,25 +432,23 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   (D22).
 - **Spans, `trace_index` and logs** (D68) are compacted by the same step and policy, each table
   on its own, after the metric tables: spans per hour and never across one (a closed day's spans
-  go to level 2 per hour, keyed under the hour; since D82's rows price mostly one level-1 file
-  lifted per step, so an hour keeps several level-2 files), `trace_index` and logs per day. Spans and log
+  go to level 2 per hour, keyed under the hour, as many files at once as their price allows, so an
+  hour of much data keeps several level-2 files), `trace_index` and logs per day. Spans and log
   rows keep the later input's version of a row key; a trace's `trace_index` rows merge into one.
   Every logs output carries its token filter (D65). Those merges stream their inputs and cut row
   groups at 2 MiB of data, so the largest step peaks at 62 MB (spans) and 81 MB (logs) of WASM
   memory (measured locally).
-- **CPU (D82).** A Worker cannot read its own CPU, so every merge is priced before it starts
-  from its table and the larger of its input bytes and, for spans and `trace_index`, its input
-  rows (a model; since the review of D82 the rows term prices spans at 65 ms per thousand rows,
-  above the 61 measured), its inputs are chosen to fit 8 s, and one maintenance invocation's
-  merges, over all its tenants, never start past 15 s of that price, charged as each merge
-  starts, whether it then succeeds, conflicts or throws; what is left goes to a follow-up message.
-  Measured on Cloudflare (S18, two stage runs, 2026-11-28 and 2026-12-05, both with the bytes
-  price only): no run killed, at most 15.7 s and 14.3 s of CPU (S10: 28.4 s, and one killed at the
-  30 s limit); the bytes price was exceeded by up to 1.22 times on open-day spans merges, which is
-  what the rows term covers; a closed day's level-2 merges of spans and `trace_index` used at most
-  7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
-  0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
-  and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
+- **CPU (D82, D113).** A Worker cannot read its own CPU, and an invocation that passes its limit is
+  stopped where it stands, so every merge is priced before it starts: so much for each value and each
+  MiB before compression that its files hold, which their Parquet footers say. Its inputs are chosen to
+  fit 8 s of that, and one maintenance invocation's merges, over all its tenants, never start past 15 s,
+  charged as each merge starts, whether it then succeeds, conflicts or throws; what is left goes to a
+  follow-up message. The prices are measured on Cloudflare (S28, 2026-12-24, 126 merges of ordinary
+  data and of the extremes that the ingest limits allow): no merge that the policy can pick cost more than
+  its price, half a second aside for small ones, and ordinary data costs 40 to 80 % of it. A batch of messages that was delivered before, perhaps
+  because a merge ended its invocation, does one merge, of half the files and half the price for each
+  time; and a merge priced at 4 s or more is noted in KV before it starts, so that one that is cut off is
+  known to the runs after it.
 - **A merge that fails costs only itself (D113).** It ends the run's work on its kind of table; the
   others go on. Its files are noted in KV and left out of every merge for ten minutes, then an hour,
   six hours, a day, and are then tried among themselves, half as many at a time, after whatever else is

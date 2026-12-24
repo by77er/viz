@@ -233,6 +233,22 @@ some S18 invocations seemed to cost 2,000 ms per MiB; their CPU over their price
 R4m (the batch deducts only what a returned report says: the code before the review), on a copy of
 the tree in the scratch area with a fresh module cache (2026-12-05): **killed** by R4.
 
+**A batch that was delivered before does less (D113).** Its messages may have come back because a merge
+ended the invocation they were in; nobody can tell, since that leaves no trace but the delivery count. So the
+whole batch then does one merge, for the tenant whose message came back most often if it has one to do, of
+half the files and half the price for each time it was delivered before (8 files and 8 s, then 4 and 4,
+2 and 2, …). Everything before the merges runs as always, for every tenant, and what else is due to be
+merged goes to follow-up messages, which start afresh.
+
+**A merge that may take long is noted before it starts (D113).** One priced at 4 s or more
+(`NOTED_FROM_MS`), and every merge of a batch that was delivered before, is written to the note of failed
+merges as `started`. If it succeeds the note is removed at once. If it ends the invocation, the note is all
+that is left of it: the next runs leave its files out, and once it is five minutes old one of them says
+`merge.failed` with the reason `cut_off`. It is tried again like any merge that failed: after ten minutes, with
+half the files. Two KV writes (US$0.00001) for each merge that is priced so.
+
+`test/redelivered.test.ts` (4 tests) shows both with an engine whose merge never returns.
+
 **Verified** (local workerd): `test/budget.test.ts` (1 test, the budget shared over a batch of three
 tenants); the whole suite, 11 files, 50 passed and 1 skipped (2026-11-28, `--fsModuleCachePath` of this
 tree's own), with the flush consumer's new defaults in every queue test. Again on 2026-12-04 at the

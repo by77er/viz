@@ -41,7 +41,7 @@ export function decodeFailed(text: string): FailedMerge[] | null {
 
 export interface Remembered {
   failed: FailedMerges
-  /** The record as it was read; null if there was none, or none this code can read. */
+  /** The record as it was read or last written; null if there is none, or none this code can read. */
   stored: string | null
 }
 
@@ -52,15 +52,12 @@ export async function readFailed(env: { CONFIG: KVNamespace }, tenant: string): 
   return { failed: new FailedMerges(list ?? []), stored: list === null ? null : text }
 }
 
-/** Keep what a run has learnt, if that is anything new. `now` is the clock the merges' times are on. */
-export async function writeFailed(env: { CONFIG: KVNamespace }, tenant: string, { failed, stored }: Remembered, now: number): Promise<void> {
-  const list = failed.all
-  if (list.length === 0) {
-    if (stored !== null) await env.CONFIG.delete(failedMergesKey(tenant))
-    return
-  }
-  const text = encodeFailed(list)
-  if (text === stored) return
-  const expirationTtl = Math.max(60, Math.ceil((Math.max(...list.map(retryAt)) - now + KEEP_MS) / 1000))
-  await env.CONFIG.put(failedMergesKey(tenant), text, { expirationTtl })
+/** Keep what a run has learnt, if that is anything new since it was read or last kept. `now` is the clock the merges' times are on. */
+export async function writeFailed(env: { CONFIG: KVNamespace }, tenant: string, remembered: Remembered, now: number): Promise<void> {
+  const list = remembered.failed.all
+  const text = list.length === 0 ? null : encodeFailed(list)
+  if (text === remembered.stored) return
+  if (text === null) await env.CONFIG.delete(failedMergesKey(tenant))
+  else await env.CONFIG.put(failedMergesKey(tenant), text, { expirationTtl: Math.max(60, Math.ceil((Math.max(...list.map(retryAt)) - now + KEEP_MS) / 1000)) })
+  remembered.stored = text
 }

@@ -7,6 +7,7 @@ export { Shard } from '../../shard/src/shard'
 export { Ledger } from '../../ledger/src/ledger'
 export * from './compact'
 export * from './failed'
+export * from './price'
 
 /** One engine per isolate. `reset()` after a large merge returns its linear memory. */
 export const engine = createEngine(wasm)
