@@ -690,14 +690,6 @@ export function newIncarnation(nowMs: number, random: number): number {
   return nowMs * 1024 + Math.floor(random * 1024)
 }
 
-/**
- * A stream that has never stored a batch: registered ahead of its senders (D111), or refused so far.
- * It has no payload, segment or notification, so the loops over all streams skip it: a shard of a
- * shared pool holds one for every tenant it serves, also for those that never send that signal
- * (bench/manystreams.bench.test.ts).
- */
-const holdsNothing = (s: Stream): boolean => s.nextSeq === 1
-
 export class Shard extends DurableObject<ShardEnv> {
   private cfg: ShardConfig = DEFAULT_CONFIG
   private streams = new Map<string, Stream>()
@@ -1581,8 +1573,7 @@ export class Shard extends DurableObject<ShardEnv> {
   }
 
   private anyPending(): boolean {
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment WHERE tenant = ? AND recorded_at IS NULL LIMIT 1`, tenant).toArray().length > 0) return true
     }
     return false
@@ -1603,8 +1594,7 @@ export class Shard extends DurableObject<ShardEnv> {
     const sql = this.ctx.storage.sql
     const out: PendingTenant[] = []
     const cutoff = Date.now() - olderThanMs
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       const r = sql.exec(`SELECT COUNT(*) AS n, MIN(sealed_at) AS oldest FROM segment WHERE tenant = ? AND recorded_at IS NULL`, tenant).one()
       if ((r.n as number) > 0 && (r.oldest as number) <= cutoff) out.push({ tenant, segments: r.n as number, oldestSealedAt: r.oldest as number })
     }
@@ -2028,12 +2018,11 @@ export class Shard extends DurableObject<ShardEnv> {
     }
     const sql = this.ctx.storage.sql
     // A notification still in the outbox, or a pending marker that could not be written.
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       const unsent = sql.exec(`SELECT MIN(due) AS at FROM notify WHERE tenant = ?`, tenant).one().at as number | null
       if (unsent !== null) due = Math.min(due, unsent)
       const rec = sql
-        .exec(`SELECT MIN(recorded_at) AS at FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND seq_hi > ?`, tenant, s.discardedThrough)
+        .exec(`SELECT MIN(recorded_at) AS at FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND seq_hi > ?`, tenant, this.streams.get(tenant)!.discardedThrough)
         .one().at as number | null
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
@@ -2088,7 +2077,6 @@ export class Shard extends DurableObject<ShardEnv> {
       e.dirtySince = null
     }
     for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
       // 1. Seal streams whose oldest unsealed batch has waited long enough.
       if (s.oldestUnsealedAt !== null && s.oldestUnsealedAt + this.cfg.sealAgeMs <= now) this.sealStream(tenant, s)
       // 2. Discard payloads of segments recorded longer ago than the retention window.

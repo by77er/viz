@@ -49,6 +49,7 @@ and `design/DECISIONS.md` (each decision, its alternatives and what would change
 | `spec/` | Protocol models of the write and read path, checked against the invariants |
 | `bench/` | Rust/WASM versus JavaScript engine benchmark, with results |
 | `spikes/` | Experiments deployed to Cloudflare, each with its result and cleanup state |
+| `demo/` | A synthetic shop that sends metrics, traces and logs, and the public demo at `demo.viz.bitcru.sh`: a read-only recording of it, served by one Worker (D97) |
 | `deploy/` | How a push to `main` becomes a deployment at `viz.bitcru.sh` (`vis.bitcru.sh` kept for data senders during a transition, D75), and how to roll back |
 
 Each component has a README with what is implemented, what is not, how it was verified
