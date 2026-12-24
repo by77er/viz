@@ -12,7 +12,8 @@ import { MAINT_QUEUE_NAME, type MaintOptions, type StackEnv, consumeMaintBatch, 
 let sim: Sim
 afterEach(() => sim.restore())
 
-const OPTS = { compaction: { minL0Files: 2 }, deleteGraceMs: 0, orphanGraceMs: 3_600_000, orphanEveryMs: DAY_MS } satisfies MaintOptions
+// Every day counts as closed: an open day's files are merged by the hour of their newest row, and the clock would decide which.
+const OPTS = { compaction: { closeAfterMs: -DAY_MS }, deleteGraceMs: 0, orphanGraceMs: 3_600_000, orphanEveryMs: DAY_MS } satisfies MaintOptions
 const markerOf = async (t: SimTenant) => (await env.CONFIG.getWithMetadata<{ due: number; orphansAt: number; sweep: boolean }>(maintMarkerKey(t.name))).metadata
 
 /** Tenants that each have inputs of an earlier merge to delete, fresh files to merge, and an orphan sweep due. */
