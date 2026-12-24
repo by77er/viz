@@ -176,7 +176,7 @@ export const getMonitor: ToolDef = {
     const d = monitorData(m)
     const items: Item[] = [
       ...(m.alerts ?? []).map((a, i) => ({ key: `a${i}`, text: `alert [${a.state === 'firing' ? 'FIRING' : 'PENDING'}] value ${num(a.value)} active since ${since(a.activeAt)} labels ${Object.entries(a.labels).map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`).join(',')}\n`, data: { state: a.state === 'firing' ? 'firing' : 'pending', value: typeof a.value === 'number' ? a.value : null, activeAt: a.activeAt, firingSince: a.firingSince, labels: cleanLabels(a.labels) } })),
-      ...(r.data.history?.entries ?? []).slice(-50).reverse().map((h, i) => ({ key: `h${i}`, text: `history ${since(h.at)} ${cell(h.kind ?? 'event', 30)} ${cell(JSON.stringify(Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'at' && k !== 'kind'))), 240)}\n`, data: cleanDeep(h, MAX.text) })),
+      ...(r.data.history?.entries ?? []).slice(-50).reverse().map((h, i) => ({ key: `h${i}`, text: `history ${since(h.at)} ${cell(h.kind ?? 'event', 30)} ${cell(JSON.stringify(cleanDeep(Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'at' && k !== 'kind')))), 240)}\n`, data: cleanDeep(h, MAX.text) })),
     ]
     const prelude =
       c ? '' :

@@ -5,8 +5,8 @@ import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, parsePromQL
 import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, MAX } from '../untrusted'
-import { cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText } from './common'
+import { cell, clean, MAX, quoted } from '../untrusted'
+import { errorKind, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText } from './common'
 
 export const EXPR_ARG = { type: 'string', minLength: 1, maxLength: 10000, description: 'The query expression.' } as const
 export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], default: 'promql', description: 'Query language. Only PromQL is available yet.' } as const
@@ -113,21 +113,21 @@ export const validateQuery: ToolDef = {
         const n = node.name
         if (n !== undefined && !names.has(n)) {
           const near = didYouMean(n, names, 3)
-          findings.push({ severity: 'warning', code: 'unknown-metric', message: `No metric named ${JSON.stringify(n)} has data in this tenant; the query will return nothing.`, ...(near.length ? { suggestion: near } : {}) })
+          findings.push({ severity: 'warning', code: 'unknown-metric', message: `No metric named ${quoted(n, MAX.name)} has data in this tenant; the query will return nothing.`, ...(near.length ? { suggestion: near } : {}) })
         }
         const labels = n !== undefined ? labelsOf.get(n) : undefined
         if (labels) {
           for (const m of node.matchers) {
             if (!labels.has(m.name) && !(m.op === '=' && m.value === '') && !(m.op === '!=' || m.op === '!~')) {
               const near = didYouMean(m.name, labels, 3)
-              findings.push({ severity: 'warning', code: 'unknown-label', message: `Metric ${JSON.stringify(n)} has no label ${JSON.stringify(m.name)}; this matcher matches nothing.`, ...(near.length ? { suggestion: near } : {}) })
+              findings.push({ severity: 'warning', code: 'unknown-label', message: `Metric ${quoted(n, MAX.name)} has no label ${quoted(m.name, MAX.name)}; this matcher matches nothing.`, ...(near.length ? { suggestion: near } : {}) })
             }
           }
         }
         if (fn && COUNTER_FUNCTIONS.has(fn) && n !== undefined) {
           const t = metas[n]?.[0]?.type
           if ((t && t !== 'counter' && t !== 'histogram' && t !== 'summary') || (!t && !looksLikeCounter(n))) {
-            findings.push({ severity: 'warning', code: 'rate-on-gauge', message: `${fn}() expects a counter, and ${JSON.stringify(n)} looks like a gauge (${t ? `metadata says ${t}` : 'its name has no _total, _count, _sum or _bucket'}). For a gauge use deriv(), delta() or avg_over_time().` })
+            findings.push({ severity: 'warning', code: 'rate-on-gauge', message: `${fn}() expects a counter, and ${quoted(n, MAX.name)} looks like a gauge (${t ? `metadata says ${t}` : 'its name has no _total, _count, _sum or _bucket'}). For a gauge use deriv(), delta() or avg_over_time().` })
           }
         }
       }
@@ -151,7 +151,7 @@ export const validateQuery: ToolDef = {
       })
       toCount.forEach(({ node }, i) => {
         const x = counts[i]!
-        const sel = clean(selectorText(node), { kind: 'expr', max: MAX.text })
+        const sel = clean(selectorText(node, quoted), { kind: 'expr', max: MAX.text })
         if (!x.ok) estimate.push({ selector: sel, series: null, note: 'not counted: the call reached its deadline' })
         else if (!x.value.ok) estimate.push({ selector: sel, series: null, note: `not counted: ${clean(x.value.error, { max: MAX.error })}` })
         else estimate.push({ selector: sel, series: x.value.data.length })
@@ -165,7 +165,7 @@ export const validateQuery: ToolDef = {
         if (p.ok) {
           plan = p.data
           if (plan.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)} before reading anything: ${plan.refusal.error}` })
-        } else planNote = `the query service's plan is not available (${clean(p.error, { max: MAX.error })})`
+        } else planNote = `the query service's plan is not available (${errorKind(p.errorType)})`
       } else planNote = "the query service's plan was not asked: the call reached its deadline"
     }
 
@@ -198,7 +198,7 @@ export const validateQuery: ToolDef = {
         ? `Estimate (series API only; the query was not run) over ${rangeText(r)}: ${series} series touched (largest selector ${largest}), ${steps} step(s), up to ${series * steps} output points before aggregation, about ${samples} samples to read assuming ${ASSUMED_SCRAPE_SECONDS}s spacing; cost class ${cls}.\n`
         : '') +
       (plan
-        ? `Plan (the query service's own, from one ledger read; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${plan.refusal.errorType}` : 'within the limits'}.\n`
+        ? `Plan (the query service's own, from one ledger read; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${errorKind(plan.refusal.errorType)}` : 'within the limits'}.\n`
         : planNote
           ? `Plan: ${planNote}.\n`
           : '') +
@@ -217,7 +217,7 @@ export const validateQuery: ToolDef = {
         resultType: type,
         estimate: {
           series, steps, outputPoints: series * steps, samples, assumedScrapeSeconds: ASSUMED_SCRAPE_SECONDS, class: cls, ran: false,
-          plan: plan ? { execution: plan.execution, leaves: plan.leaves, filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, scanSamples: plan.scanSamples, seriesEstimate: plan.seriesEstimate, refused: plan.refusal ? plan.refusal.errorType : null } : null,
+          plan: plan ? { execution: plan.execution, leaves: plan.leaves, filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, scanSamples: plan.scanSamples, seriesEstimate: plan.seriesEstimate, refused: plan.refusal ? errorKind(plan.refusal.errorType) : null } : null,
           ...(planNote ? { planNote } : {}),
         },
         range: { start: r.start, end: r.end, step: r.step },

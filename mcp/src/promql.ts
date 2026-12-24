@@ -704,10 +704,13 @@ export function selectorsOf(ast: Node): { node: SelectorNode; fn: string | null 
   return out
 }
 
-/** A selector as `match[]` text for the series API. Values are re-quoted, so the text is exact. */
-export function selectorText(s: SelectorNode): string {
+/**
+ * A selector as `match[]` text for the series API. Values are re-quoted, so the text is exact. To show
+ * the selector to anyone, pass `quoted` instead: it cleans each value first.
+ */
+export function selectorText(s: SelectorNode, quote: (text: string) => string = JSON.stringify): string {
   const parts: string[] = []
-  if (s.name !== undefined) parts.push(`__name__=${JSON.stringify(s.name)}`)
-  for (const m of s.matchers) parts.push(`${/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(m.name) ? m.name : JSON.stringify(m.name)}${m.op}${JSON.stringify(m.value)}`)
+  if (s.name !== undefined) parts.push(`__name__=${quote(s.name)}`)
+  for (const m of s.matchers) parts.push(`${/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(m.name) ? m.name : quote(m.name)}${m.op}${quote(m.value)}`)
   return `{${parts.join(',')}}`
 }
