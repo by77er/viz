@@ -1,5 +1,4 @@
 import { SERVICE_KEYS, SERVICE_KEY_PREFIX, type ServiceKeyResult, type ServiceName } from '../../contracts/control'
-import { DEPLOY_KEY_SCOPES, DEPLOY_SERVICE, type DeployKey } from '../../contracts/deploy-key.mjs'
 import { GRANT_KEY_PREFIX } from '../../contracts/oauth'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 import { DAY_MS } from './caps'
@@ -167,17 +166,12 @@ function guardGrantKey(row: KeyRow, verb: string): void {
   throw new Problem(409, 'grant-key', `This key belongs to the OAuth grant ${grant}; it cannot be ${verb} on its own.`, `Revoke the grant instead: POST /api/v1/control/oauth/grants/${grant}/revoke. To suspend it, disable the key.`, { grant })
 }
 
-/** Remove what this object holds of a key. Inside the caller's transaction. */
-function forgetKey(t: Tenant, id: string): void {
-  t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)
-  t.run('DELETE FROM key_usage WHERE tenant = ? AND key = ?', t.tenant, id)
-  t.run('DELETE FROM keys WHERE tenant = ? AND id = ?', t.tenant, id)
-}
-
 /** Remove a key: its KV records, secrets, usage and row; bump the revocation generation. Inside the caller's transaction. */
 export function dropKey(t: Tenant, id: string, now: number): void {
   for (const s of t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)) t.publish(`key:${s.key_id}`, null, now)
-  forgetKey(t, id)
+  t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, id)
+  t.run('DELETE FROM key_usage WHERE tenant = ? AND key = ?', t.tenant, id)
+  t.run('DELETE FROM keys WHERE tenant = ? AND id = ?', t.tenant, id)
   bumpRevocation(t, now)
 }
 
@@ -406,29 +400,6 @@ export function issueServiceKey(t: Tenant, now: number, service: ServiceName, in
   publishKey(t, row.id, now)
   t.audit(actor, now, 'key.service', 'key', row.id, before, keyView(t, load(t, row.id), now))
   return { v: 1, status: 'ok', key: `viz_${keyId}_${secret}`, keyId, name, scopes, issuedAt: now }
-}
-
-/**
- * contracts/deploy-key.mjs, inside the caller's transaction: take on a key that a deploy made, as `service:viz-deploy/<keyId>`
- * with the scopes the contract fixes and the end its record gives. A key id this object already knows is left as it is:
- * another request took it on a moment ago, or it was disabled or has ended here, which its record in KV does not undo.
- * One audit entry, `key.service`, by the service. Nothing is written to KV: the record there is the deploy's, which
- * deletes it, and ends by itself. For the same reason the keys of earlier deploys that have ended are forgotten here
- * without a word to KV; nobody else would remove them.
- */
-export function adoptDeployKey(t: Tenant, now: number, keyId: string, key: DeployKey): void {
-  if (t.one('SELECT key FROM key_secrets WHERE tenant = ? AND key_id = ?', t.tenant, keyId)) return
-  const prefix = `${SERVICE_KEY_PREFIX}${DEPLOY_SERVICE}/`
-  for (const k of t.all<{ id: string }>('SELECT id FROM keys WHERE tenant = ? AND substr(name, 1, ?) = ? AND expires_at <= ?', t.tenant, prefix.length, prefix, now)) forgetKey(t, k.id)
-  if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM keys WHERE tenant = ?', t.tenant)!.n >= t.caps.maxKeys) return
-  const actor: Actor = { subject: `system:${DEPLOY_SERVICE}`, kind: 'system', name: DEPLOY_SERVICE }
-  const id = `k_${randomId(22)}`
-  t.run(
-    'INSERT INTO keys (tenant, id, name, kind, scopes, key_id, created_at, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    t.tenant, id, prefix + keyId, 'key', JSON.stringify(DEPLOY_KEY_SCOPES), keyId, now, JSON.stringify(actor), key.endsAt,
-  )
-  t.run('INSERT INTO key_secrets (tenant, key_id, key, secret_sha256, valid_until) VALUES (?, ?, ?, ?, NULL)', t.tenant, keyId, id, key.secretSha256)
-  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))
 }
 
 export const keyOps = {

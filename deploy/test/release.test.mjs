@@ -51,20 +51,6 @@ test('a first deploy migrates every Durable Object Worker from nothing', () => {
   assert.equal(planRelease(manifest, none, parseAcks('viz-ingest@v2, viz-control@v1; viz-query@v1')).problems.length, 0)
 })
 
-test('a stage: a Worker that does not exist yet needs no acknowledgement; one that has storage does, in words for whoever runs the command', () => {
-  const none = Object.fromEntries(manifest.order.map((n) => [n, { exists: false, migrationTag: null }]))
-  const stage = { ...manifest, stage: 'x' }
-  const first = planRelease(stage, none, parseAcks(''))
-  assert.deepEqual([first.problems, first.migrations.length, first.steps.every((s) => s.via === 'deploy')], [[], 3, true])
-  // Stopped half way and run again: what exists has its migration, the rest is still new.
-  assert.deepEqual(planRelease(stage, { ...none, 'viz-ingest': { exists: true, migrationTag: 'v2' } }, parseAcks('')).problems, [])
-  const later = planRelease(stage, live(), parseAcks(''))
-  assert.equal(later.problems.length, 1)
-  assert.match(later.problems[0], /viz-ingest.*v1 → v2\. Acknowledge it with VIZ_ACK_MIGRATIONS="viz-ingest@v2" in front of the command/)
-  // A Worker that exists without a migration may hold what another kind of storage left: asked about.
-  assert.equal(planRelease(stage, live({ 'viz-query': { exists: true, migrationTag: null } }), parseAcks('viz-ingest@v2')).problems.length, 1)
-})
-
 test('a config that dropped a migration already applied is refused', () => {
   const p = planRelease(manifest, live({ 'viz-control': { exists: true, migrationTag: 'v7' } }), parseAcks('viz-ingest@v2 viz-control@v1'))
   assert.match(p.problems.join('\n'), /v7 is not in control\/wrangler.jsonc/)

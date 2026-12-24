@@ -65,18 +65,6 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 - **The first key** of a tenant is made by `Tenant.provision(tenant)`, reachable only
   through the Durable Object binding. There is deliberately no HTTP route for it: such a
   route would have to take a tenant from the request.
-- **The key a deploy checks itself with** (`contracts/deploy-key.mjs`, `design/DECISIONS.md` D120). The deploy's smoke test
-  writes a short-lived key record to KV with its own Cloudflare credentials, for the tenant `smoke` and with a mark that says
-  so. The `Tenant` object is the authority on its keys and does not know this one, so where `resolveKey` says no and the
-  tenant is `smoke`, `identify` looks at the record's mark and asks the object to take the key on
-  (`Tenant.adoptDeployKey`, reachable only through the binding). The object holds to the contract, not to the record: this
-  one tenant, the scopes `write`, `read`, `monitors:read` and `monitors:write` whatever the record claims (here they open
-  `whoami` only), until the record's end and never for more than an hour, within the tenant's cap on keys. The key is listed
-  as `service:viz-deploy/<keyId>` with its end, and taking it on is one audit entry, `key.service` by `system:viz-deploy`. A
-  key that was disabled or has ended here is not taken on again. Control writes nothing about it to KV: the record is the
-  deploy's, which deletes it. Taking on the next deploy's key forgets the ones that have ended. For every other tenant
-  nothing changes, not even the number of KV reads.
-  The tenant `smoke` can still be provisioned: keys that viz issued to its own services do not count as somebody's.
 
 ### Keys (screen 8)
 
@@ -976,10 +964,10 @@ through.
   request. An absent one is logged whether or not a request comes to ask it (a wider one is not
   asked while a narrower one is absent). The list logs the same way (`control: the OAuth
   dead-credential list …`).
-- **`/healthz`** lists under `says` `OAUTH_CLIENT_KEY: set|absent` (never its value), each
+- **`/healthz`** lists, after `ok`, `OAUTH_CLIENT_KEY: set|absent` (never its value), each
   limiter as `bound`, `absent`, or `skipped` (failed in this isolate in the last 10 s), and
-  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503. The gateway does not pass
-  these lines on in its own public `/healthz`.
+  `OAUTH_DEAD_LIST` the same way. An absent limiter does not make it 503; the gateway reads only the
+  status.
 
 | Endpoint | Limiter fault | Why |
 |---|---|---|
@@ -1029,10 +1017,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - JSON under `/api/v1/control/…`; `GET /api/v1/control/openapi.json` needs no credential.
 - **`GET /healthz`** (and `HEAD`), outside the API and without a credential, as viz-ingest
   and viz-query serve it: what the gateway's `/healthz` calls through its service binding
-  (the gateway never forwards `/healthz`, so it is not public). It answers with the Worker's release
-  and the bindings it found and lacks (`contracts/health.ts`, `src/bindings.ts`): 200 when the Worker runs
-  with its `TENANT` and `CONFIG` bindings, 503 when one is missing, 405 for other methods; without
-  `MAINT_QUEUE` it is 200 and names it as absent. It
+  (the gateway never forwards `/healthz`, so it is not public). 200 `ok` when the Worker runs
+  with its `TENANT` and `CONFIG` bindings; 503 naming a missing one; 405 for other methods. It
   calls no Tenant object and no KV: without a credential there is no tenant to ask, and a
   probe object would be storage of its own to migrate on every release.
 - Errors are problem details (`application/problem+json`) with `code` and `fix`.
@@ -1563,9 +1549,8 @@ What the tests establish:
   `rpc.oauth`), each read back by its decoder; the house rules cover the three OAuth sources
   (every statement names the tenant, KV only through the outbox, one `idFromName`, on the
   credential's tenant, and one log line, without request data).
-- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 with the release and the
-  bindings found, `HEAD` 200, `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing;
-  200 naming `MAINT_QUEUE` when that one is; only that path.
+- **Health** (`http.test.ts`). `GET /healthz` without a credential is 200 `ok`, `HEAD` 200,
+  `POST` 405; 503 naming `TENANT` or `CONFIG` when that binding is missing; only that path.
 - **Settings and audit** (`settings.test.ts`, 12 tests). KV shapes for retention, limits and
   pool; the published pool map is accepted by `shard/src/pool`'s routing; the refused pool
   changes. Tenants `traces` and `logs` are provisioned, and their dedicated pools `tenant/traces`
@@ -1951,7 +1936,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
     the failed bindings and the third pair takes under 100 ms. `/healthz` then says `skipped`.
 - **One budget per request**: with the credential and tenant limiters hanging, the first refresh
   calls only the first, and the second refresh tries the second.
-- **`/healthz`** says `OAUTH_CLIENT_KEY: set` (never the value) and each limiter `bound` or `absent`,
+- **`/healthz`**: `ok`, `OAUTH_CLIENT_KEY: set` (never the value), each limiter `bound` or `absent`,
   still 200; `absent` when the key is.
 - **Placement**: neither `control/wrangler.jsonc` nor `mcp/wrangler.jsonc` sets `placement`.
 - **Reset**: a real binding with a 10 s window refuses at its limit and serves again in the next

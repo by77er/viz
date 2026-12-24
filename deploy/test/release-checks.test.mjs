@@ -89,10 +89,9 @@ function release(name, { publisher = 5, query = true, ingest = true, signals = n
 }
 
 /** Builds and deploys a release; returns its record (and the deploy's exit and log). */
-/** Some releases here turn the switch off by leaving INGEST_SIGNALS out: a setting taken away, which has to be meant (lib/losses.mjs). */
 async function ship(name, opts) {
   release(name, opts)
-  const { result, error, log } = await captured(() => deploy({ stage: STAGE, ackText: 'viz-ingest/INGEST_SIGNALS' }))
+  const { result, error, log } = await captured(() => deploy({ stage: STAGE }))
   assert.equal(error, undefined, `${name}: ${error?.stack}\n${log}`)
   return { exit: result.exit, record: result.record, previous: result.previous, log }
 }

@@ -4,7 +4,7 @@
 
 <!-- Commands run and their results. Say what was not tested. -->
 
-**Durable Object migration?** If this adds a `migrations` tag, the commit that lands on main needs a `Migration: viz-<worker>@<tag>` trailer, or the deploy stops before promoting (deploy/README.md). **Takes a binding, a setting (`vars`), a cron or a queue consumer away from a Worker?** The same, with `Drops: viz-<worker>/<name>`.
+**Durable Object migration?** If this adds a `migrations` tag, the commit that lands on main needs a `Migration: viz-<worker>@<tag>` trailer, or the deploy stops before promoting (deploy/README.md).
 
 **First release with the web app?** Merging to main deploys production. While the viz-gateway serving there has no web app, the deploy is refused before anything is uploaded unless a stage went first (deploy/README.md, "A stage before production"). Delete this paragraph once production serves the app.
 

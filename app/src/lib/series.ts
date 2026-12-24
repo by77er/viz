@@ -33,15 +33,14 @@ export interface AlignedSeries {
   labels: Labels
   name: string
   /**
-   * One entry per grid timestamp; NaN where the series has no sample (a gap), and where its
-   * sample cannot be drawn (NaN, ±Inf). A Float64Array: 144,000 samples of 200 series are
-   * 1.2 MB of doubles, not 144,000 boxed numbers for the garbage collector (FIXES.md, B3).
+   * One entry per grid timestamp, as it came: NaN where the series has no sample (a gap) or one
+   * that is NaN, ±Infinity where its sample is infinite. A Float64Array: 144,000 samples of 200
+   * series are 1.2 MB of doubles, not 144,000 boxed numbers for the garbage collector (FIXES.md, B3).
    */
   values: Float64Array
+  /** When the series' last sample was taken, if that sample is NaN: `values` cannot tell it from a gap, and the figures beside the picture say it. */
+  nan?: number
 }
-
-/** Values of one series as the views read them: a gap is null or NaN (both forms are accepted). */
-export type SeriesValues = ArrayLike<number | null>
 
 export interface AlignedData {
   /** Epoch seconds, ascending. */
@@ -87,9 +86,9 @@ export function gridOf(start: number, end: number, step: number): { n: number; t
 const MOST_STEPS = 1_000_000
 
 /**
- * One series on the grid of `gridOf(start, end, step)`: NaN where it has no sample and where
- * its sample cannot be drawn (NaN, ±Inf); null when a sample is not on the grid, or the grid
- * is not one that is placed in one pass.
+ * One series on the grid of `gridOf(start, end, step)`: its samples as they came, NaN where it
+ * has none; null when a sample is not on the grid, or the grid is not one that is placed in one
+ * pass.
  */
 export function placeOnGrid(times: ArrayLike<number>, vs: ArrayLike<number>, start: number, end: number, step: number): Float64Array | null {
   const { n, tolerance } = gridOf(start, end, step)
@@ -99,11 +98,16 @@ export function placeOnGrid(times: ArrayLike<number>, vs: ArrayLike<number>, sta
     const pos = (times[k]! - start) / step
     const i = Math.round(pos)
     if (i < 0 || i >= n || Math.abs(pos - i) > tolerance) return null
-    // ±Inf and NaN cannot be drawn: gaps.
-    const v = vs[k]!
-    values[i] = v - v === 0 ? v : NaN
+    values[i] = vs[k]!
   }
   return values
+}
+
+/** A series with its identity and its values on the grid. */
+function named(s: SampleColumns, values: Float64Array): AlignedSeries {
+  const out: AlignedSeries = { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+  if (s.values.length > 0 && Number.isNaN(s.values[s.values.length - 1])) out.nan = s.times[s.values.length - 1]!
+  return out
 }
 
 /**
@@ -112,7 +116,6 @@ export function placeOnGrid(times: ArrayLike<number>, vs: ArrayLike<number>, sta
  * Prometheus omits steps where a series is stale, so a missing step must become an explicit
  * gap — otherwise the line would be drawn straight across the hole. Samples that are not on
  * the grid (a backend that ignores `step`) fall back to the union of observed timestamps.
- * Non-finite values (NaN, ±Inf) cannot be drawn and are treated as gaps.
  */
 export function alignSeries(result: readonly SampleColumns[], start: number, end: number, step: number): AlignedData {
   const byName = (a: AlignedSeries, b: AlignedSeries) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
@@ -133,7 +136,7 @@ export function alignSeries(result: readonly SampleColumns[], start: number, end
         onGrid = false
         break
       }
-      series.push({ key: seriesKey(r.metric), labels: r.metric, name: seriesName(r.metric), values })
+      series.push(named(r, values))
     }
     if (onGrid) {
       series.sort(byName)
@@ -148,12 +151,8 @@ export function alignSeries(result: readonly SampleColumns[], start: number, end
   const map = new Map(xs.map((t, i) => [t, i]))
   const series = result.map((s) => {
     const values = new Float64Array(xs.length).fill(NaN)
-    for (let k = 0; k < s.times.length; k++) {
-      const v = s.values[k]!
-      const i = map.get(s.times[k]!) ?? -1
-      if (i >= 0) values[i] = Number.isFinite(v) ? v : NaN
-    }
-    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+    for (let k = 0; k < s.times.length; k++) values[map.get(s.times[k]!)!] = s.values[k]!
+    return named(s, values)
   })
   series.sort(byName)
   return { xs, series }
@@ -173,35 +172,11 @@ export function alignMatrix(data: PromMatrixData, start: number, end: number, st
   )
 }
 
-export interface SeriesStats {
-  last: number | null
-  lastAt: number | null
-  min: number | null
-  max: number | null
-  mean: number | null
-  count: number
-}
-
-export function seriesStats(xs: number[], values: SeriesValues): SeriesStats {
-  let min = Infinity
-  let max = -Infinity
-  let sum = 0
-  let count = 0
-  let last: number | null = null
-  let lastAt: number | null = null
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i]
-    // A gap: null, or NaN in a Float64Array.
-    if (v == null || v !== v) continue
-    if (v < min) min = v
-    if (v > max) max = v
-    sum += v
-    count++
-    last = v
-    lastAt = xs[i] ?? null
-  }
-  if (count === 0) return { last: null, lastAt: null, min: null, max: null, mean: null, count: 0 }
-  return { last, lastAt, min, max, mean: sum / count, count }
+/** A series' latest value as it came (NaN when its last sample is one, ±Infinity) and when it was sampled; null and null when it has none. */
+export function latest(xs: readonly number[], s: Pick<AlignedSeries, 'values' | 'nan'>): { last: number | null; lastAt: number | null } {
+  if (s.nan !== undefined) return { last: NaN, lastAt: s.nan }
+  for (let i = s.values.length - 1; i >= 0; i--) if (!Number.isNaN(s.values[i])) return { last: s.values[i]!, lastAt: xs[i] ?? null }
+  return { last: null, lastAt: null }
 }
 
 /**

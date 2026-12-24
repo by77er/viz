@@ -18,14 +18,14 @@ describe('smoke', () => {
 })
 
 describe('the Worker (src/index.ts)', () => {
-  it('answers GET /healthz with its release, 200 when bound and 503 naming a missing binding, and nothing else', async () => {
+  it('answers GET /healthz with 200 when bound, 503 naming a missing binding, and nothing else', async () => {
     const get = async (path: string, e: object, method = 'GET'): Promise<Response> => worker.fetch!(new Request(`https://publisher.internal${path}`, { method }) as never, e as never)
-    const bound = { PUBLISHER: env.PUBLISHER, BUCKET: env.BUCKET, VIZ_RELEASE: 'r1' }
+    const bound = { PUBLISHER: env.PUBLISHER, BUCKET: env.BUCKET }
     const ok = await get('/healthz', bound)
-    expect([ok.status, await ok.json()]).toEqual([200, { v: 1, ok: true, release: 'r1', bindings: ['PUBLISHER', 'BUCKET'], missing: [], absent: [] }])
+    expect([ok.status, await ok.text()]).toEqual([200, 'ok\n'])
     expect((await get('/healthz', bound, 'HEAD')).status).toBe(200)
     const missing = await get('/healthz', { PUBLISHER: env.PUBLISHER })
-    expect([missing.status, await missing.json()]).toEqual([503, { v: 1, ok: false, release: null, bindings: ['PUBLISHER'], missing: ['BUCKET'], absent: [] }])
+    expect([missing.status, await missing.text()]).toEqual([503, 'misconfigured: no BUCKET binding\n'])
     expect((await get('/healthz', bound, 'POST')).status).toBe(405)
     expect((await get('/', bound)).status).toBe(404)
     expect((await get('/publish', bound)).status).toBe(404)

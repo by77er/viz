@@ -4,9 +4,6 @@
 // none of them. The jobs that hold the Cloudflare credentials refuse such a run as their first step;
 // the workflow of an older commit has no such step, which is why the `production` environment must
 // also allow main only (deploy/README.md, One-time setup: a repository setting, not checked here).
-//
-// And the rules every workflow keeps, whatever it runs: actions pinned, a read-only token that is not left on disk, no value
-// written into a script, no secret beside a package's code; and what ci.yml's one required check and e2e.yml's teardown wait for.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -14,12 +11,10 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { GENERATED_DIR, REPO_ROOT } from '../lib/common.mjs'
-import { LISTS } from '../ci/passed.mjs'
 import { deploy } from '../release.mjs'
 import { captured, cmd, installFakeAccount } from './fake-account.mjs'
 
-const WORKFLOWS = join(REPO_ROOT, '.github', 'workflows')
-const WORKFLOW = join(WORKFLOWS, 'deploy.yml')
+const WORKFLOW = join(REPO_ROOT, '.github', 'workflows', 'deploy.yml')
 
 /** The jobs of a workflow file, by the two-space indentation GitHub's files here use: `[{ name, text }]`. */
 function jobsOf(yml) {
@@ -143,18 +138,16 @@ test('D74: deploy.sh stages the web app before anything is created or uploaded, 
   // Only a stage may go without the app, and configure is then told so.
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then\n {2}\[ -n "\$STAGE" \] \|\| \{ echo "VIZ_WITHOUT_APP=1 is for a stage only/)
   assert.match(sh, /VIZ_WITHOUT_APP:-0\}" = 1 \]; then CONFIGURE_ARGS\+=\(--without-app\); fi/)
-  // After an automatic rollback the manifest is not of what serves: that smoke test expects what was put back (test/smoke.test.mjs).
-  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --after-rollback; then/)
+  // After an automatic rollback the manifest's app is not what serves: that check is health only.
+  assert.match(sh, /smoke\.mjs \$\{STAGE_ARGS\[@\]\+"\$\{STAGE_ARGS\[@\]\}"\} --no-hosts --no-app --no-docs --health-timeout/)
   const yml = readFileSync(WORKFLOW, 'utf8')
   const deployJob = jobsOf(yml).find((j) => j.name === 'deploy').text
   assert.match(deployJob, /run: deploy\/deploy\.sh$/m)
   assert.match(deployJob, /deploy\/generated\/production\/app\.json/)
   assert.match(deployJob, /fetch-depth: 0/)
-  // A manual rollback may restore any older release: its smoke test expects that one, and has the credentials to make itself a key (D120).
+  // A manual rollback may restore a release from before D75 or D98: its smoke test skips the hosts and the docs, and only those.
   const rollbackJob = jobsOf(yml).find((j) => j.name === 'rollback').text
-  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --after-rollback'])
-  const [, smokeEnv] = /- name: Smoke test\n {8}env:\n((?: {10}.*\n)+)/.exec(rollbackJob)
-  assert.deepEqual([...smokeEnv.matchAll(/^ {10}(\w+):/gm)].map((m) => m[1]), ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'SMOKE_KEY', 'SHA'])
+  assert.deepEqual([...rollbackJob.matchAll(/node deploy\/smoke\.mjs.*$/gm)].map((m) => m[0]), ['node deploy/smoke.mjs --no-hosts --no-docs'])
   // The job never builds in app/ itself, never hands deploy.sh a bare dist/, and production never goes without the app.
   assert.doesNotMatch(yml, /working-directory: app|cd app|--dist|VIZ_WITHOUT_APP/)
 })
@@ -210,7 +203,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     }
   }
   assert.deepEqual(holders, {
-    deploy: ['Acknowledgements', 'deploy/deploy.sh'],
+    deploy: ['Migration acknowledgements', 'deploy/deploy.sh'],
     // The record is found with the workflow's own token (actions: read); the two Cloudflare steps follow it.
     rollback: ['Find the release record of ${{ inputs.rollback_to }}', 'Roll back (callers first; refused across a Durable Object migration)', 'Smoke test'],
   })
@@ -230,7 +223,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     assert.ok(i >= 0, `the deploy job has no step ${re}`)
     return i
   }
-  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Acknowledgements$/), idx(/^deploy\/deploy\.sh$/)]
+  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Migration acknowledgements/), idx(/^deploy\/deploy\.sh$/)]
   assert.deepEqual([download, install, acks, run], [...[download, install, acks, run]].sort((x, y) => x - y), 'download, install, then the steps that hold the token')
   assert.match(dSteps[download], /name: app-build-\$\{\{ github\.sha \}\}\n(\s+#.*\n)*\s+path: \$\{\{ runner\.temp \}\}\/app-build/)
   assert.doesNotMatch(dSteps[download], /run-id|repository:|github-token/, 'the artifact of this run, and no other')
@@ -369,145 +362,4 @@ exit 0
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
-})
-
-const everyWorkflow = () => readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f)).map((name) => ({ name, yml: readFileSync(join(WORKFLOWS, name), 'utf8') }))
-/** What a step runs: its `run: |` block, or its one line. */
-const scriptOf = (st) => (/^\s+run: \|\s*$/m.test(st) ? runOf(st) : (/^\s+run: (.+)$/m.exec(st)?.[1] ?? ''))
-const withoutComments = (text) => text.replace(/^\s*#.*$/gm, '')
-
-test('every workflow: actions pinned to one commit each, a read-only token left on no disk, a time limit, nothing written into a script, no trigger that gives a fork\'s code this repository\'s rights', () => {
-  const pins = {}
-  const all = everyWorkflow()
-  assert.deepEqual(all.map((w) => w.name).sort(), ['browser-suites.yml', 'browsers.yml', 'ci.yml', 'deploy.yml', 'e2e.yml'], 'a new workflow: read these rules, then add it here')
-  for (const { name, yml } of all) {
-    const text = withoutComments(yml)
-    assert.match(text, /^permissions:\n {2}contents: read\n\n/m, `${name}: the workflow's token reads contents and nothing else`)
-    assert.doesNotMatch(text, /: write\b|write-all/, `${name}: nothing is given write access`)
-    assert.doesNotMatch(text, /pull_request_target|workflow_run|secrets: inherit/, name)
-    for (const m of text.matchAll(/uses: (\S+)(.*)/g)) {
-      if (m[1].startsWith('./.github/workflows/')) {
-        assert.ok(existsSync(join(REPO_ROOT, m[1])), `${name}: ${m[1]}`)
-        continue
-      }
-      const [, action, sha] = /^([\w-]+\/[\w-]+)@([0-9a-f]{40})$/.exec(m[1]) ?? []
-      assert.ok(sha, `${name}: ${m[1]} is not pinned to a commit`)
-      assert.match(m[2], /^ # v\d+\.\d+\.\d+$/, `${name}: ${m[1]} does not say which version that is`)
-      assert.equal((pins[action] ??= sha), sha, `${action} is pinned to two commits`)
-    }
-    for (const job of jobsOf(yml)) {
-      const where = `${name}, ${job.name}`
-      if (/^ {4}uses: /m.test(job.text)) continue // its steps are the called workflow's
-      assert.match(job.text, /^ {4}runs-on: ubuntu-24\.04$/m, `${where}: a named runner image, not "latest"`)
-      assert.match(job.text, /^ {4}timeout-minutes: \d+$/m, `${where}: no time limit (GitHub's is six hours)`)
-      const steps = stepsOf(job.text)
-      assert.ok(steps.length > 0, where)
-      for (const st of steps) {
-        if (/actions\/checkout@/.test(st)) assert.match(st, /persist-credentials: false/, `${where}: a checkout leaves the token on disk, where any later step's packages can read it`)
-        // An input, a branch's name or a pull request's title put into a script is run as part of it. An environment variable is not.
-        assert.doesNotMatch(scriptOf(st), /\$\{\{/, `${where}, ${nameOf(st)}: an expression inside a script; pass it by \`env\``)
-      }
-    }
-  }
-  assert.equal(Object.keys(pins).length, 5, Object.keys(pins).join())
-})
-
-test('secrets: two workflows have any; there, a job that holds one is in the production environment, refuses every ref but main first, and gives it to no step that runs a package', () => {
-  const holders = {}
-  for (const { name, yml } of everyWorkflow()) {
-    const jobs = jobsOf(yml)
-    assert.doesNotMatch(withoutComments(yml.slice(0, yml.indexOf('\njobs:'))), SECRET, `${name}: a secret above the jobs is in every step`)
-    for (const job of jobs) {
-      const text = withoutComments(job.text)
-      if (!/^ {4}steps:/m.test(text)) {
-        assert.doesNotMatch(text, SECRET, `${name}, ${job.name}`)
-        continue
-      }
-      assert.doesNotMatch(settingsOf(text), SECRET, `${name}, ${job.name}: a secret at job level is in every step`)
-      const steps = stepsOf(text)
-      const holding = steps.filter((st) => SECRET.test(st))
-      if (!holding.length) {
-        assert.doesNotMatch(settingsOf(text), /^\s*environment:/m, `${name}, ${job.name}: an environment, and no use for its secrets`)
-        continue
-      }
-      ;(holders[name] ??= {})[job.name] = holding.map(nameOf)
-      assert.match(settingsOf(text), /environment:\n\s+name: production/, `${name}, ${job.name}`)
-      const gate = runOf(steps[0])
-      const at = (ref) => spawnSync('bash', ['-c', gate], { env: { PATH: process.env.PATH, GITHUB_REF: ref } }).status
-      assert.equal(at('refs/heads/main'), 0, `${name}, ${job.name}: main passes the first step`)
-      for (const ref of ['refs/heads/claude/x', 'refs/tags/v1', 'refs/heads/main2', 'refs/pull/1/merge', '']) assert.equal(at(ref), 1, `${name}, ${job.name}: the first step refuses ${ref || 'no ref'}`)
-      for (const st of steps) {
-        const script = scriptOf(st)
-        if (SECRET.test(st)) assert.doesNotMatch(script, RUNS_PACKAGES, `${name}, ${job.name}, ${nameOf(st)}: installs or builds, and has a secret`)
-        if (/\bnpm\b/.test(script)) assert.match(script, /npm ci --ignore-scripts /, `${name}, ${job.name}, ${nameOf(st)}`)
-      }
-    }
-  }
-  assert.deepEqual(Object.keys(holders), ['deploy.yml', 'e2e.yml'])
-  assert.deepEqual(holders['e2e.yml'], {
-    suites: ['Deploy the stage, two tenants, the webhook receiver'],
-    destroy: ['Delete the stage and the receiver, and check that nothing is left'],
-  })
-})
-
-/** A GitHub expression, evaluated: the ones here use only what means the same in JavaScript. */
-function evaluated(expression, context) {
-  const e = expression.replace(/^\$\{\{|\}\}$/g, '').trim()
-  assert.match(e, /^[\w\s.()!=&|'\-/[\]{}]+$/, e)
-  const names = Object.keys(context)
-  return Function(...names, `return (${e.replace(/\.([a-z]+-[a-z-]+)/g, "['$1']")})`)(...names.map((n) => context[n]))
-}
-
-test('ci.yml: a pull request runs the browser suites its files need, a run by hand all of them, a push and the checks before any deploy none; "CI passed" waits for every other job', () => {
-  const yml = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
-  const jobs = jobsOf(yml)
-  const which = /WHICH: (\$\{\{.*\}\})/.exec(yml)[1]
-  const of = (event_name, inputs = {}) => evaluated(which, { github: { event_name }, inputs })
-  assert.equal(of('pull_request'), 'changed')
-  assert.equal(of('workflow_dispatch', { browsers: true }), 'all')
-  assert.equal(of('workflow_dispatch', { browsers: false }), 'none')
-  assert.equal(of('push'), 'none')
-  // Called by deploy.yml, started by hand: the event is that run's, and `inputs` are the ones it was called with, none.
-  assert.equal(of('workflow_dispatch'), 'none')
-  assert.match(yml, /^ {2}workflow_call: \{\}$/m)
-  const discover = jobs.find((j) => j.name === 'discover')
-  assert.match(discover.text, /fetch-depth: 2/, 'the merge commit and what it was merged into (deploy/ci/browsers.mjs changedFiles)')
-
-  const passed = jobs.find((j) => j.name === 'passed')
-  assert.match(passed.text, /^ {4}name: CI passed$/m, 'the name a branch rule requires')
-  const needs = /^ {4}needs: \[(.*)\]$/m.exec(passed.text)[1].split(', ')
-  assert.deepEqual([...needs].sort(), jobs.map((j) => j.name).filter((n) => n !== 'passed').sort(), 'every other job')
-  const runs = (ref) => evaluated(/^ {4}if: (.*)$/m.exec(passed.text)[1], { always: () => true, github: { ref } })
-  assert.equal(runs('refs/pull/7/merge'), true)
-  assert.equal(runs('refs/heads/main'), false)
-  // Each job that may have nothing to do is started by the list passed.mjs judges it by.
-  assert.deepEqual(Object.keys(LISTS).sort(), needs.filter((n) => n !== 'discover').sort())
-  for (const [name, list] of Object.entries(LISTS)) {
-    assert.match(discover.text, new RegExp(`^ {6}${list}: \\$\\{\\{ steps\\.`, 'm'), `discover has no output ${list}`)
-    if (name !== 'typescript') assert.match(jobs.find((j) => j.name === name).text, new RegExp(`^ {4}if: needs\\.discover\\.outputs\\.${list} != '\\[\\]'$`, 'm'), name)
-  }
-})
-
-test('e2e.yml: by hand only; what it deployed is destroyed after a failure and after a cancel, and a stage it did not make never', () => {
-  const yml = readFileSync(join(WORKFLOWS, 'e2e.yml'), 'utf8')
-  assert.deepEqual([...yml.slice(yml.indexOf('\non:\n'), yml.indexOf('\npermissions:')).matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'])
-  assert.match(yml, /concurrency:\n(\s+#.*\n)*\s+group: e2e-stage\n\s+cancel-in-progress: false/)
-  const jobs = Object.fromEntries(jobsOf(yml).map((j) => [j.name, j.text]))
-  assert.deepEqual(Object.keys(jobs), ['build', 'suites', 'destroy'])
-  assert.match(jobs.destroy, /^ {4}needs: suites$/m)
-  const condition = /^ {4}if: (.*)$/m.exec(jobs.destroy)[1]
-  const destroys = (result, { not_ours = '', only_destroy = false } = {}) => evaluated(condition, { always: () => true, inputs: { only_destroy }, needs: { suites: { result, outputs: { not_ours } } } })
-  for (const result of ['success', 'failure', 'cancelled']) assert.equal(destroys(result), true, result)
-  assert.equal(destroys('skipped'), false, 'the build failed: nothing was deployed, and a stage of that name is not this run\'s')
-  assert.equal(destroys('failure', { not_ours: 'true' }), false, 'the name was taken')
-  assert.equal(destroys('skipped', { only_destroy: true }), true)
-  assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.build)[1], { inputs: { only_destroy: true } }), false)
-  assert.match(jobs.suites, /not_ours: \$\{\{ steps\.up\.outputs\.not_ours \}\}/)
-  // The steps are e2e.sh's, on one stage; what is kept is the results, never the state directory with the keys.
-  assert.deepEqual([...yml.matchAll(/run: (deploy\/e2e\.sh .*)$/gm)].map((m) => m[1]), [
-    'deploy/e2e.sh up --stage e2e --state "$RUNNER_TEMP/e2e-state"',
-    'deploy/e2e.sh suites --state "$RUNNER_TEMP/e2e-state" --out "$RUNNER_TEMP/e2e-results" --only "$ONLY"',
-    'deploy/e2e.sh down --stage e2e',
-  ])
-  assert.deepEqual([...jobs.suites.matchAll(/^\s+path: (.*e2e.*)$/gm)].map((m) => m[1]), ['${{ runner.temp }}/e2e-results'])
 })

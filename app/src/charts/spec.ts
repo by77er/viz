@@ -1,69 +1,21 @@
 /**
- * From a result to what the design system's chart takes (charts/systemChart.ts), and the one
- * number format the result's other forms share with it. Pure: no page.
+ * From a result to what the design system's chart takes, and the figures of a result where it is
+ * read without the chart. Pure: no page.
  *
- * The chart draws a regular grid of values in one unit and formats its own times in UTC. The
- * app's results are Float64Arrays with NaN gaps, in the unit the query implies, and the app
- * shows local time. So a spec is built from a result here: gaps become null, values are moved
- * into a unit the chart knows, and times are moved by the local offset so that the chart's
- * clock reads local time.
+ * The chart draws a regular grid of values, given in the unit they came in: it knows bytes, time
+ * and ratios, and chooses the unit they are shown in from the result (the Chart README, "Unit").
+ * So nothing is converted here, and the result's own arrays go to the chart as they are.
  */
+import { figureFormat, quantity, scaleFacts, shareScales, type ChartSpec, type FigureFormat, type ScaleFacts, type UnitScale } from '../../../design-system/dist/viz-chart.mjs'
 import type { AlignedData } from '../lib/series'
 import type { UnitId } from '../lib/units'
-import type { ChartRules, ChartSpec, SpecSeries } from './systemChart'
 
-/** The aggregate the chart's text form would print after "every N min"; replaced as a whole (Chart.tsx, `fixText`). */
-export const NO_AGGREGATE = 'instant'
+/** A figure with its unit after it, as the chart writes the two. */
+export { quantity }
 
-/** The name the chart is given for a unit, and what a value is multiplied by first. */
-export interface ChartUnit {
-  name: string
-  scale: number
-}
-
-const BYTE_RATES = ['B/s', 'KiB/s', 'MiB/s', 'GiB/s', 'TiB/s'] as const
-
-/**
- * The chart scales bytes (`B`) and seconds (`s`) itself and keeps every other unit's name.
- * Bytes per second are scaled here, in binary steps, because the chart would give them a
- * decimal "k"; a ratio is shown as a percentage.
- */
-export function chartUnit(unit: UnitId, maxAbs: number): ChartUnit {
-  switch (unit) {
-    case 'seconds':
-      return { name: 's', scale: 1 }
-    case 'bytes':
-      return { name: 'B', scale: 1 }
-    case 'bytes/s': {
-      let i = 0
-      while (i < BYTE_RATES.length - 1 && maxAbs >= 1024 ** (i + 1)) i++
-      return { name: BYTE_RATES[i]!, scale: 1 / 1024 ** i }
-    }
-    case 'percentunit':
-      return { name: '%', scale: 100 }
-    case 'percent':
-      return { name: '%', scale: 1 }
-    case 'rps':
-      return { name: '/s', scale: 1 }
-    case 'cores':
-      return { name: 'cores', scale: 1 }
-    case 'none':
-      return { name: '', scale: 1 }
-  }
-}
-
-/** The largest magnitude among the values of a result (0 when it has none). */
-export function largest(data: AlignedData): number {
-  let max = 0
-  for (const s of data.series) {
-    const v = s.values
-    for (let i = 0; i < v.length; i++) {
-      const a = Math.abs(v[i]!)
-      if (a > max) max = a // NaN (a gap) compares false
-    }
-  }
-  return max
-}
+/** What the chart calls the units this app infers. It keeps any other name as it is and writes it after a figure. */
+const CHART_UNIT: Record<UnitId, string> = { seconds: 's', bytes: 'B', 'bytes/s': 'B/s', percentunit: 'ratio', percent: '%', rps: '/s', cores: 'cores', none: '' }
+export const chartUnit = (unit: string): string => CHART_UNIT[unit as UnitId] ?? unit
 
 /**
  * A series the API returned with no labels (`sum(rate(x[5m]))`) has nothing to be named by,
@@ -80,57 +32,57 @@ export interface SpecInput {
   /** Epoch seconds and the step in seconds, as queried. */
   start: number
   step: number
-  unit: UnitId
+  /** The values' unit, by the chart's name for it (`chartUnit`). */
+  unit: string
   /** The query the result answers: the name of a series that has no labels. */
   query: string
-  /** Added to every time, in ms, so that the chart's UTC clock reads local time (lib/timeInput `zoneShiftMs`). */
-  shiftMs: number
-  /** The chart's unit when the caller knows it by another name than a `UnitId` (a dashboard panel declares its unit: dashboards/model.ts `chartUnitOf`). */
-  as?: ChartUnit
-  /**
-   * The values as Float64Arrays with NaN for a gap (the chart's typed form, design/DECISIONS.md
-   * D76), not as arrays with null: the result's own arrays when the unit is not scaled, so
-   * nothing is copied. The chart draws the same either way.
-   */
-  typed?: boolean
+  /** Why the result may be incomplete, in one sentence, for the text form; null when nothing says so. */
+  partial?: string | null
 }
 
-export function toSpec({ data, start, step, unit, query, shiftMs, as, typed = false }: SpecInput): { spec: ChartSpec; unit: ChartUnit } {
-  // Only bytes per second are scaled by size here (the chart scales bytes and seconds itself): no pass over the values for the others.
-  const u = as ?? chartUnit(unit, unit === 'bytes/s' ? largest(data) : 0)
-  const series: SpecSeries[] = data.series.map((s) => {
-    const src = s.values
-    if (typed) {
-      // A gap in the result is NaN already (lib/series `alignSeries`); a value that is not finite is one for the chart too.
-      if (u.scale === 1) return { labels: chartLabels(s.labels, query), values: src }
-      const values = new Float64Array(src.length)
-      for (let i = 0; i < src.length; i++) {
-        const v = src[i]!
-        values[i] = Number.isFinite(v) ? v * u.scale : NaN
-      }
-      return { labels: chartLabels(s.labels, query), values }
-    }
-    const values = new Array<number | null>(src.length)
-    for (let i = 0; i < src.length; i++) {
-      const v = src[i]!
-      values[i] = Number.isFinite(v) ? v * u.scale : null
-    }
-    return { labels: chartLabels(s.labels, query), values }
-  })
-  return { spec: { unit: u.name, agg: NO_AGGREGATE, t0: Math.round(start * 1000) + shiftMs, step: Math.round(step * 1000), series }, unit: u }
+export function toSpec({ data, start, step, unit, query, partial = null }: SpecInput): ChartSpec {
+  return {
+    unit,
+    t0: Math.round(start * 1000),
+    step: Math.round(step * 1000),
+    series: data.series.map((s) => ({ labels: chartLabels(s.labels, query), values: s.values, ...(s.nan === undefined ? {} : { last: NaN }) })),
+    partial,
+  }
 }
 
+/** A result's figures in the chart's words: its unit, and the words for each of its values. */
+export interface Figures extends FigureFormat {
+  unit: string
+}
+const figuresIn = (scale: UnitScale, whole: boolean): Figures => ({ unit: scale.unit, ...figureFormat(scale, whole) })
+/** The scale a chart of one result alone chooses. */
+const scaleOf = (facts: ScaleFacts): UnitScale => shareScales([facts])[0]!.unit
+
+/** The figures as the chart of this result writes them, for what shows them without it (a table, a text). */
+export function figuresOf(spec: Pick<ChartSpec, 'unit' | 'series' | 'threshold' | 'scale'>): Figures {
+  const facts = scaleFacts(spec)
+  return figuresIn(spec.scale?.unit ?? scaleOf(facts), facts.whole)
+}
+
+/** The same for figures that are not a chart's series: one unit and one scale for all of them. */
+export function figuresFor(unit: string, values: readonly (number | null | undefined)[]): Figures {
+  const facts = scaleFacts({ unit, series: values.map((v) => ({ labels: {}, values: [v ?? null] })) })
+  return figuresIn(scaleOf(facts), facts.whole)
+}
+
+/** One figure alone in a sentence, with its unit and no zeros at its end that say nothing: "8.37%", "1 s", "1.5 GiB", "1,235 messages". */
+export function figureWords(unit: string, v: number): string {
+  const f = figuresFor(unit, [v])
+  return quantity(f.value(v).replace(/(\.\d*?)0+(?=\D*$)/, '$1').replace(/\.(?=\D*$)/, ''), f.unit)
+}
+
+let everyDigit: Intl.NumberFormat | undefined
 /**
- * The format the chart gives a result's figures while every series is drawn, for the forms
- * that show the same figures without the chart (the table): the unit the chart picks from the
- * largest value (`scaleUnit`) and one decimal place more than the place of the leading digit
- * of its value axis's step (`valueTicks`, `numberFormat`). A chart of the standard height has
- * four intervals at most, which is what `plotH` and `lineH` say here.
+ * A number somebody wrote (a threshold, a bucket's bound) in the unit it is read in, with every digit it has: "99.95%", "2.5 ms",
+ * "1,000 messages". A size in KiB or more is rounded like any figure: few sizes written in bytes end there.
  */
-export function figureFormat(rules: ChartRules, unit: ChartUnit, lo: number, hi: number): { unit: string; value: (raw: number | null) => string } {
-  const big = Math.max(Math.abs(lo), Math.abs(hi)) * unit.scale
-  const scaled = rules.scaleUnit(unit.name, big)
-  const ax = rules.valueTicks({ lo: Math.min(0, lo * unit.scale) / scaled.div, hi: Math.max(0, hi * unit.scale) / scaled.div, plotH: 8, lineH: 1, binary: scaled.binary })
-  const fmt = rules.numberFormat(ax.step, scaled.suffix, scaled.div)
-  return { unit: scaled.unit, value: (raw) => (raw == null || !Number.isFinite(raw) ? '' : fmt.value(raw * unit.scale)) }
+export function writtenWords(unit: string, v: number): string {
+  const { div, binary, unit: shown } = scaleOf(scaleFacts({ unit, series: [{ labels: {}, values: [v] }] }))
+  const n = Number((v / div).toPrecision(12))
+  return binary && div > 1 ? figureWords(unit, v) : quantity(Math.abs(n) < 1e15 ? (everyDigit ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 20 })).format(n) : String(n), shown)
 }

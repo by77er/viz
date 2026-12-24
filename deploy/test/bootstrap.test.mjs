@@ -1,14 +1,13 @@
 // deploy/bootstrap.mjs itself, with wrangler, the secret API and the network replaced
 // (review d83-keys, M-2, m-2, m-5, m-6): each key is handed over the moment it exists, the key
 // files are new 0600 files that never follow a link, a rerun says what exists, and the log never
-// holds a key. A run stopped by a real signal is bootstrap-signals.test.mjs's.
+// holds a key.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { closeSync, existsSync, fstatSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Stopped, bootstrap } from '../bootstrap.mjs'
+import { bootstrap } from '../bootstrap.mjs'
 import { closeKeyFd, namesFd, openNewKeyFile, replaceKeyFile, writeKeyFd, writeNewKeyFile } from '../lib/keyfile.mjs'
 import { OWNER_SCOPES } from '../lib/owner.mjs'
 
@@ -16,20 +15,6 @@ const FIRST = 'viz_FIRSTxxxxxxxxxxx_firstsecret'
 const OWNER = 'viz_OWNERxxxxxxxxxxx_ownersecret'
 const SMOKE = 'viz_SMOKExxxxxxxxxxx_smokesecret'
 const KEYS = [FIRST, OWNER, SMOKE]
-
-/** A clock only `sleep` moves; it stops a run that would ask for ever. */
-const clock = (stopAfter = 200) => {
-  let t = 1_000_000
-  let naps = 0
-  return {
-    now: () => t,
-    sleep: async (ms) => {
-      if (++naps > stopAfter) throw new Error(`asked again ${stopAfter} times`)
-      t += ms
-    },
-    elapsed: () => t - 1_000_000,
-  }
-}
 
 /** A deployment: the gateway's bootstrap route and control's key routes, as the fakes in owner.test.mjs. */
 function fakeWorld({ hang = false, boot = [201], createOwner = 201, whoami = 200, secretLeft = false, keyFile = null } = {}) {
@@ -58,9 +43,6 @@ function fakeWorld({ hang = false, boot = [201], createOwner = 201, whoami = 200
       if (status === 0) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })
       if (status === 201) return json(201, { tenant: 't1', key: FIRST, keyId: 'k_first', scopes: ['admin'] })
       if (status === 409) return json(409, { code: 'tenant-exists' })
-      // The gateway's own refusal (deploy/gateway/src/index.ts, `bootstrap`), and one from something in front of it.
-      if (status === 401) return new Response(JSON.stringify({ error: 'invalid bootstrap token' }), { status, headers: { 'Content-Type': 'application/json', 'x-viz-route': 'bootstrap' } })
-      if (status === 'proxy 401') return new Response('<h1>Sign in</h1>', { status: 401, headers: { 'Content-Type': 'text/html' } })
       return json(status, { error: 'nope' })
     }
     if (u.pathname === '/api/v1/control/keys' && init.method === 'POST') {
@@ -72,16 +54,10 @@ function fakeWorld({ hang = false, boot = [201], createOwner = 201, whoami = 200
     if (u.pathname.endsWith('/whoami')) return whoami === 200 ? json(200, { tenant: 't1', scopes: [...OWNER_SCOPES] }) : json(whoami, { error: 'control did not answer; retry' })
     return json(404, {})
   }
-  const signals = new EventEmitter()
-  const listening = () => ['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => signals.listenerCount(s))
   const deps = {
-    signals,
-    endBy: (signal) => events.push({ what: `ended by ${signal}` }),
     fetchFn,
-    wrangler: async (args) => void events.push({ what: `wrangler ${args.slice(0, 2).join(' ')}`, listening: listening() }),
+    wrangler: async (args) => void events.push({ what: `wrangler ${args.slice(0, 2).join(' ')}` }),
     listSecrets: async () => (secretLeft ? [{ name: 'VIZ_BOOTSTRAP' }] : []),
-    // Long ago: what is listed before this run sets its own is not waited for (bootstrap-turns.test.mjs is about that).
-    listVersions: async () => [{ annotations: { 'workers/triggered_by': 'secret' }, metadata: { created_on: '1970-01-01T00:00:00Z' } }],
     deleteSecret: async () => {},
     loadManifest: () => ({ workers: [{ name: 'viz-gw', public: true }] }),
     publicUrl: async () => 'https://viz.example',
@@ -90,9 +66,9 @@ function fakeWorld({ hang = false, boot = [201], createOwner = 201, whoami = 200
       printed.push(line)
       events.push({ what: 'print', line })
     },
-    ...clock(),
+    sleep: async () => {},
   }
-  return { deps, events, logs, printed, signals, listening }
+  return { deps, events, logs, printed }
 }
 
 const dir = () => mkdtempSync(join(tmpdir(), 'viz-bootstrap-'))
@@ -166,128 +142,6 @@ test('a 409 says this run created nothing; after an unanswered attempt it says t
   await assert.rejects(bootstrap({ tenant: 't1' }, lost.deps), (e) => /earlier attempt of this run got no answer \(1 time\) and may have provisioned it/.test(e.message) && !/created nothing/.test(e.message))
   const down = fakeWorld({ boot: [502] })
   await assert.rejects(bootstrap({ tenant: 't1' }, down.deps), /may have provisioned the tenant/)
-})
-
-// A location takes up a new version of the gateway some time after it is made (up to about 34 s measured), and until
-// then answers with the secret of the run before (401) or with none (404).
-const asked = (w) => w.events.filter((e) => e.what === 'POST /api/v1/bootstrap').length
-
-test('a location that still holds the run before\'s secret (401), or none yet (404), is waited out, and the log says once why it waits', async () => {
-  for (const boot of [[401, 401, 401, 201], [404, 401, 404, 201], [401, 0, 401, 201]]) {
-    const w = fakeWorld({ boot })
-    const t = clock()
-    const r = await bootstrap({ tenant: 't1' }, { ...w.deps, ...t })
-    assert.equal(r.owner, true, boot.join())
-    assert.equal(asked(w), boot.length)
-    assert.deepEqual(w.printed, [FIRST, OWNER])
-    assert.equal(w.logs.filter((l) => /answered 401: most likely it still holds an earlier run's one-time secret/.test(l)).length, 1, w.logs.join('\n'))
-    noKeysIn(w.logs)
-  }
-})
-
-test('a 401 that lasts is a real mismatch: the run ends at the bound, removes its secret, and says what was answered, that nothing was created and what it can mean', async () => {
-  const w = fakeWorld({ boot: [404, 401] })
-  const t = clock()
-  let error
-  await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...t }), (e) => ((error = e.message), true))
-  assert.match(error, /bootstrap failed: 401 \{"error":"invalid bootstrap token"\}/)
-  assert.match(error, /In 90 s no answer accepted this run's one-time token \(401 \d+ times, 404 1 time\)/)
-  assert.match(error, /real mismatch: another bootstrap of viz-gw replaced this run's secret .* does not lead to viz-gw, or something in between changes the Authorization header/)
-  assert.match(error, /Nothing was created: run it again/)
-  assert.doesNotMatch(error, /may have provisioned/)
-  assert.ok(t.elapsed() >= 90_000 && t.elapsed() <= 96_000, `gave up after ${t.elapsed()} ms`)
-  assert.ok(asked(w) >= 25 && asked(w) <= 35, `asked ${asked(w)} times`)
-  assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
-  assert.deepEqual(w.printed, [])
-})
-
-test('the one-time token is in no log line and no error, waiting or giving up', async () => {
-  for (const boot of [[401, 201], [401], [404]]) {
-    const w = fakeWorld({ boot })
-    const token = Buffer.alloc(32, 7)
-    let error = ''
-    await bootstrap({ tenant: 't1' }, { ...w.deps, ...clock(), randomBytes: () => token }).catch((e) => (error = e.message))
-    const text = [...w.logs, error].join('\n')
-    assert.ok(!text.includes(token.toString('base64url')), text)
-  }
-})
-
-test('after an unanswered attempt, a run that ends refused does not say that nothing was created', async () => {
-  for (const [boot, status] of [[[0, 401], 401], [[0, 0, 404], 404]]) {
-    const w = fakeWorld({ boot })
-    await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...clock() }), (e) => {
-      assert.match(e.message, new RegExp(`bootstrap failed: ${status} `))
-      assert.match(e.message, new RegExp(`An earlier attempt got no answer \\(${boot.length - 1} times?\\) and may have provisioned the tenant`))
-      assert.doesNotMatch(e.message, /Nothing was created/)
-      return true
-    })
-  }
-})
-
-test('the signals are listened to only while there is something to take back: not before a path is accepted, not once the secret is gone, not after the run', async () => {
-  const w = fakeWorld()
-  let atOwnerKey = null
-  const fetchFn = async (url, init) => {
-    if (new URL(url).pathname === '/api/v1/control/keys') atOwnerKey = w.listening()
-    return w.deps.fetchFn(url, init)
-  }
-  await bootstrap({ tenant: 't1' }, { ...w.deps, fetchFn })
-  assert.deepEqual(w.events.filter((e) => e.listening).map((e) => [e.what, e.listening]), [['wrangler secret put', [1, 1, 1]], ['wrangler secret delete', [1, 1, 1]]])
-  assert.deepEqual(atOwnerKey, [0, 0, 0])
-  assert.deepEqual(w.listening(), [0, 0, 0])
-  const d = dir()
-  for (const [boot, opts] of [[[409], {}], [[502], {}], [[201], { keyFile: join(d, 'no-such-dir', 'k') }]]) {
-    const refused = fakeWorld({ boot })
-    await assert.rejects(bootstrap({ tenant: 't1', ...opts }, refused.deps))
-    assert.deepEqual(refused.listening(), [0, 0, 0], boot.join())
-  }
-  rmSync(d, { recursive: true })
-})
-
-test('a signal before the secret is set: nothing was done, and nothing is set or asked', async () => {
-  const d = dir()
-  const keyFile = join(d, 'owner.key')
-  const w = fakeWorld()
-  const publicUrl = async () => (w.signals.emit('SIGINT'), 'https://viz.example')
-  await assert.rejects(bootstrap({ tenant: 't1', keyFile }, { ...w.deps, publicUrl }), (e) => e instanceof Stopped && e.signal === 'SIGINT' && e.message === 'stopped by SIGINT. Nothing was done.')
-  assert.deepEqual(w.events, [])
-  assert.ok(!existsSync(keyFile))
-  assert.doesNotMatch(w.logs.join('\n'), /secret/)
-  rmSync(d, { recursive: true })
-})
-
-test('a signal does not hide how the asking had ended: a refusal, an answer that never came, a put that failed', async () => {
-  // Each time during the deletion of the secret, or as the put fails.
-  const during = (w, prefix, fail) => async (args) => {
-    await w.deps.wrangler(args)
-    if (args.slice(0, 2).join(' ') === prefix) {
-      w.signals.emit('SIGTERM')
-      if (fail) throw new Error('wrangler secret put exited 1')
-    }
-  }
-  const stopped = async (boot, prefix, fail) => {
-    const w = fakeWorld({ boot })
-    let error
-    await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...clock(), wrangler: during(w, prefix, fail) }), (e) => ((error = e), true))
-    assert.ok(error instanceof Stopped && error.signal === 'SIGTERM', String(error))
-    return error.message
-  }
-  assert.match(await stopped([409], 'secret delete'), /^tenant t1 already has keys: this run created nothing\./)
-  assert.match(await stopped([401], 'secret delete'), /^bootstrap failed: 401 .* A 401 that lasts is a real mismatch/)
-  assert.match(await stopped([502], 'secret delete'), /^bootstrap failed: 502 .* may have provisioned the tenant/)
-  assert.equal(await stopped([201], 'secret put', true), 'stopped by SIGTERM before t1 had a key. Nothing was created: run it again. Also: wrangler secret put exited 1')
-  // Stopped while a request that got no answer was under way: it may have been the one that made the key.
-  const w = fakeWorld({ boot: [0] })
-  const fetchFn = async (url, init) => (w.signals.emit('SIGINT'), w.deps.fetchFn(url, init))
-  await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...clock(), fetchFn }), (e) => /^stopped by SIGINT before t1 had a key\. The request may have provisioned the tenant/.test(e.message) && !/Nothing was created/.test(e.message))
-  assert.equal(asked(w), 1)
-})
-
-test('a 401 that is not the gateway\'s own (a proxy or a login page in front) ends the run at once', async () => {
-  const w = fakeWorld({ boot: ['proxy 401', 201] })
-  await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...clock() }), (e) => /bootstrap failed: 401/.test(e.message) && !/earlier run|real mismatch/.test(e.message))
-  assert.equal(asked(w), 1)
-  assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
 })
 
 test('a secret that cannot be removed does not cost the key: it is handed over first, and the error says both', async () => {

@@ -16,7 +16,7 @@
 //   cut           a word cut by the edge of a box that clips it, or out of view, or outside its own table cell (lying over the next one),
 //                 outside a strip that scrolls on purpose (a wide table in its scroll form, the navigation, tabs) and outside text cut on
 //                 purpose with an ellipsis (vz-cut, a legend name);
-//   tiny          text below micro (11 px);
+//   tiny          text below micro (12 px);
 //   sentence-link with a coarse pointer, a link inside running text drawn as a 44 px control (it breaks its line), or a link standing alone
 //                 whose hit area is under 44 px. A link is inside a sentence when its block holds other words; standing alone otherwise.
 //   overlap       a word whose centre, hit-tested with the page scrolled to it, belongs to another element (drawn over a neighbour, or a
@@ -25,7 +25,7 @@
 //   key-width     a key in a folded table narrower than key-min of its row (v6 review, B1: 87 px of a 368 px row);
 //   align         a table column of bare numbers (one unit, in its head) whose figures or head do not end at the cell's right edge, as
 //                 rendered (v7 review, M2: "Memory, MiB" and "Restarts" left-aligned);
-//   stale         dist/ not what the build makes of the tree: dist/viz.css, and the fixture page's inlined CSS (v6 review, m6);
+//   stale         dist/ not what the build makes of the tree: dist/viz.css, dist/viz-chart.js, and the fixture page's inlined CSS and chart (v6 review, m6);
 //   reserve       a chart whose reserved height (min-height: what it is while skipped off screen or waiting for its data) is not what it
 //                 draws, laid out, whether or not it sets --legend-rows (v9; the v8 review's B1), read as the page opened;
 //   skip          a chart that does not compute content-visibility: auto, read as the page opened (v9; the v8 review's V4);
@@ -68,6 +68,7 @@ import { createServer } from 'node:http'
 import { join, resolve, relative, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import { classicScript } from './chart-script.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
 const root = resolve(opt('--root') ?? new URL('..', import.meta.url).pathname), quick = args.includes('--quick')
@@ -81,9 +82,10 @@ const pages = explicit.length ? explicit.map((p) => resolve(p)) : [...list(join(
 // inlined CSS older than dist/viz.css). Checked first, by content: no file date can say it.
 const stale = []
 { const { buildCss } = await import(pathToFileURL(join(root, 'tools/css.mjs')).href), viz = buildCss(root + '/').viz, read = (p) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null)
-  const chart = read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
+  // the chart's script: made of src/chart.js and src/chart-demos.js; in an older copy (--root), taken from its Chart preview
+  const chart = existsSync(join(root, 'src/chart.js')) ? classicScript(root + '/') : read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
   if (read('dist/viz.css') !== viz) stale.push('dist/viz.css is not what tools/build.mjs makes of tokens.json and src/components.css: run npm run build')
-  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not the Chart preview\'s script: run npm run build')
+  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not what tools/build.mjs makes of src/chart.js and src/chart-demos.js: run npm run build')
   if (press && !read('dist/viz-press.js')?.endsWith(press)) stale.push('dist/viz-press.js is not src/press.js: run npm run build')
   const fx = read('dist/fixture/index.html'); if (fx && (!fx.includes(viz.replace(/url\("fonts\//g, 'url("../fonts/')) || (chart && !fx.includes(chart)))) stale.push('dist/fixture/index.html inlines CSS or a chart older than the tree (v6 review, m6): run npm run build')
   const ref = read('dist/reference.html'); if (ref && !ref.includes(viz)) stale.push('dist/reference.html inlines CSS older than the tree: run npm run build') }
@@ -163,19 +165,16 @@ function audit({ coarse, words }) {
       if (el !== document.body && el !== document.documentElement && clips(el)) { const r = el.getBoundingClientRect(), s = cs(el), l = r.left + (parseFloat(s.borderLeftWidth) || 0), t = r.top + (parseFloat(s.borderTopWidth) || 0); b = [Math.max(p[0], l + scrollX), Math.max(p[1], t + scrollY), Math.min(p[2], l + scrollX + el.clientWidth), Math.min(p[3], t + scrollY + el.clientHeight)] } else b = p
       clipOf.set(el, b); return b }
     const fixedOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) if (cs(x).position === 'fixed') return true; return false }
-    // What sticks to the window's top or bottom (Docs' contents) moves on the page as it is scrolled: its words are measured again at each step.
-    const sticksOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) { const s = cs(x); if (s.position === 'sticky' && (s.top !== 'auto' || s.bottom !== 'auto')) return true } return false }
     const list = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange(); let n
     while ((n = walker.nextNode())) { const el = n.parentElement; if (!el || !n.textContent.trim() || hiddenText(el) || !shown(el) || (modal && !modal.contains(el))) continue
-      const c = clipBox(el), fixed = fixedOf(el), sticks = !fixed && sticksOf(el), re = /\S+/g; let m
+      const c = clipBox(el), fixed = fixedOf(el), re = /\S+/g; let m
       while ((m = re.exec(n.textContent))) { range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length)
-        const at = { n, from: m.index, to: m.index + m[0].length, y: range.getBoundingClientRect().top + scrollY }, moved = () => { range.setStart(at.n, at.from); range.setEnd(at.n, at.to); return range.getBoundingClientRect().top + scrollY - at.y }
         for (const r of range.getClientRects()) { const x0 = Math.max(r.left + scrollX, c[0]), y0 = Math.max(r.top + scrollY, c[1]), x1 = Math.min(r.right + scrollX, c[2]), y1 = Math.min(r.bottom + scrollY, c[3]); if (x1 - x0 < 2 || y1 - y0 < 2) continue
-          list.push({ el, word: m[0], x0, y0, x1, y1, fixed, moved: sticks ? moved : null }) } } }
+          list.push({ el, word: m[0], x0, y0, x1, y1, fixed }) } } }
     const found = new Set(), say = (k, msg) => { if (!found.has(k) && found.size < 8) { found.add(k); out.push(['overlap', msg]) } }
     const vh = innerHeight, H = document.documentElement.scrollHeight, x0 = scrollX, y0 = scrollY
     for (let top = 0; top < H; top += Math.max(100, vh - 60)) { scrollTo(x0, top)
-      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 + (w.moved?.() ?? 0) - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
+      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
         w.done = true; const hit = document.elementFromPoint(cx, cy), el = w.el
         if (!hit || hit === el || el.contains(hit) || hit.contains(el) || (hit.closest('svg') && hit.closest('svg') === el.closest('svg'))) continue
         if (overlay(hit) && overlay(hit) !== overlay(el)) continue

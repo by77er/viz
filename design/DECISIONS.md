@@ -1867,7 +1867,8 @@ list names the newest version's secrets, not the serving one's. What the tool do
 `deploy/README.md`): a rollback across the creation is refused up front (exit 3, nothing moved)
 unless `--accept-secret-loss OAUTH_CLIENT_KEY`; a rollback across a rotation is refused up front
 always (wrangler's `versions deploy` cannot force it); a failed promotion leaves a viz-control whose
-key it created or rotated where it is; a version just created is read again for up to 60 s (D106); the
+key it created or rotated where it is; a version just created is read again for up to 10 s (60 s in
+the production deploy job since D106); the
 secret list is no longer read as evidence.
 
 **Cost.** One to three more API reads (after a rollback, one more per version newer than the
@@ -3300,7 +3301,8 @@ and point 5 is new; each change says "review of D69". The entry as first written
    Worker moves, naming what it breaks, unless `--accept-secret-loss OAUTH_CLIENT_KEY`. One across a
    rotation (a newer version made by the deploy's put, by its message) is refused always. A failed
    promotion leaves a viz-control whose key it created or rotated on that version. A version just
-   created is read again, backing off from 250 ms, for up to 60 s of wall-clock time (D106), and an upload
+   created is read again, backing off from 250 ms, for up to 10 s of wall-clock time (60 s in the
+   production deploy job since D106), and an upload
    until the key it inherited shows, not only until it exists (review of D69, m-7); an empty
    `VIZ_FRESH_READ_MS` is the default, and every Cloudflare API request times out after 30 s and is
    retried. The secret list is not evidence. A key set but missing from the upload has no way out but
@@ -4696,20 +4698,22 @@ Would change if: vis's analytics show requests under `/assets/` (then (ii), or t
 this (it has no custom domain): `deploy/smoke.mjs` checks the documents and a missing asset on vis
 after every production deploy.
 
-## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
+## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with NaN for one
 
-**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `project/components/Chart/preview.html`, and so in `dist/viz-chart.js`). `spec.series[k].values`
-is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
-value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
-(`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no
-copy; one with a gap becomes an array with `null` for each gap, the first form. Everything after that
-point reads one form, so the picture, the legend, the readout and the text form are the same for the
-same values in either form (checked over 600 random results: `design-system/reviews/chart-speed/
-model-equivalence.test.mjs`, and in the browser by `design-system/reviews/chart-speed/tools/identity.cjs`).
-The chart never writes to what it is given. The first form stays: the system's own preview and fixture
-and the app's dashboards use it. The app's Explore view passes its result's own Float64Arrays
-(`app/src/charts/spec.ts`, `toSpec(…, typed: true)`), copied only when the unit is scaled.
+**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; amended 2026-12-24 with D118b, when
+an infinite value stopped being a gap; built in `design-system/src/chart.js`). `spec.series[k].values` is
+either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which NaN is
+one. An infinite value is a value in both: it is not drawn, and the figures say it. A NaN that a query
+answered cannot be told from a gap in a `Float64Array`, so the last value, the one the legend shows, can be
+given beside it (`last: NaN`). The chart reads a series' window once on entry (`windowOf`): a typed series
+with nothing but numbers in the window is held as a view of the caller's array, with no copy; any other
+becomes an array with `null` for each step that is not drawn, the first form. Everything after that point
+reads one form, so the picture, the legend, the readout and the text form are the same for the same values
+in either form (`tools/test/chart-figures.test.mjs`; over 600 random results,
+`design-system/reviews/chart-speed/model-equivalence.test.mjs`; in the browser,
+`design-system/reviews/chart-speed/tools/identity.cjs`). The chart never writes to what it is given. The
+first form stays: the system's own preview and fixture use it. The app passes its results' own arrays from
+every view and copies none, because the chart takes the unit they came in (D118b).
 
 **Alternatives.** (a) Arrays only, as before: the app copied every value of a result into a new array
 before the chart copied its window again, 144,000 values twice at 200 series, after the last byte of
@@ -4919,10 +4923,10 @@ between real alternatives; the text is theirs, unchanged in substance.
    in the app from the rules' pure functions. Why: the rules (colour map, Other, D73, labels,
    readout, reserved height, text form) are 500 lines that the system tests as properties and
    audits as rendered; a second implementation is a second set of findings, and the first
-   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the fifteen
-   needs above, the slower first paint of a result among them ("Speed"). Would change if the chart must draw what the reference does not (stacked
-   charts, heatmaps), if a typed step's 11,000 points a series prove too slow in SVG, or if
-   the system ships a chart package with a zone and events.
+   review's chart findings (M1, M2, M4, M5, M7) were all of that kind. Cost: the slower first
+   paint of a result ("Speed"). The app loads it as a module with a zone, callbacks and an end of
+   its own (D118a). Would change if the chart must draw what the reference does not (stacked
+   charts, heatmaps), or if a typed step's 11,000 points a series prove too slow in SVG.
 2. **The key is kept in `sessionStorage`**, with the identity the API gave it. Alternatives:
    memory only (a reload signs out, and a reload is how a link is opened); `localStorage`
    (survives the tab; the app before did this). Why: a link and a reload are Explore's main
@@ -4934,9 +4938,9 @@ between real alternatives; the text is theirs, unchanged in substance.
    in a shadow root, where CodeMirror uses constructed stylesheets, plus a chart that sets
    widths through the CSSOM. Why: scripts are what the policy is for, and they are strict.
    Would change if either dependency stops writing inline styles.
-4. **Times are shown in the device's zone**, as before, by moving the chart's clock (need 1).
+4. **Times are shown in the device's zone**, which the chart is told (D118a).
    Alternative: UTC everywhere, stated. Would change if the lead prefers UTC for an
-   operations tool, or when the chart takes a zone.
+   operations tool.
 5. **A zoom on the chart stays inside the result**, as the Chart rules say, and a separate
    control asks the API for that range. Before, a drag asked the API at once. Would change if
    people expect the drag to refetch (the evidence: how often "Query the chart's range" is
@@ -4965,7 +4969,7 @@ monitors approved) and D-M4's fix, the views are listed (D78, rewritten).
 | A kind that is not drawn is shown as its digest and says so | Hide the panel; draw the nearest kind | A dashboard that silently lacks a panel, or shows a heatmap as lines, misleads | The kind is drawn |
 | Permission is the API's answer (403), not read from the stored identity | Hide "Dashboards" for keys without the scope | The identity in the tab can be older than the key's scopes; the refusal carries control's own reason | Scopes become part of a session the app can trust |
 | A busy answer is the panel's error, not retried | Retry as Explore does (three times) | Twelve panels retrying together is a load the API asked not to have; kept simple for this slice | The API says how a client should spread retries |
-| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | The chart takes a starting map as an input of its own (C1), or a dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
+| **A dashboard keeps one colour map by series identity, given in the panels' page order, and a panel's eight largest series are coloured on its first draw** (amends D80, 2026-12-05. It replaces the amendment drafted after the fourth design review, which gave the map in the order the panels' answers arrived; the fifth review kept its two rules and rejected that order, D-M4. The round-3 proposal, D-M2, gave the dashboard's colour first). A series' identity is its label set without `__name__`; series compete for slots only within a group of the same label names (a service, a pod, a route). **A dashboard gives slots to identities in the panels' page order** (the spec's rows, top to bottom, and each row's panels left to right), **not in the order their answers arrive**: a panel's slots are worked out from the slots that the panels above it have given, and from nothing below it. A panel whose answer comes before every panel above it has answered is drawn at once, with provisional colours; when they have all answered (or failed, or matched nothing), its colours are worked out again in page order: a chart not yet drawn takes them, a chart drawn but never on screen is drawn again with them (one chart per task, never between a scroll and the frame that shows it), and a chart a person has seen keeps what it showed. So the same dashboard, data and range give the same colours whatever order the answers come in, except where a person saw a panel before a panel above it answered. In a panel's first draw its eight largest series by the chart's own rank (the highest value in the window) are coloured and the rest are Other, as Chart's "on first load the eight largest are coloured, by size". Among those eight, a series keeps the colour the dashboard's map gives its identity when no larger series of the same panel already holds that colour; otherwise it takes the next free colour (the lowest slot no series of the panel holds, preferring one the dashboard has given to no identity of the group, then one whose identity is not in the panel). An identity without a colour on the dashboard is given the one it took. Eight hues for more than eight series means a colour can name one series in a panel and another in the panel beside it: the panel then says so under its legend ("2 colours here name other series elsewhere on this dashboard", n-d5 of the fifth review). From that first draw the panel's chart follows its own rules: a series on screen never changes colour, and "Colour the eight largest" changes that panel only | Per panel (Chart's "A view owns a map": one service had three colours on one page, D-M2); the dashboard's colour first, the rest after it (round 3: a panel's largest series could start in Other, and the chart's note then said they had become larger, D-M3); in the order the answers arrive (round 4's amendment: the same pod took a different colour in different loads of the same dashboard, D-M4); hold a panel's first draw until every panel above it has answered (its first paint then waits for the slowest answer above it); a fixed colour per value by hash (two series of one panel could collide) | Colour follows the entity from panel to panel wherever that does not hide a panel's largest series, nothing a panel starts with contradicts the chart's own consequences, and a colour is a function of what is shown, not of how it arrived (hues "in fixed order"). Re-colouring only what nobody has seen keeps every panel's first paint where it was: no panel waits for another | A dashboard stores its map with its panels (Chart, "A dashboard panel stores its map with the panel"); or a dashboard whose slot assignment cannot be made independent of answer order without delaying a panel's first paint |
 
 **Monitors, the on-call slice.**
 
@@ -6759,134 +6763,88 @@ again.
 
 **Would change if.** MCP annotations gain per-argument effects.
 
-## D106. A deploy tries again when Cloudflare does not find yet what it has just made, a version or a Worker, for at most 60 s
+## D106. Promotion retries a version Cloudflare does not find yet, within the freshness budget, and production's budget is 60 s
 
 **Decision.** Phase 2 deploys a version the run made through `deployFresh` (`deploy/release.mjs`):
 read it until the API shows it, run `versions deploy`, and on Cloudflare's 100146 ("version could
-not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff.
-A Worker that did not exist before the run goes out through `deployNew`: on 10007 ("This Worker does not
-exist on your account") alone, the whole `wrangler deploy` runs again. Both stay inside the one freshness
-budget the secret re-reads use (`VIZ_FRESH_READ_MS`), which `deploy.sh` sets to 60 s wherever it runs,
-production or a stage; `release.mjs` alone, and the tests, keep 10 s. Past the budget the deploy stops and
-says that running the same command again is the remedy, not a new commit.
+not be found") alone, read the deployment (already at 100% is done) or deploy again with backoff,
+inside the one freshness budget the secret re-reads use (`VIZ_FRESH_READ_MS`). The production
+deploy job sets that budget to 60 s; stages and tests keep the 10 s default. The longer budget
+applies to the secret re-reads in that job too.
 
-**Why.** Measured on Cloudflare: `versions deploy` of a version uploaded 24.7 s earlier answered 100146
-though the version list showed it (deploy of `5538e83`, 2026-12-10); the release rolled back and a re-run
-passed. First deployments of a stage stopped on 10007 in each of three trials, at one to four Workers each,
-and a person had to know that the cure is to run the command again. 60 s is chosen above the one lag that was
-timed, not measured as a bound. A longer wait only delays a deploy that would otherwise fail; it never lets a
-missing key or version through.
+**Why.** Measured on Cloudflare (deploy of `5538e83`, 2026-12-10): `versions deploy` of a version
+uploaded 24.7 s earlier answered 100146 though the version list showed it; the release rolled back
+and a re-run passed. 60 s is chosen above that one lag, not measured as a bound. A longer wait only
+delays a deploy that would otherwise fail; it never lets a missing key or version through.
 
-**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release, or a first
-deployment. (b) Retry any error: hides real failures and can deploy twice. (c) Separate variables for a
-version, a Worker and a secret: several budgets for the same read-after-write lag, with no measurement that they
-differ. (d) After 10007, only the triggers again (`wrangler triggers deploy`), since the version is uploaded:
-wrangler's command does more after the upload than that (the workers.dev address, the deployment itself), and
-which of it had happened is not known.
+**Alternatives.** (a) No retry: a transient Cloudflare inconsistency fails a production release.
+(b) Retry any error: hides real failures and can deploy twice. (c) A separate variable for
+promotion: two budgets for the same read-after-write lag, with no measurement that they differ.
 
-**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or either
-answer is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+**Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
+100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
+
+## D118. The chart is a module an application draws with, hears from and takes away
+
+**D118a. What an application needs of the chart is in the chart's interface. Nothing the chart wrote is
+corrected afterwards.**
+
+**Decision.** The chart's one source is an ES module, `design-system/src/chart.js`, with its types beside it
+(`src/chart.d.ts`). `tools/build.mjs` makes every other form from it: `dist/viz-chart.mjs` and its types for
+applications, and one script for pages that hold demonstration charts (`dist/viz-chart.js`, the Chart
+preview, the fixture). `vzChart(element, spec, options)` takes the zone its times are in, the view whose
+colours it uses, the names of its rows, where its text form goes and what to call when the crosshair, the
+range or the chosen series change; `setError` takes an element of the page's; `destroy()` ends it. A result
+says itself what was made of each step and why it may be incomplete. The app's `charts/fixups.ts`, its two
+MutationObservers and the offset it added to every time are gone.
+
+**Alternatives.** (a) The Chart preview as the source, copied into `dist/`, as through version 9: a page's
+script is no unit an application can import, type or test, and the types were written again in the app. (b) A
+React component: the system's own pages, the documentation and the compositions have no framework. (c)
+Events on the element in place of callbacks: they reach every ancestor, have no types, and a page that wants
+none still pays for them. (d) The source in TypeScript: the system has no compiler in its build, and what is
+reviewed would not be what runs. The types are held to the exports by a test and to their use by the app's
+`tsc`. (e) A zone by its IANA name: only `Intl` knows the offsets, one formatter call for each time read.
+The device's zone and a function cover what the app needs.
+
+**Why.** The app watched the chart draw and rewrote its words: nine corrections that found their place by
+the chart's class names and English, each undone in silence by a change to either, and all of them inside
+the 100 ms in which a result is painted. A chart also could not be taken away: each one left behind kept
+its result, its listeners and its observer until the tab was closed.
+
+**Would change if** a second kind of chart needs the same axes and legend (then the module is split along
+them), or the system gets a compiler for another reason (then (d)).
 
 
-## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+**D118b. Two values that differ read differently: three significant digits, in the unit the typical value reads
+in, and one scale for charts that are read together.**
 
-**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
-- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
-  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
-  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
-- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
-  took are printed there and not judged: a shared runner's speed is not the reference machine's.
-- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
-  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a branch
-  that changes Playwright's version, since that brings new builds of all three browsers.
-- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
-  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
-- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
-  to do ran and passed (`deploy/ci/passed.mjs`).
-- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
-  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
-  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
-  not make.
+**Decision.** The legend, the readout, the text form and every figure a page writes beside a chart have three
+significant digits, at most three decimals, and their decimal points in line. The display unit is the one in
+which the middle one of the series' last values is at least 1, and one step larger while the largest value
+would need five digits on the axis. The chart takes values in the unit they came in: it knows bytes, bytes a
+second, time and ratios, and keeps any other name. It writes ±Infinity and NaN as they are and draws neither.
+`scaleFacts` and `shareScales` choose the unit, and for charts compared by height the span of the value axis,
+for several results together; a chart takes that scale with its result or later (`setScale`). An axis has a
+tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
+gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
+(`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
 
-**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
-`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
-at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
-be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+**Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
+version 9: the largest series decided how much of the smallest was left. The readability review measured it:
+0.125 s and 0.062 s both read "0.1", and of 36 rates 15 read "< 1" though they differ by a factor of 33. (b)
+As many decimals as the smallest value needs, for every figure ("414.216" beside "0.014"): digits nobody
+compares, and wider columns. (c) A letter for large figures alone ("41.2k" beside "3.20"): two scales in one
+column. (d) A unit for each row ("62.4 ms", "1.2 s"): the column cannot be compared at a glance. (e) The unit
+of the largest value: after one spike to 30 s three services at 40 to 70 ms all read "< 1"; and the median of
+all samples in place of the last ones: the figures compared are the last ones. (f) The page
+scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
+functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
+no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
+style sheet instead (`data-pad`).
 
-**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
-at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
-pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
-the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
-WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
-end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
-second spends money and holds them when nobody looks.
+**Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
+answers without a sign that something is missing.
 
-**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
-until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
-protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
-to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
-production deploy, not only by hand).
-
-## D120. A deploy that fails goes back to the last release that passed, whose versions are kept in the deployment's own bucket; and every deploy checks what it deployed with a key it makes for itself
-
-**Decision, what a deploy goes back to.** After a smoke test that passed, and after every rollback, the tool writes the
-versions that serve to one object, `deploy/last-good.json`, in the deployment's own R2 bucket, through Cloudflare's API with
-the token every deploy has. The next deploy reads it before it uploads anything (`deploy/lib/good.mjs`):
-- What serves is that release: it goes back to that, as before.
-- What serves is something else, because a deploy was stopped while it promoted, or after its last promotion and before its
-  smoke test: it goes back to the recorded release, all of it, also the Workers this run did not touch.
-- No whole release is known, or the one that is known may not be restored over what has run since (the rules of every
-  rollback, D46, D53, D69): it says "NO AUTOMATIC ROLLBACK" with the reason, before it starts.
-
-The record is trusted no further than any release record: it names versions, and only versions Cloudflare still holds for
-that Worker are restored. A record that cannot be read or written never fails a deploy.
-
-**Why.** The way back used to be whatever served when a run started. A deploy that was killed half-way left some Workers of
-the broken release serving, and the run that was meant to repair it kept those as "previous" and put them back. The bucket
-is one place that a run of the workflow, a laptop and a stage can all read and write with what they have; it outlives the
-workflow's artifacts, and goes away with a stage. A read after a write is consistent there.
-
-**Alternatives.** (a) Cloudflare's own list of deployments: it says what served, not what passed, and holds each Worker's
-history separately. (b) The artifact of the last successful workflow run: 90 days, needs a permission the deploy job does
-not have, and neither a stage nor a laptop has one. (c) KV: a read can be older than the last write by a minute, and a
-rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
-
-**Decision, the key a deploy checks itself with.** The smoke test makes a key for the tenant `smoke`, which belongs to the
-deploy: its secret, 40 random letters and digits (238 bits), never leaves the process's memory. It writes only the SHA-256 of
-that to KV, as an ordinary key record
-with the scopes `write`, `read`, `monitors:read` and `monitors:write`, that ends by itself after 15 minutes, and deletes it
-when the checks are done. The write path, the query service and the ruler take their keys from KV, so they take this one.
-control's object is the authority on its own keys and has never heard of it: it **adopts** a key whose record says that a
-deploy made it, only in the tenant `smoke`, only until the record's end and never for more than an hour, with those four
-scopes whatever the record says, and with an entry in the tenant's audit log. Those scopes open one route of control:
-`whoami`. If `SMOKE_KEY` is set, that key is used instead and none is made. Where no key can be had, the deploy says in its
-summary, as a warning, that nobody checked whether data flows.
-
-With the key it asks what a sender, a person, an agent and a rule would (`deploy/lib/checks.mjs`): samples, log lines and a
-trace are written and must come back, exactly; 4.5 MB of log lines, more than an ingest shard keeps to itself, must come back
-from a file in R2, because a viz that acknowledges and never stores passes every other check; `whoami` and one tool of `/mcp`
-must answer; and a recording rule of its own must be evaluated and its result stored. Everything written carries the run's id
-and leaves with the tenant's retention. The rule is deleted at the end; one that a killed check left is deleted by the next.
-After the first check the ruler keeps its watchdog for the tenant, evaluated once a minute for good (modelled: US$0.1 to 0.3 a
-month; the bill of a tenant with one rule would settle it).
-
-**Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that
-stored nothing would have been called healthy. A step that waits for the owner stays undone. Whoever can write that KV
-namespace can already make a data key for any tenant, and can deploy any code, so the design adds no power to anyone: what is
-new is that such a key can ask control who it is, in a tenant that holds nothing but the deploy's own test data. The same
-command works at any time from a laptop with the deploy's credentials, also after a rollback, without anybody keeping a key.
-
-**Alternatives.** (a) Only `SMOKE_KEY`, and a warning without it: a long-lived key outside Cloudflare, and a chore. It stays
-as a choice. (b) The one-time secret of `bootstrap.mjs` on every deploy: two more versions of the gateway after the one just
-released, each taking up to a minute to arrive everywhere, a route that opens during it, and two runs that overlap fight for
-one secret. (c) A hash in the variables of the gateway version being released: the same route, and nothing to check a
-rollback with. (d) An admin key of `smoke` kept in KV or in a Worker secret: long-lived, and readable by whoever reads that.
-(e) viz checks itself from a cron and reports: worth having for the time between deploys, but it cannot tell that the path
-from outside works, and it is what is being tested. (f) The KV record without control's part: the tools for agents, which ask
-control who the caller is, could not be checked, and the ruler, which asks control for the key it reads with, would not
-evaluate a rule of a tenant control does not know.
-
-**Would change if.** Keys stop being read from KV on the data path (then the deploy needs another way in, probably (b) or a
-service binding from a Worker of its own); people sign in, and a deploy can be a principal of its own; the token loses the
-right to write KV; a customer wants the tenant id `smoke`; or the last good release has to be known to something that does not
-hold the deploy's token.
+**Would change if** results whose series share nothing but a query become common (a rate beside a count), where
+one unit for the column is a fiction: then a unit for each row, (d), with the points in line.
