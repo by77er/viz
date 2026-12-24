@@ -69,7 +69,7 @@ export const getSchemaTool: ToolDef = {
 
 // ---- monitors (the ruler) ----
 
-const STATE_ORDER: Record<string, number> = { firing: 0, pending: 1, error: 2, no_data: 3, unknown: 4, ok: 5 }
+const STATE_ORDER: Record<MonitorView['state'], number> = { firing: 0, pending: 1, error: 2, no_data: 3, warming: 4, unknown: 5, ok: 6 }
 const MONITOR_ID = '^[A-Za-z0-9_:.-]{1,200}$'
 
 export function needRuler(s: Session) {
@@ -103,7 +103,7 @@ function monitorData(m: MonitorView): Record<string, unknown> {
 }
 
 /** The ruler's state, as one of the known words; anything else is "unknown". */
-const stateOf = (x: unknown): string => (typeof x === 'string' && x in STATE_ORDER ? x : 'unknown')
+const stateOf = (x: unknown): MonitorView['state'] => (typeof x === 'string' && Object.hasOwn(STATE_ORDER, x) ? (x as MonitorView['state']) : 'unknown')
 const num = (x: unknown): string => (typeof x === 'number' ? formatNumber(x) : '-')
 
 const since = (ms: number | null | undefined): string => (typeof ms === 'number' && Number.isFinite(ms) ? isoOf(Math.floor(ms / 1000)) : '-')
@@ -111,7 +111,7 @@ const since = (ms: number | null | undefined): string => (typeof ms === 'number'
 export const listMonitors: ToolDef = {
   name: 'list_monitors',
   title: 'List monitors',
-  description: 'The tenant\'s monitors with their state (firing, pending, error, no_data, unknown, ok), firing ones first: name, condition, current value, since when, health and last error, silenced or acknowledged. filter "attention" lists only those that need a look.',
+  description: 'The tenant\'s monitors with their state (firing, pending, error, no_data, warming, unknown, ok), firing ones first; a warming monitor (anomaly or SLO) does not have enough history yet and is not watching. For each: name, condition, current value, since when, health and last error, silenced or acknowledged. filter "attention" lists only those that need a look.',
   scopes: ['monitors:read'],
   defaultTokens: 1000,
   readOnly: true,

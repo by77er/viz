@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { getSchema } from '../../dashboard/src/index.ts'
+import openapi from '../../ruler/openapi.json'
 import { createWorker, health } from '../src/index'
+import { toolByName } from '../src/registry'
 import { BASE, type Harness, type Key, NOW, controlCall, createDashboard, example, harness, makeKey, mcp, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { monitorView } from './fake/services'
 import { dataRegions } from '../src/untrusted'
@@ -323,6 +325,28 @@ describe('monitors', () => {
     expect(one.structured.data.items[0]).toMatchObject({ state: 'firing', labels: { service: 'checkout' } })
     const missing = await rest(h, k.key, 'get_monitor', { id: 'mon_ffffffffffffffff' })
     expect(missing.status).toBe(404)
+  })
+
+  it('every state the ruler can send is shown as itself, those that need a look first', async () => {
+    const k = await makeKey(t.admin, ['read', 'monitors:read'], { kind: 'agent' })
+    const had = h.ruler.monitors.get(t.tenant)!
+    const states = openapi.components.schemas.Monitor.properties.state.enum
+    expect(states).toContain('warming')
+    h.ruler.monitors.set(t.tenant, states.map((state, i) => ({ view: { ...had[0]!.view, id: `mon_state_${i}`, name: `monitor ${i}`, state: state as 'ok', firingSince: null }, history: [] })))
+    try {
+      const r = await rest(h, k.key, 'list_monitors', {})
+      ok(r)
+      expect(r.structured.data.items.map((x: any) => x.state)).toEqual(['firing', 'pending', 'error', 'no_data', 'warming', 'unknown', 'ok'])
+      expect(r.structured.counts).toEqual(Object.fromEntries(states.map((s) => [s, 1])))
+      expect(r.text).toContain('[WARMING] monitor')
+      const one = await rest(h, k.key, 'get_monitor', { id: `mon_state_${states.indexOf('warming')}` })
+      expect(one.structured.state).toBe('warming')
+    } finally {
+      h.ruler.monitors.set(t.tenant, had)
+    }
+    // An agent learns what the states are from the description.
+    const said = toolByName('list_monitors')!.description
+    for (const s of states) expect(said, s).toMatch(new RegExp(`\\b${s}\\b`))
   })
 
   it('without a ruler binding they say so', async () => {

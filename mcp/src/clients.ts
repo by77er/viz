@@ -329,7 +329,8 @@ export interface MonitorView {
   id: string
   name: string
   group?: string
-  state: 'firing' | 'pending' | 'ok' | 'no_data' | 'error' | 'unknown'
+  /** `warming`: an anomaly or SLO monitor that does not have the history it needs yet, so it is not watching. */
+  state: 'firing' | 'pending' | 'ok' | 'no_data' | 'error' | 'unknown' | 'warming'
   firingSince: number | null
   activeAt?: number | null
   value: number | null
