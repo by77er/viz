@@ -9,6 +9,7 @@
  *   Ingest           viz-ingest's fetch (edge), reached by the gateway's INGEST service binding
  *   Query            viz-query's fetch, reached by QUERY
  *   Control          viz-control's fetch, reached by CONTROL
+ *   TenantStreams    viz-ingest's entrypoint that control asks to register a tenant's streams (STREAMS)
  *   Shard, Ledger, Flush, Leaf, Tenant   the Durable Objects and entrypoint the three use
  *
  * In production these are four Workers bound to each other; here one script binds itself
@@ -24,6 +25,7 @@ import control from '../../control/src/index'
 export { Shard } from '../../shard/src/shard'
 export { Ledger } from '../../ledger/src/ledger'
 export { Flush } from '../../flush/src/index'
+export { TenantStreams } from '../../edge/src/streams'
 export { Leaf } from '../../query/src/index'
 export { Tenant } from '../../control/src/tenant'
 

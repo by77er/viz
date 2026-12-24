@@ -8,7 +8,9 @@
 //   node scripts/mutants.mjs --check                             only check that every pattern applies
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
-// a git checkout. Copy `contracts/` and `shard/` (with a link to `shard/node_modules`) elsewhere.
+// a git checkout. Copy the repository without `.git` elsewhere (`shard/node_modules` may be a link): the
+// tests import from the directories named in NEEDS. Without one of them no test starts, and every mutant would
+// be reported as killed. For the same reason run the unmutated tests in the copy first.
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +21,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const check = process.argv[2] === '--check'
 if (!check && existsSync(`${ROOT}.git`)) {
   console.error(`mutants: ${ROOT} is a git checkout. Run this on a copy in a scratch directory (AGENTS.md, Evidence).`)
+  process.exit(2)
+}
+const NEEDS = ['contracts', 'edge/src', 'engine/wasm/js', 'engine/wasm/test', 'ledger/src', 'ledger/bench/prereg']
+const absent = NEEDS.filter((d) => !existsSync(ROOT + d))
+if (!check && absent.length) {
+  console.error(`mutants: this copy lacks ${absent.join(', ')}, which the tests import from: none would start, and every mutant would look killed.`)
   process.exit(2)
 }
 
@@ -69,7 +77,7 @@ const mutants = [
   ['group commit: an append is answered before its group commits', F, '      this.group.push({ req, bytes, now, bounds, joined: [], resolve, reject })', "      this.group.push({ req, bytes, now, bounds, joined: [], resolve: () => undefined, reject })\n      resolve({ status: 'ok', incarnation: 0, seq: 0, duplicate: false })", T.group],
   ['group commit: a retry waiting in the open group is stored again', F, '    const twin = this.group.find((p) => p.req.tenant === req.tenant && p.req.fingerprint === req.fingerprint)', '    const twin = undefined as Pending | undefined', T.group],
   ['group commit: one transaction per append', F, '      else this.commitSoon(false)', '      else this.commitSoon(true)', T.group],
-  ['group commit: the tenant cap ignores bytes waiting in the group', F, '(freed?.get(tenant) ?? 0) + waiting + this.grantedTo(tenant)', '(freed?.get(tenant) ?? 0) + this.grantedTo(tenant)', T.all],
+  ['group commit: the tenant cap ignores bytes waiting in the group', F, '    const held = (known?.bufferedBytes ?? 0) + waiting', '    const held = known?.bufferedBytes ?? 0', T.all],
   // ── review fixes ──
   ['R-6: the marker is believed present while it is deleted', F, '      this.setMarked(false)\n      await this.env.CONFIG.delete(key)', '      await this.env.CONFIG.delete(key)', T.trigger],
   ['R-10: a tail read of a stream the shard does not hold answers an empty ok', F, '      if (incarnation !== 0) {\n        if (!this.ledgerNs)', '      if (false) {\n        if (!this.ledgerNs)', T.shard],
@@ -95,8 +103,10 @@ const mutants = [
   //    and janitor/ as well: shard/README.md, "Mutation checks" (run over a copy of the tree). ──
   ['D61: acknowledge before logged (a committed registration is taken as logged)', F, '        logged = answer.logged === true', '        logged = true', T.registration],
   ['D61: acknowledge before logged (a new stream is accepted unregistered)', F, "    return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", '    return true', T.registration],
-  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal()', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal() }', T.registration],
-  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: ms + Math.floor(Math.random() * ms) }", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: ms + Math.floor(Math.random() * ms) }", T.registration],
+  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal(req.tenant)', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal(req.tenant) }', T.registration],
+  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: Math.max(", T.registration],
+  ['D111: a first refusal says to come back before a registration can be done', F, 'Math.max(ms, usual - gone)', 'ms', T.registration],
+  ['D111: every refusal says to wait for a whole registration', F, 'Math.max(ms, usual - gone)', 'usual', T.registration],
   ['D61: a read naming a lost stream does not start and register a fresh one', F, '        const fresh = this.createStream(tenant, 0, incarnation)', "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)", T.registration],
   ['D61: an answer without `logged` (an older ledger) is taken as logged', F, '        logged = answer.logged === true', '        logged = answer.logged !== false', T.registration],
   ['D61: no single-flight', F, '    if (r.inFlight) return r.inFlight\n', '', T.registration],
@@ -104,6 +114,12 @@ const mutants = [
   ['D61: S5 is not healed (m-7)', F, '    if (!s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1) return', '    return', T.registration],
   ['D61: the alarm does not retry registrations', F, '    const due = [...this.regs].filter(([, r]) => r.inFlight === null && r.at <= now)', '    const due = [...this.regs].filter(() => false)', T.registration],
   ["D61: a new stream's registration is not rebuilt from storage", F, '        if (!s.registered && s.nextSeq === 1 && !this.regs.has(tenant)) this.regs.set(tenant, this.newRegistration(s.incarnation, at))', '', T.registration],
+  // ── streams registered ahead of their senders (D111) ──
+  ['D111: an append looks into every stream that holds nothing', F, '    for (const [tenant, s] of this.streams) {\n      if (holdsNothing(s)) continue\n      const unsent', '    for (const [tenant, s] of this.streams) {\n      const unsent', T.registration],
+  ['D111: the look for pending segments goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', '      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', T.registration],
+  ["D111: the cron's question goes into every stream that holds nothing", F, '      if (holdsNothing(s)) continue\n      const r = sql.exec(`SELECT COUNT(*)', '      const r = sql.exec(`SELECT COUNT(*)', T.registration],
+  ['D111: the alarm goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      // 1. Seal streams', '      // 1. Seal streams', T.registration],
+  ['D111: a stream with one batch is taken for one that holds nothing', F, 'const holdsNothing = (s: Stream): boolean => s.nextSeq === 1', 'const holdsNothing = (s: Stream): boolean => s.nextSeq <= 2', T.registration],
   // ── time bounds of span and log batches (D72; review m-3 of design/reviews/signals-end-to-end.md) ──
   ['D72: hull lower edge off by one (a batch whose last start is exactly minTs is skipped)', TT, SKIP, SKIP.replace('t.max_ts < ?', 't.max_ts <= ?'), T.bounds],
   ['D72: hull upper edge off by one (a batch whose first start is exactly maxTs is skipped)', TT, SKIP, SKIP.replace('t.min_ts > ?', 't.min_ts >= ?'), T.bounds],
@@ -162,7 +178,7 @@ const mutants = [
   ['versions: an unreadable series window starts empty (limit loosened)', F, '        this.unreadableWindows.add(tenant)\n', '', T.compat],
   // reservations (D77, 2026-11-28): room held for a request's batches until they are appended
   ['reserve (D77): S1 grants not counted in the tenant\'s room', F, 'waiting + this.grantedTo(tenant)', 'waiting', T.reserve],
-  ['reserve (D77): S2 grants not counted in the shard budget', F, 'this.totalBytes - gone + this.groupBytes + this.grantedBytes', 'this.totalBytes - gone + this.groupBytes', T.reserve],
+  ['reserve (D77): S2 grants not counted in the shard budget', F, 'this.totalBytes + this.groupBytes + this.grantedBytes', 'this.totalBytes + this.groupBytes', T.reserve],
   ['reserve (D77): S3 a token admits another tenant', F, 'if (!g || g.tenant !== req.tenant || g.expires <= now) return false', 'if (!g || g.expires <= now) return false', T.reserve],
   ['reserve (D77): S4 a token admits another batch', F, 'if (bytes === undefined || req.payload.byteLength > bytes) return false', 'if (req.payload.byteLength > (bytes ?? Infinity)) return false', T.reserve],
   ['reserve (D77): S5 a token admits more bytes than granted', F, 'if (bytes === undefined || req.payload.byteLength > bytes) return false', 'if (bytes === undefined) return false', T.reserve],
@@ -179,10 +195,10 @@ const mutants = [
   ['reserve (D77 review): S16 a throw under a grant keeps the rest of it (M-2)', F, '    } catch (e) {\n      this.releaseGrant(req.tenant, token)\n      throw e', '    } catch (e) {\n      throw e', T.reserve],
   ['reserve (D77 review): S17 a grant expires from reserve, not from its last use (m-3)', F, '    else g.expires = now + this.cfg.reservationTtlMs\n', '', T.reserve],
   ['reserve (D77 review): S18 a tenant holding nothing is held to its share at reserve (m-1)', F, ' && !(whole && held === 0)) return', ') return', T.reserve],
-  ['reserve (D77 review): S19 the fair share checked against the whole request, not its first batch (m-1)', F, 'this.roomRefusal(req.tenant, known, bytes, first, true, req.hold === false)', 'this.roomRefusal(req.tenant, known, bytes, bytes, true, req.hold === false)', T.reserve],
+  ['reserve (D77 review): S19 the fair share checked against the whole request, not its first batch (m-1)', F, 'this.roomRefusal(req.tenant, known, bytes, first, true)', 'this.roomRefusal(req.tenant, known, bytes, bytes, true)', T.reserve],
   ['reserve (D77 review): S20 a tenant holding only a grant is not a sharer (m-2)', F, '    for (const g of this.grants.values()) holding.add(g.tenant)\n', '', T.reserve],
   ['reserve (D77 review): S21 a probe of an unknown tenant creates its stream (n-1)', F, "(known !== undefined || req.hold !== false)", 'true', T.reserve],
-  ['reserve (D77): S12 a granted append skips room checks without a grant (room never checked)', F, "      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if ('refusal' in plan) return plan.refusal\n      through = plan.through\n", '', T.reserve],
+  ['reserve (D77): S12 a granted append skips room checks without a grant (room never checked)', F, '    if (!granted) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', '    if (false) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', T.reserve],
   // ── the ingest byte rate (D85; shard/README.md "Ingest byte rate of spans and logs"), on the test clock (2026-12-09).
   //    The README's mutants of D85 and its reviews, written down here; H7 and S9 are B2/B7 and B5. ──
   ['D85 B1: the row does not record its rate (column always NULL)', F, 'p.bounds?.maxTs ?? null, req.bytesPerSecond ?? null,', 'p.bounds?.maxTs ?? null, null,', T.rate],
@@ -222,9 +238,8 @@ const mutants = [
   ['clock: reserve reads the wall clock, not the shard\'s clock', F, "bytesPerSecond must be a positive safe integer')\n    const now = this.clock()", "bytesPerSecond must be a positive safe integer')\n    const now = Date.now()", T.reserve],
   ['clock: stats sweeps grants by the wall clock', F, '    this.sweepGrants(this.clock())', '    this.sweepGrants(Date.now())', T.reserve],
 ]
-if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}shard`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const only = process.argv[2]
+const only = check ? undefined : process.argv[2]
 let survived = 0
 let missing = 0
 for (const [name, file, from, to, tests] of mutants) {
@@ -236,7 +251,8 @@ for (const [name, file, from, to, tests] of mutants) {
     missing++
     continue
   }
-  writeFileSync(path, original.replace(from, () => to))
+  if (check) continue
+  writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
   // A module cache of this run's own: a shared one may serve the previous mutant's code.
@@ -253,6 +269,10 @@ for (const [name, file, from, to, tests] of mutants) {
   }
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+}
+if (check) {
+  console.log(missing === 0 ? `all ${mutants.length} patterns apply` : `${missing} pattern(s) do not apply`)
+  process.exit(missing === 0 ? 0 : 1)
 }
 console.log(survived + missing === 0 ? 'all mutants killed' : `${survived} survived, ${missing} not applied`)
 process.exit(survived + missing === 0 ? 0 : 1)

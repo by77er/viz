@@ -9,43 +9,32 @@ changes no component: everything it needs from one is under "Needed changes".
 | `workers.json` | Which Workers exist, in dependency order (callees first), which are deployed, and why the others are not. Deployment-wide settings: domain, observability sampling, Durable Object code-update mode, resource names, shared vars |
 | `configure.mjs` | Generates each Worker's production (or staged) wrangler config into `generated/` from the component's own `wrangler.jsonc`; D70's gate on viz-control's rate limits, `OAUTH_PUBLIC`, and no `placement` on viz-control and viz-mcp ("Rate limits in front of OAuth") |
 | `resources.mjs` | Creates the R2 bucket, KV namespace and queues (idempotent), and gives viz-control's Rate Limiting bindings namespace ids of their own (reads the account's bindings; creates nothing); `destroy --stage` deletes a stage and frees its ids |
-| `release.mjs` | Upload every Worker, then promote callees first; the migration gate; release records (with schema and format versions, rollback floors, and whether the release is forward-only); rollback of a record (or `--only` some of its Workers, the others judged as they serve), refused across a forward-only release, under a format version a restored Worker does not read, below a rollback floor, or across the OAuth key's creation or rotation; `plan`; `passed` (after a smoke test: this release is what a later deploy goes back to) |
-| `lib/good.mjs` | The last good release (D120): the record in the deployment's own R2 bucket of the versions that last passed a smoke test or were put back by a rollback, and what a deploy that fails goes back to ("What a deploy goes back to") |
+| `release.mjs` | Upload every Worker, then promote callees first; the migration gate; release records (with schema and format versions, rollback floors, and whether the release is forward-only); rollback of a record (or `--only` some of its Workers, the others judged as they serve), refused across a forward-only release, under a format version a restored Worker does not read, below a rollback floor, or across the OAuth key's creation or rotation; `plan` |
 | `lib/formats.mjs` | Reads each Worker's format versions (written and read) from its components' `FORMATS` maps and read lists, for the manifest, the `VIZ_FORMATS` var of each version, and the rollback check (D69) |
 | `lib/floors.mjs` | Rollback floors a switch raises (`INGEST_SIGNALS`; `OAUTH_PUBLIC`): which Workers, how each is judged (schema version or a `VIZ_FLOORS` stamp), and the deploy and rollback refusals, or a forward-only mark where a rule says so (D64, D69) |
 | `lib/secrets.mjs` | Worker secrets the deploy generates (viz-control's `OAUTH_CLIENT_KEY`): put on the release's upload only where missing, value on wrangler's stdin, replaced only when asked, never on another run's upload, never on a viz-control without its rate limits (D70); rollbacks across its creation or rotation refused ("Worker secrets the deploy generates") |
 | `lib/domains.mjs` | The custom domains a release gives the gateway, checked against the account's before anything is uploaded: never detach one it holds, never take another Worker's, exactly the manifest's (D75, "Hostnames") |
 | `lib/schemas.mjs` | Reads every Durable Object class's `SchemaSpec` from the component sources (esbuild, no Worker run) for the manifest, the `VIZ_SCHEMAS` var of each version, and the rollback check |
 | `app.mjs`, `lib/app.mjs` | The web app (D74, "The web app"): reads `app/serve.json` (the specification of how the build is served; anything in it this code does not know, or that lies in the API's part of the path space, is refused). `app.mjs handover` builds the app in an export of its sources outside the checkout, where no credential is, and writes the build with a description (`dist/`, `build.json`); `app.mjs build --from` takes that as data, verifies it against the checkout, stages what wrangler uploads (the build's files and a generated `_headers`, never `index.html`), writes the stamp `generated/<target>/app.json`, keeps the earlier builds' files a page already open may ask for, and says why a build may not be released ("Who can read the Cloudflare token") |
-| `deploy.sh` | The whole deploy: WASM, `npm ci` (no install scripts, no credentials in their environment), the web app's build taken over or made without credentials, resources, configure, release, smoke test, the record of a release that passed, automatic rollback. `--install-only`: the installs alone, for a step without secrets |
-| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75; `/mcp` and its metadata on each host name that host's resource and the one issuer, D102); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
+| `deploy.sh` | The whole deploy: WASM, `npm ci` (no install scripts, no credentials in their environment), the web app's build taken over or made without credentials, resources, configure, release, smoke test, automatic rollback. `--install-only`: the installs alone, for a step without secrets |
+| `smoke.mjs` | `/healthz` until the release just promoted answers; in production the hosts (viz the issuer; vis serves a data path and 308s OAuth and the web app's documents, D75); then the web app as `app/serve.json` says it is served (where the release serves one; every file of the version compared byte for byte with what was staged), and a real Remote Write and a query that must return it within 60 s; each check runs whatever the others found. Then the public docs (D98): `/docs`, its Markdown, `/llms.txt`, `/openapi.json` and the unauthenticated MCP challenge (`--no-docs` after a rollback). Writes `generated/<target>/smoke.json` |
 | `gateway/src/api-roots.json` | The API's part of the path space (`/api/`, `/v1/`, `/loki/`, `/oauth/`, `/.well-known/`, `/mcp`, `/healthz`): the gateway routes nothing outside it and serves no document inside it, and `lib/app.mjs` reads the same file to refuse a `serve.json` that puts a file there |
 | `records/app-stage-evidence.json`, `scripts/app-stage-evidence.mjs` | The record that a stage went before the first production release with the web app, and the script that writes a stage's entry from what its deploy left in `generated/` ("A stage before production"). The file does not exist until a stage has been deployed |
 | `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
 | `load.mjs` | Steady write and read load with a cutover report (used by the trial) |
 | `gateway/` | `viz-gateway`, the Worker on `viz.bitcru.sh` and `vis.bitcru.sh` (D75), and its tests |
-| `gateway/src/health.ts` | The public `GET /healthz`: every Worker behind the gateway asked for its health (`contracts/health.ts`), what it found kept for a few seconds per isolate ("Health") |
 | `gateway/src/site.ts`, `gateway/test/site.test.ts` | The public docs and discovery files (D98): `docs/site.json` served by path with its headers, the Markdown answer to `Accept: text/markdown`, the origin of a stage; held to `contracts/site.json` (see "The public docs") |
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
 | `trial/` | Trial 2: `sink/index.ts`, a webhook receiver Worker for a stage, and `trial2.mjs`, which drives a stage end to end (monitors, alerting, MCP) and reports. Trial 3: `probe/index.ts`, a stand-in for the ruler's `SINK` binding |
 | `ci/matrix.mjs` | Which components CI checks in this checkout |
-| `ci/browsers.mjs`, `ci/browsers/` | The suites that need a browser: the jobs, what each runs and reads, which a pull request's files start, and running one by hand; and the lockfile that pins Playwright for them ("In a browser", D109) |
-| `ci/passed.mjs` | The verdict of the check "CI passed": every job that had something to do ran and passed |
-| `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository |
-| `e2e.sh` | The end-to-end suites on a stage made for the run and deleted after it ("End to end, on a stage") |
 | `ci/app-build.mjs` | CI, in `app/` after the export build (`app.mjs handover --release ci-export`): the build read by `app/serve.json`'s rules as the deploy reads it |
 | `scripts/mutants-app.mjs` | Mutation check of the web app's path from sources to a release (`lib/app.mjs`, `app.mjs`, its use in `configure.mjs`, `release.mjs`, `smoke.mjs`, `deploy.sh`, the CI matrix, the deploy workflow's job boundary; run on a copy of the whole tracked tree; `--check` lists mutants that no longer apply and changes nothing). The Worker's part is in `gateway/scripts/mutants.mjs` |
 | `test/app.test.mjs`, `test/app-http.test.mjs`, `test/app-serve.test.mjs`, `gateway/test/app.test.ts`, `test/fixtures/app-build/` | The web app: the build pipeline, the handover and the release gate against the fake account; how a kept file is fetched and what the smoke test asks and compares, against a small server that misbehaves in one chosen way (the real `fetch`); the gateway with the staged build in local workerd (`wrangler dev --local`), requests sent raw; the Worker's part under vitest. All read `app/serve.json` itself. The fixture is a seven-file build laid out as the app's |
-| `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs`, of phase 2's retry of a version or a Worker Cloudflare does not find yet, and of what a deploy goes back to (`lib/good.mjs`, `deploy.sh`) (run on a copy; a mutant may name the test files that hold it) |
-| `scripts/mutants-ci.mjs` | Mutation check of the browser jobs' choice and running, "CI passed", `e2e.sh`, and the rules the workflow files keep (run on a copy) |
-| `scripts/mutants-bootstrap.mjs` | Mutation check of `bootstrap.mjs`, `lib/owner.mjs` and `lib/keyfile.mjs`: the hand-over of the keys, the wait, a run stopped by a signal (run on a copy) |
-| `lib/checks.mjs`, `lib/smoke-key.mjs`, `test/checks.test.mjs`, `test/fake-viz.mjs`, `scripts/mutants-smoke.mjs` | What the smoke test asks with a key, the key it makes for that ("What the smoke test checks"), their tests against a small viz that is broken in one way after another, and the mutation check |
+| `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs` and of phase 2's retry of a version Cloudflare does not find yet (run on a copy; a mutant may name the test files that hold it) |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
 | `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
 | `test/oauth-gate.test.mjs`, `test/resources.test.mjs` | D70's gate on the key and the oauth-public floor, end to end; the rate-limit id allocation |
-| `test/good.test.mjs` | What a deploy goes back to: after a deploy that was stopped at each point, with and without a record of the last good release, through the real `release.mjs` over the fake account, and `deploy.sh` run whole; a first deployment that Cloudflare answers 10007 |
-| `test/health.test.mjs` | What each Worker looks for when asked for its health, held to the bindings its config names; the health contract's functions |
 | `records/<sha>.formats.json`, `scripts/record-formats.mjs` | The format versions a release from before format records writes and reads, made from its own sources (`git archive`) by this tree's `lib/formats.mjs`; release.mjs uses one wherever a record or version of that release declares none. Today: fb77292 (review of D69, round 2, M2-1) |
 | `resources.json` | KV namespace ids by title (not secret; rewritten by `resources.mjs`) |
 | `generated/` | Build output: configs, manifests, release records. Git-ignored |
@@ -55,8 +44,7 @@ changes no component: everything it needs from one is under "Needed changes".
 ```
 push to main
   └─ .github/workflows/deploy.yml   (concurrency group deploy-production; one run at a time)
-       ├─ checks: ci.yml, the jobs a pull request runs but for the browser suites, which ran for the
-       │    pull request (D109); builds both WASM engines once. No secret
+       ├─ checks: ci.yml, the same jobs a pull request runs; builds both WASM engines once. No secret
        ├─ app-build (no secret, no environment): app.mjs handover = the web app built in an export
        │    of this commit's sources outside the checkout (npm ci and `npm run build` there), read by
        │    app/serve.json's rules, uploaded as artifact app-build-<sha>: dist/ and build.json
@@ -91,14 +79,11 @@ push to main
                                                      OAUTH_CLIENT_KEY put on its upload if missing
                                             phase 2: promote viz-publisher, viz-ingest, viz-control,
                                                      viz-query, viz-ruler, viz-mcp, viz-gateway
-                 smoke.mjs                  /healthz until the new release answers in every Worker; the
-                                            web app as app/serve.json says it is served, every file
-                                            byte for byte; with a key it makes for itself, whether
-                                            data is kept, stored and answered ("What the smoke test
-                                            checks"). All of them run, whatever one finds
-                 on smoke failure           back to the last good release and fail; where nothing may be
-                                            put back (a migration, a forward-only release): fail, and
-                                            say so
+                 smoke.mjs                  /healthz until the new release answers; the web app as
+                                            app/serve.json says it is served, every file byte for
+                                            byte; Remote Write + query with SMOKE_KEY (both run)
+                 on smoke failure           no migration in the release → roll back to the previous
+                                            release and fail; migration → fail loudly, no rollback
             5. upload the release record, and the web app's stamp (app.json: every file of the
                build with its SHA-256), as artifact release-<sha> (90 days) and print the record
                in the job summary
@@ -127,8 +112,9 @@ app although no stage is recorded to have gone before it, "A stage before produc
  4 consumers,    LEDGER from  dashboards,       QUERY, SINK and    each call with the caller's
  hourly cron,    viz-ingest   settings);        INGEST service     own key; OAUTH: control's
  RecordedSamples              OAuthIntrospection bindings; TENANT  OAuthIntrospection
- entrypoint                   entrypoint        (control's         entrypoint (no DO binding)
-                                                Tenant) by script_name;
+ and                          entrypoint;       (control's         entrypoint (no DO binding)
+ TenantStreams                STREAMS: ingest's Tenant) by script_name;
+ entrypoints                  TenantStreams (D111)
      │ PUBLISHER (DO, by script_name): nudged by    cron */15
      │ maintenance runs, asked before deletion
  viz-publisher: Publisher DO, one per cell (Iceberg metadata in viz-lake); no route, no cron
@@ -151,7 +137,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/mcp` (exactly), `/api/v1/agent`, `/api/v1/agent/*` | viz-mcp | MCP over Streamable HTTP, and the same tools as JSON. `/mcp/` and `/mcp/x` are 404 at the gateway |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` (exactly) | viz-mcp | OAuth protected resource metadata of `/mcp` (RFC 9728, D44) |
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
-| `GET /healthz` | the gateway | asks every Worker behind it through its service binding; 200 `healthy`, or 503 when one does not answer or lacks a binding it cannot work without; names each such Worker, and one that serves another release ("Health") |
+| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. The ruler's and mcp's say 503 when a binding they need is missing |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
 | `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
@@ -162,56 +148,6 @@ The gateway is transparent: the incoming `Request` is handed to the backend as i
 with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
-
-### Health
-
-`GET /healthz` needs no key. The gateway asks viz-ingest, viz-query, viz-control, viz-ruler, viz-mcp and viz-publisher
-for `/healthz` through its service bindings (none of theirs is public) and answers in JSON (`contracts/health.ts`):
-
-| Field | What it says |
-|---|---|
-| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without. A reader takes any other word by the HTTP status |
-| `release` | The release of the gateway that answered |
-| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
-| `notes` | One sentence for each Worker that does not answer, lacks a binding or serves another release than the gateway. Another release alone is no fault: it is so during every deploy, and after a rollback of some Workers |
-| `checkedMsAgo` | How old the answer is: an isolate keeps what it found for 5 s and asks once however many callers wait, so that a stranger who asks in a loop does not make seven requests of each |
-
-It names Workers by role, bindings by the names the source has, and a release by its commit; no bucket, queue, namespace, address or
-setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
-is not passed on. **It says that the Workers answer and have what they need, not that data flows**: a queue that delivers
-nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke test is for.
-
-## What the smoke test checks
-
-`smoke.mjs` runs after every deploy and after every rollback, over the public address, and by hand at any time: `node
-deploy/smoke.mjs`, with `--stage <name>` for a stage. First it waits until `/healthz` answers 200 and the gateway and every
-Worker behind it serve the release just promoted. Then everything below runs side by side, each for a minute or a minute and a
-half at most, and every result is reported; one failure fails the deploy.
-
-| Check | What must be so |
-|---|---|
-| `metrics` | nine samples sent by Remote Write come back from PromQL, those and no others |
-| `logs` | three records sent by OTLP come back from LogQL, line for line |
-| `traces` | a trace of three spans sent by OTLP comes back whole by its id, and TraceQL finds it and only it |
-| `storage` | 4,500 log lines (4.5 MB, about a tenth of that on the wire) are flushed to R2, listed by the ledger and read back from the file, all of them (`X-Viz-Files-Read`). An ingest shard answers reads of what it holds itself, so without this a viz that never stores anything passes |
-| `control` | `whoami` knows the key, its tenant and its scopes |
-| `agents` | the tool `query` of `/mcp` computes what it is asked |
-| `rules` | a recording rule made for this run is evaluated within a minute and a half, and its result comes back as a sample; the answer names the age of the tenant's last evaluation. The rule is deleted again |
-| the web app, the hosts, the docs | they are served as "The web app (D74)", "Hostnames (D75)" and "The public docs (D98)" say; these three need no key |
-
-**The key.** The smoke test makes one for the tenant `smoke`, which belongs to the deploy, with the deploy's own Cloudflare
-credentials (`lib/smoke-key.mjs`, `contracts/deploy-key.mjs`, D120). Its secret stays in the memory of the process; Cloudflare's
-KV holds the hash, for 15 minutes at the longest, and the record is deleted when the checks are done. There is nothing to set up,
-nothing to keep, and nothing to clean up after a run that was killed. `SMOKE_KEY`, where it is set, is used instead (scopes
-`write`, `read` and `monitors:read`): the checks then run in that key's tenant, and `rules` asks for the last evaluation of that
-tenant's own rules, since a key somebody else keeps has no business writing any. Where there is neither, the smoke test passes
-on the rest and says so where it is seen: as a warning in its log, in the deploy's summary, on GitHub as an annotation of the
-run, and in `smoke.json`.
-
-**After a rollback** (`--after-rollback`, which `deploy.sh` and the workflow use) it expects the releases that `rollback.json`
-says were put back, and leaves out what compares with this checkout's manifest or asks for what an older release may not have:
-the hosts, the web app and the docs, and where control is from before D120 the checks that ask it. The data path is checked
-after every rollback.
 
 ## Hostnames (D75)
 
@@ -237,10 +173,9 @@ viz-control as well as the gateway, `configure.mjs` filling it in every Worker t
 the authorization server at viz issues tokens for it, and those tokens are good on vis only
 (`mcp/test/clients.test.ts`, both official SDKs). Between D75 and D102 such clients had to reconnect at
 `https://viz.bitcru.sh/mcp`, since discovery that started at vis ended at metadata naming viz, which
-RFC 9728 §3.3 tells a client to reject. A grant approved for `https://vis.bitcru.sh/mcp` since D102
-is good on vis and only there: its refresh token refreshes, and its access token
-is `inactive` (`audience`) at viz's `/mcp`. One approved before D75, when vis was the origin, stays
-refused (`ALIAS_GRANTS_NOT_BEFORE_MS`, `contracts/oauth.ts`). The rule D75 introduced still holds for any resource the
+RFC 9728 §3.3 tells a client to reject. A grant approved for `https://vis.bitcru.sh/mcp` (before D75,
+or since D102) is good again on vis and only there: its refresh token refreshes and its access token
+is `inactive` (`audience`) at viz's `/mcp`. The rule D75 introduced still holds for any resource the
 deployment no longer serves: `resource=` naming it is `invalid_target`, its access tokens are
 `inactive`, its refresh tokens and codes `invalid_grant` (`control/test/moved.test.ts`, with an
 origin that is no alias; `control/test/alias.test.ts`; `gateway/test/hosts.test.ts`). D75 and D102
@@ -280,15 +215,8 @@ ingest (`x-viz-route: ingest`, a 401), not redirected, with `Deprecation` and th
 `GET https://vis.bitcru.sh/.well-known/oauth-authorization-server` is a 308 to the same path on viz;
 and, where the release serves the web app, `GET https://vis.bitcru.sh<document>` for every document of
 `app/serve.json` and for a hashed asset no build has is a 308 to the same path on viz, not kept.
-Then what an MCP client does first, on viz and on vis (D102, D103): `POST /mcp` (`initialize`, no
-credential) is a 401 whose challenge names that host's own
-`/.well-known/oauth-protected-resource/mcp` and the scopes; that document is 200, names
-`https://<that host>/mcp` as the resource and `https://viz.bitcru.sh` as its only authorization
-server; `/.well-known/oauth-protected-resource` is the 404 that names it; and vis serves all three
-itself, with `Deprecation` and the successor `Link`. A redirect of any of them on vis is a failure: it
-is what ended a client's sign-in there between D75 and D102.
 A failed check fails the smoke test (the web app's and the data checks still run and are reported), which rolls the release back as any failed smoke test does. The
-smoke test after a rollback skips these checks (`--no-hosts`): the release restored may predate D75 or D102.
+smoke test after a rollback skips these checks (`--no-hosts`): the release restored may predate D75.
 
 ### The app on vis.bitcru.sh (D75 with D74)
 
@@ -400,7 +328,7 @@ production stayed on the previous release (`3baaeee`), as "When a deploy fails" 
 
 Since then, phase 2 deploys a version this run made (an upload, or the keyed version of a generated
 secret) through `deployFresh` in `release.mjs`, within one freshness budget (`freshBudget()`,
-`VIZ_FRESH_READ_MS`, 60 s in `deploy.sh` and 10 s where `release.mjs` runs alone, D106; the same helper
+`VIZ_FRESH_READ_MS`, 10 s by default and 60 s in the production deploy job, D106; the same helper
 the secret steps use): it reads the version
 until the API shows it, then runs `versions deploy`; on 100146 (and on no other error) it reads the
 deployment, takes the version already at 100% as done (the failed attempt took effect; nothing is
@@ -408,24 +336,9 @@ deployed again), and otherwise deploys again with backoff from 250 ms, doubling,
 until the budget is spent. A 100146 past the budget fails the release as before, and what was
 promoted is put back. A rollback (`versions deploy --name` of a recorded version) is not retried.
 **Not known**: how long such a version stays unreadable. One incident is all there is, and the read
-still failed 24.7 s after the upload; 60 s is chosen above it, and whether that is enough is not
-measured. If it recurs, raise `VIZ_FRESH_READ_MS` in the deploy job
-(`.github/workflows/deploy.yml`) further and record what the log shows.
-
-### Phase 2: a Worker not found yet
-
-A Worker that does not exist yet goes out with `wrangler deploy`, which makes it, uploads its version and then asks
-Cloudflare for the Worker to set its routes, crons and queues. **Measured on Cloudflare**: that last question can be
-answered "This Worker does not exist on your account" `[code: 10007]`, seconds after the Worker was made. It was in each
-of the three trials that deployed to an empty stage: once at the gateway (Trial 2), at four Workers one after another
-(2026-11-19, `spikes/s10-signals-trial/`), and at viz-control 54 s into a first deployment (2026-12-24).
-
-`deployNew` in `release.mjs` then runs the whole `wrangler deploy` again (the version is there, its routes, crons and queue
-consumers may not be), with backoff, within the same freshness budget as above, counted from the first such answer.
-`deploy.sh` sets that budget to 60 s wherever it runs. Only for a Worker that did not exist when the run began, and only on
-that code: for a Worker that was there before, the answer means it is gone. Past the budget the deploy stops and says to
-**run the same command again**: Workers that were made are then found, and the run goes on from them. The same is said when
-100146 outlasts the budget, since nothing is wrong with the release in either case.
+still failed 24.7 s after the upload, longer than the default budget, so the production deploy job
+sets 60 s (`.github/workflows/deploy.yml`, D106); whether that is enough is not measured. If it
+recurs, raise `VIZ_FRESH_READ_MS` in that job further and record what the log shows.
 
 ## Worker secrets the deploy generates
 
@@ -444,7 +357,7 @@ licence is MIT OR Apache-2.0):
 | `secret put` is refused (10214, 10215) while the newest version is not the deployed one, "to prevent accidental deployment when using Worker versions and secrets together"; on a Worker that does not exist it creates one whose code is `export default { fetch() {} }`, answering yes by itself in CI | wrangler source, `src/secret/index.ts` | Not used here. (`bootstrap.mjs` uses it on the gateway, which exists by then) |
 | "secrets are never deleted by deployments"; wrangler uploads with `keep_bindings: ["secret_text", "secret_key"]`, which the API calls "binding types to keep from previous_upload"; an `inherit` binding's version "Defaults to "latest"" | [Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/workers/); [API: upload a version](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/create/); wrangler source. **Measured on Cloudflare, 2026-11-19, S9**: an upload inherits the **newest** version's secrets, whatever made it, not the deployed version's | Once made, the key rides along on every later version and the deploy only checks it is there |
 | The API lists "the names of secrets bound to a Worker script" (from which version is not said); a version's `resources.bindings` list secrets by name and type | [API: list secrets](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/secrets/methods/list/); the version API. **Measured, S9**: the list names the **newest** version's secrets, not the serving one's | Presence is judged by name only, on versions: the one to be promoted, and, for the refusal below, the serving ones and every one newer. The secret list is not read (it adds nothing to that scan) |
-| A version read straight after it is created is sometimes not there yet | **Measured, S9**: 2 of 16 such reads failed, a 404 and a version without the secret just put, both on a Worker about a minute old; later reads saw it after 193–368 ms | The upload (or the version just deployed) and the keyed version are read again, backing off from 250 ms, for up to `VIZ_FRESH_READ_MS` (60 s in `deploy.sh`, D106) |
+| A version read straight after it is created is sometimes not there yet | **Measured, S9**: 2 of 16 such reads failed, a 404 and a version without the secret just put, both on a Worker about a minute old; later reads saw it after 193–368 ms | The upload (or the version just deployed) and the keyed version are read again, backing off from 250 ms, for up to 10 s (`VIZ_FRESH_READ_MS`; 60 s in the production deploy job, D106) |
 | The rollback documentation says nothing about secrets. wrangler's `rollback` handles an API error 10220 ("The following secrets have changed") by asking and retrying with `force`; `versions deploy`, which `release.mjs` rolls back with, has no `force` | [Rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/); wrangler source, `src/versions/rollback/index.ts`; `wrangler versions deploy --help`. **Measured, S9**: a rollback to a version **without** the key is allowed and serves without it until the next deploy; one to a version whose value **differs** (across a rotation) is refused with 10220 | Both refused by `release.mjs rollback` before any Worker moves ("Rollbacks across the key", below) |
 
 **The step.** `versions secret put` on the version this release just made, only when that version
@@ -466,7 +379,8 @@ does not carry the key:
 version newer than every serving one; a serving version that cannot be read stops the release) but
 the version to be promoted does not carry it, the release is **refused, exit 3, before anything is promoted**, naming where it was
 seen: a new value would invalidate every registered client, and since the credential tag (D44,
-review M-2) every code and token too. The upload is read again, within the freshness budget (60 s, D106), until the
+review M-2) every code and token too. The upload is read again, within the freshness budget (10 s;
+60 s in the production deploy job, D106), until the
 key it inherited shows, not only until the upload exists (review of D69, m-7: S9 saw a fresh
 version shown for a read without a secret it carried). A version newer than the serving one is what
 a rollback across the release that created the key leaves behind (review of D53, m-9): before, an
@@ -752,7 +666,7 @@ the token is therefore not `buildEnv`, but where it runs:
 | The workflow, job `app-build` | the app's and the design system's `npm ci` (with install scripts, as `npm ci` runs them by default; whether the app would build without them was not tried, and here it does not matter) and `npm run build` | **no secret**: the job names none, has no `environment` (the Cloudflare secrets are the `production` environment's, "One-time setup"), and its checkout leaves no token on disk (`persist-credentials: false`). The workflow's own token for that job is read-only on contents. It can produce any build: see "what is trusted" below |
 | The workflow, job `deploy`, the step `deploy.sh --install-only` | `npm ci --ignore-scripts` in `deploy/` and the deployed components: no package's script runs; files are unpacked | no secret in the step's environment, and none in the job's (`env` is set per step). But the unpacked files stay: **a locked dependency could carry a file that a later, token-holding step loads** (`wrangler` and what it imports run with the token, by design; so do esbuild and workerd, which wrangler starts) |
 | The workflow, job `deploy`, the steps `Migration acknowledgements` and `deploy/deploy.sh` | viz's own scripts and `wrangler` | the token and the account id; `SMOKE_KEY` in the second. These steps run no `npm` and no code of `app/` or `design-system/`: the build arrives as an artifact, outside the checkout, and is read, hashed and copied |
-| The workflow, job `rollback` | `npm ci --ignore-scripts` in `deploy/` (no secret); then `release.mjs rollback` and `smoke.mjs` (the token, with which the second makes itself a key; no package's code runs in it) | as for `deploy` |
+| The workflow, job `rollback` | `npm ci --ignore-scripts` in `deploy/` (no secret); then `release.mjs rollback` (the token) and `smoke.mjs` (`SMOKE_KEY` only) | as for `deploy` |
 | `deploy.sh` on a person's machine (a stage, or production by hand) | the installs and `app.mjs handover`, each started with every credential removed from its environment by name (`CLOUDFLARE_*`, `CF_API*`, `WRANGLER_*`, `SMOKE_KEY`, and any name with TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY) | **weaker**: the same user, the same machine, and `deploy.sh` and the shell above it hold the token in their environment. The scrub keeps a credential out of the build's own environment and logs; it does not stop code that goes looking. That is the trust a local deploy places in the locked dependencies; production should come from the workflow |
 
 What is trusted, plainly:
@@ -1078,7 +992,9 @@ every object of that class, for any tenant. `configure.mjs` deploys one only whe
 why (review of D44, M-1). Today: viz-ingest → viz-publisher's `Publisher`, viz-query →
 viz-ingest's `Shard` and `Ledger`, viz-ruler and viz-gateway → viz-control's `Tenant`. viz-mcp has
 none: it binds viz-control's `OAuthIntrospection` entrypoint (`OAUTH`, with `props: { caller:
-"viz-mcp" }`), which answers one question. A Worker that needs one answer from another binds a
+"viz-mcp" }`), which answers one question. viz-control has none either: to have a tenant's streams
+registered it binds viz-ingest's `TenantStreams` entrypoint (`STREAMS`, `props: { caller:
+"viz-control" }`; D111), not the shards' class. A Worker that needs one answer from another binds a
 named entrypoint that gives that answer; the existing entrypoint check makes sure the callee
 exports it before the caller is deployed.
 
@@ -1129,7 +1045,9 @@ these five (Trial 2 measured the four before viz-publisher was deployed).
   "floors": [{ "name": "signal-data", "writer": "viz-ingest", "var": "INGEST_SIGNALS", "value": null, "on": false,
     "workers": [{ "worker": "viz-publisher", "atFloor": true, "servingAtFloor": true }, "…"] },
     { "name": "oauth-public", "writer": "viz-control", "var": "OAUTH_PUBLIC", "value": "1", "on": true,
-    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] }],
+    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] },
+    { "name": "registration-before-writes", "writer": "viz-ingest", "var": "SHARD_REGISTRATION", "value": "logged", "on": true,
+    "workers": [{ "worker": "viz-ingest", "atFloor": true, "servingAtFloor": true }] }],
   "via": { "viz-ingest": "deploy", "viz-control": "versions", "...": "..." },
   "secrets": [{ "worker": "viz-control", "name": "OAUTH_CLIENT_KEY", "action": "kept", "versionId": "…" }],
   "run": "<the VIZ_DEPLOY_RUN of every version this run uploaded>",
@@ -1336,12 +1254,24 @@ as for `signal-data`: once a kept viz-control version had the switch, a release 
 leaves viz-control below its floor is refused (exit 3), and so is a release while `OAUTH_PUBLIC` is a
 secret on viz-control. **Never rename the rule.**
 
-`previous.json` is the same shape, written before phase 1: what an automatic rollback restores ("What a deploy goes
-back to"). Its `from` says where it was read (`serving`: what serves now; `last-good`: the record in R2), `good` when that
-release passed its smoke test (null: nothing says it did), `rollback` whether it can be put back and why not, `absent` the
-Workers this release brings, which a rollback leaves. `release.json` repeats it in short as `rollback`
-(`{possible, why, to, from, passed}`), for `deploy.sh`. A deploy that stops writes `failed.json`: where, whether running the
-same command again is the remedy, and what serves now, in a sentence. Every version is also tagged with the release SHA on
+**The third rule, `registration-before-writes`** (D111, 2026-12-24). With `SHARD_REGISTRATION` set, a
+shard refuses the first writes of a stream its tenant's ledger has not logged, and edge must answer the
+sender 503 with `Retry-After`. Edge and the shards are one Worker, so one release always fits itself;
+during a promotion or a rollback they are not one version (Durable Objects take new code up to 30 s
+late), and an older edge then asks shards that still refuse. viz-ingest is both the writer and the one
+floor Worker:
+
+| Worker | Floor | Judged by | What an older one does |
+|---|---|---|---|
+| viz-ingest | D61 | `shard.Shard` schema ≥ 3 (VIZ_SCHEMAS). The first commit of `main` whose edge answers 503 is `375e9ba` (2026-11-28), which brought the shard's migration 3; every `main` commit before it has schema 1, and none had 2 | answers the refusal 429, which Prometheus does not retry by default: it drops those samples |
+
+Judged as `signal-data` is: refused, not forward-only, when the viz-ingest being replaced serves below
+the floor. Any non-empty value counts as on, `lazy` included: the check does not read what the value
+means, and the floor has served since November, so neither value holds a release back. **Never rename
+the rule.**
+
+`previous.json` is the same shape, captured from Cloudflare just before phase 1: what an
+automatic rollback restores. Every version is also tagged with the release SHA on
 Cloudflare (`workers/tag`), which is how a later deploy finds the release serving now.
 
 ## Rollback
@@ -1378,34 +1308,9 @@ this tool checks too (above), and to wire formats, which it checks since D69 (ab
 
 **Automatically**: when the smoke test fails after a deploy that applied no migration and is
 not forward-only, `deploy.sh` restores `previous.json` (through `release.mjs rollback`, so every
-refusal above applies), runs the smoke test on what it restored, and fails the job naming the release that serves. When the
-release applied a migration, or is forward-only for a schema or a format, or no whole earlier release is known, it does not
-roll back; it fails with an error naming the reason and the instruction to fix forward. The plan says which of the two it
-will be **before anything is uploaded**.
-
-### What a deploy goes back to
-
-What serves when a deploy starts is not always a release: one that was stopped while it promoted leaves some Workers on the
-new release and the rest on the old one, and one that was stopped after its last promotion leaves a release nobody checked
-(D120). So a deploy that passes its smoke test leaves a record of its versions, `deploy/last-good.json` in the deployment's
-own R2 bucket (`viz-lake`; `viz-<stage>-lake`), read and written through Cloudflare's API with the token every deploy has.
-A rollback records what it put back in the same place. The workflow, a laptop and a stage all read it there.
-
-| What serves when the deploy starts | What it goes back to if it fails |
-|---|---|
-| The release in the record | That release: what serves now |
-| Workers of different releases, or a Worker with two versions | The release in the record: every Worker, not only those this run promoted. Without a record: nothing, and the plan says so |
-| One whole release that the record does not name | The release in the record; if that cannot be put back, what serves now. Without a record: what serves now, "not known to have passed" |
-| Nothing (a first deployment) | Nothing |
-
-Before the deploy starts, the versions it would go back to are looked up and judged by the same rules as any rollback
-(migrations, schemas, formats, floors, generated secrets), over what has run since. What is refused is said in the plan,
-with "NO AUTOMATIC ROLLBACK" and the reason, and as a warning in the workflow's run. `release.mjs status` shows what
-serves, by Worker, and the release in the record.
-
-A record that cannot be read or written never fails a deploy: it goes on as it would without one, and says so. `--skip-smoke`
-records nothing. **In the first deploy after this was added there is no record yet**, so a deploy stopped before it is still
-taken for the previous release where every Worker carries one release, and for nothing where they do not.
+refusal above applies), checks health again, and fails the job. When the release applied a
+migration, or is forward-only for a schema or a format, it does not roll back; it fails with an
+error naming the migrations, classes or formats and the instruction to fix forward.
 
 **Older code, without a record** (the record's artifact expired after 90 days, or its versions
 aged out of the 100 Cloudflare keeps): restore the code in a **new commit on main** (`git revert`,
@@ -1446,14 +1351,13 @@ is refused for it, and the log says which ("The web app", "Rolling viz-gateway b
 | Refused (exit 3): the key would be created or rotated on a viz-control without its rate limits, or the manifest was configured `--ids-optional` | the previous release, untouched | configure again without `--ids-optional`, after `resources.mjs ensure`; a stage that is to run without the rate limits: `--oauth-without-rate-limits` |
 | Stopped (exit 1) before anything changed: a serving viz-control version could not be read, so whether its key is set is unknown | the previous release, untouched | deploy again (S9 saw such reads fail for a moment) |
 | Phase 1 (upload) | the previous release, untouched (uploaded versions serve nothing) | fix the build |
-| Phase 1, generated secret: refused (exit 3: set now but missing from the upload after the re-read within the freshness budget (60 s), the newest version is not this run's upload, or the key went on another run's upload) or the put failed (exit 1, also when the new version did not show within that budget) | the previous release, untouched | read the reason; another run: let it finish, then deploy again. "Set but missing" is not lifted by a rollback or a new deploy: only by rotating, which invalidates every registered client ("Known risks"); never rotate to make it pass unless that is accepted ("Worker secrets the deploy generates") |
+| Phase 1, generated secret: refused (exit 3: set now but missing from the upload after the re-read within the freshness budget (10 s; 60 s in the production deploy job), the newest version is not this run's upload, or the key went on another run's upload) or the put failed (exit 1, also when the new version did not show within that budget) | the previous release, untouched | read the reason; another run: let it finish, then deploy again. "Set but missing" is not lifted by a rollback or a new deploy: only by rotating, which invalidates every registered client ("Known risks"); never rotate to make it pass unless that is accepted ("Worker secrets the deploy generates") |
 | Phase 2, a new (or migrating) viz-control's key could not be put, or one of the three key refusals above on it (exit 1, not 3: logged "REFUSED in phase 2, after promotion began") | the Workers before it promoted; viz-control serving its `wrangler deploy` version without the key (`/oauth/register` 503); nothing after it promoted; with a migration applied, nothing rolled back | deploy again: the next release puts the key on its upload, or inherits it from the newest version |
-| Phase 2, before any migration was applied | Workers promoted so far are put back automatically, except one the release is forward-only for (then nothing is put back) and a viz-control whose key the release created or rotated (it stays). Where what served before was not a release that passed, every Worker is put back to the last one that did | read the wrangler error in the log |
-| Phase 2, Cloudflare still answered 100146 ("version could not be found") for a version this run made, or 10007 ("This Worker does not exist on your account") for a Worker it made, after the freshness budget ("Phase 2: a version not found yet", "a Worker not found yet") | as for phase 2 before or after a migration (on a first deployment: the Workers made so far) | run the same command again; the last line of the log says so. If it recurs, raise `VIZ_FRESH_READ_MS` above 60 s |
+| Phase 2, before any migration was applied | Workers promoted so far are put back automatically, except one the release is forward-only for (then nothing is put back) and a viz-control whose key the release created or rotated (it stays) | read the wrangler error in the log |
+| Phase 2, Cloudflare still answered 100146 ("version could not be found") for a version this run made, after the freshness budget ("Phase 2: a version not found yet") | as for phase 2 before a migration: what was promoted is put back | deploy again; if it recurs, raise `VIZ_FRESH_READ_MS` in the deploy job above its 60 s |
 | Phase 2, after a migration was applied | a mix; nothing is rolled back | fix forward |
-| The run was killed (a cancelled job, a closed laptop) in phase 2 or during the smoke test | whatever had been promoted: often a mix of two releases, or a release nobody checked | run the deploy again, of the same commit or a repaired one. It sees that the Workers do not carry one release and, should it fail, puts the last good release back whole ("What a deploy goes back to"). To go back at once: the workflow with `rollback_to`, or `release.mjs rollback --record` with that release's record |
-| Smoke test, no migration | the last good release, restored automatically | the job fails; read the smoke output |
-| Smoke test, with migration, or forward-only, or with no whole earlier release known | the new release | fix forward |
+| Smoke test, no migration | the previous release, restored automatically | the job fails; read the smoke output |
+| Smoke test, with migration | the new release | fix forward |
 
 ## Concurrency
 
@@ -1495,7 +1399,7 @@ that happens, dispatch it again.
    creates `viz-lake`, `viz-config` and the four queues, deploys the seven Workers and attaches
    the custom domains of `workers.json` (`viz.bitcru.sh`, and `vis.bitcru.sh` while D75's transition lasts). It also generates viz-control's `OAUTH_CLIENT_KEY` right after viz-control's
    first `wrangler deploy` ("Worker secrets the deploy generates"); nothing to set by hand.
-   The smoke test needs no key from you ("What the smoke test checks").
+   Without `SMOKE_KEY` the smoke test checks health only.
 3. **First tenant**, from a machine with the two Cloudflare variables set and `npm ci` done
    in `deploy/`:
    ```
@@ -1515,8 +1419,9 @@ that happens, dispatch it again.
    keys are made in Settings or with `POST /api/v1/control/keys`. If the run is interrupted, do
    not rerun it blind: a rerun answers 409 for a tenant that has keys; the keys are in the key
    file or the terminal of the interrupted run ("Known risks").
-4. **`SMOKE_KEY` is not needed.** To have the deploys check a tenant of yours instead of their own, store a key of it (scopes
-   `write`, `read` and `monitors:read`) as the secret `SMOKE_KEY` of the environment `production`.
+4. **Optional `SMOKE_KEY`**: store that key as the repository secret `SMOKE_KEY` and delete
+   the file. From then on every deploy writes and reads real samples (under
+   `viz_smoke_samples{run=<uuid>}` of that tenant).
 
 ### Bootstrap, and why it holds no long-lived secret
 
@@ -1530,48 +1435,10 @@ query string is refused (400), as control refuses a tenant in a request. If that
 storage belongs to a newer release (a rollback across a forward-only control release,
 `contracts/COMPATIBILITY.md` §2.4), `provision` refuses with `schema_too_new` and the route
 answers a retryable 503 with `Retry-After: 30`, having created nothing. The script then
-deletes the secret, whatever happened before, and checks that it is gone from the Worker's
-settings; where the gateway runs without it, the path is the ordinary 404. The token never appears
-on a command line or in a log, and only its hash is stored. A version created while the secret
-existed would carry it, but the gateway refuses the token 10 minutes after it was made regardless.
-
-**Neither setting the secret nor deleting it takes effect at once.** Each makes a new version of the
-gateway, and a location goes on running the version it has until it takes up the new one. The longest
-such lag measured is about 34 s, so count on a minute.
-
-- *After the deletion*, a location that has not caught up still compares a token with the deleted
-  secret's hash. So the deletion is not what makes the token good for one key: `provision` is, which
-  refuses a tenant that has one (409). The token itself is only ever in the memory of the run that
-  made it.
-- *After the setting*, a run can be answered 404 (no secret there yet) or, when another run ended just
-  before it, 401 (that location still compares with the earlier run's hash). Neither creates anything:
-  the token is compared before the tenant is looked at. Both are asked again, every 3 s for up to 90 s,
-  and the log says once why it waits, so tenants can be made one after another.
-
-A real mismatch is not hidden by that. Only the gateway's own 401 is asked again (`x-viz-route:
-bootstrap`; a 401 from something in front of it ends the run at once), a refusal of any other kind ends
-it at once, and a 401 that lasts 90 s fails the run with how often each answer came and what can cause
-it: another bootstrap of the same gateway at the same time, an address that is not this gateway's, or
-something on the way that changes the `Authorization` header. 90 s is chosen well above the longest lag
-measured; nothing Cloudflare documents bounds it. The alternative, a wait before the first request,
-would delay every run and still be a guess at the same number.
-
-**A run that is stopped deletes the secret too.** Ctrl-C, SIGTERM and a closed terminal (SIGHUP) would
-end Node at once, `finally` or not, so the script listens for them for as long as the secret may be set.
-It then asks nothing more, but lets what is under way finish: the answer to a request may hold the
-tenant's only key, which is handed over as always, and a `secret put` cut off half-way might still take
-effect after the deletion (wrangler runs in a process group of its own here, out of reach of the
-terminal's Ctrl-C). It deletes the secret through the API, says what exists (nothing, or the first key
-and where it is), and ends by that signal, so that a script around it stops too. If the secret could not
-be deleted, the last line says so, with the command that deletes it and the time from which the gateway
-refuses its token anyway. A second Ctrl-C ends the run at once and says the same. What cannot be caught
-(SIGKILL, a machine that dies) leaves the secret set: it is refused from its expiry on, and the next
-bootstrap on that gateway replaces and deletes it.
-
-A run stopped after the first key was made leaves the tenant with that key alone (`admin`; it cannot
-sign in to the web app). It makes the key that can: `POST /api/v1/control/keys` with `{"name": "owner",
-"scopes": ["admin", "read", "dashboards:read", "monitors:read", "monitors:ack"], "kind": "key"}`, after
-which the first key can be deleted in Settings, Keys. Running bootstrap again only answers 409.
+deletes the secret (also when anything failed) and checks it is gone; with no secret the path
+is the ordinary 404. The token never appears on a command line or in a log, and only its hash
+is stored. A version created while the secret existed would carry it, but it expires after 10
+minutes regardless.
 
 The route's key is `provision`'s first key, which has the `admin` scope only and so cannot sign in
 to the web app (spike S16, S16-1). `bootstrap.mjs` hands it over at once (key file or stdout),
@@ -1595,37 +1462,12 @@ done" before any key exists (review d83-keys-r2, N-2; `lib/keyfile.mjs`). Each k
 through the file already open. If a write fails after a key exists (a full disk, an I/O error), the
 key is printed instead, with a log line saying that this is why; if replacing the first key with
 the owner key fails, the owner key is printed and the log says the file still holds the first key
-(N-8). A file no key was
+(N-8). The one-time secret is removed in a `finally`, whatever happened before. A file no key was
 written to is removed at the end, only while its path still names it. After each write, bootstrap
 checks that the path still names the file it wrote (`namesFd`: inode and device); if the file was
 moved, removed or replaced meanwhile, the key is printed instead and the log says why, so no log line
 says a key is in a path that does not hold it (review d83-keys-r3, N3-3). A write that fails part-way
 truncates the file again, so no part of a key is left.
-
-**Verification, the wait and a run that is stopped (2026-12-24, measured here).**
-`node --test test/bootstrap.test.mjs test/bootstrap-signals.test.mjs test/owner.test.mjs`: 50 of 50.
-`bootstrap.test.mjs` runs `bootstrap()` against a gateway that answers as a location behind does.
-`bootstrap-signals.test.mjs` runs the script as a process of its own and sends its process group real
-signals; wrangler is a script there, and one local server is the gateway and the Cloudflare API, so the
-test reads what was set, what was asked and what is left. Mutants (`scripts/mutants-bootstrap.mjs`, on a
-copy of the repository), those on the wait, the signals and the clean-up: **39 of 39 killed**.
-
-| Mutants | Caught by |
-|---|---|
-| The gateway's 401, or a 404, ends the run at once; why it waits is not logged, or logged at every answer; the token is in the log | "a location that still holds the run before's secret (401), or none yet (404), is waited out…" |
-| A 401 from anything is waited out | "a 401 that is not the gateway's own…" |
-| The wait has no bound; a refusal that lasts is not said to be a mismatch, or its answers are not said | "a 401 that lasts is a real mismatch…" |
-| "Nothing was created" after an attempt that got no answer, before a refusal or before a signal; no timeout on the request | "after an unanswered attempt…", "a 409 says this run created nothing…", "the bootstrap request has a timeout…" |
-| SIGINT, SIGTERM or SIGHUP is not listened to; the secret is not deleted then; it asks once more; it sits out the wait; it exits 1 and not by the signal | "SIGINT (SIGTERM, SIGHUP) while it waits for the gateway…" |
-| wrangler's put is within the terminal's reach (in `bootstrap.mjs`, in `lib/wrangler.mjs`) | "Ctrl-C while wrangler sets the secret…" |
-| A request under way is abandoned; a stopped run goes on to the owner key, or does not say that the first key is the only one | "Ctrl-C while the request that makes the tenant's only key is under way…" |
-| A secret left set is not said, before a key exists or after | "a secret that cannot be deleted is said in the last line…" |
-| One press that arrives twice, or a closed terminal's second SIGHUP, ends it at once | "one press can arrive twice…" |
-| A second Ctrl-C is ignored, or what it may leave is not said | "a second Ctrl-C ends a deletion that takes too long at once…" |
-| A line nobody can read any more ends the run where it stands | "a terminal that is gone…" |
-| It listens on once the secret is gone, or after a run that ended early; a signal before the secret is set does not stop it | "once the secret is gone…", "the signals are listened to only while there is something to take back…", "a signal before the secret is set…" |
-| A signal hides how the asking had ended, or that the put failed | "a signal does not hide how the asking had ended…" |
-| No `finally`; `--key-file` or `--smoke-key-file` not created before provisioning (their text had moved) | "the secret is removed even when handing over the first key throws", "with --key-file…", "the smoke key goes to a new 0600 file…" |
 
 **Verification, round 4 (after the third review, 2026-12-05, measured here).**
 `node --test test/owner.test.mjs test/bootstrap.test.mjs`: 32 of 32. New: N3-3 (R4, the file moved
@@ -1795,15 +1637,45 @@ paths at once and edge 404 on the signal ingest paths; the data stays. A `releas
 The synthetic floor refusals (`release-checks.test.mjs`, `workflow.test.mjs`, `review-d69.test.mjs`)
 are unchanged.
 
+## The registration switch (D111)
+
+`"SHARD_REGISTRATION": "logged"` in `stack/wrangler.jsonc` (viz-ingest) is D61's second release: a
+shard takes a stream's first write only once the tenant's ledger has logged the stream. The same change
+gives viz-control the `STREAMS` binding, through which it has a new tenant's streams, and those of a
+changed pool map, registered before anybody writes to them.
+
+**Order.** One release carries both. viz-ingest is promoted before viz-control ("callees first"), so for
+some seconds the switch is on and viz-control does not yet register ahead: a tenant made in those
+seconds gets one 503 with `Retry-After` on the first write of each of its streams. The other way round,
+a viz-control with the binding over a viz-ingest without the entrypoint, happens on a rollback of
+viz-ingest alone: the call fails, the tenant is made all the same, and control asks again later.
+
+**What the tooling checks at its deploy**: viz-ingest at its floor ("Rollback floors", the third rule)
+in this release and as it serves. Production has served such a viz-ingest since 2026-11-28 by the
+repository's history; production itself was not read.
+
+**Rollback.** Setting the variable to `lazy`, or removing it, in a pull request; or `release.mjs
+rollback` to any record at the floor. Streams stay registered, and the older code takes every write. A
+rollback below the floor is refused while a viz-ingest version with the switch is among those
+Cloudflare keeps.
+
+**The deploy tests.** Setting it in the repository changed what these tests say:
+
+| Test | Now |
+|---|---|
+| `configure.test.mjs` | two new ones: every configuration that runs shards sets the variable, production's included, and names no other value; viz-control's `STREAMS` names viz-ingest's `TenantStreams` with its caller, in production and on a stage |
+| `domains.test.mjs`, `upgrade-production.test.mjs`, "the release before the switches" | `releaseBeforeSwitch` in `test/fake-account.mjs` removes this variable too, and asserts that it removed exactly the three |
+| `upgrade-production.test.mjs`, the switch release over fb77292 | refused with four problems instead of three: viz-ingest is below this floor as well |
+| `release.test.mjs`, `release-checks.test.mjs` | new: the rule by itself (what the schema of a version says about its edge), and a release, a rollback and a rollback of viz-ingest alone, refused below schema 3 and allowed at it |
+
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests to `main`, on pushes to `claude/**`, by hand, and is
-called by the deploy. Jobs: `discover` (runs `deploy/ci/matrix.mjs` and `deploy/ci/browsers.mjs` on the checkout),
+`.github/workflows/ci.yml` runs on pull requests to `main`, pushes to `claude/**`, and is
+called by the deploy. Jobs: `discover` (runs `deploy/ci/matrix.mjs` on the checkout),
 `wasm` (both engines built once with `CARGO_BUILD_JOBS=2`, cached, uploaded as artifact
 `wasm-engines`), `rust` (`cargo test -j 2` per crate: engine/storage, promql, query,
 traceql, wasm, wasm-query), and `typescript` (per component: `npm ci`, `npx tsc --noEmit`,
-`npm test`; the WASM artifact for flush, compact, janitor, stack, query, engine/wasm), `browsers`
-and `local-stack` ("In a browser", below), and `passed` ("CI passed", below).
+`npm test`; the WASM artifact for flush, compact, janitor, stack, query, engine/wasm).
 Components not in the checkout are skipped with a notice: on `main` until this change's pull
 request that is `app/` and `design-system/` (and `app/` also needs `design-system/`).
 
@@ -1813,8 +1685,8 @@ run, and would have failed: `npx tsc` in `design-system/`, which has no TypeScri
 
 | Job | Runs | Does not run in CI |
 |---|---|---|
-| `app` | `npm ci` in `app/` and in `design-system/`; `node scripts/ensure-design-system.mjs` (generates `design-system/dist/`, which the sources import and git ignores); `npx tsc --noEmit`; `npm test` (vitest, 2 workers); `npm run check:tokens` (the token check on `src` and `index.html`, without the rendered audit); `node ../deploy/app.mjs handover --release ci-export --out "$RUNNER_TEMP/viz-app-export"` (the build as the deploy's `app-build` job makes it: an export of `app/` and `app.needs` outside the checkout, its own `npm ci`, `npm run build`; no secret; `ci-export` is not a commit, so the source gate does not apply. Until 2026-12-05 the job ran `npm run build` in the checkout, where `app/` could import a sibling the export lacks, and a merge that did so failed the deploy instead. `scripts/mutants-app.mjs` holds the mutant "the app is built in the checkout, not from the export the deploy builds", killed by `test/matrix.test.mjs` with the two other CI app mutants, 3 of 3, 2026-12-05); `node ../deploy/ci/app-build.mjs "$RUNNER_TEMP/viz-app-export/dist"` (the build read by `app/serve.json`'s rules, as the deploy reads it: a file serve.json does not cover fails the pull request, not the deploy) | what needs a browser is not in this job but in jobs of its own ("In a browser", below); the speed measurements (`e2e/measure-*.cjs`) and the images run nowhere in CI |
-| `design-system` | `npm ci`; `npm test` (`node --test`: the checks' mutation corpus, except the mutants only a browser can catch, which it skips unless `VIZ_SLOW=1`); `node tools/check.mjs --no-render` (contrast, structure, literal values). No `tsc`: it is plain Node (`tsc: false` in the matrix) | the rendered audit (step 3 of `check.mjs`) and `tools/audit.mjs`, which have a job of their own ("In a browser", below); the slow mutants, the images (`tools/shots.mjs`) and the speed measurements (`tools/speed.mjs`) run nowhere in CI |
+| `app` | `npm ci` in `app/` and in `design-system/`; `node scripts/ensure-design-system.mjs` (generates `design-system/dist/`, which the sources import and git ignores); `npx tsc --noEmit`; `npm test` (vitest, 2 workers); `npm run check:tokens` (the token check on `src` and `index.html`, without the rendered audit); `node ../deploy/app.mjs handover --release ci-export --out "$RUNNER_TEMP/viz-app-export"` (the build as the deploy's `app-build` job makes it: an export of `app/` and `app.needs` outside the checkout, its own `npm ci`, `npm run build`; no secret; `ci-export` is not a commit, so the source gate does not apply. Until 2026-12-05 the job ran `npm run build` in the checkout, where `app/` could import a sibling the export lacks, and a merge that did so failed the deploy instead. `scripts/mutants-app.mjs` holds the mutant "the app is built in the checkout, not from the export the deploy builds", killed by `test/matrix.test.mjs` with the two other CI app mutants, 3 of 3, 2026-12-05); `node ../deploy/ci/app-build.mjs "$RUNNER_TEMP/viz-app-export/dist"` (the build read by `app/serve.json`'s rules, as the deploy reads it: a file serve.json does not cover fails the pull request, not the deploy) | everything that needs a browser: `npm run e2e` (`e2e/app.cjs`, `errors.cjs`, `prod.cjs`, the check of the app under the content security policy), `e2e:real`, `contract`, `measure`; Playwright is in no lockfile |
+| `design-system` | `npm ci`; `npm test` (`node --test`: the checks' mutation corpus, except the mutants only a browser can catch, which it skips unless `VIZ_SLOW=1`); `node tools/check.mjs --no-render` (contrast, structure, literal values). No `tsc`: it is plain Node (`tsc: false` in the matrix) | the rendered audit (step 3 of `check.mjs`), `tools/audit.mjs`, the slow mutants, the images (`tools/shots.mjs`), the speed measurements (`tools/speed.mjs`), the reference build |
 | `deploy` | as before, and now: the gateway's app tests under vitest, `test/app.test.mjs`, `test/app-http.test.mjs` (a server on 127.0.0.1, the real `fetch`), and `test/app-serve.test.mjs`, which starts `wrangler dev --local` (workerd from `deploy/node_modules`; no account, no network) on port 18960 | a deploy to Cloudflare |
 
 The deploy workflow builds the app for the release in a job of its own, `app-build`
@@ -1838,91 +1710,25 @@ also dropped the exclusion of `query/test/http.test.ts`: it no longer imports `a
 Actions are pinned to full commit SHAs (checkout v7.0.1, setup-node v7.1.0, cache v6.1.0,
 upload-artifact v7.0.2, download-artifact v8.0.2; SHAs read from the tags through the Go
 module proxy and cross-checked against GitHub's tag pages). Rust comes from the runner's
-`rustup` (toolchain 1.97.0), so no third-party action is involved. `test/workflow.test.mjs` holds every
-workflow file to these rules, whatever its name: read-only permissions, actions pinned to a full SHA with
-its version beside it, no token left on disk by a checkout, no secret in a job's environment or beside a
-package's code, and no `${{ }}` inside a script. A new workflow file must be added to its list.
-
-### In a browser (D109)
-
-`ci/browsers.mjs` holds the suites that need a browser: which jobs there are, what each runs and what each
-reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parallel.
-
-| When | What | Can it stop a merge |
-|---|---|---|
-| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
-| Mondays on `main`, by hand on any branch, and on a branch that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
-| By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
-
-- **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
-  `main` it was merged into, and starts a job when one of them is under a path the job reads (or is the
-  workflow or the job list). `test/browsers.test.mjs` follows the imports of every suite, of the app and of
-  the mock, and fails when a file one of them reads is outside its job's paths. It also fails when a script in
-  `app/e2e/` or `design-system/tools/` is in no job and not named there as left out, with why. A push to a
-  `claude/**` branch does not start these jobs (its pull request does), nor does a deploy (the pull request did).
-- **Playwright is pinned** in `ci/browsers/package-lock.json` (1.63.0; a development tool, never shipped) and
-  installed like every other package: `npm ci --ignore-scripts`. It then downloads the browser builds that
-  version names (Chromium 153, Firefox 155, WebKit 26.6) from its own server over HTTPS. **It checks no hash of
-  them, and neither does anything here.** So a job that runs one is given nothing to lose: no secret, no
-  environment, a token that can only read this public repository and is not left on the disk.
-- **The time of day is fixed**, at 2026-12-16T10:24Z, for the suite, the mock and every page, so that a pull
-  request that fails did so by its change and not by the hour; the weekly runs are what looks at other times.
-  `local stack` runs on the runner's clock, because the Workers runtime's cannot be set.
-- **No speed is judged on a runner.** Its speed is not the reference machine's and changes from run to run. The
-  suites' upper limits on how long something took are printed and not judged (`VIZ_E2E_TIMES=0`); each waits for
-  what it expects instead, with a generous limit. The budgets are measured by hand, before and after.
-- **When one fails**, the job's summary names the failed checks, and its artifact (kept 14 days) has the log of
-  each command and an image of every page that was open at each failed check.
-- **By hand**, from the repository's root:
-  `npm ci --ignore-scripts --prefix deploy/ci/browsers && node deploy/ci/browsers.mjs install` once, then
-  `node deploy/ci/browsers.mjs run monitors` (`list` names the jobs; `--engine firefox`, `--now 2027-01-01T00:03:00Z`,
-  `--times` to judge the times too).
-
-**"CI passed" is the one check to require of a pull request.** Which jobs run depends on what a pull request
-changes, and a required check that never starts blocks a merge for ever. So one last job, `passed`
-(`ci/passed.mjs`), runs whatever happened before it and fails when any other job failed, was cancelled, or was
-skipped although `discover` had given it something to do. To make it binding, the owner adds it to the branch
-protection of `main` (Settings, Branches); the repository cannot check that setting.
-
-### End to end, on a stage
-
-The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment.
-`deploy/e2e.sh` makes that deployment, runs them and deletes it:
-
-```
-deploy/e2e.sh all --stage <name> --out <dir> [--only ingest,query]     # needs the two Cloudflare variables
-```
-
-- `up` refuses a name under which anything exists, because the end deletes everything under it (exit 4, nothing
-  changed). It deploys the stage with the migrations acknowledged (there is no data one could lose), bootstraps two
-  tenants, and starts the webhook receiver. The stage's ruler and the receiver stop by themselves after three hours.
-- `suites` runs without the Cloudflare variables. What it leaves in `--out` (`junit.xml`, `results.json`) does not
-  hold the account's workers.dev name. A run in which no test ran is a failure.
-- `down` deletes the stage and fails while anything named `viz-<name>-…` is left. `all` runs it whatever happened:
-  after Ctrl-C, when the terminal is closed, and when nothing reads its output any more (`| tee` stopped first). What
-  the deletion says is also in `<dir>/destroy.log`. Killed outright (`kill -9`, the machine switched off), it cannot:
-  run `deploy/e2e.sh down --stage <name>`.
-
-The workflow "End to end" (`.github/workflows/e2e.yml`) runs the same steps on a stage called `e2e`: started by
-hand only, from `main` only, in the `production` environment that holds the Cloudflare secrets. Its `destroy` job
-runs also when a suite failed, when the deploy did, and when the run was cancelled. When GitHub itself is told to
-force-cancel, or `destroy` fails, run it again with `only_destroy`. As in the deploy, the engines and the web app
-are built in a job without secrets, and only the steps that call Cloudflare get the credentials. What a run costs
-is measured in `spikes/s25-ci-stage/README.md`.
-
-**A suite that drives a browser is skipped there**, and the run's summary says so: Playwright's browser builds come
-without a hash, and the runner of this job has held the account's credentials. By hand such a suite runs where
-`NODE_PATH` names Playwright (`deploy/ci/browsers/node_modules`, "In a browser").
+`rustup` (toolchain 1.97.0), so no third-party action is involved.
 
 ## How it was verified
 
 All measured here unless it says Cloudflare.
 
-- **The smoke test asks `/mcp` of every host it is served on (D109's change, 2026-12-24).** `test/smoke.test.mjs`
-  answers as the gateway does on viz and on vis, and breaks one thing at a time in twenty-one ways: each must fail
-  the smoke test with one problem that names it. Mutants on it in `scripts/mutants-release.mjs`: of the first eleven one
-  survived, which took a `Link` without `Deprecation`, because the test always left both headers out together. Each is
-  now also left out alone, and a twelfth mutant takes `Deprecation` without the `Link`: **12 of 12 killed**.
+- **The registration switch and its rollback floor (D111, 2026-12-24).** `npx tsc --noEmit` clean; `node --test
+  --test-concurrency=2 'test/*.test.mjs'` **257 of 257**; `npx vitest run --maxWorkers=2 --fsModuleCachePath
+  <fresh dir>` **418 of 418**. New tests: the table in "The registration switch (D111)". **Mutants**: four new in
+  `scripts/mutants-release.mjs`, on a copy of the tree outside git (the unmutated files passed first),
+  `node scripts/mutants-release.mjs 'registration (D111)'`: **4 of 4 killed**. What caught each: the floor lets
+  every viz-ingest pass (`at_least` 1) → 63 tests, since configure refuses a floor its evidence does not bear out;
+  the rule watches another variable → 4, first "viz-ingest's floor of registration-before-writes, shard schema 3…"
+  and "SHARD_REGISTRATION goes on only over an ingest whose edge answers…"; production runs its shards `lazy` → 3,
+  first "stack/wrangler.test.jsonc differs from the config production is generated from only by…" and
+  "SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged`…"; viz-control's binding does not say who calls
+  → "viz-control's STREAMS: viz-ingest's TenantStreams entrypoint with props naming control…". On Cloudflare:
+  `spikes/s27-registration/`.
+
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
@@ -1953,8 +1759,7 @@ All measured here unless it says Cloudflare.
   fixed**: six mutants of `scripts/mutants-release.mjs` no longer apply to the source (the four named
   in the D74 entry below and "M-2: the deploy job's gate lets any ref through", "M-2: the rollback
   job's gate lets any ref through"); the harness has no `--check` and is not in
-  `test/mutants-check.test.mjs`, which is how they went unnoticed. (D109's change did both, and pointed the
-  six at the source again: 6 of 6 killed.)
+  `test/mutants-check.test.mjs`, which is how they went unnoticed.
 
 - **The smoke test's web app check and the docs (2026-12-10).** The production deploy of `94529bf` failed its smoke
   test and rolled back: `checkApp` took the app document's links to the public site and `/mcp` for files of the build.
@@ -1980,8 +1785,9 @@ All measured here unless it says Cloudflare.
   (`--fsModuleCachePath` in its temporary directory); "D75: a data path is redirected on vis" was
   re-pointed at the changed line, and two mutants were added. Run on a copy outside git (its
   `hosts.test.ts` first green, 103 of 103): "D102" 2 of 2 killed ("/mcp redirected on vis";
-  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` did not check
-  `/mcp` on vis after a deploy then; it does since D109's change (the first entry above).
+  "the authorization server served on vis"), "D75" 13 of 13 killed. `smoke.mjs` does not yet check
+  `/mcp` on vis after a deploy (it still checks that the authorization server's metadata there is a
+  308, which holds).
 - **The public docs after their two reviews (D98, 2026-12-10).** The security review's S1 to S6 and the design review's R6
   (`design/REVIEW.md`, "Public docs and agent discovery (D98): security review"). Nothing deployed; no Cloudflare call (every
   command with the Cloudflare variables unset). Suites (`cd deploy`, under the machine lock, each vitest run with a module
@@ -3184,6 +2990,9 @@ From Trial 2 and the ruler (none made here):
 - **`query/src/index.ts`: an RPC entrypoint (`QueryService`) for the ruler**, so a group's tick
   is one call with one plan instead of N HTTP requests with a stored key. The exact shape is in
   `ruler/README.md`, "Needed changes" 1; the deploy then binds it as the ruler's `EVALUATOR`.
+- **Cloudflare 10007 on a new Worker's first `wrangler deploy`** (Trial 2, the gateway): not a
+  component change; re-running the deploy fixed it. If it recurs in CI, `release.mjs` could
+  retry `wrangler deploy` once on that code.
 
 From the first trial:
 
@@ -3251,18 +3060,6 @@ production").
 
 ## Not implemented
 
-- **CI in a browser (D109), not done:**
-  - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until
-    then a pull request can be merged with it red, as with every other job here.
-  - **Speed is measured nowhere in CI**, nor are the design-review images made or the mutants run that need a
-    browser: by hand, before the pull request, as before.
-  - **Playwright's browser builds are not checked against a hash** ("In a browser").
-  - **No branded browser and no old version**: Chromium, Firefox and WebKit as Playwright builds them. WebKit on
-    Linux is not Safari on a Mac or an iPhone; a touch screen is emulated.
-  - **The end-to-end workflow is not scheduled**: each run deploys to Cloudflare and costs something, so a person
-    starts it. It runs no suite that needs a browser: that wants a job without the credentials, and a way to hand it
-    a tenant's key that not everyone who can read this repository can read too.
-
 - **The web app (D74), not done:**
   - **Not yet run on Cloudflare when this was written.** What is read, observed and not verified is
     tabled in "The web app"; the stage that D74's rule requires before the first production release
@@ -3271,10 +3068,11 @@ production").
     location still on the old version for a new file and get the 404: that needs two deployments
     per release, or a store shared by versions (D74 (f)). The gateway only makes that 404 never
     kept, and the app must offer the reload ("Needed changes in app/", none of them made).
-  - **No browser against the gateway.** `app/e2e/prod.cjs`, the app's own check of the build under
-    the content security policy in a real browser (in CI since D109), serves `dist/` itself. Whether
-    the app works under the policy **as the gateway sends it** rests on the headers being byte-equal
-    to serve.json's (tested), not on a browser run.
+  - **No browser in any check here.** `app/e2e/prod.cjs`, the app's own check of the build under
+    the content security policy in a real browser, serves `dist/` itself; it was not run against
+    the gateway, and CI runs no browser suite at all. Whether the app works under the policy **as
+    the gateway sends it** rests on the headers being byte-equal to serve.json's (tested), not on
+    a browser run.
   - **A rollback does not judge the app.** It says which build comes back; it does not refuse a
     gateway rollback that removes the app, and does not compare what an older app reads of
     `localStorage` or of the API with what is there ("Needed changes in app/" 4 and 5).
@@ -3378,26 +3176,13 @@ production").
 
 ## Known risks
 
-- **A version or a new Worker that Cloudflare does not find for longer than the freshness budget stops the release**
-  ("Phase 2: a version not found yet", "a Worker not found yet"). The one incident with a version (2026-12-10) still failed
-  24.7 s after the upload; how long either stays unknown is not measured. The failure is safe and says to run the command
-  again. `deploy.sh` sets `VIZ_FRESH_READ_MS` to 60 s (D106), which also lengthens the secret re-reads. That is chosen above
-  the one measured lag, not a measured bound: at worst it adds about a minute per Worker to a failing deploy.
-- **The record of the last good release is written by whoever holds the Cloudflare token** (D120). It is not signed: someone
-  who can change it can also deploy anything. It names versions, and only versions Cloudflare still holds for that Worker
-  are restored, judged like every rollback.
-- **A failed deploy cannot go back across the release that first makes, or rotates, viz-control's OAuth key** without losing
-  it ("Rollbacks across the key"): if that deploy is stopped half-way, the next one says "NO AUTOMATIC ROLLBACK".
-
-- **CI runs browser builds whose hash nobody checks (D109).** Playwright downloads them over HTTPS from its own
-  server and verifies no hash. The jobs that run them have no secret and a token that can only read this public
-  repository, so a changed build could give a false result there, and nothing more.
-
-- **A failing weekly browser run may go unnoticed (D109).** It opens no issue. GitHub mails whoever last changed the
-  schedule, and switches a schedule off after 60 days without activity in the repository (both from GitHub's
-  documentation, not tried). Look at "Browsers" under Actions before a release that changes the app.
-
-- **"CI passed" stops nothing until the owner requires it** in the branch protection of `main` ("In a browser").
+- **A version Cloudflare does not find for longer than the freshness budget fails the release**
+  ("Phase 2: a version not found yet"). The one incident (2026-12-10) still failed 24.7 s after the
+  upload, longer than the default 10 s; how long such a version stays unreadable is not measured. The
+  failure is safe (what was promoted is put back), not silent. The production deploy job sets
+  `VIZ_FRESH_READ_MS` to 60 s (`.github/workflows/deploy.yml`, D106), which also lengthens the secret
+  re-reads there; stages keep 10 s. 60 s is chosen above the one measured lag, not a measured bound: at
+  worst it adds about a minute per Worker to a failing deploy.
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key
@@ -3410,9 +3195,7 @@ production").
   path in viz today (D84, "Alternatives").
 - **Bootstrap's window (D83).** Between the first key's creation and its hand-over there is one
   request's answer and one write through a file already open (a failed write prints the key): a
-  run killed (SIGKILL, a machine that dies; a run that Ctrl-C, SIGTERM or a closed terminal stops
-  finishes that first) in that instant loses the first key, and with it the tenant (above). With no
-  `--key-file`, a key that arrives after the terminal was closed is printed to nobody. Between the owner key's creation and its hand-over there is none. If the
+  run killed in that instant loses the first key, and with it the tenant (above). Between the owner key's creation and its hand-over there is none. If the
   answer to the owner key's creation is lost, an `owner` key may exist that nobody holds; the log
   says so, and it is deleted with the first key.
 

@@ -1,9 +1,7 @@
-import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { authenticate, clearAuthCache } from './auth'
 import { bodyKey, clearEarly, noteOutcome, refuseKnown } from './early'
 import { Collector } from './batch'
 import { HttpError, badRequest, tooLarge } from './errors'
-import { BINDINGS } from './bindings'
 import { type Limits, limitsFrom } from './limits'
 import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from './logs'
 import { exportResponse as signalResponse } from './otel'
@@ -18,6 +16,8 @@ import { enabledSignals } from '../../shard/src/pool'
 export { Shard } from '../../shard/src/shard'
 // The ruler's recorded samples, over a service binding (contracts/ingest.ts).
 export { RecordedSamples } from './recorded'
+// A tenant's streams, registered before its senders write, for control (contracts/ingest.ts, D111).
+export { TenantStreams } from './streams'
 
 export interface Env extends RouteEnv {
   /** JSON overriding any of `Limits` (src/limits.ts). */
@@ -307,6 +307,7 @@ function refusal(
     return render(429, 'ingest buffer is full; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   if (outcome.status === 'overloaded') {
+    if (outcome.registering) return render(503, 'a new stream is being registered; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
     return render(503, 'ingest shard is overloaded; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   return render(503, `${outcome.reason}; retry the whole request`, { 'Retry-After': retryAfter(outcome.retryAfterMs ?? 1000) })
@@ -316,7 +317,9 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const path = new URL(req.url).pathname
     try {
-      if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
+      if (path === '/healthz') {
+        return req.method === 'GET' || req.method === 'HEAD' ? text(200, 'ok\n') : text(405, 'method not allowed', { Allow: 'GET' })
+      }
       if (path === '/api/v1/write' || path === '/v1/metrics') {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
         const limits = limitsFrom(env.INGEST_LIMITS)

@@ -12,8 +12,8 @@
 // Each check is named for what a person would see. A finding of the review is named by its
 // id (B1 to B3, M1 to M8, m1 to m11) in the check's name.
 const lib = require('./lib.cjs')
-const { APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, tokenRgb, allowedColours, makeChecker, setMockDelay, setMockFailure, axe, hitAreas, dated } = lib
-const { check, skip, timed, failed, results } = makeChecker()
+const { chromium, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, tokenRgb, allowedColours, makeChecker, setMockDelay, setMockFailure, axe, hitAreas } = lib
+const { check, failed, results } = makeChecker()
 const only = (process.env.VIZ_ONLY || '').split(',').filter(Boolean)
 const want = (name) => only.length === 0 || only.includes(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -86,7 +86,7 @@ const offTokenColours = (page, allowed) =>
       visit(el)
       visit(el, '::before')
       visit(el, '::after')
-      if (el.placeholder) visit(el, '::placeholder') // only text there is: Firefox computes a style for a placeholder that is not
+      if (/^(INPUT|TEXTAREA)$/.test(el.tagName)) visit(el, '::placeholder')
     }
     return [...new Set(out)]
   }, allowed)
@@ -94,14 +94,12 @@ const offTokenColours = (page, allowed) =>
 const focusStop = (page, focusRgb) =>
   page.evaluate((focusRgb) => {
     const el = document.activeElement
-    const stays = window.__stop === el // the key moved nothing: past the last stop Firefox leaves the page, and the last stop is still its active element
-    window.__stop = el
     if (!el || el === document.body) return { name: 'body', ring: false }
     const well = el.closest('.query-well')
     const cs = getComputedStyle(well || el)
     let ring = cs.outlineStyle === 'solid' && cs.outlineWidth === '2px' && cs.outlineColor === focusRgb
     if (!ring && el.matches('.vz-series')) ring = getComputedStyle(el.closest('td')).boxShadow.includes(focusRgb)
-    return { name: (well ? 'query editor' : el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 40), ring, stays }
+    return { name: (well ? 'query editor' : el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 40), ring }
   }, focusRgb)
 const typeQuery = async (page, q) => {
   await page.click('.query-well .cm-content')
@@ -120,12 +118,12 @@ async function main() {
   const KEYED = `http://127.0.0.1:${lib.APP_PORT + 20}`
   const stopKeyedMock = await lib.startMock(lib.MOCK_PORT + 10, ['--require-token', 'viz_e2eReadKey0000000_goodSecret', '--readless-token', 'viz_e2eWriteKey000000_writeOnly'])
   const stopKeyed = await lib.startPreview(lib.APP_PORT + 20, KEYED_MOCK)
-  const browser = await lib.launch()
+  const browser = await chromium.launch()
   const pageErrors = []
   const newPage = async (options = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', ...options })
     const page = await ctx.newPage()
-    lib.onPageError(page, (e) => pageErrors.push(e.message))
+    page.on('pageerror', (e) => pageErrors.push(e.message))
     return { ctx, page }
   }
   try {
@@ -137,7 +135,7 @@ async function main() {
       const rows = await legend(page)
       const h = await head(page)
       check('a link opens the chart: four lines, four legend rows, largest first in slot 1', rows.length === 4 && rows[0].name === 'catalog' && rows.map((r) => r.slot).join() === '1,2,3,4', JSON.stringify(rows.map((r) => [r.name, r.slot])))
-      check('the head states the range of what is drawn, its step and its age (Panel)', dated(/^18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated just now$/).test(h.meta), h.meta)
+      check('the head states the range of what is drawn, its step and its age (Panel)', /^18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated just now$/.test(h.meta), h.meta)
       check('the panel names the query its data answers, visibly and in the title a screen reader hears', h.query === Q_RATE && h.title === `Query result: ${Q_RATE}`, `${h.query} | ${h.title}`)
       check('the page has one h1, "Explore", and the navigation marks the section', (await text(page, 'h1')) === 'Explore' && (await text(page, '.vz-nav a[aria-current=page]')) === 'Explore')
       check('the tenant of the key is in the navigation, as text', (await text(page, '[data-testid=tenant]')) === 'viz-mock')
@@ -154,7 +152,7 @@ async function main() {
         right: getComputedStyle(document.querySelector('[data-testid=result-table] tbody td:last-child')).textAlign,
       }))
       check('table: the caption says how many rows of how many and their order, and the rows are in it (Table)', table.caption.startsWith('4 of 4 series, highest value first.') && table.rows.map((r) => r[0]).join() === 'catalog,auth,orders,checkout', `${table.caption} | ${table.rows.map((r) => r[0])}`)
-      check('m2: the one timestamp every row shares is said once, in the caption; there is no "At" column', dated(/at 18 Nov 12:30\.$/).test(table.caption) && !table.heads.includes('At'), table.caption)
+      check('m2: the one timestamp every row shares is said once, in the caption; there is no "At" column', /at 18 Nov 12:30\.$/.test(table.caption) && !table.heads.includes('At'), table.caption)
       check('M7: the table states the unit once, in the head; cells are bare numbers, right-aligned, the legend\'s figures', table.heads.join('|') === 'service|Value, /s' && table.rows.every((r) => /^[\d,.]+$/.test(r[1])) && table.right === 'right' && table.rows.map((r) => r[1]).join() === rows.map((r) => r.last).join(), JSON.stringify(table.rows))
       await page.click('[data-testid=result-table] th:first-child .vz-sort')
       const sortedCaption = await text(page, '[data-testid=table-caption]')
@@ -164,7 +162,7 @@ async function main() {
       await page.click('[data-testid=view-text]')
       await page.waitForSelector('[data-testid=text-view]:not([hidden]) li')
       const lines = await page.evaluate(() => [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent))
-      check('text form: the chart\'s own sentences, titled with the result\'s query, the step said as it is', lines[0] === dated(`Query result: ${Q_RATE}, /s, 18 Nov, 09:30 to 12:30, one value every 15 s. 4 series.`) && lines.length === 5 && lines[1].startsWith('catalog: last 572, lowest 427, highest 593'), lines.slice(0, 2).join(' | '))
+      check('text form: the chart\'s own sentences, titled with the result\'s query, the step said as it is', lines[0] === `Query result: ${Q_RATE}, /s, 18 Nov, 09:30 to 12:30, one value every 15 s. 4 series.` && lines.length === 5 && lines[1].startsWith('catalog: last 572, lowest 427, highest 593'), lines.slice(0, 2).join(' | '))
       await page.click('[data-testid=view-json]')
       await page.waitForSelector('[data-testid=result-json] pre')
       const json = await page.evaluate(() => ({ caption: document.querySelector('[data-testid=result-json] .vz-table-caption').textContent, body: document.querySelector('[data-testid=result-json] pre').textContent.slice(0, 60) }))
@@ -181,7 +179,7 @@ async function main() {
       await page.goto(url('no_such_metric_total'))
       await page.waitForSelector('[data-testid=empty-state]')
       const empty = await text(page, '[data-testid=empty-state]')
-      check('empty: says what was asked, between which times, and offers the nearest thing; no mark', empty.includes('No series matched') && empty.includes('no_such_metric_total') && empty.includes(dated('18 Nov 09:30')) && empty.includes('Show the last 24 h') && (await page.locator('[data-testid=empty-state] .vz-mark').count()) === 0, empty)
+      check('empty: says what was asked, between which times, and offers the nearest thing; no mark', empty.includes('No series matched') && empty.includes('no_such_metric_total') && empty.includes('18 Nov 09:30') && empty.includes('Show the last 24 h') && (await page.locator('[data-testid=empty-state] .vz-mark').count()) === 0, empty)
       await page.goto(`${APP}/explore`)
       await page.waitForSelector('[data-testid=start-state] a')
       check('first run: no query yet says what will appear and how to ask; the examples are standalone links', (await text(page, '[data-testid=start-state] h2')) === 'No query yet' && (await page.locator('[data-testid=start-state] .vz-steps li').count()) === 2 && (await page.locator('[data-testid=start-state] .vz-links a').count()) === 5)
@@ -268,7 +266,7 @@ async function main() {
       const waiting = await head(page)
       const same = (a, b) => a.lastHead === b.lastHead && a.name === b.name && a.query === b.query && a.unit === b.unit && a.unitOption === b.unitOption && a.form === b.form && a.title === b.title
       check('B1 waiting: the unit, the legend head, the chart\'s name, the query line, the unit select and the text form still describe the result on screen', same(before, waiting) && waiting.lastHead === 'Last, /s' && waiting.name.includes(Q_RATE) && !JSON.stringify(waiting).includes('pod_cpu'), JSON.stringify(waiting))
-      check('B1 waiting: the head says "Showing the previous query", then the range and age of what is drawn', waiting.note === 'Showing the previous query' && dated(/^Showing the previous query ?· 18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated/).test(waiting.meta), waiting.meta)
+      check('B1 waiting: the head says "Showing the previous query", then the range and age of what is drawn', waiting.note === 'Showing the previous query' && /^Showing the previous query ?· 18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated/.test(waiting.meta), waiting.meta)
       await page.waitForSelector('[data-testid=cancel]')
       await page.click('[data-testid=cancel]')
       await page.waitForSelector('[data-testid=halted]')
@@ -359,8 +357,7 @@ async function main() {
       check('the line says what is waited for, with no Cancel before 2 s', during.words === 'Waiting for the query.' && !during.cancel, during.words)
       await page.waitForSelector('[data-testid=progress]', { state: 'detached' })
       const w = await page.evaluate(() => window.__wait)
-      check('an 800 ms wait shows the line only after 400 ms', w.shown - w.press >= 395, `${Math.round(w.shown - w.press)} ms`)
-      timed('… and within 700 ms of the press', w.shown - w.press < 700, `${Math.round(w.shown - w.press)} ms`)
+      check('an 800 ms wait shows the line only after 400 ms', w.shown - w.press >= 395 && w.shown - w.press < 700, `${Math.round(w.shown - w.press)} ms`)
       check('an 800 ms wait: the line stays until the answer', w.gone - w.shown >= 295, `${Math.round(w.gone - w.shown)} ms`)
       // 480 ms: the answer comes just after the line appeared; the line is kept 300 ms all the same, so it never flashes.
       await setMockDelay(480)
@@ -381,10 +378,9 @@ async function main() {
       await page.focus('[data-testid=cancel]')
       await page.keyboard.press('Enter')
       await page.waitForSelector('[data-testid=halted]')
-      await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'retry', null, { timeout: 2000 }).catch(() => {})
+      await sleep(100)
       const focus = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
-      check('Cancel is offered from 2 s and aborts the request', cancelAt >= 1900 && aborted.some((e) => /abort|cancel/i.test(e || '')), `${cancelAt} ms, ${aborted.join()}`)
-      timed('… and within 2.6 s of the press', cancelAt < 2600, `${cancelAt} ms`)
+      check('Cancel is offered from 2 s and aborts the request', cancelAt >= 1900 && cancelAt < 2600 && aborted.some((e) => /ABORTED/.test(e || '')), `${cancelAt} ms, ${aborted.join()}`)
       check('M3: after Cancel by keyboard, focus is on Retry, which stands in its place', focus === 'retry', String(focus))
       if (process.env.VIZ_SLOW) {
         await setMockDelay(75_000, { stall: true })
@@ -495,13 +491,12 @@ async function main() {
       const { ctx, page } = await newPage()
       await page.goto(url(Q_RATE))
       await ready(page)
-      await page.waitForSelector('.cm-content') // the editor is loaded after the page: until it is there it is no stop
       const focusRgb = tokenRgb('focus', 'light')
       const stops = []
       await page.keyboard.press('Tab')
       for (let i = 0; i < 40; i++) {
         const s = await focusStop(page, focusRgb)
-        if (stops.length && (s.name === stops[0].name || s.name === 'body' || s.stays)) break // the end of the page
+        if (stops.length && (s.name === stops[0].name || s.name === 'body')) break // the end of the page
         stops.push(s)
         await page.keyboard.press('Tab')
       }
@@ -544,8 +539,8 @@ async function main() {
       await page.fill('[data-testid=time-to]', 'now')
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => new URLSearchParams(location.search).get('from') === 'now-6h' && new URLSearchParams(location.search).get('to') === null)
-      // The last six hours are of the clock at the time of the run: within one day ("26 Nov, 09:14 to 15:14 (now)") or across midnight ("26 Nov 18:14 to 27 Nov 00:14 (now)"; "31 Dec 2026 18:14 to 1 Jan 00:14 (now)").
-      check('m4: the time range is typed in the system\'s forms and echoed with its length and zone; there is no browser date picker', /^Read as (\d+ [A-Z][a-z]{2}, \d\d:\d\d to \d\d:\d\d|\d+ [A-Z][a-z]{2}(?: \d{4})? \d\d:\d\d to \d+ [A-Z][a-z]{2} \d\d:\d\d) \(now\), 6 h, UTC\.$/.test(await text(page, '[data-testid=time-read]')) && (await page.locator('input[type=datetime-local]').count()) === 0 && (await page.getAttribute('[data-testid=preset-6h]', 'aria-pressed')) === 'true', await text(page, '[data-testid=time-read]'))
+      // The last six hours are of the clock at the time of the run: within one day ("26 Nov, 09:14 to 15:14 (now)") or across midnight ("26 Nov 18:14 to 27 Nov 00:14 (now)").
+      check('m4: the time range is typed in the system\'s forms and echoed with its length and zone; there is no browser date picker', /^Read as (\d+ [A-Z][a-z]{2}, \d\d:\d\d to \d\d:\d\d|\d+ [A-Z][a-z]{2} \d\d:\d\d to \d+ [A-Z][a-z]{2} \d\d:\d\d) \(now\), 6 h, UTC\.$/.test(await text(page, '[data-testid=time-read]')) && (await page.locator('input[type=datetime-local]').count()) === 0 && (await page.getAttribute('[data-testid=preset-6h]', 'aria-pressed')) === 'true', await text(page, '[data-testid=time-read]'))
       await page.fill('[data-testid=time-from]', 'last tuesday')
       await page.keyboard.press('Enter')
       const bad = await page.evaluate(() => ({ invalid: document.querySelector('[data-testid=time-from]').getAttribute('aria-invalid'), help: document.querySelector('[data-testid=time-error]')?.textContent, from: new URLSearchParams(location.search).get('from') }))
@@ -621,32 +616,27 @@ async function main() {
       await page.tap('[data-testid=chart] tbody tr[data-key] .vz-series')
       const zoom = await page.evaluate(() => [...document.querySelectorAll('[data-testid=chart] [data-zoom]')].map((b) => `${b.textContent}${b.disabled ? ' (off)' : ''}`))
       check('M4: zoom in and out are buttons in the chart\'s foot', zoom.join() === 'Zoom in,Zoom out (off)', zoom.join())
-      // A held or dragged finger is sent by Chromium's DevTools protocol; Playwright's own touch is a tap.
-      if (lib.ENGINE !== 'chromium') skip('a finger dragged across the plot, and the pressed fill under a held finger', 'only Chromium can be sent one')
-      else {
-        const plot = await page.locator('svg.vz-plot').boundingBox()
-        const cdp = await ctx.newCDPSession(page)
-        const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
-        await touch('touchStart', plot.x + 120, plot.y + 100)
-        await touch('touchMove', plot.x + 200, plot.y + 104)
-        await sleep(100)
-        const drag = await page.evaluate(() => ({ text: document.querySelector('.vz-readout').textContent, top: document.querySelector('.vz-readout').getBoundingClientRect().top, plotBottom: document.querySelector('svg.vz-plot').getBoundingClientRect().bottom, cursor: !!document.querySelector('svg.vz-plot .vz-crosshair') }))
-        await touch('touchEnd', 0, 0)
-        check('M4: a finger dragged across the plot moves the crosshair, and the readout is under the plot, not over the line it reports', drag.cursor && /nearest/.test(drag.text) && drag.top >= drag.plotBottom - 0.5, JSON.stringify(drag))
-        // Pressed states, by a held finger (M6): legend row, sortable head, nav link, a small button.
-        const pressedRgb = tokenRgb('pressed', 'light')
-        const pressed = {}
-        for (const [name, sel, painted] of [['legend row', '[data-testid=chart] tbody tr[data-key] .vz-series', '[data-testid=chart] tbody tr[data-key] td'], ['sortable head', '[data-testid=chart] thead [data-col=min] .vz-sort, [data-testid=chart] thead [data-col=name] .vz-sort', null], ['small button', '[data-testid=earlier]', null], ['segment', '[data-testid=view-table]', null]]) {
-          const box = await page.locator(sel).first().boundingBox()
-          await touch('touchStart', box.x + box.width / 2, box.y + box.height / 2)
-          // The browser takes a finger for a press after a moment of its own: read until the fill is there, for 2 s at most.
-          const fill = () => page.evaluate(([sel, painted]) => getComputedStyle(document.querySelector(painted || sel)).backgroundColor, [sel.split(',')[sel.includes(',') ? 1 : 0].trim(), painted])
-          for (let i = 0; i < 40 && (pressed[name] = await fill()) !== pressedRgb; i++) await sleep(50)
-          await touch('touchCancel', 0, 0).catch(() => touch('touchEnd', 0, 0))
-          await sleep(30)
-        }
-        check('M6: a held finger shows the pressed fill on a legend row, a sortable head, a small button and a segment', Object.values(pressed).every((c) => c === pressedRgb), JSON.stringify(pressed))
+      const plot = await page.locator('svg.vz-plot').boundingBox()
+      const cdp = await ctx.newCDPSession(page)
+      const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
+      await touch('touchStart', plot.x + 120, plot.y + 100)
+      await touch('touchMove', plot.x + 200, plot.y + 104)
+      await sleep(100)
+      const drag = await page.evaluate(() => ({ text: document.querySelector('.vz-readout').textContent, top: document.querySelector('.vz-readout').getBoundingClientRect().top, plotBottom: document.querySelector('svg.vz-plot').getBoundingClientRect().bottom, cursor: !!document.querySelector('svg.vz-plot .vz-crosshair') }))
+      await touch('touchEnd', 0, 0)
+      check('M4: a finger dragged across the plot moves the crosshair, and the readout is under the plot, not over the line it reports', drag.cursor && /nearest/.test(drag.text) && drag.top >= drag.plotBottom - 0.5, JSON.stringify(drag))
+      // Pressed states, by a held finger (M6): legend row, sortable head, nav link, a small button.
+      const pressedRgb = tokenRgb('pressed', 'light')
+      const pressed = {}
+      for (const [name, sel, painted] of [['legend row', '[data-testid=chart] tbody tr[data-key] .vz-series', '[data-testid=chart] tbody tr[data-key] td'], ['sortable head', '[data-testid=chart] thead [data-col=min] .vz-sort, [data-testid=chart] thead [data-col=name] .vz-sort', null], ['small button', '[data-testid=earlier]', null], ['segment', '[data-testid=view-table]', null]]) {
+        const box = await page.locator(sel).first().boundingBox()
+        await touch('touchStart', box.x + box.width / 2, box.y + box.height / 2)
+        await sleep(60)
+        pressed[name] = await page.evaluate(([sel, painted]) => getComputedStyle(document.querySelector(painted || sel)).backgroundColor, [sel.split(',')[sel.includes(',') ? 1 : 0].trim(), painted])
+        await touch('touchCancel', 0, 0).catch(() => touch('touchEnd', 0, 0))
+        await sleep(30)
       }
+      check('M6: a held finger shows the pressed fill on a legend row, a sortable head, a small button and a segment', Object.values(pressed).every((c) => c === pressedRgb), JSON.stringify(pressed))
       for (const w of [400, 320]) {
         await page.setViewportSize({ width: w, height: 1600 })
         const o = []
@@ -684,12 +674,11 @@ async function main() {
 
     // ------------------------------------------------ time zone: the chart reads local time
     if (want('zone')) {
-      const NY = 'America/New_York'
-      const { ctx, page } = await newPage({ timezoneId: NY })
+      const { ctx, page } = await newPage({ timezoneId: 'America/New_York' })
       await page.goto(url(Q_RATE))
       await ready(page)
       const z = await page.evaluate(() => ({ axis: [...document.querySelectorAll('svg.vz-plot text')].map((t) => t.textContent).filter((t) => /^\d\d:\d\d$/.test(t)), meta: document.querySelector('[data-testid=result-meta]').textContent, from: document.querySelector('[data-testid=time-from]').value, read: document.querySelector('[data-testid=time-read]').textContent, form: document.querySelector('#explore-text li').textContent }))
-      check('in New York the axis, the head, the fields and the text form all read local time, and the zone is stated once', z.axis[0] === '04:30' && z.axis.includes('07:30') && z.meta.startsWith(dated('18 Nov, 04:30 to 07:30', NY)) && z.from === dated('18 Nov 04:30', NY) && z.read === dated('Read as 18 Nov, 04:30 to 07:30, 3 h, UTC\u22125.', NY) && z.form.includes('04:30 to 07:30'), JSON.stringify(z))
+      check('in New York the axis, the head, the fields and the text form all read local time, and the zone is stated once', z.axis[0] === '04:30' && z.axis.includes('07:30') && z.meta.startsWith('18 Nov, 04:30 to 07:30') && z.from === '18 Nov 04:30' && z.read === 'Read as 18 Nov, 04:30 to 07:30, 3 h, UTC\u22125.' && z.form.includes('04:30 to 07:30'), JSON.stringify(z))
       await ctx.close()
     }
 
@@ -742,15 +731,15 @@ async function main() {
     // ------------------------------------------------ the second review (design-system/reviews/app-v9/review.md): M1, M2, m1 to m4, m10
     if (want('review2')) {
       const { ctx, page } = await newPage()
-      await lib.readsClipboard(ctx, APP)
+      await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP })
       // M2: the text form and the chart's name say the day the head says, and that the result may be incomplete when the head does.
       await page.goto(url(Q_MANY)); await ready(page)
       const whole = await head(page)
-      check('review 2, M2: the head, the chart\'s accessible name and the text form\'s first line all say the day and the range ("18 Nov, 09:30 to 12:30")', dated(/^18 Nov, 09:30 to 12:30\s*· every 15 s/).test(whole.meta) && whole.name.includes(dated(', /s, 18 Nov, 09:30 to 12:30. 36 series')) && whole.form.includes(dated(', /s, 18 Nov, 09:30 to 12:30, one value every 15 s.')), JSON.stringify([whole.meta, whole.name, whole.form]))
+      check('review 2, M2: the head, the chart\'s accessible name and the text form\'s first line all say the day and the range ("18 Nov, 09:30 to 12:30")', /^18 Nov, 09:30 to 12:30\s*· every 15 s/.test(whole.meta) && whole.name.includes(', /s, 18 Nov, 09:30 to 12:30. 36 series') && whole.form.includes(', /s, 18 Nov, 09:30 to 12:30, one value every 15 s.'), JSON.stringify([whole.meta, whole.name, whole.form]))
       check('review 2, M2: a whole result says nothing of a warning, in the head, the name or the text form', (await page.locator('[data-testid=warnings]').count()) === 0 && !/warning|incomplete/.test(whole.name) && !/warning|incomplete/.test(await text(page, '#explore-text')))
       await page.click('[data-testid=chart] [data-zoom=in]')
       const zoomedIn = await head(page)
-      check('review 2, M2: zoomed in, the name and the text form keep the day before the range the chart now shows', zoomedIn.name.includes(dated('18 Nov, 11:00 to 12:30')) && zoomedIn.form.includes(dated('18 Nov, 11:00 to 12:30')) && !zoomedIn.form.includes(dated('18 Nov, 18 Nov')), JSON.stringify([zoomedIn.name, zoomedIn.form]))
+      check('review 2, M2: zoomed in, the name and the text form keep the day before the range the chart now shows', zoomedIn.name.includes('18 Nov, 11:00 to 12:30') && zoomedIn.form.includes('18 Nov, 11:00 to 12:30') && !zoomedIn.form.includes('18 Nov, 18 Nov'), JSON.stringify([zoomedIn.name, zoomedIn.form]))
       const WARN = 'store-2 did not answer within 5 s; its series are missing.'
       await fetch(`${MOCK}/__mock/warn?count=1&text=${encodeURIComponent(WARN)}`)
       await page.click('[data-testid=run]')
@@ -758,13 +747,13 @@ async function main() {
       await sleep(300)
       const partial = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=warnings]').textContent.replace(/\s+/g, ' ').trim(), name: document.querySelector('[data-testid=chart] svg.vz-plot').getAttribute('aria-label'), lines: [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent) }))
       const sentence = `The API sent a warning with this result, so it may be incomplete: ${WARN}`
-      check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes(dated('18 Nov, 09:30 to 12:30')), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
-      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes(dated('18 Nov, 09:30 to 12:30')) && partial.name.endsWith(' The API sent a warning: the result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
+      check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes('18 Nov, 09:30 to 12:30'), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
+      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The API sent a warning: the result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
       await page.click('[data-testid=view-text]')
       await page.click('[data-testid=text-view] .vz-button')
       await page.waitForFunction(() => document.querySelector('[data-testid=text-view] .vz-button').textContent === 'Copied')
       const copiedText = await page.evaluate(() => navigator.clipboard.readText())
-      check('review 2, M2: the copied text form carries the day and the warning', copiedText.split('\n')[0].includes(dated('18 Nov, 09:30 to 12:30')) && copiedText.split('\n')[1] === sentence, copiedText.slice(0, 300))
+      check('review 2, M2: the copied text form carries the day and the warning', copiedText.split('\n')[0].includes('18 Nov, 09:30 to 12:30') && copiedText.split('\n')[1] === sentence, copiedText.slice(0, 300))
       await page.click('[data-testid=view-chart]')
       await page.click('[data-testid=run]')
       await page.waitForSelector('[data-testid=warnings]', { state: 'detached' })
@@ -773,7 +762,7 @@ async function main() {
       check('review 2, M2: the next answer without a warning takes the sentence out of the name and the text form again', !/incomplete/.test(wholeAgain.name) && !/incomplete/.test(await text(page, '#explore-text')), wholeAgain.name)
       // m1: the head of an empty result states the range itself (no chart writes it).
       await page.goto(url('no_such_metric_total')); await page.waitForSelector('[data-testid=empty-state]')
-      check('review 2, m1: the head of a result with no series states its range ("18 Nov, 09:30 to 12:30 · every 15 s")', dated(/^18 Nov, 09:30 to 12:30\s*· every 15 s\s*· updated/).test((await head(page)).meta), (await head(page)).meta)
+      check('review 2, m1: the head of a result with no series states its range ("18 Nov, 09:30 to 12:30 · every 15 s")', /^18 Nov, 09:30 to 12:30\s*· every 15 s\s*· updated/.test((await head(page)).meta), (await head(page)).meta)
       // m2: the empty Step field shows no example that reads as the step.
       const stepField = await page.evaluate(() => ({ placeholder: document.querySelector('[data-testid=step]').getAttribute('placeholder'), value: document.querySelector('[data-testid=step]').value, help: document.querySelector('[data-testid=step-read]').textContent }))
       check('review 2, m2: the empty Step field shows nothing beside "Empty: automatic, now 15 s."', stepField.placeholder === null && stepField.value === '' && stepField.help === 'Empty: automatic, now 15 s.', JSON.stringify(stepField))
@@ -826,7 +815,7 @@ async function main() {
       const help = await text(page, 'main')
       check('review 2, M1: Help says the palette lists the commands of the page it is opened on, and that each is also a control', help.includes('The command palette lists the commands of the page it is opened on.') && help.includes('every command is also a control on its page'))
       const helpSections = await page.evaluate(() => [...document.querySelectorAll('main h2.vz-section-title')].map((h) => h.textContent.trim()))
-      check('released views: Help has sections for the documentation, Explore, Dashboards, Monitors, the keyboard and API keys', helpSections.join(',') === 'Documentation,Explore,Dashboards,Monitors,Keyboard,API keys', helpSections.join(','))
+      check('released views: Help has sections for Explore, Dashboards, Monitors, the keyboard and API keys', helpSections.join(',') === 'Explore,Dashboards,Monitors,Keyboard,API keys', helpSections.join(','))
       // m12: a query that finds the API unreachable raises the page's banner, and is asked again by itself when the API answers.
       await page.goto(url(Q_RATE)); await ready(page)
       let sentWhileDown = 0
@@ -842,8 +831,7 @@ async function main() {
       await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 15000 })
       await page.waitForSelector('[data-testid=error-state]', { state: 'detached', timeout: 5000 })
       await ready(page)
-      check('review 2, m12: when the API answers again (asked every 10 s) the banner goes and the query is asked again by itself', sentWhileDown >= 2 && sentWhileDown <= 4 && (await page.locator('[data-testid=error-state]').count()) === 0, `${Date.now() - t0} ms; ${sentWhileDown} requests while the API was away`)
-      timed('… within 14 s', Date.now() - t0 < 14000, `${Date.now() - t0} ms`)
+      check('review 2, m12: when the API answers again (asked every 10 s) the banner goes and the query is asked again by itself', Date.now() - t0 < 14000 && sentWhileDown >= 2 && sentWhileDown <= 4 && (await page.locator('[data-testid=error-state]').count()) === 0, `${Date.now() - t0} ms; ${sentWhileDown} requests while the API was away`)
       await ctx.close()
       // m12, the other side: a query that fails alone while the API answers its connection check is not asked again by itself.
       // The page is opened with the query's address cut and the check answered 1 s late, so the check's answer comes after the
@@ -880,8 +868,7 @@ async function main() {
       ]
       for (const L of [{ w: 1500, name: '1500 px, fine pointer' }, { w: 400, name: '400 px, fine pointer' }, { w: 400, coarse: true, name: '400 px, coarse pointer (coarse in Blink, no touch emulation)' }]) {
         // The phone's pointer is made coarse in the browser itself, never by touch emulation, which does not survive a reload (lib.cjs, COARSE_IN_BLINK).
-        if (L.coarse && lib.ENGINE !== 'chromium') { skip(`a reload lands where the page was scrolled to (${L.name})`, 'only Chromium has the switch'); continue }
-        const b = L.coarse ? await lib.launch({ args: [lib.COARSE_IN_BLINK] }) : browser
+        const b = L.coarse ? await chromium.launch({ args: [lib.COARSE_IN_BLINK] }) : browser
         const ctx = await lib.contextWithKey(b, 'viz_e2eReadKey0000000_goodSecret', { viewport: { width: L.w, height: 700 }, ...(L.coarse ? { isMobile: true } : {}) })
         try {
           const rows = await lib.reloadLandings(ctx, cases)

@@ -9,15 +9,48 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  wasm:
+    name: WASM engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   run:
     name: ${{ matrix.name }}
-
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "ops smoke mutants 1", "install": "deploy", "wasm": false, "run": "git fetch -q --depth=1 origin 0e233b808090239e22ef59b82825f67b6c354aa2 && git checkout -q FETCH_HEAD -- .github/workflows; cp=\"$RUNNER_TEMP/copy\"; mkdir -p \"$cp\"; rsync -a --exclude=.git ./ \"$cp\"/; cd \"$cp\"; cd deploy; node --test test/checks.test.mjs test/smoke.test.mjs test/cf.test.mjs && node scripts/mutants-smoke.mjs 're:^(metrics|logs|traces|storage|control|agents|rules)'", "minutes": 50, "artifact": "ops-smoke-mutants-1"}, {"name": "ops smoke mutants 2", "install": "deploy", "wasm": false, "run": "git fetch -q --depth=1 origin 0e233b808090239e22ef59b82825f67b6c354aa2 && git checkout -q FETCH_HEAD -- .github/workflows; cp=\"$RUNNER_TEMP/copy\"; mkdir -p \"$cp\"; rsync -a --exclude=.git ./ \"$cp\"/; cd \"$cp\"; cd deploy; node --test test/checks.test.mjs test/smoke.test.mjs test/cf.test.mjs && node scripts/mutants-smoke.mjs 're:^(a|an) '", "minutes": 50, "artifact": "ops-smoke-mutants-2"}, {"name": "ops smoke mutants 3", "install": "deploy", "wasm": false, "run": "git fetch -q --depth=1 origin 0e233b808090239e22ef59b82825f67b6c354aa2 && git checkout -q FETCH_HEAD -- .github/workflows; cp=\"$RUNNER_TEMP/copy\"; mkdir -p \"$cp\"; rsync -a --exclude=.git ./ \"$cp\"/; cd \"$cp\"; cd deploy; node --test test/checks.test.mjs test/smoke.test.mjs test/cf.test.mjs && node scripts/mutants-smoke.mjs 're:^(the|some|somebody|one|what|only|after|cf|deploy|SMOKE)'", "minutes": 50, "artifact": "ops-smoke-mutants-3"}, {"name": "ops release mutants deploy.sh", "install": "deploy", "wasm": false, "run": "git fetch -q --depth=1 origin 0e233b808090239e22ef59b82825f67b6c354aa2 && git checkout -q FETCH_HEAD -- .github/workflows; cp=\"$RUNNER_TEMP/copy\"; mkdir -p \"$cp\"; rsync -a --exclude=.git ./ \"$cp\"/; cd \"$cp\"; cd deploy; node --test test/good.test.mjs && node scripts/mutants-release.mjs 'deploy.sh:'", "minutes": 30, "artifact": "ops-release-mutants-deploy.sh"}, {"name": "ops app mutants smoke", "install": "deploy stack control query ruler mcp publisher edge app", "wasm": false, "run": "git fetch -q --depth=1 origin 0e233b808090239e22ef59b82825f67b6c354aa2 && git checkout -q FETCH_HEAD -- .github/workflows; cp=\"$RUNNER_TEMP/copy\"; mkdir -p \"$cp\"; rsync -a --exclude=.git ./ \"$cp\"/; cd \"$cp\"; cd deploy; node --test test/smoke.test.mjs test/workflow.test.mjs test/app-http.test.mjs && r=0; for m in 'smoke' 'docs S' 'm-8' 'M-1 workflow' 'm-9: the smoke'; do node scripts/mutants-app.mjs \"$m\" || r=1; done; exit $r", "minutes": 60, "artifact": "ops-app-mutants-smoke"}]
+        include: [{"name": "rev-reg what the survivors do", "install": "shard", "wasm": true, "run": "mkdir -p \"$(dirname 'shard/test/zz-rev-g.test.ts')\" && echo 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 | base64 -d | gunzip > 'shard/test/zz-rev-g.test.ts'\necho 'G UNMUTATED'\n(cd shard && npx vitest run --maxWorkers=1 --fsModuleCachePath /tmp/g0 test/zz-rev-g.test.ts) || exit 1\necho 'G WITH RS3: a call that failed keeps its registration slot'\npython3 - <<'PY'\np='shard/src/shard.ts'; s=open(p).read(); o='    } finally {\\n      this.releaseRegSlot()\\n    }'\nassert s.count(o)==1\nopen(p,'w').write(s.replace(o,\"    } finally {\\n      if (logged || r.lastError === 'registered, not yet logged') this.releaseRegSlot()\\n    }\"))\nPY\n(cd shard && npx vitest run --maxWorkers=1 --fsModuleCachePath /tmp/gRS3 test/zz-rev-g.test.ts)\ngit checkout -q shard/src/shard.ts\necho 'G WITH RS6: a call in flight has no deadline of its own'\npython3 - <<'PY'\np='shard/src/shard.ts'; s=open(p).read(); o='    r.at = Date.now() + this.cfg.registerTimeoutMs + this.cfg.registerBackoffMs\\n'\nassert s.count(o)==1\nopen(p,'w').write(s.replace(o,''))\nPY\n(cd shard && npx vitest run --maxWorkers=1 --fsModuleCachePath /tmp/gRS6 test/zz-rev-g.test.ts)\ngit checkout -q shard/src/shard.ts\necho 'G WITH RS7: a confirmed registration stays on the schedule'\npython3 - <<'PY'\np='shard/src/shard.ts'; s=open(p).read(); o='    if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)\\n'\nassert s.count(o)==1\nopen(p,'w').write(s.replace(o,''))\nPY\n(cd shard && npx vitest run --maxWorkers=1 --fsModuleCachePath /tmp/gRS7 test/zz-rev-g.test.ts)\ngit checkout -q shard/src/shard.ts\ntrue", "minutes": 20, "artifact": "rev-reg-what-the-survivors-do"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
