@@ -109,10 +109,10 @@ What an error looks like:
 What a digest looks like (`renderDigest(…, { format: 'markdown', maxTokens: 350 })`):
 
 ```
-# Service RED overview (service_red, rev 5cfaa44856d4)
+# Service RED overview (service_red, rev 90bc7d2a116f)
 On-call view for one HTTP service. Answers: is the service healthy right now, …
 range 2023-11-14T22:13:20.000Z → 2023-11-14T22:23:20.000Z; variables env=prod service=checkout route=*
-16 panels: 1 crit, 0 warn, 0 with outliers, 13 no data
+16 panels: 1 crit, 13 no data
 
 ## [CRIT] Error ratio — error_ratio (stat, ratio)
 Share of requests answered with 5xx. The SLO is 0.1%; above 1% is an incident and pages.
@@ -273,5 +273,6 @@ implementation for the differential test only; it is never imported from `src/`)
   would remove the duplication.
 - `queryInstant` can return `PromScalar`; `digestPanel` does not accept it (a caller can wrap it as a one-series
   vector).
-- The contract has no result shape for TraceQL or LogQL queries, which the dashboard schema allows as query
-  languages; digests are defined for Prometheus shapes only.
+- Digests are of Prometheus shapes. A TraceQL or LogQL query that returns numbers has one after its caller
+  turned the answer into a matrix (`mcp/` does); one that returns traces or lines has none, and the caller says
+  so with `unread` (`PanelDigest`).

@@ -217,6 +217,22 @@ describe('renderDigest', () => {
   const dash: DashboardDigest = { id: 'd', title: 'Test dashboard', intent: 'Checks that rendering respects the budget and orders by importance.', revision: 'abcdef0123456789abcdef0123456789', variables: { env: 'prod' }, panels: kinds.map((k, i) => mk(i, k)) }
   const fullIds = (text: string) => [...text.matchAll(/^## .* — (p\d+) \(/gm)].map((m) => m[1]!)
 
+  it('a panel without numbers for another reason than want of data says that reason, and is not counted as empty', () => {
+    const unread = { badge: 'NOT EVALUATED', why: 'the call reached its deadline first' }
+    const panels = [mk(0, 'ok'), { ...mk(1, 'nodata'), unread }, { ...mk(2, 'ok'), unread }]
+    for (const format of ['markdown', 'tsv'] as const) {
+      const { text } = renderDigest({ ...dash, panels }, { format, maxTokens: 20000 })
+      expect(text).toContain('3 panels: 2 not read\n')
+      expect(text.match(/the call reached its deadline first/g)).toHaveLength(2)
+      expect(text).not.toMatch(/no data/i)
+      expect(text.match(/NOT EVALUATED/g)).toHaveLength(2)
+      // What was read of the third is still shown.
+      expect(text.match(/route=\/r5/g)).toHaveLength(2)
+    }
+    // Too little room for a panel's block: one line, with the reason.
+    expect(renderDigest({ ...dash, panels: [{ ...mk(1, 'nodata'), unread }] }, { format: 'markdown', maxTokens: 75 }).text).toMatch(/NOT EVALUATED/)
+  })
+
   it('renders everything when the budget allows, most important first', () => {
     const r = renderDigest(dash, { format: 'markdown', maxTokens: 20000 })
     expect(r.truncated).toBe(false)
@@ -229,6 +245,9 @@ describe('renderDigest', () => {
     expect(r.text).toMatch(/\| route=\/r0 \| 5000 \| 5000 \| 5000 \| 5000 \| flat \+0\.002% \| CRIT >1000 \|/)
     expect(r.text).toContain('## [NO DATA] Panel 4 nodata')
     expect(r.text).toContain('No data returned for this range.')
+    // Counts that are zero are not named.
+    expect(renderDigest({ ...dash, panels: [mk(0, 'ok'), mk(1, 'warn')] }, { format: 'markdown', maxTokens: 20000 }).text).toContain('\n2 panels: 1 warn, 1 with outliers\n')
+    expect(renderDigest({ ...dash, panels: [mk(0, 'ok')] }, { format: 'markdown', maxTokens: 20000 }).text).toContain('\n1 panels: none breaching, with outliers or empty\n')
     expect(r.text).toMatch(/outlier z=/)
     expect(r.text).toContain('(1 more series not shown)')
     expect(r.tokens).toBe(Math.ceil(r.text.length / 4))
