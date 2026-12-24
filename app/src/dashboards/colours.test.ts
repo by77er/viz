@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlignedData } from '../lib/series'
 // The chart's own rules, so the map the dashboard hands over is checked against the algorithm that will read it, not against a copy of it.
-import { assignSeries, newMap, seriesKey, slotOf, type ColourMap } from '../../../design-system/dist/viz-chart.mjs'
+import { assignSeries, newMap, seriesKey, slotOf } from '../../../design-system/dist/viz-chart.mjs'
 import { DashboardColours, identityOf, provisionalName, setPostTask } from './colours'
 
 const store = new Map<string, string>()
