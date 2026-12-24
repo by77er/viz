@@ -25,7 +25,7 @@ const FIXTURES: Record<string, string> = { 'node-exporter': nodeExporter, 'kuber
  * without the line breaks that only YAML 1.1 knows and the byte order mark). Many readers refuse the
  * whole file for one other character; the two that read back here do not, so it is checked by itself.
  */
-const READABLE = /^[\n\x20-\x7e\xa0-\u2027\u202a-\ufefe\uff00-\ufffd]*$/
+const READABLE = /^[\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\u{10000}-\u{10ffff}]*$/u
 
 const load = (text: string) => {
   const r = importRuleFile(text)
@@ -217,6 +217,24 @@ describe('rule files: import, validate, export, and back', () => {
     expect(line).toBe('# a\\u000ab: c\\u000d\\u0085d\\u2028e\\u0000\\u007f\\ufeff\\uffff é 😀 #\n')
     expect(line).toMatch(READABLE)
     expect(referenceParse(`${line}groups: []\n`)).toEqual({ groups: [] })
+  })
+
+  it('half a character, from a text that was cut in the middle of one, is written as U+FFFD: no reader takes it, also not as an escape', () => {
+    const [half, other] = ['disk full \ud83d', '\ude00 disk full']
+    const groups = normalize({ groups: [{ name: half, rules: [{ alert: half, expr: 'up == 0', labels: { team: other }, annotations: { summary: `${half}: 😀`, description: `${other}\nand\n${half}` } }] }] })
+    const { yaml } = exportRuleFile(groups, { extensions: true })
+    expect(yaml).toMatch(READABLE)
+    expect(yaml).not.toMatch(/\\u/i)
+    const [text, rest] = ['disk full \ufffd', '\ufffd disk full']
+    expect(referenceParse(yaml)).toEqual({ groups: [{ name: text, interval: '1m', rules: [{ alert: text, expr: 'up == 0', labels: { team: rest }, annotations: { summary: `${text}: 😀`, description: `${rest}\nand\n${text}` } }] }] })
+    expect(yamlComment(half)).toBe('# disk full \ufffd\n')
+  })
+
+  it('a name longer than a reader takes as a key is refused when it is saved', () => {
+    const file = (name: string) => ({ groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'A', expr: 'up == 0', labels: { [name]: 'x' }, annotations: { [name]: 'y' } }] }] })
+    expect(referenceParse(exportRuleFile(normalize(file('n'.repeat(1024))), { extensions: true }).yaml)).toEqual(file('n'.repeat(1024)))
+    const problem = (field: string) => ({ path: `groups[0].rules[0].${field}.${'n'.repeat(40)}…`, message: 'the name is longer than 1024 characters', fix: 'Shorten the name; put long text in the value.' })
+    expect(parseRuleFile(file('n'.repeat(1025)), DEFAULT_RULER_CONFIG).errors).toEqual([problem('labels'), problem('annotations')])
   })
 
   it('viz fields round-trip with extensions and are listed as dropped without them', () => {

@@ -540,13 +540,16 @@ function plainOk(s: string): boolean {
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g
 const escaped = (s: string): string => s.replace(UNPRINTABLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
+/** Half of a character (a surrogate without its other half, from a text cut in the middle of one) cannot be written at all, also not as an escape. */
+const whole = (s: string): string => s.replace(/\p{Surrogate}/gu, '\ufffd')
+
 function scalarText(s: string): string {
-  return plainOk(s) ? s : escaped(JSON.stringify(s))
+  return plainOk(s) ? s : escaped(JSON.stringify(whole(s)))
 }
 
 /** A comment of one line, whatever is in the text: a line break in it would end the comment and start YAML. */
 export function yamlComment(text: string): string {
-  return `# ${escaped(text)}\n`
+  return `# ${escaped(whole(text))}\n`
 }
 
 /** A string that a literal block scalar reproduces exactly. */
@@ -593,7 +596,7 @@ function emit(v: unknown, indent: number, out: string[], lead: string): void {
   else if (typeof v === 'number') text = Number.isNaN(v) ? '.nan' : v === Infinity ? '.inf' : v === -Infinity ? '-.inf' : String(v)
   else if (typeof v === 'boolean') text = String(v)
   else {
-    const s = String(v)
+    const s = whole(String(v))
     if (lead !== '' && blockOk(s)) {
       const body = s.endsWith('\n') ? s.slice(0, -1) : s
       out.push(`${lead} ${s.endsWith('\n') ? '|' : '|-'}`)
