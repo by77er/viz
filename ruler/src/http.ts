@@ -157,10 +157,25 @@ class Call {
     return snaps.flat().filter((g) => g.name !== DEADMAN_GROUP)
   }
 
-  dryRun(body?: unknown): boolean {
-    const q = this.url.searchParams.get('dryRun')
-    if (q !== null) return q === 'true' || q === '1'
-    return typeof body === 'object' && body !== null && (body as { dryRun?: unknown }).dryRun === true
+  /** A write that was asked to report what would happen and change nothing. Set before the handler runs (`createApi`). */
+  dryRun = false
+
+  /** The body of a write: an object, or nothing at all. */
+  async object(): Promise<Record<string, unknown>> {
+    const body = await this.body()
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) throw invalid([{ path: '', message: 'the request body must be a JSON object', fix: 'Send its fields as { "name": value, … }.' }])
+    return body as Record<string, unknown>
+  }
+
+  /** The fields of a write's body, without `dryRun`, which has been read. */
+  async fields(): Promise<Record<string, unknown>> {
+    const { dryRun: _read, ...rest } = await this.object()
+    return rest
+  }
+
+  /** The import takes a rule file as YAML text unless the request says that it is JSON. Every other body is JSON. */
+  sendsJson(): boolean {
+    return (this.req.headers.get('content-type') ?? '').toLowerCase().includes('json')
   }
 
   async body(): Promise<unknown> {
@@ -173,11 +188,39 @@ class Call {
     }
   }
 
-  async text(): Promise<string> {
+  private read: Promise<string> | null = null
+  /** The body as it was sent. Kept, because a write's `dryRun` is read from it before its handler asks. */
+  text(): Promise<string> {
+    return (this.read ??= this.readText())
+  }
+
+  private async readText(): Promise<string> {
     const bytes = await this.req.arrayBuffer()
     if (bytes.byteLength > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', `the request body is larger than ${MAX_BODY_BYTES} bytes`)
     return new TextDecoder().decode(bytes)
   }
+}
+
+const DRY_RUN_FIX = 'Send "dryRun": true in the body, or ?dryRun=true in the query, to see what would happen. Leave it out to make the change.'
+
+/**
+ * Whether a write is a dry run: the one place that decides it, for every route. Somebody who meant
+ * to look and wrote it another way must not find the change made, so nothing is guessed: `true` or
+ * `false`, under this name, in the query or in the body, and the same in both if it is in both.
+ */
+function dryRunOf(query: URLSearchParams, body: Record<string, unknown>): boolean {
+  const given = new Set<boolean>()
+  const problems: ValidationError[] = []
+  const inQuery = [...query].map(([k, v]): [string, unknown] => [k, v === 'true' ? true : v === 'false' ? false : v])
+  for (const [name, value] of [...inQuery, ...Object.entries(body)]) {
+    if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue
+    if (name !== 'dryRun') problems.push({ path: name, message: `unknown field "${name}"; a dry run is asked for with "dryRun"`, fix: DRY_RUN_FIX })
+    else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })
+    else given.add(value)
+  }
+  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })
+  if (problems.length > 0) throw invalid(problems)
+  return given.has(true)
 }
 
 // ───────────────────────────── placement and moves ─────────────────────────────
@@ -346,8 +389,8 @@ function pickGroup(found: { group: GroupSnapshot }[], interval: string, id: stri
 }
 
 async function writeMonitor(c: Call, existing: Found | null): Promise<Response> {
-  const body = await c.body()
-  const dryRun = c.dryRun(body)
+  const body = await c.fields()
+  const { dryRun } = c
   const now = c.opts.now()
   if (existing && !existing.rule.monitor) {
     throw new ApiError(409, 'not_a_monitor', 'this rule was saved without monitor metadata; save its group through /api/v1/monitors/groups to edit it as a monitor')
@@ -398,7 +441,7 @@ async function writeMonitor(c: Call, existing: Found | null): Promise<Response> 
 
 async function deleteMonitor(c: Call): Promise<Response> {
   const f = await findMonitor(c)
-  const dryRun = c.dryRun()
+  const { dryRun } = c
   const id = monitorIdOf(f.group.name, f.rule)
   const r = ok(await c.ruler(f.shard).removeRule(c.tenant, f.group.name, id, dryRun))
   if (r.status === 'invalid') throw invalid(r.errors)
@@ -427,16 +470,16 @@ async function targetAlerts(c: Call, body: unknown): Promise<{ id: string; finge
 }
 
 async function acknowledge(c: Call, on: boolean): Promise<Response> {
-  const body = await c.body()
-  const dryRun = c.dryRun(body)
+  const body = await c.fields()
+  const { dryRun } = c
   const t = await targetAlerts(c, body)
   const r = ok(on ? await c.notifier().acknowledge(c.tenant, t.fingerprints, c.by, dryRun) : await c.notifier().unacknowledge(c.tenant, t.fingerprints, c.by, dryRun))
   return json(200, { dryRun, id: t.id, [on ? 'acknowledged' : 'unacknowledged']: r.applied, notYetHandedOff: r.skipped, by: c.by, at: c.opts.now() })
 }
 
 async function silence(c: Call): Promise<Response> {
-  const body = (await c.body()) as { duration?: unknown; comment?: unknown }
-  const dryRun = c.dryRun(body)
+  const body = (await c.fields()) as { duration?: unknown; comment?: unknown }
+  const { dryRun } = c
   const ms = typeof body.duration === 'string' ? parseDuration(body.duration) : null
   if (ms === null) throw invalid([{ path: 'duration', message: 'duration is required', fix: 'Give how long to silence the alert, e.g. "15m", "1h" or "4h".' }])
   if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 4096)) throw invalid([{ path: 'comment', message: 'comment must be a string of at most 4096 characters', fix: 'Shorten it.' }])
@@ -452,8 +495,8 @@ async function silence(c: Call): Promise<Response> {
 }
 
 async function undoSilence(c: Call): Promise<Response> {
-  const body = (await c.body()) as { undoToken?: unknown }
-  const dryRun = c.dryRun(body)
+  const body = (await c.fields()) as { undoToken?: unknown }
+  const { dryRun } = c
   if (typeof body.undoToken !== 'string' || body.undoToken === '') throw invalid([{ path: 'undoToken', message: 'undoToken is required', fix: 'Send the token the silence call returned.' }])
   const r = ok(await c.notifier().undoSilence(c.tenant, body.undoToken, c.by, dryRun))
   if (r.status === 'not_found') throw notFound('undo token')
@@ -466,7 +509,7 @@ async function listSilences(c: Call): Promise<Response> {
 }
 
 async function expireSilence(c: Call): Promise<Response> {
-  const dryRun = c.dryRun()
+  const { dryRun } = c
   const r = ok(await c.notifier().expireSilence(c.tenant, c.params.silenceId as string, c.by, dryRun))
   if (r.status === 'not_found') throw notFound('silence')
   return json(200, { dryRun, expired: c.params.silenceId })
@@ -498,19 +541,17 @@ async function existingMonitors(c: Call): Promise<Map<string, MonitorRule>> {
 }
 
 async function putGroup(c: Call): Promise<Response> {
-  const body = (await c.body()) as Record<string, unknown>
-  const dryRun = c.dryRun(body)
-  const { dryRun: _d, ...group } = body
+  const group = await c.fields()
   const name = c.params.name as string
   if (group.name !== undefined && group.name !== name) throw invalid([{ path: 'name', message: 'the group name in the body differs from the one in the path', fix: 'Remove "name" from the body, or make the two agree.' }])
   const file = { groups: [{ ...group, name }] }
   adoptMonitors(file, await existingMonitors(c), c.by, c.opts.now())
-  return json(200, await saveDocument(c, file, dryRun))
+  return json(200, await saveDocument(c, file, c.dryRun))
 }
 
 async function deleteGroup(c: Call): Promise<Response> {
   const name = c.params.name as string
-  const dryRun = c.dryRun()
+  const { dryRun } = c
   if (name === DEADMAN_GROUP) throw new ApiError(409, 'reserved', 'the built-in watchdog group cannot be deleted; turn it off in the ruler config')
   const held = (await c.groups()).filter((g) => g.group.name === name)
   if (held.length === 0) throw notFound(`group ${name}`)
@@ -523,21 +564,15 @@ async function deleteGroup(c: Call): Promise<Response> {
 }
 
 async function importFile(c: Call): Promise<Response> {
-  const type = (c.req.headers.get('content-type') ?? '').toLowerCase()
   let file: unknown
-  let dryRun = c.dryRun()
-  if (type.includes('json')) {
-    const body = (await c.body()) as Record<string, unknown>
-    dryRun = c.dryRun(body)
-    const { dryRun: _d, ...rest } = body
-    file = rest
-  } else {
+  if (c.sendsJson()) file = await c.fields()
+  else {
     const parsed = importRuleFile(await c.text())
     if (!parsed.ok) throw invalid(parsed.errors)
     file = parsed.file
   }
   adoptMonitors(file, await existingMonitors(c), c.by, c.opts.now())
-  return json(200, await saveDocument(c, file, dryRun))
+  return json(200, await saveDocument(c, file, c.dryRun))
 }
 
 async function exportFile(c: Call): Promise<Response> {
@@ -610,10 +645,8 @@ async function getNotifier(c: Call): Promise<Response> {
 }
 
 async function putNotifier(c: Call): Promise<Response> {
-  const body = (await c.body()) as Record<string, unknown>
-  const dryRun = c.dryRun(body)
-  const { dryRun: _d, ...config } = body
-  if (dryRun) {
+  const config = await c.fields()
+  if (c.dryRun) {
     // The notifier's own answer: only it knows what an address in its shown form stands for.
     const r = ok(await c.notifier().checkConfig(c.tenant, config))
     if (r.status === 'invalid') throw invalid(r.errors)
@@ -757,39 +790,40 @@ export interface RouteDef {
   /** OpenAPI path template. */
   path: string
   scope: Scope
-  /** Writes accept `dryRun` (query parameter or body field). */
+  /** A write: `dryRun` is read for it (`dryRunOf`) before its handler runs. */
   dryRun: boolean
   /** Answers in Prometheus' envelope, errors included. */
   prometheus: boolean
   handler: (c: Call) => Promise<Response>
 }
 
-const route = (method: RouteDef['method'], path: string, scope: Scope, handler: RouteDef['handler'], dryRun = false, prometheus = false): RouteDef => ({ method, path, scope, dryRun, prometheus, handler })
+/** A route is a write unless it reads or takes a read scope (the backtests), so a new one cannot be left without a dry run by oversight. */
+const route = (method: RouteDef['method'], path: string, scope: Scope, handler: RouteDef['handler'], prometheus = false): RouteDef => ({ method, path, scope, dryRun: method !== 'GET' && scope !== 'monitors:read', prometheus, handler })
 
 /** Literal paths come before the `{id}` paths they would otherwise be swallowed by. */
 export const ROUTES: RouteDef[] = [
-  route('GET', '/api/v1/rules', 'monitors:read', promRules, false, true),
-  route('GET', '/api/v1/alerts', 'monitors:read', promAlertsRoute, false, true),
+  route('GET', '/api/v1/rules', 'monitors:read', promRules, true),
+  route('GET', '/api/v1/alerts', 'monitors:read', promAlertsRoute, true),
   route('GET', '/api/v1/monitors', 'monitors:read', listMonitors),
-  route('POST', '/api/v1/monitors', 'monitors:write', (c) => writeMonitor(c, null), true),
+  route('POST', '/api/v1/monitors', 'monitors:write', (c) => writeMonitor(c, null)),
   route('GET', '/api/v1/monitors/groups', 'monitors:read', listGroups),
-  route('PUT', '/api/v1/monitors/groups/{name}', 'monitors:write', putGroup, true),
-  route('DELETE', '/api/v1/monitors/groups/{name}', 'monitors:write', deleteGroup, true),
+  route('PUT', '/api/v1/monitors/groups/{name}', 'monitors:write', putGroup),
+  route('DELETE', '/api/v1/monitors/groups/{name}', 'monitors:write', deleteGroup),
   route('GET', '/api/v1/monitors/rulefile', 'monitors:read', exportFile),
-  route('POST', '/api/v1/monitors/rulefile', 'monitors:write', importFile, true),
+  route('POST', '/api/v1/monitors/rulefile', 'monitors:write', importFile),
   route('POST', '/api/v1/monitors/backtest', 'monitors:read', backtest),
   route('GET', '/api/v1/monitors/detectors', 'monitors:read', detectors),
   route('GET', '/api/v1/monitors/notifier', 'monitors:read', getNotifier),
-  route('PUT', '/api/v1/monitors/notifier', 'monitors:write', putNotifier, true),
+  route('PUT', '/api/v1/monitors/notifier', 'monitors:write', putNotifier),
   route('GET', '/api/v1/monitors/silences', 'monitors:read', listSilences),
-  route('POST', '/api/v1/monitors/silences/undo', 'monitors:ack', undoSilence, true),
-  route('DELETE', '/api/v1/monitors/silences/{silenceId}', 'monitors:ack', expireSilence, true),
+  route('POST', '/api/v1/monitors/silences/undo', 'monitors:ack', undoSilence),
+  route('DELETE', '/api/v1/monitors/silences/{silenceId}', 'monitors:ack', expireSilence),
   route('GET', '/api/v1/monitors/{id}', 'monitors:read', getMonitor),
-  route('PUT', '/api/v1/monitors/{id}', 'monitors:write', async (c) => writeMonitor(c, await findMonitor(c)), true),
-  route('DELETE', '/api/v1/monitors/{id}', 'monitors:write', deleteMonitor, true),
-  route('POST', '/api/v1/monitors/{id}/acknowledge', 'monitors:ack', (c) => acknowledge(c, true), true),
-  route('POST', '/api/v1/monitors/{id}/unacknowledge', 'monitors:ack', (c) => acknowledge(c, false), true),
-  route('POST', '/api/v1/monitors/{id}/silence', 'monitors:ack', silence, true),
+  route('PUT', '/api/v1/monitors/{id}', 'monitors:write', async (c) => writeMonitor(c, await findMonitor(c))),
+  route('DELETE', '/api/v1/monitors/{id}', 'monitors:write', deleteMonitor),
+  route('POST', '/api/v1/monitors/{id}/acknowledge', 'monitors:ack', (c) => acknowledge(c, true)),
+  route('POST', '/api/v1/monitors/{id}/unacknowledge', 'monitors:ack', (c) => acknowledge(c, false)),
+  route('POST', '/api/v1/monitors/{id}/silence', 'monitors:ack', silence),
   route('POST', '/api/v1/monitors/{id}/backtest', 'monitors:read', backtestMonitor),
 ]
 
@@ -887,6 +921,7 @@ export function createApi(options: ApiOptions = {}) {
       // Who is asking, and for whom: both come from the key record.
       const principal = await authenticate(req, env.CONFIG, def.scope as never)
       const call = new Call(req, env, principal.tenant, `key:${principal.keyId}`, params, opts)
+      if (def.dryRun) call.dryRun = dryRunOf(url.searchParams, def.handler === importFile && !call.sendsJson() ? {} : await call.object())
       return await def.handler(call)
     } catch (e) {
       return errorResponse(e, def?.prometheus ?? prometheus, def ? `${def.method} ${def.path}` : 'routing')

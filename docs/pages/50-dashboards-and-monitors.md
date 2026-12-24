@@ -48,7 +48,7 @@ A monitor is one alerting rule with how it is shown and who is told. It is one o
 - an anomaly: `query` and `anomaly`, scored by a detector (`GET /api/v1/monitors/detectors` says what each is for, with the evidence behind its defaults);
 - an SLO, with no query of its own.
 
-Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field).
+Rule groups can also be written whole, or imported and exported as a Prometheus rule file (`/api/v1/monitors/rulefile`, YAML). `/api/v1/rules` and `/api/v1/alerts` answer in Prometheus' own shapes, so Grafana's alerting views read them. Every write takes `dryRun` (a query parameter or a body field, also of a `DELETE`): `true` reports what would happen and changes nothing. Anything but `true` or `false` is refused, and so is another spelling of the name.
 
 ```sh title=Create_a_threshold_monitor_dry_run check=curl
 curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \

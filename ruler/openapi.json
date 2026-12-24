@@ -3,7 +3,7 @@
  "info": {
   "title": "viz ruler API",
   "version": "1.0.0",
-  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field): it validates and reports what would happen and changes nothing."
+  "description": "Two faces over a tenant's rules and alerts. `/api/v1/rules` and `/api/v1/alerts` return Prometheus' own response shapes, read-only. `/api/v1/monitors/...` is viz's API. The tenant is always the one the API key belongs to; no path, query, header or body field selects it. Every write accepts `dryRun` (query parameter, or a `dryRun: true` body field, a DELETE's too): it validates and reports what would happen and changes nothing. A `dryRun` that is not `true` or `false`, that is spelled another way, or that differs between the query and the body is refused with 422, so that a dry run is never carried out by mistake."
  },
  "servers": [
   {
@@ -480,6 +480,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -497,7 +500,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/rulefile": {
@@ -999,6 +1017,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1021,7 +1042,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}": {
@@ -1185,6 +1221,9 @@
        }
       }
      },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
+     },
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
@@ -1202,7 +1241,22 @@
      {
       "$ref": "#/components/parameters/dryRun"
      }
-    ]
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "dryRun": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/monitors/{id}/acknowledge": {
@@ -1229,6 +1283,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1284,6 +1341,9 @@
         }
        }
       }
+     },
+     "422": {
+      "$ref": "#/components/responses/Invalid"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1493,7 +1553,7 @@
    "dryRun": {
     "name": "dryRun",
     "in": "query",
-    "description": "Validate and report what would happen; change nothing.",
+    "description": "Validate and report what would happen; change nothing. `true` or `false`: any other value is refused. A write takes it as a field of its JSON body as well.",
     "schema": {
      "type": "boolean",
      "default": false

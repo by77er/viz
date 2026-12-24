@@ -235,7 +235,7 @@ export const MUTANTS = [
   },
   {
     name: 'dryRun ignored on writes',
-    edits: one('src/http.ts', "    const q = this.url.searchParams.get('dryRun')\n", "    return false\n    const q = this.url.searchParams.get('dryRun')\n"),
+    edits: one('src/http.ts', 'if (def.dryRun) call.dryRun = dryRunOf(', 'if (def.dryRun) void dryRunOf('),
     tests: ['test/http.test.ts', 'test/monitors.test.ts'],
   },
   {
@@ -1373,6 +1373,37 @@ export const MUTANTS = [
   {
     name: 'answers: the log line holds the path as it was sent, not the route',
     edits: one('src/http.ts', "def ? `${def.method} ${def.path}` : 'routing'", '`${req.method} ${url.pathname}`'),
+    tests: ['test/http.test.ts'],
+  },
+  // ───────────── dryRun, read in one place (README part 2) ─────────────
+  {
+    name: 'dryRun: a value that is neither true nor false is taken for false',
+    edits: one('src/http.ts', "else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })", "else if (typeof value !== 'boolean') given.add(false)"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: another spelling of the name is ignored',
+    edits: one('src/http.ts', "if (name.replace(/[^a-z]/gi, '').toLowerCase() !== 'dryrun') continue", "if (name !== 'dryRun') continue"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: true in one place and false in the other makes the change',
+    edits: one('src/http.ts', "  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })\n", '  if (given.size === 2) given.delete(true)\n'),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: "dryRun: a DELETE's body is not read",
+    edits: one('src/http.ts', 'if (def.dryRun) call.dryRun = dryRunOf(url.searchParams, def.handler === importFile && !call.sendsJson() ? {} : await call.object())', "if (def.dryRun) call.dryRun = dryRunOf(url.searchParams, req.method === 'DELETE' || (def.handler === importFile && !call.sendsJson()) ? {} : await call.object())"),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: a body that is not an object is taken for an empty one',
+    edits: one('src/http.ts', "if (typeof body !== 'object' || body === null || Array.isArray(body)) throw invalid(", "if (typeof body !== 'object' || body === null || Array.isArray(body)) return {}\n    if (body === undefined) throw invalid("),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'dryRun: a route is a write only if it is not a DELETE',
+    edits: one('src/http.ts', "dryRun: method !== 'GET' && scope !== 'monitors:read'", "dryRun: method !== 'GET' && method !== 'DELETE' && scope !== 'monitors:read'"),
     tests: ['test/http.test.ts'],
   },
   // ───────────── where a webhook may point (README part 17, D112) ─────────────
