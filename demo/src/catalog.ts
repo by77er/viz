@@ -23,7 +23,7 @@ const page = (title: string, path: string) => `[${title}](${DEMO_ORIGIN}${path})
 const board = (title: string, id: string) => page(title, `/dashboards?id=${id}`)
 
 /**
- * What a visitor needs to know, beside the chart that shows it. It speaks of the instant that is recorded: fourteen minutes into a
+ * What a visitor needs to know, beside the chart that shows it. It speaks of the instant that is recorded: thirteen minutes into a
  * payments incident, an hour after one of the database (src/schedule.ts). Recording another instant means reading this again.
  */
 export const ABOUT = [
@@ -108,8 +108,9 @@ const overview: Dashboard = {
   layout: {
     kind: 'rows',
     rows: [
-      { title: 'Right now', items: [{ panel: 'requests', span: 3 }, { panel: 'orders', span: 3 }, { panel: 'failing', span: 3 }, { panel: 'checkout_p99', span: 3 }] },
+      // The note and its chart first: together they fit a laptop's first screen.
       { title: 'What is happening', items: ['about', 'provider'] },
+      { title: 'Right now', items: [{ panel: 'requests', span: 3 }, { panel: 'orders', span: 3 }, { panel: 'failing', span: 3 }, { panel: 'checkout_p99', span: 3 }] },
       { title: 'Services', items: ['rate_by_service', 'errors_by_service'] },
       { title: 'Latency and backlog', items: ['latency_by_service', 'queue'] },
       { title: 'Routes and database', items: ['routes', 'connections'] },
