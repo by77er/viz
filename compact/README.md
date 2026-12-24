@@ -7,6 +7,7 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 |---|---|
 | `src/compact.ts` | `chooseJob` (the policy, a pure function), `compactStep` (one merge), `compactTenant` (steps until idle), `pairFiles`, `compactedKey`, `inputsHash16`, and the inputs record every output carries (`encodeCompactionInputs`, `decodeCompactionInputs`) |
 | `src/failed.ts` | `FailedMerges`: which merges failed, how long their files rest, and when they are tried again (D113). A pure data structure; the caller keeps it between runs |
+| `src/footer.ts` | `held`: what a data file holds (rows, values, bytes before compression), read from its Parquet footer: what merges cost is measured against it (`spikes/s28-merge-price/`, D113) |
 | `src/formats.ts` | `FORMATS`: what this component writes that another release reads, with its version (contracts/COMPATIBILITY.md §3.1) |
 | `src/index.ts` | `Compact` entrypoint (RPC `compactTenant`), `CompactWorkflow` (the same step function as a Workflow), one engine per isolate |
 | `test/compact.test.ts` | 18 tests in workerd against the real `Shard`, `Ledger`, flush and a simulated R2, 4 of them the interleavings of review R-2 and the protocol model's F13/F14 |
@@ -14,6 +15,7 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
 | `test/failed.test.ts` | 14 tests: the notes of failed merges (4), and merges that fail against the real `Shard`, `Ledger` and flush (10) (D113) |
+| `test/footer.test.ts`, `test/files.ts` | 3 tests: `held` reads what hyparquet reads from the same files, every table, one row group or several; unknown fields are passed over; 3,000 broken footers end in an error or in numbers (D113) |
 | `test/budget.test.ts` | 8 tests: the CPU price (bytes and rows), inputs chosen under it, budgets of a step and a run, a conflict charged (D82 and its review) |
 
 Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for tests.
