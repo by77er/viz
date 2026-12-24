@@ -32,6 +32,7 @@ const mutants = [
   ['streams (D111): asked once, never again', ST, 'if (Date.now() + pause >= deadline) return', 'if (Date.now() + pause >= 0) return', STREAMS],
   ['streams (D111): a shard that hangs is waited for without end', ST, 'setTimeout(() => r(false), Math.max(0, ms))', 'setTimeout(() => r(false), 2 ** 30)', STREAMS],
   ['streams (D111): a shard whose stream is registered is asked again', ST, '    waiting = left\n', '    waiting = shards\n', STREAMS],
+  ['streams (D111): a shard there was no time to ask is taken as done', ST, 'if (ms <= 0 || !(await registeredWithin(ask(shard), ms))) left.push(shard)', 'if (ms > 0 && !(await registeredWithin(ask(shard), ms))) left.push(shard)', STREAMS],
   ['streams (D111): more than six calls at once', ST, 'const IN_FLIGHT = 6\n', 'const IN_FLIGHT = 60\n', STREAMS],
   ['streams (D111): the caller is not checked', ST, "if (typeof caller !== 'string' || !TENANT_STREAMS_CALLERS.includes(caller)) return", 'if (false) return', STREAMS],
   ['streams (D111): the tenant id is not checked', ST, "if (typeof tenant !== 'string' || !TENANT_ID.test(tenant)) return", "if (typeof tenant !== 'string') return", STREAMS],
