@@ -3,13 +3,14 @@ import { OAUTH_REQUEST_TYPE, type OAuthScope } from '../../../contracts/oauth'
 import { PromClient } from '../api/client'
 import { keyPrefix } from '../shell/session'
 import { namesRequest, readAnswer, readApproval, readKeyCheck, type Answer, type Approval, type KeyCheck, type Reading } from './model'
+import { tabKey, type TabKey } from './tab'
 
 const APPROVE_PATH = '/api/v1/control/oauth/approve'
 /** The design system's last row of waiting: after a minute, stop and say so. */
 const GIVE_UP_MS = 60_000
 
 /** The request this page was opened with, as control reads it. The query goes on exactly as it came; no key goes with it. */
-export async function readRequest(search: string): Promise<Reading> {
+async function readRequest(search: string): Promise<Reading> {
   if (!namesRequest(search)) return { kind: 'nothing' }
   try {
     const res = await fetch(`/oauth/authorize${search}`, { headers: { Accept: OAUTH_REQUEST_TYPE }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(GIVE_UP_MS) })
@@ -18,6 +19,16 @@ export async function readRequest(search: string): Promise<Reading> {
   } catch {
     return { kind: 'unread', status: 0 }
   }
+}
+
+/** The request, and the key this tab may use for it: both before anything is drawn, so that the page does not ask for a key it has. */
+export interface Loaded {
+  reading: Reading
+  tab: TabKey
+}
+export async function load(search: string): Promise<Loaded> {
+  const [reading, tab] = await Promise.all([readRequest(search), tabKey(search)])
+  return { reading, tab }
 }
 
 async function ask(key: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Answer> {

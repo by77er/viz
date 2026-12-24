@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_WORDS, type OAuthRequestRefusal, type OAuthRequestView } from '../../../contracts/oauth'
-import { KEY_REFUSED, PressGuard, REFUSED_TITLE, REFUSED_WHY, SETTLE_MS, addressParts, allowed, atAddress, hostParts, leftMs, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows } from './model'
+import { OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, OAUTH_SCOPE_WORDS, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
+import { BEFOREHAND, KEY_REFUSED, PressGuard, REFUSED_TITLE, REFUSED_WHY, SETTLE_MS, TWICE_MS, addressParts, allowed, atAddress, choices, hostParts, leftMs, namesRequest, quietFor, readAnswer, readApproval, readKeyCheck, readView, scopeRows, tick } from './model'
 
 const VIEW: OAuthRequestView = {
   v: 1,
@@ -8,6 +8,7 @@ const VIEW: OAuthRequestView = {
   client: { name: 'Claude Code', publishedOn: { host: 'claude.ai', uri: 'https://claude.ai/client.json', readAt: '2026-12-24T09:41:00.000Z', stale: false } },
   returnsTo: { host: 'localhost:53123', uri: 'http://localhost:53123/callback', loopback: true, otherHost: false },
   scopes: ['read', 'dashboards:write'],
+  words: OAUTH_SCOPE_WORDS,
   resource: 'https://viz.example/mcp',
   checkedAt: '2026-12-24T09:42:00.000Z',
   approveBefore: '2026-12-24T10:42:00.000Z',
@@ -38,10 +39,10 @@ describe('what control answered', () => {
       delete at[keys.at(-1)!]
       return v
     }
-    for (const path of ['v', 'request', 'client', 'client.name', 'client.publishedOn', 'client.publishedOn.host', 'client.publishedOn.uri', 'client.publishedOn.readAt', 'client.publishedOn.stale', 'returnsTo', 'returnsTo.host', 'returnsTo.uri', 'returnsTo.loopback', 'returnsTo.otherHost', 'scopes', 'resource', 'checkedAt', 'approveBefore', 'decline']) {
+    for (const path of ['v', 'request', 'client', 'client.name', 'client.publishedOn', 'client.publishedOn.host', 'client.publishedOn.uri', 'client.publishedOn.readAt', 'client.publishedOn.stale', 'returnsTo', 'returnsTo.host', 'returnsTo.uri', 'returnsTo.loopback', 'returnsTo.otherHost', 'scopes', 'words', 'words.read', 'words.dashboards:write', 'words.dashboards:read', 'resource', 'checkedAt', 'approveBefore', 'decline']) {
       expect(readView(without(path)), path).toBeNull()
     }
-    for (const v of [null, [], 'x', { ...VIEW, v: 2 }, { ...VIEW, scopes: [] }, { ...VIEW, scopes: [1] }, { ...VIEW, approveBefore: 'soon' }, { ...VIEW, checkedAt: 'now' }]) expect(readView(v), JSON.stringify(v)).toBeNull()
+    for (const v of [null, [], 'x', { ...VIEW, v: 2 }, { ...VIEW, scopes: [] }, { ...VIEW, scopes: [1] }, { ...VIEW, scopes: ['constructor'] }, { ...VIEW, words: { ...VIEW.words, read: '' } }, { ...VIEW, approveBefore: 'soon' }, { ...VIEW, checkedAt: 'now' }]) expect(readView(v), JSON.stringify(v)).toBeNull()
   })
 
   it('a refusal, with where the application may be told and when to try again', () => {
@@ -79,23 +80,73 @@ describe('what control answered', () => {
 })
 
 describe('what may be allowed', () => {
+  const rowsOf = (scopes: readonly OAuthScope[], withheld: string[] = [], words: Readonly<Record<string, string>> = OAUTH_SCOPE_WORDS) => scopeRows({ scopes: [...scopes], words: words as OAuthRequestView['words'] }, withheld)
+  const [READ, WRITE, APPLY] = ['dashboards:read', 'dashboards:write', 'dashboards:apply'] as const
+  /** The boxes after these presses, in order: `+` ticks, `-` unticks. */
+  const after = (scopes: readonly OAuthScope[], presses: readonly `${'+' | '-'}${OAuthScope}`[] = [], withheld: string[] = []) => {
+    const rows = rowsOf(scopes, withheld)
+    let pressed = new Map<string, boolean>()
+    let said = ''
+    for (const p of presses) {
+      const on = p[0] === '+'
+      const did = tick(choices(rows, pressed), p.slice(1) as OAuthScope, on)
+      pressed = new Map([...pressed, ...did.changed.map((s) => [s, on] as const)])
+      said = did.said
+    }
+    const now = choices(rows, pressed)
+    return { on: now.filter((c) => c.on).map((c) => c.scope), said, named: allowed(now) }
+  }
   it('asked for, held by the key and ticked; nothing else, whatever is ticked', () => {
-    const rows = scopeRows(['read', 'dashboards:read', 'dashboards:write'], ['dashboards:write'])
-    expect(rows.map((r) => [r.scope, r.held])).toEqual([['read', true], ['dashboards:read', true], ['dashboards:write', false]])
-    expect(allowed(rows, new Set())).toEqual(['read', 'dashboards:read'])
-    expect(allowed(rows, new Set(['read']))).toEqual(['dashboards:read'])
-    expect(allowed(rows, new Set(['read', 'dashboards:read']))).toEqual([])
+    const [asked, fewer]: [OAuthScope[], string[]] = [['read', READ, 'monitors:read'], ['monitors:read']]
+    expect(rowsOf(asked, fewer).map((r) => [r.scope, r.held])).toEqual([['read', true], ['monitors:read', false], [READ, true]])
+    expect(after(asked, [], fewer).named).toEqual(['read', READ])
+    expect(after(asked, ['-read'], fewer).named).toEqual([READ])
+    expect(after(asked, ['-read', `-${READ}`, '+monitors:read'], fewer).named).toEqual([])
   })
-  it('every scope reads as a sentence starts, in the contract\'s words', () => {
-    for (const r of scopeRows(OAUTH_SCOPES, [])) {
-      expect(r.words!.toLowerCase()).toBe(OAUTH_SCOPE_WORDS[r.scope].toLowerCase())
-      expect(r.words![0]).toBe(r.words![0]!.toUpperCase())
+  it('a wider one is ticked with what it includes, and does not stay without it; the page is told which others changed and why', () => {
+    const all = [READ, WRITE, APPLY]
+    expect(after(all)).toMatchObject({ on: [READ, WRITE], said: '' })
+    expect(after(all, [`-${READ}`])).toMatchObject({ on: [], said: 'Suggesting changes includes reading dashboards, so both are off.' })
+    expect(after(all, [`+${APPLY}`])).toMatchObject({ on: all, said: '' })
+    expect(after(all, [`+${APPLY}`, `-${READ}`])).toMatchObject({ on: [], said: 'Suggesting changes and changing dashboards include reading dashboards, so all three are off.' })
+    expect(after(all, [`+${APPLY}`, `-${WRITE}`])).toMatchObject({ on: [READ], said: 'Changing dashboards includes suggesting changes, so both are off.' })
+    expect(after(all, [`-${READ}`, `+${WRITE}`])).toMatchObject({ on: [READ, WRITE], said: 'Suggesting changes includes reading dashboards, so both are on.' })
+    expect(after(all, [`-${READ}`, `+${APPLY}`])).toMatchObject({ on: all, said: 'Changing dashboards includes reading dashboards and suggesting changes, so all three are on.' })
+    expect(after(all, [`-${READ}`, `+${READ}`]), 'the wider one does not come back by itself').toMatchObject({ on: [READ], said: '' })
+  })
+  it('no run of presses leaves a box off that something ticked includes: what is off is not given', () => {
+    const presses = OAUTH_SCOPES.flatMap((s) => [`+${s}` as const, `-${s}` as const])
+    for (const x of presses) for (const y of presses) for (const z of presses) {
+      const { on } = after(OAUTH_SCOPES, [x, y, z])
+      for (const s of on) for (const besides of OAUTH_SCOPE_INCLUDES[s]) expect(on, `${x} ${y} ${z}`).toContain(besides)
     }
   })
-  it('a scope this page has no words for is shown and cannot be allowed', () => {
-    const rows = scopeRows(['read', 'keys:write' as never, 'constructor' as never], [])
-    expect(rows.map((r) => r.words !== null)).toEqual([true, false, false])
-    expect(allowed(rows, new Set())).toEqual(['read'])
+  it('a wider one asked for alone: what it includes is listed, named only when the wider one is not', () => {
+    expect(rowsOf([WRITE]).map((r) => [r.scope, r.asked, r.brings])).toEqual([[READ, false, null], [WRITE, true, 'Includes reading dashboards.']])
+    expect(after([WRITE]).named).toEqual([WRITE])
+    expect(after([WRITE], [`-${WRITE}`]).named).toEqual([READ])
+    expect(after([APPLY]).named).toEqual([WRITE])
+    expect(after([APPLY], [`-${WRITE}`]).named).toEqual([READ])
+    expect(after([APPLY], [`-${READ}`]).named).toEqual([])
+    expect(after([APPLY], [`+${APPLY}`]).named).toEqual([APPLY])
+  })
+  it('what a scope includes stands right above it, as its words say; what changes things comes last and is not ticked beforehand, nor is what this page does not know', () => {
+    const rows = rowsOf([...OAUTH_SCOPES].reverse())
+    expect(rows.map((r) => r.scope)).toEqual(['read', 'monitors:read', READ, WRITE, APPLY])
+    for (const [i, r] of rows.entries()) {
+      const besides = OAUTH_SCOPE_INCLUDES[r.scope]
+      expect(rows.slice(i - besides.length, i).map((x) => x.scope), r.scope).toEqual(besides)
+      expect(r.brings, r.scope).toBe([null, 'Includes reading dashboards.', 'Includes the two above.'][besides.length])
+    }
+    expect(OAUTH_SCOPES.filter((s) => !BEFOREHAND.has(s))).toEqual([APPLY])
+    expect(choices(rowsOf(['read', 'keys:write' as never], [], { ...OAUTH_SCOPE_WORDS, 'keys:write': 'make keys' }), new Map()).map((c) => c.on)).toEqual([true, false])
+  })
+  it('every scope reads as a sentence starts, in the words that came with the request: the grant records their version, not the version of this page', () => {
+    for (const r of rowsOf(OAUTH_SCOPES)) {
+      expect(r.words.toLowerCase()).toBe(OAUTH_SCOPE_WORDS[r.scope].toLowerCase())
+      expect(r.words[0]).toBe(r.words[0]!.toUpperCase())
+    }
+    expect(rowsOf(['read', 'keys:write' as never], [], { ...OAUTH_SCOPE_WORDS, read: 'read less than before', 'keys:write': 'make keys' }).map((r) => r.words)).toEqual(['Read less than before', 'Make keys'])
   })
 })
 
@@ -183,6 +234,24 @@ describe('which press counts', () => {
     expect(g.refuses(9100, 9150)).toBe('early')
     expect(g.refuses(9150 + SETTLE_MS, 9200 + SETTLE_MS)).toBeNull()
   })
+  it('one that was meant for what stood there before the page changed: the second of two on "Sign in", however fast viz answers', () => {
+    const g = guard()
+    expect(g.stray(10, 20), 'nothing changed since the page opened').toBe(false)
+    g.asks(1000)
+    g.changes(1040)
+    g.settle(1040)
+    for (const t of [1050, 1040 + SETTLE_MS, 999 + TWICE_MS]) {
+      const h = Object.assign(new PressGuard(), g)
+      expect(h.stray(t, t), String(t)).toBe(true)
+      expect(Object.assign(new PressGuard(), g).refuses(t, t), String(t)).toBe('early')
+    }
+    expect(g.stray(1000 + TWICE_MS, 1000 + TWICE_MS)).toBe(false)
+    expect(g.refuses(1000 + TWICE_MS, 1000 + TWICE_MS)).toBeNull()
+    g.changes(9000)
+    expect(g.stray(9000 + SETTLE_MS - 1, 9600)).toBe(true)
+    expect(g.stray(9600 + SETTLE_MS - 1, 10_200), 'and the wait starts again').toBe(true)
+    expect(g.stray(10_200 + SETTLE_MS, 10_800)).toBe(false)
+  })
   it('a run of presses never ends by counting, and a held key never counts', () => {
     const g = guard()
     g.settle(0)
@@ -222,12 +291,12 @@ describe('what a key comes to', () => {
   ])('%s: it cannot, and why', (_what, w, d, about) => {
     expect(readKeyCheck('p', w, d)).toMatchObject({ ok: false, about })
   })
-  it('why a key may not approve names the key it is about, and says which would do', () => {
+  it('why a key cannot approve, in words that follow the name of the key they are about', () => {
     expect(Object.keys(KEY_REFUSED).sort()).toEqual(['approver-not-a-person', 'missing-scope', 'nothing-to-grant'])
-    for (const say of Object.values(KEY_REFUSED)) {
-      expect(say('This key')).toMatch(/^This key .*\. Paste a /)
-      expect(say('Your key')).toMatch(/^Your key .*\. Paste a /)
-    }
+    // After "This key", or after the name of the tab's: so each begins with its verb and ends as a sentence.
+    for (const why of Object.values(KEY_REFUSED)) expect(why).toMatch(/^(cannot|is|holds) .*\.$/)
+    expect(readKeyCheck('p', who, no(403, 'missing-scope'))).toMatchObject({ about: 'key', name: 'Dana' })
+    expect(readKeyCheck('p', { status: 401, body: {} }, { status: 401, body: {} })).toMatchObject({ about: 'key', name: null })
   })
   it('the connections the application has by this key, newest first as control lists them; one that cannot be shown is not offered', () => {
     const [a, b] = [{ grant: 'g_2', approvedAt: '2026-12-20T14:02:10.000Z', lastUsedAt: '2026-12-24T19:31:00.000Z' }, { grant: 'g_1', approvedAt: '2026-12-01T08:00:00.000Z', lastUsedAt: null }]
@@ -244,7 +313,10 @@ describe('what a key comes to', () => {
   })
   it('a limit of the tenant is a remark: the key may approve once there is room', () => {
     expect(readKeyCheck('p', who, no(409, 'too-many-grants'))).toMatchObject({ ok: true, approver: { tenant: 'acme', notice: { code: 'too-many-grants' } } })
-    expect(readKeyCheck('p', who, no(429, 'too-many-approvals'))).toMatchObject({ ok: true, approver: { notice: { code: 'too-many-approvals' } } })
+    expect(readKeyCheck('p', who, no(429, 'too-many-approvals'))).toMatchObject({ ok: true, approver: { withheld: [], earlier: [], notice: { code: 'too-many-approvals' } } })
+    // It says what an approval would have said: a box is not ticked for what the key does not hold, and an earlier connection can make the room.
+    const full = { status: 409, body: { ...no(409, 'too-many-grants').body, withheld: ['monitors:read'], earlier: [{ grant: 'g_1', approvedAt: '2026-12-20T14:02:10.000Z', lastUsedAt: null }] } }
+    expect(readKeyCheck('p', who, full)).toMatchObject({ ok: true, approver: { withheld: ['monitors:read'], earlier: [{ grant: 'g_1' }], notice: { code: 'too-many-grants' } } })
   })
 })
 

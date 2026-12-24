@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ErrorBoundary } from '../shell/ErrorBoundary'
-import { readRequest } from './api'
+import { load } from './api'
 import { ConnectPage } from './ConnectPage'
 import './connect.css'
 
@@ -18,7 +18,7 @@ export function start(root: HTMLElement): void {
   createRoot(root).render(
     <StrictMode>
       <ErrorBoundary resetKey="">
-        <ConnectPage search={search} first={readRequest(search)} />
+        <ConnectPage search={search} first={load(search)} />
       </ErrorBoundary>
     </StrictMode>,
   )

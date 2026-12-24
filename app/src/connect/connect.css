@@ -29,6 +29,8 @@
 .connect-choice { align-items: flex-start; padding-block: var(--space-1); }
 .connect-choice input { margin-top: var(--space-half); }
 .connect-scopes > .vz-stack { gap: 0; margin-block: var(--space-1); }
+/* The line that says which other box a press changed is there from the start, for a screen reader to watch, and takes no room until it says something. */
+.connect-linked:empty { margin-top: calc(-1 * var(--space-1)); }
 
 /* A title of two lines keeps its mark on the first. */
 .connect .vz-empty-title { align-items: baseline; }

@@ -14,6 +14,14 @@ const CHECKED = '2026-12-24T22:50:00.000Z'
 const KEY = 'viz_Zk4QmT7wXb2LrC9e_0000000000000000000000000000000000000000'
 const PREFIX = 'viz_Zk4QmT7wXb2LrC9e_…'
 const SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'monitors:read']
+// contracts/oauth.ts, OAUTH_SCOPE_WORDS: control sends them with the request (connect-flow.cjs holds these to what it sends).
+const WORDS = {
+  read: 'read your metrics',
+  'dashboards:read': 'read dashboards and their history',
+  'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
+  'dashboards:apply': 'change dashboards without asking, if this tenant allows it',
+  'monitors:read': 'read monitors and their alerts',
+}
 const LOOPBACK = { host: 'localhost:53123', uri: 'http://localhost:53123/callback', loopback: true, otherHost: false }
 const DOC = { host: 'claude.ai', uri: 'https://claude.ai/oauth/claude-code-client-metadata', readAt: '2026-12-24T22:49:58.000Z', stale: false }
 const SEARCH = `?${new URLSearchParams({ response_type: 'code', client_id: DOC.uri, redirect_uri: LOOPBACK.uri, code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256', state: 'af0ifjsldkj', scope: SCOPES.join(' '), resource: `${HOST}/mcp` })}`
@@ -27,6 +35,7 @@ function view({ name = 'Claude Code', doc = DOC, returnsTo = LOOPBACK, scopes = 
     client: { name, publishedOn: doc },
     returnsTo,
     scopes,
+    words: WORDS,
     resource: `${HOST}/mcp`,
     checkedAt: CHECKED,
     approveBefore: doc ? '2026-12-24T23:50:00.000Z' : null,
@@ -73,7 +82,11 @@ const STATES = {
   focus: { title: 'Approve reached with the Tab key', facts: view(), ...SIGNED, at: 'focus' },
   hover: { title: 'The pointer over Approve', facts: view(), ...SIGNED, at: 'hover' },
   pressed: { title: 'Approve held down', facts: view(), ...SIGNED, at: 'pressed' },
-  fewer: { title: 'The key holds less than is asked for', facts: view(), ...SIGNED, dry: dry(['dashboards:write', 'monitors:read']), at: 'signed-in' },
+  // An admin's key stands for every dashboards scope, so only these two can be missing.
+  fewer: { title: 'The key holds less than is asked for', facts: view(), ...SIGNED, dry: dry(['read', 'monitors:read']), at: 'signed-in' },
+  apply: { title: 'It asks to change dashboards without a person: not ticked beforehand', facts: view({ scopes: ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] }), ...SIGNED, at: 'signed-in' },
+  linked: { title: 'Reading dashboards was unticked: suggesting changes went with it', facts: view(), ...SIGNED, at: 'untick-one' },
+  'wider-only': { title: 'It asks only for the wider permission: what that includes is listed', facts: view({ scopes: ['dashboards:write'] }), ...SIGNED, at: 'signed-in' },
   earlier: { title: 'The application was connected before', facts: view(), ...SIGNED, dry: dry([], EARLIER.slice(0, 1)), at: 'signed-in' },
   'earlier-several': { title: 'Connected before several times, and all of it is to end', facts: view(), ...SIGNED, dry: dry([], EARLIER), at: 'end-earlier' },
   // ---- approving
@@ -82,7 +95,8 @@ const STATES = {
   unread: { title: 'A press before who is asking has been on screen', facts: view(), ...SIGNED, at: 'unread', short: 90 },
   'not-counted': { title: 'A press that came as the page came up', facts: view(), ...SIGNED, at: 'early-press' },
   approving: { title: 'The approval is on its way: Approve is busy', facts: view(), ...SIGNED, approve: 'wait', at: 'approving' },
-  limit: { title: 'The tenant has no room for another grant', facts: view(), ...SIGNED, dry: problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.'), at: 'signed-in' },
+  limit: { title: 'The tenant has no room for another grant', facts: view(), ...SIGNED, dry: problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', { earlier: [], withheld: [] }), at: 'signed-in' },
+  'limit-earlier': { title: 'No room, and the application has an earlier connection that could make some', facts: view(), ...SIGNED, dry: problem(409, 'too-many-grants', 'This tenant already has 50 live OAuth grants.', 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', { earlier: EARLIER.slice(0, 1), withheld: [] }), at: 'signed-in' },
   lost: { title: 'No answer to the approval', facts: view(), ...SIGNED, approve: 'none', at: 'approve' },
   approved: { title: 'Approved, on the way back', facts: view(), ...SIGNED, at: 'approve' },
   declined: { title: 'Declined, on the way back', facts: view(), ...SIGNED, at: 'decline' },
@@ -93,11 +107,11 @@ const STATES = {
   'wrong-address': { title: 'An address the application did not register', facts: problem(400, 'redirect-uri-unregistered', 'redirect_uri is missing or is not one the application registered (exactly, or a registered loopback address on another port).', AGAIN, { tell: null }) },
   'not-offered': {
     title: 'Something viz does not offer; the application may be told',
-    facts: problem(400, 'request-refused', 'invalid_scope: Unknown scope(s): admin. Offered: read dashboards:read dashboards:write dashboards:apply monitors:read.', 'Nothing was stored. Go back to the application, or close this page.', { tell: { host: LOOPBACK.host, uri: LOOPBACK.uri, link: `${LOOPBACK.uri}?error=invalid_scope&state=af0ifjsldkj&iss=${encodeURIComponent(HOST)}` } }),
+    facts: problem(400, 'request-refused', 'invalid_scope: The application asked for a permission that viz does not offer (admin). Offered: read dashboards:read dashboards:write dashboards:apply monitors:read.', 'Nothing was stored. Go back to the application, or close this page.', { tell: { host: LOOPBACK.host, uri: LOOPBACK.uri, link: `${LOOPBACK.uri}?error=invalid_scope&state=af0ifjsldkj&iss=${encodeURIComponent(HOST)}` } }),
   },
-  'no-description': { title: "The application's address serves no usable description", facts: problem(400, 'client-document-unusable', 'The application is identified by https://claude.ai/oauth/claude-code-client-metadata, but that address does not serve a usable client metadata document.', AGAIN, { tell: null }) },
-  'description-away': { title: "The application's address did not answer", facts: problem(503, 'client-document-unavailable', 'The application publishes its description at an address of its own, and that address did not answer.', 'Nothing was stored. Go back to the application and connect again in a minute.', { tell: null }, { 'Retry-After': '60' }) },
-  'too-many': { title: 'Too many requests', facts: problem(429, 'too-many-requests', 'Your network sent more than 120 OAuth requests in a minute.', 'Nothing was stored. Reload this page after 60 seconds.', { tell: null }, { 'Retry-After': '60' }) },
+  'no-description': { title: "The application's address serves no usable description", facts: problem(400, 'client-document-unusable', 'The address that identifies the application does not serve a usable client metadata document.', "Nothing was stored. Connecting again will fail the same way until the application's publisher repairs what that address serves.", { tell: null }) },
+  'description-away': { title: "The application's address did not answer", facts: problem(503, 'client-document-unavailable', 'The application publishes its description at an address of its own, and that address did not answer.', 'Nothing was stored. Open this address again in a minute.', { tell: null }, { 'Retry-After': '60' }) },
+  'too-many': { title: 'Too many requests', facts: problem(429, 'too-many-requests', 'Your network sent more than 120 OAuth requests in a minute.', 'Nothing was stored. Open this address again in 60 seconds.', { tell: null }, { 'Retry-After': '60' }) },
   nothing: { title: 'The page opened by itself', facts: 'none', search: '' },
   updating: { title: 'An older viz answers for a minute during a release', facts: { status: 200, type: 'text/plain; charset=utf-8', text: 'viz: an application asks to act on your tenant\n' } },
   'no-answer': { title: 'viz does not answer', facts: 'none' },
@@ -106,10 +120,14 @@ const STATES = {
   'tab-key': { title: 'This tab is signed in to viz: its key is being checked', facts: view(), who: 'wait', dry: 'wait', tabKey: true, at: 'waiting' },
 }
 
+/** After this long a press counts, whatever changed the page before it (src/connect/model.ts, `PressGuard`). */
+const COUNTS = 1100
+
 /** One answer of a state on a Playwright route. `gate` holds back the answers a test wants to wait for. */
 async function answer(route, a, gate) {
   if (a === 'wait') { await gate; return route.abort().catch(() => {}) }
   if (a === 'none') return route.abort('connectionrefused')
+  if (a.after) await new Promise((r) => setTimeout(r, a.after))
   if (a.v === 1) return route.fulfill({ status: 200, contentType: 'application/vnd.viz.oauth-request+json; charset=utf-8', body: JSON.stringify(a) })
   return route.fulfill({ status: a.status, contentType: a.type ?? 'application/json', headers: a.headers ?? {}, body: a.text ?? JSON.stringify(a.body) })
 }
@@ -139,15 +157,17 @@ async function reach(page, s) {
   const ready = async () => { await signIn(); await page.waitForSelector('[data-testid=approve]:not([disabled])') }
   if (at === 'waiting') { await page.waitForFunction(() => /Loading the request|Checking your key/.test(document.body.textContent)); return }
   await settled()
-  if (at === 'refused') await page.waitForSelector('[data-testid=key-error]')
+  if (at === 'refused') await page.waitForSelector('[data-testid=tab-key]')
   if (at === 'sign-in') { await signIn(); await page.waitForSelector('[data-testid=key-error], [data-testid=end]') }
   if (at === 'signed-in') await ready()
   if (at === 'end-earlier') { await ready(); await page.check('[data-testid=earlier] input') }
   if (at === 'signing-in') { await signIn(); await page.waitForSelector('[data-testid=sign-in][aria-busy=true]') }
   if (at === 'focus') { await ready(); await page.waitForFunction(() => document.activeElement.dataset.testid === 'your-key'); for (let i = 0; i < 2; i++) await page.keyboard.press('Tab'); await page.waitForFunction(() => document.activeElement.dataset.testid === 'approve') }
   if (at === 'hover' || at === 'pressed') { await ready(); await page.hover('[data-testid=approve]'); if (at === 'pressed') await page.mouse.down() }
-  if (at === 'approving') { await ready(); await page.waitForTimeout(600); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }
-  if (at === 'untick-all') { await ready(); for (const b of await page.locator('[data-scope]').all()) await b.uncheck(); await page.waitForSelector('[data-testid=nothing-chosen]') }
+  if (at === 'approving') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=approve][aria-busy=true]') }
+  if (at === 'untick-one') { await ready(); await page.uncheck('[data-scope="dashboards:read"]') }
+  if (at === 'untick-all') { await ready(); for (const b of (await page.locator('[data-scope]').all()).reverse()) await b.uncheck()
+    await page.waitForSelector('[data-testid=nothing-chosen]') }
   if (at === 'early-press') {
     // As fast as a second click of a double click: in the page, in the moment the button is there.
     await signIn()
@@ -156,11 +176,11 @@ async function reach(page, s) {
   }
   if (at === 'unread') {
     await ready()
-    await page.waitForTimeout(600)
+    await page.waitForTimeout(COUNTS)
     await page.click('[data-testid=approve]')
     await page.waitForSelector('[data-testid=notice]')
   }
-  if (at === 'approve') { await ready(); await page.waitForTimeout(600); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=notice], [data-testid=end]') }
+  if (at === 'approve') { await ready(); await page.waitForTimeout(COUNTS); await page.click('[data-testid=approve]'); await page.waitForSelector('[data-testid=notice], [data-testid=end]') }
   if (at === 'decline') { await page.click('[data-testid=decline]'); await page.waitForSelector('[data-testid=end]') }
   if (at === 'wait-expired') await page.waitForSelector('[data-testid=end]')
 }
@@ -193,4 +213,4 @@ async function openState(browser, origin, name, options = {}) {
   return { page, ctx, asked, open, state: s }
 }
 
-module.exports = { STATES, SEARCH, KEY, PREFIX, HOST, view, problem, serveState, reach, openState }
+module.exports = { COUNTS, STATES, SEARCH, KEY, PREFIX, HOST, view, problem, serveState, reach, openState }

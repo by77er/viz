@@ -29,7 +29,7 @@ const os = require('node:os')
 const path = require('node:path')
 const lib = require('./lib.cjs')
 const { chromium } = lib
-const { STATES, SEARCH, KEY } = require('./connect-states.cjs')
+const { COUNTS, STATES, SEARCH, KEY } = require('./connect-states.cjs')
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback }
 const PHONE = process.argv.includes('--phone')
@@ -139,7 +139,7 @@ async function main() {
       await page.fill('[data-testid=key-field]', KEY)
       await press(page, '[data-testid=sign-in]')
       await page.waitForFunction(() => window.__m.marks.key, null, { timeout: 60000 })
-      await page.waitForTimeout(700) // past the time in which a press does not count
+      await page.waitForTimeout(COUNTS)
       await press(page, '[data-testid=approve]')
       await page.waitForFunction(() => window.__m.marks.done, null, { timeout: 60000 })
       await page.waitForTimeout(300)

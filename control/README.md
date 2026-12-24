@@ -1214,7 +1214,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 used code that stays when its grant ends, the wording a grant was approved under): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 488 of 488 in 35
 files; `tsc` clean. New: `test/client-names.test.ts` and `test/words-version.test.ts`; the other cases are in the files of the behaviour they
 belong to. **Mutants**: every one in `scripts/mutants.mjs` named "D107:" applies to the source as it is; of these the first 27, in the order of the list, were run against
-`authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `oauth` and `words-version` (100 tests, first green unmutated): **27 of 27 killed**. The
+`authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `ratelimit` and `words-version` (100 tests, first green unmutated): **27 of 27 killed**. The
 ones after "names: what shows as nothing stays in a name" (the rest of the names, the counts, the limits, what a scope includes, the wording) have **not been run yet**.
 
 2026-12-24, D107, first round (the approval page's side of `/oauth/authorize`, one approval per request, and an application's earlier connections): `npx vitest run

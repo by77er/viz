@@ -79,7 +79,7 @@ async function main() {
       await signIn(page, keys.person)
       check('signed in with a key: whose tenant it is', (await text(page, 'tenant')) === keys.tenant && /^Dana \(viz_/.test(await text(page, 'key')), await text(page, 'key'))
       await page.uncheck('[data-scope="monitors:read"]')
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(S.COUNTS)
       const back = other.callback()
       await page.click('[data-testid=approve]')
       const params = await back
@@ -136,7 +136,7 @@ async function main() {
       const rows = await page.locator('[data-scope]').evaluateAll((l) => l.map((e) => [e.dataset.scope, e.checked, e.disabled]))
       // It holds `read` and `admin`, which stands for the dashboards scopes and never for a monitors one.
       check('a key that holds less: only what it holds can be allowed, and the page says which it does not', rows.map(([s]) => s).join(' ') === 'read dashboards:read monitors:read' && rows.every(([s, on, off]) => (s === 'monitors:read' ? !on && off : on && !off)) && /Your key does not hold this/.test(await text(page, 'scopes')), JSON.stringify(rows))
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(S.COUNTS)
       back = other.callback()
       await page.tap('[data-testid=approve]')
       await app.finish(await back)
@@ -180,7 +180,7 @@ async function main() {
       // Control approves, and its answer does not arrive.
       let lost = 0
       await page.route('**/api/v1/control/oauth/approve', async (route) => { if (lost++ === 0) { await route.fetch(); return route.abort('connectionreset') } return route.fallback() })
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(S.COUNTS)
       await page.click('[data-testid=approve]')
       await page.waitForSelector('[data-testid=notice]')
       const said = await text(page, 'notice')
@@ -248,7 +248,7 @@ async function main() {
       const id = 'https://shape.example.com/oauth/client.json'
       await stack.web(id, { client_id: id, client_name: 'Claude Code', redirect_uris: [REDIRECT] })
       const published = await asVnd(new URL(await new Application('Claude Code', { document: id }).start(`${base}/mcp`)).search)
-      check('the facts of the drawn states have the shape of the real ones, registered and published', JSON.stringify(shape(registered.body)) === JSON.stringify(shape(S.STATES.registered.facts)) && JSON.stringify(shape(published.body)) === JSON.stringify(shape(S.STATES.request.facts)), JSON.stringify({ real: shape(published.body), drawn: shape(S.STATES.request.facts) }))
+      check('the facts of the drawn states have the shape of the real ones, registered and published, and the same words for the scopes', JSON.stringify(Object.entries(registered.body.words).sort()) === JSON.stringify(Object.entries(S.STATES.registered.facts.words).sort()) && JSON.stringify(shape(registered.body)) === JSON.stringify(shape(S.STATES.registered.facts)) && JSON.stringify(shape(published.body)) === JSON.stringify(shape(S.STATES.request.facts)), JSON.stringify({ real: shape(published.body), drawn: shape(S.STATES.request.facts) }))
     }
 
     // ---- 7. a name written to be believed or to run
@@ -273,7 +273,7 @@ async function main() {
       await loaded(popup)
       const kept = await page.evaluate(() => window.w.closed)
       await signIn(popup, keys.person)
-      await popup.waitForTimeout(600)
+      await popup.waitForTimeout(S.COUNTS)
       const back = other.callback()
       await popup.click('[data-testid=approve]')
       const params = await back
@@ -320,7 +320,7 @@ async function main() {
       const page = await ctx.newPage()
       await page.goto(address)
       const door = await page.locator('body').innerText()
-      check('a browser without scripts gets a page that says what this is, the rule, and where to read the request', page.url() === address && /An application asks to act on your viz tenant/.test(door) && /Approve only a connection you started yourself/.test(door) && /Nothing has been approved/.test(door), door)
+      check('a browser without scripts gets a page that says what this is, the rule, and where to read the request', page.url() === address && /An application asks to use your viz/.test(door) && /Approve only if you started this yourself, just now/.test(door) && /Nothing has been approved/.test(door), door)
       // For the design review (e2e/connect-shots.cjs draws everything else): this page as the real control plane writes it.
       if (process.env.VIZ_DOOR_SHOTS) {
         fs.mkdirSync(process.env.VIZ_DOOR_SHOTS, { recursive: true })
@@ -334,7 +334,7 @@ async function main() {
       const plain = await page.locator('body').innerText()
       const bare = await fetch(address)
       const words = await bare.text()
-      check('which leads to the text form, the same a program gets that asks for no HTML', /viz: an application asks to act on your tenant/.test(plain) && plain.includes('Plain agent') && /curl/.test(plain) && bare.headers.get('content-type').startsWith('text/plain') && words.includes('Plain agent'), plain.slice(0, 300))
+      check('which leads to the text form, the same a program gets that asks for no HTML', /viz: an application asks to use your viz/.test(plain) && plain.includes('Plain agent') && /curl/.test(plain) && bare.headers.get('content-type').startsWith('text/plain') && words.includes('Plain agent'), plain.slice(0, 300))
       check('what the page shows and what the text says is the same request', (() => { const host = `localhost:${SITE_PORT}`; return words.includes(host) && plain.includes(host) })())
     }
 
@@ -354,7 +354,7 @@ async function main() {
         const offer = (await page.locator('[data-testid=earlier]').count()) ? { words: await text(page, 'earlier'), ticked: await page.isChecked('[data-testid=earlier] input') } : null
         const real = await approveWith(keys.person, { request: (await asVnd(new URL(address).search)).body.request, dryRun: true })
         if (end) await page.check('[data-testid=earlier] input')
-        await page.waitForTimeout(600)
+        await page.waitForTimeout(S.COUNTS)
         const back = other.callback()
         await page.click('[data-testid=approve]')
         await app.finish(await back)

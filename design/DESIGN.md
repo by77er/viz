@@ -910,7 +910,8 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   object, so a credential spends only its own allowance; the tenant's fuse is asked only when the
   credential's own limit was, so a limiter fault never leaves the fuse alone to count a dead
   credential; it counts a client's network only at registration and the authorization page, and for
-  requests without a genuine credential, never a genuine one, expired included (every client on
+  requests without a genuine credential, each by itself and by who sent it (the approval page, a page of another site,
+  a program; D107), never a genuine one, expired included (every client on
   Cloudflare Workers shares one address, which is not counted); the object itself bounds refreshes
   per grant exactly, and the grant view shows how many a grant made in its last day; a refusal is
   429 `too_many_requests` with `Retry-After` and spends nothing; a limiter or the list that fails

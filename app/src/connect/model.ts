@@ -2,7 +2,7 @@
  * The approval page's rules (decision D107), apart from the page: what an answer of control comes to, which
  * scopes may be ticked, which address may be opened, until when, and which press counts. Pure: model.test.ts.
  */
-import { OAUTH_REQUEST_TYPE, OAUTH_SCOPE_WORDS, type OAuthRequestProblem, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
+import { OAUTH_REQUEST_TYPE, OAUTH_SCOPE_INCLUDES, type OAuthRequestProblem, type OAuthRequestRefusal, type OAuthRequestView, type OAuthScope } from '../../../contracts/oauth'
 
 /** A refusal in control's own words (RFC 9457 with viz's `code` and `fix`). */
 export interface Refusal {
@@ -39,7 +39,9 @@ export function readView(v: unknown): OAuthRequestView | null {
   if (typeof client.name !== 'string' || !text(returnsTo.host) || !text(returnsTo.uri) || typeof returnsTo.loopback !== 'boolean' || typeof returnsTo.otherHost !== 'boolean') return null
   const doc = client.publishedOn
   if (doc !== null && !(record(doc) && text(doc.host) && text(doc.uri) && text(doc.readAt) && typeof doc.stale === 'boolean')) return null
-  if (!Array.isArray(v.scopes) || v.scopes.length === 0 || !v.scopes.every(text)) return null
+  // Every scope with its words, and those it includes: what a person cannot read, they cannot allow.
+  const { scopes, words } = v
+  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every(text) || !record(words) || !scopes.flatMap((s) => [s, ...includes(s)]).every((s) => Object.hasOwn(words, s) && text(words[s]))) return null
   if (v.approveBefore !== null && !Number.isFinite(Date.parse(String(v.approveBefore)))) return null
   if (!Number.isFinite(Date.parse(v.checkedAt))) return null
   return v as unknown as OAuthRequestView
@@ -92,21 +94,69 @@ export const REFUSED_WHY: Partial<Record<OAuthRequestRefusal, string>> = {
 
 export interface ScopeRow {
   scope: OAuthScope
-  /** What it allows, as a sentence starts; null when this page has no words for it (a control newer than the page), and then it cannot be allowed here. */
-  words: string | null
+  /** What it allows, in control's words, as a sentence starts. */
+  words: string
+  /** What it lets its holder do besides: the boxes of that stand right above its own. */
+  brings: string | null
   /** The key signed in with holds it. True until a key has been checked. */
   held: boolean
+  /** The application named it. False: it named only a wider one, which includes this. */
+  asked: boolean
 }
 
-export function scopeRows(scopes: readonly OAuthScope[], withheld: readonly string[]): ScopeRow[] {
-  return scopes.map((scope) => {
-    const words = Object.hasOwn(OAUTH_SCOPE_WORDS, scope) ? OAUTH_SCOPE_WORDS[scope] : null
-    return { scope, words: words === null ? null : `${words[0]!.toUpperCase()}${words.slice(1)}`, held: !withheld.includes(scope) }
+/** By what they reach: reading, then suggesting, then changing things. What a scope includes stands right above it. */
+const REACH: readonly string[] = ['read', 'monitors:read', 'dashboards:read', 'dashboards:write', 'dashboards:apply']
+const includes = (wide: string): readonly OAuthScope[] => (Object.hasOwn(OAUTH_SCOPE_INCLUDES, wide) ? OAUTH_SCOPE_INCLUDES[wide as OAuthScope] : [])
+
+/** A scope of `OAUTH_SCOPE_INCLUDES` in the middle of a sentence. */
+const DOING: Partial<Record<OAuthScope, string>> = { 'dashboards:read': 'reading dashboards', 'dashboards:write': 'suggesting changes', 'dashboards:apply': 'changing dashboards' }
+const doing = (scopes: readonly OAuthScope[]): string => scopes.map((s) => DOING[s] ?? s).join(' and ')
+const capital = (s: string): string => `${s[0]!.toUpperCase()}${s.slice(1)}`
+
+/** What the application asks for, and what comes with it: a wider scope lets its holder do what it includes, asked for or not (contracts/oauth.ts, `OAUTH_SCOPE_INCLUDES`). */
+export function scopeRows({ scopes, words }: Pick<OAuthRequestView, 'scopes' | 'words'>, withheld: readonly string[]): ScopeRow[] {
+  const all = new Set<string>([...scopes, ...scopes.flatMap(includes)])
+  const known = REACH.filter((s) => all.delete(s))
+  return ([...known, ...all] as OAuthScope[]).map((scope) => {
+    const besides = includes(scope)
+    return {
+      scope,
+      words: capital(words[scope]),
+      brings: besides.length === 0 ? null : besides.length === 1 ? `Includes ${doing(besides)}.` : 'Includes the two above.',
+      held: !withheld.includes(scope),
+      asked: scopes.includes(scope),
+    }
   })
 }
 
-/** What an approval would name: ticked, describable, and held by the key. */
-export const allowed = (rows: readonly ScopeRow[], unticked: ReadonlySet<string>): OAuthScope[] => rows.filter((r) => r.words !== null && r.held && !unticked.has(r.scope)).map((r) => r.scope)
+/** Ticked beforehand: what only reads or suggests. Not what takes effect without anybody looking at it first, nor a scope this page does not know. */
+export const BEFOREHAND: ReadonlySet<string> = new Set(REACH.filter((s) => s !== 'dashboards:apply'))
+
+export interface Choice extends ScopeRow {
+  /** Would be allowed by a press on Approve. */
+  on: boolean
+}
+
+/** What stands ticked. `pressed`: the boxes the person changed, and those that changed with them (`tick`). */
+export const choices = (rows: readonly ScopeRow[], pressed: ReadonlyMap<string, boolean>): Choice[] =>
+  rows.map((r) => ({ ...r, on: r.held && (pressed.get(r.scope) ?? BEFOREHAND.has(r.scope)) }))
+
+/**
+ * A press on the box of `scope`. Ticking a wider one ticks what it includes, and unticking what it includes unticks it: whoever may suggest changes to
+ * dashboards can read them, so a box for reading that could be off beside it would say a thing that is not so. `said`: which others changed, and why.
+ */
+export function tick(of: readonly Choice[], scope: OAuthScope, on: boolean): { changed: OAuthScope[]; said: string } {
+  const others = of.filter((c) => c.held && c.on !== on && (on ? includes(scope).includes(c.scope) : includes(c.scope).includes(scope))).map((c) => c.scope)
+  const [wide, narrow] = on ? [[scope], others] : [others, [scope]]
+  return {
+    changed: [scope, ...others],
+    said: others.length === 0 ? '' : `${capital(doing(wide))} ${wide.length === 1 ? 'includes' : 'include'} ${doing(narrow)}, so ${others.length === 1 ? 'both' : 'all three'} are ${on ? 'on' : 'off'}.`,
+  }
+}
+
+/** What an approval would name: what is ticked, but not what only comes with something wider that is. */
+export const allowed = (of: readonly Choice[]): OAuthScope[] =>
+  of.filter((c) => c.on && (c.asked || !of.some((w) => w.on && includes(w.scope).includes(c.scope)))).map((c) => c.scope)
 
 /**
  * Whether `link` is the address the person was shown (`uri`) with a query added: the page opens nothing else,
@@ -144,31 +194,50 @@ export function addressParts(uri: string): { before: string; host: string[]; aft
 }
 
 /**
- * Which press on Approve counts.
+ * Which press counts, on the controls that can come to lie under a press meant for something else.
  *
- * - One that began within `SETTLE_MS` of the button appearing, or of the window coming to the front or being shown
- *   again, does not: it was aimed at whatever was there before. That is a double click on "Sign in", and it is a page of
- *   someone else's that asks for a double click and uncovers this window under the pointer between the two. A key held
- *   down since before never counts either: another page can ask for that, and open this one meanwhile.
- * - Nor does one before who asks and where the answer goes have been on screen. Whoever writes the link to this page can
+ * - None that began within `SETTLE_MS` of a change of what can be pressed, or within `TWICE_MS` of the press that asked for that change: the
+ *   second click of a double click on "Sign in" lands on whatever stands there once the key is accepted. (`stray`)
+ * - On Approve, none that began within `SETTLE_MS` of the window coming to the front or being shown again either. A page of someone else's
+ *   can ask for a double click, and uncover this window under the pointer between the two. A key held down since before never counts: another
+ *   page can ask for that, and open this one meanwhile.
+ * - Nor, on Approve, one before who asks and where the answer goes have been on screen. Whoever writes the link to this page can
  *   have a browser open it further down (a text fragment, `#:~:text=`), and can open it in a window a few lines high.
  */
 export const SETTLE_MS = 500
+export const TWICE_MS = 1000
 export class PressGuard {
-  private since = Number.POSITIVE_INFINITY
+  private changed = Number.NEGATIVE_INFINITY
+  private asked = Number.NEGATIVE_INFINITY
+  /** Approve is not there before this is set. */
+  private shown = Number.POSITIVE_INFINITY
   private read = false
-  /** The window or the button changed under the person's hand at `now`. */
+  /** The person pressed something that changes what can be pressed, at `now` or as soon as viz answers. */
+  asks(now: number): void {
+    this.asked = now
+  }
+  /** What can be pressed changed under the person's hand. */
+  changes(now: number): void {
+    this.changed = now
+  }
+  /** Approve appeared, or its window came to the front. */
   settle(now: number): void {
-    this.since = now
+    this.shown = now
   }
   /** Who asks and where the answer goes have been on screen. */
   seen(): void {
     this.read = true
   }
-  /** Why a press that began at `began` does not count, or null. A press that came too early starts the wait again, so a run of them never ends by counting. */
+  /** Whether a press that began at `began` was meant for what stood there before. One that was starts the wait again, so a run of them never ends by counting. */
+  stray(began: number, now: number): boolean {
+    if (began - this.changed >= SETTLE_MS && began - this.asked >= TWICE_MS) return false
+    this.changed = Math.max(this.changed, now)
+    return true
+  }
+  /** Why a press on Approve does not count, or null. */
   refuses(began: number, now: number): 'early' | 'unread' | null {
-    if (began - this.since < SETTLE_MS) {
-      this.since = Math.max(this.since === Number.POSITIVE_INFINITY ? now : this.since, now)
+    if (this.stray(began, now) || began - this.shown < SETTLE_MS) {
+      this.shown = Math.max(this.shown === Number.POSITIVE_INFINITY ? now : this.shown, now)
       return 'early'
     }
     return this.read ? null : 'unread'
@@ -222,21 +291,20 @@ export function refusalOf(a: Answer): Refusal | null {
 }
 
 /**
- * Why a key that viz knows may not approve, said at the field: control's own sentences are for whoever sends the request by hand
- * ("grant fewer scopes"). Any other refusal is said in control's words. `key` names the key: the one in the field, or the
- * tab's, when the field under these words is empty.
+ * Why a key that viz knows cannot approve, after the words that name it ("This key"; the tab's, when nothing was typed): control's own sentences
+ * are for whoever sends the request by hand ("grant fewer scopes"). Any other refusal is said in control's words.
  */
-export const KEY_REFUSED: Readonly<Record<string, (key: string) => string>> = {
-  'missing-scope': (key) => `${key} may not approve: it does not hold the admin scope. Paste a person's key that does.`,
-  'approver-not-a-person': (key) => `${key} is an agent's, and an agent may not approve an application. Paste a person's key that holds the admin scope.`,
-  'nothing-to-grant': (key) =>
-    `${key} holds nothing of what the application asks for, and an application never gets more than the key that approves it. Paste a key that also holds one of the scopes above.`,
+export const KEY_REFUSED: Readonly<Record<string, string>> = {
+  'missing-scope': "cannot approve: it does not hold the admin scope. A person's key that does can.",
+  'approver-not-a-person': "is an agent's, and an agent cannot approve an application. A person's key with the admin scope can.",
+  'nothing-to-grant': 'holds nothing of what the application asks for, and an application never gets more than the key that approves it.',
 }
 
 export type KeyCheck =
   | { ok: true; approver: Approver }
   /** `key`: this key cannot approve, said at the field. `asked`: whether it can is not known. `request`: nobody can approve this request any more. */
-  | { ok: false; about: 'key' | 'asked' | 'request'; refusal: Refusal | null; status: number }
+  | { ok: false; about: 'key'; refusal: Refusal | null; status: number; /** The key's name, if viz still knows the key. */ name: string | null }
+  | { ok: false; about: 'asked' | 'request'; refusal: Refusal | null; status: number }
 
 /** The earlier connections a dry run lists. One without an id or a time cannot be shown, so it is not offered; a control that lists none has none. */
 function readEarlier(list: unknown): Earlier[] {
@@ -252,15 +320,20 @@ const REQUEST_OVER = new Set(['already-approved', 'registration-expired', 'clien
 
 /** What a key comes to: `who` is whoami's answer, `dry` the dry run of the approval, which is control's own word on what the key may grant. */
 export function readKeyCheck(prefix: string, who: Answer, dry: Answer): KeyCheck {
-  if (who.status === 401 || dry.status === 401) return { ok: false, about: 'key', refusal: refusalOf(who) ?? refusalOf(dry), status: 401 }
+  const name = record(who.body) && who.status === 200 && text(who.body.name) ? who.body.name : null
+  if (who.status === 401 || dry.status === 401) return { ok: false, about: 'key', refusal: refusalOf(who) ?? refusalOf(dry), status: 401, name }
   const refusal = refusalOf(dry)
-  if (dry.status === 403) return { ok: false, about: refusal ? 'key' : 'asked', refusal, status: 403 }
+  if (dry.status === 403) return refusal ? { ok: false, about: 'key', refusal, status: 403, name } : { ok: false, about: 'asked', refusal, status: 403 }
   if (refusal && REQUEST_OVER.has(refusal.code)) return { ok: false, about: 'request', refusal, status: dry.status }
-  const me = record(who.body) && who.status === 200 && text(who.body.tenant) ? { tenant: who.body.tenant, name: text(who.body.name) ? who.body.name : null } : null
+  const me = record(who.body) && who.status === 200 && text(who.body.tenant) ? { tenant: who.body.tenant, name } : null
   if (!me) return { ok: false, about: 'asked', refusal: null, status: who.status }
   if (dry.status === 201 && record(dry.body) && Array.isArray(dry.body.withheld)) return { ok: true, approver: { ...me, prefix, withheld: dry.body.withheld.filter(text), earlier: readEarlier(dry.body.earlier), notice: null } }
-  // A limit of the tenant (409, 429): the key may approve, and the person can make room and press Approve.
-  if (refusal && (dry.status === 409 || dry.status === 429)) return { ok: true, approver: { ...me, prefix, withheld: [], earlier: [], notice: refusal } }
+  // A limit of the tenant (409, 429): the key may approve, and the person can make room and press Approve. The refusal says what an
+  // approval would have: what the key does not hold, and the earlier connections that could make the room.
+  if (refusal && (dry.status === 409 || dry.status === 429)) {
+    const { withheld, earlier } = dry.body as Record<string, unknown>
+    return { ok: true, approver: { ...me, prefix, withheld: Array.isArray(withheld) ? withheld.filter(text) : [], earlier: readEarlier(earlier), notice: refusal } }
+  }
   return { ok: false, about: 'asked', refusal, status: dry.status }
 }
 

@@ -75,7 +75,7 @@ const OAUTH_LIMITS = {
   refreshesPerGrantPerMinute: ['Refreshes of one grant per minute', fmt],
 }
 const OAUTH_RATE_LIMITS = {
-  OAUTH_RL_SOURCE: 'Registration and authorization requests from one network (an IPv4 address or an IPv6 /64)',
+  OAUTH_RL_SOURCE: 'Registrations from one network (an IPv4 address or an IPv6 /64), and authorization requests from it, each by itself',
   OAUTH_RL_SOURCE_48: 'The same, from one IPv6 /48',
   OAUTH_RL_CREDENTIAL: 'Token and revocation requests with one code or refresh token',
   OAUTH_RL_TENANT: 'Token and revocation requests for one tenant',
