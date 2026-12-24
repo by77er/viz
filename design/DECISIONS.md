@@ -6786,7 +6786,7 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 ## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
 
 (Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
-measurements are in `spikes/s25-otlp-histograms/README.md`.)
+measurements are in `spikes/s31-otlp-histograms/README.md`.)
 
 **The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
 in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
@@ -6830,6 +6830,15 @@ ordinary way showed no latency at all.
     which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
     16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
     smaller requests. Gauges and sums past those limits are 413 as before.
+11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
+    mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+    `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
+    `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
+    all give, the point's is stored, then the scope's.
+12. **Gauges and sums carry no scope, as before, but one scope no longer overwrites another.** If two scopes
+    of one request send the same series, the first keeps it; the other's points are refused and counted, and
+    the answer names the metric and says to add an attribute that tells the two apart. The same holds for a
+    histogram that no label tells from another scope's.
 
 **Why these.**
 
@@ -6855,6 +6864,23 @@ ordinary way showed no latency at all.
   become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
   wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
   points holds more histograms than a request may, and the Collector drops a batch answered 413.
+- *The scope on histograms (11)*. Two libraries in one process may report one metric with the same
+  attributes: a Node program that uses both `http` and `fetch` sends `http.client.request.duration` from
+  two scopes, which stay apart today only because one of them adds `url.scheme`. In one series two
+  histograms take turns, every smaller value reads as a restart, and `rate` and the quantiles are wrong
+  without an error. Only labels prevent that for certain, because the two need not be in one request: a
+  Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
+  Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
+  viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
+  split every histogram in two. One difference from Prometheus (measured here): there the scope's label
+  replaces a point's of the same name. Whoever put `otel.scope.name` on a point did it to tell points apart,
+  and with the scope's in its place they would be one series.
+- *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
+  each of their series would become another one: a chart over the change shows both, `rate` has a gap,
+  the active series double for an hour. A refusal costs only points that until now were written over
+  another scope's or mixed with them, and it says so. It works where the two are in one request, which is
+  how an SDK sends them; in two requests the edge cannot see it, and they are still one series, as in a
+  Prometheus by default.
 
 **What a user loses, and what they are told.**
 
@@ -6869,6 +6895,11 @@ ordinary way showed no latency at all.
   every export that the user cannot act on would be noise. The documentation says so.
 - *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
   1,000,000 active series is about 58,000 of them.
+- *Longer labels.* The scope adds 83 to 149 bytes to each of those series before compression (measured on
+  the exports of the Node.js and Python SDKs and of the Collector's Prometheus receiver), so a request holds
+  somewhat fewer histograms. A new version of a library starts new series, as every changed resource attribute
+  does. An expression that matches a histogram's `_count` with a gauge label by label has to leave the scope
+  out (`ignoring`, `on` or an aggregation).
 
 **Alternatives.**
 
@@ -6901,6 +6932,16 @@ ordinary way showed no latency at all.
   Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
   shard takes in flight.
 - *A histogram as one row with its buckets in one value*: the native format again.
+- *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
+  sound, and the way to go when someone needs it; until then the attribute that the refusal asks for does the
+  same, for the one metric that needs it.
+- *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
+  the request, so one counter would be written to two series by turns.
+- *The scope's name alone.* Shorter, and the same over a library's versions. But two scopes that differ in
+  the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
+- *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
+  for good in the ordinary case above, and still mix the two when they arrive in two requests.
+- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did.
 
 **Would change if.** Native histograms are built (exponential histograms then go there, and explicit
 ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
@@ -6909,4 +6950,6 @@ a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` 
 (then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
 senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
 first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
-for the trace and span ids, kept per series and time, and a place in the chart to show them.
+for the trace and span ids, kept per series and time, and a place in the chart to show them; points are
+refused for their scope in practice, or Prometheus turns `promote_scope_metadata` on by default (then a
+tenant can choose the scope's labels for gauges and sums as well).
