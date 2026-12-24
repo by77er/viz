@@ -853,7 +853,8 @@ as the security review's round 2; the dispositions, the reading-order and presen
 new before and after images (against both `091c543` and `origin/main`) are in
 `design-system/reviews/mcp-consent-a7/README.md`. In short: C1 to C6, C9 and C10 fixed (C3 by a
 contract change in its own commit, `9b9b140`); C7 (the 400 px label column) and C8 (no touch path)
-recorded as known risks, as the reviewer advised.
+recorded as known risks, as the reviewer advised. (2026-12-24: the page of D107, `/connect`, answers C7, C8 and
+R2-6: `design-system/reviews/mcp-approval-page/`. The text form still loses its columns at 400 px.)
 
 The same reviewer reviewed the re-imaged change at `343f1f5`: **approve with changes**, no blocker,
 two majors (R2-1 the approval answer omits the stale-copy sentence; R2-2 the stale state is not

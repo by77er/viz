@@ -1321,7 +1321,8 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   person of that tenant approves it; that is where the per-tenant bounds apply (clients, live
   grants, approvals per hour). A registration nobody approved within 24 h is refused; a bound
   client with no live grant is deleted after 30 days.
-- **Consent through the control API.** There is no web UI, so `/oauth/authorize` validates the
+- **Consent through the control API.** (Since D107 a browser gets a page to approve on, which sends the
+  approval described here; every other client gets the text.) There is no web UI, so `/oauth/authorize` validates the
   request and answers a plain-text page that says what is asked (client name marked unverified,
   redirect host, scopes, resource, lifetimes) and how to approve: `POST
   /api/v1/control/oauth/approve` with the request handle, by a person (kind `key` or `user`, never
@@ -6782,3 +6783,109 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D107. A person approves an MCP client on a page of the app, `/connect`, which control's `/oauth/authorize` opens for a browser and answers with the request's facts; a request has one approval
+
+(Written 2026-12-24.)
+
+**What was wrong.** `GET /oauth/authorize` answered everyone with a `text/plain` page, whose way to approve was a
+`curl` command with an admin key. On a phone the page lost its columns and there was no way to approve at all. The
+page's words are the work of two security reviews and two design reviews of D99 to D105, and each of its facts is kept here
+(the table of where each went: `design-system/reviews/mcp-approval-page/README.md`).
+
+**Decision.**
+1. *The page is the app's document `/connect`* (`app/src/connect/`), drawn outside the app's shell and router, in a chunk of its own.
+   It uses the key of the tab when the tab is signed in to viz, and otherwise asks for one.
+2. *A browser gets there by a page, not a redirect.* `/oauth/authorize` has three forms, chosen by `Accept`
+   (`authorizeForm` in `control/src/oauth-http.ts`). A request that names `text/html` gets a small HTML page, the
+   door: one script that opens `/connect` with the same query, and, for a browser that runs none, what this is, the rule
+   and a link to the text form. Everyone else (a wildcard, `application/json`, no `Accept`) gets the plain text as
+   before. The door checks, fetches and counts nothing: it is the same for every request.
+3. *The facts come from control.* The page asks `/oauth/authorize` with the query it was opened with and the media type
+   `application/vnd.viz.oauth-request+json` (`OAuthRequestView` in `contracts/oauth.ts`): the client's name and where its
+   description is published, where the answer goes, the scopes, how long the request can be approved, the handle to approve
+   it with, and the link that declines it. Text and JSON are made from one checked request. A refusal is a problem
+   document with the words of the text page.
+4. *The approval is the API's.* `POST /api/v1/control/oauth/approve` with the key in the `Authorization` header, as before
+   D107. On signing in the page asks `whoami` and a dry run at once: it shows the tenant and the key before
+   anything can be approved, and unticks what the key does not hold.
+5. *Declining* opens the link control made (`access_denied`, with the application's state and viz's `iss`), needs no key,
+   and happens only by a press. Closing the page tells nobody anything.
+6. *A request has one approval*, known by its PKCE challenge. Approved again while its code is unused, the first grant ends
+   (`replaced`) and the second takes its place; once its code was used, the approval is refused (`already-approved`).
+7. *`/connect` is served without `Cross-Origin-Opener-Policy`* (`keepsOpener` in `app/serve.json`), and otherwise with the headers
+   of every document. A client that is itself a web page opens the approval in a window and waits for that window; under
+   the policy the browser cuts the two apart and the client waits for ever.
+8. *An application's earlier connections end here if the person says so.* An application that signs in again gets a new grant, and
+   the one it had goes on until somebody ends it or its 90 days are over. The answer to an approval, and to its dry run, lists the
+   application's other grants that the same key approved and whose code was taken (`earlier`: when each was approved and last
+   got a token). The body may name the ones to end (`ends`): they end in the approval's transaction, before the
+   tenant's bounds are counted, and stand in its audit entry. The page offers this as one box, beside the key and not ticked.
+
+**What could go wrong, and what stops it.** Written before the page, but for the two rows about earlier connections, which came with point 8. *Tested*: the test that fails when the defence is
+removed; `connect` is `app/e2e/connect.cjs`, `flow` is `app/e2e/connect-flow.cjs`, `forms` and `once` are
+`control/test/authorize-forms.test.ts` and `approve-once.test.ts`, `earlier` is `control/test/earlier-connections.test.ts`, `model` is
+`app/src/connect/model.test.ts`.
+
+| Someone could | What stops it | Tested |
+|---|---|---|
+| show the page in a frame, under buttons of their own | the door and `/connect` both send `frame-ancestors 'none'` and `X-Frame-Options: DENY` | forms, connect, flow |
+| ask for a double click, or for a key to be held, and bring this window up under it | a press counts only if it began 500 ms or more after the button appeared or the window came to the front; a repeated key never counts; nothing has the focus on load, and signing in moves it to the tenant, not to Approve. A press that is not counted says so | model, connect |
+| hide what the page says: a link that opens it further down (`#:~:text=`), a window a few lines high, a fragment added later by the window that opened it | a press counts only once the name and the return address have been on screen; the page's ids are new on every load; the fragment it is opened with is dropped | model, connect |
+| have another site approve (a forged request) | what approves is a header no other site can send: there is no cookie, and control's API answers no other origin | flow |
+| name an application "Claude", or give it a name that speaks for viz | the name is said to be unchecked, stands once, on a line of its own, isolated as text; it is in no title and in no sentence of viz's; control removes invisible and direction-changing characters and cuts it at 100. What viz did check, the host that publishes the description, is said with what that is worth | forms, connect, flow |
+| prepare a request and have someone else approve it | the rule comes first on the page; the return address says who receives the code, with a mark when it is another site than the publisher's; the tenant is shown before the button works; a grant never exceeds the key, is audited, and can be revoked. This risk stays (below) | connect |
+| have the answer sent somewhere else | control accepts only a registered address and builds every link; the page opens a link only if it is the address it showed (scheme, host, port, path), and says so when it is not | model, connect |
+| use viz to send people elsewhere (an open redirect) | no OAuth endpoint answers with a redirect; the door's only destination is written into it; a refused address is never offered as a link; telling the application takes a press | forms, connect |
+| read the handle, or the page's address, from a `Referer` or a history | the handle is never in an address: it comes in an answer that is not stored and goes back in a request body, and it is worth nothing without an admin key; both pages send `no-referrer` and are replaced in the tab's history | forms, connect, flow |
+| approve what is no longer true: a page left open, or brought back by Back | the page counts the 60 minutes of a document's snapshot with a running clock from control's answer, and then offers only "Try again", which asks control anew; control checks the same limit; a page brought back from the browser's memory is loaded afresh | connect; control's `cimd.test.ts` |
+| approve twice: a double click, two tabs, a retry after a lost answer | one request in flight; point 6; a lost answer is said to be one, and pressing again is safe | connect, flow, once |
+| end a connection somebody else needs, or have a person end their own by a link | control ends only grants of the same application that the same key approved, each named by its id; any other id refuses the whole approval; a dry run ends nothing. The box is not ticked, nothing in the address ticks it, and it is asked anew with another key | earlier, connect, flow |
+| pass for an application the person knows, because the page says that it was connected before | the line comes after signing in, stands beside the key and not beside the name, and speaks of the earlier connection only. What says who asks now stays the rule, the publisher's host and the return address | connect |
+| run a script through a client's name or address | everything is written as text; the app's policy allows no inline script; the door's script is allowed by its hash and the door holds nothing of the request but a percent-encoded link; the facts have a media type no browser renders | forms, connect, flow |
+| find the key in the page | it is typed into a field with no name, held in memory, and dropped when it is replaced, used or the page is left; it is in no storage, address, attribute or message, and is sent only to control's `whoami` and approval, in a header | connect |
+| write facts into the page's address | nothing shown is read from the address; the query goes to control as it came | connect |
+| use up viz's requests or an application's address by opening the page | the door does nothing; the facts are counted per network and per document as the text page was (D70, D99) | forms |
+
+*What stays.* (a) A person can be talked into approving a website they did not start from: the page can only say plainly who gets
+the code. For an address on their own device the code reaches only that device, which is why the documentation says to give
+the address the browser failed to open to nobody. (b) A page that opened this one in a window can send that window elsewhere,
+for example to a copy that asks for a key; the browser's address bar is the check, as with every sign-in in a window.
+(c) In a tab that is signed in to viz one press approves, as on every such page. (d) A release puts control in place before the gateway: for
+those seconds a browser is sent to a `/connect` that is a 404, and in the other order the page says that viz is being
+updated. (e) Ten minutes after an approval whose code was never used, the same request can be approved again; that
+grant too ends by itself unless its code is used. (f) A connection the person leaves stays, and so does one the page does not
+know to be the same application's: one that another key approved, and one of an application that registers itself anew at every sign-in, which gives it
+a new id each time. Its name would not do instead, since anyone can take it. `GET /api/v1/control/oauth/grants` shows an admin all of them.
+
+**Why, and the alternatives.**
+- *Where the page lives.* Control could render it: one component, no second request. It would need its own sign-in, theme,
+  fonts, components, focus and waiting rules, all of which the app has, and with a strict policy either scripts of its own
+  or a form that carries the key in its body. The app has the session, so a signed-in tab approves with one press. The price is
+  a request more and a contract between the two, which is written down.
+- *How a browser gets there.* A 303 is one round trip less. It would put a browser without scripts on the app's static
+  document, which cannot say anything about this request or link to its text, and it would be the first redirect any of these
+  endpoints answers with. A page control always shows, with a button to go on, is a step for nothing.
+- *How the details get there.* In the address or its fragment: whoever writes the address writes the facts. As a
+  signed handle in the address: it lands in the history, and still has to be opened by control. Stored by control under an id: a
+  write by anyone who opens a link. A path of its own (`/oauth/request`): a second endpoint with the same checks to keep
+  equal. `application/json`: clients that ask for JSON have been answered with the text since D44.
+- *How the approval is sent.* A form posted to control needs the key in its body, or a cookie, and with a cookie a defence against
+  forged posts. The API's approval exists, takes a header, and is what a terminal uses.
+- *One approval per request.* Without it a retry after a lost answer leaves a grant nobody holds (it ends by itself after ten
+  minutes) and two pages make two grants for one application. Refusing every second approval would leave a person whose answer was lost with no
+  way on. RFC 9700 §2.1.1 asks that a challenge be made for one transaction, and encourages a server to notice when it is not.
+- *Earlier connections.* Ending them with every approval is right for a laptop that signs in again and wrong for the second laptop,
+  whose connection would stop without anybody having asked. viz cannot tell the two apart: an application that publishes its description
+  has one id on every device, and no protocol message says which grant a sign-in replaces. Ending those that have been quiet for
+  a while guesses at the same question. Ticking the box beforehand makes the wrong answer the one a hurried person gives.
+  Saying nothing, as before, left grants that nobody uses until their 90 days were over. `earlier` lists only what the same key
+  approved, because another person's connection is not this person's to end from here.
+- *The opener policy.* Leaving it on breaks clients that are web pages and wait for their window; leaving it off everywhere gives the app's
+  other pages a handle they do not need. The list names paths, not headers, so nothing else can be loosened with it.
+- *Asking for the key every time*, also in a signed-in tab, would add a paste to every approval and teach people to paste admin keys
+  into pages that ask for them.
+
+**Would change if.** People sign in to viz (OIDC) instead of pasting keys: the field goes, the session approves, and if it is a cookie,
+the approval needs its own defence against forged requests. Approvals of websites are abused: a tenant setting that
+allows only named publishers. Clients say which grant a new sign-in replaces: it ends without a question. Browsers agree on an opener policy that keeps a window's closed state and nothing else:
+`/connect` takes it.
