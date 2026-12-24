@@ -6798,6 +6798,12 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
    Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
    Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
    owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
+   What the shard does while a ledger is slow or silent used to concern lost streams only and now concerns
+   every new one, so three things changed there. Its alarm starts the calls and does not wait for them:
+   it also seals, notifies and discards for every other tenant. A call that outlasts its deadline moves
+   that deadline on. And "not logged yet" is an answer, not a failure: the shard asks again after 250 ms in
+   the first second, then after a quarter of the time it has taken so far, and doubles the pause only while
+   the ledger fails.
 3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
    release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
    edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
@@ -6812,6 +6818,9 @@ longer than the tick's retries (two to three seconds), that tick's sample is mis
 
 **Alternatives.**
 - *The switch alone.* Every stream of every new tenant refuses its first write once.
+- *Ask a ledger that has not logged a stream yet at a constant pace.* A sender would be let in a few seconds
+  sooner after a wait of half a minute; a tenant whose ledger cannot log for a day would cost four alarms a
+  second all day. A quarter of the time already taken makes nobody wait more than a quarter longer.
 - *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
   for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
   that cannot log behind slow writes. The refusal is what senders already repeat.

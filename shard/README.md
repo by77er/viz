@@ -54,22 +54,29 @@ dedicated tenants run the same code.
   stream that holds acknowledged rows, whatever the ledger loses (spec F6(b), F1). How:
   - `append` to a stream that is not confirmed: the stream row is created (fresh incarnation,
     `registered = 0`), a registration call is started in the background if none is in flight
-    and its backoff is over, and the append is answered at once `{ status: 'backpressure',
+    and it is time to ask again, and the append is answered at once `{ status: 'backpressure',
     scope: 'registering', retryAfterMs }`: what is left of the time a registration usually takes
-    on Cloudflare (`registerExpectedMs`, 1.5 s), at least 500 ms, plus up to 500 ms of jitter, so
-    edge says 2 s at first and 1 s to a stream that takes longer (D111). Before any quota, metering
+    on Cloudflare (`registerExpectedMs`, 1.5 s), or the time until the shard asks the ledger again
+    if that is longer, at least 500 ms, plus up to 500 ms of jitter. So edge says 2 s at first, then
+    1 s, and more only to a stream that has waited long (D111). Before any quota, metering
     or group, with no await; nothing is stored, counted or held (review M-1; D37's bound is
     unchanged). A stream that already holds acknowledged rows (made by the release before D61,
     or in `lazy` mode) keeps accepting while it is confirmed in the background: refusing it
     would remove no exposure.
   - The registration: at most one call per stream at a time (single-flight), at most
     `maxRegistrations` (4) calls per shard in flight over all tenants (review m-5: a shard's
-    six outbound connections), each waiting at most `registerTimeoutMs` (5 s), retried with
-    backoff from 250 ms doubling to 30 s by the shard's one alarm (its deadline joins `arm()`;
-    the alarm is set before each call, so a call lost with the instance is made again). On
+    six outbound connections), each waiting at most `registerTimeoutMs` (5 s). On
     `logged: true` the incarnation is written to `stream.registered` (one row write) and the
     schedule dropped. What must be registered is rebuilt from storage in `load()`. An answer
     without `logged` (a ledger of the release before) is not logged.
+  - Until then the shard's one alarm asks again (`askAgain`). "Registered, not logged yet" is no
+    failure: the next question is 250 ms later in the first second, then after a quarter of the time
+    the registration has taken so far. After an error it is as long after as the errors have gone on,
+    so the pause doubles. Both end at 30 s, and both go by the time, not by the number of questions:
+    control and readers ask as well, and must not use the pauses up. The alarm starts the calls and
+    does not wait for them, so a silent ledger delays nobody else's seal, notice or discard. It is
+    set before each call, so one that is lost with the instance is made again, and moved on
+    when a call outlasts it.
   - `tailRead` naming an incarnation the shard has lost: it starts a fresh stream (the row
     first, before any await, so concurrent reads get the same one; newer than the one named,
     whatever the clock), awaits one registration call, and answers `incarnation_mismatch`
@@ -1137,9 +1144,8 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
     it, at the end; before, 3 s per call with the answers timed), 40 appends of that tenant are
     all refused and 40 appends of another tenant of the same shard, with 10 more of the first,
     are all answered while it hangs; one ledger call for the 50; nothing in flight, pending or
-    stored. A sender hammering a new stream with the default backoff makes at most
-    1 + log2(1 + t / 250 ms) calls in the t its 100 appends take (2 below 0.75 s);
-    concurrent reads after a loss and concurrent `ensureStream` calls share one call.
+    stored. A sender hammering a new stream makes at most 1 + t / 250 ms calls in the t its 100
+    appends take; concurrent reads after a loss and concurrent `ensureStream` calls share one call.
   - **review M-2, the shard's side**: the refusal is `backpressure` / `registering` with a
     `Retry-After` that says when a registration is usually done, then every 500–1000 ms (D111;
     until then 500–1000 ms from the first on), never a scope edge answers 429.
@@ -1535,8 +1541,8 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
   slot it never used, for a change of the deployment's `DEFAULT_POOL`, or for a shard that lost its
   storage: the first write there is refused for about a second.
 - **Long-poll** (the review's suggestion that the ledger answer once logged): not done. The
-  shard's backoff (250 ms, doubling) already makes one or two calls per stream, and the
-  sender's `Retry-After` dominates the first acknowledgement.
+  shard asks a few times, 250 ms apart, for a stream nobody registered ahead, and the sender's
+  `Retry-After` dominates its first acknowledgement.
 - **CPU fairness.** Byte budgets and the in-flight limit are per shard; a tenant sending many
   tiny requests still shares the object's single thread with its neighbours. Not measured.
 - **Tuning on Cloudflare.** The in-flight limit (64), pending bytes (16 MB) and group window

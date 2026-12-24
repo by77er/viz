@@ -104,7 +104,10 @@ export interface ShardConfig {
    * (`logged` or `lazy`), when set, overrides this (shard/README.md, "Rollout").
    */
   registration: 'lazy' | 'logged'
-  /** `Retry-After` of a `registering` refusal: what is left of `registerExpectedMs`, at least this, plus up to as much again of jitter. */
+  /**
+   * `Retry-After` of a `registering` refusal: until a registration is usually done (`registerExpectedMs`), or
+   * until this one's ledger is asked again if that is later; at least this, plus up to as much again of jitter.
+   */
   registerRetryAfterMs: number
   /**
    * How long a registration usually takes on Cloudflare, from a stream's first refusal until the shard
@@ -113,7 +116,11 @@ export interface ShardConfig {
    * told is refused once; one told "1 s" came back too early.
    */
   registerExpectedMs: number
-  /** A registration the ledger has not answered as logged is asked again after this, doubling up to `registerBackoffMaxMs`. */
+  /**
+   * When a ledger is asked again about a registration (`askAgain`): after an answer that it is not logged
+   * yet, a quarter of the time it has taken so far; after an error, as long as the errors have gone on.
+   * At least `registerBackoffMs`, at most `registerBackoffMaxMs`.
+   */
   registerBackoffMs: number
   registerBackoffMaxMs: number
   /** One registration call waits at most this long for the ledger (whose start alone may hold it 2 s). */
@@ -669,8 +676,10 @@ interface Registration {
   /** When this instance began waiting for it (the alert's clock: an eviction restarts it). */
   since: number
   attempts: number
-  /** The next call is not made before this (backoff). While a call is in flight: when the alarm tries again if that call is lost with the instance. */
+  /** The next call is not made before this (`askAgain`). While a call is in flight: when the alarm tries again if that call is lost with the instance. */
   at: number
+  /** The first of the errors in a row up to now; null after an answer. */
+  failingSince: number | null
   inFlight: Promise<boolean> | null
   lastError: string | null
   reported: boolean
@@ -698,6 +707,9 @@ async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 export function newIncarnation(nowMs: number, random: number): number {
   return nowMs * 1024 + Math.floor(random * 1024)
 }
+
+/** An alarm serves every deadline this close to it: it is not moved for less, and asks at once what would be asked this much later. */
+const ALARM_SLACK_MS = 250
 
 /**
  * A stream that has never stored a batch: registered ahead of its senders (D111), or refused so far.
@@ -918,8 +930,11 @@ export class Shard extends DurableObject<ShardEnv> {
   private registeringRefusal(tenant: string): AppendResult {
     this.counters.refusedRegistering++
     const { registerRetryAfterMs: ms, registerExpectedMs: usual } = this.cfg
-    const gone = Math.max(0, Date.now() - (this.regs.get(tenant)?.since ?? Infinity))
-    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usual - gone) + Math.floor(Math.random() * ms) }
+    const now = Date.now()
+    const r = this.regs.get(tenant)
+    const usually = usual - Math.max(0, now - (r?.since ?? now))
+    const asked = r && r.inFlight === null ? r.at - now : 0
+    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usually, asked) + Math.floor(Math.random() * ms) }
   }
 
   /**
@@ -1884,7 +1899,7 @@ export class Shard extends DurableObject<ShardEnv> {
   // ───────────────────────────── registration (D61) ─────────────────────────────
 
   private newRegistration(incarnation: number, now: number): Registration {
-    return { incarnation, since: now, attempts: 0, at: now, inFlight: null, lastError: null, reported: false }
+    return { incarnation, since: now, attempts: 0, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
   }
 
   /** The registration schedule of this stream's incarnation. */
@@ -1894,7 +1909,7 @@ export class Shard extends DurableObject<ShardEnv> {
     return r
   }
 
-  /** Start a registration call for this stream if none is in flight and its backoff is over. Never waits. */
+  /** Start a registration call for this stream if none is in flight and it is time to ask again. Never waits. */
   private kick(tenant: string): void {
     const s = this.streams.get(tenant)
     if (!this.ledgerNs || !s || s.registered) return
@@ -1926,9 +1941,10 @@ export class Shard extends DurableObject<ShardEnv> {
     const name = this.ctx.id.name ?? ''
     // If this call is lost with the instance, the alarm makes it again after this (set before
     // the call: the runtime sends nothing out until the alarm's write is durable).
-    r.at = Date.now() + this.cfg.registerTimeoutMs + this.cfg.registerBackoffMs
-    await this.arm().catch(() => undefined)
+    r.at = this.lostBy(Date.now())
+    await this.armBy(r.at).catch(() => undefined)
     let logged = false
+    let failed = false
     await this.acquire()
     try {
       r.attempts++
@@ -1940,6 +1956,7 @@ export class Shard extends DurableObject<ShardEnv> {
         logged = answer.logged === true
         r.lastError = logged ? null : 'registered, not yet logged'
       } catch (e) {
+        failed = true
         r.lastError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
         await this.lowerThanLedger(tenant, r, ledger)
       }
@@ -1947,9 +1964,18 @@ export class Shard extends DurableObject<ShardEnv> {
       this.releaseRegSlot()
     }
     if (logged) this.confirm(tenant, r.incarnation)
-    else this.backoff(tenant, r)
-    await this.arm().catch(() => undefined)
+    else this.askAgain(tenant, r, failed)
+    // What is left to ask about this stream (`lowerThanLedger` may have begun it anew) needs the alarm
+    // by then. After the last registration, the alarm that was there for them may have nothing to do.
+    const left = this.regs.get(tenant)
+    if (left) await this.armBy(left.at).catch(() => undefined)
+    else if (this.regs.size === 0) await this.arm().catch(() => undefined)
     return logged
+  }
+
+  /** When a call that starts at `now`, or still waits then, is taken for lost with its instance. */
+  private lostBy(now: number): number {
+    return now + this.cfg.registerTimeoutMs + this.cfg.registerBackoffMs
   }
 
   /** The ledger answered this incarnation's registration as logged: remember it (one row write), and stop scheduling it. */
@@ -1963,9 +1989,17 @@ export class Shard extends DurableObject<ShardEnv> {
     if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)
   }
 
-  private backoff(tenant: string, r: Registration): void {
+  /**
+   * When to ask this registration's ledger again. "Not logged yet" is no failure: a quarter of the time it
+   * has taken so far, so the shard learns of it at most that much late and a ledger that cannot log for
+   * long is asked less and less. After errors, as long as they have gone on, which doubles the wait. Both
+   * go by the time and not by the number of calls, since control and readers ask too (`ensureStream`).
+   */
+  private askAgain(tenant: string, r: Registration, failed: boolean): void {
     const now = Date.now()
-    r.at = now + Math.min(this.cfg.registerBackoffMaxMs, this.cfg.registerBackoffMs * 2 ** Math.min(20, Math.max(0, r.attempts - 1)))
+    r.failingSince = failed ? (r.failingSince ?? now) : null
+    const wait = r.failingSince === null ? (now - r.since) / 4 : now - r.failingSince
+    r.at = now + Math.min(this.cfg.registerBackoffMaxMs, Math.max(this.cfg.registerBackoffMs, Math.round(wait)))
     if (!r.reported && now - r.since >= this.cfg.registerAlertMs && this.regs.get(tenant) === r) {
       r.reported = true
       const s = this.streams.get(tenant)
@@ -2026,9 +2060,22 @@ export class Shard extends DurableObject<ShardEnv> {
     return s ? { ...s, totalBytes: this.totalBytes } : null
   }
 
+  /**
+   * The alarm by `at`, the deadline of one registration, just written down. The other deadlines have
+   * theirs, so they are looked at (`arm`) only when the alarm has to move: a shard may have as many
+   * registrations waiting as it has streams.
+   */
+  private async armBy(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm()
+    if (current === null || current > at + ALARM_SLACK_MS) await this.arm()
+  }
+
   /** One alarm for the whole shard, set to the earliest deadline, and absent when idle. */
   private async arm(): Promise<void> {
     this.rearm = false
+    // Read before the deadline is worked out: nothing is awaited between that and setting the alarm, so
+    // when two of these run at once, the one that sets it last knows the deadlines of both.
+    const current = await this.ctx.storage.getAlarm()
     let due = Infinity
     for (const s of this.streams.values()) {
       if (s.oldestUnsealedAt !== null) due = Math.min(due, s.oldestUnsealedAt + this.cfg.sealAgeMs)
@@ -2051,10 +2098,9 @@ export class Shard extends DurableObject<ShardEnv> {
     for (const at of this.fingerprintsFrom.values()) due = Math.min(due, at + this.cfg.fingerprintTtlMs)
     // A registration's next call (or the deadline of one in flight): the same one alarm (D61).
     for (const r of this.regs.values()) due = Math.min(due, r.at)
-    const current = await this.ctx.storage.getAlarm()
     if (due === Infinity) {
       if (current !== null) await this.ctx.storage.deleteAlarm()
-    } else if (current === null || Math.abs(current - due) > 250) {
+    } else if (current === null || Math.abs(current - due) > ALARM_SLACK_MS) {
       await this.ctx.storage.setAlarm(Math.max(due, Date.now() + 1))
     }
   }
@@ -2118,10 +2164,19 @@ export class Shard extends DurableObject<ShardEnv> {
     }
     // 4. Seals made above, and anything a previous attempt could not send.
     await this.deliver()
-    // 5. Registrations whose backoff is over, or whose call was lost with an instance (D61).
-    //    Each call holds a slot of `maxRegistrations` and waits at most `registerTimeoutMs`.
-    const due = [...this.regs].filter(([, r]) => r.inFlight === null && r.at <= now).map(([tenant]) => this.register(tenant))
-    if (due.length > 0) await Promise.allSettled(due)
+    // 5. Registrations to ask about again, and those whose call was lost with an instance (D61). One
+    //    still in flight at its deadline (it waits for one of the `maxRegistrations` slots, or for a
+    //    silent ledger) gets another: left in the past, it would be this alarm's next deadline, at once
+    //    and again and again.
+    const ask: string[] = []
+    for (const [tenant, r] of this.regs) {
+      if (r.at > now + ALARM_SLACK_MS) continue
+      if (r.inFlight === null) ask.push(tenant)
+      r.at = this.lostBy(now)
+    }
+    // The next alarm is set before any of these calls starts, and none is waited for: a silent ledger
+    // holds back its own tenant only, never the next seal, notice or discard of the others.
     await this.arm()
+    for (const tenant of ask) void this.register(tenant)
   }
 }
