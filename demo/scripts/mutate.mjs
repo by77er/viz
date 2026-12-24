@@ -65,7 +65,7 @@ export function runMutants({ root, mutants, suiteOf, filter }) {
   for (const suite of new Set(chosen.map(([, , , file]) => suiteOf(file)))) {
     const failed = suite()
     if (failed?.length === 0) continue
-    console.error(`The unmutated tests ${failed === null ? 'gave no result' : `fail: ${failed.join('; ')}`}. Nothing was mutated.`)
+    console.error(`the unmutated tests ${failed === null ? 'gave no result' : `fail: ${failed.join('; ')}`}; nothing was mutated`)
     return 2
   }
   console.log('the unmutated tests pass')

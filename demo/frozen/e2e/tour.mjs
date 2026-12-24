@@ -105,12 +105,17 @@ async function everyPage(name, { page, seen }, { refused = [], shift = 0.05 } = 
   check(`${name}: nothing moves as it loads (layout shift at most ${shift})`, facts.shift <= shift, facts.shift.toFixed(4))
   check(`${name}: fits the screen's width`, facts.sideways <= 0, `${facts.sideways} px`)
   if (facts.phone) {
-    // The whole page in view, so that no control is measured half behind the window's edge, and none is left out.
+    // The whole page in view, so that no control is measured half behind the window's edge, and none is left out. The browser skips
+    // a chart far outside the window (`content-visibility: auto`) until the frame after it comes into view: until then nothing is there.
     const size = page.viewportSize()
     await page.setViewportSize({ width: size.width, height: Math.max(size.height, await page.evaluate(() => document.documentElement.scrollHeight)) })
+    await page.waitForFunction(() => [...document.querySelectorAll('svg.vz-plot')].every((x) => x.checkVisibility({ contentVisibilityAuto: true })), null, { timeout: 10_000 })
     const hit = await hitAreas(page)
+    // A link inside a sentence is text, in a list as in a paragraph (which is all that hitAreas knows of).
+    const inText = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-note] li a')].filter((a) => a.closest('li').innerText.trim() !== a.innerText.trim()).map((a) => a.innerText.trim()))
+    const small = hit.small.filter((s) => !inText.some((words) => s.replace(/ \d+x\d+$/, '') === words.slice(0, 32)))
     await page.setViewportSize(size)
-    check(`${name}: every control in view is large enough for a finger`, hit.coarse && hit.small.length === 0 && hit.covered.length === 0, [...hit.small, ...hit.covered.map((c) => `covered: ${c}`)].join(', '))
+    check(`${name}: every control in view is large enough for a finger`, hit.coarse && small.length === 0 && hit.covered.length === 0, [...small, ...hit.covered.map((c) => `covered: ${c}`)].join(', '))
   }
 }
 
