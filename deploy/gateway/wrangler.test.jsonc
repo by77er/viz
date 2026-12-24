@@ -7,6 +7,8 @@
   "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "Tenant" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
   "kv_namespaces": [{ "binding": "CONFIG", "id": "viz-gateway-test-config" }],
+  // control's real health route runs here on this Worker's bindings (test/worker.ts, FakeControl) and names this one when it is missing.
+  "queues": { "producers": [{ "binding": "MAINT_QUEUE", "queue": "viz-gateway-test-maint" }] },
   "services": [
     { "binding": "INGEST", "service": "viz-gateway-test", "entrypoint": "FakeIngest" },
     { "binding": "QUERY", "service": "viz-gateway-test", "entrypoint": "FakeQuery" },

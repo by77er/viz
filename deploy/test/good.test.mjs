@@ -14,13 +14,15 @@ import { after, beforeEach, test } from 'node:test'
 import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJson } from '../lib/common.mjs'
 import { GOOD_KEY } from '../lib/good.mjs'
 import { deploy, passed, planOnly, rollback } from '../release.mjs'
-import { WITHOUT_APP, callsLike, captured, installFakeAccount, serving } from './fake-account.mjs'
+import { WITHOUT_APP, callsLike, captured, installFakeAccount, oauthGated, serving } from './fake-account.mjs'
 
 const STAGE = 'goodtest'
 const N = (w) => `viz-${STAGE}-${w}`
 const [PUB, INGEST, CONTROL, QUERY, GATEWAY] = ['publisher', 'ingest', 'control', 'query', 'gateway'].map(N)
 const ALL = [PUB, INGEST, CONTROL, QUERY, GATEWAY]
 const BUCKET = N('lake')
+/** As configure.mjs writes a stage's viz-control that has its rate limits (D70). */
+const GATED = oauthGated()
 
 const tmp = mkdtempSync(join(tmpdir(), 'viz-good-'))
 const stageDir = join(GENERATED_DIR, `stage-${STAGE}`)
@@ -53,11 +55,12 @@ function configure(name, { schema = { latest: 1, compat: 1 }, without = [], migr
   const workers = ALL.filter((w) => !without.includes(w)).map((worker) => {
     const canonical = worker.replace(`viz-${STAGE}-`, 'viz-')
     const ingest = worker === INGEST
+    const control = worker === CONTROL
     const schemas = ingest ? [{ component: 'ledger.Ledger', latest: schema.latest, compat: schema.compat, migrations: Array.from({ length: schema.latest }, (_, i) => ({ version: i + 1, readableFrom: i + 1 === schema.latest ? schema.compat : 1, name: `m${i + 1}` })) }] : []
-    const vars = { VIZ_RELEASE: name, VIZ_WORKER: canonical, VIZ_FORMATS: FORMATS, ...(ingest ? { VIZ_SCHEMAS: JSON.stringify({ v: 1, classes: { 'ledger.Ledger': { latest: schema.latest, compat: schema.compat, by: null } } }) } : {}) }
+    const vars = { VIZ_RELEASE: name, VIZ_WORKER: canonical, VIZ_FORMATS: FORMATS, ...(ingest ? { VIZ_SCHEMAS: JSON.stringify({ v: 1, classes: { 'ledger.Ledger': { latest: schema.latest, compat: schema.compat, by: null } } }) } : {}), ...(control ? GATED.config.vars : {}) }
     const config = join(dir, `${canonical}.jsonc`)
-    writeFileSync(config, JSON.stringify({ name: worker, vars, ...(ingest && migrations.length ? { migrations: migrations.map((tag) => ({ tag })) } : {}) }))
-    return { name: worker, canonical, component: canonical, config: relative(REPO_ROOT, config), deploy: true, public: worker === GATEWAY, migrationTags: ingest ? migrations : [], migrationTag: ingest ? (migrations.at(-1) ?? null) : null, schemas, formats: [], floors: [], ...(worker === GATEWAY ? WITHOUT_APP.worker : {}) }
+    writeFileSync(config, JSON.stringify({ name: worker, vars, ...(control ? { ratelimits: GATED.config.ratelimits } : {}), ...(ingest && migrations.length ? { migrations: migrations.map((tag) => ({ tag })) } : {}) }))
+    return { name: worker, canonical, component: canonical, config: relative(REPO_ROOT, config), deploy: true, public: worker === GATEWAY, migrationTags: ingest ? migrations : [], migrationTag: ingest ? (migrations.at(-1) ?? null) : null, schemas, formats: [], floors: [], ...(control ? GATED.manifest : {}), ...(worker === GATEWAY ? WITHOUT_APP.worker : {}) }
   })
   writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify({ target: `stage-${STAGE}`, stage: STAGE, release: name, durableObjectsCodeUpdate: 'deferred 30s', order: workers.map((w) => w.name), releaseFrom: INGEST, workers, ...WITHOUT_APP.manifest }))
 }

@@ -67,7 +67,7 @@ test('a stage prefixes every Worker and resource and uses workers.dev for the ga
   const g = gen('viz-gateway', 'trial').config
   assert.equal(g.workers_dev, true)
   assert.equal(g.routes, undefined)
-  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-query', 'viz-trial-ruler'])
+  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-publisher', 'viz-trial-query', 'viz-trial-ruler'])
   assert.equal(g.durable_objects.bindings[0].script_name, 'viz-trial-control')
   const i = gen('viz-ingest', 'trial').config
   assert.deepEqual(queuesOf(i).sort(), ['viz-trial-flush', 'viz-trial-flush-dlq', 'viz-trial-maint', 'viz-trial-maint-dlq'])
