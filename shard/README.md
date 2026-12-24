@@ -828,7 +828,9 @@ deadline), and "no single-flight"; **reserve 18 of 18 applied killed**, among th
 expire) and S17 (a grant expires from `reserve`), by the two tests on the clock. Three reserve
 mutants did not apply, as on origin/main before this change: S2, S12 and S19 match code that D82
 rewrote (`node scripts/mutants.mjs --check` also reports "group commit: the tenant cap ignores bytes
-waiting in the group"); their patterns are stale, not survivors, and were not rewritten here.
+waiting in the group"); their patterns are stale, not survivors, and were not rewritten here. (They were
+with D109, on 2026-12-24: all four match the code again and are killed, and `deploy/test/mutants-check.test.mjs`
+now fails when a mutant no longer matches.)
 
 **Other wall-clock dependence found, not changed.** In `shard/`: polling loops that wait for a
 condition with a generous deadline (`registered()`, 10 s; the signals test's 200 x 20 ms; a

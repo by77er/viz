@@ -163,16 +163,19 @@ function audit({ coarse, words }) {
       if (el !== document.body && el !== document.documentElement && clips(el)) { const r = el.getBoundingClientRect(), s = cs(el), l = r.left + (parseFloat(s.borderLeftWidth) || 0), t = r.top + (parseFloat(s.borderTopWidth) || 0); b = [Math.max(p[0], l + scrollX), Math.max(p[1], t + scrollY), Math.min(p[2], l + scrollX + el.clientWidth), Math.min(p[3], t + scrollY + el.clientHeight)] } else b = p
       clipOf.set(el, b); return b }
     const fixedOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) if (cs(x).position === 'fixed') return true; return false }
+    // What sticks to the window's top or bottom (Docs' contents) moves on the page as it is scrolled: its words are measured again at each step.
+    const sticksOf = (el) => { for (let x = el; x && x !== document.documentElement; x = x.parentElement) { const s = cs(x); if (s.position === 'sticky' && (s.top !== 'auto' || s.bottom !== 'auto')) return true } return false }
     const list = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange(); let n
     while ((n = walker.nextNode())) { const el = n.parentElement; if (!el || !n.textContent.trim() || hiddenText(el) || !shown(el) || (modal && !modal.contains(el))) continue
-      const c = clipBox(el), fixed = fixedOf(el), re = /\S+/g; let m
+      const c = clipBox(el), fixed = fixedOf(el), sticks = !fixed && sticksOf(el), re = /\S+/g; let m
       while ((m = re.exec(n.textContent))) { range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length)
+        const at = { n, from: m.index, to: m.index + m[0].length, y: range.getBoundingClientRect().top + scrollY }, moved = () => { range.setStart(at.n, at.from); range.setEnd(at.n, at.to); return range.getBoundingClientRect().top + scrollY - at.y }
         for (const r of range.getClientRects()) { const x0 = Math.max(r.left + scrollX, c[0]), y0 = Math.max(r.top + scrollY, c[1]), x1 = Math.min(r.right + scrollX, c[2]), y1 = Math.min(r.bottom + scrollY, c[3]); if (x1 - x0 < 2 || y1 - y0 < 2) continue
-          list.push({ el, word: m[0], x0, y0, x1, y1, fixed }) } } }
+          list.push({ el, word: m[0], x0, y0, x1, y1, fixed, moved: sticks ? moved : null }) } } }
     const found = new Set(), say = (k, msg) => { if (!found.has(k) && found.size < 8) { found.add(k); out.push(['overlap', msg]) } }
     const vh = innerHeight, H = document.documentElement.scrollHeight, x0 = scrollX, y0 = scrollY
     for (let top = 0; top < H; top += Math.max(100, vh - 60)) { scrollTo(x0, top)
-      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
+      for (const w of list) { if (w.done || (w.fixed && top > 0)) continue; const cx = (w.x0 + w.x1) / 2 - (w.fixed ? 0 : scrollX), cy = (w.y0 + w.y1) / 2 + (w.moved?.() ?? 0) - (w.fixed ? 0 : scrollY); if (cy < 1 || cy > vh - 1 || cx < 0 || cx >= vw) continue
         w.done = true; const hit = document.elementFromPoint(cx, cy), el = w.el
         if (!hit || hit === el || el.contains(hit) || hit.contains(el) || (hit.closest('svg') && hit.closest('svg') === el.closest('svg'))) continue
         if (overlay(hit) && overlay(hit) !== overlay(el)) continue
