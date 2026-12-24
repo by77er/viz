@@ -136,6 +136,7 @@ first, or a rollback put the reader back); "newer reader" the opposite. Status c
 | `retention:<tenant>` | `{metric_samples_days, …}` | none (pinned) | control | janitor (unreadable → default, never shorter) | a changed unit expires the wrong days |
 | `flush-pending:<shard>` | `{since}` (presence matters) | none | Shard | flush sweep (lists the prefix) | — |
 | `maint:<tenant>` | value `1`, metadata `{due, orphansAt, sweep}` | none; absent `sweep` = true (expand done right) | maintenance run | cron `enqueueDue` | — |
+| `maint-failed:<tenant>` | `{"v":1,"failed":[{kind, files, tried, times, at, reason}, …]}`: merges that failed and rest (D113); exists only while there are any, and expires by itself | `v: 1` (`kv.maint-failed`, pinned in stack) | maintenance run | maintenance run (another version, or not JSON: nothing is known to fail) | not read: the merge is tried once more |
 | `DEFAULT_POOL`, `CELL` | Worker vars, set per deployment (`deploy/workers.json` `shared_vars`) | — | deploy | every script | a version that bound a different value would route differently; `shared_vars` keeps them equal |
 
 ### 3.6 Public APIs, credentials and identifiers

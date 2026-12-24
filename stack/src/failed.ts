@@ -1,0 +1,66 @@
+import { FAIL_REASONS, type FailReason, type FailedMerge, FailedMerges, MAX_FAILED, type MergeKind, retryAt } from '../../compact/src/failed'
+
+/**
+ * A tenant's failed merges (compact/src/failed.ts) between its maintenance runs: the KV key
+ * `maint-failed:<tenant>`, which exists only while a merge of the tenant is failing.
+ *
+ * Why here (design/DECISIONS.md D113): it is a hint, so a write that is lost or not yet visible
+ * costs one more attempt at a merge that fails. It is apart from the maintenance marker because
+ * every flush rewrites that one from the copy it can read, up to a minute old, and would undo what
+ * a run has just noted. KV drops it by itself a day after its last merge was due again, so nothing is
+ * left of a tenant that is gone, and a release that does not know it is not affected by it.
+ */
+export const FAILED_MERGES_PREFIX = 'maint-failed:'
+export const failedMergesKey = (tenant: string): string => `${FAILED_MERGES_PREFIX}${tenant}`
+
+/** `{"v":1,"failed":[{"kind","files","tried","times","at","reason"}, …]}` (format `kv.maint-failed`, src/formats.ts). */
+export const FAILED_MERGES_VERSION = 1
+/** How long the record outlives the time its last merge may be tried again. */
+const KEEP_MS = 86_400_000
+
+const KINDS: readonly MergeKind[] = ['metric', 'spans', 'trace_index', 'logs']
+
+export const encodeFailed = (list: readonly FailedMerge[]): string =>
+  JSON.stringify({ v: FAILED_MERGES_VERSION, failed: list.map((f) => ({ kind: f.kind, files: f.files, tried: f.tried, times: f.times, at: f.at, reason: f.reason })) })
+
+/** The record's merges, or null for a record this code cannot read (another version, not JSON): then nothing is known to fail. */
+export function decodeFailed(text: string): FailedMerge[] | null {
+  let r: { v?: unknown; failed?: unknown }
+  try {
+    r = JSON.parse(text) as typeof r
+  } catch {
+    return null
+  }
+  if (typeof r !== 'object' || r === null || (r.v ?? 1) !== FAILED_MERGES_VERSION || !Array.isArray(r.failed)) return null
+  // An entry this code does not understand (a table or a reason of a later release) is left out.
+  const known = (r.failed as Partial<FailedMerge>[]).filter(
+    (f): f is FailedMerge => typeof f === 'object' && f !== null && KINDS.includes(f.kind as MergeKind) && FAIL_REASONS.includes(f.reason as FailReason) && [f.at, f.times, f.tried].every((x) => Number.isInteger(x) && x! > 0) && Array.isArray(f.files) && f.files.every((x) => /^[0-9a-f]{8}$/.test(x)),
+  )
+  return known.slice(0, KINDS.length * MAX_FAILED)
+}
+
+export interface Remembered {
+  failed: FailedMerges
+  /** The record as it was read; null if there was none, or none this code can read. */
+  stored: string | null
+}
+
+/** What is known to fail for a tenant. A record that cannot be read is no reason not to run. */
+export async function readFailed(env: { CONFIG: KVNamespace }, tenant: string): Promise<Remembered> {
+  const text = await env.CONFIG.get(failedMergesKey(tenant)).catch(() => null)
+  const list = text === null ? null : decodeFailed(text)
+  return { failed: new FailedMerges(list ?? []), stored: list === null ? null : text }
+}
+
+/** Keep what a run has learnt, if that is anything new. `now` is the clock the merges' times are on. */
+export async function writeFailed(env: { CONFIG: KVNamespace }, tenant: string, { failed, stored }: Remembered, now: number): Promise<void> {
+  const list = failed.all
+  if (list.length === 0) {
+    if (stored !== null) await env.CONFIG.delete(failedMergesKey(tenant))
+    return
+  }
+  const text = encodeFailed(list)
+  if (text === stored) return
+  const expirationTtl = Math.max(60, Math.ceil((Math.max(...list.map(retryAt)) - now + KEEP_MS) / 1000))
+  await env.CONFIG.put(failedMergesKey(tenant), text, { expirationTtl })
+}

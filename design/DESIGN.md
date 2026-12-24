@@ -451,6 +451,11 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   7.4 s, 0.68 of it. The rows price itself has not run on Cloudflare: measured single merges come to
   0.43–0.93 of it. Logs are priced by bytes only (700 ms/MiB; S10's worst logs merge was at least 640)
   and no logs merge, open or closed day, has run on Cloudflare since D82: unmeasured.
+- **A merge that fails costs only itself (D113).** It ends the run's work on its kind of table; the
+  others go on. Its files are noted in KV and left out of every merge for ten minutes, then an hour,
+  six hours, a day, and are then tried among themselves, half as many at a time, after whatever else is
+  due. At most eight merges of a kind rest at once. The note is a hint: losing it costs one more
+  attempt.
 - **When it runs (as built).** Compaction, retention, deletion and the orphan sweep are one
   per-tenant maintenance run, consumed from a queue. A flush that changed something
   (admitted a unit, wrote an object, or saw a segment recorded) asks for one; so does the

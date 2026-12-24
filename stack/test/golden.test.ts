@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { FORMATS } from '../src/formats'
 import { MAINT_QUEUE_NAME, type MaintMessage, type StackEnv, consumeMaintBatch, engine, enqueueDue, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
+import { decodeFailed, encodeFailed } from '../src/failed'
 import { expectGolden, goldenDir } from './golden'
 
 type Format = keyof typeof FORMATS
@@ -49,6 +50,18 @@ describe('golden formats: every format this component writes has a golden file f
     expectGolden(file('kv.maint-marker'), { format: 'kv.maint-marker', version: FORMATS['kv.maint-marker'], afterFlush: JSON.stringify(scrubMs(afterFlush)), afterRefusal: JSON.stringify(scrubMs(afterRefusal)) })
     await env.CONFIG.delete(`retention:${tenant}`)
     await env.CONFIG.delete(maintMarkerKey(tenant))
+  })
+
+  it('kv.maint-failed: the failed merges of a tenant, and their reader', () => {
+    const failed = [
+      { kind: 'metric' as const, files: ['0a1b2c3d', '4e5f6071'], tried: 4, times: 1, at: 1_766_541_600_000, reason: 'exception' as const },
+      { kind: 'spans' as const, files: ['deadbeef'], tried: 1, times: 4, at: 1_766_628_000_000, reason: 'row_count' as const },
+    ]
+    const value = encodeFailed(failed)
+    expectGolden(file('kv.maint-failed'), { format: 'kv.maint-failed', version: FORMATS['kv.maint-failed'], value })
+    expect(decodeFailed(value)).toEqual(failed)
+    // A hint of another version is no hint: nothing is known to fail (contracts/COMPATIBILITY.md §3.2, the safe direction).
+    expect(decodeFailed(value.replace('"v":1', '"v":2'))).toBeNull()
   })
 
   it('reader: a marker of an unknown version is not acted on, not overwritten, and refuses the run', async () => {

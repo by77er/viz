@@ -5,6 +5,7 @@ import { type CompactPolicy, type CompactRun, compactTenant } from '../../compac
 import type { FlushResult } from '../../flush/src/flush'
 import { DEFAULT_DELETE_GRACE_MS, DEFAULT_ORPHAN_GRACE_MS, type ExpireResult, type JanitorEnv, type OrphanResult, type PublisherGate, type PurgeResult, expireTenant, purgeTenant, sweepOrphans } from '../../janitor/src/janitor'
 import { NUDGE_TIMEOUT_MS, nudge } from '../../publisher/src/nudge'
+import { readFailed, writeFailed } from './failed'
 
 /**
  * Maintenance of one tenant's files, and what makes it run without anyone calling it.
@@ -200,19 +201,21 @@ export const MARKER_RETRY_MS = 1000
 const sameMarker = (a: MaintMarker | null, b: MaintMarker | null): boolean =>
   a === b || (a !== null && b !== null && a.due === b.due && a.orphansAt === b.orphansAt && a.sweep === b.sweep && a.retention === b.retention)
 
-async function settleMarker(env: MaintEnv, tenant: string, before: MaintMarker | null, after: MaintMarker | null, retryMs = MARKER_RETRY_MS): Promise<void> {
-  // Unchanged since the run read it: no write at all (fewer writes, fewer collisions).
-  if (sameMarker(before, after)) return
+async function retried(write: () => Promise<void>, retryMs = MARKER_RETRY_MS): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      if (after === null) await env.CONFIG.delete(maintMarkerKey(tenant))
-      else await writeMarker(env, tenant, after)
-      return
+      return await write()
     } catch (e) {
       if (attempt >= MARKER_WRITE_ATTEMPTS) throw e
       await new Promise((r) => setTimeout(r, retryMs * 2 ** (attempt - 1)))
     }
   }
+}
+
+async function settleMarker(env: MaintEnv, tenant: string, before: MaintMarker | null, after: MaintMarker | null, retryMs?: number): Promise<void> {
+  // Unchanged since the run read it: no write at all (fewer writes, fewer collisions).
+  if (sameMarker(before, after)) return
+  await retried(() => (after === null ? env.CONFIG.delete(maintMarkerKey(tenant)) : writeMarker(env, tenant, after)), retryMs)
 }
 
 /**
@@ -259,13 +262,18 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
     staleRetention = expired.stale
     console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${expired.stale.read ?? 'none'}, older than revision ${expired.stale.asked} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; expiring nothing, running the rest, looking again within the hour`)
   }
+  // Merges that failed in earlier runs are not paid for again until they are due (D113).
+  const remembered = await readFailed(env, tenant)
   let compaction: CompactRun
   try {
-    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
+    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, failed: remembered.failed, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
   } catch (e) {
-    // A step that crashed may have left its outputs behind, which only the orphan sweep removes.
+    // The merges before it may have left outputs behind, which only the orphan sweep removes.
     if (!marker.sweep) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
     throw e
+  } finally {
+    // Not kept: the next run tries the same merge once more.
+    await retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
   }
   // With a publisher, deletion also waits for publication (janitor): bounded, fails closed.
   const publisherTimeoutMs = opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS
@@ -299,10 +307,8 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   }
   const due: number[] = []
   const more = compaction.more
-  const failed = compaction.steps.at(-1)?.status === 'error'
   if (more) due.push(Date.now())
-  if (failed) due.push(Date.now() + 10 * 60_000) // a merge the ledger or the row check refused: look again, not in a loop
-  if (compaction.nextDueAt !== null) due.push(compaction.nextDueAt)
+  if (compaction.nextDueAt !== null) due.push(compaction.nextDueAt) // an hour going quiet, a day closing, or a failed merge due again
   // Retention removes whole UTC days: the oldest live day expires at the first midnight at
   // which it is more than `keepDays` days old (janitor's `retentionCutoffDay`), not before.
   // A policy changed in KV is applied by the tenant's next run, whatever causes it; for an

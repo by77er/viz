@@ -6782,3 +6782,58 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D113. The work nobody waits for: a merge that fails costs only itself
+
+Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
+entry records what keeps them going when a part of them fails.
+
+**Decision.**
+
+1. **A merge that fails costs only itself.** A merge that ends in an error, or throws anywhere between
+   reading its inputs and the ledger's answer, ends the run's work on its kind of table (the two metric
+   tables together, `spans`, `trace_index` or `logs`). The other kinds go on with what is left of the
+   run's CPU budget, and so does the rest of the maintenance run. A swap that the ledger refuses twice
+   in one run for the same files counts as a failure too: planning again changes nothing.
+2. **Its files rest.** The merge is noted with the names of its files, and they are left out of every
+   other merge for ten minutes, after a second failure for an hour, then six hours, then a day each
+   time. They are then tried among themselves, half as many at a time as the merge that failed had, so
+   a file that no merge can take is soon alone and what it was merged with goes on without it. (While
+   its day is open the fewest are two: one file alone is a merge only once the day has closed.) New
+   files are never held up by old ones, and whatever else is due goes first, in every table. Files
+   that rest are still live: no merge may jump over them (D22), so some of their neighbours can wait
+   with them until a day closes.
+3. **At most eight merges of a kind rest at once.** With eight waiting, nothing of that kind is merged
+   until the first of them is due. If every merge of a kind fails (an engine that is broken for it), a
+   tenant pays for eight and then for a few a day, not for one after every flush.
+4. **The notes live in KV**, in a key of their own, `maint-failed:<tenant>` (format `kv.maint-failed`
+   version 1): the content hashes of the files, how many the merge had, how often and when it failed,
+   and a reason from a closed list. The key is deleted with its last note and expires by itself a day
+   after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
+   is tried once more; no answer depends on it. A release that does not know the key does not read it,
+   so it holds back no rollback.
+
+**Alternatives.**
+
+- *No memory: skip the kind for the run only.* The choice of a merge is a function of the live files, so
+  the next run chooses the same merge, and pays for it, after every flush.
+- *The consumer's memory.* Lost with the isolate, and two isolates know different things.
+- *The maintenance marker.* Its metadata holds 1,024 bytes, too few for eight merges of eight files. Its
+  value has room, but every flush rewrites the marker from the copy it can read, which may be a minute
+  old, and would undo what a run had just noted.
+- *The ledger.* It would never be stale. It costs a migration and new content in the change log of the
+  one object that everything depends on, to keep a hint.
+- *An object in R2.* No expiry of its own, and one more kind of object for the orphan sweep to know.
+- *Set a file aside for good after some failures.* Nobody would look at it again, and a failure can end
+  by itself: a release with a corrected engine, a merge with other neighbours. One attempt a day costs
+  next to nothing.
+
+**Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
+succeed must not be paid for again and again. Naming the files by content, instead of counting
+failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
+stays true, and a merge of other files is another merge.
+
+**Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
+million, a day apart once a merge keeps failing); or merges fail for a reason that belongs to a
+whole table and not to its files, which would deserve a pause by kind and an alert; or the ledger
+gets another reason to keep facts about files that readers do not see.
+

@@ -6,6 +6,7 @@ import { type CompactEnv, type CompactPolicy, type CompactRun, compactStep, comp
 export { Shard } from '../../shard/src/shard'
 export { Ledger } from '../../ledger/src/ledger'
 export * from './compact'
+export * from './failed'
 
 /** One engine per isolate. `reset()` after a large merge returns its linear memory. */
 export const engine = createEngine(wasm)

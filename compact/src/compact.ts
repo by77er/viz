@@ -3,6 +3,7 @@ import { TENANT_ID, dataKeyPrefix, type FileEntry, type LedgerTable, type LiveFi
 import { putFile } from '../../flush/src/flush'
 import { hex } from '../../flush/src/keys'
 import type { Ledger } from '../../ledger/src/ledger'
+import { type FailReason, FailedMerges, type MergeKind, RETRY_AFTER_MS, contentHash, earliest, nextInputs } from './failed'
 
 /**
  * Compaction: the small per-segment files of one tenant become fewer, larger, sorted files
@@ -16,8 +17,9 @@ import type { Ledger } from '../../ledger/src/ledger'
  *                                               carrying the list of its inputs (R2 metadata)
  *   6. ledger.replace                           ONE call: remove every input of both tables, add both outputs
  *
- * Nothing is remembered between steps: every step plans from the ledger, so steps can run
- * in any order, twice at once, or stop anywhere. What makes that safe:
+ * Nothing that a result depends on is remembered between steps: every step plans from the ledger,
+ * so steps can run in any order, twice at once, or stop anywhere. (A caller may remember which
+ * merges failed, `src/failed.ts`, so that they are not chosen again at once.) What makes that safe:
  *
  *   - `replace` succeeds only if EVERY input is still live, and swaps both tables in one
  *     transaction. A samples file is therefore never listed without the series file it was
@@ -70,6 +72,11 @@ import type { Ledger } from '../../ledger/src/ledger'
  * one); the ledger refuses such a swap anyway (`conflict` with `blocking`). Within an open
  * hour that can leave files unmerged until their day closes; a closed day's merges are
  * runs in precedence order, which never jump over anything that overlaps them.
+ *
+ * A merge that fails (design/DECISIONS.md D113) costs only itself. `compactTenant` ends the work on
+ * its kind of table for the run and goes on with the others, and leaves the merge's files out of
+ * every later merge until a time, as `src/failed.ts` says. Such files are still live files a merge
+ * must not jump over. What is due without them always goes first, whichever table it is in.
  */
 
 export interface CompactEnv {
@@ -348,7 +355,11 @@ export type StepResult =
    * The ledger refused the swap as malformed, the merge lost rows, the step ran too long, or
    * the input names do not fit in the outputs' metadata (`too_many_inputs`). Nothing changed.
    */
-  | { status: 'error'; job: JobSummary; reason: 'invalid' | 'row_count' | 'too_slow' | 'too_many_inputs'; detail: string }
+  | { status: 'error'; job: JobSummary; reason: Exclude<FailReason, 'exception' | 'conflict'>; detail: string }
+  /** `compactTenant` only: the merge threw (`compactStep` rejects with the `MergeError`). `detail` may quote the tenant's data. */
+  | { status: 'error'; job: JobSummary; reason: 'exception'; at: MergePhase; errorName: string; detail: string }
+  /** `compactTenant` only: the ledger refused the same swap twice in one run. */
+  | { status: 'error'; job: JobSummary; reason: 'conflict'; detail: string }
   /**
    * D82: a merge is due, but its modelled CPU (`job.modelledCpuMs`) is more than the run has left
    * (`StepOptions.cpuBudgetMs`). Nothing was read or written; a later run, with its own budget,
@@ -370,6 +381,21 @@ export interface JobSummary {
   modelledCpuMs: number
 }
 
+/** What a merge was doing when it threw: reading its inputs, merging them, writing the outputs, or swapping them in the ledger. */
+export type MergePhase = 'read' | 'merge' | 'write' | 'swap'
+
+/** A merge that threw after it was chosen: what happened belongs to that merge, not to the tenant's other work. */
+export class MergeError extends Error {
+  override name = 'MergeError'
+  constructor(readonly job: JobSummary, readonly at: MergePhase, cause: unknown) {
+    super(`compact: ${at}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+  }
+}
+
+/** The kind of a merge, and its input files as `FailedMerge.files` names them. */
+export const kindOf = (job: JobSummary): MergeKind => job.table ?? 'metric'
+export const filesOf = (job: JobSummary): string[] => job.inputs.filter((k) => job.table !== undefined || k.includes('/data/metric_samples/')).map(contentHash)
+
 export interface StepOptions {
   policy?: Partial<CompactPolicy>
   /** Injected clock for the policy (tests). The step deadline always uses the real clock. */
@@ -383,6 +409,10 @@ export interface StepOptions {
    * of D82, m-1).
    */
   charge?(modelledCpuMs: number): void
+  /** The merges of this tenant that failed (D113): their files are left out, or tried again when they are due. */
+  failed?: FailedMerges
+  /** Kinds of table this step does not look at. */
+  skip?: ReadonlySet<MergeKind>
   /** Fault-injection points. A hook that throws stands for a crash there. */
   hooks?: {
     afterPlan?(job: Job<Unit>): void | Promise<void>
@@ -487,9 +517,67 @@ export async function decodeCompactionInputs(key: string, meta: string | undefin
   return { inputs: inputs as string[] }
 }
 
+/** One look for something to merge. */
+interface Look {
+  now: number
+  /** False: whatever is due without the files of failed merges. True: only those files, where they are due again. */
+  retry: boolean
+  failed: FailedMerges
+  /** Set as the step goes: the merge it has started, and what that is doing. */
+  job?: JobSummary
+  at: MergePhase
+}
+
+/** `chooseJob`, leaving out the files of failed merges or, in a look for retries, over the files of one of them at a time. */
+function pick<T extends Unit>(units: T[], strays: Span[], policy: CompactPolicy, kind: MergeKind, look: Look): { job: Job<T> | null; nextDueAt: number | null } {
+  look.failed.keepLive(kind, new Set(units.map((u) => contentHash(u.key))))
+  const choose = (files: ReadonlySet<string>, inside: boolean, p: CompactPolicy) => {
+    const takes = (u: T) => files.has(contentHash(u.key)) === inside
+    // What is left out is still live: a merge must not jump over it.
+    return chooseJob(units.filter(takes), look.now, p, [...strays, ...units.filter((u) => !takes(u)).flatMap((u) => u.files.map(spanOf))], kind)
+  }
+  if (!look.retry) return look.failed.resting(kind, look.now) ? { job: null, nextDueAt: null } : choose(look.failed.filesOf(kind), false, policy)
+  let nextDueAt: number | null = null
+  for (const f of look.failed.retries(kind, look.now)) {
+    const retry = (most: number) => choose(new Set(f.files), true, { ...policy, maxInputPairs: Math.min(policy.maxInputPairs, most) })
+    let r = retry(nextInputs(f))
+    // One file alone is a merge only where it lifts it (a closed day): elsewhere two are the fewest.
+    if (!r.job && nextInputs(f) === 1) r = retry(2)
+    if (r.job) return r
+    nextDueAt = earliest(nextDueAt, r.nextDueAt)
+  }
+  return { job: null, nextDueAt }
+}
+
+/**
+ * One merge, or `idle`. Whatever is due without the files of failed merges (`StepOptions.failed`)
+ * goes first, whichever table it is in; then the files of a failed merge that are due again.
+ * Rejects with a `MergeError` when a merge it started throws, and with anything else when it could
+ * not look (the ledger does not answer).
+ */
 export async function compactStep(env: CompactEnv, engine: Engine, tenant: string, opts: StepOptions = {}): Promise<StepResult> {
   if (!TENANT_ID.test(tenant)) throw new Error('compact: tenant id must match [A-Za-z0-9_-]{1,64}')
   const started = Date.now()
+  const now = opts.now ?? started
+  const failed = opts.failed ?? new FailedMerges()
+  let nextDueAt: number | null = null
+  let unpaired: string[] = []
+  for (const retry of failed.hasRetries(now, opts.skip) ? [false, true] : [false]) {
+    const look: Look = { now, retry, failed, at: 'read' }
+    let r: StepResult
+    try {
+      r = await lookAndMerge(env, engine, tenant, started, look, opts)
+    } catch (e) {
+      throw look.job ? new MergeError(look.job, look.at, e) : e
+    }
+    if (r.status !== 'idle') return r
+    nextDueAt = earliest(nextDueAt, r.nextDueAt)
+    unpaired = r.unpaired
+  }
+  return { status: 'idle', nextDueAt: earliest(nextDueAt, failed.nextAt(now)), unpaired }
+}
+
+async function lookAndMerge(env: CompactEnv, engine: Engine, tenant: string, started: number, look: Look, opts: StepOptions): Promise<StepResult> {
   const policy = { ...DEFAULT_POLICY, ...opts.policy }
   const cell = env.CELL || 'cell-0'
   const ledger = env.LEDGER.get(env.LEDGER.idFromName(tenant))
@@ -498,16 +586,17 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
   const { pairs, unpaired } = pairFiles(plans.samples.files, plans.series.files)
   const stray = new Set(unpaired)
   const strays = [...plans.samples.files, ...plans.series.files].filter((f) => stray.has(f.key)).map(spanOf)
-  const { job, nextDueAt } = chooseJob(pairs, opts.now ?? started, policy, strays)
+  const { job, nextDueAt } = opts.skip?.has('metric') ? { job: null, nextDueAt: null } : pick(pairs, strays, policy, 'metric', look)
   if (!job) {
     // Nothing for the metric tables: the span and log tables, each on its own.
     const signals = signalEngine(engine)
     let due = nextDueAt
     if (signals) {
       for (const table of SIGNAL_TABLES) {
-        const r = await signalStep(env, signals, ledger, tenant, table, cell, policy, started, opts)
+        if (opts.skip?.has(table)) continue
+        const r = await signalStep(env, signals, ledger, tenant, table, cell, policy, started, look, opts)
         if (r.status !== 'idle') return r
-        if (r.nextDueAt !== null) due = due === null ? r.nextDueAt : Math.min(due, r.nextDueAt)
+        due = earliest(due, r.nextDueAt)
       }
     }
     return { status: 'idle', nextDueAt: due, unpaired }
@@ -532,6 +621,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     modelledCpuMs: modelledCpuMs('metric', job.inputs.reduce((a, p) => a + p.bytes, 0), inSamples.reduce((a, f) => a + f.rows, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
+  look.job = summary
   opts.charge?.(summary.modelledCpuMs)
   // The outputs must carry their inputs (R2 metadata); a merge too wide for that is refused
   // before any work, never written without them (the sweep could then never judge it).
@@ -543,7 +633,10 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
   // One table at a time, so only one table's inputs are in memory with the engine's copy.
   const merged: EncodedFile[] = []
   for (const [table, files] of [['metric_samples', inSamples], ['metric_series', inSeries]] as const) {
-    const out = engine.mergeFiles(table, await fetchAll(env.BUCKET, files.map((f) => f.key)))
+    look.at = 'read'
+    const inputs = await fetchAll(env.BUCKET, files.map((f) => f.key))
+    look.at = 'merge'
+    const out = engine.mergeFiles(table, inputs)
     // A merge only removes duplicates: it cannot have more rows than its inputs together,
     // nor fewer than its largest input. Anything else is a bug; publish nothing.
     const total = files.reduce((a, f) => a + f.rows, 0)
@@ -554,6 +647,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     merged.push(out)
   }
 
+  look.at = 'write'
   const inputs16 = await inputsHash16(summary.inputs)
   const outputs: FileEntry[] = []
   const digests: ArrayBuffer[] = []
@@ -572,6 +666,7 @@ export async function compactStep(env: CompactEnv, engine: Engine, tenant: strin
     return { status: 'error', job: summary, reason: 'too_slow', detail: `the step took longer than ${policy.maxStepMs} ms; its outputs are left for the orphan sweep` }
   }
   // ONE replace for both tables: the series file and the samples file stay paired.
+  look.at = 'swap'
   const r = await ledger.replace({ remove: summary.inputs, add: outputs })
   if (r.status === 'ok') return { status: 'merged', job: summary, version: r.version, outputs, put }
   if (r.status === 'invalid') return { status: 'error', job: summary, reason: 'invalid', detail: r.reason }
@@ -609,10 +704,11 @@ async function signalStep(
   cell: string,
   policy: CompactPolicy,
   started: number,
+  look: Look,
   opts: StepOptions,
 ): Promise<StepResult> {
   const plan = await ledger.plan({ table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
-  const { job, nextDueAt } = chooseJob(plan.files.map(signalUnit), opts.now ?? started, policy, [], table)
+  const { job, nextDueAt } = pick(plan.files.map(signalUnit), [], policy, table, look)
   if (!job) return { status: 'idle', nextDueAt, unpaired: [] }
   await opts.hooks?.afterPlan?.(job)
   const ordered = [...job.inputs].sort(byPrecedence).map((u) => u.files[0]!)
@@ -629,18 +725,22 @@ async function signalStep(
     modelledCpuMs: modelledCpuMs(table, ordered.reduce((a, f) => a + f.bytes, 0), ordered.reduce((a, f) => a + f.rows, 0)),
   }
   if (opts.cpuBudgetMs !== undefined && summary.modelledCpuMs > opts.cpuBudgetMs) return { status: 'budget', job: summary, cpuBudgetMs: opts.cpuBudgetMs }
+  look.job = summary
   opts.charge?.(summary.modelledCpuMs)
   const record = encodeCompactionInputs(summary.inputs)
   if (new TextEncoder().encode(record).byteLength > COMPACTION_INPUTS_MAX_BYTES) {
     return { status: 'error', job: summary, reason: 'too_many_inputs', detail: `the names of ${summary.inputs.length} inputs do not fit in ${COMPACTION_INPUTS_MAX_BYTES} bytes of object metadata; lower maxInputPairs` }
   }
-  const out: EncodedSignalFile = engine.mergeSignalFiles(table, await fetchAll(env.BUCKET, ordered.map((f) => f.key)))
+  const inputs = await fetchAll(env.BUCKET, ordered.map((f) => f.key))
+  look.at = 'merge'
+  const out: EncodedSignalFile = engine.mergeSignalFiles(table, inputs)
   // A merge only removes duplicates (spans, logs) or joins one trace's rows (trace_index): never
   // more rows than its inputs together, nor fewer than its largest input; one partition.
   const largest = Math.max(...ordered.map((f) => f.rows))
   if (out.rows > summary.inputRows || out.rows < largest || out.day !== job.day || out.table !== table || (table === 'spans' && out.hour !== job.hour)) {
     return { status: 'error', job: summary, reason: 'row_count', detail: `${table}: merged ${out.rows} rows of day ${out.day} hour ${out.hour} from inputs of ${summary.inputRows} rows (largest ${largest}) of day ${job.day} hour ${job.hour}` }
   }
+  look.at = 'write'
   const inputs16 = await inputsHash16(summary.inputs)
   const digest = await sha256(out.bytes)
   const key = compactedKey({ cell, table, tenant, day: out.day, level: job.level, hour: table === 'spans' ? out.hour! : job.hour, inputs16, sha256Hex: hex(digest) })
@@ -650,6 +750,7 @@ async function signalStep(
   if (Date.now() - started > policy.maxStepMs) {
     return { status: 'error', job: summary, reason: 'too_slow', detail: `the step took longer than ${policy.maxStepMs} ms; its outputs are left for the orphan sweep` }
   }
+  look.at = 'swap'
   const r = await ledger.replace({ remove: summary.inputs, add: [output] })
   if (r.status === 'ok') return { status: 'merged', job: summary, version: r.version, outputs: [output], put: [put] }
   if (r.status === 'invalid') return { status: 'error', job: summary, reason: 'invalid', detail: r.reason }
@@ -659,6 +760,7 @@ async function signalStep(
 }
 
 export interface CompactRun {
+  /** Every step: a merge that threw is an `error` with `reason: 'exception'`. */
   steps: StepResult[]
   merged: number
   /** True if the run stopped because of `maxSteps`, or of its CPU budget (D82), while there was still work. */
@@ -669,19 +771,42 @@ export interface CompactRun {
 }
 
 /**
- * Run steps until there is nothing to merge, an error, `maxSteps`, or (D82) a merge whose modelled
- * CPU is more than what is left of `cpuBudgetMs`: each step is priced before it starts and
- * started only if it fits, so a run never starts the merge that would take it past its budget.
+ * Run steps until there is nothing to merge, `maxSteps`, or (D82) a merge whose modelled CPU is
+ * more than what is left of `cpuBudgetMs`: each step is priced before it starts and started only if
+ * it fits, so a run never starts the merge that would take it past its budget.
+ *
+ * A merge that fails, or throws, ends the run's work on its kind of table only (D113): a table whose
+ * merges fail spends one merge of the run's budget, and the other tables get the rest. It is noted
+ * in `opts.failed`, which the caller keeps for the tenant's later runs. The run itself rejects only
+ * when it cannot tell what to merge (the ledger does not answer).
  */
 export async function compactTenant(env: CompactEnv, engine: Engine, tenant: string, opts: StepOptions & { maxSteps?: number } = {}): Promise<CompactRun> {
   const maxSteps = opts.maxSteps ?? 8
+  const now = opts.now ?? Date.now()
+  const failed = opts.failed ?? new FailedMerges()
+  const skip = new Set(opts.skip)
+  const refused = new Set<string>()
+  let failures = 0
   const run: CompactRun = { steps: [], merged: 0, more: false, nextDueAt: null, modelledCpuMs: 0 }
   for (let i = 0; i < maxSteps; i++) {
     const left = opts.cpuBudgetMs === undefined ? undefined : Math.max(0, opts.cpuBudgetMs - run.modelledCpuMs)
-    const r = await compactStep(env, engine, tenant, { ...opts, ...(left !== undefined ? { cpuBudgetMs: left } : {}) })
+    let r: StepResult
+    try {
+      r = await compactStep(env, engine, tenant, { ...opts, failed, skip, ...(left !== undefined ? { cpuBudgetMs: left } : {}) })
+    } catch (e) {
+      if (!(e instanceof MergeError)) throw e
+      r = { status: 'error', job: e.job, reason: 'exception', at: e.at, errorName: e.cause instanceof Error ? e.cause.name : typeof e.cause, detail: e.message }
+    }
+    // A swap refused twice for the same files is not another run at work: planning again changes nothing.
+    if (r.status === 'conflict') {
+      const inputs = r.job.inputs.join('\n')
+      if (refused.has(inputs)) r = { status: 'error', job: r.job, reason: 'conflict', detail: `the ledger refused the same swap twice (${r.missing.length} inputs missing, ${r.blocking.length} files in the way)` }
+      refused.add(inputs)
+    }
     run.steps.push(r)
     if (r.status === 'idle') {
-      run.nextDueAt = r.nextDueAt
+      // What a kind that failed still has to do is left to the next run, soon.
+      run.nextDueAt = failures > 0 ? earliest(r.nextDueAt, now + RETRY_AFTER_MS[0]!) : r.nextDueAt
       return run
     }
     if (r.status === 'budget') {
@@ -691,7 +816,11 @@ export async function compactTenant(env: CompactEnv, engine: Engine, tenant: str
     // Spent whatever came of it: a conflict or an error after the merge has done the work too.
     run.modelledCpuMs += r.job.modelledCpuMs
     if (r.status === 'merged') run.merged++
-    if (r.status === 'error') return run
+    if (r.status === 'error') {
+      failures++
+      failed.add(kindOf(r.job), filesOf(r.job), r.reason, now)
+      skip.add(kindOf(r.job))
+    }
   }
   run.more = true
   return run

@@ -54,6 +54,10 @@ function counting(base: StackEnv) {
   return { calls, env: { ...base, SHARD: ns(base.SHARD, 'shard'), LEDGER: ns(base.LEDGER, 'ledger'), PUBLISHER: publisher, FLUSH_QUEUE: queue('flushMessages'), MAINT_QUEUE: queue('maintMessages') } as StackEnv }
 }
 
+/** A ledger that answers everything but `plan`. */
+const failingPlans = (stub: DurableObjectStub<never>) =>
+  new Proxy(stub, { get: (s, p) => (p === 'then' ? undefined : p === 'plan' ? async () => { throw new Error('injected: no plan') } : (...a: unknown[]) => (s as unknown as Record<string | symbol, (...x: unknown[]) => unknown>)[p]!(...a)) })
+
 describe('what happens without anyone calling it', () => {
   it('a seal leads to a flush, a flush to a maintenance run, and the run leaves a marker that says when to look again', async () => {
     const [a] = sim.tenants
@@ -249,9 +253,17 @@ describe('an idle deployment', () => {
     // Nothing written since: the next run does not list the prefix.
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
 
-    // A merge that crashed may have left objects: the failed run marks the sweep as needed.
+    // A run that cannot plan its merges may have left objects of the merges before: it marks the sweep as needed.
+    const LEDGER = new Proxy(sim.env.LEDGER, { get: (n, p) => (p === 'get' ? (id: DurableObjectId) => failingPlans(n.get(id) as never) : (Reflect.get(n, p) as (...a: unknown[]) => unknown).bind(n)) })
+    await expect(maintainTenant({ ...sim.env, LEDGER } as StackEnv, engine, b!.name, opts)).rejects.toThrow('injected: no plan')
+    expect((await markerOf(b!))!.sweep).toBe(true)
+    expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
+    expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
+
+    // So does a merge that failed.
     const crashing = { ...engine, mergeFiles: () => { throw new Error('injected: merge crashed') } }
-    await expect(maintainTenant(sim.env, crashing, b!.name, { ...opts, now: Date.now() + 2 * DAY_MS })).rejects.toThrow('merge crashed')
+    const crashed = await maintainTenant(sim.env, crashing, b!.name, { orphanEveryMs: DAY_MS, now: Date.now() + 2 * DAY_MS })
+    expect(crashed.compaction.steps[0]).toMatchObject({ status: 'error', reason: 'exception' })
     expect((await markerOf(b!))!.sweep).toBe(true)
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()

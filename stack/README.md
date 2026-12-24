@@ -21,6 +21,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 |---|---|
 | `src/index.ts` | `default`: `fetch` = edge, `queue` = flush / maintenance / dead letters by queue name, `scheduled` = both sweeps. Re-exports `Flush`, `Shard`, `Ledger` |
 | `src/maintain.ts` | `maintainTenant` (expire → compact → purge → orphan sweep), its KV marker, `noteFlushed`, `enqueueDue`, `consumeMaintBatch` |
+| `src/failed.ts` | A tenant's failed merges between its runs: the KV key `maint-failed:<tenant>` (D113) |
 | `wrangler.jsonc` | The single config: queues, consumers, dead-letter queues, cron; what `deploy/configure.mjs` generates viz-ingest's config from |
 | `wrangler.test.jsonc`, `test/worker.ts` | The test script: the same config with the publisher's class (with a test clock) in the script as `TEST_PUBLISHER` instead of `PUBLISHER` bound to viz-publisher; `deploy/test/configure.test.mjs` holds the two configs equal otherwise |
 | `test/publisher.test.ts` | 5 tests: the publisher wired into maintenance, against the real `Publisher` and against ones that hang or refuse |
@@ -28,6 +29,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
+| `test/failed.test.ts` | 4 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written (D113) |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
 | `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
 | `test/compaction.property.test.ts` | 8 seeded runs of the I8 property test |
@@ -90,6 +92,13 @@ minutes later (D89).
 - **Other writers.** A record written to KV by anything other than control is still applied only at
   the tenant's next run, whatever causes it, and a flush's or the cron's run (which names no
   revision) runs on whatever copy it reads, as before D89.
+
+**A merge that fails** ends the run's work on its kind of table and nothing else (`compact/README.md`,
+"A merge that fails"; D113). What is known of it is kept in the KV key `maint-failed:<tenant>`
+(`src/failed.ts`, format `kv.maint-failed` version 1): a run reads it once and writes it only if it
+changed, as the marker is written, with the same retries, but a write that still fails is let go: the
+next run then tries the merge once more. The key exists only while something fails, and expires by
+itself a day after its last retry was due. The marker is due again when the files are.
 
 **The two graces and the step deadline** (defaults; `MAINTENANCE` JSON overrides):
 a removed file's object is deleted 1 h after its removal is logged; an unreferenced flush

@@ -1,0 +1,351 @@
+/// <reference path="../../engine/wasm/js/wasm.d.ts" />
+/**
+ * A merge that fails costs only itself (design/DECISIONS.md D113): the work on the other tables goes
+ * on in the same run, its files are left out of later merges until they are due again, and they are
+ * then tried half as many at a time, until a file no merge can take is alone. What a reader sees never
+ * changes. In workerd against the real Shard, Ledger and flush; the engine, R2 or the ledger is made
+ * to fail where a test needs it.
+ */
+import { env } from 'cloudflare:workers'
+import { describe, expect, it } from 'vitest'
+import { parquetReadObjects } from '../../bench/node_modules/hyparquet/src/index.js'
+import { type LedgerTable, type LiveFile, TABLES } from '../../contracts/ledger'
+import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
+import { T0, append, flushSettled, ledgerStub, sha256Hex, shardStub, someSamples } from '../../flush/test/helpers'
+import { type CompactEnv, type CompactRun, FailedMerges, MAX_FAILED, type MergeKind, RETRY_AFTER_MS, compactStep, compactTenant, contentHash, engine, nextInputs } from '../src/index'
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+const NS = 1_000_000n
+/** A policy clock at which the hour of T0 is quiet and its day is open. */
+const QUIET = T0 + 30 * MIN
+
+type Signal = 'metrics' | 'traces' | 'logs'
+
+let n = 0
+/** One tenant that sends metrics, spans and logs, each to a shard of its own. */
+function tenant(prefix: string) {
+  const tag = `${prefix}-${Date.now().toString(36)}-${n++}`
+  const name = `cf-${tag}`
+  const shards: Record<Signal, string> = { metrics: `pool-${tag}/0`, traces: `pool-${tag}/traces/0`, logs: `pool-${tag}/logs/0` }
+  const ledger = ledgerStub(name)
+  const files = async (table: LedgerTable): Promise<LiveFile[]> => (await ledger.plan({ table, minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).files.sort((a, b) => a.precedence - b.precedence)
+  let sent = 0
+  return {
+    name,
+    ledger,
+    files,
+    /**
+     * `count` units of one signal, flushed. Every unit of spans also writes span 1 of trace 99 again,
+     * under a name that says which write it was: a reader must see the last one.
+     */
+    async flush(signal: Signal, count: number): Promise<void> {
+      const shard = shardStub(shards[signal])
+      for (let k = 0; k < count; k++) {
+        const i = sent++
+        const at = BigInt(T0 + i * 1000) * NS
+        if (signal === 'metrics') await append(shard, name, someSamples(name, T0 + i * 1000, 12, i))
+        else {
+          const payload =
+            signal === 'traces'
+              ? encodeSpanBatch([{ resourceFp: 1n, resource: [['service.name', { s: 'api' }]] }], [
+                  { entry: 0, traceId: id(16, 1 + (i % 90)), spanId: id(8, 7), start: at, end: at + 9n, name: `span ${i}` },
+                  { entry: 0, traceId: id(16, 99), spanId: id(8, 1), start: BigInt(T0) * NS, end: BigInt(T0) * NS + 5n, name: `write ${i}` },
+                ])
+              : encodeLogBatch([{ labels: { service_name: 'api' } }], [{ entry: 0, ts: at, line: `line ${i}` }])
+          const rows = new DataView(payload.buffer, payload.byteOffset).getUint32(8, true)
+          expect((await shard.append({ tenant: name, epoch: 1, fingerprint: await sha256Hex(payload), payload, rows })).status).toBe('ok')
+        }
+        await shard.seal(name)
+      }
+      expect(await flushSettled(env, engine, name, shards[signal])).toMatchObject({ status: 'ok', awaitingLog: false })
+    },
+    /** What a reader sees: every row by its key, the files read in precedence order and the later winning. */
+    async rows(): Promise<string[]> {
+      const seen = new Map<string, string>()
+      const hex = (b: unknown) => Array.from(b as Uint8Array, (x) => x.toString(16).padStart(2, '0')).join('')
+      for (const table of ['metric_samples', 'spans', 'logs'] as const) {
+        for (const f of await files(table)) {
+          for (const r of (await parquetReadObjects({ file: await (await env.BUCKET.get(f.key))!.arrayBuffer() })) as Record<string, unknown>[]) {
+            if (table === 'spans') seen.set(`${hex(r.trace_id)}/${hex(r.span_id)}`, String(r.span_name))
+            else if (table === 'logs') seen.set(`${r.stream_id}/${r.ts}/${r.line}`, 'line')
+            else seen.set(`${r.series_id}/${r.ts}`, String(r.value))
+          }
+        }
+      }
+      return [...seen].map(([k, v]) => `${k} ${v}`).sort()
+    },
+  }
+}
+
+type Merges = { kind: MergeKind; files: string[] }[]
+/**
+ * The engine, recording every merge it is asked for by the content hashes of its inputs, and failing
+ * those `fails` picks. (The two merges of a metric pair of tables are recorded once, by the samples.)
+ */
+async function watched(t: ReturnType<typeof tenant>, fails: (m: Merges[number]) => 'throw' | 'lose rows' | null) {
+  const asked: Merges = []
+  const names = new Map<string, string>()
+  /** Learn the bytes of the live files, so that an input can be named: call it after every flush. */
+  const learn = async () => {
+    for (const table of TABLES) for (const f of await t.files(table)) names.set(await digest(new Uint8Array(await (await env.BUCKET.get(f.key))!.arrayBuffer())), contentHash(f.key))
+  }
+  const digest = async (b: Uint8Array) => `${b.byteLength}:${quick(b)}`
+  const quick = (b: Uint8Array) => { let h = 2166136261; for (const x of b) h = Math.imul(h ^ x, 16777619) >>> 0; return h }
+  const nameOf = (b: Uint8Array) => names.get(`${b.byteLength}:${quick(b)}`) ?? 'a merge output'
+  const wrapped = {
+    ...engine,
+    mergeFiles: (table: Parameters<typeof engine.mergeFiles>[0], inputs: Uint8Array[]) => {
+      if (table !== 'metric_samples') return engine.mergeFiles(table, inputs)
+      const m = { kind: 'metric' as const, files: inputs.map(nameOf) }
+      asked.push(m)
+      const how = fails(m)
+      if (how === 'throw') throw new Error('injected: this file cannot be read')
+      const out = engine.mergeFiles(table, inputs)
+      return how === 'lose rows' ? { ...out, rows: 1 } : out
+    },
+    mergeSignalFiles: (table: Parameters<typeof engine.mergeSignalFiles>[0], inputs: Uint8Array[]) => {
+      const m = { kind: table, files: inputs.map(nameOf) }
+      asked.push(m)
+      const how = fails(m)
+      if (how === 'throw') throw new Error('injected: this file cannot be read')
+      const out = engine.mergeSignalFiles(table, inputs)
+      return how === 'lose rows' ? { ...out, rows: 1 } : out
+    },
+  }
+  await learn()
+  return { engine: wrapped as unknown as typeof engine, asked, learn }
+}
+
+/** Each step as `kind:status`, an error with its reason. */
+const told = (run: CompactRun) => run.steps.map((s) => (s.status === 'idle' ? 'idle' : `${s.job.table ?? 'metric'}:${s.status}${s.status === 'error' ? `(${s.reason})` : ''}`))
+
+describe('what is remembered of failed merges', () => {
+  it('rests longer after each failure of the same files, and a day at most', () => {
+    const m = new FailedMerges()
+    let now = T0
+    for (const [i, rest] of [...RETRY_AFTER_MS, RETRY_AFTER_MS.at(-1)!].entries()) {
+      expect(m.add('logs', ['aaaaaaaa', 'bbbbbbbb'], 'row_count', now)).toMatchObject({ times: i + 1, at: now })
+      expect(m.all).toHaveLength(1)
+      expect(m.retries('logs', now + rest - 1)).toEqual([])
+      expect(m.nextAt(now)).toBe(now + rest)
+      now += rest
+      expect(m.retries('logs', now)).toHaveLength(1)
+      expect(m.nextAt(now)).toBeNull()
+    }
+    expect(RETRY_AFTER_MS.at(-1)).toBe(24 * HOUR)
+  })
+
+  it('files that fail again leave the merge they were part of; a file that is gone is forgotten, and a merge with it', () => {
+    const m = new FailedMerges([{ kind: 'spans', files: ['a1', 'a2', 'a3', 'a4'], tried: 4, times: 1, at: T0 - HOUR, reason: 'exception' }])
+    m.add('spans', ['a1', 'a2'], 'exception', T0)
+    expect(m.all.map((f) => [f.files, f.times])).toEqual([[['a3', 'a4'], 1], [['a1', 'a2'], 2]])
+    // Half of the four that failed first, whatever is left of them, and half of the two that failed after them.
+    expect(m.all.map(nextInputs)).toEqual([2, 1])
+    // Another table's files are another table's.
+    m.add('logs', ['a3'], 'row_count', T0)
+    expect(m.filesOf('spans')).toEqual(new Set(['a1', 'a2', 'a3', 'a4']))
+    m.keepLive('spans', new Set(['a2']))
+    expect(m.all.map((f) => [f.kind, f.files])).toEqual([['spans', ['a2']], ['logs', ['a3']]])
+  })
+
+  it('is bounded: a kind rests while eight of its merges wait, and past eight the one due the longest is forgotten', () => {
+    const m = new FailedMerges()
+    for (let i = 0; i < MAX_FAILED; i++) {
+      expect(m.resting('logs', T0)).toBe(false)
+      m.add('logs', [`f${i}`], 'exception', T0 + i)
+    }
+    expect(m.resting('logs', T0 + MAX_FAILED)).toBe(true)
+    expect(m.resting('spans', T0 + MAX_FAILED)).toBe(false)
+    const due = T0 + RETRY_AFTER_MS[0]!
+    expect(m.resting('logs', due)).toBe(false)
+    m.add('logs', ['new'], 'exception', due)
+    expect(m.all.map((f) => f.files[0])).toEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'new'])
+  })
+
+  it('does not change under its caller: it copies what it is given', () => {
+    const given = [{ kind: 'logs' as const, files: ['a', 'b'], tried: 2, times: 1, at: T0, reason: 'exception' as const }]
+    new FailedMerges(given).keepLive('logs', new Set())
+    expect(given[0]!.files).toEqual(['a', 'b'])
+  })
+})
+
+describe('a merge that fails costs only itself', () => {
+  it('ends the work on its table for the run: the other tables are merged, and the run says when to come back', async () => {
+    const t = tenant('kinds')
+    for (const s of ['metrics', 'traces', 'logs'] as const) await t.flush(s, 4)
+    const before = await t.rows()
+    const w = await watched(t, (m) => (m.kind === 'spans' ? 'lose rows' : null))
+    const run = await compactTenant(env, w.engine, t.name, { now: QUIET })
+    expect(told(run)).toEqual(['metric:merged', 'spans:error(row_count)', 'trace_index:merged', 'logs:merged', 'idle'])
+    expect(run).toMatchObject({ merged: 3, more: false, nextDueAt: QUIET + RETRY_AFTER_MS[0]! })
+    expect(await t.files('spans')).toHaveLength(4)
+    expect(await t.rows()).toEqual(before)
+  })
+
+  it('the same for a merge that throws, wherever it was; a single step still rejects', async () => {
+    const t = tenant('throws')
+    for (const s of ['metrics', 'traces', 'logs'] as const) await t.flush(s, 4)
+    const live = await t.files('metric_samples')
+    const down = (what: 'get' | 'put') =>
+      new Proxy(env.BUCKET, { get: (b, p) => (p === what ? async (k: string, ...a: unknown[]) => { if (k.includes('/metric_samples/')) throw new TypeError(`injected: R2 ${what} failed`); return (b[what] as (...x: unknown[]) => unknown)(k, ...a) } : (Reflect.get(b, p) as (...a: unknown[]) => unknown).bind(b)) })
+    const w = await watched(t, (m) => (m.kind === 'metric' ? 'throw' : null))
+    const cases: [string, string, CompactEnv, typeof engine][] = [
+      ['read', 'TypeError', { ...env, BUCKET: down('get') }, engine],
+      ['merge', 'Error', env, w.engine],
+      ['write', 'TypeError', { ...env, BUCKET: down('put') }, engine],
+      ['swap', 'Error', { ...env, LEDGER: answering((r) => (r.remove[0]!.includes('/metric_') ? { status: 'schema_too_new' } : null)) }, engine],
+    ]
+    for (const [at, errorName, e, eng] of cases) {
+      await expect(compactStep(e, eng, t.name, { now: QUIET }), at).rejects.toMatchObject({ name: 'MergeError', at, job: { day: '2026-11-18' } })
+      const run = await compactTenant(e, eng, t.name, { now: QUIET, maxSteps: 1 })
+      expect(run.steps, at).toMatchObject([{ status: 'error', reason: 'exception', at, errorName }])
+      expect(await t.files('metric_samples'), at).toEqual(live)
+    }
+    // The last of them again, with room for the other tables' merges.
+    const run = await compactTenant(cases[3]![2], engine, t.name, { now: QUIET })
+    expect(told(run)).toEqual(['metric:error(exception)', 'spans:merged', 'trace_index:merged', 'logs:merged', 'idle'])
+  })
+
+  it('a ledger that does not answer still fails the run: there is no telling what to merge', async () => {
+    const t = tenant('noplan')
+    const LEDGER = new Proxy(env.LEDGER, { get: (x, p) => (p === 'get' ? () => ({ plan: async () => { throw new Error('injected: ledger down') } }) : (Reflect.get(x, p) as (...a: unknown[]) => unknown).bind(x)) })
+    await expect(compactTenant({ ...env, LEDGER }, engine, t.name, { now: QUIET })).rejects.toThrow('ledger down')
+  })
+
+  it('a swap the ledger refuses twice for the same files is a failure, not a loop', async () => {
+    const t = tenant('refused')
+    await t.flush('traces', 4)
+    const e = { ...env, LEDGER: answering((r) => (r.remove[0]!.includes('/spans/') ? { status: 'conflict', missing: [], blocking: ['x'] } : null)) }
+    const run = await compactTenant(e, engine, t.name, { now: QUIET })
+    expect(told(run)).toEqual(['spans:conflict', 'spans:error(conflict)', 'trace_index:merged', 'idle'])
+  })
+
+  it('is not paid for again while its files wait, however much is flushed after it', async () => {
+    const t = tenant('wait')
+    await t.flush('logs', 4)
+    const bad = (await t.files('logs')).map((f) => contentHash(f.key))
+    const w = await watched(t, (m) => (m.files.includes(bad[2]!) ? 'throw' : null))
+    const failed = new FailedMerges()
+    expect(told(await compactTenant(env, w.engine, t.name, { now: QUIET, failed }))).toEqual(['logs:error(exception)', 'idle'])
+    expect(failed.all).toMatchObject([{ kind: 'logs', files: expect.arrayContaining(bad), times: 1, at: QUIET }])
+    for (let i = 1; i <= 3; i++) {
+      await t.flush('logs', 4)
+      await w.learn()
+      const run = await compactTenant(env, w.engine, t.name, { now: QUIET + i * MIN, failed })
+      expect(told(run)).toEqual(['logs:merged', 'idle'])
+      // Nothing else is due before the failed merge is.
+      expect(run.nextDueAt).toBe(QUIET + RETRY_AFTER_MS[0]!)
+    }
+    expect(w.asked.filter((m) => m.files.some((f) => bad.includes(f)))).toHaveLength(1)
+    // The failed four are as they were, and the twelve flushed after them are one file.
+    expect((await t.files('logs')).map((f) => f.level)).toEqual([0, 0, 0, 0, 1])
+    // When they are due, two of the four are tried at a time, never the same four again.
+    const from = w.asked.length
+    expect(told(await compactTenant(env, w.engine, t.name, { now: QUIET + RETRY_AFTER_MS[0]!, failed }))).toEqual(['logs:merged', 'logs:error(exception)', 'idle'])
+    expect(w.asked.slice(from).map((m) => m.files)).toEqual([bad.slice(0, 2), bad.slice(2)])
+  })
+
+  it('a file no merge can take is soon alone; what it was merged with goes on without it', async () => {
+    const t = tenant('alone')
+    await t.flush('logs', 8)
+    const before = await t.rows()
+    const names = (await t.files('logs')).map((f) => contentHash(f.key))
+    const bad = names[2]!
+    const w = await watched(t, (m) => (m.files.includes(bad) ? 'throw' : null))
+    const failed = new FailedMerges()
+    const at = async (now: number) => {
+      const from = w.asked.length
+      const run = await compactTenant(env, w.engine, t.name, { now, failed })
+      expect(await t.rows()).toEqual(before)
+      return { told: told(run), merges: w.asked.slice(from).map((m) => m.files.map((f) => names.indexOf(f))), nextDueAt: run.nextDueAt }
+    }
+    let now = QUIET
+    expect(await at(now)).toMatchObject({ told: ['logs:error(exception)', 'idle'], merges: [[0, 1, 2, 3, 4, 5, 6, 7]] })
+    // Ten minutes on: half as many. Its half fails, and that is all the run does with logs.
+    now += RETRY_AFTER_MS[0]!
+    expect(await at(now)).toMatchObject({ told: ['logs:error(exception)', 'idle'], merges: [[0, 1, 2, 3]], nextDueAt: now + RETRY_AFTER_MS[0]! })
+    // The next run merges the other half at once.
+    expect(await at(now + MIN)).toMatchObject({ told: ['logs:merged', 'idle'], merges: [[4, 5, 6, 7]] })
+    // An hour after its second failure: two at a time.
+    now += RETRY_AFTER_MS[1]!
+    expect(await at(now)).toMatchObject({ told: ['logs:merged', 'logs:error(exception)', 'idle'], merges: [[0, 1], [2, 3]] })
+    // Six hours on: the same two again, the fewest that a merge takes while the day is open.
+    now += RETRY_AFTER_MS[2]!
+    expect(await at(now)).toMatchObject({ told: ['logs:error(exception)', 'idle'], merges: [[2, 3]] })
+    // The day closes. What was merged so far goes to level 2, as two files: the two that wait lie
+    // between them, and no merge may jump over those.
+    const closes = Date.parse('2026-11-19T02:00:00Z')
+    expect(await at(closes)).toMatchObject({ told: ['logs:merged', 'logs:merged', 'idle'], merges: [[-1], [-1]], nextDueAt: now + RETRY_AFTER_MS[3]! })
+    // A day after their last failure: one at a time.
+    now += RETRY_AFTER_MS[3]!
+    expect(await at(now)).toMatchObject({ told: ['logs:error(exception)', 'idle'], merges: [[2]] })
+    // The other one is healthy: alone it merges, and then with what comes after it.
+    expect(await at(now + MIN)).toMatchObject({ told: ['logs:merged', 'logs:merged', 'idle'], merges: [[3], [-1, -1]] })
+    expect((await t.files('logs')).map((f) => [f.level, contentHash(f.key) === bad])).toEqual([[2, false], [0, true], [2, false]])
+    // From here on the file that cannot be read costs one merge of itself a day.
+    expect(failed.all).toMatchObject([{ files: [bad], times: 5, at: now }])
+    for (let day = 1; day <= 3; day++) expect((await at(now + day * 24 * HOUR)).merges).toEqual([[2]])
+  })
+
+  it('whatever else is due goes first, in any table; a merge that then succeeds is forgotten', async () => {
+    const t = tenant('order')
+    await t.flush('metrics', 4)
+    await t.flush('logs', 4)
+    const samples = (await t.files('metric_samples')).map((f) => contentHash(f.key))
+    const failed = new FailedMerges([{ kind: 'metric', files: samples, tried: 8, times: 1, at: QUIET - RETRY_AFTER_MS[0]!, reason: 'exception' }])
+    const run = await compactTenant(env, engine, t.name, { now: QUIET, failed })
+    expect(told(run)).toEqual(['logs:merged', 'metric:merged', 'idle'])
+    expect(failed.all).toEqual([])
+    expect(run.nextDueAt).not.toBe(QUIET + RETRY_AFTER_MS[0]!)
+  })
+
+  it('no merge jumps over the files left out: a reader still sees the last write', async () => {
+    const t = tenant('jump')
+    await t.flush('traces', 6)
+    const before = await t.rows()
+    expect(before.some((r) => r.endsWith(' write 5'))).toBe(true)
+    const files = (await t.files('spans')).map((f) => contentHash(f.key))
+    // The second-newest write waits. Merging the older files with the newest would hide it or be hidden by it.
+    const failed = new FailedMerges([{ kind: 'spans', files: [files[4]!], tried: 1, times: 1, at: QUIET, reason: 'exception' }])
+    const w = await watched(t, () => null)
+    expect(told(await compactTenant(env, w.engine, t.name, { now: QUIET, failed }))).toEqual(['spans:merged', 'trace_index:merged', 'idle'])
+    expect(w.asked.filter((m) => m.kind === 'spans').map((m) => m.files)).toEqual([files.slice(0, 4)])
+    expect(await t.rows()).toEqual(before)
+  })
+
+  it('while eight failed merges of a table wait, nothing new of it is started, and the other tables go on', async () => {
+    const t = tenant('rests')
+    await t.flush('traces', MAX_FAILED + 4)
+    const files = (await t.files('spans')).map((f) => contentHash(f.key))
+    const failed = new FailedMerges(files.slice(0, MAX_FAILED).map((f, i) => ({ kind: 'spans', files: [f], tried: 1, times: 1, at: QUIET + (i + 1) * MIN - RETRY_AFTER_MS[0]!, reason: 'exception' })))
+    const w = await watched(t, () => null)
+    const run = await compactTenant(env, w.engine, t.name, { now: QUIET, failed })
+    expect(run.steps.every((s) => s.status === 'idle' || s.job.table === 'trace_index')).toBe(true)
+    expect(run.merged).toBeGreaterThan(0)
+    expect(run.nextDueAt).toBe(QUIET + MIN)
+    // One of the eight is due: the four new files are merged.
+    const next = await compactTenant(env, w.engine, t.name, { now: QUIET + MIN, failed })
+    expect(told(next)[0]).toBe('spans:merged')
+    expect(w.asked.find((m) => m.kind === 'spans')!.files).toEqual(files.slice(MAX_FAILED))
+  })
+
+  it('a failed merge is charged to the run like any other', async () => {
+    const t = tenant('charged')
+    await t.flush('logs', 4)
+    const w = await watched(t, () => 'throw')
+    const charged: number[] = []
+    const run = await compactTenant(env, w.engine, t.name, { now: QUIET, cpuBudgetMs: 60_000, charge: (ms) => charged.push(ms) })
+    expect(charged).toHaveLength(1)
+    expect(run.modelledCpuMs).toBe(charged[0])
+  })
+})
+
+/** The ledgers, with `replace` answered by `reply` where it returns something. */
+function answering(reply: (r: { remove: string[] }) => unknown): CompactEnv['LEDGER'] {
+  const wrap = (stub: DurableObjectStub<never>) =>
+    new Proxy(stub, {
+      get: (s, p) => (p === 'then' ? undefined : async (...a: unknown[]) => (p === 'replace' ? reply(a[0] as { remove: string[] }) : null) ?? (s as unknown as Record<string | symbol, (...x: unknown[]) => unknown>)[p]!(...a)),
+    })
+  return new Proxy(env.LEDGER, { get: (x, p) => (p === 'get' ? (i: DurableObjectId) => wrap(x.get(i) as never) : (Reflect.get(x, p) as (...a: unknown[]) => unknown).bind(x)) }) as CompactEnv['LEDGER']
+}

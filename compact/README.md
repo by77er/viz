@@ -6,12 +6,14 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | File | Contents |
 |---|---|
 | `src/compact.ts` | `chooseJob` (the policy, a pure function), `compactStep` (one merge), `compactTenant` (steps until idle), `pairFiles`, `compactedKey`, `inputsHash16`, and the inputs record every output carries (`encodeCompactionInputs`, `decodeCompactionInputs`) |
+| `src/failed.ts` | `FailedMerges`: which merges failed, how long their files rest, and when they are tried again (D113). A pure data structure; the caller keeps it between runs |
 | `src/formats.ts` | `FORMATS`: what this component writes that another release reads, with its version (contracts/COMPATIBILITY.md §3.1) |
 | `src/index.ts` | `Compact` entrypoint (RPC `compactTenant`), `CompactWorkflow` (the same step function as a Workflow), one engine per isolate |
 | `test/compact.test.ts` | 18 tests in workerd against the real `Shard`, `Ledger`, flush and a simulated R2, 4 of them the interleavings of review R-2 and the protocol model's F13/F14 |
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
+| `test/failed.test.ts` | 14 tests: the notes of failed merges (4), and merges that fail against the real `Shard`, `Ledger` and flush (10) (D113) |
 | `test/budget.test.ts` | 8 tests: the CPU price (bytes and rows), inputs chosen under it, budgets of a step and a run, a conflict charged (D82 and its review) |
 
 Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for tests.
@@ -41,7 +43,7 @@ Bindings: `LEDGER`, `BUCKET`, `CELL`; `COMPACT` (the Workflow). `SHARD` only for
 | `ok` (also as a replay: outputs live, inputs not) | `merged` |
 | `conflict` (an input is no longer live, or another merge made a file the outputs would jump over) | returns `conflict` and **deletes nothing**; the caller plans again. The outputs are the orphan sweep's (below) |
 | `invalid` | returns `error: invalid`; nothing changed |
-| anything else (a newer ledger; `schema_too_new` during a deploy) | throws: fail closed, the maintenance run is retried. Never taken for a conflict or a success |
+| anything else (a newer ledger; `schema_too_new` during a deploy) | throws a `MergeError`: fail closed. Never taken for a conflict or a success; `compactTenant` treats it as a merge that failed (below) |
 
 Three more refusals happen before `replace`: `too_many_inputs` (the input names do not fit in
 6 KB of object metadata; refused before any work, never written without its record),
@@ -102,6 +104,32 @@ step function directly (up to 8 merges per message, then a follow-up message), b
 queue retry gives the same guarantee for an idempotent step and keeps one mechanism for
 compaction, retention and deletion. The Workflow is the wrapper to use for a backlog too
 large for queue invocations; nothing starts it yet.
+
+## A merge that fails (D113)
+
+`compactStep` answers `error` for what it can tell (the table above and the three refusals), and rejects
+with a `MergeError` when the merge it had started throws: which merge, and what it was doing (`read`,
+`merge`, `write` or `swap`). `compactTenant` turns both into an `error` step and goes on:
+
+- **The kind ends, the run does not.** The kind of table (`metric`, `spans`, `trace_index`, `logs`) is not
+  looked at again in this run; the others are. The price of the failed merge is charged. A conflict on
+  the same inputs for the second time in a run is an error (`conflict`), so two merges that refuse each
+  other cannot use up a run.
+- **The files rest.** `StepOptions.failed` (`src/failed.ts`) holds the merges that failed, by the content
+  hash in their keys. Their files are left out of every choice for 10 minutes, 1 hour, 6 hours, then a
+  day, but stay in the list that a merge must not jump over. When they are due, and nothing else is, in
+  any table, they are tried among themselves, at most half as many at a time as the merge that failed
+  had (`nextInputs`), but two where one file alone is no merge (an open day).
+- **Bounded.** With `MAX_FAILED` (8) merges of a kind resting, the kind rests until the first is due.
+  Files that are no longer live are forgotten at the next look.
+- **When to look again.** A run in which something failed answers a `nextDueAt` at most 10 minutes away.
+- `compactTenant` itself rejects only when it cannot tell what to merge (the ledger does not answer).
+
+The memory is the caller's. The maintenance run keeps it in KV (`stack/README.md`); without it, as in the
+`Compact` RPC and the Workflow, every call starts knowing nothing.
+
+An exception's message may quote a tenant's data (the engine names what it could not read), so a log
+line takes `reason`, `at` and `errorName`, never `detail`.
 
 ## Spans, trace_index and logs (2026-11-19, design/DECISIONS.md D68)
 
@@ -260,7 +288,8 @@ settles it is a merge run in a deployed Worker (`design/VERIFICATION.md` §4).
   metric one 1 h, but the policy closes every day 2 h after it ends: late span and log files for
   a closed day become small level-2 files (merged with the day's other files under 4 MB).
 - **A creation time on files**, so "older than M minutes" is by data time.
-- **Starting the Workflow** from the stack; it is built and tested, not wired.
+- **Starting the Workflow** from the stack; it is built and tested, not wired. It stops at a merge that
+  fails, and it and the `Compact` RPC keep no memory of one (D113).
 - **A Parquet format marker** (`viz.format`, design/UPGRADES.md §7 item 7) in the outputs:
   that is the engine's encoding; not done here.
 - **Rewriting the inputs record of an adopted object.** An object written before D30 has

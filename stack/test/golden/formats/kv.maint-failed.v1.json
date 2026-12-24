@@ -1,0 +1,5 @@
+{
+ "format": "kv.maint-failed",
+ "version": 1,
+ "value": "{\"v\":1,\"failed\":[{\"kind\":\"metric\",\"files\":[\"0a1b2c3d\",\"4e5f6071\"],\"tried\":4,\"times\":1,\"at\":1766541600000,\"reason\":\"exception\"},{\"kind\":\"spans\",\"files\":[\"deadbeef\"],\"tried\":1,\"times\":4,\"at\":1766628000000,\"reason\":\"row_count\"}]}"
+}
