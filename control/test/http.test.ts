@@ -74,8 +74,8 @@ describe('HTTP surface', () => {
     const at = (method: string, e: unknown = env, path = '/healthz') => worker.fetch!(new Request(`https://control.internal${path}`, { method }) as never, e as never, {} as ExecutionContext)
     const ok = await at('GET')
     expect(ok.status).toBe(200)
-    // "ok", then what OAuth can do and its rate limiters (D70; test/ratelimit.test.ts): absent here.
-    expect((await ok.text()).split('\n')[0]).toBe('ok')
+    // Then what OAuth can do and its rate limiters (D70; test/ratelimit.test.ts): absent here.
+    expect(await ok.json()).toMatchObject({ v: 1, ok: true, missing: [], says: expect.arrayContaining(['OAUTH_RL_SOURCE: absent']) })
     expect(ok.headers.get('Cache-Control')).toBe('no-store')
     expect((await at('HEAD')).status).toBe(200)
     const post = await at('POST')
@@ -84,7 +84,10 @@ describe('HTTP surface', () => {
     // It asks no Tenant object and no KV, so it cannot be used to probe tenants; a missing binding is a 503 that says which.
     const noTenant = await at('GET', { ...env, TENANT: undefined })
     expect(noTenant.status).toBe(503)
-    expect(await noTenant.text()).toContain('TENANT')
+    expect(await noTenant.json()).toMatchObject({ ok: false, missing: ['TENANT'] })
+    // Without the maintenance queue a change of retention waits for the next run: named, not a failure.
+    const noQueue = await at('GET', { ...env, MAINT_QUEUE: undefined })
+    expect([noQueue.status, await noQueue.json()]).toMatchObject([200, { absent: ['MAINT_QUEUE'] }])
     expect((await at('GET', { ...env, CONFIG: undefined })).status).toBe(503)
     // Only that exact path: the API's own namespace has no health route, and a credentialed route still needs one.
     expect((await at('GET', env, '/api/v1/control/healthz')).status).toBe(404)

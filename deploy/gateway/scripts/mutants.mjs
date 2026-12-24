@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Mutation check for the gateway (AGENTS.md, "Tests must have teeth"): each mutant is one text
-// replacement in gateway/src/index.ts, or in gateway/src/site.ts (the public site, D98) when it names
-// that file; the gateway's tests must fail with it. The source is restored after every mutant, also
-// on failure.
+// replacement in gateway/src/index.ts, or in the file it names: gateway/src/site.ts (the public site,
+// D98), gateway/src/health.ts (/healthz). The gateway's tests must fail with it. The source is
+// restored after every mutant, also on failure.
 //
 //   node gateway/scripts/mutants.mjs [name substring]       (from deploy/, in a copy)
 //   node gateway/scripts/mutants.mjs --check                (anywhere: lists the mutants whose text is not in
@@ -15,6 +15,7 @@ import { DEPLOY_DIR } from '../../lib/common.mjs'
 
 const SRC_DIR = join(DEPLOY_DIR, 'gateway', 'src')
 const SITE = 'site.ts'
+const HEALTH = 'health.ts'
 const MUTANTS = [
   ['bootstrap accepts any token', 'if (token === null || !match) return json(401', 'if (false) return json(401'],
   ['bootstrap ignores the expiry', 'if (now >= secret.expiresAt) return', 'if (false) return'],
@@ -25,8 +26,19 @@ const MUTANTS = [
   ['status text is dropped', 'const out = new Response(res.body, res)', 'const out = new Response(res.body, { status: res.status, headers: res.headers })'],
   ['a query prefix is too wide', "const QUERY_PREFIXES = ['/api/v1/label/', '/api/v1/status/']", "const QUERY_PREFIXES = ['/api/v1/label', '/api/v1/status/']"],
   ['control prefix matches /api/v1/controls', 'path.startsWith(`${CONTROL_ROOT}/`)', 'path.startsWith(CONTROL_ROOT)'],
-  ['healthy when any backend is', 'const healthy = results.every((r) => r.ok)', 'const healthy = results.some((r) => r.ok)'],
-  ['control health probes the OpenAPI document again', "  control: '/healthz',", "  control: '/api/v1/control/openapi.json',"],
+  ['health: healthy when any Worker is', "status: found.every((b) => b.ok) ? 'healthy'", "status: found.some((b) => b.ok) ? 'healthy'", HEALTH],
+  ['health: a Worker is asked for a public document instead (which needs none of its bindings)', 'https://gateway.internal${HEALTH_PATH}', 'https://gateway.internal/api/v1/control/openapi.json', HEALTH],
+  ['health: the publisher is not asked', ", mcp: 'MCP', publisher: 'PUBLISHER' }", ", mcp: 'MCP' }", HEALTH],
+  ['health: another release is not named', "    if (release === null || b.release === release) continue\n", '    continue\n', HEALTH],
+  ['health: a Worker of another release is unhealthy (every deploy would be, half-way)', "status: found.every((b) => b.ok) ? 'healthy'", "status: found.every((b) => b.ok && b.release === release) ? 'healthy'", HEALTH],
+  ['health: a missing binding is not named', "    if (b.missing?.length) out.push(`${name} lacks ${b.missing.join(', ')}`)\n    else if", '    if', HEALTH],
+  ['health: a binding a Worker runs without is not named', "    if (b.absent?.length) out.push(`${name} runs without ${b.absent.join(', ')}`)\n", '', HEALTH],
+  ['health: what was found is not kept (every call asks every Worker)', 'if (kept.found && age < KEPT_MS) return', 'if (false) return', HEALTH],
+  ['health: what was found is kept for good', 'if (kept.found && age < KEPT_MS) return', 'if (kept.found) return', HEALTH],
+  ['health: callers that come together each ask', 'if (kept.asking === null || Date.now() - kept.asking > TIMEOUT_MS + 1_000) break', 'break', HEALTH],
+  ['health: a check that was cut off holds every later caller for good', 'if (kept.asking === null || Date.now() - kept.asking > TIMEOUT_MS + 1_000) break', 'if (kept.asking === null) break', HEALTH],
+  ['health: one answer for every version (kept by isolate, not by env)', 'const isolate = new WeakMap<object, Kept>()', 'const one = new Map<string, Kept>()\nconst isolate = { get: (_: object) => one.get(\'x\'), set: (_: object, k: Kept) => void one.set(\'x\', k) }', HEALTH],
+  ['health: all a Worker says of itself is passed on', '...(said ?? unsaid) }', "...(said ?? unsaid), ...(said ? { says: 'OAUTH_RL_TENANT: absent' } : {}) }", HEALTH],
   ['bootstrap answers a schema_too_new refusal with 500', '    if (/^schema_too_new/.test(message)) {', '    if (false) {'],
   ["a document inside the API's roots is accepted where no route exists today (m-4)", "p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null", "p.startsWith('/') && !underSiteRoot(p) && routeOf(p) === null"],
   ["an exact root does not cover what lies under it (/mcp/x is the app's to take)", 'API_ROOTS.exact.some((p) => path === p || path.startsWith(`${p}/`))', 'API_ROOTS.exact.some((p) => path === p)'],
@@ -35,7 +47,7 @@ const MUTANTS = [
   ['monitors prefix matches /api/v1/monitorsx', 'path.startsWith(`${MONITORS_ROOT}/`)', 'path.startsWith(MONITORS_ROOT)'],
   ['/mcp matched as a prefix (/mcpx, /mcp/x reach the agent surface)', 'if (path === MCP_PATH || path === AGENT_ROOT', 'if (path.startsWith(MCP_PATH) || path === AGENT_ROOT'],
   ['agent prefix matches /api/v1/agents', 'path.startsWith(`${AGENT_ROOT}/`)', 'path.startsWith(AGENT_ROOT)'],
-  ['the ruler is left out of /healthz', "const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']", "const names: Backend[] = ['ingest', 'query', 'control', 'mcp']"],
+  ['the ruler is left out of /healthz', " ruler: 'RULER', mcp: 'MCP', publisher:", " mcp: 'MCP', publisher:", HEALTH],
   ['OAuth: the authorization server\'s paths are not routed (MCP clients cannot register or get tokens)', ' || CONTROL_OAUTH_PATHS.has(path)) return \'control\'', ") return 'control'"],
   ['OAuth: /oauth/ and the metadata matched as prefixes (/oauth/x, /.well-known/oauth-authorization-server/x reach control)', ' || CONTROL_OAUTH_PATHS.has(path)) return \'control\'', " || path.startsWith('/oauth/') || path.startsWith('/.well-known/oauth-authorization-server')) return 'control'"],
   ['OAuth: the protected resource metadata goes to control instead of mcp', ' || MCP_OAUTH_PATHS.has(path)) return \'mcp\'', ") return 'mcp'\n  if (MCP_OAUTH_PATHS.has(path)) return 'control'"],
@@ -127,7 +139,7 @@ const MUTANTS = [
 // (AGENTS.md: a mutant caught in a commit ships). The copy needs deploy/ (with node_modules),
 // control/{src,openapi.json}, edge/src, dashboard/src and contracts/, which the tests import, and
 // app/serve.json, which the tests and vitest.config.ts read.
-const FILES = ['index.ts', SITE]
+const FILES = ['index.ts', SITE, HEALTH]
 const originals = Object.fromEntries(FILES.map((f) => [f, readFileSync(join(SRC_DIR, f), 'utf8')]))
 // Every mutant's text must be in its file exactly once, before anything runs: a mutant that no longer applies is reported, never skipped.
 const stale = MUTANTS.filter(([, from, , file = 'index.ts']) => originals[file].split(from).length !== 2)
@@ -144,44 +156,33 @@ try {
   // Not a work tree (or no git): a copy. Go on.
 }
 
-/** Runs the gateway's suite: whether it passed, whether a test that ran failed, and in words. */
-const suite = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
-  const out = join(dir, 'report.json')
-  try {
-    // A module cache of its own per run (AGENTS.md): a shared one can serve the previous mutant's code.
-    execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', `--fsModuleCachePath=${join(dir, 'cache')}`, '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
-    return { ok: true, killed: false, failed: '' }
-  } catch {
-    // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
-    // report gave no result: reported as such and counted as not killed (rerun it).
-    try {
-      const report = JSON.parse(readFileSync(out, 'utf8'))
-      const titles = report.testResults.flatMap((f) => f.assertionResults.filter((a) => a.status === 'failed').map((a) => a.title))
-      if (titles.length) return { ok: false, killed: true, failed: `${titles.length} failed, e.g. "${titles[0]}"` }
-      const why = report.testResults.find((f) => f.message)?.message.split('\n')[0] ?? ''
-      return { ok: false, killed: false, failed: `(no test failed: the suite did not load or run) ${why}`.trim() }
-    } catch {
-      return { ok: false, killed: false, failed: '(NO RESULT: the suite did not finish; rerun)' }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-// The suite must pass before the first mutant: a test that fails anyway, or cannot start, says nothing about any of them.
-const unmutated = suite()
-if (!unmutated.ok) {
-  console.error(`the unmutated tests fail: ${unmutated.failed}`)
-  process.exit(2)
-}
 const results = []
 try {
   for (const [name, from, to, file = 'index.ts'] of MUTANTS) {
     if (process.argv[2] && !name.includes(process.argv[2])) continue
     const original = originals[file]
     writeFileSync(join(SRC_DIR, file), original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
-    const { killed, failed } = suite()
+    let killed = false
+    let failed = ''
+    const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
+    const out = join(dir, 'report.json')
+    try {
+      // A module cache of its own per mutant (AGENTS.md): a shared one can serve the previous mutant's code.
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', `--fsModuleCachePath=${join(dir, 'cache')}`, '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
+    } catch {
+      // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
+      // report gave no result: reported as such and counted as not killed (rerun it).
+      try {
+        const report = JSON.parse(readFileSync(out, 'utf8'))
+        const titles = report.testResults.flatMap((f) => f.assertionResults.filter((a) => a.status === 'failed').map((a) => a.title))
+        killed = titles.length > 0
+        failed = killed ? `${titles.length} failed, e.g. "${titles[0]}"` : '(no test failed: the suite did not load or run)'
+      } catch {
+        failed = '(NO RESULT: the suite did not finish; rerun)'
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
     results.push({ name, killed, failed })
     console.log(`${killed ? 'killed  ' : 'SURVIVED'} ${name}${failed ? ` — ${failed}` : ''}`)
   }

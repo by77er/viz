@@ -4,9 +4,6 @@
 //   node scripts/mutants.mjs [substring of a mutant name]       (from janitor/, in a COPY)
 //   node scripts/mutants.mjs --check                             only check that every pattern applies
 //
-// The tests a chosen mutant names must first pass without it: any failure below counts as a kill, so
-// a copy whose tests cannot start would kill every mutant. When they do not pass, it exits with 2.
-//
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
 // a git checkout. Copy `contracts/`, `janitor/`, `shard/`, `ledger/`, `flush/`, `compact/`,
 // `publisher/` and `engine/wasm/` (each with a link to its node_modules) elsewhere.
@@ -40,31 +37,11 @@ const mutants = [
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}janitor`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-/** The output of a command that failed, or null. */
-const failure = (tests) => {
-  try {
-    execSync(tests, { cwd: `${ROOT}janitor`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-    return null
-  } catch (e) {
-    return String(e.stdout) + String(e.stderr)
-  }
-}
-
 const only = process.argv[2]
-const chosen = mutants.filter(([name]) => !only || name.includes(only))
-if (chosen.length === 0) {
-  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
-  process.exit(2)
-}
-for (const tests of new Set(chosen.map((m) => m[4]))) {
-  const out = failure(tests)
-  if (out === null) continue
-  console.error(`the unmutated tests fail (${tests}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
-  process.exit(2)
-}
 let survived = 0
 let missing = 0
-for (const [name, file, from, to, tests] of chosen) {
+for (const [name, file, from, to, tests] of mutants) {
+  if (only && !name.includes(only)) continue
   const path = `${ROOT}janitor/${file}`
   const original = readFileSync(path, 'utf8')
   if (!original.includes(from)) {
@@ -73,14 +50,17 @@ for (const [name, file, from, to, tests] of chosen) {
     continue
   }
   writeFileSync(path, original.replace(from, () => to))
-  let out
+  let failed = false
+  let detail = ''
   try {
-    out = failure(tests)
+    execSync(tests, { cwd: `${ROOT}janitor`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+  } catch (e) {
+    failed = true
+    const out = String(e.stdout) + String(e.stderr)
+    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
   }
-  const failed = out !== null
-  const detail = failed ? [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '') : ''
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
 }

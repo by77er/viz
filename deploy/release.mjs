@@ -79,7 +79,7 @@
 //   this release's serving code, or the owner's override with a reason, logged and recorded
 //   (`appStageProblems`; review of D74, M-2).
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { APP_FILES_VAR, APP_VAR, appWorker, assetsConfig, parseAppFiles, readServe, servingFingerprint, stagedDir, stampProblems } from './lib/app.mjs'
@@ -88,6 +88,7 @@ import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, checkStage, log, parseArgs, readJ
 import { customDomainProblems, domainsNow } from './lib/domains.mjs'
 import { floorDeployProblems, floorRollbackProblems, floorRules, floorsOfVersion } from './lib/floors.mjs'
 import { formatsMap, formatsOfVersion, readersOf, recordReaders } from './lib/formats.mjs'
+import { goodWords, passedAt, previousCandidates, readGood, servingWords, writeGood } from './lib/good.mjs'
 import { schemasOfVersion } from './lib/schemas.mjs'
 import { GENERATED_SECRETS, ROTATE_ENV, RUN_VAR, SecretRefused, ensureSecrets, freshBudget, keyGateProblems, readFresh, untilFresh, parseRotate, planSecrets, rotateProblems, secretFacts, secretRollbackProblems, secretsNow, secretsOfManifest } from './lib/secrets.mjs'
 import { versionIdFrom, wrangler } from './lib/wrangler.mjs'
@@ -312,11 +313,25 @@ export function planRelease(manifest, live, acks) {
 }
 
 /**
- * Live state of each Worker: exists, migration tag in force, the versions serving now, their
- * release tag, and what the serving version declares it knows of each class (`schemas`, from
- * its VIZ_SCHEMAS var), of each format (`formats`, from VIZ_FORMATS), which rollback floors its
- * code is stamped at (`floors`, from VIZ_FLOORS) and which build of the web app it serves (`app`,
- * from VIZ_APP_FILES); each null when it declares nothing or more than one version serves.
+ * What one version says of itself: the release and the run that made it, what it declares it knows of each class
+ * (`schemas`, from its VIZ_SCHEMAS var) and of each format (`formats`, from VIZ_FORMATS), which rollback floors its code is
+ * stamped at (`floors`, from VIZ_FLOORS) and which build of the web app it serves (`app`, from VIZ_APP_FILES); each null when
+ * it declares nothing. The release comes from VIZ_RELEASE and only then from the tag: a version that `wrangler secret put`
+ * made keeps the vars, and may carry no tag.
+ */
+const stateOfVersion = (v, name, stage) => ({
+  release: plainVarOf(v, 'VIZ_RELEASE') ?? annotation(v, 'workers/tag'),
+  run: plainVarOf(v, RUN_VAR),
+  schemas: schemasOfVersion(v),
+  formats: formatsOfVersionOrRecord(v, name, stage),
+  floors: floorsOfVersion(v),
+  app: appOfVersion(v),
+})
+const NO_ONE_VERSION = { release: null, run: null, schemas: null, formats: null, floors: null, app: null }
+
+/**
+ * Live state of each Worker: exists, migration tag in force, the versions serving now, and what the serving version says of
+ * itself (`stateOfVersion`; all null when more than one version serves).
  */
 export async function liveState(names, stage) {
   const scripts = await listScripts()
@@ -324,25 +339,12 @@ export async function liveState(names, stage) {
   for (const name of names) {
     const s = scripts.find((x) => x.id === name)
     if (!s) {
-      out[name] = { exists: false, migrationTag: null, versions: [], release: null, schemas: null, formats: null, floors: null, app: null }
+      out[name] = { exists: false, migrationTag: null, versions: [], ...NO_ONE_VERSION }
       continue
     }
     const dep = await currentDeployment(name)
     const versions = dep?.versions ?? []
-    let release = null
-    let schemas = null
-    let formats = null
-    let floors = null
-    let app = null
-    if (versions.length === 1) {
-      const v = await versionInfo(name, versions[0].version_id)
-      release = annotation(v, 'workers/tag')
-      schemas = schemasOfVersion(v)
-      formats = formatsOfVersionOrRecord(v, name, stage)
-      floors = floorsOfVersion(v)
-      app = appOfVersion(v)
-    }
-    out[name] = { exists: true, migrationTag: s.migration_tag ?? null, versions, release, schemas, formats, floors, app }
+    out[name] = { exists: true, migrationTag: s.migration_tag ?? null, versions, ...(versions.length === 1 ? stateOfVersion(await versionInfo(name, versions[0].version_id), name, stage) : NO_ONE_VERSION) }
   }
   return out
 }
@@ -612,6 +614,7 @@ function recordOf(manifest, live, extra = {}) {
       versions: live[name]?.versions ?? [],
       migrationTag: live[name]?.migrationTag ?? null,
       release: live[name]?.release ?? null,
+      run: live[name]?.run ?? null,
     })),
   }
 }
@@ -627,6 +630,8 @@ function schemasOfLive(manifest, live) {
 }
 
 const doMode = (manifest) => ['--durable-objects-code-update-mode', manifest.durableObjectsCodeUpdate]
+
+const clearRecord = (stage, name) => rmSync(join(GENERATED_DIR, targetName(stage), name), { force: true })
 
 function writeRecord(stage, name, record) {
   const dir = join(GENERATED_DIR, targetName(stage))
@@ -685,6 +690,41 @@ export async function deployFresh(manifest, step, versionId, message, { api = PR
   }
 }
 
+/**
+ * Cloudflare's answer about a Worker this run just made (code 10007, "This Worker does not exist on your account"): `wrangler
+ * deploy` made it and uploaded its version, and Cloudflare does not know it yet when wrangler asks for the next step. Seen on
+ * Cloudflare at first deployments (deploy/README.md, "Phase 2: a Worker not found yet").
+ */
+export const workerNotFoundYet = (e) => /\[code: 10007\]|This Worker does not exist on your account/i.test(`${e?.out ?? ''}\n${e?.message ?? ''}`)
+
+/**
+ * `wrangler deploy` of a Worker that goes out that way in phase 2 (new, or with a migration). When the Worker did not exist
+ * before this run and Cloudflare answers 10007, the whole command runs again: the version is there, but its routes, crons and
+ * queue consumers may not be. Within one freshness budget, counted from the first such answer (the command alone takes longer
+ * than the default budget). Any other error is thrown at once, and so is 10007 for a Worker that existed.
+ */
+export async function deployNew(step, args, { run = wrangler } = {}) {
+  const budget = freshBudget()
+  const attempt = async () => {
+    try {
+      return { result: await run(args, { label: step.name }) }
+    } catch (e) {
+      if (step.exists || !workerNotFoundYet(e)) throw e
+      return { error: e }
+    }
+  }
+  let last = await attempt()
+  if (last.error) {
+    log(`  ${step.name}: Cloudflare does not know this Worker yet, right after making it (10007); running wrangler deploy again (budget ${budget} ms)`)
+    last = await untilFresh(attempt, (x) => !x.error, { deadline: Date.now() + budget, onWait: (_, ms, n) => log(`  ${step.name}: still 10007 (attempt ${n + 1}); wrangler deploy again in ${ms} ms`) })
+  }
+  if (last.error) {
+    last.error.message += `: Cloudflare still answered 10007 (it does not know ${step.name}, which this run made) after ${budget} ms (VIZ_FRESH_READ_MS)`
+    throw last.error
+  }
+  return last.result
+}
+
 /** Promote one version at 100%, then apply the Worker's triggers (routes, custom domain, crons, queue consumers). */
 async function promoteVersion(manifest, step, versionId, message) {
   await deployFresh(manifest, step, versionId, message)
@@ -737,14 +777,16 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   // the same release uploaded is told apart from this run's (review of D53, m-11).
   const run = newRunId()
   const runVar = ['--var', `${RUN_VAR}:${run}`]
-  const rules = floorRules(loadWorkersPlan(), stage)
+  const workersPlan = loadWorkersPlan()
+  const rules = floorRules(workersPlan, stage)
+  clearRecord(stage, 'failed.json')
   const before = await liveState(liveNames(manifest, rules), stage)
-  // formatsComplete: each entry is what that version declared (with lib/formats.mjs ANY where its declaration was incomplete).
-  const previous = recordOf(manifest, before, { release: servingRelease(manifest, before), kind: 'previous', schemas: schemasOfLive(manifest, before), formats: formatsOfLive(manifest, before), formatsComplete: true, app: appOfLive(manifest, before) })
+  // What this deploy goes back to if it fails: what serves now, or the last good release when that is something else (lib/good.mjs).
+  const { previous, was } = await settlePrevious({ manifest, stage, before, plan: workersPlan })
   const previousFile = writeRecord(stage, 'previous.json', previous)
   const plan = planRelease(manifest, before, parseAcks(ackText))
   const floors = await floorDeployProblems(rules, manifest, before, FLOOR_API, varsOfGenerated)
-  const forwardOnly = [...forwardOnlyReasons(manifest, before), ...floors.forwardOnly]
+  const forwardOnly = forwardOnlyOver(manifest, before, was, floors)
   const specs = secretsOfManifest(manifest)
   const rotate = parseRotate(rotateText)
   const secretsBefore = await secretsNow(specs, before, SECRET_API)
@@ -754,6 +796,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   log(`run ${run}`)
   printPlan(manifest, plan, planned, before)
   for (const f of forwardOnly) log(`  FORWARD-ONLY: ${f.why}`)
+  sayWhereBack(previous, plan, forwardOnly)
   const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]
   // The web app (D74): the build staged for this release, judged again here, whatever configure.mjs judged.
   refusals.push(...appProblems(manifest, loadWorkersPlan()))
@@ -796,7 +839,12 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
       }
     }
   } catch (e) {
-    if (!(e instanceof SecretRefused)) throw e
+    if (!(e instanceof SecretRefused)) {
+      const mix = previous.from === 'last-good' && previous.rollback.possible
+      if (mix) log(`\n  Nothing of this run serves. What serves is still what this run found, not a release that passed: to put release ${previous.release} back, node deploy/release.mjs rollback${stage ? ` --stage ${stage}` : ''} --record ${relative(REPO_ROOT, previousFile)}`)
+      failed(stage, { release, at: null, again: false, summary: `FAILED while uploading, before anything was promoted: what served before still serves${mix ? `, which is not a release that passed (see above for how to put ${previous.release} back)` : ''}` })
+      throw e
+    }
     log(`\nrelease: REFUSED in phase 1, before promoting anything (uploaded versions serve nothing):\n  - ${e.message}`)
     return { exit: EXIT_REFUSED, plan }
   }
@@ -811,7 +859,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
         await promoteVersion(manifest, step, uploaded[step.name], message)
         log(`  ${step.name}: ${uploaded[step.name]} at 100%`)
       } else {
-        const r = await wrangler(['deploy', '--config', join(REPO_ROOT, step.config), '--tag', tag, '--message', message, ...doMode(manifest), ...runVar], { label: step.name })
+        const r = await deployNew(step, ['deploy', '--config', join(REPO_ROOT, step.config), '--tag', tag, '--message', message, ...doMode(manifest), ...runVar])
         uploaded[step.name] = versionIdFrom(r, 'deploy')
         if (step.migration) migrationApplied = true
         log(`  ${step.name}: deployed ${uploaded[step.name]}${step.migration ? ` with migration ${step.migration.to}` : ''}`)
@@ -830,35 +878,49 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
       promoted.push(step.name)
     }
   } catch (e) {
+    const at = plan.steps[promoted.length]?.name
     // A refusal here (SecretRefused, on a Worker that went out with wrangler deploy) is a failure in phase 2: exit 1 (review of D69, m-5).
-    log(`\nrelease: ${e instanceof SecretRefused ? 'REFUSED in phase 2, after promotion began (exit 1)' : 'promotion failed'} at ${plan.steps[promoted.length]?.name}: ${e.message}`)
+    log(`\nrelease: ${e instanceof SecretRefused ? 'REFUSED in phase 2, after promotion began (exit 1)' : 'promotion failed'} at ${at}: ${e.message}`)
+    // Cloudflare had not caught up with this run's own work: nothing is wrong with the release, and a new commit would not help.
+    const again = workerNotFoundYet(e) || versionNotFoundYet(e)
+    const remedy = again ? 'Nothing is wrong with the release: Cloudflare did not find in time what this run had just made. Run the same command again.' : 'Fix forward: push a commit that repairs the release; see deploy/README.md, "When a deploy fails".'
+    let end = 'nothing was put back'
     // A Worker promoted for which this release is forward-only (a schema its objects may have
     // migrated, a format version it may have written) cannot be put back under the previous release.
     const crossed = forwardOnly.filter((f) => promoted.includes(f.worker))
     if (migrationApplied) {
       log('  A Durable Object migration has been applied, so nothing is rolled back (migrations are forward-only).')
-      log('  Fix forward: push a commit that repairs the release; see deploy/README.md, "When a deploy fails".')
+      log(`  ${remedy}`)
     } else if (crossed.length) {
       log(`  This release is forward-only for what was promoted (${crossed.map((f) => f.why).join('; ')}), so nothing is rolled back: the previous release could not read it.`)
-      log('  Fix forward: push a commit that repairs the release; see deploy/README.md, "When a deploy fails".')
-    } else if (promoted.length) {
-      // A Worker whose generated secret this release created or rotated stays: restoring it would
-      // serve without the key, or be refused by Cloudflare (10220) midway (measured, S9). It is a
-      // callee of what is put back, newer than its callers: the skew COMPATIBILITY.md allows.
-      const keyed = new Set(secretActions.filter((a) => a.action !== 'kept').map((a) => a.worker))
-      for (const name of promoted.filter((n) => keyed.has(n))) log(`  ${name}: left on this release's version: its generated secret was ${secretActions.find((a) => a.worker === name).action} by it`)
-      const back = promoted.filter((n) => !keyed.has(n))
-      if (back.length) {
-        log(`  rolling back what was promoted (${back.join(', ')}) to the previous release`)
-        await restore(manifest, previous.workers.filter((w) => back.includes(w.name)), `promotion of ${release} failed`)
+      log(`  ${remedy}`)
+    } else {
+      if (previous.from === 'last-good') end = await putBackGood({ stage, previous, release })
+      else if (promoted.length) {
+        // A Worker whose generated secret this release created or rotated stays: restoring it would
+        // serve without the key, or be refused by Cloudflare (10220) midway (measured, S9). It is a
+        // callee of what is put back, newer than its callers: the skew COMPATIBILITY.md allows.
+        const keyed = new Set(secretActions.filter((a) => a.action !== 'kept').map((a) => a.worker))
+        for (const name of promoted.filter((n) => keyed.has(n))) log(`  ${name}: left on this release's version: its generated secret was ${secretActions.find((a) => a.worker === name).action} by it`)
+        for (const name of promoted.filter((n) => previous.absent.includes(n))) log(`  ${name}: did not exist before this release; left as it is`)
+        const back = promoted.filter((n) => !keyed.has(n) && !previous.absent.includes(n))
+        if (back.length) {
+          log(`  rolling back what was promoted (${back.join(', ')}) to the previous release`)
+          await restore(manifest, previous.workers.filter((w) => back.includes(w.name)), `promotion of ${release} failed`)
+          end = `${back.join(', ')} put back to release ${previous.release}`
+        }
       }
+      if (again) log(`  ${remedy}`)
     }
+    failed(stage, { release, at, again, summary: `${again ? 'STOPPED' : 'FAILED'} at ${at}${again ? ', which Cloudflare did not find right after this run made it. RUN THE SAME COMMAND AGAIN' : ' (see above)'}; ${end}` })
     throw e
   }
   const after = await liveState(manifest.order, stage)
   const record = recordOf(manifest, after, {
     kind: 'release',
     previousRelease: previous.release,
+    // What an automatic rollback goes back to, or why there is none (previous.json has the versions).
+    rollback: { ...previous.rollback, to: previous.rollback.possible ? previous.release : null, from: previous.from, passed: passedAt(previous) },
     migrations: plan.migrations.map((s) => ({ worker: s.name, from: s.migration.from, to: s.migration.to })),
     // contracts/COMPATIBILITY.md §6: what each class's code knows, and whether no rollback may cross this release.
     schemas: schemasOfManifest(manifest),
@@ -891,7 +953,89 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   return { exit: 0, record, previous, plan }
 }
 
-const CLOUDFLARE = { liveState, versionInfo, listVersions, restore: (...a) => restore(...a) }
+const CLOUDFLARE = { liveState, versionInfo, listVersions, restore: (...a) => restore(...a), readGood, writeGood }
+
+/** The Worker the public asks: a release without it has never served (deploy/workers.json `public`; else the last in order). */
+const frontOf = (manifest) => manifest.workers.find((w) => w.public)?.name ?? manifest.order.at(-1)
+
+/**
+ * What a deploy goes back to if it fails (lib/good.mjs): `previous`, the record for previous.json, and `was`, what the
+ * restored versions say of themselves when they are not the ones serving now (null otherwise).
+ *
+ * `previous.from`: `serving` (what serves now) or `last-good` (the record in R2). `previous.good`: when that release passed,
+ * or null when nothing says it did. `previous.rollback`: `{ possible, why }`: whether every version it names is still there
+ * and may be restored over what has run since, judged now by the same checks as a rollback; `why` says why not.
+ * `previous.says`: what a person should know about it.
+ */
+async function settlePrevious({ manifest, stage, before, plan, api = CLOUDFLARE }) {
+  const good = await api.readGood(plan, stage)
+  const { candidates, passed, says } = previousCandidates({ order: manifest.order, front: frontOf(manifest), live: before, good })
+  // formatsComplete: each entry is what that version declared (with lib/formats.mjs ANY where its declaration was incomplete).
+  const serving = recordOf(manifest, before, { release: servingRelease(manifest, before), kind: 'previous', schemas: schemasOfLive(manifest, before), formats: formatsOfLive(manifest, before), formatsComplete: true, app: appOfLive(manifest, before) })
+  // A Worker this release brings is not part of the one before it: a rollback leaves it where it is.
+  serving.absent = serving.workers.filter((w) => !before[w.name]?.exists).map((w) => w.name)
+  serving.workers = serving.workers.filter((w) => before[w.name]?.exists)
+  const refused = []
+  for (const from of candidates) {
+    const record = { ...(from === 'serving' ? { ...serving, good: passed ? good.record.good : null } : good.record), kind: 'previous', from }
+    const { problems, targetInfo } = await rollbackProblems({ stage, full: record, now: before, plan, api })
+    if (problems.length) {
+      refused.push(`${from === 'serving' ? `release ${record.release}, which serves now,` : `release ${record.release}, the last that passed (${goodWords(record)}),`} cannot be put back: ${problems.join('; ')}`)
+      continue
+    }
+    const was = from === 'serving' ? null : Object.fromEntries(record.workers.map((w) => [w.name, { exists: true, migrationTag: w.migrationTag ?? null, versions: [{ version_id: w.versionId, percentage: 100 }], ...stateOfVersion(targetInfo[w.name], w.name, stage) }]))
+    return { previous: { ...record, says: [...says, ...refused], rollback: { possible: true, why: [] } }, was }
+  }
+  const from = candidates[0] ?? 'serving'
+  const record = from === 'last-good' ? good.record : serving
+  return { previous: { ...record, kind: 'previous', from, good: record.good ?? null, says, rollback: { possible: false, why: refused.length ? refused : says } }, was: null }
+}
+
+/** Why this release is forward-only: over what serves now, and over what a rollback would restore when that is something else (`was`). */
+const forwardOnlyOver = (manifest, live, was, floors) =>
+  [...forwardOnlyReasons(manifest, live), ...(was ? forwardOnlyReasons(manifest, { ...live, ...was }) : []), ...floors.forwardOnly].filter((f, i, all) => all.findIndex((x) => x.why === f.why) === i)
+
+/** Before anything is uploaded: what this deploy goes back to if it fails, or that nothing would be put back, and why. */
+function sayWhereBack(previous, plan, forwardOnly) {
+  const why = [
+    ...(previous.rollback.possible ? [] : previous.rollback.why),
+    ...(plan.migrations.length ? [`this release applies Durable Object migrations (${plan.migrations.map((s) => `${s.name} ${s.migration.from ?? '(none)'} → ${s.migration.to}`).join(', ')}), which nothing goes back across`] : []),
+    ...(forwardOnly.length ? [`this release is forward-only (${forwardOnly.length === 1 ? 'reason' : `${forwardOnly.length} reasons`} above)`] : []),
+  ]
+  if (why.length) {
+    log('  NO AUTOMATIC ROLLBACK: if this release fails its smoke test, it stays:')
+    for (const w of why) log(`    - ${w}`)
+    if (process.env.GITHUB_ACTIONS) log(`::warning title=No automatic rollback::If this release fails its smoke test, it stays: ${why.join('; ')}`)
+    return
+  }
+  log(`  if this deploy fails, it goes back to release ${previous.release} (${previous.good ? goodWords(previous) : 'it serves now'})`)
+  for (const s of previous.says) log(`    ${s}`)
+  if (previous.from === 'last-good' && process.env.GITHUB_ACTIONS) log(`::warning title=What serves is not the last good release::${previous.says.join('; ')}. If this deploy fails, release ${previous.release} is put back`)
+}
+
+/**
+ * After a promotion that failed over something other than the last good release: what served before this run is not worth going
+ * back to, so every Worker goes back to the last good release, not only those this run promoted. Returns how it ended, in words.
+ */
+async function putBackGood({ stage, previous, release }) {
+  if (!previous.rollback.possible) {
+    log(`  Nothing is put back: ${previous.rollback.why.join('; ')}`)
+    return 'nothing was put back'
+  }
+  log(`  putting every Worker back to release ${previous.release}, the last good one (${goodWords(previous)})`)
+  try {
+    const r = await rollback({ stage, record: previous, reason: `promotion of ${release} failed` })
+    if (r.exit === 0) return `release ${previous.release} was put back`
+  } catch (e) {
+    log(`  ${e.message}`)
+  }
+  return `release ${previous.release} could NOT be put back (see above)`
+}
+
+/** Why a deploy failed, in one line, for deploy.sh's summary. */
+function failed(stage, what) {
+  writeRecord(stage, 'failed.json', { v: 1, recordedAt: new Date().toISOString(), ...what })
+}
 
 /**
  * The record restricted to the Workers `only` names (`--only`, comma or space separated; production
@@ -907,19 +1051,18 @@ export function restrictRecord(full, only, stage) {
   return { ...full, workers: full.workers.filter((w) => names.includes(w.name)) }
 }
 
-export async function rollback({ stage, recordFile, record, reason = 'requested', acceptSecretLoss = '', only = '', api = CLOUDFLARE }) {
-  const plan = loadWorkersPlan()
-  const manifest = { durableObjectsCodeUpdate: plan.durable_objects_code_update }
-  // A record from before format records reads what its release's sources declare, where deploy/records/ has them (M2-1).
-  const full = withRecordedFormats(record ?? JSON.parse(readFileSync(recordFile, 'utf8')), stage)
-  if ((full.stage ?? null) !== (stage ?? null)) throw new Error(`the record is for ${full.target}, not ${targetName(stage)}`)
+/**
+ * Why a rollback to `full` (restricted to `only`) may not be done over what the account holds now; empty when it may.
+ * Changes nothing. `now`: the live state of every Worker concerned, when the caller has read it.
+ * Returns `{ target, now, targetInfo, problems }` (`targetInfo`: each recorded version as Cloudflare lists it).
+ */
+async function rollbackProblems({ stage, full, only = '', acceptSecretLoss = '', plan, now, api }) {
   const target = restrictRecord(full, only, stage)
   const names = target.workers.map((w) => w.name)
   const rules = floorRules(plan, stage)
   // Every Worker of the deployment and every Worker a floor rule names too: one the record does not
   // restore keeps what serves now, and is judged as it serves (formats: review of D69, M-1; floors).
-  const deployment = plan.workers.map((w) => stagedName(w.name, stage))
-  const now = await api.liveState([...new Set([...names, ...deployment, ...rules.flatMap((r) => r.floors.map((f) => f.worker))])], stage)
+  now ??= await api.liveState([...new Set([...names, ...deploymentNames(plan, stage), ...rules.flatMap((r) => r.floors.map((f) => f.worker))])], stage)
   const problems = []
   const targetInfo = {}
   for (const w of target.workers) {
@@ -944,12 +1087,28 @@ export async function rollback({ stage, recordFile, record, reason = 'requested'
     // Rollback floors (D64, D69): no reader below its floor under a writer whose switch was on.
     problems.push(...(await floorRollbackProblems(rules, target, now, api)))
   }
+  return { target, now, targetInfo, problems }
+}
+
+/** The names of every Worker of a deployment (deploy/workers.json). */
+const deploymentNames = (plan, stage) => plan.workers.map((w) => stagedName(w.name, stage))
+
+export async function rollback({ stage, recordFile, record, reason = 'requested', acceptSecretLoss = '', only = '', api = CLOUDFLARE }) {
+  const plan = loadWorkersPlan()
+  const manifest = { durableObjectsCodeUpdate: plan.durable_objects_code_update }
+  // A record from before format records reads what its release's sources declare, where deploy/records/ has them (M2-1).
+  const full = withRecordedFormats(record ?? JSON.parse(readFileSync(recordFile, 'utf8')), stage)
+  if ((full.stage ?? null) !== (stage ?? null)) throw new Error(`the record is for ${full.target}, not ${targetName(stage)}`)
+  const { target, now, targetInfo, problems } = await rollbackProblems({ stage, full, only, acceptSecretLoss, plan, api })
+  const names = target.workers.map((w) => w.name)
   if (problems.length) {
     log(`rollback to ${target.release}: REFUSED, nothing changed:`)
     for (const p of problems) log(`  - ${p}`)
     return { exit: EXIT_REFUSED, problems }
   }
   log(`rollback to ${target.release} (${reason}), callers first:`)
+  const leaves = deploymentNames(plan, stage).filter((n) => now[n]?.exists && !names.includes(n))
+  if (leaves.length) log(`  left as they serve (${only.trim() ? 'not asked for' : `not part of ${target.release}`}): ${leaves.join(', ')}`)
   // The web app comes back with its Worker's version (a version holds its own static assets): say which build, or none (D74).
   const appName = appWorker(plan)?.worker.name
   const appNotes = target.workers
@@ -960,11 +1119,53 @@ export async function rollback({ stage, recordFile, record, reason = 'requested'
     else if (a.build !== a.was) log(`  note: ${a.worker} goes back to web app build ${a.build?.slice(0, 12) ?? 'none'} (it serves ${a.was?.slice(0, 12) ?? 'none'} now). A page opened under the newer build gets 404 for a chunk it has not loaded yet, until it is reloaded.`)
   }
   await api.restore(manifest, target.workers, `${reason}; to ${target.release}`)
-  const after = await api.liveState(names, stage)
-  const done = { ...recordOf({ ...target, order: names }, after, { kind: 'rollback', release: target.release, reason, schemas: target.schemas, formats: target.formats ?? null, formatsComplete: target.formatsComplete === true, app: appNotes.map(({ worker, build }) => ({ worker, build })) }), target: target.target, stage: target.stage }
+  const after = await api.liveState([...new Set([...names, ...deploymentNames(plan, stage)])], stage)
+  const done = { ...recordOf({ ...target, order: names }, after, { kind: 'rollback', release: target.release, reason, schemas: target.schemas, formats: target.formats ?? null, formatsComplete: target.formatsComplete === true, app: appNotes.map(({ worker, build }) => ({ worker, build })), passed: passedAt(full), answers: after[stagedName(plan.workers.find((w) => w.public).name, stage)]?.release ?? null }), target: target.target, stage: target.stage }
   writeRecord(stage, 'rollback.json', done)
   summary(done, null)
+  await keepRestored({ plan, stage, target, after, reason, api })
   return { exit: 0, record: done }
+}
+
+/**
+ * After a rollback, the whole set serving now is what the next deploy goes back to if it fails: somebody chose it over what
+ * served before. Its Workers include those the rollback left alone (`--only`, or one the record did not have).
+ */
+async function keepRestored({ plan, stage, target, after, reason, api }) {
+  if (!api.writeGood) return
+  const order = deploymentNames(plan, stage).filter((n) => after[n]?.exists)
+  const set = { order }
+  const record = { ...recordOf({ target: target.target, stage: target.stage, order }, after, { release: target.release, schemas: schemasOfLive(set, after), formats: formatsOfLive(set, after), formatsComplete: true, app: appOfLive(set, after) }) }
+  const split = record.workers.filter((w) => !w.versionId)
+  if (split.length) return void log(`  not kept as the last good release: ${split.map((w) => w.name).join(', ')} serves more than one version`)
+  await keepGood(plan, stage, record, { because: 'rollback', reason, passed: passedAt(target) }, api)
+}
+
+/** Writes the last good release (lib/good.mjs). Returns whether it was kept: a failure is said, and fails nothing. */
+async function keepGood(plan, stage, record, good, api = CLOUDFLARE) {
+  try {
+    await api.writeGood(plan, stage, record, good)
+    log(`release ${record.release} is kept as the last good release: a deploy that fails goes back to it`)
+    return true
+  } catch (e) {
+    log(`WARNING: release ${record.release} could not be kept as the last good release (${e.message}). The next deploy will not know that it passed`)
+    return false
+  }
+}
+
+/**
+ * `release.mjs passed`: the release deployed last passed its smoke test, so it is what the next deploy goes back to if it
+ * fails. Reads generated/<target>/release.json and smoke.json, and refuses when that smoke test failed or was of another release.
+ */
+export async function passed({ stage, api = CLOUDFLARE }) {
+  const dir = join(GENERATED_DIR, targetName(stage))
+  const read = (name) => JSON.parse(readFileSync(join(dir, name), 'utf8'))
+  const record = read('release.json')
+  const smoke = read('smoke.json')
+  if (smoke.ok !== true || smoke.expected !== record.release) throw new Error(`the last smoke test here ${smoke.ok === true ? `was of release ${smoke.expected ?? '(not said)'}` : 'failed'}, so release ${record.release} is not kept as the last good release`)
+  const checked = (x) => (x === undefined || x === null || x === 'skipped' ? 'not checked' : x.ok === true ? 'passed' : 'failed')
+  const good = { because: 'smoke', at: smoke.at, data: checked(smoke.data), app: checked(smoke.web), docs: checked(smoke.docs), hosts: checked(smoke.hosts) }
+  return { exit: (await keepGood(loadWorkersPlan(), stage, record, good, api)) ? 0 : 1 }
 }
 
 function printPlan(manifest, plan, secrets = [], live = {}) {
@@ -988,12 +1189,13 @@ export async function planOnly({ stage, ackText = '', rotateText = '', appStageO
   const manifest = loadManifest(stage)
   const rules = floorRules(loadWorkersPlan(), stage)
   const live = await liveState(liveNames(manifest, rules), stage)
+  const { previous, was } = await settlePrevious({ manifest, stage, before: live, plan: loadWorkersPlan() })
   const plan = planRelease(manifest, live, parseAcks(ackText))
   const specs = secretsOfManifest(manifest)
   const rotate = parseRotate(rotateText)
   const secrets = planSecrets(await secretsNow(specs, live, SECRET_API), rotate, plan.steps)
   const floors = await floorDeployProblems(rules, manifest, live, FLOOR_API, varsOfGenerated)
-  const forwardOnly = [...forwardOnlyReasons(manifest, live), ...floors.forwardOnly]
+  const forwardOnly = forwardOnlyOver(manifest, live, was, floors)
   const domains = customDomainProblems(manifest, configOfGenerated, await domainsNow(manifest, listCustomDomains))
   const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(keyGateProblems(manifest, configOfGenerated), secrets), ...domains, ...appProblems(manifest, loadWorkersPlan())]
   const appStage = appStageProblems(manifest, live, loadWorkersPlan(), { override: appStageOverride, evidenceFile: appStageEvidence })
@@ -1001,6 +1203,7 @@ export async function planOnly({ stage, ackText = '', rotateText = '', appStageO
   printPlan(manifest, plan, secrets, live)
   for (const n of appStage.notes) log(`  ${n}`)
   for (const f of forwardOnly) log(`  FORWARD-ONLY: ${f.why}`)
+  sayWhereBack(previous, plan, forwardOnly)
   for (const p of problems) log(`  - ${p}`)
   return { exit: problems.length ? EXIT_REFUSED : 0, plan, secrets: secrets.map(({ worker, name, action }) => ({ worker, name, action })), forwardOnly, problems }
 }
@@ -1049,15 +1252,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else if (cmd === 'rollback') {
       if (!args.record) throw new Error('rollback needs --record <release.json>')
       process.exit((await rollback({ stage: args.stage, recordFile: args.record, reason: args.reason, acceptSecretLoss: args['accept-secret-loss'] ?? '', only: args.only ?? '' })).exit)
+    } else if (cmd === 'passed') {
+      process.exit((await passed({ stage: args.stage })).exit)
     } else if (cmd === 'status') {
       const manifest = loadManifest(args.stage)
-      console.log(JSON.stringify(await liveState(manifest.order), null, 2))
+      const live = await liveState(manifest.order, args.stage)
+      const good = await readGood(loadWorkersPlan(), args.stage)
+      console.log(JSON.stringify(live, null, 2))
+      const { says, passed: known } = previousCandidates({ order: manifest.order, front: frontOf(manifest), live, good })
+      log(`serving: ${servingWords(live, manifest.order)}`)
+      for (const s of says) log(`  ${s}`)
+      log(good.record ? `last good release: ${good.record.release} (${goodWords(good.record)})${known ? ', which serves now' : ''}` : `last good release: not known (${good.why})`)
     } else if (cmd === 'current-release') {
       const manifest = loadManifest(args.stage)
       const from = manifest.releaseFrom ?? manifest.order[0]
       const live = await liveState([from])
       console.log(live[from]?.release ?? '')
-    } else throw new Error('usage: release.mjs deploy|plan|rollback|status|current-release')
+    } else throw new Error('usage: release.mjs deploy|plan|rollback|passed|status|current-release')
   } catch (e) {
     log(`release: ${e.message}`)
     process.exit(1)

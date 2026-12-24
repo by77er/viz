@@ -2410,8 +2410,7 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
     it means, and "Run this panel again" where asking again can change the answer (not for a
     query viz does not run, or one the model could not write). A query that matches nothing is
     an empty state with the range, not an error. The 60 s stop of the waiting table ends each
-    panel still waiting, and says so. The place of "Text form" is kept beside a failure, empty, as it is
-    before the first answer, so what is under the panel does not move when the failure comes.
+    panel still waiting, and says so.
 - **Requests.** Every panel query goes through `PromClient` (`queryRangeMatrix`; `query` for
   a query marked `instant`), one window and one step for the whole dashboard (the automatic
   step of a chart 600 px wide). **At most six requests are in flight, in total**: the API
@@ -2894,11 +2893,9 @@ node real/stack.mjs stop
 ```
 
 Everything it writes is under `real/.wrangler/` (git-ignored): the local Durable Object, R2,
-KV and queue state, the log, and `keys.json` (mode 0600). Keys are never printed. The seeded day is
-fixed and this stack's clock is the machine's, so two settings differ from a new tenant's in production:
-`INGEST_LIMITS` lets edge accept any timestamp (the day is older than edge's one-hour acceptance
-window), as `query/test/wrangler.jsonc` does; and the seed sets the tenant's retention to ten years,
-the longest control allows, because maintenance deletes a day older than the default 30. The queues
+KV and queue state, the log, and `keys.json` (mode 0600). Keys are never printed. One setting
+differs from production: `INGEST_LIMITS` lets edge accept any timestamp (the e2e window is
+older than edge's one-hour acceptance window), as `query/test/wrangler.jsonc` does. The queues
 are real (local): segments are sealed and flushed to Parquet, so queries read lake files and
 shard tails. **`wrangler dev` reloads when the source of the components changes**, so the
 "real API" is the working tree of `query/`, `edge/`, `control/` and the rest as they are at

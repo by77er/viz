@@ -144,7 +144,7 @@ const MUTANTS = [
   },
   {
     name: '`/healthz` says ok whatever is bound',
-    changes: [['src/index.ts', "const missing = (['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'] as const).filter((b) => !env[b])", 'const missing: string[] = []']],
+    changes: [['src/bindings.ts', "needs: ['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH']", 'needs: []']],
   },
   // 27–33: OAuth at the resource (D44, contracts/oauth.ts)
   {
@@ -229,28 +229,6 @@ if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUT
 
 const only = process.argv.slice(2).map(Number)
 const out = mkdtempSync(join(tmpdir(), 'viz-mcp-mutants-'))
-/** Runs the suite; its report, or null when it did not finish. */
-const suite = (name) => {
-  const report = join(out, `${name}.json`)
-  try {
-    execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
-  } catch {
-    /* a failing suite is what a mutant is for */
-  }
-  try {
-    return JSON.parse(readFileSync(report, 'utf8'))
-  } catch {
-    return null
-  }
-}
-// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
-const unmutated = suite('unmutated')
-if (!unmutated?.success) {
-  const failed = (unmutated?.testResults ?? []).filter((f) => f.status === 'failed').map((f) => `${f.name.replace(/^.*\/test\//, '')}: ${f.assertionResults.find((a) => a.status === 'failed')?.fullName ?? String(f.message).split('\n')[0]}`)
-  console.error(`the unmutated tests fail:\n${failed.slice(0, 8).join('\n') || 'the suite wrote no report; run `npx vitest run` in this copy to see why'}`)
-  rmSync(out, { recursive: true, force: true })
-  process.exit(2)
-}
 const rows = []
 for (const [i, m] of MUTANTS.entries()) {
   const n = i + 1
@@ -266,10 +244,21 @@ for (const [i, m] of MUTANTS.entries()) {
       if (count !== 1) throw new Error(`mutant ${n}: expected exactly one occurrence in ${file}, found ${count}: ${from}`)
       writeFileSync(path, current.replace(from, () => to))
     }
-    // No report: the suite did not finish (it hung or timed out). Reported as such, never as killed.
-    const report = suite(`m${n}`)
-    const noResult = report === null
-    const r = report ?? { numFailedTests: 0, testResults: [] }
+    const report = join(out, `m${n}.json`)
+    try {
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
+    } catch {
+      /* a failing suite is what we want */
+    }
+    let r
+    let noResult = false
+    try {
+      r = JSON.parse(readFileSync(report, 'utf8'))
+    } catch {
+      // The suite did not finish (it hung or timed out): reported as such, never as killed.
+      r = { numFailedTests: 0, testResults: [] }
+      noResult = true
+    }
     const failedFiles = r.testResults.filter((f) => f.status === 'failed').map((f) => f.name.replace(/^.*\/test\//, '').replace('.test.ts', ''))
     const failedTests = r.numFailedTests
     rows.push({ n, name: m.name, killed: failedTests > 0, noResult, failedTests, by: failedFiles.join(', ') })

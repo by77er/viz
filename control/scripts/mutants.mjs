@@ -117,7 +117,7 @@ const mutants = [
   ['whoami: mayApply ignores the tenant setting (agents with the scope always may)', [['src/tenant.ts', 'mayApply: mayApply(t, c) } })', "mayApply: c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin') } })"]]],
   ['versioned: migration 2 declared forward-only (readableFrom 2)', [['src/schema.ts', "      readableFrom: 1,\n      up: (sql) => {\n        if (!columnsOf", "      readableFrom: 2,\n      up: (sql) => {\n        if (!columnsOf"]]],
   ['versioned: released migration 2 edited in place (the column is not added)', [['src/schema.ts', "if (!columnsOf(sql, 'proposals').has('spec')) sql.exec(V2)", 'void columnsOf']]],
-  ['health: /healthz is not served (or needs a credential)', [['src/index.ts', "      if (pathname === '/healthz') return health(req, env)\n", '']]],
+  ['health: /healthz is not served (or needs a credential)', [['src/index.ts', "      if (pathname === HEALTH_PATH) return answerHealth(req, env, BINDINGS, () => healthLines(env))\n", '']]],
   // 59–65: the service surface (contracts/control.ts) and the notification settings it serves.
   ['service: notificationTarget answers for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)"]]],
   ['service: serviceKey issues for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))"]]],
@@ -299,35 +299,34 @@ const mutants = [
   ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- the key a deploy makes for itself (D120): run with MUTANT_TESTS=test/deploy-key.test.ts ----
+  ['deploy key: the object takes one on for any tenant', [['src/tenant.ts', 'const terms = tenant === DEPLOY_TENANT && KEY_ID.test(keyId)', 'const terms = KEY_ID.test(keyId)']]],
+  ['deploy key: another tenant\'s object is taken over in the deploy\'s name', [['src/tenant.ts', "if (!terms || (this.tenant !== '' && this.tenant !== tenant)) return null", 'if (!terms) return null']]],
+  ['deploy key: the object believes the terms it is told', [['src/tenant.ts', '? deployKeyOf(deployKeyRecord(key?.secretSha256, key?.endsAt), now) : null', '? key : null']]],
+  ['deploy key: storage is opened before the terms are checked', [['src/tenant.ts', '    const terms = tenant === DEPLOY_TENANT', '    this.openStorage()\n    const terms = tenant === DEPLOY_TENANT']]],
+  ['deploy key: every tenant\'s unknown key is looked up in KV again', [['src/identity.ts', 'live === null && principal.tenant === DEPLOY_TENANT', 'live === null']]],
+  ['deploy key: a marked record of another tenant is read as a deploy\'s', [['../contracts/deploy-key.mjs', 'tenant !== DEPLOY_TENANT || disabled === true', 'disabled === true']]],
+  ['deploy key: a disabled record is read as good', [['../contracts/deploy-key.mjs', ' || disabled === true', '']]],
+  ['deploy key: a mark of any version', [['../contracts/deploy-key.mjs', ' || deploy.v !== DEPLOY_KEY_VERSION', '']]],
+  ['deploy key: an end that has passed is taken', [['../contracts/deploy-key.mjs', 'endsAt <= now || ', '']]],
+  ['deploy key: any end, however far', [['../contracts/deploy-key.mjs', ' || endsAt > now + DEPLOY_KEY_MAX_MS', '']]],
+  ['deploy key: it may administer', [['src/ops-keys.ts', 'JSON.stringify(DEPLOY_KEY_SCOPES), keyId', "JSON.stringify([...DEPLOY_KEY_SCOPES, 'admin']), keyId"]]],
+  ['deploy key: it never ends here', [['src/ops-keys.ts', 'now, JSON.stringify(actor), key.endsAt,', 'now, JSON.stringify(actor), null,']]],
+  ['deploy key: taken on again though the object knows it', [['src/ops-keys.ts', "  if (t.one('SELECT key FROM key_secrets WHERE tenant = ? AND key_id = ?', t.tenant, keyId)) return\n", '']]],
+  ['deploy key: the ended ones are never forgotten', [['src/ops-keys.ts', 'prefix.length, prefix, now)) forgetKey(t, k.id)', 'prefix.length, prefix, now)) void k']]],
+  ['deploy key: every ended key is forgotten, also a person\'s', [['src/ops-keys.ts', "AND substr(name, 1, ?) = ? AND expires_at <= ?', t.tenant, prefix.length, prefix, now)", "AND expires_at <= ?', t.tenant, now)"]]],
+  ['deploy key: no cap on keys', [['src/ops-keys.ts', '>= t.caps.maxKeys) return\n', '< 0) return\n']]],
+  ['deploy key: taken on without an audit entry', [['src/ops-keys.ts', "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n}\n", '}\n']]],
+  ['deploy key: control writes it to KV too', [['src/ops-keys.ts', "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n}\n", "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n  publishKey(t, id, now)\n}\n"]]],
+  ['deploy key: a tenant that only viz\'s services have keys in cannot be provisioned', [['src/tenant.ts', "WHERE tenant = ? AND substr(name, 1, ?) <> ? LIMIT 1', tenant, SERVICE_KEY_PREFIX.length, SERVICE_KEY_PREFIX)", "WHERE tenant = ? LIMIT 1', tenant)"]]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 
-/** The suite's error, with its output, if it failed, or null. */
-const failure = () => {
-  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
-  try {
-    // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
-    // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
-    execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-    return null
-  } catch (e) {
-    return Object.assign(e, { out: String(e.stdout ?? '') + String(e.stderr ?? '') })
-  } finally {
-    rmSync(cache, { recursive: true, force: true })
-  }
-}
-
 const only = process.argv[2]
-const chosen = mutants.filter(([name]) => !only || name.includes(only))
-// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
-const unmutated = failure()
-if (unmutated) {
-  console.error(`the unmutated tests fail (${process.env.MUTANT_TESTS ?? 'the whole suite'}):\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800) || unmutated.message}`)
-  process.exit(2)
-}
 let survived = 0
 let n = 0
-for (const [name, edits] of chosen) {
+for (const [name, edits] of mutants) {
+  if (only && !name.includes(only)) continue
   n++
   const originals = new Map()
   let applied = true
@@ -343,15 +342,17 @@ for (const [name, edits] of chosen) {
   let noResult = false
   let timedOut = false
   let detail = ''
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      const e = failure()
-      if (e) throw e
+      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     } catch (e) {
       if (e.status === 124 || e.status === 137) timedOut = true
-      const out = e.out ?? ''
+      const out = String(e.stdout ?? '') + String(e.stderr ?? '')
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
       // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
@@ -366,6 +367,7 @@ for (const [name, edits] of chosen) {
       } else noResult = true
     }
   }
+  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {

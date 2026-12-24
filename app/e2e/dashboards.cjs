@@ -764,8 +764,6 @@ async function main() {
       const cases = [
         ['services_overview, its last panel', dash('services_overview'), ['[data-testid=panel]', -1], (p) => settled(p, 12)],
         ['services_overview, a panel in the middle', dash('services_overview'), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
-        // A range over two days, or in another year, takes more words: on a phone each figure's line under it is then two lines tall.
-        ['services_overview over two days, a panel in the middle', dash('services_overview').replace(RANGE, `&from=${T1 - 86400e3}&to=${T1}`), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
         ['pod_capacity, its last panel', dash('pod_capacity'), ['[data-testid=panel]', -1], (p) => settled(p, 6)],
         ['the list, its last row', `${APP}/dashboards`, ['[data-testid=dashboard-row]', -1], (p) => p.waitForSelector('[data-testid=dashboard-row]')],
       ]

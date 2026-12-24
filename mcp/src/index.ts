@@ -1,6 +1,8 @@
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAuth, presentedOAuth } from './auth'
 import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient } from './clients'
 import type { OAuthIntrospectionRpc } from '../../contracts/oauth'
+import { BINDINGS } from './bindings'
 import { serveMcp } from './mcp'
 import { PRM_PATH, PRM_ROOT, type ResourceConfig, challenge401, challenge403, resourceConfig, servePrm, serveRootPrm } from './oauth'
 import { toolByName } from './registry'
@@ -87,19 +89,6 @@ export async function readCapped(req: { body: ReadableStream<Uint8Array> | null 
   return out
 }
 
-/**
- * `GET /healthz`, without a credential (the gateway asks it through its service binding and
- * never forwards the path): 200 `ok` when the Worker has the key store, the three services it
- * calls and control's OAuthIntrospection entrypoint, 503 naming what is missing. It calls none of them: without a credential there is
- * nothing it may ask.
- */
-export function health(req: Request, env: Env): Response {
-  if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('method not allowed\n', { status: 405, headers: { Allow: 'GET, HEAD' } })
-  const missing = (['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'] as const).filter((b) => !env[b])
-  const body = missing.length === 0 ? 'ok\n' : `missing binding: ${missing.join(', ')}\n`
-  return new Response(req.method === 'HEAD' ? null : body, { status: missing.length === 0 ? 200 : 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
-}
-
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/
 
 /**
@@ -165,7 +154,8 @@ export function createWorker(deps: Deps = {}): ExportedHandler<Env> {
     async fetch(req, env): Promise<Response> {
       const url = new URL(req.url)
       const path = url.pathname.replace(/\/+$/, '') || '/'
-      if (path === '/healthz') return health(req, env)
+      // Without a credential: the gateway asks it through its service binding and never forwards the path (contracts/health.ts).
+      if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
       // The resource as reached at this host: the public origin's, or a host alias's (D102).
       const cfg = resourceConfig(env, url.hostname)
       // Public metadata, for any client (browser-based ones included): no Origin check, no credential.
