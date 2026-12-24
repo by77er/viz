@@ -307,6 +307,11 @@ describe('a field viz does not use', () => {
       expect(r.text).not.toContain('T0K3N')
     }
     expect((await s.read()).config).toEqual(config)
+    // A name that every object knows is no field either.
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      const r = await s.put(JSON.parse(JSON.stringify({ route, receivers: [{ name: 'ops', webhook_configs: [{ url: B, X: 1 }] }] }).replace('"X"', JSON.stringify(name))))
+      expect([r.status, r.json.problems?.map((p: { path: string }) => p.path)], name).toEqual([422, [`receivers[0].webhook_configs[0].${name}`]])
+    }
   })
 
   it('in a config stored before that, it is named without its value, takes no notification with it, and is refused when sent back', async () => {

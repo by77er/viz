@@ -244,7 +244,7 @@ const DELIVERY_FIELDS: Fields = { max_attempts: 'number', base_backoff: 'string'
 
 /** Every field of a part is one viz uses. Alertmanager has more (`http_config`): silence about them would say that they work. */
 function onlyKnown(c: Ctx, o: Record<string, unknown>, fields: Fields, path: string) {
-  for (const k of Object.keys(o)) if (!(k in fields)) c.late(`${path}.${k}`, `viz does not use "${k}"`, `Remove it. Supported: ${Object.keys(fields).join(', ')}.`)
+  for (const k of Object.keys(o)) if (!Object.hasOwn(fields, k)) c.late(`${path}.${k}`, `viz does not use "${k}"`, `Remove it. Supported: ${Object.keys(fields).join(', ')}.`)
 }
 
 /** An address under the one rule for them (contracts/webhook.ts). A stored one the rule refuses keeps its place, with the problem. */
@@ -535,7 +535,7 @@ export function shownAddress(url: string, marks: Marks): string {
 
 /** `o` with only what `fields` lists of it, each as its type. The rest is not used and may be anything, a credential too, so it is only named. */
 function known(o: Record<string, unknown>, fields: Fields): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === fields[k] ? v : SHORTENED]))
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Object.hasOwn(fields, k) && typeof v === fields[k] ? v : SHORTENED]))
 }
 
 /** The stored config as it may be shown: a webhook's secret becomes `has_secret`, an address its shown form. */
