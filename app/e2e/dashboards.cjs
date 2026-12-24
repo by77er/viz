@@ -463,6 +463,8 @@ async function main() {
       const ps = Object.fromEntries((await panels(page)).map((p) => [p.id, p]))
       const facts = await text(page, '[data-testid=load-summary]')
       check('[isolated] one panel\'s query is refused: that panel shows the API\'s message, its error type and status, and what it means', ps.sample.state === 'failed' && ps.sample.error.includes('This panel\'s query could not run') && ps.sample.error.includes('limitk') && ps.sample.error.includes('The API answered unsupported with HTTP 422.') && ps.sample.error.includes('viz does not run this part of PromQL yet'), ps.sample.error)
+      const kept = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-state=failed] .vz-details.is-reserved')].map((el) => getComputedStyle(el).visibility))
+      check('[isolated] the place kept for "Text form" beside a failed panel is not seen', kept.length > 0 && kept.every((v) => v === 'hidden'), JSON.stringify(kept))
       check('[isolated] the other five panels are answered and drawn, and the page says five answered and one not', ['cpu', 'durations', 'memory', 'notes', 'restarts'].every((id) => ps[id].state === 'answered' && ps[id].error === '') && ps.cpu.lines >= 8 && ps.memory.stats === 1 && facts === '6 panels, 5 answered and 1 not.' && (await text(page, '[data-testid=dashboard-title]')) === 'Pod capacity', facts)
       check('[isolated] a refusal that asking again would not change offers no "Run this panel again"; the panel keeps its link to Explore', !(await page.$('[data-panel=sample] [data-testid=panel-retry]')) && ps.sample.links.length === 1)
       check('[kind] a heatmap is not drawn as anything else: no plot, no figure, no table; it says it is a heatmap this app does not draw, and shows the model\'s text for it', ps.durations.kind === 'heatmap' && ps.durations.plots === 0 && ps.durations.stats === 0 && ps.durations.tables === 0 && ps.durations.notDrawn.includes('This panel is a heatmap, a kind this app does not draw yet.'), ps.durations.notDrawn.slice(0, 220))
@@ -764,6 +766,8 @@ async function main() {
       const cases = [
         ['services_overview, its last panel', dash('services_overview'), ['[data-testid=panel]', -1], (p) => settled(p, 12)],
         ['services_overview, a panel in the middle', dash('services_overview'), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
+        // A range over two days, or in another year, takes more words: on a phone each figure's line under it is then two lines tall.
+        ['services_overview over two days, a panel in the middle', dash('services_overview').replace(RANGE, `&from=${T1 - 86400e3}&to=${T1}`), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
         ['pod_capacity, its last panel', dash('pod_capacity'), ['[data-testid=panel]', -1], (p) => settled(p, 6)],
         ['the list, its last row', `${APP}/dashboards`, ['[data-testid=dashboard-row]', -1], (p) => p.waitForSelector('[data-testid=dashboard-row]')],
       ]

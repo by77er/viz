@@ -4,11 +4,16 @@
 // and writes nothing and fails when one of its mutants no longer applies (deploy/ci/mutants-check.cjs, or its Python equivalent);
 // this runs them all, whatever component a change is in. When one fails here: re-point the mutant named at the changed text, so
 // that it breaks the same property again, and run it on a copy.
-import { test } from 'node:test'
+//
+// And every harness first shows that the tests pass without a mutant; a run whose tests could not start proves nothing. A harness
+// that counts any failure as a kill gives a broken copy a perfect score: shard's printed "all mutants killed" in a copy that
+// lacked a directory its tests import. The second half of this file runs each harness where no test can start.
+import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, delimiter, join } from 'node:path'
 import { REPO_ROOT } from '../lib/common.mjs'
 
 const HARNESSES = [
@@ -26,7 +31,6 @@ const HARNESSES = [
   'deploy/scripts/mutants-ci.mjs',
   'deploy/scripts/mutants-release.mjs',
   'deploy/scripts/mutants-secrets.mjs',
-  'deploy/scripts/mutants-smoke.mjs',
   'design-system/tools/mutants.mjs',
   'docs/scripts/mutants.mjs',
   'edge/scripts/mutants.mjs',
@@ -76,3 +80,43 @@ for (const script of HARNESSES) {
     assert.match(r.stdout, /^([1-9]\d*) of \1 mutants apply$/m)
   })
 }
+
+describe('a harness whose tests cannot start says so, kills no mutant and exits with 2', { concurrency: 4 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'viz-harnesses-'))
+  after(() => rmSync(dir, { recursive: true, force: true }))
+  // The components as they are, without their tests and what they installed or built, and without git (a harness refuses to run in
+  // a checkout). Empty directories stand where a harness copies the tests or makes a link to node_modules.
+  const tree = join(dir, 'tree')
+  const left = /^(\.git|\.wrangler|node_modules|dist|target.*|generated|test|tests|reviews|screenshots|measurements|data)$/
+  const parts = [...new Set(HARNESSES.map((h) => h.split('/')[0])), 'compact', 'contracts', 'dashboard'].filter((p) => existsSync(join(REPO_ROOT, p)))
+  for (const part of parts) {
+    cpSync(join(REPO_ROOT, part), join(tree, part), { recursive: true, filter: (src) => !left.test(basename(src)) })
+    for (const empty of ['node_modules', 'test']) mkdirSync(join(tree, part, empty), { recursive: true })
+  }
+  mkdirSync(join(tree, 'design-system', 'reviews'), { recursive: true })
+  // The commands that start tests or a build, each of which fails; node and python3 stay, for the harnesses themselves.
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  for (const name of ['npx', 'npm', 'cargo', 'go']) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "Error: ${name} cannot start here" >&2\nexit 1\n`)
+    chmodSync(join(bin, name), 0o755)
+  }
+  for (const [i, script] of HARNESSES.entries()) {
+    const skip = !existsSync(join(REPO_ROOT, script)) && `${script} is not in this copy`
+    test(script, { skip }, async () => {
+      // Every name a harness has for its scratch directory; engine/traceql takes it as an argument.
+      const scratch = join(dir, `scratch-${i}`)
+      mkdirSync(scratch)
+      const names = ['TMPDIR', 'VIZ_MUTANT_DIR', 'VIZ_MUTANTS_DIR', 'MUTANT_DIR', 'MUTANT_SCRATCH', 'MUTATE_DIR']
+      const env = { ...process.env, ...Object.fromEntries(names.map((n) => [n, scratch])), PATH: `${bin}${delimiter}${process.env.PATH}`, NODE_PATH: '', NODE_TEST_CONTEXT: undefined }
+      const [cmd, args] = script.endsWith('.py') ? ['python3', ['-I', join(tree, script)]] : ['node', [join(tree, script)]]
+      if (script === 'engine/traceql/tools/mutate.py') args.push(scratch)
+      const p = spawn(cmd, args, { cwd: join(tree, script.split('/')[0]), env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 })
+      let out = ''
+      p.stdout.on('data', (b) => (out += b))
+      p.stderr.on('data', (b) => (out += b))
+      const code = await new Promise((done) => p.on('close', done))
+      assert.ok(code === 2 && /the unmutated (tests|suite)/.test(out), `it must say "the unmutated tests fail" and exit with 2 before its first mutant; it exited with ${code} and said:\n${out.slice(0, 1000)}\n…\n${out.slice(-1000)}`)
+    })
+  }
+})

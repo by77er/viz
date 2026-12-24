@@ -203,6 +203,7 @@ async function main() {
       const opened = await page.evaluate(() => window.__opened)
       check('[speed] a press on a monitor in the list shows its name and state line in the press\'s own task, and the router\'s change of address comes after that frame', opened && opened.title === 'Checkout 5xx ratio' && opened.mark && !opened.list && !opened.addressed, JSON.stringify(opened))
       const shown = await page.waitForFunction(() => document.querySelector('[data-testid=monitor-title]')?.textContent.trim().length > 1 && document.querySelector('[data-testid=monitor-mark]'), null, { timeout: 5000 }).then(() => true, () => false)
+      await page.waitForURL((u) => u.searchParams.get('id') === FIRING.id, { timeout: 5000 }).catch(() => {}) // the address changes after the frame that shows the page
       check('opening a monitor from the list shows its name and state from the list at once, at /monitors?id=…', shown && new URL(page.url()).searchParams.get('id') === FIRING.id && (await text(page, '[data-testid=monitor-title]')) === 'Checkout 5xx ratio')
       await settled(page)
       const now = await monitor('Checkout 5xx ratio')
@@ -566,7 +567,7 @@ async function main() {
       check('[touch] Silence… opens as a sheet across the bottom of the screen, its rows and button taking 44 px taps', sheet.bottom === 800 && sheet.left === 0 && sheet.width === 400 && [...menuAreas.small, ...menuAreas.covered].filter((c) => /^(15 min|1 h|4 h|silence-confirm)/.test(c)).length === 0, JSON.stringify({ sheet, ...menuAreas }))
       await page.tap('[data-testid=silence-confirm]')
       await page.waitForSelector('[data-testid=undo]')
-      const undoBox = await page.evaluate(() => { const r = document.querySelector('[data-testid=undo]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+      const undoBox = await lib.atRest(page, '[data-testid=undo]') // it moves down once more when the monitor has been read again, a frame or two later
       await page.touchscreen.tap(undoBox.x, undoBox.y - 19)
       const undid = await page.waitForSelector('[data-testid=silence]', { timeout: 5000 }).then(() => true, () => false)
       check('[touch] a tap 19 px above the centre of the small Undo takes it', undid)

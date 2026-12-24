@@ -851,7 +851,7 @@ export const MUTANTS = [
   },
   {
     name: 'entrypoint, health: /healthz does not count a missing sink',
-    edits: one('src/bindings.ts', ", ['SINK', 'INGEST']]", ']'),
+    edits: one('src/index.ts', "  if (!env.SINK && !env.INGEST) missing.push('SINK')\n", ''),
     tests: ['test/wiring.test.ts'],
   },
   // ───────────── anomaly defaults (D33 replaced, 2026-11-19): robust z with the quantile spread ─────────────
@@ -1356,6 +1356,18 @@ let killed = 0
 /** Every shared-tree file a mutant edits, as it was before the run: checked unchanged at the end. */
 const sharedAtStart = new Map()
 for (const m of MUTANTS) for (const e of m.edits) if (!sharedAtStart.has(e.file)) sharedAtStart.set(e.file, readFileSync(join(source, e.file), 'utf8'))
+{
+  // The chosen mutants' tests must pass before the first of them: one that fails anyway, or cannot start, says nothing about any.
+  const chosen = MUTANTS.filter((_, i) => only.length === 0 || only.includes(i + 1))
+  const files = [...new Set(chosen.filter((m) => !m.independent).flatMap((m) => m.tests))]
+  const runs = [files.length ? run(files) : null, hasGo && chosen.some((m) => m.independent) ? runIndependent() : null]
+  const failing = runs.find((r) => r && r.code !== 0)
+  if (failing) {
+    if (copy) rmSync(copy, { recursive: true, force: true })
+    console.error(`the unmutated tests fail:\n${[...failing.broken, ...failing.failed].slice(0, 8).join('\n')}\n${failing.out.split('\n').filter((l) => /[Ee]rror|not found/.test(l)).slice(0, 4).join('\n')}`)
+    process.exit(2)
+  }
+}
 for (const [i, m] of MUTANTS.entries()) {
   if (only.length > 0 && !only.includes(i + 1)) continue
   const originals = new Map()

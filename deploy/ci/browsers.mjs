@@ -14,7 +14,7 @@
 // clock. Speeds are printed and not judged unless --times (or VIZ_E2E_TIMES=1): the budgets are for the reference machine
 // (design-system/project/README.md), which no CI runner is.
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -46,22 +46,30 @@ const SYSTEM = { on: 'system', dir: 'design-system', install: ['design-system'] 
 const STACK = { on: 'stack', dir: 'app', wasm: true }
 
 /**
+ * A command that checks something, and how many checks it makes at least, in any engine. With fewer, a part of it did not run (it ended
+ * early, or skipped a section), and the job fails, whatever it exited with. Raise the number when you add checks.
+ */
+const suite = (line, checks) => ({ line, checks })
+/** A command that prepares: a build, a server. Its exit status is all there is to know. */
+const step = (line) => ({ line, checks: 0 })
+
+/**
  * The jobs. `commands` run one after another in `dir`, all of them even when one fails. `build`: the app's production build first.
  * `engines`: false for what only Chromium can do (its DevTools protocol), or what uses no browser. `clock`: false where the clock cannot
  * be set (workerd's). `clocks`: also run weekly at the times that break a test which takes today for granted.
  */
 export const JOBS = [
-  { name: 'app', ...APP, commands: ['node e2e/app.cjs'], clocks: true },
-  { name: 'dashboards', ...APP, commands: ['node e2e/dashboards.cjs'], clocks: true },
-  { name: 'monitors', ...APP, commands: ['node e2e/monitors.cjs'], clocks: true },
-  { name: 'keys', ...APP, commands: ['node e2e/keys.cjs'], clocks: true },
-  { name: 'layers', ...APP, commands: ['node e2e/layers.cjs'] },
-  { name: 'errors, prod, spacing', ...APP, commands: ['node e2e/errors.cjs', 'node e2e/prod.cjs', 'node e2e/spacing.cjs'], clocks: true },
-  { name: 'design system', ...SYSTEM, commands: ['npm run build', 'node tools/check.mjs', 'node tools/audit.mjs --quick'], engines: false },
-  { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: ['node real/stack.mjs start', 'node real/stack.mjs seed', 'node e2e/contract.cjs', 'node e2e/real.cjs'], after: ['node real/stack.mjs stop'], engines: false, clock: false },
+  { name: 'app', ...APP, commands: [suite('node e2e/app.cjs', 156)], clocks: true },
+  { name: 'dashboards', ...APP, commands: [suite('node e2e/dashboards.cjs', 129)], clocks: true },
+  { name: 'monitors', ...APP, commands: [suite('node e2e/monitors.cjs', 88)], clocks: true },
+  { name: 'keys', ...APP, commands: [suite('node e2e/keys.cjs', 135)], clocks: true },
+  { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
+  { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
+  { name: 'design system', ...SYSTEM, commands: [step('npm run build'), suite('node tools/check.mjs', 890), suite('node tools/audit.mjs --quick', 180)], engines: false },
+  { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: [step('node real/stack.mjs start'), step('node real/stack.mjs seed'), suite('node e2e/contract.cjs', 157), suite('node e2e/real.cjs', 31)], after: ['node real/stack.mjs stop'], engines: false, clock: false },
 ]
 /** Only by hand or weekly: too long for a pull request. */
-export const LONG = [{ name: 'design system, every width', ...SYSTEM, commands: ['npm run build', 'node tools/audit.mjs'], engines: false }]
+export const LONG = [{ name: 'design system, every width', ...SYSTEM, commands: [step('npm run build'), suite('node tools/audit.mjs', 630)], engines: false }]
 
 /** Times that broke a test, or would: a minute into a year, and across a midnight; the machine's own. */
 export const WEEKLY_CLOCKS = ['real', '2027-01-01T00:03:00Z', '2027-03-31T23:58:30Z']
@@ -104,9 +112,10 @@ export function weekly(only = 'all') {
  * first parent is what the pull request brings. (It needs two commits of history.)
  */
 export function changedFiles(root = REPO_ROOT) {
-  const r = spawnSync('git', ['diff', '--name-only', '--no-renames', 'HEAD^1', 'HEAD'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+  // -z: a name with a letter outside ASCII is quoted otherwise, and then matches no path.
+  const r = spawnSync('git', ['diff', '-z', '--name-only', '--no-renames', 'HEAD^1', 'HEAD'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
   if (r.status !== 0) throw new Error(`the files of this change cannot be listed: ${r.stderr.trim()}`)
-  return r.stdout.split('\n').filter(Boolean)
+  return r.stdout.split('\0').filter(Boolean)
 }
 
 /** The jobs of a run of ci.yml: `changed` (a pull request) what its files need; `all` (by hand); `none` (a push, the checks before a deploy). */
@@ -133,11 +142,35 @@ function command(line, { cwd, env, log, print }) {
   })
 }
 
-/** Runs a job as CI does: the build, each command to its end, then `after` whatever happened. Answers 0 when every command passed. */
+/** How many checks a suite says it made: a line for each, or (the design system's two tools) one line with their number. */
+function made(text) {
+  const [, checks = 0] = /^contrast and structure: (\d+)\/\d+ checks pass$/m.exec(text) ?? []
+  const [, pages = 0, configurations = 0] = /^(\d+) pages x (\d+) configurations /m.exec(text) ?? []
+  return (text.match(/^PASS {2}/gm) ?? []).length + Number(checks) + pages * configurations
+}
+
+/** Why a command did not pass: it says so by its exit status, by a FAIL line, or by checks that are missing. `null`: it passed. */
+function wrong({ code, fails, pass, checks }) {
+  if (code !== 0) return `exit ${code}`
+  if (fails.length) return `exit 0, and ${fails.length === 1 ? 'a check' : `${fails.length} checks`} failed`
+  if (pass < checks) return `exit 0 after ${pass} checks, and its entry in deploy/ci/browsers.mjs names ${checks}: a part of it did not run, or checks were taken out and the number is to be lowered`
+  return null
+}
+
+/** In a directory of results: this script made it, and may empty it. */
+const OURS = '.viz-browser-suites'
+
+/**
+ * Runs a job as CI does: the build, each command to its end, then `after` whatever happened. Answers 0 when every command passed, which
+ * takes three things: it exits 0, it says FAIL nowhere, and it made the checks its entry names.
+ */
 export async function run(job, { engine = 'chromium', now = NOW, times = false, out = join(tmpdir(), 'viz-browser-suites'), env = process.env, print = (d) => process.stdout.write(d) } = {}) {
   if (engine !== 'chromium' && job.engines === false) throw new Error(`"${job.name}" runs in Chromium only`)
+  // What an earlier run left there goes. Anything else is somebody's.
+  if (existsSync(out) && readdirSync(out).length && !existsSync(join(out, OURS))) throw new Error(`--out ${out}: there are files in it that no run of this script made. Name another directory, or empty it yourself`)
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, OURS), '')
   const pinned = join(PINNED, 'node_modules')
   const e = {
     ...env,
@@ -150,9 +183,9 @@ export async function run(job, { engine = 'chromium', now = NOW, times = false, 
   if (now !== 'real' && job.clock !== false) e.VIZ_E2E_NOW = now
   const cwd = join(REPO_ROOT, job.dir)
   const rows = []
-  const steps = [...(job.build ? [['npm run build', 'app']] : []), ...job.commands.map((c) => [c, null])]
+  const steps = [...(job.build ? [{ ...step('npm run build'), dir: 'app' }] : []), ...job.commands]
   const say = (text) => print(`${text}\n`)
-  for (const [line, dir] of steps) {
+  for (const { line, checks, dir } of steps) {
     const file = join(out, `${line.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}.log`)
     const log = createWriteStream(file)
     const t0 = performance.now()
@@ -161,27 +194,28 @@ export async function run(job, { engine = 'chromium', now = NOW, times = false, 
     await new Promise((r) => log.end(r))
     say('::endgroup::')
     const text = readFileSync(file, 'utf8')
-    rows.push({ line, code, s: Math.round((performance.now() - t0) / 1000), pass: (text.match(/^PASS {2}/gm) ?? []).length, fails: text.match(/^FAIL {2}.*$/gm) ?? [], skips: text.match(/^SKIP {2}.*$/gm) ?? [] })
-    say(`${code === 0 ? 'passed' : `FAILED (exit ${code})`}  ${line}  (${rows.at(-1).s} s)`)
-    for (const f of rows.at(-1).fails) say(`  ${f.slice(0, 400)}`)
+    const row = { line, code, checks, s: Math.round((performance.now() - t0) / 1000), pass: made(text), fails: text.match(/^FAIL {2}.*$/gm) ?? [], skips: text.match(/^SKIP {2}.*$/gm) ?? [] }
+    rows.push({ ...row, wrong: wrong(row) })
+    say(`${rows.at(-1).wrong ? `FAILED (${rows.at(-1).wrong})` : 'passed'}  ${line}  (${row.s} s${row.checks ? `, ${row.pass} checks` : ''})`)
+    for (const f of row.fails) say(`  ${f.slice(0, 400)}`)
     if (code !== 0 && line === 'npm run build') break // nothing after it would test this build
   }
   for (const line of job.after ?? []) print(spawnSync('bash', ['-c', `${line} 2>&1`], { cwd, env: e }).stdout)
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary(job, engine, e.VIZ_E2E_NOW ?? "the runner's time", rows))
-  return rows.every((r) => r.code === 0) ? 0 : 1
+  return rows.every((r) => !r.wrong) ? 0 : 1
 }
 
 /** The run in a table, with every check that failed or was not made. */
 export function summary(job, engine, at, rows) {
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;'))
   const lines = (title, all) => (all.length ? `\n${title}\n\n${all.map((l) => `- ${cell(l.replace(/^[A-Z]+ +/, '').slice(0, 300))}`).join('\n')}\n` : '')
-  return `### ${cell(job.name)}, ${engine}, ${at}\n\n| command | result | checks passed | failed | not made | s |\n|---|---|---:|---:|---:|---:|\n${rows.map((r) => `| \`${cell(r.line)}\` | ${r.code === 0 ? 'passed' : `**failed** (${r.code})`} | ${r.pass || ''} | ${r.fails.length || ''} | ${r.skips.length || ''} | ${r.s} |`).join('\n')}\n${lines('Failed:', rows.flatMap((r) => r.fails))}${lines('Not made here:', rows.flatMap((r) => r.skips))}\n`
+  return `### ${cell(job.name)}, ${engine}, ${at}\n\n| command | result | checks passed | failed | not made | s |\n|---|---|---:|---:|---:|---:|\n${rows.map((r) => `| \`${cell(r.line)}\` | ${r.wrong ? `**failed** (${cell(r.wrong)})` : 'passed'} | ${r.pass || ''} | ${r.fails.length || ''} | ${r.skips.length || ''} | ${r.s} |`).join('\n')}\n${lines('Failed:', rows.flatMap((r) => r.fails))}${lines('Not made here:', rows.flatMap((r) => r.skips))}\n`
 }
 
 async function main([what, ...args]) {
   const flag = (name) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined)
   if (what === 'list') {
-    for (const j of [...JOBS, ...LONG]) console.log(`${j.name.padEnd(28)} ${j.commands.join('; ')}  (packages of ${j.install.join(', ')}${j.wasm ? '; both engines built' : ''})`)
+    for (const j of [...JOBS, ...LONG]) console.log(`${j.name.padEnd(28)} ${j.commands.map((c) => c.line).join('; ')}  (packages of ${j.install.join(', ')}${j.wasm ? '; both engines built' : ''})`)
   } else if (what === 'needed') {
     // Two lists, because ci.yml starts the second only once the WASM engines are built.
     const jobs = wanted(args[0])

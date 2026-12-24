@@ -238,10 +238,11 @@ function runTests(dir, tests) {
   spawnSync('npx', ['vitest', 'run', ...tests, '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${out}`], { cwd: dir, encoding: 'utf8', timeout: 600_000 })
   let report = null
   try { report = JSON.parse(readFileSync(out, 'utf8')) } catch { /* no report: treat as error */ }
-  if (!report) return { failed: -1, killers: [] }
+  if (!report) return { failed: -1, killers: [], ok: false, broken: ['the run wrote no report'] }
   const killers = []
+  const broken = (report.testResults ?? []).filter((f) => f.status === 'failed' && !f.assertionResults?.length).map((f) => `${f.name.replace(dir + '/', '')}: ${String(f.message).split('\n')[0]}`)
   for (const f of report.testResults ?? []) for (const a of f.assertionResults ?? []) if (a.status === 'failed') killers.push(`${f.name.replace(dir + '/', '')} > ${a.fullName}`)
-  return { failed: report.numFailedTests ?? killers.length, killers }
+  return { failed: report.numFailedTests ?? killers.length, killers, ok: report.success === true, broken }
 }
 
 const args = process.argv.slice(2)
@@ -267,6 +268,16 @@ if (args.includes('--verify-clean')) {
   process.exit(problems ? 1 : 0)
 }
 const pick = args.length ? args.map(Number) : MUTANTS.map((_, i) => i + 1)
+{
+  // The chosen mutants' tests must pass before the first of them: one that fails anyway, or cannot start, says nothing about any.
+  const dir = makeCopy()
+  const r = runTests(dir, [...new Set(pick.flatMap((k) => MUTANTS[k - 1].tests))])
+  rmSync(dir, { recursive: true, force: true })
+  if (!r.ok) {
+    console.error(`the unmutated tests fail:\n${[...r.broken, ...r.killers].slice(0, 8).join('\n')}`)
+    process.exit(2)
+  }
+}
 let bad = 0
 const lines = []
 for (const k of pick) {
