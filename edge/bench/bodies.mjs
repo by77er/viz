@@ -59,6 +59,16 @@ const logs = traces
 /** ExportMetricsServiceRequest { resource_metrics { resource, scope_metrics { metrics } } } */
 const metrics = (resource, scopeBody) => ld(0x0a, cat(ld(0x0a, resource), ld(0x12, scopeBody)))
 const gaugeWithPoint = (pointBody) => ld(0x12, cat(str(0x0a, 'm'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0), pointBody)))))
+/** A histogram metric with one point for each of `sizes`: that many bounds, increasing, all different in the whole metric. */
+function histogramMetric(sizes) {
+  let next = 0
+  const points = sizes.map((n) => {
+    const counts = new Uint8Array(8 * (n + 1))
+    const bounds = new Float64Array(n).map(() => (next += 0.123456789))
+    return ld(0x0a, cat(fixed64(0x19, NS), ld(0x32, counts), ld(0x3a, new Uint8Array(bounds.buffer))))
+  })
+  return ld(0x12, cat(str(0x0a, 'm'), ld(0x4a, cat(...points, Uint8Array.of(0x10, 2)))))
+}
 const record = (extra = new Uint8Array(0)) => ld(0x12, cat(fixed64(0x09, NS), extra))
 
 const emptyKVs = (bytes, tag = 0x0a) => repeat(Uint8Array.of(tag, 0), Math.floor(bytes / 2))
@@ -123,9 +133,21 @@ export function hostile(mib) {
       const n = Math.floor((256 << 10) / 16)
       return metrics(svc, gaugeWithPoint(cat(...Array.from({ length: n }, (_, i) => ld(0x3a, cat(str(0x0a, `k${i}`), ld(0x12, str(0x0a, '1'))))))))
     }],
+    // As many series as a request may have: what the series table costs beside its bytes.
+    [`metrics: 100,000 gauge points, no two alike`, 'metrics', false, false, () => metrics(svc, ld(0x12, cat(str(0x0a, 'm'), ld(0x2a, cat(...Array.from({ length: 100_000 }, (_, i) =>
+      ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0), ld(0x3a, cat(str(0x0a, 'p'), ld(0x12, str(0x0a, String(i)))))))))))))],
+    // Histogram points: bucket_counts (field 6) and explicit_bounds (7), packed.
+    [`metrics: one histogram point of ${mib} MiB of buckets`, 'metrics', false, false, () => metrics(svc, histogramMetric([Math.floor(S / 16)]))],
+    [`metrics: histogram points of 400 bounds, no two alike, ${mib} MiB`, 'metrics', false, false, () => metrics(svc, histogramMetric(Array(Math.floor(S / 6460)).fill(400)))],
     [`traces json: resource of empty attributes, ${mib} MiB`, 'traces', true, false, () => jsonRepeat('{"resourceSpans":[{"resource":{"attributes":[', '{}', ']}}]}', S)],
     [`logs json: resource of empty attributes, ${mib} MiB`, 'logs', true, false, () => jsonRepeat('{"resourceLogs":[{"resource":{"attributes":[', '{}', ']}}]}', S)],
     [`metrics json: resource of empty attributes, ${mib} MiB`, 'metrics', true, false, () => jsonRepeat('{"resourceMetrics":[{"resource":{"attributes":[', '{}', ']}}]}', S)],
+    // The parse tree and as many series as a request may have, together.
+    ['metrics json: 250 histogram points of 400 bounds, no two alike', 'metrics', true, false, () => {
+      let next = 0
+      const points = Array.from({ length: 250 }, () => `{"timeUnixNano":"${NS}","count":"401","bucketCounts":[${Array(401).fill('"1"').join(',')}],"explicitBounds":[${Array.from({ length: 400 }, () => (next += 0.123456789)).join(',')}]}`)
+      return te.encode(`{"resourceMetrics":[{"resource":{},"scopeMetrics":[{"metrics":[{"name":"m","histogram":{"aggregationTemporality":2,"dataPoints":[${points.join(',')}]}}]}]}]}`)
+    }],
     [`traces json: attribute array of empty values, ${mib} MiB`, 'traces', true, false, () => jsonRepeat('{"resourceSpans":[{"resource":{"attributes":[{"key":"a","value":{"arrayValue":{"values":[', '{}', ']}}}]}}]}', S)],
     // At the default token limit (1,048,576: 8 for the envelope, 2n - 1 for n items): the most
     // JSON.parse can be made to build, accepted and then refused item by item.
@@ -158,7 +180,10 @@ message LogRecord { fixed64 time_unix_nano = 1; int32 severity_number = 2; strin
 message ExportMetricsServiceRequest { repeated ResourceMetrics resource_metrics = 1; }
 message ResourceMetrics { Resource resource = 1; repeated ScopeMetrics scope_metrics = 2; }
 message ScopeMetrics { Scope scope = 1; repeated Metric metrics = 2; }
-message Metric { string name = 1; string description = 2; string unit = 3; Gauge gauge = 5; Sum sum = 7; }
+message Metric { string name = 1; string description = 2; string unit = 3; Gauge gauge = 5; Sum sum = 7; Histogram histogram = 9; }
+message Histogram { repeated HistogramDataPoint data_points = 1; int32 aggregation_temporality = 2; }
+message HistogramDataPoint { repeated KeyValue attributes = 9; fixed64 start_time_unix_nano = 2; fixed64 time_unix_nano = 3; fixed64 count = 4; optional double sum = 5;
+  repeated fixed64 bucket_counts = 6; repeated double explicit_bounds = 7; optional double min = 11; optional double max = 12; }
 message Gauge { repeated NumberDataPoint data_points = 1; }
 message Sum { repeated NumberDataPoint data_points = 1; int32 aggregation_temporality = 2; bool is_monotonic = 3; }
 message NumberDataPoint { repeated KeyValue attributes = 7; fixed64 start_time_unix_nano = 2; fixed64 time_unix_nano = 3; double as_double = 4; }
@@ -227,6 +252,25 @@ message Timestamp { int64 seconds = 1; int32 nanos = 2; }
     return x.sum ? { name: x.name, unit: x.unit, sum: { dataPoints: pts, aggregationTemporality: 2, isMonotonic: true } } : { name: x.name, unit: x.unit, gauge: { dataPoints: pts } }
   }) })) })) })
 
+  // Request durations as the OpenTelemetry SDKs report them by default: cumulative histograms with
+  // the 14 bounds of the HTTP conventions, so 17 series a point; 10 services, 4 attributes.
+  const bounds = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+  const histograms = (points) => {
+    const h = { resource_metrics: Array.from({ length: R }, (_, r) => ({ resource: resource(r), scope_metrics: [{ scope: { name: 'io.opentelemetry.http' }, metrics: [{
+      name: 'http.server.request.duration', unit: 's', description: 'Duration of HTTP server requests.',
+      histogram: { aggregation_temporality: 2, data_points: Array.from({ length: points / R }, (_, p) => {
+        const counts = Array.from({ length: 15 }, () => Math.floor(rnd() * 1000))
+        return { attributes: kvs([['http.request.method', ['GET', 'POST'][p % 2]], ['http.route', `/api/v1/resource/${p}`], ['http.response.status_code', { int_value: 200 }], ['url.scheme', 'https']]),
+          start_time_unix_nano: L(NS - 3_600_000_000_000n), time_unix_nano: L(NS), count: counts.reduce((a, b) => a + b, 0), sum: rnd() * 1000, min: 0.001, max: 12, bucket_counts: counts, explicit_bounds: bounds }
+      }) },
+    }] }] })) }
+    const json = () => JSON.stringify({ resourceMetrics: h.resource_metrics.map((r) => ({ resource: { attributes: jkv(r.resource.attributes) }, scopeMetrics: r.scope_metrics.map((s) => ({ scope: s.scope, metrics: s.metrics.map((x) => ({
+      name: x.name, unit: x.unit, description: x.description, histogram: { aggregationTemporality: 2, dataPoints: x.histogram.data_points.map((p) => ({ attributes: jkv(p.attributes), startTimeUnixNano: p.start_time_unix_nano.toString(), timeUnixNano: p.time_unix_nano.toString(),
+        count: String(p.count), sum: p.sum, min: p.min, max: p.max, bucketCounts: p.bucket_counts.map(String), explicitBounds: p.explicit_bounds })) },
+    })) })) })) })
+    return { proto: () => M.encode(M.fromObject(h)).finish(), json: () => te.encode(json()) }
+  }
+
   return [
     ['realistic traces, 8,200 spans', 'traces', false, false, () => T.encode(T.fromObject(t)).finish()],
     ['realistic traces JSON, 8,200 spans', 'traces', true, false, () => te.encode(tJson)],
@@ -236,5 +280,10 @@ message Timestamp { int64 seconds = 1; int32 nanos = 2; }
     ['realistic Loki push JSON, 8,200 entries', 'loki', true, false, () => te.encode(kJson)],
     ['realistic metrics, 8,200 points', 'metrics', false, false, () => M.encode(M.fromObject(m)).finish()],
     ['realistic metrics JSON, 8,200 points', 'metrics', true, false, () => te.encode(mJson)],
+    ['realistic histograms, 1,000 points', 'metrics', false, false, histograms(1000).proto],
+    ['realistic histograms JSON, 1,000 points', 'metrics', true, false, histograms(1000).json],
+    // More than a request may decode into: the last points are refused.
+    ['realistic histograms, 8,200 points', 'metrics', false, false, histograms(8200).proto],
+    ['realistic histograms JSON, 8,200 points', 'metrics', true, false, histograms(8200).json],
   ]
 }

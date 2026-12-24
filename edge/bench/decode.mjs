@@ -11,6 +11,7 @@ import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 import protobuf from 'protobufjs'
 import snappy from 'snappyjs'
+import { NOW, realistic } from './bodies.mjs'
 
 const out = join(mkdtempSync(join(tmpdir(), 'viz-edge-bench-')), 'edge.mjs')
 await build({
@@ -121,6 +122,27 @@ for (const n of [2000, 50_000]) {
   console.log(`\nOTLP, 1 resource, ${n} points: ${proto.length} bytes protobuf, ${json.length} bytes JSON (gzip: ${gzipSync(proto).length} / ${gzipSync(json).length})`)
   time('  OTLP protobuf decode + map + series ids', proto.length, n, () => decodeOtlpProto(proto, new Collector(limits, now, proto.length)))
   time('  OTLP JSON parse + map + series ids', json.length, n, () => decodeOtlpJson(json, new Collector(limits, now, json.length)))
+}
+
+// Request durations as an SDK reports them: 17 series a point. The larger body is over the default
+// limits, so it is also the most a round costs when a request is at the active-series limit: the
+// batches are built and hashed again (src/route.ts, `appendAll`).
+for (const [name, , json, , make] of (await realistic()).filter(([name]) => name.includes('histograms'))) {
+  const body = make()
+  const run = () => {
+    const c = new Collector(DEFAULT_LIMITS, NOW, body.length)
+    ;(json ? decodeOtlpJson : decodeOtlpProto)(body, c)
+    return c
+  }
+  const c = run()
+  console.log(`\n${name}: ${body.length} bytes, gzip ${gzipSync(body).length}; ${c.nRows} rows in ${c.nRows / 17} points, ${c.rejectedTotal} refused, ${c.decoded} bytes of series`)
+  time('  decode + map + series ids', body.length, c.nRows, run)
+  if (json) continue
+  const slots = Int32Array.from({ length: c.nSeries }, (_, i) => c.routeOf[i] % 4)
+  const build = () => [...buildBatches(c, slots, DEFAULT_LIMITS.maxBatchBytes).values()].flat()
+  time(`  build ${build().length} VZB1 batches`, body.length, c.nRows, build)
+  const batches = build()
+  time('  SHA-256 fingerprints (node:crypto)', body.length, c.nRows, () => { for (const b of batches) createHash('sha256').update(b.bytes).digest('hex') })
 }
 
 {
