@@ -29,10 +29,12 @@ export function count() {
     const b = blockOf(e); if (b) runs.set(b, `${runs.get(b) ?? ''}${t.data}`) }
   const line = (e, side) => parseFloat(cs(e)[`border${side}Width`]) > 0 && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs(e)[`border${side}Color`])
   const boxed = [...document.querySelectorAll('button, input, select, textarea, a, .vz-query, .vz-segmented')].filter((e) => shown(e) && !e.parentElement.closest('.vz-segmented') && line(e, 'Top') && line(e, 'Left') && cut(e.getBoundingClientRect()))
-  // ---- rows of controls between the bar and the first data: controls whose heights overlap stand in one row ----
+  // ---- rows of controls between the bar and the first data: controls whose heights overlap stand in one row. The row that holds the view's
+  // name is there for the name: what stands beside it costs no height ----
   const start = Math.max(0, ...[...document.querySelectorAll('.vz-bar, .vz-nav')].filter(shown).map((e) => e.getBoundingClientRect().bottom)), end = all.length ? Math.min(...all.map((r) => r.top)) : H, bands = []
+  const name = [...main.querySelectorAll('.vz-head-title')].filter(shown)[0]?.getBoundingClientRect()
   for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, .vz-menu, p, .vz-table-wrap')) continue
-    const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height) continue
+    const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height || (name && r.top < name.bottom - 2 && r.bottom > name.top + 2)) continue
     const b = bands.find((x) => r.top < x.bottom - 2 && r.bottom > x.top + 2); if (b) { b.top = Math.min(b.top, r.top); b.bottom = Math.max(b.bottom, r.bottom) } else bands.push({ top: r.top, bottom: r.bottom }) }
   // ---- what is offered or said more than once on the whole page. A table's rows, a menu's items and the words of a failure repeat by design ----
   const tally = (list) => Object.fromEntries([...list.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]))
@@ -51,10 +53,11 @@ export function judge(c) {
     if (wide && c.dataShare < 33 && !c.failed) out.push(['first-screen', `data covers ${c.dataShare}% of the first ${c.width} by ${c.height} px of a view of results: a third or more (plots ${c.plotShare}%, first at y ${c.firstPlot})`])
     if (!c.wholeData) out.push(['first-screen', `no plot, figure or row stands whole on the first ${c.width} by ${c.height} px (the first starts at y ${c.firstData})`])
     if (c.firstData > c.height / 2) out.push(['first-screen', `the answer starts at y ${c.firstData}, in the lower half of the first ${c.width} by ${c.height} px`])
-    // Explore's question stands above its answer: its row, the query, and the row that says what came back
-    const most = c.typed ? 3 : 1
-    if (c.controlRows > most) out.push(['first-screen', `${c.controlRows} rows of controls stand above the answer: ${most === 1 ? 'one, the rest in the head\'s menu' : 'three at most where a query is typed'}`])
   }
+  // Beside the row of its name a view has one row of controls at most. Explore's question stands above its answer: what is looked at and when, the
+  // query and what runs it, what came back
+  const most = c.typed ? 3 : 1
+  if ((c.results || c.rows) && c.controlRows > most) out.push(['first-screen', `${c.controlRows} rows of controls stand above the answer: ${most === 1 ? 'one, the rest in the head\'s menu' : 'three at most where a query is typed'}`])
   for (const [w, n] of Object.entries(c.acts)) out.push(['once', `"${w}" is offered ${n} times on one view: once, where it is looked for`])
   for (const [w, n] of Object.entries(c.lines)) if (n > 2) out.push(['once', `"${w}" stands ${n} times on one view: what is true of the whole view is said in its head`])
   return out

@@ -4,9 +4,9 @@
        close it and focus returns to the control; choosing a preset or a command closes it, typing a time does not
      segments and presets (radiogroup) are one Tab stop: arrows move and choose
      the search opens from the bar, or with Ctrl or Command and K; arrows move the choice while the focus stays in the field
-     a button that is only an icon shows its name after the pointer rests on it, at once on keyboard focus; Escape takes it away */
+     a button that shows only its icon here shows its name after the pointer rests on it, at once on keyboard focus; Escape takes it away */
 (() => {
-  const one = (s, r = document) => r.querySelector(s), all = (s, r = document) => [...r.querySelectorAll(s)]
+  const one = (s, r = document) => r.querySelector(s), all = (s, r = document) => [...r.querySelectorAll(s)], shown = (e) => e.getClientRects().length > 0
   // looked for beside it first: the reference shows every preview twice, with the same ids
   const beside = (el) => el.closest('.vz-menu-anchor') ?? document
   const target = (b) => { const i = CSS.escape(b.getAttribute('aria-controls')); return one(`#${i}`, beside(b)) ?? one(`#${i}`) }
@@ -24,7 +24,7 @@
     p.setAttribute('data-open', '')
     b.setAttribute('aria-expanded', 'true')
     hideTip()
-    const first = one('[aria-checked="true"]', p) ?? one('[role^="menuitem"], .vz-choice, .vz-input', p)
+    const first = all('[aria-checked="true"]', p).find(shown) ?? all('[role^="menuitem"], .vz-choice, .vz-input', p).find(shown)
     first?.focus({ preventScroll: true })
   }
   const step = (list, at, key) => {
@@ -68,7 +68,7 @@
       if (next) { e.preventDefault(); choose(next); next.focus() }
     } else if (menu) {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') return
-      const list = all('[role^="menuitem"]', menu), next = step(list, list.indexOf(e.target), e.key)
+      const list = all('[role^="menuitem"]', menu).filter(shown), next = step(list, list.indexOf(e.target), e.key) // a row that stands in the open on this width is not in the menu
       if (next) { e.preventDefault(); next.focus() }
     } else if (e.target.matches?.('.vz-search [role="combobox"]') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const list = all('.vz-search [role="option"]').filter((o) => !o.hidden), at = list.findIndex((o) => o.getAttribute('aria-selected') === 'true'), next = step(list, at, e.key)
@@ -89,7 +89,7 @@
   tip.setAttribute('role', 'tooltip')
   let over = null, timer = 0
   function showTip(b) {
-    if (b.getAttribute('aria-expanded') === 'true') return
+    if (b.getAttribute('aria-expanded') === 'true' || b.innerText.trim()) return // open, or its words are there to read
     if (!tip.isConnected) one('.vz')?.append(tip)
     over = b
     tip.textContent = b.getAttribute('aria-label')

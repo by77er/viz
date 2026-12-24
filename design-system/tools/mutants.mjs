@@ -15,7 +15,7 @@ import { corpus } from './mutants-corpus.mjs'
 export { corpus }
 const root = resolve(new URL('..', import.meta.url).pathname)
 const composed = () => readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d) && existsSync(join(root, 'reviews', d, 'compositions'))).sort((a, b) => +b.slice(8) - +a.slice(8)).slice(0, 2)
-const COMPOSER = ['compositions', 'compose.mjs', 'stand-in.css', 'stand-in.js'], WRITES = ['tools/build.mjs', 'tools/previews.mjs', 'tools/reference.mjs', 'reviews/system-v10/compose.mjs']
+const COMPOSER = ['compositions', 'compose.mjs', 'views.mjs', 'stand-in.css', 'stand-in.js'], WRITES = ['tools/build.mjs', 'tools/previews.mjs', 'tools/reference.mjs', 'reviews/system-v10/compose.mjs']
 
 export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
   base = resolve(base)
