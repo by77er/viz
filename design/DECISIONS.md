@@ -6850,7 +6850,7 @@ same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (s
 risks").
 
 **What it costs.** Measured on Cloudflare (`spikes/s27-registration/README.md`, 5): creating a tenant takes 1.4 s
-longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes about 32 requests and 7 alarms
+longer, writes 108 rows more (90 in its ledger, 3 in each of six shards), and makes 32 to 36 requests and 7 alarms
 more: US$0.00011 at list prices. R2 gets 2 PUT and 6 LIST, the ledger's start, all class A operations: US$0.00004.
 These are from the code before the shard's repairs named in 2, which ask more often and set fewer alarms. Counted in
 workerd, where every alarm that is set is a row too (`stack/test/gateway/cost.e2e.test.ts`), it is 127 rows with an

@@ -165,15 +165,17 @@ Read from Cloudflare's analytics by object name (`usage.mjs`), for the code **be
 | Creating 20 tenants on B: control's own objects | 20 | 20 | 0 | 380 (19 each) |
 | their ledgers | 20 | 354 (18 each) | 20 | 1,800 (90 each) |
 | 20 tenants given a pool of their own on B again, 120 new streams: the new shards | 120 | 282 (2.4 each) | 121 (1 each) | 3,600 (30 each) |
+| 2 tenants given a pool of their own on B, 12 new streams: the new shards | 12 | 36 (3 each) | 12 (1 each) | 360 (30 each) |
 | 20 new shards without any stream | 20 | 20 | 0 | 540 (27 each) |
 
-So a stream costs a shard that exists already 3 rows, 2.4 requests and one alarm, and **a new tenant of the shared pool
-108 rows more, about 32 requests and 7 alarms more**: at list prices (US$1 per million rows, US$0.15 per million
+So a stream costs a shard that exists already 3 rows, 2.4 to 3 requests and one alarm, and **a new tenant of the shared
+pool 108 rows more, 32 to 36 requests and 7 alarms more**: at list prices (US$1 per million rows, US$0.15 per million
 requests) US$0.00011, and US$0.00004 for eight class A operations of R2 (2 PUT and 6 LIST, counted in workerd, not
 here). The shards of the shared pool serve many tenants, so their part is taken from the pools of their own.
 Cloudflare counted the shards whole and sampled the ledgers (1.5 to 1). In workerd
-`stack/test/gateway/cost.e2e.test.ts` counts the same creation, and finds 6 rows a stream in the shards: 3 written by
-statements and 3 for alarms that were set, which Cloudflare's row figure does not seem to include.
+`stack/test/gateway/cost.e2e.test.ts` counts the same creation, and finds 6 rows a stream in the shards, one for each
+alarm that is set included. If Cloudflare's row figure leaves those out, that would explain its 3, and the bill would be
+up to 18 rows a tenant higher than the figure above; this was not checked.
 
 **Still to measure:** the lines of the ledgers and of the new shards with the repairs in. In workerd, with an R2 whose
 PUT takes 0.4 s, the repaired code writes 145 rows for the six streams where the code before wrote 163, and asks
@@ -186,7 +188,7 @@ Releases served: A from 02:32, B 03:37, A again 03:54, C 04:12, B again 04:36. 2
 requests stored.
 
 **Deleted on 24 December, 04:48 to 04:55 UTC**: the probe Worker, then everything else of the stage. Cloudflare's API
-refuses more than 1,200 calls in five minutes (429) and the bucket held some thousands of objects, so a Worker
-`viz-reg-purge`, bound to that bucket only, emptied it (4,222 objects in one request) and was deleted at once.
+answered 429 after three minutes of deleting the bucket's objects one at a time, so a Worker `viz-reg-purge`, bound to
+that bucket only, emptied it (the 4,222 objects left, in one request) and was deleted at once.
 `resources.mjs leftovers --stage reg` then found nothing, and the account's inventory names no `viz-reg-` resource
 that was not there before. The tenants' keys and the probe's are removed from the scratch area.
