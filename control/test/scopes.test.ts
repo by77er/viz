@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { OAUTH_SCOPES, OAUTH_SCOPE_INCLUDES, type OAuthScope } from '../../contracts/oauth'
 import { authenticate } from '../../edge/src/auth'
 import mcpAuth from '../../mcp/src/auth.ts?raw'
 import rulerHttp from '../../ruler/src/http.ts?raw'
@@ -50,6 +51,15 @@ describe('scopes for other services', () => {
       expect(res.status).toBe(422)
       expect(res.body.fix).toContain('monitors:ack')
     }
+  })
+
+  it('what an application is said to be able to do with a scope is what the routes let its holder do (contracts/oauth.ts, OAUTH_SCOPE_INCLUDES)', () => {
+    const opens = (s: OAuthScope) => ROUTES.filter((r) => r.op !== 'whoami' && r.scopes.includes(s)).map((r) => r.op as string)
+    const here = OAUTH_SCOPES.filter((s) => opens(s).length > 0)
+    expect(here).toEqual(['dashboards:read', 'dashboards:write', 'dashboards:apply'])
+    for (const s of here) expect(here.filter((x) => x !== s && opens(x).every((op) => opens(s).includes(op))), s).toEqual(OAUTH_SCOPE_INCLUDES[s])
+    // The others open nothing here; mcp/test/oauth.test.ts holds the table to what the agent surface lets them do.
+    for (const s of OAUTH_SCOPES) if (!here.includes(s)) expect(OAUTH_SCOPE_INCLUDES[s], s).toEqual([])
   })
 
   it('a monitors scope opens nothing here but whoami: every other route is 403 missing-scope', async () => {
