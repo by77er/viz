@@ -312,7 +312,7 @@ const mutants = [
   ['names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', '({ ...c, name: displayName(c.name) })', 'c']]],
   ['names: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
   ['includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', 'req.scope.filter((s) => !covers(granted, s))', 'req.scope.filter((s) => !granted.includes(s))']]],
-  ['includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) warnings.push(', '  if (false) warnings.push(']]],
+  ['includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) {\n', '  if (false) {\n']]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 

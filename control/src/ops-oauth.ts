@@ -380,7 +380,10 @@ const approve: Op = (t, c) => {
   } else {
     warnings.push(`The approval code goes to ${host}, which the application chose.`)
   }
-  if (included.length) warnings.push(`${granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s))).join(' and ')} includes ${included.join(' and ')}: the application can do that too.`)
+  if (included.length) {
+    const wider = granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s)))
+    warnings.push(`${wider.join(' and ')} ${wider.length === 1 ? 'includes' : 'include'} ${included.join(' and ')}: the application can do that too.`)
+  }
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
   const redirect = c.dryRun ? null : callback(req.redirect_uri, { code: p.code!, state: req.state, iss: cfg.issuer })

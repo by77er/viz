@@ -224,6 +224,17 @@ const SCOPE_TEXT: Record<OAuthScope, string> = {
   'monitors:read': 'read monitors and their alerts',
 }
 
+/**
+ * What the page says of one scope: what it lets an application do and, on a line of its own, what it includes. Behind
+ * the description that would be longer than a window shows (design-system/reviews/consent-includes).
+ */
+function scopeLines(s: OAuthScope, pad: number): string[] {
+  const includes = OAUTH_SCOPE_INCLUDES[s]
+  const lines = [`              ${s.padEnd(pad)}  ${SCOPE_TEXT[s]}`]
+  if (includes.length > 0) lines.push(`              ${' '.repeat(pad)}  includes ${includes.join(' and ')}`)
+  return lines
+}
+
 const PAGE_HEADERS = {
   'Content-Type': 'text/plain; charset=utf-8',
   ...NO_STORE,
@@ -364,8 +375,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
         ? [`              The approval code goes to ${new URL(redirectUri).hostname}, not to ${docHost}, which published the description.`]
         : []),
     'Asks for:',
-    // What a scope includes is on a line of its own: beside the description it would be longer than a window shows (review of the line, design-system/reviews/consent-includes).
-    ...scope.ok.flatMap((s) => [`              ${s.padEnd(pad)}  ${SCOPE_TEXT[s]}`, ...(OAUTH_SCOPE_INCLUDES[s].length > 0 ? [`              ${' '.repeat(pad)}  includes ${OAUTH_SCOPE_INCLUDES[s].join(' and ')}`] : [])]),
+    ...scope.ok.flatMap((s) => scopeLines(s, pad)),
     `Resource:     ${resource}`,
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days; revocable at any time.`,
     '              It never gets a scope the approving key does not hold.',
