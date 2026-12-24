@@ -548,8 +548,8 @@ when it is set, before or after an eviction.
 
 The level is a function of storage alone. A stored batch's row records the `bytesPerSecond` it was
 sent with (`batch.rate`, NULL without one; written by the same `INSERT`, shard schema version 4),
-and keeps its time (`at`), size and rate for `fingerprintTtlMs` (15 minutes) whatever happens to
-its payload. The level in memory is a cache: after a restart or eviction it is rebuilt by replaying
+and keeps its time (`at`), size and rate for at least `fingerprintTtlMs` (15 minutes) whatever happens
+to its payload. The level in memory is a cache: after a restart or eviction it is rebuilt by replaying
 the tenant's rows **that carry a rate**, in the order they were stored, each adding its bytes at
 its own rate, with the same arithmetic the cache applies when it stores them; a check computes the
 level at its time without changing it. So the cached and the rebuilt level are equal for the same
