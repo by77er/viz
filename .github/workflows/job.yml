@@ -9,15 +9,48 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  wasm:
+    name: WASM engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   run:
     name: ${{ matrix.name }}
-
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "profile desktop", "install": "design-system app", "wasm": false, "run": "set -e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\n(cd design-system && npm run build >/dev/null); (cd app && npx vite build --minify false > /tmp/app-build.log 2>&1 || { cat /tmp/app-build.log; exit 1; })\nNOW=$(pwd)\ncd design-system/reviews/chart-speed/tools\nnproc; uptime\nnode profile.cjs --root $NOW/app --nobuffer --table --series 36,200 --runs 9 --out \"$OUT/profile.json\" | tee \"$OUT/profile.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 45, "artifact": "profile-desktop"}, {"name": "profile phone", "install": "design-system app", "wasm": false, "run": "set -e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\n(cd design-system && npm run build >/dev/null); (cd app && npx vite build --minify false > /tmp/app-build.log 2>&1 || { cat /tmp/app-build.log; exit 1; })\nNOW=$(pwd)\ncd design-system/reviews/chart-speed/tools\nnproc; uptime\nnode profile.cjs --root $NOW/app --nobuffer --table --series 36,200 --runs 9 --phone --out \"$OUT/profile.json\" | tee \"$OUT/profile.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 45, "artifact": "profile-phone"}, {"name": "pair desktop", "install": "design-system app", "wasm": false, "run": "set -e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ngit fetch -q --depth=1 origin c98a86f1a14482a63c90f371b61d0ac48a31d2ea\ngit worktree add -f ../before c98a86f1a14482a63c90f371b61d0ac48a31d2ea >/dev/null\nfor d in design-system app; do (cd ../before/$d && npm ci --no-audit --no-fund >/dev/null); done\n(cd ../before/design-system && npm run build >/dev/null); (cd ../before/app && npx vite build >/dev/null 2>&1)\nBEFORE=$(cd ../before && pwd)\n(cd design-system && npm run build >/dev/null); (cd app && npx vite build > /tmp/app-build.log 2>&1 || { cat /tmp/app-build.log; exit 1; })\nNOW=$(pwd)\ncd design-system/reviews/chart-speed/tools\nVIZ_APP_LIB=$BEFORE/app/e2e/lib.cjs node ab.cjs --builds before=$BEFORE/app,now=$NOW/app --skip typing,crosshair,local --runs 20 --series 36,200 --out \"$OUT/ab.json\" | tee \"$OUT/ab.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "pair-desktop"}, {"name": "pair phone", "install": "design-system app", "wasm": false, "run": "set -e\n(mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.63.0 >/dev/null && npx playwright install --with-deps --only-shell chromium >/dev/null)\nexport NODE_PATH=/tmp/pw/node_modules\ngit fetch -q --depth=1 origin c98a86f1a14482a63c90f371b61d0ac48a31d2ea\ngit worktree add -f ../before c98a86f1a14482a63c90f371b61d0ac48a31d2ea >/dev/null\nfor d in design-system app; do (cd ../before/$d && npm ci --no-audit --no-fund >/dev/null); done\n(cd ../before/design-system && npm run build >/dev/null); (cd ../before/app && npx vite build >/dev/null 2>&1)\nBEFORE=$(cd ../before && pwd)\n(cd design-system && npm run build >/dev/null); (cd app && npx vite build > /tmp/app-build.log 2>&1 || { cat /tmp/app-build.log; exit 1; })\nNOW=$(pwd)\ncd design-system/reviews/chart-speed/tools\nVIZ_APP_LIB=$BEFORE/app/e2e/lib.cjs node ab.cjs --builds before=$BEFORE/app,now=$NOW/app --skip typing,crosshair,local --runs 20 --series 36,200 --phone --out \"$OUT/ab.json\" | tee \"$OUT/ab.txt\"; test ${PIPESTATUS[0]} -eq 0", "minutes": 60, "artifact": "pair-phone"}]
+        include: [{"name": "shard registration x8", "install": "shard ledger", "wasm": true, "run": "set -e; cd shard; for i in 1 2 3 4 5 6 7 8; do npx vitest run --maxWorkers=4 --fsModuleCachePath /tmp/m$i test/registration.test.ts; done", "minutes": 40, "artifact": "shard-registration-x8"}, {"name": "shard mutants D61 a", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D61' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D61-a"}, {"name": "shard mutants D111 refusals", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: a first refusal' || rc=1; node scripts/mutants.mjs 'D111: every refusal' || rc=1; node scripts/mutants.mjs 'D111: a refusal does not say' || rc=1; node scripts/mutants.mjs 'D111: \"not logged yet\"' || rc=1; node scripts/mutants.mjs 'D111: after errors' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-refusals"}, {"name": "shard mutants D111 alarm a", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: a call in flight past' || rc=1; node scripts/mutants.mjs 'D111: the alarm waits' || rc=1; node scripts/mutants.mjs 'D111: the alarm asks about each' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-alarm-a"}, {"name": "shard mutants D111 alarm b", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: a call starts without' || rc=1; node scripts/mutants.mjs 'D111: after a call no alarm' || rc=1; node scripts/mutants.mjs 'D111: the alarm stays' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-alarm-b"}, {"name": "shard mutants D111 calls", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: a call in flight has no' || rc=1; node scripts/mutants.mjs 'D111: a call that failed' || rc=1; node scripts/mutants.mjs 'D111: a registered stream stays' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-calls"}, {"name": "shard mutants D111 streams", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/shard; echo '== unmutated'; npx vitest run --maxWorkers=4 test/registration.test.ts; echo '== unmutated passed'; rc=0; node scripts/mutants.mjs 'D111: an append looks' || rc=1; node scripts/mutants.mjs 'D111: the look for' || rc=1; node scripts/mutants.mjs 'D111: the cron' || rc=1; node scripts/mutants.mjs 'D111: the alarm goes' || rc=1; node scripts/mutants.mjs 'D111: a stream with one' || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants-D111-streams"}, {"name": "edge mutants D111", "install": "edge shard", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c/edge; echo '== unmutated'; npx vitest run --maxWorkers=4 test/streams.test.ts; echo '== unmutated passed'; node scripts/mutants.mjs 'streams (D111)'", "minutes": 40, "artifact": "edge-mutants-D111"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

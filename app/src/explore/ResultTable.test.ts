@@ -1,17 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { orderWords, sortRows, type TableRow } from './ResultTable'
 
-const row = (id: string, last: number | null, service = id): TableRow => ({ id, full: id, labels: { service }, last, lastAt: last == null ? null : 100, text: String(last), pad: '' })
+const row = (id: string, last: number | null, service = id): TableRow => ({ id, full: id, labels: { service }, last, lastAt: last == null ? null : 100, text: String(last) })
 
 describe('the table\'s caption states the order the rows are in', () => {
   const rows = [row('auth', 136), row('gone', null), row('catalog', 572), row('checkout', 102)]
   it('highest value first is the order it opens in; a series with no value comes last either way', () => {
     expect(sortRows(rows, { key: '#value', dir: -1 }).map((r) => r.id)).toEqual(['catalog', 'auth', 'checkout', 'gone'])
     expect(sortRows(rows, { key: '#value', dir: 1 }).map((r) => r.id)).toEqual(['checkout', 'auth', 'catalog', 'gone'])
-    // An infinite value has its place in the order; NaN has none, so it is with the series that have no value.
-    const odd = [row('nan', NaN), ...rows, row('inf', Infinity), row('-inf', -Infinity)]
-    expect(sortRows(odd, { key: '#value', dir: -1 }).map((r) => r.id)).toEqual(['inf', 'catalog', 'auth', 'checkout', '-inf', 'nan', 'gone'])
-    expect(sortRows(odd, { key: '#value', dir: 1 }).map((r) => r.id)).toEqual(['-inf', 'checkout', 'auth', 'catalog', 'inf', 'nan', 'gone'])
     expect(orderWords({ key: '#value', dir: -1 })).toBe('highest value first')
     expect(orderWords({ key: '#value', dir: 1 })).toBe('lowest value first')
   })

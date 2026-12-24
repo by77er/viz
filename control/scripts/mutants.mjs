@@ -33,6 +33,30 @@ const FROM_QUERY = [
 ]
 
 const mutants = [
+  // ---- a tenant's streams registered before its senders write (D111); MUTANT_TESTS='test/streams.test.ts' ----
+  ['streams (D111): never asked for a new tenant', [['src/tenant.ts', 'const registered = await askForStreams(this.streams, tenant, null)', 'const registered = true']]],
+  ['streams (D111): a tenant is not made when its streams are not registered', [['src/tenant.ts', '      if (!registered) oweStreams(this, now)\n', "      if (!registered) throw new Error('its streams are not registered')\n"]]],
+  ['streams (D111): a tenant is not made when viz-ingest refuses the call', [['src/streams.ts', '  } catch {\n    return false\n  } finally {', '  } finally {']]],
+  ['streams (D111): a call that never ends is waited for without end', [['src/streams.ts', 'const answer = await Promise.race([rpc.register(tenant, pool), late])', 'const answer = await rpc.register(tenant, pool)']]],
+  ['streams (D111): a new tenant whose streams are not registered owes nothing', [['src/tenant.ts', '      if (!registered) oweStreams(this, now)\n', '']]],
+  ['streams (D111): two creations at once both make a first key', [['src/tenant.ts', '      mustBeNew() // again: another call may have made it meanwhile\n', '']]],
+  ['streams (D111): not asked before a changed map is published, only by the alarm after it', [['src/tenant.ts', "if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {", 'if (false) {']]],
+  ['streams (D111): not asked again after a map change, before or after', [
+    ['src/tenant.ts', "if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {", 'if (false) {'],
+    ['src/ops-settings.ts', "  if (section === 'pool') {\n    if (c.prepared === text)", "  if (section === 'pool') {\n    if (c.now > 0)"],
+  ]],
+  ['streams (D111): the shared pool is asked for, not the map of the change', [['src/tenant.ts', 'await askForStreams(this.streams, this.tenant, value)', 'await askForStreams(this.streams, this.tenant, null)']]],
+  ['streams (D111): a map is not published when its streams are not registered', [['src/ops-settings.ts', '    else oweStreams(t, Date.now())\n', "    else throw new Problem(503, 'streams-not-registered', 'x', 'y')\n"]]],
+  ['streams (D111): a map whose streams are not registered owes nothing', [['src/ops-settings.ts', '    if (c.prepared === text) settleStreams(t)\n    else oweStreams(t, Date.now())\n', '    settleStreams(t)\n']]],
+  ['streams (D111): a map whose streams are registered is still owed', [['src/ops-settings.ts', '    if (c.prepared === text) settleStreams(t)\n    else oweStreams(t, Date.now())\n', '    oweStreams(t, Date.now())\n']]],
+  ['streams (D111): a dry run asks', [['src/tenant.ts', "input.params.section === 'pool' && !dryRun) {", "input.params.section === 'pool') {"]]],
+  ['streams (D111): a key disabled during the wait still makes the change', [['src/tenant.ts', '        await this.admit(id, op)\n        c.now', '        c.now']]],
+  ['streams (D111): the alarm is not set for what is owed', [['src/tenant.ts', '    if (s !== null) deadlines.push(s)\n', '']]],
+  ['streams (D111): the alarm does not ask', [['src/tenant.ts', "    await retryStreams(this) // after the drain: a key's change never waits for viz-ingest\n", '']]],
+  ['streams (D111): the alarm asks before the KV drain', [['src/tenant.ts', "    await this.drain()\n    await retryStreams(this) // after the drain: a key's change never waits for viz-ingest\n", '    await retryStreams(this)\n    await this.drain()\n']]],
+  ['streams (D111): asked again before it is due', [['src/streams.ts', 'if (!due || due.note.at > Date.now()) return', 'if (!due) return']]],
+  ['streams (D111): asked for ever', [['src/streams.ts', 'if (tries >= MAX_TRIES) {', 'if (false) {']]],
+  ['streams (D111): the answer for an older map settles a newer one', [['src/streams.ts', '  if (owed(t)?.row !== due.row) return\n', '']]],
   // ---- the ten the task names ----
   ['tenant taken from a request parameter (?tenant=)', FROM_QUERY],
   ['tenant taken from a request parameter, and the Tenant object trusting what it is told', [
@@ -40,7 +64,7 @@ const mutants = [
     ['src/index.ts', 'await rpc.invoke(identity, match.route.op as OpName, input)', "await rpc.invoke({ ...identity, tenant: url.searchParams.get('tenant') ?? identity.tenant }, match.route.op as OpName, input)"],
     ['src/tenant.ts', INVOKE_TENANT_CHECK, ''],
     // (Since the review of D44 the object checks every identity's key; trusting what it is told is now this.)
-    ['src/tenant.ts', '      const live = await this.resolveKey(id.tenant, id.keyId)\n', "      const live = { subject: id.subject, kind: id.kind as 'key', name: id.name ?? '', scopes: id.scopes }\n"],
+    ['src/tenant.ts', '    const live = await this.resolveKey(id.tenant, id.keyId)\n', "    const live = { subject: id.subject, kind: id.kind as 'key', name: id.name ?? '', scopes: id.scopes }\n"],
   ]],
   ['secret stored in clear', [['src/ops-keys.ts', 't.tenant, keyId, id, sha256Hex(secret))', 't.tenant, keyId, id, secret)']]],
   ['list returning the stored secret material', [['src/ops-keys.ts', '    prefix: `viz_${row.key_id}`,', "    prefix: `viz_${row.key_id}`,\n    secretSha256: t.one<{ s: string }>('SELECT secret_sha256 AS s FROM key_secrets WHERE tenant = ? AND key_id = ?', t.tenant, row.key_id)?.s ?? null,"]]],
@@ -160,8 +184,8 @@ const mutants = [
   // ---- the review of D44 (design/reviews/d44-d52-d53-d60.md): each undoes one fix ----
   ['review M-1: OAuthIntrospection answers any caller (props.caller not checked)', [['src/introspection.ts', "  if (typeof caller !== 'string' || !OAUTH_INTROSPECTION_CALLERS.includes(caller)) return { v: 1, status: 'unauthorized' }", '']]],
   ['review M-1: invoke accepts an identity without a key, as the caller states it', [['src/tenant.ts',
-    "      if (typeof id.keyId !== 'string') throw new Problem(401, 'unauthenticated', 'Only an API key is accepted here.', 'Send \"Authorization: Bearer viz_<keyId>_<secret>\".')\n      // The key must still be live here, whatever KV or a cache said a moment ago.\n      const live = await this.resolveKey(id.tenant, id.keyId)\n      if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')\n      if ('status' in live) throw schemaProblem(live)\n      const identity: Identity = { ...id, ...live }",
-    "      let identity: Identity = id\n      if (id.keyId !== undefined) {\n        const live = await this.resolveKey(id.tenant, id.keyId)\n        if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')\n        if ('status' in live) throw schemaProblem(live)\n        identity = { ...id, ...live }\n      }"]]],
+    "    if (typeof id.keyId !== 'string') throw new Problem(401, 'unauthenticated', 'Only an API key is accepted here.', 'Send \"Authorization: Bearer viz_<keyId>_<secret>\".')\n    // The key must still be live here, whatever KV or a cache said a moment ago.\n    const live = await this.resolveKey(id.tenant, id.keyId)\n    if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')\n    if ('status' in live) throw schemaProblem(live)\n    const identity: Identity = { ...id, ...live }",
+    "    let identity: Identity = id\n    if (id.keyId !== undefined) {\n      const live = await this.resolveKey(id.tenant, id.keyId)\n      if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')\n      if ('status' in live) throw schemaProblem(live)\n      identity = { ...id, ...live }\n    }"]]],
   ['review M-1: a grant whose approver is not a key counts as live (approver check fails open)', [['src/ops-oauth.ts', "  if (id === null) return 'gone'", "  if (id === null) return 'live'"]]],
   ['review M-1: approve accepts an approver that is not a key', [['src/ops-oauth.ts', "  if (!c.id.subject.startsWith('key:')) throw new Problem(403, 'approver-not-a-key',", "  if (false) throw new Problem(403, 'approver-not-a-key',"]]],
   ['review M-2: the token endpoint asks the object without checking the tag', [['src/oauth-http.ts', "  if (!(await credentialTagValid(oauthConfig(env).clientKey, presented))) return refusedHere(req, env, unknownGrant())\n", '']]],
@@ -338,7 +362,8 @@ for (const [name, edits] of mutants) {
         detail = `no result within ${process.env.MUTANT_TIMEOUT_S ?? 900} s: the mutant hangs the suite`
       } else if (tests) {
         failed = true
-        detail = `${tests[1]} failed: ${files.join(', ')}`
+        const names = [...new Set([...out.matchAll(/^ FAIL\s+test\/\S+ > (.+)$/gm)].map((m) => m[1]))]
+        detail = `${tests[1]} failed: ${files.join(', ')}: ${names.slice(0, 3).join(' | ')}`
       } else noResult = true
     }
   }
