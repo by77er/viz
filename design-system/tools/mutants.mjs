@@ -1,11 +1,11 @@
 // Teeth for the checks: break each property in a copy of the system and confirm the check that guards it fails; confirm the harmless edits pass.
 //   node tools/mutants.mjs [workDir] [--only R1,X5,…] [--json out.json]
+//   node tools/mutants.mjs --check   runs nothing: every mutant's edit still applies to the source (deploy/ci/mutants-check.cjs)
 // workDir defaults to $VIZ_MUTANT_DIR, else the system temp directory; it must be outside the tree, which is never edited (AGENTS.md: mutants
 // are applied to a copy in a scratch area; one reached a pull request when applied in place). Each mutant gets a fresh copy of tools/, src/,
-// project/, fixtures/, the composed screens of the last two versions (those tools/audit.mjs reads) and what draws them, with node_modules
-// linked, and the copy is deleted afterwards. A page that a script writes is written again in the copy, so a mutant of the script or of
-// src/parts.mjs shows in it.
+// project/, fixtures/ and the latest review's compositions, with node_modules linked, and the copy is deleted afterwards.
 // The corpus and what each mutant expects: tools/mutants-corpus.mjs. Prints one row per mutant and exits non-zero if any is not as expected.
+// First, every command the chosen mutants use must pass on an unchanged copy: one that fails anyway, or cannot start, would catch every mutant.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir, loadavg, cpus } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -14,8 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { corpus } from './mutants-corpus.mjs'
 export { corpus }
 const root = resolve(new URL('..', import.meta.url).pathname)
-const composed = () => readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d) && existsSync(join(root, 'reviews', d, 'compositions'))).sort((a, b) => +b.slice(8) - +a.slice(8)).slice(0, 2)
-const COMPOSER = ['compositions', 'compose.mjs', 'stand-in.css', 'stand-in.js'], WRITES = ['tools/build.mjs', 'tools/previews.mjs', 'tools/reference.mjs', 'reviews/system-v10/compose.mjs']
+const latest = () => readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d) && existsSync(join(root, 'reviews', d, 'compositions'))).sort((a, b) => +a.slice(8) - +b.slice(8)).pop()
 
 export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
   base = resolve(base)
@@ -24,8 +23,7 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
   const dir = mkdtempSync(join(base, `viz-mutant-${m.id}-`))
   try {
     for (const p of ['tools', 'src', 'project', 'fixtures', 'package.json']) cpSync(join(root, p), join(dir, p), { recursive: true })
-    for (const rev of composed()) for (const p of COMPOSER) if (existsSync(join(root, 'reviews', rev, p))) cpSync(join(root, 'reviews', rev, p), join(dir, 'reviews', rev, p), { recursive: true })
-    cpSync(join(root, 'flows/fixture.js'), join(dir, 'flows/fixture.js'))
+    const rev = latest(); if (rev) cpSync(join(root, 'reviews', rev, 'compositions'), join(dir, 'reviews', rev, 'compositions'), { recursive: true })
     symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'))
     const f = join(dir, m.edit.file), apply = () => writeFileSync(f, m.edit.edit(readFileSync(f, 'utf8')))
     if (!m.after) apply()
@@ -34,20 +32,25 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     let r
     if (run === 'check') r = node(['tools/check.mjs', ...(m.args ?? []), ...(m.render ? [] : ['--no-render'])])
     else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs'])
-    else if (run === 'audit') { for (const s of WRITES) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
+    else if (run === 'audit') { for (const s of ['tools/build.mjs', 'tools/reference.mjs']) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
     const out = (r.stdout ?? '') + (r.stderr ?? ''), got = r.status === 0 ? 'pass' : 'fail', expect = m.expect ?? 'fail'
     const missing = got === 'fail' ? (m.all ?? []).filter((re) => !re.test(out)) : []
     const ok = got === expect && missing.length === 0
     const first = out.split('\n').find((l) => (run === 'chart' ? /^not ok|^\s+P\d|error:/.test(l) : /^(FAIL|LITERAL)|^\s{4}\w/.test(l))) ?? ''
-    return { id: m.id, what: m.what, run, expect, got, ok, missing: missing.map(String), first: first.trim() }
+    return { id: m.id, what: m.what, run, expect, got, ok, missing: missing.map(String), first: first.trim(), error: out.split('\n').find((l) => /Error/.test(l))?.trim() ?? '' }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(root, corpus.map((m) => ({ name: m.id, edits: [[m.edit.file, m.edit.edit]] })))
   const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
   const base = args.find((a, i) => !a.startsWith('--') && !['--only', '--json'].includes(args[i - 1])), only = opt('--only')?.split(',')
   const list = corpus.filter((m) => !only || only.includes(m.id)), rows = [], load = loadavg().map((x) => x.toFixed(2)).join(' ')
-  for (const m of list) { const r = runMutant(m, base); rows.push(r); process.stdout.write(`\r${rows.length}/${list.length} ${m.id}${r.ok ? '' : ' NOT AS EXPECTED'}        `) }
+  for (const c of new Set(list.map(({ run, args, render }) => JSON.stringify({ run, args, render })))) {
+    const r = runMutant({ ...JSON.parse(c), id: 'unmutated', what: 'nothing', expect: 'pass', edit: { file: 'package.json', edit: (s) => s } }, base)
+    if (!r.ok) { console.error(`the unmutated tests fail (${[r.run, ...(JSON.parse(c).args ?? [])].join(' ')}):\n${[r.error, r.first].filter(Boolean).join('\n')}`); process.exit(2) }
+  }
+  for (const m of list) { const { error, ...r } = runMutant(m, base); rows.push(r); process.stdout.write(`\r${rows.length}/${list.length} ${m.id}${r.ok ? '' : ' NOT AS EXPECTED'}        `) }
   const esc = (s) => String(s).replace(/\|/g, '\\|').slice(0, 150)
   console.log(`\n\nload average ${load} on ${cpus().length} cores\n\n| Mutant | What was broken | Run | Expected | Result | First line the check printed |\n|---|---|---|---|---|---|`)
   for (const r of rows) console.log(`| ${r.id} | ${esc(r.what)} | ${r.run} | ${r.expect === 'fail' ? 'caught' : 'passes'} | ${r.ok ? (r.expect === 'fail' ? 'caught' : 'passes') : '**' + (r.expect === 'fail' ? (r.got === 'pass' ? 'SURVIVED' : 'CAUGHT, but not every literal: ' + r.missing.join(' ')) : 'REFUSED') + '**'} | ${esc(r.first)} |`)
