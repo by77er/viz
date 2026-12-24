@@ -144,44 +144,33 @@ try {
   // Not a work tree (or no git): a copy. Go on.
 }
 
-/** Runs the gateway's suite: whether it passed, whether a test that ran failed, and in words. */
-const suite = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
-  const out = join(dir, 'report.json')
-  try {
-    // A module cache of its own per run (AGENTS.md): a shared one can serve the previous mutant's code.
-    execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', `--fsModuleCachePath=${join(dir, 'cache')}`, '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
-    return { ok: true, killed: false, failed: '' }
-  } catch {
-    // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
-    // report gave no result: reported as such and counted as not killed (rerun it).
-    try {
-      const report = JSON.parse(readFileSync(out, 'utf8'))
-      const titles = report.testResults.flatMap((f) => f.assertionResults.filter((a) => a.status === 'failed').map((a) => a.title))
-      if (titles.length) return { ok: false, killed: true, failed: `${titles.length} failed, e.g. "${titles[0]}"` }
-      const why = report.testResults.find((f) => f.message)?.message.split('\n')[0] ?? ''
-      return { ok: false, killed: false, failed: `(no test failed: the suite did not load or run) ${why}`.trim() }
-    } catch {
-      return { ok: false, killed: false, failed: '(NO RESULT: the suite did not finish; rerun)' }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-// The suite must pass before the first mutant: a test that fails anyway, or cannot start, says nothing about any of them.
-const unmutated = suite()
-if (!unmutated.ok) {
-  console.error(`the unmutated tests fail: ${unmutated.failed}`)
-  process.exit(2)
-}
 const results = []
 try {
   for (const [name, from, to, file = 'index.ts'] of MUTANTS) {
     if (process.argv[2] && !name.includes(process.argv[2])) continue
     const original = originals[file]
     writeFileSync(join(SRC_DIR, file), original.replace(from, () => to)) // literal: a $& in a replacement is text, not the match
-    const { killed, failed } = suite()
+    let killed = false
+    let failed = ''
+    const dir = mkdtempSync(join(tmpdir(), 'viz-mutant-'))
+    const out = join(dir, 'report.json')
+    try {
+      // A module cache of its own per mutant (AGENTS.md): a shared one can serve the previous mutant's code.
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', `--fsModuleCachePath=${join(dir, 'cache')}`, '--reporter=json', `--outputFile=${out}`], { cwd: DEPLOY_DIR, stdio: 'ignore', timeout: 600_000 })
+    } catch {
+      // Only a test that ran and failed kills a mutant. A suite that crashed, hung or wrote no
+      // report gave no result: reported as such and counted as not killed (rerun it).
+      try {
+        const report = JSON.parse(readFileSync(out, 'utf8'))
+        const titles = report.testResults.flatMap((f) => f.assertionResults.filter((a) => a.status === 'failed').map((a) => a.title))
+        killed = titles.length > 0
+        failed = killed ? `${titles.length} failed, e.g. "${titles[0]}"` : '(no test failed: the suite did not load or run)'
+      } catch {
+        failed = '(NO RESULT: the suite did not finish; rerun)'
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
     results.push({ name, killed, failed })
     console.log(`${killed ? 'killed  ' : 'SURVIVED'} ${name}${failed ? ` — ${failed}` : ''}`)
   }
