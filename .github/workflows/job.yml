@@ -1,0 +1,39 @@
+name: Job
+on:
+  push:
+    branches: ['claude/cloudflare-observability-platform-ibaqya-job-*']
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: '1.97.0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  run:
+    name: ${{ matrix.name }}
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"name": "machine", "install": "", "wasm": false, "run": "nproc; free -g; node -v; df -h / | tail -1; which google-chrome chromium firefox || true", "minutes": 30, "artifact": "machine"}, {"name": "shard mutants forget-1", "install": "shard", "wasm": false, "run": "mkdir -p /tmp/c && cp -r contracts shard /tmp/c/ && cd /tmp/c/shard && node scripts/mutants.mjs 'D85 S'", "minutes": 40, "artifact": "shard-mutants-forget-1"}]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: '22' }
+      - if: matrix.wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: wasm-engines, path: engine }
+      - name: npm ci
+        env: { DIRS: '${{ matrix.install }}' }
+        run: for d in $DIRS; do (cd "$d" && npm ci --no-audit --no-fund); done
+      - name: Run
+        env: { RUN: '${{ matrix.run }}' }
+        run: |
+          export OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          bash -o pipefail -c "$RUN" 2>&1 | tee "$OUT/log.txt"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: '${{ matrix.artifact }}', path: '${{ runner.temp }}/out', retention-days: 3 }
