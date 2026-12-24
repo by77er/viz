@@ -2,7 +2,9 @@
 //   node tools/mutants.mjs [workDir] [--only R1,X5,…] [--json out.json]
 // workDir defaults to $VIZ_MUTANT_DIR, else the system temp directory; it must be outside the tree, which is never edited (AGENTS.md: mutants
 // are applied to a copy in a scratch area; one reached a pull request when applied in place). Each mutant gets a fresh copy of tools/, src/,
-// project/, fixtures/ and the latest review's compositions, with node_modules linked, and the copy is deleted afterwards.
+// project/, fixtures/, the composed screens of the last two versions (those tools/audit.mjs reads) and what draws them, with node_modules
+// linked, and the copy is deleted afterwards. A page that a script writes is written again in the copy, so a mutant of the script or of
+// src/parts.mjs shows in it.
 // The corpus and what each mutant expects: tools/mutants-corpus.mjs. Prints one row per mutant and exits non-zero if any is not as expected.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir, loadavg, cpus } from 'node:os'
@@ -12,7 +14,8 @@ import { fileURLToPath } from 'node:url'
 import { corpus } from './mutants-corpus.mjs'
 export { corpus }
 const root = resolve(new URL('..', import.meta.url).pathname)
-const latest = () => readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d) && existsSync(join(root, 'reviews', d, 'compositions'))).sort((a, b) => +a.slice(8) - +b.slice(8)).pop()
+const composed = () => readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d) && existsSync(join(root, 'reviews', d, 'compositions'))).sort((a, b) => +b.slice(8) - +a.slice(8)).slice(0, 2)
+const COMPOSER = ['compositions', 'compose.mjs', 'stand-in.css', 'stand-in.js'], WRITES = ['tools/build.mjs', 'tools/previews.mjs', 'tools/reference.mjs', 'reviews/system-v10/compose.mjs']
 
 export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
   base = resolve(base)
@@ -21,7 +24,8 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
   const dir = mkdtempSync(join(base, `viz-mutant-${m.id}-`))
   try {
     for (const p of ['tools', 'src', 'project', 'fixtures', 'package.json']) cpSync(join(root, p), join(dir, p), { recursive: true })
-    const rev = latest(); if (rev) cpSync(join(root, 'reviews', rev, 'compositions'), join(dir, 'reviews', rev, 'compositions'), { recursive: true })
+    for (const rev of composed()) for (const p of COMPOSER) if (existsSync(join(root, 'reviews', rev, p))) cpSync(join(root, 'reviews', rev, p), join(dir, 'reviews', rev, p), { recursive: true })
+    cpSync(join(root, 'flows/fixture.js'), join(dir, 'flows/fixture.js'))
     symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'))
     const f = join(dir, m.edit.file), apply = () => writeFileSync(f, m.edit.edit(readFileSync(f, 'utf8')))
     if (!m.after) apply()
@@ -30,7 +34,7 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     let r
     if (run === 'check') r = node(['tools/check.mjs', ...(m.args ?? []), ...(m.render ? [] : ['--no-render'])])
     else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs'])
-    else if (run === 'audit') { for (const s of ['tools/build.mjs', 'tools/reference.mjs']) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
+    else if (run === 'audit') { for (const s of WRITES) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
     const out = (r.stdout ?? '') + (r.stderr ?? ''), got = r.status === 0 ? 'pass' : 'fail', expect = m.expect ?? 'fail'
     const missing = got === 'fail' ? (m.all ?? []).filter((re) => !re.test(out)) : []
     const ok = got === expect && missing.length === 0
