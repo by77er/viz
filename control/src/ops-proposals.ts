@@ -161,8 +161,8 @@ const safeSummary = (a: unknown, b: unknown, ops: PatchOp[]): string[] => {
 }
 
 /**
- * The changes one after the other. What their copies add is counted together, and the document between two changes is not kept: up to 50 of
- * them would be in memory at once. `summarise`: say what each change did.
+ * The changes one after the other. What their copies add is counted together, and the document between two changes is not kept.
+ * `summarise`: say what each change did.
  */
 function sequence(start: Dashboard, changes: Change[], summarise = false): { doc: unknown; failed: { name: string; error: string }[]; summaries: string[][] } {
   let doc: unknown = start

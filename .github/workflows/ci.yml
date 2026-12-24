@@ -7,8 +7,15 @@
 #
 # app/ and design-system/ are checked here too: the app's typecheck, unit tests, token check,
 # production build and that build read by app/serve.json's rules as the deploy reads it; the
-# design system's own tests and its check without the rendered audit. CI has no browser, so
-# neither's browser suites run here (deploy/README.md, "CI", says which).
+# design system's own tests and its check without the rendered audit.
+#
+# In a browser (deploy/ci/browsers.mjs; D109): a pull request that changes what they read also runs
+# the app's end-to-end suites against its mock, the design system's rendered checks, and the app
+# against the local stack, in jobs of their own beside these. A push to a branch does not (its pull
+# request does), nor does a deploy (the pull request did); a run by hand runs all of them.
+#
+# "CI passed" is the one check to require of a pull request: it fails when any job here failed, was
+# cancelled, or was skipped with something to do. No job here is given a secret or an environment.
 name: CI
 
 on:
@@ -16,16 +23,23 @@ on:
     branches: [main]
   push:
     branches: ['claude/**']
+  workflow_dispatch:
+    inputs:
+      browsers:
+        description: 'Also every suite that needs a browser'
+        type: boolean
+        default: true
   workflow_call: {}
 
 permissions:
   contents: read
 
 concurrency:
-  # A newer push to the same pull request or branch makes the older run pointless. Runs called
-  # by the deploy workflow are never cancelled from here (the event is not pull_request).
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to the same pull request or branch makes the older run pointless, and stops it. Never the checks of a
+  # deploy: called by the deploy workflow, this file sees that run's event and ref (a push to main, or a start by hand). A
+  # run started by hand is left to end. The ref of a pull request is its own, whatever its branch is called.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
 
 env:
   RUST_TOOLCHAIN: '1.97.0'
@@ -43,8 +57,14 @@ jobs:
       ts: ${{ steps.m.outputs.ts }}
       rust: ${{ steps.m.outputs.rust }}
       wasm: ${{ steps.m.outputs.wasm }}
+      browsers: ${{ steps.b.outputs.browsers }}
+      stack: ${{ steps.b.outputs.stack }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request is checked out as its merge into main: what differs from that commit's first parent is what it changes.
+          fetch-depth: 2
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -52,6 +72,11 @@ jobs:
         run: |
           node deploy/ci/matrix.mjs | tee -a "$GITHUB_OUTPUT"
           node deploy/ci/matrix.mjs --annotations
+      - id: b
+        env:
+          # `inputs` is empty on a push and in the checks before a deploy, whichever event started that.
+          WHICH: ${{ github.event_name == 'pull_request' && 'changed' || inputs.browsers && 'all' || 'none' }}
+        run: node deploy/ci/browsers.mjs needed "$WHICH" | tee -a "$GITHUB_OUTPUT"
 
   wasm:
     name: WASM engines
@@ -61,6 +86,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
@@ -104,6 +131,8 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
@@ -137,6 +166,8 @@ jobs:
         include: ${{ fromJSON(needs.discover.outputs.ts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -182,12 +213,13 @@ jobs:
         if: matrix.tsc
         working-directory: ${{ matrix.dir }}
         env:
+          DIR: ${{ matrix.dir }}
           EXCLUDE: ${{ matrix.exclude }}
         run: |
           if [ -z "$EXCLUDE" ]; then npx tsc --noEmit; exit; fi
           # Test files that import from a directory missing in this checkout (see deploy/ci/matrix.mjs).
           node -e 'const ex=process.env.EXCLUDE.split(" ");require("fs").writeFileSync("tsconfig.ci.json",JSON.stringify({extends:"./tsconfig.json",exclude:["node_modules",...ex]}))'
-          echo "::warning title=${{ matrix.dir }}::tsc and vitest exclude: $EXCLUDE"
+          echo "::warning title=$DIR::tsc and vitest exclude: $EXCLUDE"
           npx tsc --noEmit -p tsconfig.ci.json
       - name: Test
         if: matrix.npm
@@ -204,3 +236,41 @@ jobs:
         env:
           COMMANDS: ${{ matrix.commands }}
         run: bash -c "$COMMANDS"
+
+  # The suites in a browser that run on the app's own mock, or on no server at all.
+  browsers:
+    name: Browser
+    needs: discover
+    if: needs.discover.outputs.browsers != '[]'
+    uses: ./.github/workflows/browser-suites.yml
+    permissions:
+      contents: read
+    with:
+      jobs: ${{ needs.discover.outputs.browsers }}
+
+  # The app, and its mock, against viz itself run by wrangler on the runner: this one waits for the engines.
+  local-stack:
+    name: Browser
+    needs: [discover, wasm]
+    if: needs.discover.outputs.stack != '[]'
+    uses: ./.github/workflows/browser-suites.yml
+    permissions:
+      contents: read
+    with:
+      jobs: ${{ needs.discover.outputs.stack }}
+
+  passed:
+    name: CI passed
+    needs: [discover, wasm, rust, typescript, browsers, local-stack]
+    # Not in the checks before a deploy (main): the deploy waits for every job above by itself.
+    if: ${{ always() && github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job that had something to do passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node deploy/ci/passed.mjs

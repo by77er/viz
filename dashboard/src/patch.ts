@@ -27,8 +27,8 @@ export type ApplyOpsResult = { ok: true; doc: unknown } | { ok: false; error: Pa
 /** The most arrays and objects inside one another that a patch may leave. A dashboard has about ten. */
 export const MAX_PATCH_DEPTH = 100
 /**
- * The most the `copy` operations of one patch, or of patches with one `CopyBudget`, may add together, in characters of JSON. A copy says in a few bytes what may be large,
- * and may hold earlier copies, so the size of a patch does not bound the size of what it makes. This does.
+ * The most the `copy` operations of one patch, or of patches with one `CopyBudget`, may add together, in characters of JSON. A dashboard is at most a quarter of
+ * that. What a patch writes out is bounded by the size of the request it comes in.
  */
 export const MAX_PATCH_COPIED = 1024 * 1024
 
