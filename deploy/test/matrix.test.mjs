@@ -1,8 +1,8 @@
 // node --test deploy/test/: the CI matrix skips what a checkout lacks.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { REPO_ROOT } from '../lib/common.mjs'
 import { RUST, TS, matrix } from '../ci/matrix.mjs'
@@ -137,4 +137,22 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
   }
   const ci = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
   assert.match(ci, /- name: Typecheck\n\s+if: matrix\.tsc\n/)
+})
+
+test('demo/ names every directory its sources and tests read, and is checked by commands that exist', () => {
+  const demo = TS.find((c) => c.dir === 'demo')
+  const read = new Set()
+  for (const f of readdirSync(join(REPO_ROOT, 'demo'), { recursive: true })) {
+    // What is generated (the snapshot's list of files, builds) is not in a checkout.
+    if (!/\.(ts|mjs)$/.test(f) || /node_modules|\.build|\.wrangler|^frozen\/data\//.test(f)) continue
+    for (const [, path] of readFileSync(join(REPO_ROOT, 'demo', f), 'utf8').matchAll(/from '(\.[^']+)'/g)) read.add(relative(REPO_ROOT, join(REPO_ROOT, 'demo', dirname(f), path)).split('/')[0])
+  }
+  assert.ok(read.has('engine') && demo.wasm, 'its snapshot and its Worker run the engines')
+  for (const dir of read) assert.ok(['demo', 'engine'].includes(dir) || demo.needs.includes(dir), `demo/ reads ${dir}/`)
+  const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'demo/package.json'), 'utf8')).scripts
+  assert.deepEqual(demo.commands, ['npm run typecheck'])
+  assert.match(scripts.typecheck, /tsc --noEmit -p frozen/)
+  // The frozen Worker's suite and the recorder's are part of `npm test`, after the snapshot they need.
+  assert.match(scripts.test, /&& npm run test:frozen$/)
+  assert.match(scripts['test:frozen'], /frozen\.mjs snapshot --if-missing && vitest run --config frozen\/vitest\.config\.ts/)
 })

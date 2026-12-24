@@ -83,6 +83,12 @@ export const TS = [
   // without its rendered audit. Not run in CI: the rendered audit, tools/audit.mjs, the
   // before-and-after images (tools/shots.mjs) and the speed measurements (tools/speed.mjs).
   { dir: 'design-system', tsc: false, commands: ['node tools/check.mjs --no-render'] },
+  // The public demo (D97): a synthetic shop's generator and feeder, and the one Worker that serves the recording of it. Its sources
+  // and tests read other components' sources by relative path (nothing is installed there): the dashboards' and monitors' own
+  // validators, the ingest decoder and the storage engine, through which the metric snapshot is made, the query engine and query's
+  // reading of parameters, and the app's list of files and its reading of a recording. `npm test` makes the snapshot (4 MB,
+  // git-ignored, under a minute) and holds it to the stage's recorded answers. Not run in CI: the browser tour (frozen/e2e/tour.mjs).
+  { dir: 'demo', wasm: true, needs: ['contracts', 'dashboard', 'ruler', 'anomaly', 'edge', 'query', 'shard', 'app', 'design-system'], commands: ['npm run typecheck'] },
   // The public docs (D98): plain Node, no TypeScript of their own. The tests import the TypeScript sources they document
   // (Node's type stripping) and ask the MCP server for its tools/list, so mcp/'s packages are installed; they fail when
   // docs/site.json is not what the sources build, or when a page names something the code does not have.
