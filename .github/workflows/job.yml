@@ -9,15 +9,48 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  wasm:
+    name: WASM engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   run:
     name: ${{ matrix.name }}
-
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "what three SDKs send", "install": "", "wasm": false, "run": "echo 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 | base64 -d | tar -xz -C $RUNNER_TEMP && bash $RUNNER_TEMP/sdk/run.sh", "minutes": 15, "artifact": "what-three-SDKs-send"}]
+        include: [{"name": "rev-reg creation cost and slow R2", "install": "stack bench", "wasm": true, "run": "mkdir -p \"$(dirname 'stack/test/gateway/zz-rev-cost.e2e.test.ts')\" && echo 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 | base64 -d | gunzip > 'stack/test/gateway/zz-rev-cost.e2e.test.ts'\ncd stack && npx vitest run -c vitest.gateway.config.ts --maxWorkers=2 test/gateway/cost.e2e.test.ts test/gateway/registration.e2e.test.ts && npx vitest run -c vitest.gateway.config.ts --maxWorkers=1 --fsModuleCachePath /tmp/c1 test/gateway/zz-rev-cost.e2e.test.ts", "minutes": 25, "artifact": "rev-reg-creation-cost-and-slow-R2"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

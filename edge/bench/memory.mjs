@@ -187,8 +187,7 @@ const asJson = args.includes('--json')
 // bounds, 32 MiB in workerd and 64 MiB in Node (it peaks at 28.4 / 50.8 MiB at the token limit).
 // The decode limits' "bytes allocated" test, for what a status cannot show (edge/README.md).
 const check = args.includes('--check')
-// So has a request of as many series as it may have: a few numbers for each, and what is not collected yet.
-const budget = (json, where, rows) => (!json && !(rows >= 100_000) ? 16 : where === 'workerd' ? 32 : 64)
+const budget = (json, where) => (!json ? 16 : where === 'workerd' ? 32 : 64)
 let failures = 0
 const dumpAt = args.indexOf('--dump')
 const dump = dumpAt >= 0 ? args.splice(dumpAt, 2)[1] : null
@@ -216,9 +215,9 @@ for (const [name, path, json, snappy, make] of cases) {
   const w = wantWorkerd ? await runWorkerd(dir, bundlePath, bodyFile, spec, port++) : null
   if (check) {
     for (const [where, x] of [['Node', n], ['workerd', w]]) {
-      if (x && (x.error || x.peak > budget(json, where, x.rows))) {
+      if (x && (x.error || x.peak > budget(json, where))) {
         failures++
-        console.error(`CHECK FAILED  ${name} (${where}): ${x.error ? x.error.slice(0, 120) : `peak ${x.peak.toFixed(1)} MiB > ${budget(json, where, x.rows)}`}`)
+        console.error(`CHECK FAILED  ${name} (${where}): ${x.error ? x.error.slice(0, 120) : `peak ${x.peak.toFixed(1)} MiB > ${budget(json, where)}`}`)
       }
     }
   }

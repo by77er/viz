@@ -19,11 +19,13 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "Ledger", "Leaf", "Tenant"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "viz-lake" }],
   "kv_namespaces": [{ "binding": "CONFIG", "id": "viz-app-realstack-config" }],
-  // The gateway's three backends: entrypoints of this same script.
+  // The gateway's three backends, and viz-control's way to viz-ingest's shards (it has a new tenant's
+  // streams registered before anybody writes, control/wrangler.jsonc): entrypoints of this same script.
   "services": [
     { "binding": "INGEST", "service": "viz-app-realstack", "entrypoint": "Ingest" },
     { "binding": "QUERY", "service": "viz-app-realstack", "entrypoint": "Query" },
-    { "binding": "CONTROL", "service": "viz-app-realstack", "entrypoint": "Control" }
+    { "binding": "CONTROL", "service": "viz-app-realstack", "entrypoint": "Control" },
+    { "binding": "STREAMS", "service": "viz-app-realstack", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } }
   ],
   "queues": {
     "producers": [
@@ -40,6 +42,7 @@
   "vars": {
     "CELL": "cell-0",
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
+    "SHARD_REGISTRATION": "logged",
     // Production has 32; 8 keeps one local process small (query/test uses 8 too).
     "LEAF_POOL_SIZE": "8",
     // The app's local origins, so the Settings base URL can point here directly (CORS).
