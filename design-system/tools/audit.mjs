@@ -584,7 +584,7 @@ for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 400, h: 800, coarse
   for (const p of pages.filter((x) => /compositions|\/flows\//.test(x) && onWall(x) === !!f.wall)) {
     try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(200) } catch { continue } // reported above
     if (!(await page.evaluate(() => !!document.querySelector('.vz-view, .vz-wall')))) continue
-    const c = await page.evaluate(count); firsts.push({ page: p, ...c }); for (const [kind, msg] of judge(c)) results.push({ page: p, config: `${f.w}x${f.h}`, kind, msg }) }
+    const c = await page.evaluate(count); firsts.push({ ...c, tall: c.page, page: p }); for (const [kind, msg] of judge(c)) results.push({ page: p, config: `${f.w}x${f.h}`, kind, msg }) }
   await ctx.close() }
 // Reload while scrolled to a chart, and a jump to a chart after load (v9; the v8 review's B1). Every system page with a chart, at both
 // layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last). For each: the

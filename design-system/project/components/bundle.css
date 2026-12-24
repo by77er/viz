@@ -865,6 +865,7 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-query-word { color: var(--ink-secondary); } /* structure by weight and ink, never by colour: what a query reads is strong, what it does to it is quiet */
 .vz-query-hint { color: var(--ink-muted); }
 textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink); }
+.vz-query b { font-weight: var(--text-data-strong-weight); } /* the mono's strong is 500 */
 
 /* Progress: measured work. The bar exists only when its length is a real fraction. */
 .vz-progress { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
@@ -925,8 +926,10 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 }
 @media (max-width: 379px) {
   .vz-bar .vz-bar-home { display: none; }
-  .vz-bar-nav { flex: 1 1 0; }
-  .vz-bar-nav > a { flex: 1 1 auto; gap: var(--space-1); padding-inline: var(--space-1); font: var(--text-small); } /* what room there is, shared out between them */
+  .vz-bar-end { flex: none; }
+  .vz-bar-nav { flex: 1 1 0; justify-content: space-between; padding-left: calc(var(--space-4) - var(--space-1)); } /* the first word on the page's gutter, the last beside the search */
+  .vz-bar-nav > a, .vz-bar-count { gap: var(--space-half); }
+  .vz-bar-nav > a { padding-inline: var(--space-1); font: var(--text-small); }
   .vz-bar-nav > a[aria-current] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
 }
 
@@ -991,6 +994,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-panel-unit { flex: none; font: var(--text-small); color: var(--ink-muted); }
 .vz-panel-acts { display: flex; flex: none; align-items: center; align-self: flex-start; gap: var(--space-2); min-height: var(--control-sm); margin-left: auto; font: var(--text-small); color: var(--ink-secondary); }
 .vz-panel-acts > .vz-status { font: var(--text-small); }
+.vz-panel-acts .vz-button[data-icon] { z-index: var(--layer-raised); } /* its hit area reaches over the empty strip above the plot, and a menu it opens is in its own layer */
 .vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: var(--plot); padding-left: var(--axis); } /* in the plot's place, at its height: what happened, and the act that helps */
 .vz-panel-missing > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 /* While a dashboard is changed: what can be done with a panel stands in a strip above its title. What was picked up stays where it is, on
@@ -1019,6 +1023,7 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-spark { display: block; flex: 1 1 calc(var(--spark) / 2); min-width: calc(var(--spark) / 2); max-width: var(--spark); height: var(--spark-height); overflow: visible; }
 .vz-spark path { fill: none; stroke: var(--ink-muted); stroke-width: var(--icon-stroke); stroke-linejoin: round; stroke-linecap: round; } /* its shape, without a scale: the figure beside it is the value */
 .vz-spark circle { fill: var(--ink); stroke: none; } /* now */
+.vz-table[data-fold] td:has(> .vz-spark) { align-self: center; } /* a line has no baseline: its row is as low as the words beside it */
 .vz-table .vz-spark { width: var(--spark); min-width: 0; max-width: 100%; height: calc(var(--row) - 2 * var(--space-1)); }
 @container (max-width: 639px) {
   .vz-grid > .vz-panel:has(> .vz-number) { grid-column: span 6; } /* numbers stand two to a row on a phone */

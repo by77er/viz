@@ -47,6 +47,10 @@
     svg.prepend(el('path', { class: 'vz-wash', d })); const t = new Date(spec.t0 + top[0] * spec.step).toISOString().slice(11, 16)
     el('circle', { class: 'vz-peak', cx: x(top[0]), cy: y(top[1]), r: 5 }, svg); const w = el('text', { class: 'vz-on-plot', 'data-peak': '', x: x(top[0]) - 12, y: y(top[1]) - 8, 'text-anchor': 'end' }, svg); w.textContent = `Highest: ${top[1]} at ${t}` }
 
+  // the threshold's words start after a marker that would strike them through
+  function clear(chart, spec) { const words = spec.threshold && [...chart.querySelectorAll('text.vz-on-plot')].find((t) => t.textContent === spec.threshold.label); if (!words) return
+    for (const l of chart.querySelectorAll('.vz-marker')) { const x = +l.getAttribute('x1'), b = words.getBBox(); if (x > b.x - 4 && x < b.x + b.width + 4) words.setAttribute('x', x + 6) } }
+
   function draw() {
     document.querySelectorAll('.vz-spark[data-spark]').forEach(spark)
     for (const c of document.querySelectorAll('.vz-chart[data-chart]:not([data-ready])')) {
@@ -57,7 +61,7 @@
       if (c.dataset.scale) { const fit = () => { c.style.zoom = String(+c.dataset.scale * Math.min(innerWidth / 1920, innerHeight / 1080)) }; fit(); addEventListener('resize', fit) }
       const states = c.querySelector('.vz-states'); c.vz = window.vzChart(c, spec); const over = () => { if (c.dataset.watch != null) watch(c, spec) }
       const line = c.dataset.legend === 'line' ? document.createElement('div') : null; if (line) { line.className = 'vz-legend-line'; line.setAttribute('aria-hidden', 'true'); c.append(line) } if (states) c.insertBefore(states, line)
-      const after = () => { over(); if (line) legend(c, line) }; after(); new ResizeObserver(() => requestAnimationFrame(after)).observe(c); document.fonts?.addEventListener?.('loadingdone', () => requestAnimationFrame(after)) } }
+      const after = () => { over(); clear(c, spec); if (line) legend(c, line) }; after(); new ResizeObserver(() => requestAnimationFrame(after)).observe(c); document.fonts?.addEventListener?.('loadingdone', () => requestAnimationFrame(after)) } }
   window.standIn = { charts, sparks, draw }
   draw()
 })()
