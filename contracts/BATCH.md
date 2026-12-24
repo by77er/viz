@@ -47,9 +47,9 @@ then n_labels times:  u16 name_len, name bytes (UTF-8), u16 value_len, value byt
 Rules:
 
 - **Size.** An encoded batch is at most 1 MiB (1,048,576 bytes), because a shard stores it
-  as one value. `edge` splits a slot's rows into as many batches as that takes, in arrival
-  order. `Shard.append` answers `too_large` for anything bigger. The number exists once in
-  code, as `MAX_BATCH_BYTES` in `shard/src/shard.ts`; `edge` imports it.
+  as one value. `edge` splits a slot's rows into as many batches as that takes, in order.
+  `Shard.append` answers `too_large` for anything bigger. The number exists once in code, as
+  `MAX_BATCH_BYTES` in `shard/src/shard.ts`; `edge` imports it.
 - **Labels.** Names and values are valid UTF-8 with no NUL byte. Names are non-empty and at
   most 1,024 bytes; values at most 8,192 bytes; a series has at most 128 labels.
   Empty-valued labels are dropped before encoding. An entry's labels are sorted by name in
@@ -64,8 +64,12 @@ Rules:
 - **Timestamps** are Unix milliseconds from 0 to 253,402,300,799,999 (years 1970 to 9999),
   so a UTC day is always `YYYY-MM-DD`. `edge` rejects anything else, and anything outside
   the accept window.
-- **Rows** are in arrival order. A batch need not be sorted. If a batch holds two rows with
-  the same `(series_id, ts)`, the **later row wins**, everywhere: flush, merge and read.
+- **Rows** need not be sorted. If a batch holds two rows with the same `(series_id, ts)`, the
+  **later row wins**, everywhere: flush, merge and read. `edge` writes a request's rows in the order
+  they arrived, but puts the samples of one series next to each other (a histogram's or summary's
+  points go by their `_count` series), each series in its arrival order still. (Changed 2026-12-24,
+  D108. A series' labels are in every batch that has a sample of it, so a request with several
+  exports of the same series, as a Collector makes, was several times as many batches.)
 - **Staleness.** A Prometheus staleness marker is the NaN with bits `0x7ff0000000000002`. It
   is stored as a normal value and interpreted only inside the engine. Value bytes are
   copied, never passed through arithmetic: JavaScript engines may rewrite a NaN's payload.
@@ -92,20 +96,24 @@ rounded up), a batch whose new series would take the stream past the limit is re
 ```
 
 Nothing of the batch is stored. `refused` holds the ids that are new to the window and do
-not fit; ids already active are never in it. `edge` rebuilds its batches without those
-series and appends again, so samples of existing series are accepted at the limit; a point of
+not fit; ids already active are never in it. `edge` leaves out the points that need them and
+appends the rest of the batch, so samples of existing series are accepted at the limit; a point of
 several series is left out whole when any of its series is refused (next section). The sender
 is told: Remote Write gets 400 naming the limit and how many samples were written (D21); OTLP
 gets `partial_success` with the refused points counted and the same message.
 
-Such a refusal is about one batch. `edge` therefore still sends the shard the other batches of the
-request before it leaves anything out (after a refusal under a grant they are appended without
-one), and leaving rows out of a batch moves none from another batch into it: a batch that loses no
-row keeps its bytes and is not sent again. So a request of many batches is answered in a few
-rounds, and always answered: if it takes more than twice as many as a shard has batches, other
-senders are taking the room meanwhile, and the request is refused for a retry. (Added 2026-12-24,
-D108: until then `edge` learned of one batch a round, in at most three rounds, and a request with
-new series in more batches than that was refused with a retryable status on every retry.)
+**One batch is settled before the next one is sent to that shard**, so a later batch of a request
+never takes the room that an earlier one counted on, and no other batch changes. (After a refusal
+under a grant, the rest of that shard's batches are appended without one.) A batch is sent **at most
+five times**: with the shard's share of the limit; again without the points it was refused for; and
+if other requests have taken the room meanwhile, with the count the shard last gave as `seriesLimit`.
+That leaves no room, so the shard answers with every new series of the batch, and what is left of it
+needs none. (Not 0: a shard sizes its filter of active series by the limit it is sent.) If the fifth is
+refused too, the request is, with a retryable status. So what a request costs a shard at the limit is
+a few times its batches, never their square, and the request is answered. (Added 2026-12-24, D108:
+until then `edge` sent all batches again after each refusal, for at most three rounds that learned
+of one batch each, and a request with new series in more batches than that was refused with a
+retryable status on every retry.)
 
 The count is exact up to 4,096 ids per bucket and an estimate above (HyperLogLog, standard
 error 1.6%); membership above that threshold is a Bloom filter, so about 1% of new series
@@ -216,9 +224,16 @@ been built. They are `edge`'s; nothing downstream checks them.
   stream's label set; a metric data point. Every entry counts, including a repeated key (which OTLP
   forbids: "keys MUST be unique"), an entry with an empty value and an empty key-value list, which
   the mappings then drop. An item over the limit is refused on its own, and the rest of the request
-  is decoded as before; a resource or scope over it refuses every span, record or point under it. A
-  metric data point over it, and every point under a metric scope over it, is refused as `label set
-  too large to fit one batch`: no series can hold that many labels.
+  is decoded as before; a resource or scope over it refuses every span, record or point under it, but
+  a metric scope only the histograms and summaries, whose series carry it. A metric data point over it,
+  and those under such a resource or scope, are refused as `label set too large to fit one batch`: no
+  series can hold that many labels.
+- **What cannot be read of a histogram, a summary or a metric scope** (added 2026-12-24, D108) costs the
+  points it belongs to and not the request, whose gauges and sums were stored before viz read these
+  parts at all. Bytes that are not UTF-8 become U+FFFD; a value nested more than 16 deep counts as over
+  the values limit; a JSON field of the wrong type refuses the point, or the points of the metric or of
+  the scope that it stands in, and is named. A body that is not protobuf or not JSON is 400 as before,
+  and so is any of these faults in a gauge, a sum, a resource, or a metric's name or unit.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
   for its events or links, as before.
 - **Which reason.** An item over the values limit is refused for it after the checks that need
@@ -237,8 +252,24 @@ been built. They are `edge`'s; nothing downstream checks them.
   gauges. OTLP gauges and sums are decoded first, whatever their place in the body, under the limits
   above; histograms and summaries after them, each point only while the request stays within the
   decoded size, the number of series and the number of samples. A point that does not fit is refused
-  on its own (`partial_success`), and the rest of the request is stored. So histograms never cost a
-  request its gauges and sums, and are never the reason for a 413.
+  on its own (`partial_success`), and the rest of the request is stored. So histograms do not cost a
+  request its gauges and sums, and are not the reason for a 413 (but for one that takes points whose
+  labels fill most of a batch: "What a request's batches take", below).
+- **Labels read per OTLP metrics request** (added 2026-12-24, D108). A resource's labels are in the
+  body once and are read for every point under it, so a small body can ask for far more work than its
+  size. At most `maxLabelBytes` (128 MiB by default) are read to find the series of a request's points,
+  each point's with those of its resource, and a histogram's once for each of its series. When they
+  are used up, the next gauge or sum point refuses the request whole (413, nothing appended), and
+  histograms and summaries are refused one by one, as points that did not fit the request. What needs
+  no labels is looked at first: a point without a time inside the accept window, or without a value,
+  is refused for that and its labels are not read. A gauge or sum point with the same attributes as
+  the point before it has that point's series, and nothing is read again.
+- **What a request's batches take** (every signal; added 2026-12-24, D108). At most `maxAppendBytes`
+  (48 MiB by default) for all of them together; over it the request is refused whole: 413, nothing
+  appended. Each batch repeats the labels (or resource and scope) of what it has rows of, which the
+  decoded size counts once. A request that passes this limit within the others has series, points or
+  resources whose labels fill a large part of a batch, over and over. A shard takes at most 64 MiB of
+  one tenant, so without the limit such a request could be refused for room on every retry.
 - **JSON bodies.** At most `maxJsonTokens` (1,048,576 by default) structural characters
   (`{`, `[`, `,` and `:` outside strings), counted before the body is parsed, because parsing
   builds every value at once. Over it: 413.
