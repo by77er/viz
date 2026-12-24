@@ -498,8 +498,16 @@ As for metrics, by sender: the routing key is `job=<job>\u0000instance=<instance
   are, any other value as its plain JSON text. For the string values every sender uses, this
   is the key the OTLP metrics path builds, so one sender's metrics, spans and logs take the
   same slot number in their pools.
-- **Loki push**: per stream, from its `job` and `instance` labels (missing = empty), as for
-  Remote Write.
+- **Loki push**: per stream, from its `job` and `instance` labels (one of them missing = empty), as
+  for Remote Write. A stream with **neither** label is routed by itself: its key is
+  `stream=<stream_id in decimal>` (since 2026-12-24, D116; before, every such stream of a tenant had
+  the same key, so all of them went to one of its shards and the others' room was never used).
+
+Nothing downstream may rely on where a stream is. Its slot changes when the pool map does, and the
+slots of pushed streams with neither label changed with the release that began to route them by
+themselves. Neither needs a step of its own: readers ask every shard the tenant may write to, rows are
+ordered by their columns and not by arrival, and a retry stored on both sides of such a change is one
+row by its row key.
 
 `edge` groups rows by slot and splits each slot's rows into batches of at most
 `MAX_BATCH_BYTES`, in arrival order.
