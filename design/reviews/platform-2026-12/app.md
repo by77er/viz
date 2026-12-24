@@ -451,4 +451,5 @@ and 11 (a refused "New key" is out of view at 1440 by 900 and on a phone; visibl
   tests pass. So the causes above are the causes, and the tests can turn green. Nothing of that copy is committed.
 - The existing suites: `node e2e/<name>.cjs` in `app/`, `node tools/check.mjs` and `node tools/audit.mjs` in `design-system/`.
 - 38 scripts for the rows marked "by hand", in one tenant with 336 series at 15 s for about four hours. No load
-  test, no deployment of my own, no cost worth naming. Everything made was deleted again.
+  test, no deployment of my own, no cost worth naming. Everything made was deleted again, but for the notifier's
+  configuration, which the API can only replace: it now names a receiver that sends nowhere.
