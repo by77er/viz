@@ -4,14 +4,15 @@
 //
 //   node scripts/recording-mutants.mjs <copy of app/> [name filter]
 //
-// It edits the copy in place, so give it one outside any git work tree, with dashboard/, design-system/ and contracts/ beside it;
-// its node_modules may be a symlink. The unmutated suite runs first and has to pass: in a copy that lacks something, every mutant
-// would seem caught. Each run gets a module cache of its own, so none is served the previous mutant's code.
+// It edits the copy in place, so give it one outside any git work tree, with dashboard/, design-system/ (its dist/ generated) and
+// ruler/openapi.json beside it; its node_modules may be a link to a directory of that name. The unmutated suite runs first and has
+// to pass: in a copy that lacks something, every mutant would seem caught. Each run gets a module cache of its own, so none is
+// served the previous mutant's code.
 // Temporary files go under VIZ_SCRATCH, or the system's temp directory.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 /** [name, file, text in the file, what replaces it] */
 const MUTANTS = [
@@ -87,7 +88,7 @@ function failing() {
   }
   try {
     const report = JSON.parse(readFileSync(`${dir}/report.json`, 'utf8'))
-    return report.testResults.flatMap((f) => (f.assertionResults.length ? f.assertionResults.filter((a) => a.status === 'failed').map((a) => `${f.name.split('/src/')[1]}: ${a.title}`) : f.status === 'failed' ? [`${f.name.split('/src/')[1]}: ${UNLOADED}`] : []))
+    return report.testResults.flatMap((f) => (f.assertionResults.length ? f.assertionResults.filter((a) => a.status === 'failed').map((a) => `${relative(APP, f.name)}: ${a.title}`) : f.status === 'failed' ? [`${relative(APP, f.name)}: ${UNLOADED}`] : []))
   } catch {
     return null
   } finally {
