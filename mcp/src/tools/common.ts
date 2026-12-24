@@ -297,10 +297,12 @@ export function cleanDigest(d: PanelDigest): PanelDigest {
   }
 }
 
+const PROBLEM_BADGES = { error: 'QUERY FAILED', deadline: 'NOT EVALUATED', limit: 'NOT EVALUATED', list: 'NOT NUMBERS', substitution: 'QUERY INVALID' } as const
+
+/** A panel in one or two words: what its numbers say, then what else of it gave none. A panel that breaches is marked so whatever failed beside it. */
 export function badgeOf(d: PanelDigest, problem?: PanelRun['problem']): string {
-  if (problem) return problem.kind === 'error' ? 'QUERY FAILED' : problem.kind === 'deadline' || problem.kind === 'limit' ? 'NOT EVALUATED' : problem.kind === 'list' ? 'NOT NUMBERS' : 'QUERY INVALID'
+  const said = d.state && d.state !== 'ok' ? d.state.toUpperCase() : d.outliers ? 'OUTLIER' : ''
+  if (problem) return [said, PROBLEM_BADGES[problem.kind]].filter(Boolean).join(', ')
   if (d.noData) return 'NO DATA'
-  if (d.state && d.state !== 'ok') return d.state.toUpperCase()
-  if (d.outliers) return 'OUTLIER'
-  return d.state === 'ok' ? 'ok' : ''
+  return said || (d.state === 'ok' ? 'ok' : '')
 }

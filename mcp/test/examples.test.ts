@@ -51,6 +51,22 @@ describe('read_dashboard on the examples', () => {
     })
   }
 
+  it('a panel that breaches is marked so, whatever else of it gave no numbers', async () => {
+    const x = harness({ prom: { signalErrors: { boom: [422, 'query exceeded limit max_spans: at least 90000 spans in range, the limit is 30000'] } } })
+    telemetry(x, t.tenant)
+    for (const [id, more, badge] of [['half_lines', { lang: 'logql', expr: '{service_name="checkout"}' }, 'CRIT, NOT NUMBERS'], ['half_failed', { lang: 'traceql', expr: '{ name = "boom" } | rate()' }, 'CRIT, QUERY FAILED']] as const) {
+      const spec = example('service_red', id)
+      spec.queries.more = more
+      spec.panels.error_ratio.queries.push('more')
+      await createDashboard(t.admin, spec)
+      const r = await rest(x, agent.key, 'read_dashboard', { id, panels: ['error_ratio'] })
+      expect(r.status, r.text).toBe(200)
+      expect(r.structured.data.panels[0]).toMatchObject({ id: 'error_ratio', badge })
+      expect(r.text).toContain(`## [${badge}] Error ratio`)
+      expect(r.structured.counts.crit).toBe(1)
+    }
+  })
+
   it('service_red: the error ratio is CRIT, and the TraceQL panel is evaluated beside the PromQL ones', async () => {
     const at = NOW_MS - 10 * 60_000
     h.prom.signals.set(t.tenant, { lines: [], spans: [2500, 3000].map((ms, i) => ({ traceId: String(i + 1).padStart(32, 'a'), spanId: String(i + 1).padStart(16, 'b'), service: 'checkout', name: 'POST /checkout', start: at + i, ms })) })
