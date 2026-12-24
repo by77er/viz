@@ -65,6 +65,18 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 - **The first key** of a tenant is made by `Tenant.provision(tenant)`, reachable only
   through the Durable Object binding. There is deliberately no HTTP route for it: such a
   route would have to take a tenant from the request.
+- **The key a deploy checks itself with** (`contracts/deploy-key.mjs`, `design/DECISIONS.md` D120). The deploy's smoke test
+  writes a short-lived key record to KV with its own Cloudflare credentials, for the tenant `smoke` and with a mark that says
+  so. The `Tenant` object is the authority on its keys and does not know this one, so where `resolveKey` says no and the
+  tenant is `smoke`, `identify` looks at the record's mark and asks the object to take the key on
+  (`Tenant.adoptDeployKey`, reachable only through the binding). The object holds to the contract, not to the record: this
+  one tenant, the scopes `write`, `read`, `monitors:read` and `monitors:write` whatever the record claims (here they open
+  `whoami` only), until the record's end and never for more than an hour, within the tenant's cap on keys. The key is listed
+  as `service:viz-deploy/<keyId>` with its end, and taking it on is one audit entry, `key.service` by `system:viz-deploy`. A
+  key that was disabled or has ended here is not taken on again. Control writes nothing about it to KV: the record is the
+  deploy's, which deletes it. Taking on the next deploy's key forgets the ones that have ended. For every other tenant
+  nothing changes, not even the number of KV reads.
+  The tenant `smoke` can still be provisioned: keys that viz issued to its own services do not count as somebody's.
 
 ### Keys (screen 8)
 

@@ -299,6 +299,26 @@ const mutants = [
   ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- the key a deploy makes for itself (D120): run with MUTANT_TESTS=test/deploy-key.test.ts ----
+  ['deploy key: the object takes one on for any tenant', [['src/tenant.ts', 'const terms = tenant === DEPLOY_TENANT && KEY_ID.test(keyId)', 'const terms = KEY_ID.test(keyId)']]],
+  ['deploy key: another tenant\'s object is taken over in the deploy\'s name', [['src/tenant.ts', "if (!terms || (this.tenant !== '' && this.tenant !== tenant)) return null", 'if (!terms) return null']]],
+  ['deploy key: the object believes the terms it is told', [['src/tenant.ts', '? deployKeyOf(deployKeyRecord(key?.secretSha256, key?.endsAt), now) : null', '? key : null']]],
+  ['deploy key: storage is opened before the terms are checked', [['src/tenant.ts', '    const terms = tenant === DEPLOY_TENANT', '    this.openStorage()\n    const terms = tenant === DEPLOY_TENANT']]],
+  ['deploy key: every tenant\'s unknown key is looked up in KV again', [['src/identity.ts', 'live === null && principal.tenant === DEPLOY_TENANT', 'live === null']]],
+  ['deploy key: a marked record of another tenant is read as a deploy\'s', [['../contracts/deploy-key.mjs', 'tenant !== DEPLOY_TENANT || disabled === true', 'disabled === true']]],
+  ['deploy key: a disabled record is read as good', [['../contracts/deploy-key.mjs', ' || disabled === true', '']]],
+  ['deploy key: a mark of any version', [['../contracts/deploy-key.mjs', ' || deploy.v !== DEPLOY_KEY_VERSION', '']]],
+  ['deploy key: an end that has passed is taken', [['../contracts/deploy-key.mjs', 'endsAt <= now || ', '']]],
+  ['deploy key: any end, however far', [['../contracts/deploy-key.mjs', ' || endsAt > now + DEPLOY_KEY_MAX_MS', '']]],
+  ['deploy key: it may administer', [['src/ops-keys.ts', 'JSON.stringify(DEPLOY_KEY_SCOPES), keyId', "JSON.stringify([...DEPLOY_KEY_SCOPES, 'admin']), keyId"]]],
+  ['deploy key: it never ends here', [['src/ops-keys.ts', 'now, JSON.stringify(actor), key.endsAt,', 'now, JSON.stringify(actor), null,']]],
+  ['deploy key: taken on again though the object knows it', [['src/ops-keys.ts', "  if (t.one('SELECT key FROM key_secrets WHERE tenant = ? AND key_id = ?', t.tenant, keyId)) return\n", '']]],
+  ['deploy key: the ended ones are never forgotten', [['src/ops-keys.ts', 'prefix.length, prefix, now)) forgetKey(t, k.id)', 'prefix.length, prefix, now)) void k']]],
+  ['deploy key: every ended key is forgotten, also a person\'s', [['src/ops-keys.ts', "AND substr(name, 1, ?) = ? AND expires_at <= ?', t.tenant, prefix.length, prefix, now)", "AND expires_at <= ?', t.tenant, now)"]]],
+  ['deploy key: no cap on keys', [['src/ops-keys.ts', '>= t.caps.maxKeys) return\n', '< 0) return\n']]],
+  ['deploy key: taken on without an audit entry', [['src/ops-keys.ts', "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n}\n", '}\n']]],
+  ['deploy key: control writes it to KV too', [['src/ops-keys.ts', "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n}\n", "  t.audit(actor, now, 'key.service', 'key', id, null, keyView(t, load(t, id), now))\n  publishKey(t, id, now)\n}\n"]]],
+  ['deploy key: a tenant that only viz\'s services have keys in cannot be provisioned', [['src/tenant.ts', "WHERE tenant = ? AND substr(name, 1, ?) <> ? LIMIT 1', tenant, SERVICE_KEY_PREFIX.length, SERVICE_KEY_PREFIX)", "WHERE tenant = ? LIMIT 1', tenant)"]]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 
