@@ -551,9 +551,10 @@ measured and found wanting has only grown since.
 **Beside the readability review.** [readability.md](readability.md) was written at the same time by somebody else, and I
 read it after writing this. It arrives at some of the same places from the words: the answer below a phone's first
 screen (its R5), what every panel repeats (R11), digits that hide a difference (R1, here f8), a name far from its value
-(R3, here f5), the address nobody designed (R8, here f15). The proposals fit together, with one choice to make: it folds
-Explore's four fields into a line with "Change" (R5.1), where the range control here replaces them. That is the smaller
-step and a good first one.
+(R3, here f5), the address nobody designed (R8, here f15). One fact I owe to it: that an alert has no link to its
+monitor (R6). I had supposed one; I checked it in the code and corrected finding 1. The proposals fit together, with one
+choice to make: it folds Explore's four fields into a line with "Change" (R5.1), where the range control here replaces
+them. That is the smaller step and a good first one.
 
 ### How it got here
 
