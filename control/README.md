@@ -1176,7 +1176,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
-2026-12-24, the name of an application and what a scope includes: whole suite as below, 425 of 425 in 32 files, `tsc` clean; `mcp/` 250 of 250 in 13 files, `tsc` clean. New:
+2026-12-24, the name of an application and what a scope includes: whole suite as below, 425 of 425 in 32 files, `tsc` clean; `mcp/` 251 of 251 in 13 files, `tsc` clean. New:
 `test/client-names.test.ts` (the characters by number, scripts that must stay whole, the cut, names an earlier release signed or stored) and a case each in `oauth.test.ts`,
 `scopes.test.ts` and `mcp/test/oauth.test.ts`. Against the source before the change all eight tests of the new file and the case in `oauth.test.ts` fail; the
 two that hold `OAUTH_SCOPE_INCLUDES` to the services' own rules cannot fail there, because the rules did not change. Mutants, on a copy, `names:` and `includes:` in `scripts/mutants.mjs`: 6 of 6 killed,
