@@ -136,7 +136,8 @@ const READS: { name: string; path: string; params: [string, string][]; method?: 
   { name: 'Tempo tag values (v2)', path: '/api/v2/search/tag/resource.service.name/values', params: [['start', START_S], ['end', END_S]], check: (b) =>
     expect((b as { tagValues: { value: string }[] }).tagValues.map((v) => v.value).sort()).toEqual(['gw-svc-a', 'gw-svc-b']) },
   { name: 'TraceQL metrics, range', path: '/api/metrics/query_range', params: [['q', '{ resource.service.name = "gw-svc-a" } | count_over_time()'], ['start', START_S], ['end', END_S], ['step', '60s']], check: (b) => expect(sumOf(b)).toBe(2) },
-  { name: 'TraceQL metrics, instant', path: '/api/metrics/query', params: [['q', '{ } | count_over_time()'], ['start', START_S], ['end', END_S]], check: (b) => expect(sumOf(b)).toBe(3) },
+  { name: 'TraceQL metrics, instant', path: '/api/metrics/query', params: [['q', '{ } | count_over_time()'], ['start', START_S], ['end', END_S]], check: (b) =>
+    expect((b as { series: { value: number }[] }).series.map((s) => s.value)).toEqual([3]) },
   { name: 'LogQL range (OTLP logs)', path: '/loki/api/v1/query_range', params: [['query', '{service_name="gw-svc-a"}'], ['start', START_NS], ['end', END_NS], ['limit', '100']], check: (b) =>
     expect(linesOf(b).sort()).toEqual(['gateway line one', 'gateway line two']) },
   { name: 'LogQL range (Loki push), POST', path: '/loki/api/v1/query_range', method: 'POST', params: [['query', '{job="gw-loki"}'], ['start', START_NS], ['end', END_NS], ['direction', 'forward']], check: (b) =>

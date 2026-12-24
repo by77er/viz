@@ -235,7 +235,8 @@ pub struct MetricsResponse {
 }
 
 impl MetricsResponse {
-    /// The body of Tempo's `/api/metrics/query_range` (and `/api/metrics/query`).
+    /// The body of Tempo's `/api/metrics/query_range`, or of `/api/metrics/query` for an instant
+    /// request: there one `value` a series, where a range has `samples`.
     pub fn to_json(&self) -> String {
         json::metrics_json(&self.series, &self.request, &self.stats)
     }

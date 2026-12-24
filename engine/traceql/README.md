@@ -37,7 +37,7 @@ let p = plan(query, start, end)?;                       // columns, predicates, 
 | `parse(query) -> RootExpr` | Parse and validate. Errors: `Parse{pos,line,col,msg}`, `Validation{…}`, `Unsupported(msg)` |
 | `search(source, query, &SearchRequest) -> SearchResponse` | `limit` (default 20, most recent traces first), `spans_per_spanset` (default 3; `matched` counts all), optional `[start, end]` window (traces that overlap it). `search_with(…, &mut metrics::Meter)` (2026-11-19) charges each span result as it is made and releases the traces the limit cuts; past the meter, `Error::Memory` |
 | `query_range(source, query, &RangeRequest)`, `query_range_with(…, &Limits)` | Metrics over `(start, end]` at `step`; `RangeRequest::instant(start, end)` for `/api/metrics/query`. `Limits`: series per query (10,000), points (11,000), and (2026-11-19) `max_bytes` (default none): every series' accumulator and the output series it will make (one per quantile) charged when the group is made, a histogram's output series when its bucket first appears, buckets and exact-sum partials as they grow, the series of arithmetic between queries; refused with `Error::Memory` before the structure is built (`metrics::Meter`; the query Worker's budget, design/reviews/signals-end-to-end-r2.md R2-M2). `MetricsResponse::held_bytes` and `json_len()` let a caller charge the answer before it is written |
-| `query_instant(source, query, start, end)` | One point at `end` covering `(start, end]` |
+| `query_instant(source, query, start, end)` | One point at `end` covering `(start, end]`; `to_json()` writes it as Tempo's `/api/metrics/query` does ("Metrics JSON") |
 | `plan(query, start, end) -> ReadPlan` | What a query reads, from the text alone: `columns` (intrinsics and attributes by scope), `span_filter` (spans failing it can be dropped), `trace_filter` (traces with no span passing it can be dropped; `And` across different spans), `trace_window` (search), `span_window` (metrics; prunes spans only when `span_local`), `full_traces` (structural operators, `span:childCount`) |
 | `trait SpanSource { fn traces(&self, &ReadPlan, visit) }` | The only data seam. A source may return more than the plan admits, never less (contract in the doc comment) |
 | `MemSource` | In-memory source; `.pruning(true)` applies the plan as storage would (used to test that pruning never changes a result) |
@@ -86,8 +86,11 @@ Everything here is covered by `tests/api.rs` and the differential run unless not
   `by(resource.service.name)`, …), span `attributes` echoing the fields the query reads,
   `serviceStats`, `metrics.inspectedTraces/inspectedSpans`.
 - **Metrics JSON**: `series[].labels` (typed `AnyValue`; `__name__` without `by`; `p` for
-  quantiles, `__bucket` for histograms), `samples[].timestampMs` (string) and `value`; NaN
-  samples left out.
+  quantiles, `__bucket` for histograms). Over a range, `samples[].timestampMs` (string) and
+  `value`; NaN samples left out. For an instant request, one `value` beside `labels` and no
+  `samples`, no series without a number (since 2026-12-24: before, viz wrote the range form, which
+  a client of Tempo reads as 0). A value of 0 is written; Tempo leaves the field out, which a
+  JSON client reads as absent and a protobuf one as 0.
 
 ### Semantics settled by observing Tempo (where the documentation is silent)
 
@@ -629,7 +632,7 @@ What is still needed:
 ## Contract issues
 
 - `contracts/engine.ts` defines the TraceQL shapes since 2026-11-19 (`TempoSearchResponse`,
-  `TempoMetricsResponse`, `OtlpTrace`, the tag bodies) and the binding returns the JSON text of
+  `TempoMetricsResponse`, since 2026-12-24 `TempoInstantMetricsResponse`, `OtlpTrace`, the tag bodies) and the binding returns the JSON text of
   `to_json()`, as `viz-promql`'s `queryRangeJson` does.
 - `contracts/TRACES.md` is implemented by `engine/storage` (span and `trace_index` files, D57, D68)
   and read through this crate by `engine/wasm-query` (D62).

@@ -425,6 +425,50 @@ fn plans_say_what_a_query_reads() {
     assert!(p.full_traces);
 }
 
+/// The body of `/api/metrics/query`: one `value` a series beside its labels, no time and no
+/// `samples`, and no series without a number. Tempo 3.1.2 wrote these shapes for the same kinds of
+/// query (README, "Metrics JSON"); before 2026-12-24 viz wrote `samples`, which Grafana read as 0.
+#[test]
+fn instant_json_is_one_value_a_series() {
+    let src = MemSource::new(data());
+    let body = |q: &str| {
+        let r = query_instant(&src, q, S, S + 20_000 * MS).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let j = r.to_json();
+        assert_eq!(r.json_len(), j.len() as u64, "{q}: the length charged is the length written");
+        assert!(!j.contains("samples") && !j.contains("timestampMs"), "{q}: {j}");
+        j[..j.find(",\"metrics\"").unwrap()].to_string()
+    };
+    let named = |f: &str, v: &str| format!(r#"{{"series":[{{"labels":[{{"key":"__name__","value":{{"stringValue":"{f}"}}}}],"value":{v}}}]"#);
+    // One series, of each function; a number that is 0 is written.
+    assert_eq!(body("{ } | count_over_time()"), named("count_over_time", "9"));
+    assert_eq!(body("{ } | rate()"), named("rate", "0.45"));
+    assert_eq!(body(r#"{ name = "nothing" } | count_over_time()"#), named("count_over_time", "0"));
+    assert_eq!(body("{ } | sum_over_time(.n)"), named("sum_over_time", "26.5"));
+    assert_eq!(body("{ } | min_over_time(.n)"), named("min_over_time", "1"));
+    assert_eq!(body("{ } | max_over_time(.n)"), named("max_over_time", "7"));
+    assert_eq!(body("{ } | avg_over_time(.n)"), named("avg_over_time", "3.7857142857142856"));
+    assert_eq!(body("({ status = error } | count_over_time()) / ({ } | count_over_time())"), named("(count_over_time / count_over_time)", "0.2222222222222222"));
+    // Several: groups, quantiles, buckets, the first of them.
+    assert_eq!(
+        body("{ } | count_over_time() by (.foo)"),
+        r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"bar"}}],"value":2},{"labels":[{"key":".foo","value":{"stringValue":"baz"}}],"value":1},{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#
+    );
+    assert_eq!(body("{ } | count_over_time() by (.foo) | topk(1)"), r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#);
+    let q = body("{ } | quantile_over_time(duration, 0.5, 1)");
+    assert!(q.starts_with(r#"{"series":[{"labels":[{"key":"p","value":{"doubleValue":0.5}}],"value":0."#) && q.matches("\"value\":0.").count() == 2 && q.contains(r#"{"key":"p","value":{"doubleValue":1}}"#), "{q}");
+    let h = body("{ } | histogram_over_time(duration)");
+    assert!(h.contains(r#"{"key":"__bucket","value":{"doubleValue":"#) && h.matches("}],\"value\":").count() > 1, "{h}");
+    // None: no group, no value to fold, a comparison nothing passes, a division by zero.
+    for q in [
+        r#"{ name = "nothing" } | rate() by (.foo)"#,
+        r#"{ name = "nothing" } | max_over_time(duration)"#,
+        "{ } | count_over_time() > 1000",
+        r#"({ } | count_over_time()) / ({ name = "nothing" } | count_over_time())"#,
+    ] {
+        assert_eq!(body(q), r#"{"series":["#.to_string() + "]", "{q}");
+    }
+}
+
 #[test]
 fn align_request_matches_tempo() {
     // Observed with Tempo's AlignRequest: start down to a step multiple and one more step,
