@@ -65,7 +65,52 @@ otelcol.exporter.otlphttp "viz" {
 }
 ```
 
-Metrics are mapped to Prometheus series: a gauge is a gauge, a cumulative monotonic sum is a counter (its name gains `_total`), and the unit becomes a suffix (`s` gives `_seconds`). The resource's `service.name` becomes `job` and `service.instance.id` becomes `instance`; every other resource and point attribute becomes a label. Histograms, exponential histograms, summaries and delta sums are not stored yet: they are counted in the answer's `partial_success`, as is anything else refused, and senders do not retry those.
+### What metrics become {#otlp-metrics}
+
+Metrics become Prometheus series. The unit becomes a suffix (`s` gives `_seconds`). The resource's `service.name` becomes `job` and `service.instance.id` becomes `instance`; every other resource and point attribute becomes a label. Set `service.instance.id` when several copies of a service run: without it they write the same series.
+
+| OpenTelemetry | In viz |
+|---|---|
+| Gauge, non-monotonic sum (an UpDownCounter) | One series |
+| Cumulative monotonic sum | A counter, `<name>_total` |
+| Cumulative histogram | `<name>_bucket` with a label `le` for each bound and for `+Inf`, `<name>_sum` and `<name>_count` |
+| Summary | `<name>` with a label `quantile`, `<name>_sum` and `<name>_count` |
+| Exponential histogram | Not stored: send explicit buckets |
+| Sum or histogram with delta temporality | Not stored: send cumulative |
+
+Explicit buckets and cumulative temporality are the defaults of the SDKs. If yours were changed, these set them back:
+
+```sh title=SDK_settings_viz_needs
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
+export OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram
+```
+
+A Collector can also make delta metrics cumulative on the way, with its `delta_to_cumulative` processor (`deltatocumulative` before v0.158).
+
+So the metrics an SDK sends by default show request latency with the usual queries. The 95th percentile by route:
+
+```promql title=Latency
+histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket[5m])))
+```
+
+An instrumentation that still follows the older naming (Python's, unless `OTEL_SEMCONV_STABILITY_OPT_IN=http` is set) reports `http_server_duration_milliseconds` instead.
+
+- **Bounds are written as Prometheus writes them for a scraped target**: `le="0.5"`, `le="1.0"`, `le="+Inf"`. Prometheus' own OTLP receiver writes `le="1"`, so a query moved from there that names a bound has to change.
+- **A histogram is stored whole or not at all.** With an SDK's default buckets it is 17 or 18 active series for each combination of attributes. If there is no room for all of them, that data point is refused.
+- **The library that recorded a histogram or a summary is in its labels**: `otel_scope_name`, `otel_scope_version` and, where they are set, `otel_scope_schema_url` and `otel_scope_<attribute>`. So two libraries that report the same metric stay apart, and `sum by (le)` adds them up. Prometheus writes the same labels when `promote_scope_metadata` is on.
+- **Keep requests small.** One request holds at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels. If a Collector batches your metrics, cap a batch at 500 data points: `sending_queue: { batch: { min_size: 500, max_size: 500 } }` on the exporter, or `send_batch_size` and `send_batch_max_size` of the `batch` processor. Gauges and sums are stored first, and the histograms that no longer fit are refused.
+- **Exemplars, a histogram's minimum and maximum, and start times are not stored.**
+
+Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, the first in the request is stored and the other is refused, with the metric's name in the answer. An attribute that tells the two apart keeps both. The Collector can add it:
+
+```yaml title=Collector_processor_for_one_metric
+processors:
+  transform:
+    metric_statements:
+      - set(datapoint.attributes["otel.scope.name"], scope.name) where metric.name == "http.client.active_requests"
+```
+
+The answer is 200. What was refused is counted in its `partial_success`, with the reason and what to change, and senders do not retry it. Not every sender shows it: the Collector logs a warning, the Node.js SDK logs it when `OTEL_LOG_LEVEL=warn` is set, and the Python SDK says nothing.
 
 ## Loki push {#loki}
 
