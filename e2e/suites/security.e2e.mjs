@@ -8,7 +8,7 @@
 // The authorisation matrix is generated from the route tables in the source, so a new route is
 // tested without touching this file. Its requests change nothing: ids that do not exist, dry runs
 // and empty bodies. Everything a test makes is taken away again, and the only webhook address saved
-// is under `.invalid`, which never resolves. One run asks for four OAuth approvals, of the 20 a
+// names a host under example.com that does not exist. One run asks for four OAuth approvals, of the 20 a
 // tenant has in an hour.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -548,7 +548,7 @@ test('SEC-51 the secret notifications are signed with is never shown again', asy
   const secret = randomBytes(24).toString('hex')
   const set = (value) => http('PUT', path, { key: owner, json: { value } })
   try {
-    const put = ok(await set({ webhookUrl: 'https://receiver.invalid/x', webhookSecret: secret }), 200)
+    const put = ok(await set({ webhookUrl: 'https://receiver.example.com/x', webhookSecret: secret }), 200)
     for (const res of [put, ok(await http('GET', path, { key: owner }), 200), ok(await http('GET', `${CONTROL}/settings`, { key: owner }), 200), ok(await http('GET', `${CONTROL}/audit`, { key: owner, query: { limit: 5 } }), 200)]) {
       assert.match(res.text, /webhookSecretSetAt/, `${res.what} says that a secret is set`)
       assert.ok(!spellings(secret).some((s) => res.text.includes(s)), `${res.what} shows the secret or its hash`)
