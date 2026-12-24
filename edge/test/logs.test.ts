@@ -69,6 +69,8 @@ function expectedOtlp(rs: LogResourceM[]): StoredLog[] {
       for (const x of sc.logs) {
         const md = new Map<string, string>()
         for (const l of [levelOf(r.attrs, true), levelOf(sc.attrs ?? [], false), levelOf(x.attrs ?? [], false)]) for (const [n, v] of l) md.set(n, v)
+        // What stands beside the attributes: an attribute of the name wins. (These rows have room; the test of the limits is below.)
+        for (const [n, v] of [['scope_name', sc.name], ['scope_version', sc.version], ['event_name', x.eventName], ['dropped_attributes_count', x.dropped], ['scope_dropped_attributes_count', sc.dropped]] as const) if (v && !md.has(n)) md.set(n, String(v))
         out.push({
           streamId: streamIdOf(labels),
           labels,
@@ -101,7 +103,7 @@ function expectedLoki(streams: LokiStreamM[], labels: [string, string][][]): Sto
       severity: 0,
       line: e.line,
       severityText: '',
-      metadata: byName(e.md ?? []),
+      metadata: byName([...levelOf((e.md ?? []).map(([n, v]) => [n, { s: v }]), false)]),
     })),
   )
 }
@@ -127,7 +129,10 @@ function otlpRequest(g: Gen): LogResourceM[] {
   return Array.from({ length: 1 + g.int(3) }, () => ({
     attrs: Array.from({ length: g.int(5) }, () => [g.pick(keys), g.chance(0.7) ? { s: clean(g, 6) } : cleanValue(g)] as [string, V]),
     scopes: Array.from({ length: 1 + g.int(2) }, () => ({
-      attrs: g.chance(0.4) ? ([['scope.attr', cleanValue(g)]] as Attrs) : undefined,
+      name: g.chance(0.6) ? clean(g, 9) : undefined,
+      version: g.chance(0.4) ? g.pick(['1.2.3', 'v0', '']) : undefined,
+      dropped: g.chance(0.3) ? g.int(3) : undefined,
+      attrs: g.chance(0.4) ? ([['scope.attr', cleanValue(g)], ...(g.chance(0.2) ? [['scope.name', { s: 'an attribute' }]] : [])] as Attrs) : undefined,
       logs: Array.from({ length: 1 + g.int(6) }, (): LogM => {
         const t = NOW - BigInt(g.int(3600)) * 1_000_000_000n - BigInt(g.int(1000))
         const timeless = g.chance(0.2)
@@ -137,7 +142,9 @@ function otlpRequest(g: Gen): LogResourceM[] {
           severity: g.int(25),
           severityText: g.chance(0.5) ? g.pick(['INFO', 'warn', 'Érreur']) : undefined,
           body: g.chance(0.85) ? (g.chance(0.7) ? { s: g.text(30) } : g.value()) : undefined,
-          attrs: Array.from({ length: g.int(4) }, () => [g.pick(['http.status', 'user.id', 'a', 'a.b', 'é', '1x']), cleanValue(g)] as [string, V]),
+          attrs: Array.from({ length: g.int(4) }, () => [g.pick(['http.status', 'user.id', 'a', 'a.b', 'é', '1x', 'event.name', 'scope_version']), cleanValue(g)] as [string, V]),
+          eventName: g.chance(0.3) ? g.pick(['app.started', 'é', '']) : undefined,
+          dropped: g.chance(0.2) ? g.int(4) : undefined,
           flags: g.chance(0.3) ? 1 : undefined,
           traceId: g.chance(0.4) ? g.id(16) : g.chance(0.2) ? new Uint8Array(16) : undefined,
           spanId: g.chance(0.4) ? g.id(8) : undefined,
@@ -160,7 +167,7 @@ function lokiRequest(g: Gen): { streams: LokiStreamM[]; labels: [string, string]
       entries: Array.from({ length: 1 + g.int(6) }, () => ({
         ts: NOW - BigInt(g.int(3600)) * 1_000_000_000n - BigInt(g.int(999_999_999)),
         line: g.text(40),
-        md: g.chance(0.5) ? Object.entries(Object.fromEntries(Array.from({ length: 1 + g.int(3) }, () => [g.pick(['trace_id', 'user', 'level', 'k_1']), clean(g, 5)]))) : undefined,
+        md: g.chance(0.5) ? Object.entries(Object.fromEntries(Array.from({ length: 1 + g.int(3) }, () => [g.pick(['trace_id', 'user', 'level', 'k_1', 'k.1', 'trace.id', '1k', 'é', '..']), clean(g, 5)]))) : undefined,
       })),
     }
   })
@@ -302,6 +309,85 @@ describe('OTLP/HTTP logs and Loki push', () => {
     }
   })
 
+  describe('what an OTLP record has beside its attributes (contracts/LOGS.md §1)', () => {
+    /** Send the request as protobuf and as JSON; the metadata stored for each line, `service_name` left out. */
+    async function metadata(rs: LogResourceM[], setting?: string): Promise<Map<string, [string, string][]>[]> {
+      const out = []
+      for (const json of [false, true]) {
+        const tenant = newTenant()
+        const res = await postSignal('/v1/logs', await makeKey(tenant), json ? logsJson(rs) : logsProto(rs), json ? 'application/json' : 'application/x-protobuf', { env: setting === undefined ? {} : { INGEST_LOG_VALUE_BYTES: setting } })
+        // Whatever cannot be kept of it, no record is refused for it.
+        expect([res.status, await res.text()]).toEqual([200, json ? '{}' : ''])
+        out.push(new Map((await storedLogs(DEFAULT_MAP, tenant)).map((s) => [s.line, s.metadata])))
+      }
+      return out
+    }
+    const all = { name: 'com.example.shop', version: '1.2.3', dropped: 2 }
+
+    it('is stored as metadata: the scope\'s name, version and dropped count, the event name and the record\'s dropped count', async () => {
+      const rs: LogResourceM[] = [{
+        attrs: [],
+        scopes: [
+          { ...all, attrs: [['lib.x', { s: 'y' }]], logs: [{ time: NOW, body: { s: 'full' }, eventName: 'order.placed', dropped: 3, attrs: [['k', { s: 'v' }]] }, { time: NOW, body: { s: 'scope only' } }] },
+          { name: '', version: '', dropped: 0, logs: [{ time: NOW, body: { s: 'nothing' }, eventName: '', dropped: 0 }, { time: NOW, body: { s: 'event only' }, eventName: 'e' }] },
+        ],
+      }]
+      for (const stored of await metadata(rs)) {
+        expect(Object.fromEntries(stored)).toEqual({
+          full: [['dropped_attributes_count', '3'], ['event_name', 'order.placed'], ['k', 'v'], ['lib_x', 'y'], ['scope_dropped_attributes_count', '2'], ['scope_name', 'com.example.shop'], ['scope_version', '1.2.3']],
+          'scope only': [['lib_x', 'y'], ['scope_dropped_attributes_count', '2'], ['scope_name', 'com.example.shop'], ['scope_version', '1.2.3']],
+          nothing: [],
+          'event only': [['event_name', 'e']],
+        })
+      }
+    })
+
+    it('an attribute of the same name wins, whether it is the resource\'s, the scope\'s or the record\'s', async () => {
+      const own: Attrs = [['scope.name', { s: 'mine' }], ['event_name', { s: 'also mine' }], ['dropped_attributes_count', { i: 7n }]]
+      const record: LogM = { time: NOW, body: { s: 'r' }, eventName: 'field', dropped: 1 }
+      const at = (level: 'resource' | 'scope' | 'record'): LogResourceM[] => [{ attrs: level === 'resource' ? own : [], scopes: [{ ...all, attrs: level === 'scope' ? own : [], logs: [{ ...record, attrs: level === 'record' ? own : [] }] }] }]
+      for (const level of ['resource', 'scope', 'record'] as const) {
+        for (const stored of await metadata(at(level))) {
+          expect(stored.get('r'), level).toEqual([['dropped_attributes_count', '7'], ['event_name', 'also mine'], ['scope_dropped_attributes_count', '2'], ['scope_name', 'mine'], ['scope_version', '1.2.3']])
+        }
+      }
+    })
+
+    it('never costs a record: what does not fit in the row\'s limits is left out', async () => {
+      const record = (line: string, attrs: Attrs): LogM => ({ time: NOW, body: { s: line }, eventName: 'event', dropped: 5, attrs })
+      const some = (n: number): Attrs => Array.from({ length: n }, (_, i) => [`a${i}`, { s: 'v' }])
+      /** Nine attributes that leave `n` bytes of the row's 64 KiB, in letters of two bytes: the limits are in bytes. */
+      const leaving = (n: number): Attrs => Array.from({ length: 9 }, (_, i) => [`a${i}`, { s: i < 8 ? 'é'.repeat(3999) : 'x'.repeat(65_536 - 8 * 8000 - n - 2) }])
+      const rs: LogResourceM[] = [{
+        attrs: [],
+        scopes: [
+          { ...all, logs: [record('128 entries', some(128)), record('126 entries', some(126)), ...[0, 25, 26, 43].map((n) => record(`${n} bytes left`, leaving(n)))] },
+          { name: 'a\u0000b', version: 'v'.repeat(8193), logs: [record('not storable', [])] },
+          { name: 'n'.repeat(8192), logs: [record('as long as a value may be', [])] },
+        ],
+      }]
+      const names = ['scope_name', 'scope_version', 'event_name', 'dropped_attributes_count', 'scope_dropped_attributes_count']
+      for (const stored of await metadata(rs)) {
+        const kept = (line: string) => names.filter((n) => stored.get(line)!.some(([k]) => k === n))
+        expect(stored.size).toBe(8)
+        expect(stored.get('128 entries')!.length).toBe(128)
+        expect(kept('128 entries')).toEqual([])
+        expect(kept('126 entries')).toEqual(['scope_name', 'scope_version'])
+        // With their values: scope_name 26 bytes, scope_version 18, event_name 15, the counts 25 and 31.
+        expect(kept('0 bytes left')).toEqual([])
+        expect(kept('25 bytes left')).toEqual(['scope_version'])
+        expect(kept('26 bytes left')).toEqual(['scope_name'])
+        expect(kept('43 bytes left')).toEqual(['scope_name', 'event_name'])
+        expect(kept('not storable')).toEqual(['event_name', 'dropped_attributes_count'])
+        expect(stored.get('as long as a value may be')!.find(([n]) => n === 'scope_name')![1].length).toBe(8192)
+      }
+      // The deployment's limit for a value is theirs too.
+      const longer: LogResourceM[] = [{ attrs: [], scopes: [{ name: 'n'.repeat(8193), logs: [{ time: NOW, body: { s: 'r' } }] }] }]
+      expect((await metadata(longer)).map((s) => s.get('r')!.length)).toEqual([0, 0])
+      expect((await metadata(longer, '65535')).map((s) => s.get('r')![0]![1].length)).toEqual([8193, 8193])
+    })
+  })
+
   describe('one long metadata value (contracts/BATCH.md, "Longer metadata values")', () => {
     /** `n` bytes of UTF-8, not all of them ASCII: the limit is in bytes, not characters. */
     const long = (n: number): string => 'é'.repeat(100) + 'x'.repeat(n - 200)
@@ -382,7 +468,7 @@ describe('OTLP/HTTP logs and Loki push', () => {
     const k = await makeKey(tenant)
     const json = {
       streams: [
-        { stream: { job: 'ok' }, values: [[String(NOW), 'a'], ['12x', 'bad ts'], [String(NOW - 25n * 60n * MIN), 'old'], [String(NOW + 1n), 'b', { user: 'u', 'not.ok': 'x' }], [String(NOW + 2n), 'x'.repeat(262_145)]] },
+        { stream: { job: 'ok' }, values: [[String(NOW), 'a'], ['12x', 'bad ts'], [String(NOW - 25n * 60n * MIN), 'old'], [String(NOW + 1n), 'b', { user: 'u', '': 'x' }], [String(NOW + 2n), 'x'.repeat(262_145)]] },
         { stream: { 'a.b': 'x' }, values: [[String(NOW), 'c'], [String(NOW), 'd']] },
         { stream: {}, values: [[String(NOW), 'e']] },
         { stream: { job: 'ok2' }, values: [[String(NOW), 'f', { k: 'v' }]] },
@@ -392,26 +478,72 @@ describe('OTLP/HTTP logs and Loki push', () => {
     expect(res.status).toBe(400)
     const msg = await res.text()
     expect(msg).toMatch(/^rejected 7 of 9 entries \(/)
-    for (const why of ['log timestamp outside 1970 to 2262, or malformed', 'older than the accept window', 'structured metadata name breaks', 'log line over 256 KiB', '2 stream label name breaks', '1 stream without labels']) expect(msg).toContain(why)
+    for (const why of ['log timestamp outside 1970 to 2262, or malformed', 'older than the accept window', '1 structured metadata name empty or over 1,024 bytes', 'log line over 256 KiB', '2 stream label name breaks', '1 stream without labels']) expect(msg).toContain(why)
     expect(msg).toMatch(/; 2 written$/)
     expect((await storedLogs(DEFAULT_MAP, tenant)).map((s) => s.line).sort()).toEqual(['a', 'f'])
 
-    // Protobuf: labels that do not parse, a repeated label name, repeated metadata names.
+    // Protobuf: labels that do not parse, a repeated label name, a metadata name that is too long.
     const t2 = newTenant()
     const k2 = await makeKey(t2)
     const body = lokiProto([
       { labels: '{job="x", job="y"}', entries: [{ ts: NOW, line: 'dup label' }] },
       { labels: 'job=x', entries: [{ ts: NOW, line: 'no braces' }] },
-      { labels: '{job="a\\"b\\u00e9\\x41"}', entries: [{ ts: NOW, line: 'escaped', md: [['m', '1'], ['m', '2']] }, { ts: NOW + 1n, line: 'kept', md: [['m', '1']] }] },
+      { labels: '{job="a\\"b\\u00e9\\x41"}', entries: [{ ts: NOW, line: 'escaped', md: [['m', '1'], ['m'.repeat(1025), '2']] }, { ts: NOW + 1n, line: 'kept', md: [['m', '1']] }] },
     ])
     const r2 = await postSignal('/loki/api/v1/push', k2, body, 'application/x-protobuf')
     expect(r2.status).toBe(400)
     const m2 = await r2.text()
     expect(m2).toContain('1 stream label name repeated')
     expect(m2).toContain('1 stream labels do not parse')
-    expect(m2).toContain('1 structured metadata name repeated')
+    expect(m2).toContain('1 structured metadata name empty or over 1,024 bytes')
     const stored = await storedLogs(DEFAULT_MAP, t2)
     expect(stored.map((s) => [s.line, s.labels, s.metadata])).toEqual([['kept', [['job', 'a"béA']], [['m', '1']]]])
+  })
+
+  it('Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused', async () => {
+    const long = 'n'.repeat(1025)
+    const cases: [md: [string, string][], stored: [string, string][] | string][] = [
+      [[['trace.id', 'abc']], [['trace_id', 'abc']]],
+      [[['a-b', '1'], ['http.route', '/x'], ['1st', 'y'], ['é', 'z'], ['..', 'w']], [['_', 'z'], ['_1st', 'y'], ['__', 'w'], ['a_b', '1'], ['http_route', '/x']]],
+      [[['a.b', '1'], ['c', 'x'], ['a_b', '2'], ['a-b', '3']], [['a_b', '1;2;3'], ['c', 'x']]],
+      [[['a.b', ''], ['a_b', '2'], ['', '']], [['a_b', '2']]], // an empty value is no value, whatever its name
+      [[['n'.repeat(1024), 'v']], [['n'.repeat(1024), 'v']]],
+      [[['', 'v']], 'structured metadata name empty or over 1,024 bytes'],
+      [[[long, 'v']], 'structured metadata name empty or over 1,024 bytes'],
+      [[['a.b', 'x'.repeat(5000)], ['a_b', 'y'.repeat(5000)]], 'structured metadata value over 8,192 bytes or with a NUL byte'], // the joined value has the limit
+    ]
+    for (const json of [false, true]) {
+      const tenant = newTenant()
+      const line = (i: number): string => `line ${i}`
+      const body = json
+        ? JSON.stringify({ streams: [{ stream: { job: 'a' }, values: cases.map(([md], i) => [String(NOW), line(i), Object.fromEntries(md)]) }] })
+        : lokiProto([{ labels: '{job="a"}', entries: cases.map(([md], i) => ({ ts: NOW, line: line(i), md })) }])
+      const res = await postSignal('/loki/api/v1/push', await makeKey(tenant), body, json ? 'application/json' : 'application/x-protobuf')
+      expect([res.status, await res.text()]).toEqual([400, 'rejected 3 of 8 entries (2 structured metadata name empty or over 1,024 bytes; 1 structured metadata value over 8,192 bytes or with a NUL byte); 5 written'])
+      const stored = new Map((await storedLogs(DEFAULT_MAP, tenant)).map((s) => [s.line, s.metadata]))
+      expect(stored).toEqual(new Map(cases.flatMap(([, want], i) => (typeof want === 'string' ? [] : [[line(i), want]]))))
+    }
+    // The name of a stream label is not mended: it names the stream (contracts/LOGS.md §1).
+    const res = await postSignal('/loki/api/v1/push', await makeKey(newTenant()), JSON.stringify({ streams: [{ stream: { 'a.b': 'x' }, values: [[String(NOW), 'x']] }] }), 'application/json')
+    expect([res.status, await res.text()]).toEqual([400, 'rejected 1 of 1 entries (1 stream label name breaks [A-Za-z_][A-Za-z0-9_]* or is over 1,024 bytes); 0 written'])
+  })
+
+  it('Loki push: a push that holds nothing viz reads is refused, not acknowledged', async () => {
+    const good = { stream: { job: 'a' }, values: [[String(NOW), 'x']] }
+    const push = async (body: unknown, type = 'application/json') => {
+      const tenant = newTenant()
+      const res = await postSignal('/loki/api/v1/push', await makeKey(tenant), type === 'application/json' ? JSON.stringify(body) : (body as BodyInit), type)
+      return [res.status, await res.text(), (await storedLogs(DEFAULT_MAP, tenant)).length]
+    }
+    for (const body of [{}, { stream: [good] }, { streams: [] }, { streams: null }, { Streams: [good] }]) expect(await push(body), JSON.stringify(body)).toEqual([400, 'no streams in the push', 0])
+    expect(await push(lokiProto([]), 'application/x-protobuf')).toEqual([400, 'no streams in the push', 0])
+    // Loki's older form, alone and beside a stream that is stored.
+    const older = { labels: '{job="a"}', entries: [{ ts: new Date().toISOString(), line: 'x' }] }
+    expect(await push({ streams: [older] })).toEqual([400, 'rejected 1 of 1 entries (1 stream without values); 0 written', 0])
+    expect(await push({ streams: [older, good, { stream: { job: 'b' } }] })).toEqual([400, 'rejected 2 of 3 entries (2 stream without values); 1 written', 1])
+    // A stream with an empty list of entries says what it means.
+    for (const values of [[], null]) expect(await push({ streams: [{ stream: { job: 'a' }, values }] }), JSON.stringify(values)).toEqual([204, '', 0])
+    expect(await push(lokiProto([{ labels: '{job="a"}', entries: [] }]), 'application/x-protobuf')).toEqual([204, '', 0])
   })
 
   it('Loki push: encodings and content types', async () => {
