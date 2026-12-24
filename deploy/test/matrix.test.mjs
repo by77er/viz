@@ -113,7 +113,11 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
     // The docs: no TypeScript of their own; their tests import mcp/'s packages (the server answers tools/list).
     const docs = m.ts.find((t) => t.dir === 'docs')
     assert.deepEqual([docs.npm, docs.tsc, docs.install], [true, false, 'mcp'])
-    for (const t of m.ts.filter((t) => t.dir !== 'design-system' && t.dir !== 'docs')) assert.equal(t.tsc, true, t.dir)
+    // The end-to-end harness: its own tests only. The suites need a deployed stage, and CI holds no credentials.
+    const e2e = m.ts.find((t) => t.dir === 'e2e')
+    assert.deepEqual([e2e.npm, e2e.tsc, e2e.commands], [true, false, ''])
+    assert.equal(JSON.parse(readFileSync(join(REPO_ROOT, 'e2e/package.json'), 'utf8')).scripts.test, 'node --test "test/*.test.mjs"')
+    for (const t of m.ts.filter((t) => !['design-system', 'docs', 'e2e'].includes(t.dir))) assert.equal(t.tsc, true, t.dir)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
