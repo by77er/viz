@@ -317,6 +317,10 @@ const MUTANTS = [
     name: 'validate_query: an answer of the query service that is not about the expression is taken for a verdict',
     changes: [['src/tools/validate.ts', 'if (!planned.ok && !aboutExpression(planned)) throw promError(planned, expr)', 'void aboutExpression']],
   },
+  {
+    name: 'validate_query: an aggregation that drops le under histogram_quantile() is not found',
+    changes: [['src/tools/validate.ts', 'if (buckets && dropsBuckets(buckets)) findings.push(', 'if (buckets && false) findings.push(']],
+  },
 ]
 
 if (check) {

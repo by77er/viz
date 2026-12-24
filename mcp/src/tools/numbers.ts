@@ -14,6 +14,8 @@ import { type TimeRange, pinRange, rangeText } from './common'
 
 /** Buckets per series in the table format. */
 export const TABLE_BUCKETS = 24
+/** Why a PromQL query can come back empty: its result alone does not say which. */
+const EMPTY = 'Usual reasons: a metric or a label value that nobody sends here (validate_query checks the names), a comparison that is never true, two sides without a pair of equal labels, or histogram_quantile() over buckets without "le".'
 /** Points per item in the series format. */
 export const SERIES_CHUNK = 60
 
@@ -65,7 +67,7 @@ export interface NumbersSpec {
   note?: string
   about?: string
   footer?: () => string
-  /** When nothing matched: why, as far as it is known (trusted), and the names that say so (data). */
+  /** When no series came back: why, as far as it is known (trusted), and the names that say so (data). */
   none?: string
   noneText?: string
 }
@@ -107,10 +109,8 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
   const shaped = data.resultType === 'matrix' ? { resultType: 'matrix' as const, result: kept.map((x) => ({ metric: x.metric, values: x.values! })) } : { resultType: 'vector' as const, result: kept.map((x) => ({ metric: x.metric, value: x.value! })) }
 
   const prelude = link + (warnings.length ? `warnings: ${warnings.join(' ; ')}\n` : '') + (total === 0 ? (q.noneText ?? '') : '')
-  const meta = { resultType: data.resultType, seriesTotal: total, seriesDigested: kept.length, complete, completeness, format, instant, range: { start: r.start, end: r.end, step: r.step } }
-
-  // The other two formats say why nothing matched only when it is known.
-  const none = q.none ? `No data: the query matched no series in this range. ${q.none}\n` : ''
+  const none = total === 0 ? `No data: the query returned no series over this range. ${q.none ?? EMPTY}\n` : ''
+  const meta = { resultType: data.resultType, seriesTotal: total, seriesDigested: kept.length, complete, completeness, ...(none ? { explanation: none.trimEnd() } : {}), format, instant, range: { start: r.start, end: r.end, step: r.step } }
 
   if (format === 'digest') {
     const panel = { kind: 'timeseries' as const, title: 'query', description: '', unit: (unit ?? 'none') as 'none', queries: ['q'] }
@@ -132,7 +132,7 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
     }
     const header =
       `${title}${q.when ?? (instant ? `instant at ${isoOf(r.end)}` : `range ${rangeText(r)}`)}; ${total} series${total ? `, ${d.outliers} outlier(s)` : ''}; ${completeness}.\n` +
-      (total === 0 ? `No data: the query matched no series in this range. ${q.none ?? 'validate_query checks the names against this tenant.'}\n` : `${q.about ?? ''}Columns: series | last | min | max | mean | trend | notes\n`)
+      (none || `${q.about ?? ''}Columns: series | last | min | max | mean | trend | notes\n`)
     return pagedResult({ ...base, header, items, prelude, meta, data: beside })
   }
 
@@ -150,7 +150,7 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
       } else vals[0] = Number(x.value[1])
       return { key: `s${i}`, text: `${seriesName(x.metric)}\t${vals.map((v) => formatNumber(v)).join('\t')}\n`, data: { labels: cleanLabels(x.metric), values: vals } }
     })
-    const header = `${title}table, ${total} series × ${buckets} bucket(s) of ${formatDuration(Math.round(width))} (last sample in each); ${completeness}.\n${total ? (q.about ?? '') : none}Columns: series then bucket end times ${edges.map((e) => isoOf(Math.round(e))).join(' ')}\n`
+    const header = `${title}table, ${total} series × ${buckets} bucket(s) of ${formatDuration(Math.round(width))} (last sample in each); ${completeness}.\n${none || `${q.about ?? ''}Columns: series then bucket end times ${edges.map((e) => isoOf(Math.round(e))).join(' ')}\n`}`
     return pagedResult({ ...base, header, items, prelude, meta, data: { ...beside, bucketEnds: edges.map((e) => Math.round(e)) } })
   }
 
@@ -167,6 +167,6 @@ export function numbersResult(q: NumbersSpec, data: PromData): ToolResult {
       })
     }
   })
-  const header = `${title}raw points, ${total} series, ${items.length} chunk(s) of up to ${SERIES_CHUNK} points (Unix seconds=value); ${completeness}.\n${total ? (q.about ?? '') : none}`
+  const header = `${title}raw points, ${total} series, ${items.length} chunk(s) of up to ${SERIES_CHUNK} points (Unix seconds=value); ${completeness}.\n${none || (q.about ?? '')}`
   return pagedResult({ ...base, header, items, prelude, meta, data: beside })
 }

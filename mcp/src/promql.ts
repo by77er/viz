@@ -678,6 +678,27 @@ export function parsePromQL(src: string): ParsedQuery {
   return { ast, type: typeOf(ast) }
 }
 
+/** Aggregations whose result keeps the labels of its input. */
+const PICKS = new Set(['topk', 'bottomk', 'limitk', 'limit_ratio'])
+
+/**
+ * Whether an aggregation in `n` takes the label `le` from classic histogram buckets (`…_bucket`) on
+ * their way to the function around it. False when that cannot be told: another function can put the
+ * label back, and what is not named `…_bucket` can be a native histogram, which has no such label.
+ */
+export function dropsBuckets(n: Node): boolean {
+  if (!selectorsOf(n).some((x) => x.node.name?.endsWith('_bucket'))) return false
+  for (let at = n; ; ) {
+    if (at.type === 'paren' || at.type === 'unary' || at.type === 'subquery') at = at.expr
+    else if (at.type === 'agg') {
+      if (!PICKS.has(at.op) && (at.without ? at.grouping?.includes('le') : !at.grouping?.includes('le'))) return true
+      at = at.expr
+    } else if (at.type === 'call' && at.args.length === 1) at = at.args[0]!
+    else if (at.type === 'binary' && at.rhs.type === 'number') at = at.lhs
+    else return false
+  }
+}
+
 export function walk(n: Node, visit: (n: Node, parent: Node | null) => void, parent: Node | null = null): void {
   visit(n, parent)
   switch (n.type) {

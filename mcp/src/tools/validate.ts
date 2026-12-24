@@ -1,7 +1,7 @@
 import type { QueryPlanView } from '../clients'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, formatDuration } from '../args'
 import { budgetOf, type Item } from '../page'
-import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, RENAMED, parsePromQL, selectorText, selectorsOf, typeName, walk } from '../promql'
+import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, RENAMED, dropsBuckets, parsePromQL, selectorText, selectorsOf, typeName, walk } from '../promql'
 import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
@@ -149,15 +149,10 @@ export const validateQuery: ToolDef = {
         }
       }
       walk(ast, (node) => {
-        if (node.type === 'call' && node.fn === 'histogram_quantile') {
-          const inner = node.args[1]
-          if (inner?.type === 'agg' && !inner.without && inner.grouping !== null && !inner.grouping.includes('le')) {
-            findings.push({ severity: 'warning', code: 'histogram-without-le', message: 'histogram_quantile() needs the le label; the aggregation inside drops it. Add le to by (...).' })
-          }
-        }
-        if (node.type === 'agg' && node.grouping === null && ['sum', 'avg', 'max', 'min', 'count'].includes(node.op)) {
-          // Fine and common; noted only when the input is large (below).
-        }
+        if (node.type !== 'call' || node.fn !== 'histogram_quantile') return
+        const [q, buckets] = node.args
+        if (q?.type === 'number' && !(q.value >= 0 && q.value <= 1)) findings.push({ severity: 'warning', code: 'quantile-range', message: 'histogram_quantile() takes a share from 0 to 1: 0.99 for the 99th percentile. Outside of that the result is infinite.' })
+        if (buckets && dropsBuckets(buckets)) findings.push({ severity: 'warning', code: 'histogram-without-le', message: 'histogram_quantile() needs the label le, and an aggregation inside drops it: the result is empty. Aggregate with sum by (le) (...), and add the other labels to keep.' })
       })
       // Cost: series per selector over the range, from the series API (the query is not run).
       const toCount = sels.slice(0, 20)

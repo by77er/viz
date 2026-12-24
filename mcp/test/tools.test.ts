@@ -128,6 +128,19 @@ describe('validate_query', () => {
     expect(le.structured.data.items.map((x: any) => x.code)).toContain('histogram-without-le')
   })
 
+  it('knows every way to lose the buckets of a histogram, and none that keeps them', async () => {
+    const codes = async (expr: string) => (await rest(h, agent.key, 'validate_query', { expr })).structured.data.items.map((x: any) => x.code).filter((c?: string) => c?.startsWith('histogram') || c?.startsWith('quantile'))
+    const rate = 'rate(http_server_request_duration_seconds_bucket{service="checkout"}[5m])'
+    for (const inner of [`sum(${rate})`, `sum by (route) (${rate})`, `sum without (le) (${rate})`, `(sum(${rate}))`, `sum(${rate}) * 60`, `avg by () (${rate})`, `sum by (le) (sum(${rate}))`, `topk(5, max(${rate}))`]) {
+      expect(await codes(`histogram_quantile(0.99, ${inner})`), inner).toEqual(['histogram-without-le'])
+    }
+    // The last is a native histogram's: it has no such label.
+    for (const inner of [rate, `sum by (le) (${rate})`, `sum by (route, le) (${rate})`, `sum without (route) (${rate})`, `topk(5, ${rate})`, 'sum(rate(http_server_request_duration_seconds[5m]))']) {
+      expect(await codes(`histogram_quantile(0.99, ${inner})`), inner).toEqual([])
+    }
+    expect(await codes(`histogram_quantile(99, sum by (le) (${rate}))`)).toEqual(['quantile-range'])
+  })
+
   it('the cost estimate includes the query service\'s own plan (/api/v1/plan): one call with the caller\'s credential, nothing run', async () => {
     const calls = h.prom.calls.length
     const r = await rest(h, agent.key, 'validate_query', { expr: 'sum by (service) (rate(http_server_requests_total{env="prod"}[5m]))', from: 'now-1h' })
@@ -247,7 +260,14 @@ describe('query', () => {
   it('no data is said plainly', async () => {
     const r = await rest(h, agent.key, 'query', { expr: 'http_server_requests_total{service="nope"}' })
     ok(r)
-    expect(r.text).toMatch(/No data: the query matched no series/)
+    // It says what is known: nothing came back. That no series matched is only one of the reasons.
+    expect(r.text).toMatch(/No data: the query returned no series over this range\. Usual reasons: .*histogram_quantile\(\) over buckets without "le"/)
+    // In every format, and in the structured copy too.
+    for (const format of ['digest', 'table', 'series']) {
+      const x = await rest(h, agent.key, 'query', { expr: 'no_such_metric_total', format, max_tokens: 200 })
+      expect(x.text, format).toMatch(/No data: the query returned no series/)
+      expect(x.structured.explanation, format).toMatch(/^No data: the query returned no series over this range\. Usual reasons: /)
+    }
   })
 
   it('a query the service rejects comes back with its message as data and a position', async () => {
