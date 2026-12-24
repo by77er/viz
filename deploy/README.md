@@ -124,7 +124,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 |---|---|---|
 | `POST /api/v1/write` | viz-ingest | Remote Write 1.0 |
 | `POST /v1/metrics` | viz-ingest | OTLP/HTTP metrics |
-| `POST /api/v1/push` | viz-ingest | routed as asked; edge does not serve it yet (404 from edge) |
+| `POST /api/v1/push` | viz-ingest | the same as `/api/v1/write`, at the path that senders to Mimir and Cortex have in their configuration (grafana.com/docs/mimir/latest/references/http-api/, "Remote write"; served since 2026-12-24, D116) |
 | `/api/v1/query`, `/query_range`, `/labels`, `/series`, `/metadata`, `/api/v1/label/*`, `/api/v1/status/*` | viz-query | |
 | `/api/v1/plan` (exactly) | viz-query | what a query would read, without running it (added 2026-11-19; the ruler and mcp reach it through their own `QUERY` bindings) |
 | `POST /v1/traces`, `POST /v1/logs` (exactly) | viz-ingest | OTLP/HTTP traces and logs, the OTLP default paths (opentelemetry.io/docs/specs/otlp/, "OTLP/HTTP Request", read 2026-11-19). edge serves them only while `INGEST_SIGNALS` names the signal, else 404 (added 2026-11-19, stage 3 of traces and logs) |
@@ -2987,8 +2987,8 @@ None of these were made here; 3 was made since in query/, and 4 in control/ and 
    not answer; retry"** with `Retry-After: 1`. The binding's refusal is right; the
    classification is not: a client is told to retry something that cannot succeed. Wanted:
    engine initialisation errors as `internal` (500).
-9. **`edge/`: `/api/v1/push` is not served.** The gateway routes it to viz-ingest as asked;
-   edge answers 404 until it exists.
+9. **`edge/`: `/api/v1/push` was not served**: the gateway routed it to viz-ingest, whose edge
+   answered 404. Done 2026-12-24 (D116): it is Remote Write, as `/api/v1/write` is.
 10. Nothing else. Under load, across four cutovers, no component refused a request, failed a
     query or lost an acknowledged sample (the trial, above).
 

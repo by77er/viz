@@ -190,8 +190,8 @@ export const HEALTH_PATHS: Record<Backend, string> = {
 export const ENTRYPOINTS = {
   ingest: [
     'POST /api/v1/write (Prometheus Remote Write 1.0)',
+    'POST /api/v1/push (the same, at the path that senders to Mimir and Cortex use)',
     'POST /v1/metrics (OTLP/HTTP metrics)',
-    'POST /api/v1/push',
     'POST /v1/traces, POST /v1/logs (OTLP/HTTP traces and logs; when the deployment enables them)',
     'POST /loki/api/v1/push (Loki push; when the deployment enables logs)',
   ],
