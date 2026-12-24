@@ -6,6 +6,7 @@
  *
  *   node scripts/mutants.mjs          all mutants
  *   node scripts/mutants.mjs 3 7      only these
+ *   node scripts/mutants.mjs --check  runs nothing: every change still applies, once (deploy/ci/mutants-check.cjs)
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -19,12 +20,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 // caught in a commit ships). The copy needs mcp/ (with node_modules), control/{src,openapi.json},
 // dashboard/{src,examples,schema,package.json}, edge/src, shard/src, ledger/src, contracts/ and
 // ruler/openapi.json, which the tests import (directly or through control/src and edge/src).
-try {
-  execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
-  console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
-  process.exit(2)
-} catch {
-  // Not a work tree (or no git): a copy. Go on.
+const CHECK = process.argv.includes('--check')
+if (!CHECK) {
+  try {
+    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
+    console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
+    process.exit(2)
+  } catch {
+    // Not a work tree (or no git): a copy. Go on.
+  }
 }
 
 /** Each change is [file, exact text (must occur once), replacement]. */
@@ -221,6 +225,7 @@ const MUTANTS = [
     changes: [['src/index.ts', "  if (e.retryAfterS !== undefined) headers['Retry-After'] = String(e.retryAfterS)\n", '']],
   },
 ]
+if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.changes })))
 
 const only = process.argv.slice(2).map(Number)
 const out = mkdtempSync(join(tmpdir(), 'viz-mcp-mutants-'))
@@ -237,11 +242,11 @@ for (const [i, m] of MUTANTS.entries()) {
       const current = readFileSync(path, 'utf8')
       const count = current.split(from).length - 1
       if (count !== 1) throw new Error(`mutant ${n}: expected exactly one occurrence in ${file}, found ${count}: ${from}`)
-      writeFileSync(path, current.replace(from, to))
+      writeFileSync(path, current.replace(from, () => to))
     }
     const report = join(out, `m${n}.json`)
     try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
     } catch {
       /* a failing suite is what we want */
     }

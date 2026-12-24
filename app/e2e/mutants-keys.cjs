@@ -3,6 +3,7 @@
 // tree (AGENTS.md, "Tests must have teeth": a mutant is never applied in place).
 //
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-keys.cjs [name …]
+//   node e2e/mutants-keys.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // The copy is <dir>/app, with ../design-system, ../dashboard, ../ruler and ../deploy linked beside
 // it and node_modules linked into it. For each mutant: each of its edits is applied (its text must
@@ -13,7 +14,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
-const DIR = process.env.VIZ_MUTANT_DIR
+const CHECK = process.argv.includes('--check')
+const DIR = CHECK ? '/' : process.env.VIZ_MUTANT_DIR
 if (!DIR) throw new Error('set VIZ_MUTANT_DIR to a scratch directory outside the tree')
 const SRC = path.resolve(__dirname, '..')
 if (path.resolve(DIR).startsWith(path.resolve(SRC, '..'))) throw new Error('VIZ_MUTANT_DIR is inside the tree')
@@ -137,7 +139,7 @@ function main() {
       const cur = fs.readFileSync(file, 'utf8')
       const n = cur.split(from).length - 1
       if (n !== 1) { applied = false; lines.push(`${m.name}: NOT APPLIED (an edit's text occurs ${n} times in ${rel})`); break }
-      fs.writeFileSync(file, cur.replace(from, to))
+      fs.writeFileSync(file, cur.replace(from, () => to))
     }
     let res = []
     try {
@@ -157,4 +159,5 @@ function main() {
   fs.writeFileSync(path.join(SRC, 'e2e/measurements/mutants-keys.txt'), lines.join('\n') + '\n')
 }
 
+if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SRC, MUTANTS)
 main()
