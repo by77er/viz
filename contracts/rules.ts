@@ -886,9 +886,9 @@ export interface RouteInput {
 export interface WebhookConfig {
   /**
    * https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be the
-   * credential, so every read shows where it points and a mark: `https://hooks.example.com/…#7f3a9c21`.
+   * credential, so every read shows where it points and a mark: `https://hooks.example.com/…#7f3a9c21…`.
    * The mark is random and says nothing about the address; it is the same wherever the same address
-   * stands, so two on one host can be told apart. Sent back in that form it means the stored address.
+   * stands, so two on one host can be told apart. Sent back exactly so, it means the stored address.
    */
   url: string
   /** Default true. */

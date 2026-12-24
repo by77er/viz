@@ -1,8 +1,8 @@
 /**
  * Where a webhook may point: the one rule for every address viz sends a tenant's notifications to.
- * The ruler applies it to the notifier's receivers (`rules.ts` `WebhookConfig.url`,
- * `SlackConfig.api_url`), control to the default destination (`control.ts`
- * `NotificationTarget.url`). Decision D112.
+ * The ruler applies it to the notifier's receivers when they are saved (`rules.ts`
+ * `WebhookConfig.url`, `SlackConfig.api_url`), and to the default destination (`control.ts`
+ * `NotificationTarget.url`) when it sends there. Decision D112.
  *
  * viz sends these requests from its own network to an address somebody typed. The rule keeps them
  * on the public internet and under TLS, and answers an address that can never be reached when it is
@@ -12,8 +12,12 @@
  * - the host is a public name: not an IP address in any spelling (`127.0.0.1`, `0x7f.1`,
  *   `2130706433`, `[::1]`), not a name without a dot, and not one under a top-level name that is
  *   reserved or private by convention (`PRIVATE_TLDS`);
- * - no user name or password in it (`https://user:pass@…`);
- * - at most `WEBHOOK_URL_MAX` characters, and not the shortened form viz shows (`https://host/…`).
+ * - no user name or password in it (`https://user:pass@…`), and no fragment (`#…`): neither is ever
+ *   sent, so whoever typed one expects something that does not happen;
+ * - at most `WEBHOOK_URL_MAX` characters;
+ * - not the shortened form in which viz shows an address (`https://host/…#7f3a9c21…`), nor what a tool
+ *   makes of that. Saved as an address it would take the place of the real one, which nobody can read
+ *   back out of viz.
  *
  * Any port may be given. What the text of an address cannot say is where its name leads: a public
  * name can resolve to a private address, today or after it was saved. A Worker does not see the
@@ -34,8 +38,9 @@
 
 export const WEBHOOK_URL_MAX = 2000
 
-/** What stands for the part of an address that viz does not show. No address holds it: a URL spells it `%E2%80%A6`. */
+/** What stands for the part of an address that viz does not show. No address holds it, also not as a URL spells it, `%E2%80%A6`. */
 export const SHORTENED = '\u2026'
+const SHORTENED_IN_URL = encodeURIComponent(SHORTENED)
 
 /**
  * Top-level names that never lead to a public host: the special-use names (RFC 6761, RFC 6762, RFC
@@ -63,7 +68,9 @@ export function webhookUrlProblem(value: unknown): WebhookUrlProblem | null {
   const problem = (kind: WebhookUrlProblem['kind'], message: string, fix: string): WebhookUrlProblem => ({ kind, message, fix })
   const notUrl = problem('invalid', 'must be an https URL', 'Give the full https:// address of the receiving endpoint.')
   if (typeof value !== 'string') return notUrl
-  if (value.includes(SHORTENED)) return problem('invalid', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint.')
+  if (value.includes(SHORTENED) || value.toUpperCase().includes(SHORTENED_IN_URL)) {
+    return problem('invalid', 'is the shortened form viz shows, not the address itself', 'Give the full address of the receiving endpoint. An address that is to stay can be sent back exactly as it was shown.')
+  }
   let url: URL
   try {
     url = new URL(value)
@@ -85,6 +92,7 @@ export function webhookUrlProblem(value: unknown): WebhookUrlProblem | null {
 
   if (url.protocol === 'http:') return problem('unsafe', 'must be https: over http, anyone on the way can read and change what is sent', 'Give the https:// address of the receiving endpoint.')
   if (url.username !== '' || url.password !== '') return problem('unsafe', 'must not hold a user name or a password', 'Take them out. A receiver can check who is sending by the signature (set a secret), or by a token in the path or the query.')
+  if (value.includes('#')) return problem('unsafe', 'must not have a fragment ("#" and what follows): it is never sent', 'Take it out, or write %23 if the receiver needs a "#". If this is how viz shows an address, give the full one, or send it back exactly as it was shown.')
   if (value.length > WEBHOOK_URL_MAX) return problem('unsafe', `must be at most ${WEBHOOK_URL_MAX} characters`, 'Use a shorter address.')
   return null
 }
