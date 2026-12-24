@@ -94,6 +94,9 @@ describe('read_dashboard on the examples', () => {
     expect(r.structured.counts.notEvaluated).toBeGreaterThan(0)
     const flush = (r.structured.data.panels as any[]).find((p) => p.id === 'flush_time')
     expect(flush.badge).toBe('NOT EVALUATED')
+    // In the text too, which is all that a model reads: not read is not the same as no data.
+    expect(r.text).toMatch(/^## \[NOT EVALUATED\] Flush duration — flush_time [^\n]*\n(?:[^\n#]+\n)*?not evaluated: /m)
+    expect(r.text).not.toMatch(/\[NO DATA\] Flush duration/)
   })
 
   it('a dashboard of metrics alone does not get the longer time of traces and logs', async () => {

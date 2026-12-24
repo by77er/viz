@@ -410,7 +410,8 @@ describe('who may ask', () => {
   it('a credential without read gets no trace and no line, and nothing is asked for it', async () => {
     const none = await makeKey(t.admin, ['dashboards:read'], { kind: 'agent' })
     const before = h.prom.calls.length
-    for (const [tool, args] of [['query', { lang: 'traceql', expr: '{ }' }], ['query', { lang: 'logql', expr: '{a="b"}' }], ['validate_query', { lang: 'logql', expr: '{a="b"}' }], ['search_telemetry', { q: 'web', signal: 'logs' }], ['get_trace', { trace_id: id(4) }]] as const) {
+    // read_dashboard among them: it may see the dashboard, and not the data in its panels.
+    for (const [tool, args] of [['query', { lang: 'traceql', expr: '{ }' }], ['query', { lang: 'logql', expr: '{a="b"}' }], ['validate_query', { lang: 'logql', expr: '{a="b"}' }], ['search_telemetry', { q: 'web', signal: 'logs' }], ['get_trace', { trace_id: id(4) }], ['read_dashboard', { id: 'service_red' }]] as const) {
       const r = await ask(tool, args, h, none.key)
       expect([r.status, r.structured.error.code], tool).toEqual([403, 'missing-scope'])
       expect(r.text).not.toContain('payments')
@@ -461,6 +462,9 @@ describe('dashboards with traces and logs', () => {
     expect(byId[second!].series.map((x: any) => x.labels.service_name)).toEqual(['payments'])
     expect([byId[third!].badge, byId[third!].problem.kind]).toEqual(['NOT NUMBERS', 'list'])
     expect(byId[third!].problem.text).toContain('lists traces')
+    expect(r.text).toMatch(new RegExp(`^## \\[NOT NUMBERS\\] [^\\n]* — ${third} `, 'm'))
+    expect(r.text).toContain(byId[third!].problem.text)
+    expect(r.text).not.toMatch(/no data/i)
     // A panel that cannot be a number is not a failure: the read is complete.
     expect(r.structured.complete).toBe(true)
     // Its costs are counted with the metrics'.

@@ -5,6 +5,8 @@ import { PromQLSyntaxError, parsePromQL, selectorText, selectorsOf } from '../sr
 import { eachLine } from '../src/mcp'
 import { cell, clean, dataRegions, fenced, isExact, labelsText, quoted } from '../src/untrusted'
 import { didYouMean, distance } from '../src/suggest'
+import { DEFAULT_LIMITS, type Session } from '../src/session'
+import { ask } from '../src/tools/upstream'
 import { EXAMPLES } from './helpers'
 import { parse as mockParse } from './fake/promql'
 
@@ -178,6 +180,26 @@ describe('an event stream', () => {
     let rest = ''
     for (let r = await reader.read(); !r.done; r = await reader.read()) rest += r.value
     expect(rest).toBe('DATA: CAFFÈ\n\nDATA: LAST')
+  })
+})
+
+describe('a trace or log query', () => {
+  const session = (left: number): Session => {
+    const now = performance.now()
+    return { started: now - DEFAULT_LIMITS.signalDeadlineMs, deadline: now + left, limits: DEFAULT_LIMITS, usage: { queries: 0, upstreamCalls: 0 } } as unknown as Session
+  }
+
+  it('is asked with the time that is left, and not at all when none is left for the answer', async () => {
+    const asked: number[] = []
+    const call = async (o: { timeout?: number }) => (asked.push(o.timeout!), { ok: false as const, status: 503, errorType: 'timeout', error: 'too late' })
+    const late = session(200)
+    expect(await ask(late, call, { query: true })).toMatchObject({ ok: false, errorType: 'timeout', error: 'Not asked: this call had no time left.' })
+    expect([asked, late.usage.queries, late.usage.upstreamCalls]).toEqual([[], 0, 0])
+    const early = session(5000)
+    await ask(early, call, { query: true })
+    expect([asked.length, early.usage.queries, early.usage.upstreamCalls]).toEqual([1, 1, 1])
+    expect(asked[0]).toBeGreaterThan(4)
+    expect(asked[0]).toBeLessThan(5)
   })
 })
 
