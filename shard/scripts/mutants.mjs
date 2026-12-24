@@ -103,8 +103,10 @@ const mutants = [
   //    and janitor/ as well: shard/README.md, "Mutation checks" (run over a copy of the tree). ──
   ['D61: acknowledge before logged (a committed registration is taken as logged)', F, '        logged = answer.logged === true', '        logged = true', T.registration],
   ['D61: acknowledge before logged (a new stream is accepted unregistered)', F, "    return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", '    return true', T.registration],
-  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal()', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal() }', T.registration],
-  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: ms + Math.floor(Math.random() * ms) }", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: ms + Math.floor(Math.random() * ms) }", T.registration],
+  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal(req.tenant)', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal(req.tenant) }', T.registration],
+  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: Math.max(", T.registration],
+  ['D111: a first refusal says to come back before a registration can be done', F, 'Math.max(ms, usual - gone)', 'ms', T.registration],
+  ['D111: every refusal says to wait for a whole registration', F, 'Math.max(ms, usual - gone)', 'usual', T.registration],
   ['D61: a read naming a lost stream does not start and register a fresh one', F, '        const fresh = this.createStream(tenant, 0, incarnation)', "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)", T.registration],
   ['D61: an answer without `logged` (an older ledger) is taken as logged', F, '        logged = answer.logged === true', '        logged = answer.logged !== false', T.registration],
   ['D61: no single-flight', F, '    if (r.inFlight) return r.inFlight\n', '', T.registration],

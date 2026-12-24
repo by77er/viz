@@ -8,7 +8,7 @@
 //        through the control API, then at once the first request of one sender of every slot on every path,
 //        all together, each sent again as the refusal says until it is stored. Prints what the first
 //        attempts got and the times from the start of the creation.
-//        --slots 1: only the tenant's first slot; --paths '': nothing is written
+//        --slots 1: only the tenant's first slot; --paths '': nothing is written, and no key made unless --key 1
 //   node driver.mjs more --label L [--slots 1|all] [--paths …]     the same first requests, for tenants that exist
 //   node driver.mjs writers --labels L1,L2 --seconds 600 [--every 2000]
 //        keep writing: one sender per tenant, path and slot, a request every --every ms, sent again as told
@@ -171,13 +171,14 @@ const summary = (rows) => {
   }
 }
 
-async function create(label, n, { paths, slots, pause }) {
+async function create(label, n, { paths, slots, pause, key }) {
   const base = await host(`viz-${STAGE}-gateway`)
   const rows = []
   const from = new Date().toISOString()
   const start = labelled(label).length
   for (let i = start; i < start + n; i++) {
     const tenant = `reg-${label}-${String(i).padStart(2, '0')}`
+    const at = new Date().toISOString()
     const t0 = performance.now()
     const made = await probe({ op: 'provision', tenant })
     if (made.status !== 201) throw new Error(`provision ${tenant}: ${made.status} ${JSON.stringify(made.body).slice(0, 300)}`)
@@ -185,7 +186,7 @@ async function create(label, n, { paths, slots, pause }) {
     remember(tenant, { admin: made.body.key, map: DEFAULT_MAP })
     let writes = []
     let keyMs
-    if (paths.length) {
+    if (paths.length || key) {
       // The senders' key, as an operator makes it: through the control API with the first key.
       const t1 = performance.now()
       let res
@@ -201,7 +202,7 @@ async function create(label, n, { paths, slots, pause }) {
       remember(tenant, { rw: body.secret })
       writes = await firstWrites(base, tenant, DEFAULT_MAP, body.secret, paths, slots, t0)
     }
-    rows.push({ tenant, createMs, insideMs: made.body.ms, ...(keyMs === undefined ? {} : { keyMs }), writes })
+    rows.push({ tenant, at, createMs, insideMs: made.body.ms, ...(keyMs === undefined ? {} : { keyMs }), writes })
     await sleep(pause)
   }
   const s = summary(rows)
@@ -355,7 +356,7 @@ async function ids() {
 }
 
 const what = args[0]
-const choice = () => ({ paths: pathsOf(opt('paths')), slots: opt('slots'), pause: Number(opt('pause', '300')) })
+const choice = () => ({ paths: pathsOf(opt('paths')), slots: opt('slots'), pause: Number(opt('pause', '300')), key: opt('key') === '1' })
 if (what === 'probe-up') await probeUp(opt('expires'))
 else if (what === 'probe-down') await probeDown()
 else if (what === 'create') await create(opt('label'), Number(opt('n', '25')), choice())

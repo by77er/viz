@@ -90,5 +90,5 @@ it('a new tenant: what registering its streams ahead adds, in rows, calls and R2
   // At least one call to each shard, and one from each to the ledger.
   expect(ahead['shard calls']).toBeGreaterThanOrEqual(streams)
   expect(ahead['ledger calls']).toBeGreaterThanOrEqual(streams)
-  expect((ahead['shard rows'] ?? 0) + (ahead['ledger rows'] ?? 0), 'rows written for the streams').toBeLessThanOrEqual(40 * streams)
+  expect((ahead['shard rows'] ?? 0) + (ahead['ledger rows'] ?? 0), 'rows written for the streams').toBeLessThanOrEqual(30 * streams)
 }, 60_000)

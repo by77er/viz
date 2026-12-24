@@ -145,7 +145,7 @@ shared pool.
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
 | Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
 | Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
-| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503, `Retry-After: 1`, "a new stream is being registered"; nothing of the request is stored in that slot | same |
+| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503 with the shard's `Retry-After` (2 s, which is what a registration usually takes; 1 s once one takes longer), "a new stream is being registered"; nothing of the request is stored in that slot | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
