@@ -89,8 +89,17 @@ impl std::error::Error for Error {}
 /// is read.
 pub fn parse(query: &str) -> Result<RootExpr, Error> {
     let root = parser::parse(query)?;
-    if root_fields(&root).iter().any(|e| matches!(e, FieldExpr::Intrinsic(ast::Intrinsic::NestedSet, _))) {
-        return Err(Error::unsupported("the undocumented nestedSetLeft/nestedSetRight/nestedSetParent intrinsics"));
+    let (mut parents, mut root_tests, mut other) = (0, 0, false);
+    visit_fields(&root, &mut |e| match e {
+        FieldExpr::Intrinsic(ast::Intrinsic::NestedSetParent, _) => parents += 1,
+        FieldExpr::Intrinsic(ast::Intrinsic::NestedSet, _) => other = true,
+        e => root_tests += e.root_test() as usize,
+    });
+    if other {
+        return Err(Error::unsupported("the undocumented nestedSetLeft and nestedSetRight intrinsics"));
+    }
+    if parents > root_tests {
+        return Err(Error::unsupported("nestedSetParent for anything but root spans, { nestedSetParent < 0 }"));
     }
     for (k, v) in &root.hints {
         if k == "extrapolate" && *v == Static::Bool(true) {
@@ -103,58 +112,53 @@ pub fn parse(query: &str) -> Result<RootExpr, Error> {
 /// Every attribute and intrinsic a query references.
 pub fn root_fields(root: &RootExpr) -> Vec<FieldExpr> {
     let mut out = Vec::new();
-    fn stage(st: &Stage, out: &mut Vec<FieldExpr>) {
-        let mut add = |e: &FieldExpr| {
-            e.visit(&mut |x| {
-                if matches!(x, FieldExpr::Attr { .. } | FieldExpr::Intrinsic(..)) {
-                    out.push(x.clone())
-                }
-            })
-        };
+    visit_fields(root, &mut |x| {
+        if matches!(x, FieldExpr::Attr { .. } | FieldExpr::Intrinsic(..)) {
+            out.push(x.clone())
+        }
+    });
+    out
+}
+
+/// Every field expression of a query and every part of each, to `f`.
+fn visit_fields(root: &RootExpr, f: &mut dyn FnMut(&FieldExpr)) {
+    fn stage(st: &Stage, f: &mut dyn FnMut(&FieldExpr)) {
         match st {
-            Stage::Filter(e) => add(e),
+            Stage::Filter(e) => e.visit(f),
             Stage::Op(_, a, b) => {
-                stage(a, out);
-                stage(b, out);
+                stage(a, f);
+                stage(b, f);
             }
-            Stage::Pipeline(v) => v.iter().for_each(|s| stage(s, out)),
+            Stage::Pipeline(v) => v.iter().for_each(|s| stage(s, f)),
             Stage::ScalarFilter { arg, .. } => {
                 if let Some(e) = arg {
-                    add(e)
+                    e.visit(f)
                 }
             }
-            Stage::By(v) | Stage::Select(v) => v.iter().for_each(|e| add(e)),
+            Stage::By(v) | Stage::Select(v) => v.iter().for_each(|e| e.visit(f)),
             Stage::Coalesce => {}
         }
     }
-    fn metrics(m: &ast::MetricsExpr, out: &mut Vec<FieldExpr>) {
+    fn metrics(m: &ast::MetricsExpr, f: &mut dyn FnMut(&FieldExpr)) {
         match m {
             ast::MetricsExpr::Query { pipeline, func, by, .. } => {
-                pipeline.iter().for_each(|s| stage(s, out));
-                let mut add = |e: &FieldExpr| {
-                    e.visit(&mut |x| {
-                        if matches!(x, FieldExpr::Attr { .. } | FieldExpr::Intrinsic(..)) {
-                            out.push(x.clone())
-                        }
-                    })
-                };
+                pipeline.iter().for_each(|s| stage(s, f));
                 if let Some(e) = func.arg() {
-                    add(e)
+                    e.visit(f)
                 }
-                by.iter().for_each(|e| add(e));
+                by.iter().for_each(|e| e.visit(f));
             }
             ast::MetricsExpr::Math { lhs, rhs, .. } => {
-                metrics(lhs, out);
-                metrics(rhs, out);
+                metrics(lhs, f);
+                metrics(rhs, f);
             }
             ast::MetricsExpr::Scalar(_) => {}
         }
     }
     match &root.query {
-        Query::Search(st) => st.iter().for_each(|s| stage(s, &mut out)),
-        Query::Metrics(m) => metrics(m, &mut out),
+        Query::Search(st) => st.iter().for_each(|s| stage(s, f)),
+        Query::Metrics(m) => metrics(m, f),
     }
-    out
 }
 
 /// Statistics of one evaluation.
@@ -235,7 +239,8 @@ pub struct MetricsResponse {
 }
 
 impl MetricsResponse {
-    /// The body of Tempo's `/api/metrics/query_range` (and `/api/metrics/query`).
+    /// The body of Tempo's `/api/metrics/query_range`, or of `/api/metrics/query` for an instant
+    /// request: there one `value` a series, where a range has `samples`.
     pub fn to_json(&self) -> String {
         json::metrics_json(&self.series, &self.request, &self.stats)
     }
@@ -423,7 +428,9 @@ fn trace_result(ctx: &mut TraceCtx, sets: Vec<Spanset>, echo: &[(String, FieldEx
             let mut attributes = Vec::new();
             for (k, e) in echo {
                 let v = field_value(e, ctx, i).into_owned();
-                if !v.is_nil() {
+                // Another span's `nestedSetParent` is a number of Tempo's own.
+                let known = !matches!(e, FieldExpr::Intrinsic(ast::Intrinsic::NestedSetParent, _)) || v == Val::Int(-1);
+                if !v.is_nil() && known {
                     attributes.push((k.clone(), v));
                 }
             }

@@ -48,8 +48,9 @@ export interface MockOptions {
 
 /**
  * The cost headers the real API sends on every answer after authentication (query/README.md),
- * in its order. The contract test (e2e/contract.cjs) compares the two lists, and CI runs it on
- * every pull request that changes the query API.
+ * in its order. `X-Viz-Series-Estimate` appeared in query/src on 2026-11-19 while this list was
+ * being checked (e2e/contract.cjs found it), and five more by 2026-11-26 (`X-Viz-Pruning` to
+ * `X-Viz-Rows-Decoded`, found the same way): the contract test is what keeps this list true.
  */
 export const COST_HEADERS = [
   'X-Viz-Ledger-Version', 'X-Viz-Plan-Attempts', 'X-Viz-Files-Listed', 'X-Viz-Files-Skipped', 'X-Viz-Files-Read',
@@ -58,7 +59,6 @@ export const COST_HEADERS = [
   'X-Viz-Series-Loaded', 'X-Viz-Samples-Loaded', 'X-Viz-Engine-Ms', 'X-Viz-Wasm-Memory-Bytes', 'X-Viz-Execution',
   'X-Viz-Split-Reason', 'X-Viz-Split-Leaves', 'X-Viz-Reader-Calls', 'X-Viz-Rpc-Bytes', 'X-Viz-Leaf-Peak-Wasm-Bytes',
   'X-Viz-Leaf-Max-Samples', 'X-Viz-Leaf-Reruns', 'X-Viz-Pruning', 'X-Viz-Tail-Mode', 'X-Viz-Series-Reads', 'X-Viz-Scan-Rows', 'X-Viz-Rows-Decoded',
-  'X-Viz-Bloom-Files', 'X-Viz-Bloom-Bytes', 'X-Viz-Bloom-Skipped', 'X-Viz-Index-Waves', 'X-Viz-Span-Waves', 'X-Viz-Bloom-Unprobed',
 ] as const
 
 /** The real API's per-query limits that a request to the mock can reach (query/README.md, "Limits"). */

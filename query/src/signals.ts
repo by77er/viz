@@ -836,7 +836,7 @@ export interface TraceMetrics {
   stepNs: bigint
 }
 
-/** Tempo's `/api/metrics/query_range` and `/api/metrics/query` bodies. */
+/** Tempo's `/api/metrics/query_range` (samples) and `/api/metrics/query` (one value a series) bodies. */
 export async function traceMetrics(c: Context, q: TraceMetrics): Promise<string> {
   const plan = c.engine.tqPlan(q.instant ? 'instant' : 'range', q.query, q.startNs, q.endNs, q.stepNs)
   const req = { instant: q.instant, startNs: BigInt(plan.start!), endNs: BigInt(plan.end!), stepNs: BigInt(plan.step!), maxSpans: c.limits.maxSpans, maxSeries: c.limits.maxTraceSeries, maxPoints: c.limits.maxTracePoints }

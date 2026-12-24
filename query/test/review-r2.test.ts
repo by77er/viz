@@ -237,6 +237,6 @@ describe('review of D72: the query side of the time range', () => {
     const read = await ask()
     expect(read).toEqual(skipped)
     expect(skipped[0]).toContain('first.copy')
-    expect(skipped[2][0].samples[0].value).toBe(1)
+    expect(skipped[2][0].value).toBe(1)
   }, 60_000)
 })
