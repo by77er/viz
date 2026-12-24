@@ -1,6 +1,20 @@
 # S29: the stage the public demo is recorded from
 
-**Status: stated before anything was deployed (2026-12-24, 01:10 UTC).**
+**Status (2026-12-24, 04:55 UTC): the stage runs, and the recording is not made yet.** Deployed from 01:26 to 01:28 UTC;
+the feeder has sent every minute since 02:00. It is kept for the recording at 10:15 UTC, or, if that is missed, at about
+14:04, 16:56 or 20:04 UTC, each in a payments incident. The ruler, the feeder and the receiver stop by themselves at 23:30 UTC;
+the rest stays until it is destroyed:
+
+```
+node --experimental-strip-types demo/scripts/demo.mjs down --state DIR   # the feeder and the receiver
+node deploy/resources.mjs destroy --stage demo                          # from the checkout that deployed it
+```
+
+The second command ends with status 1 because it finds `viz-demo-frozen`, the public demo, which must stay.
+
+**Cost so far:** US$0.04 at list prices with no included allowance, measured on Cloudflare (its analytics, 01:26 to 03:50 UTC).
+
+What follows was written before anything was deployed (01:10 UTC).
 
 The public demo (`demo.viz.bitcru.sh`, decisions D94 and D97) is a recording: one Worker that answers as
 of one instant T. To make a new recording the made-up shop of `demo/` has to run on a real viz for some
