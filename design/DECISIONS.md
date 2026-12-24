@@ -6810,14 +6810,18 @@ ordinary way showed no latency at all.
    accept window and there is room for it, or nothing of it is stored and it is counted once in
    `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
    series is refused for the active-series limit, the whole point is left out, the rows of its series
-   that are already active included (`contracts/BATCH.md`, "Points of several series").
+   that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
+   hold many more series, so a request that meets the limit in several batches must be answered as
+   well: `edge` asks a shard about all of them in one round and goes on until each is settled, instead
+   of one batch a round and three rounds (`contracts/BATCH.md`, "Active series").
 5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
    `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
    are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
    sent.
 6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
 7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
-   Collector's `deltatocumulative` processor. So is a sum or histogram with no temporality.
+   Collector's `delta_to_cumulative` processor (`deltatocumulative` before its v0.158). So is a sum or
+   histogram with no temporality.
 8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
    `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
    read, so they may be missing.
@@ -6859,7 +6863,7 @@ ordinary way showed no latency at all.
   `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
 - *Delta temporality.* Senders set to delta must change to
   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
-  Collector with the `deltatocumulative` processor, which keeps the running totals.
+  Collector with the `delta_to_cumulative` processor, which keeps the running totals.
 - *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
   the answer: they are not data points, some SDKs attach them without being asked, and a warning on
   every export that the user cannot act on would be noise. The documentation says so.
