@@ -1248,6 +1248,17 @@ ranges over four invocations. This is V8 but not the Workers runtime or its CPU.
 | Remote Write, 50,000 series × 1 sample | 15.7 MB, 2.4 MB snappy | 270–415 ms total | 18–28 ms |
 | OTLP protobuf, 50,000 points, one resource | 7.7 MB | 227–327 ms decode and mapping | 30–45 ms |
 | OTLP JSON, same points | 16.3 MB | 270–320 ms parse, decode and mapping | 17–21 ms |
+| OTLP protobuf, 1,000 histogram points of 14 bounds, 17,000 rows (D108) | 420 KB | 33–41 ms decode and mapping, 5 ms batches, 4 ms SHA-256 | 103–127 ms |
+| OTLP JSON, same points | 591 KB | 37–38 ms parse, decode and mapping | 65–67 ms |
+| OTLP protobuf, 8,200 such points, of which 3,001 fit one request | 3.4 MB | 123 ms decode and mapping, 19–22 ms batches, 14–17 ms SHA-256 | 48–50 ms |
+| OTLP JSON, same points | 4.8 MB | 156 ms parse, decode and mapping | 34 ms |
+
+The histogram rows are from 2026-12-24, two runs. On that day the older rows were measured with the code before D108
+(c98a86f) and with this one, by turns, two runs each: OTLP protobuf 209 and 238 ms before, 193 and 201 now; OTLP JSON
+267 and 328 before, 232 and 286 now; 50,000 series by Remote Write 268 and 380 before, 266 and 274 now. So gauges and
+sums are decoded no slower than before; the machine was loaded (a load average of 9 to 12 on 4 cores), and differences
+under a fifth say nothing. A body of histograms is dearer per megabyte because it is small for what it stores: about 25
+bytes for each row, against 154 for each point of the 50,000 above.
 
 So roughly 4–7 µs of CPU per sample, or roughly 100–150 ms per megabyte of snappy on the wire.
 Most of it is the series id: FNV-1a is one multiply per byte in a serial chain, about
