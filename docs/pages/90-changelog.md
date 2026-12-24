@@ -12,6 +12,7 @@ The HTTP APIs are under `/api/v1/` and keep their meaning within `v1`: fields an
 
 ## Recent changes {#recent}
 
+- **December 2026.** Notifications are tried until the receiver accepts them, for as long as there is something to say, and a monitor says who has not been told and why (`lastFailure`). Webhook addresses must be `https` and public, redirects are not followed, and reads show an address without its path. The notifier's settings refuse fields that viz does not use. `dryRun` takes `true` and `false` only, on every write of monitors and rules. Very long labels are shortened in notifications, and the message says so.
 - **December 2026.** Public documentation at `/docs`, every page also as Markdown; `/llms.txt`, `/index.md` for `/`, `/openapi.json` for every API, the RFC 9727 API catalog, an experimental MCP server card, and `Link` headers on every page.
 - **December 2026.** Traces (OTLP, Tempo API) and logs (OTLP, Loki push and query API) in production. Retention changes take effect within minutes. Per-tenant byte rates for trace and log ingest.
 - **November 2026.** The product moved to `viz.bitcru.sh`; `vis.bitcru.sh` keeps answering data paths and redirects everything else.

@@ -48,6 +48,7 @@ fakes, so they are **ruler overhead only**; part 9's trial is the first run on C
 | `src/anomalystore.ts` | Version 2 of the stored form (part 8, D60): robust z and seasonal windows as Float64 ring blocks on the interval grid; the rows a tick writes, and reading them back (pure) |
 | `src/health.ts` | Part 16 (D95): the stored form of rule health (`rule_health`, `store.rule-health`), what counts as a change, reading it back (pure) |
 | `src/registry.ts` | `RulerIndex` and `sweep()` |
+| `src/sizes.ts` | Part 20: what one row may hold, and how what is too long is shortened, left out and named (pure) |
 | `src/schema.ts` | The three classes' storage as versioned migrations, and `FORMATS`: the version of everything the ruler writes for other releases; the version gate of `store.anomaly-state` (`ANOMALY_STATE_WRITE`) and the versions it reads |
 | `src/placement.ts` | Jump-hash assignment of groups to shards (pure) |
 | `src/signature.ts` | `X-Viz-Signature` HMAC-SHA256 signing and a reference verifier |
@@ -1111,14 +1112,16 @@ deploy's script tests 236 of 236; mutants 194–223 all killed (below).
 destination). `https:` to a public host name: not an IP address in any spelling, not a name without a
 dot or under a reserved or private top-level name, and no user name or password in it. A config that
 breaks the rule is a 422 with the path of the entry and what to do. Redirects are not followed: a 3xx
-is a delivery that failed, for good, and the history says to save the address the receiver points to.
+is a delivery that failed, and the history says to save the address the receiver points to. The message
+may have arrived all the same (some receivers take a form and answer 302), so it is sent there once and
+not again until the settings change (part 19).
 
 An address stored before the rule takes nothing else with it. The config is compiled as it was
 accepted (`compileConfig`, `stored`), and the address keeps its place in the list:
 
 | Stored address | What becomes of it |
 |---|---|
-| over `http:`, with a user name or a password, or longer than 2,000 characters | still sent to, until its receiver is next saved. The user name and the password are not sent, and never were: `fetch` leaves them out (seen in local workerd) |
+| over `http:`, with a user name or a password, or longer than 2,000 characters | still sent to, but nothing in this config can be saved until it is replaced: a config is saved whole. The user name and the password are not sent, and never were: `fetch` leaves them out (seen in local workerd) |
 | an IP address, or a name that is not public | nothing can arrive there: each notification for it fails at once, with the reason in the monitor's history |
 
 Both are named wherever a receiver is shown (`integrations[].problem`: the notifier's config, a
@@ -1178,7 +1181,9 @@ is called:
   reason. It goes when the address is replaced, or when there is nothing left to say.
 
 Nothing is sent to an address the settings no longer hold, and a waiting row that is due is always
-work the alarm does: `rearm` never arms for a time that `drain` would pass over. What a request brings
+work the alarm does: `rearm` never arms for a time that `drain` would pass over. Every hand-off sets the
+alarm for what is stored, also one that brings nothing new: the call before it may have stored the same
+alerts and ended before it came to the alarm. What a request brings
 that was out while the settings changed: a 2xx is a delivery; a failure counts against the address it
 was sent to, and changes nothing the change has settled. If the change replaced that very
 notification, its destination can hear the news twice, under two keys, because nobody knows at that
@@ -1188,17 +1193,19 @@ same changes to Alertmanager 0.29.0 beside viz (`destinations.test.ts`).
 Two cases come from other releases. A row that an earlier release left with a destination that has
 gone or changed is settled by the next alarm. A stored configuration that this release cannot compile
 (after a rollback) says nothing about where rows go: they are kept, unsent, and looked at every 15
-minutes (`UNUSABLE_CONFIG_RETRY_MS`) until a release that can read it runs.
+minutes (`UNUSABLE_CONFIG_RETRY_MS`) until a release that can read it runs. An alert that comes in the
+meantime is kept too, and gets its group, and is told, when there is a config again (`groupFiring`).
 
 ### 18. Alarms that fail
 
-An alarm sets the next one whatever became of it, because the platform's own retry of an alarm that
+An alarm sets the next one whatever became of it, also when it cannot work out when that should be, because the platform's own retry of an alarm that
 threw ends after a few tries. What failed may fail again, so the next try waits:
 
 - **Notifier:** a second after the first failure, doubling to a minute, with seeded jitter, until one
   works. What had committed stays (a decision, a row that was delivered and deleted); the rest is
   decided again. Asking control is part of it: a changed destination that cannot be stored leaves the
-  old one in place, and is asked for again.
+  old one in place, and is asked for again. What an object holds in memory counts only once it was read
+  from storage in full (`loaded`): until then every call and every alarm reads it first.
 - **Ruler:** five tries, 1 s to 30 s apart, then the normal schedule. Hand-off rows that wait are due
   at once after a tick that worked. After one that died they wait 30 s, because the tick may have died
   before it came to them, and would again.
@@ -1225,7 +1232,7 @@ alert is kept for another one, or for the inhibition rules.
 
 **A try without an answer may have arrived:** nothing within `timeout`, a connection that broke, a 504,
 Cloudflare's 520 and 524, or an object that stopped while the request was out (`meta`, k `sending`,
-names the rows of the pass). What such a try said counts as perhaps heard: its end is told too, and an
+names the rows of the pass). So may one that was answered with a redirect. What such a try said counts as perhaps heard: its end is told too, and an
 end that perhaps arrived is taken back when the alert fires again. A receiver that answers with an
 error of its own has not taken it.
 
@@ -1235,11 +1242,24 @@ error of its own has not taken it.
 |---|---|
 | for the first time | `base_backoff` (1 s), then twice as long each time, up to a minute |
 | for longer than 100 minutes | a hundredth of that time, up to `max_backoff` (5 min) |
+| with a 3xx | not again, until the settings change or the group has something else to say |
 
-Every notification has its wait, so one that a receiver chokes on holds up no other; and every address
-has one (`meta`, k `failing`), so one that is gone costs the same however much waits for it. A receiver
-that refuses (3xx, or 4xx other than 408 and 429) may mean only that message: a notification that was
-never tried does not wait for it.
+A `max_backoff` below a minute holds for the first `max_attempts` tries; from then on the longest wait
+is at least a minute.
+
+Every notification has its wait, and every address has one (`meta`, k `failing`), so one that is gone
+costs little more however much waits for it. Whether a notification that was never tried waits for its
+address depends on what the address answered (`isAway`):
+
+- *Nobody is there* (no answer, 408, 429, 502 to 504, 520 to 530): it waits with the others, a minute at
+  most.
+- *The receiver answered with an error of its own* (any other 4xx, or a 500): that may mean only the one
+  message, so the new one is tried at once.
+
+**Up to five addresses are sent to at the same time** (`maxDeliveries`; an object may have six requests
+out, and one stays free for control's destination), and one address gets one message after the other. So
+an address that takes its whole `timeout` holds up what waits for the same address, and one of five
+places.
 
 **What the history says.** A notification counts as failed, with the reason, once the receiver has
 refused it or `max_attempts` tries at its address were in vain; everything that waits for the same
@@ -1257,6 +1277,30 @@ carries the latest of the first and the newest of the last, so a list can say th
 release has none, and counts as one whose destination may have heard anything. One that such a release
 had given up on is tried again if its alert still fires. After a rollback that release goes on with the
 rows by its own rules: `max_attempts` ends them.
+
+### 20. What a row holds (D112)
+
+Labels and annotations come from telemetry and can be of any length; a row of a Durable Object's SQLite
+cannot. The rows that hold them are bounded in bytes (`src/sizes.ts`), for 2 MB a row, the limit that
+Cloudflare documented for long (its page said 8 MB on 2026-12-24; local workerd takes 8.1 MB):
+
+| What | At most | What becomes of the rest |
+|---|---|---|
+| the labels of one alert, as JSON | 120,000 bytes (110,000 where the ruler keeps them, before the external labels) | the longest values are shortened until all fit; each ends in how much of it is there, "… (900 of 8000 characters)". `alertname` and the names of labels stay |
+| its annotations | 80,000 bytes | the same |
+| the body of one notification | 1,000,000 bytes, one alert at least | the alerts that do not fit are counted in `truncatedAlerts`, as those over `max_alerts` are |
+| a line and the title of a Slack message | 5,000 and 1,000 characters; 20 lines | shortened, with how much is there; "… and 7 more" |
+| one hand-off row | 1,000,000 bytes, 200 updates | the next row |
+| a monitor's transitions, and its notifications | 1,000,000 bytes each, and the number of entries as before | the oldest go, and are counted in `dropped` |
+| the alerts of one rule | 16,000,000 bytes | the rule has an error that names the longest label, and nothing changes |
+| the labels of an SLO rule's series | 1,000,000 bytes | series that are gone make room, oldest first; if those that are there are too long, `series_cap_exceeded` names the longest |
+
+**Which alert it is** is decided from the whole labels, so two that differ only in what is cut off stay
+two alerts. Routes, silences and inhibition rules see the shortened values.
+
+**What was cut is said where people read it:** in the message, by an annotation `viz_truncated` that names
+what was shortened (20 names at most, then how many more), and in the monitor's history, by
+`truncatedAlerts` and `shortened` on the notification's entry.
 
 ### Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 
@@ -1356,6 +1400,9 @@ data names the tenant.
 
 - **Telling somebody by another way that a receiver is gone** (part 19). The monitor, its history and
   the list of monitors say who could not be told and why; nothing is sent anywhere else about it.
+- **In the app:** `integrations[].problem` (part 17), and `truncatedAlerts` and `shortened` of a history
+  entry (part 20). The API answers them; no screen shows them yet.
+- **A bound in bytes for the row of a notification group** (part 20): see "Risks".
 
 - **The detector status of anomaly and SLO rules after a restart** (part 16). A rule's health
   is stored; its detector's own status of the last evaluation (`anomaly.status` and `scored`,
@@ -2303,14 +2350,16 @@ at cents for tail-class rules and dollars for the rest.
 - **Delivery:** `Idempotency-Key`, `X-Viz-Signature`, seeded backoff; besides Alertmanager's body, a
   plain JSON form (`format: json`, `viz.notification/v1`) with each alert's value; the receiver
   `viz:default` is the destination set in the control plane.
-- **A receiver that fails** (part 19) is tried again after seconds, then minutes, whatever it answered;
+- **A receiver that fails** (part 19) is tried again after seconds, then minutes, whatever it answered but
+  a redirect;
   Alertmanager waits for the next `group_interval` after a 4xx. While a destination is away, alerts that
   come and go are not told to it at all. Alertmanager names their end if something else of the group
   fires then. An end that a destination is owed is kept for a day; Alertmanager keeps it in memory until
   it is told. A try that was not answered may have arrived, so viz says the end of what it said;
   Alertmanager says nothing about an alert that no receiver confirmed.
 - **Regular expressions** are JavaScript's, anchored, at most 1,024 characters.
-- **Payloads:** `generatorURL` empty; at most 500 alerts per webhook body.
+- **Payloads:** `generatorURL` empty; at most 500 alerts and 1 MB per webhook body; very long labels and
+  annotations are shortened and named in `viz_truncated` (part 20). Alertmanager sends them whole.
 - **Addresses:** https and a public host name only, and redirects are not followed (part 17).
   Alertmanager takes any address and follows redirects (`follow_redirects`, true by default).
 
@@ -2566,6 +2615,13 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
 - **control's destination is read at most once a minute** while the notifier has work: a changed URL
   or secret applies from the next refresh on, to waiting notifications too (part 17). Until then the
   old address is still used, with its own secret.
+- **The row of a notification group is bounded by the number of its alerts and destinations, not in
+  bytes** (part 20). The largest one measured here fits the bound of 2 MB.
+- **New alerts are decided when the pass that is out has ended** (part 19), and a pass waits
+  up to `timeout` for a receiver that does not answer. Measured here with the default `timeout`: 10 s in
+  the median, 25 s at most.
+- **A receiver that answers with a redirect and has not taken the message** hears it again only when its
+  group has something new to say or the settings change. The monitor's history and `lastFailure` say so.
 
 - **Anomaly rules during a rollback** to a release without them are not evaluated at all (that
   release reads `RuleGroup.rules` only): no alerts, no error, until the newer release is back.

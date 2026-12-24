@@ -6793,18 +6793,23 @@ point. The ruler applies it to every receiver of a notifier config, control to t
    without a dot, not one under a top-level name that is reserved or private by convention. No user
    name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
    refused when it is saved, with the field and what to do.
-2. **Redirects are not followed.** A 3xx is a delivery that failed for good, and the monitor's history
-   says to save the address the receiver points to.
-3. **An address stored before the rule** does not take the rest of the config with it. One over http,
-   with a user name or a password, or too long is still sent to, until its receiver is next saved. One
-   where nothing can arrive (an IP address, a name that is not public) is not tried: each
-   notification for it fails at once, with the reason in the monitor's history. Both are named
-   wherever a receiver is shown (`integrations[].problem`).
+2. **Redirects are not followed.** A 3xx is a delivery that failed, and the monitor's history says to
+   save the address the receiver points to. The message may have arrived there all the same, so it is not
+   sent there again until the settings change or its group has something new to say.
+3. **An address stored before the rule** does not take the rest of the config with it. One over
+   http, with a user name or a password, or too long is still sent to, but nothing in its config can
+   be saved until it is replaced, because a config is checked and saved whole. One where nothing can
+   arrive (an IP address, a name that is not public) is not tried: each notification for it fails at
+   once, with the reason in the monitor's history. Both are named wherever a receiver is shown
+   (`integrations[].problem`).
 4. **A read shows where an address points and a mark, never its path** or query, which for many
    services are the credential: `https://hooks.example.com/…#7f3a9c21…`. The mark is random, stored
-   beside the config and the same wherever the same address stands. An address sent back in that form
-   means the stored one; one that means none is refused. A field viz does not use is refused, and in a
-   config stored before that it is shown without its value.
+   beside the config and the same wherever the same address stands. An address sent back in that
+   form means the stored one; one that means none is refused. So is a shown one that a tool has
+   changed on its way: that is why there is a `…` at both ends and why an address may have no
+   fragment. A webhook's secret goes with its address; where that leaves two answers, or
+   `has_secret` says something else than what is stored, the save is refused. A field viz does not
+   use is refused, and in a config stored before that it is shown without its value.
 5. **What one receiver may spend is bounded.** At most 16 destinations, and `delivery` within bounds:
    `max_attempts` 1 to 50, `base_backoff` 1 s to 1 h, `max_backoff` from that to 1 h, `timeout` 100 ms
    to 30 s. A config stored before this keeps its destinations, and a value outside counts as the
@@ -6858,18 +6863,23 @@ notifications with the reason.
    takes its place; or there is nothing left to say, and it is withdrawn.
 3. **It is tried for as long as it is true,** whatever the receiver answered. The pause grows to a
    minute, and at an address that has failed for more than 100 minutes to a hundredth of that time, at
-   most `max_backoff` (5 min). The address has a pause of its own, so one that is gone is asked once
-   for all that waits for it. `max_attempts` says when the history calls a notification failed; a
-   refusal (3xx, 4xx) is called that at once.
-4. **A try without an answer may have arrived.** What it said is ended or taken back like something
-   that was heard.
+   most `max_backoff` (5 min); a `max_backoff` below a minute holds for the first `max_attempts` tries.
+   The address has a pause of its own, so one that is gone is asked once for all that waits for it.
+   Where nobody is there, a new notification waits with the others, a minute at most; where the receiver
+   answers with an error of its own, a 500 too, that may mean only the one message, and the new one is
+   tried at once. Up to five addresses are sent to at the same time. `max_attempts` says when the
+   history calls a notification failed; a 4xx is called that at once. A 3xx is, too, and is the
+   exception: it is not tried again as it is (above, 2).
+4. **A try without an answer may have arrived,** and so may one answered with a redirect. What it
+   said is ended or taken back like something that was heard.
 5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
    and went while a destination did not answer is not told to it.
 6. **When the settings change, whoever they name now is told what fires,** at once and once. A
    destination is its address: what it has been told moves with it, whatever its receiver is called and
    wherever in the list it stands, and an address that takes another's place has been told nothing. A
    notification that waits stays only for the same address and the same messages; any other is given up
-   on, and decided again for whoever stands there now.
+   on, and decided again for whoever stands there now. An alert that came while the stored config could
+   not be used is told when one can.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. Before,
 the log held a notification from the moment it was decided: one that was refused, or that failed eight
@@ -6895,7 +6905,8 @@ the old entry, and a receiver that refuses that is never told.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
-$0.06 to $0.30 a month, for each address and however many alerts wait. To settle: the object's rows and
+$0.06 to $0.30 a month, for each address and however many alerts wait. Measured here on a fake clock,
+the first day of a dead address: 609 tries with one group, 1,097 with 500 groups that began at once. To settle: the object's rows and
 duration from the analytics API over a day with one dead address.
 
 **Would change if.** The tries at dead addresses show in the bill (then a longer pause after a day, or
@@ -6908,3 +6919,27 @@ earlier release has no `about`: its destination may have heard anything, so the 
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until
 `max_attempts`; what it gives up on then is taken up again by this release.
+
+### What a row holds
+
+**Decision.** Labels and annotations are bounded in bytes before they reach a row, and what does not fit
+is shortened or left out, counted, and said where people read it: in the message (`truncatedAlerts`, an
+annotation `viz_truncated` that names what is shortened) and in the monitor's history. The bounds are for
+2 MB a row (`ruler/src/sizes.ts`; the table is in `ruler/README.md`, part 20). Which alert it is stays
+decided from the whole labels. Only a rule whose alerts take more than 16 MB together, and an SLO whose
+series' labels take more than 1 MB, are refused at their evaluation, with an error that names the longest
+label.
+
+**Why.** An alert whose label holds a whole address or a stack trace is still an alert, and somebody has
+to hear of it. The first few hundred characters say what it is; the rest is in the data. Cloudflare's page
+named 2 MB for long and 8 MB on 2026-12-24; the smaller number is the one that is safe in every place, and
+a message of more than 1 MB is one that few receivers take.
+
+**Alternatives.** (a) Refuse the rule: one long value would end the alerts of all its other series. (b)
+Leave the long alert out: nobody hears of it. (c) Split a text over several rows: every reader and every
+release has to know how, for something that a receiver does not take either. (d) Move large bodies to R2: a
+write to R2 on the way to every such notification, for the same reason not worth it. (e) Bounds for 8 MB:
+four times as much, on the strength of one reading of a page.
+
+**Would change if.** A tenant needs a long value whole in a message (then a link to the alert, which has
+it from the data, not a longer message).

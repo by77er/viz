@@ -783,7 +783,7 @@
    "put": {
     "operationId": "putNotifierConfig",
     "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
-    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
+    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery, and as the message may have arrived all the same, it is not sent there again until the settings change. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. Every destination the new config names hears at once what fires, unless it has been told already. A notification still waiting for an address that is gone, or that gets other messages now, is given up on, with the reason in the monitor's history, and decided again.",
     "tags": [
      "notifier"
     ],
@@ -2717,6 +2717,17 @@
        "null"
       ],
       "description": "Why it has not arrived. Set once the receiver refused it or `delivery.max_attempts` tries failed; while its alerts fire it is still tried, and this is null again once it arrives. A notification that is given up on also says what came between: the alert was over, a newer notification took its place, the destination was removed."
+     },
+     "truncatedAlerts": {
+      "type": "integer",
+      "description": "Alerts the message only counts: over the receiver's `max_alerts`, or more than one message holds. Absent when it names all"
+     },
+     "shortened": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels, annotations and lines that the message holds only in part, because they were too long. Absent when none"
      },
      "until": {
       "type": "integer",
