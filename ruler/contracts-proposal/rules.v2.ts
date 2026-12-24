@@ -291,6 +291,10 @@ export type TimelineEntry =
        * `deliveredAt` set.
        */
       failed: string | null
+      /** Alerts that the message only counts: over the receiver's `max_alerts`, or more than one message holds. Absent when it names all. */
+      truncatedAlerts?: number
+      /** Labels and annotations that were too long for the message, and how much of each is in it ("label url: 900 of 8000 characters"). Absent when nothing was cut. */
+      shortened?: string[]
     }
   | { at: number; source: 'notifier'; kind: 'acknowledged' | 'unacknowledged'; by: string; fingerprints: string[] }
   | { at: number; source: 'notifier'; kind: 'silenced'; by: string; until: number; silenceIds: string[]; fingerprints: string[] }

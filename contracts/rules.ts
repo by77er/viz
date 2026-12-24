@@ -893,7 +893,7 @@ export interface WebhookConfig {
   url: string
   /** Default true. */
   send_resolved?: boolean
-  /** 0 = all. Extra alerts are counted in `truncatedAlerts`. */
+  /** 0 = all that one message holds. Alerts over that are counted in `truncatedAlerts`. */
   max_alerts?: number
   /**
    * EXTENDED (contract version 3). The body: `alertmanager` (default), Alertmanager's webhook
@@ -952,15 +952,17 @@ export interface NotifierConfigInput {
   delivery?: {
     /**
      * Tries after which a notification that no try delivered counts as failed: the monitor's history
-     * then says so, with the reason, and it is still tried. 1 to 50. A refusal (a 3xx, a 4xx other
-     * than 408 and 429) counts as failed at once. Default 8.
+     * then says so, with the reason, and it is still tried. 1 to 50. A 4xx other than 408 and 429
+     * counts as failed at once, and so does a 3xx, which is not tried again until the settings
+     * change: the message may have arrived there. Default 8.
      */
     max_attempts?: number
     /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
     base_backoff?: string
     /**
      * The longest wait between two tries, `base_backoff` to "1h". More than a minute is waited only
-     * at an address that has failed for long: a hundredth of that time. Default "5m".
+     * at an address that has failed for long: a hundredth of that time. Less than a minute holds for
+     * the first `max_attempts` tries; after them the longest wait is at least a minute. Default "5m".
      */
     max_backoff?: string
     /** Per-request timeout, "100ms" to "30s". Default "10s". */
@@ -993,10 +995,15 @@ export interface Silence extends SilenceInput {
 
 // ───────────────────────────── payloads ─────────────────────────────
 
-/** Alertmanager's webhook body, version "4". Times are RFC 3339. */
+/**
+ * Alertmanager's webhook body, version "4". Times are RFC 3339. In every format, an alert whose
+ * labels or annotations are longer than one alert may be is sent with the longest shortened, each
+ * ending in how much of it is there, and with an annotation `viz_truncated` that names them.
+ */
 export interface WebhookPayload {
   version: '4'
   groupKey: string
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   status: 'firing' | 'resolved'
   receiver: string
@@ -1030,7 +1037,7 @@ export interface JsonNotification {
   groupKey: string
   groupLabels: Record<string, string>
   externalURL: string
-  /** Alerts the body leaves out (`max_alerts`, or the 500 cap). */
+  /** Alerts the body leaves out: over `max_alerts`, or more than one message holds. */
   truncatedAlerts: number
   /** Firing first, then resolved; each ordered by fingerprint. */
   alerts: {
