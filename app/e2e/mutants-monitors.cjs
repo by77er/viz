@@ -5,8 +5,8 @@
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-monitors.cjs [name …]
 //   node e2e/mutants-monitors.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
-// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system's dist copied and the rest linked, and
-// node_modules linked into it. For each mutant: the text is replaced (it must occur once), the
+// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system copied (its sources; its dist is
+// generated there, again for a mutant of them), and node_modules linked. For each mutant: the text is replaced (it must occur once), the
 // checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>` a build of
 // the copy and those sections of e2e/monitors.cjs), and the file is restored. A mutant is killed
 // when at least one of its checks fails; the record says which.
@@ -20,6 +20,7 @@ if (!DIR) throw new Error('set VIZ_MUTANT_DIR to a scratch directory outside the
 const SRC = path.resolve(__dirname, '..')
 if (path.resolve(DIR).startsWith(path.resolve(SRC, '..'))) throw new Error('VIZ_MUTANT_DIR is inside the tree')
 const APP = path.join(DIR, 'app')
+const DS_SRC = path.resolve(SRC, '../design-system'), DS = path.join(DIR, 'design-system')
 
 const MUTANTS = [
   { name: 'key-in-url', property: 'The key never in a URL', file: 'src/api/monitors.ts', from: 'const r = await client.json(method, path, body, opts)', to: "const r = await client.json(method, path + (path.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent((client as unknown as { token: string }).token), body, opts)", checks: ['unit:src/api/monitors.test.ts', 'e2e:key'] },
@@ -53,7 +54,7 @@ const MUTANTS = [
   { name: 'warm-chart-left', property: 'M-B1: the chart drawn out of sight to warm the code is removed', file: 'src/charts/warm.ts', from: '      host.remove()\n', to: '', checks: ['e2e:list'] },
   { name: 'warm-map-kept', property: 'M-B1: the warm-up keeps no colour map', file: 'src/charts/warm.ts', from: "sessionStorage.removeItem('vz-series8:' + VIEW)", to: 'void VIEW', checks: ['e2e:list'] },
   // ---- the fifth design review: n-o8 (node e2e/mutants-monitors.cjs menu-into-hit-area, OUT=mutants-monitors-r5.txt)
-  { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/dist/viz.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
+  { name: 'menu-into-hit-area', property: 'n-o8: with a coarse pointer the menu opens past the hit areas beside it', file: '../design-system/src/components.css', from: '.vz-menu-anchor > .vz-menu { top: max(calc(100% + var(--space-1)), calc(50% + var(--control-touch) / 2)); }', to: '.vz-menu-anchor > .vz-menu { top: calc(100% + var(--space-1)); }', checks: ['e2e:menuplace'] },
   // ---- PR #15 review: the message row is the ruler's rendering (node e2e/mutants-monitors.cjs message-client-rendered message-first-alert, OUT=mutants-monitors-message.txt)
   { name: 'message-client-rendered', property: 'The message row shows the ruler\'s rendered text, not the app\'s filling under the ruler\'s name', file: 'src/monitors/model.ts', from: "if (live) return { kind: 'ruler', text: live.annotations.summary!, at: rendered!.lastEvaluationMs }", to: "if (live) return { kind: 'ruler', text: renderMessage(template, fired.value ?? null, labels) ?? '', at: rendered!.lastEvaluationMs }", checks: ['unit:src/monitors/model.test.ts', 'e2e:monitor'] },
   { name: 'message-first-alert', property: 'The message row is the alert of the latest firing entry, by its labels', file: 'src/monitors/model.ts', from: "rendered?.alerts.find((a) => sameLabels(a.labels, labels) && typeof a.annotations.summary === 'string')", to: "rendered?.alerts.find((a) => typeof a.annotations.summary === 'string')", checks: ['unit:src/monitors/model.test.ts'] },
@@ -74,16 +75,19 @@ function copy() {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
   }
-  // The design system's built CSS is copied, not linked, so that a mutant of the system's Menu (n-o8) is applied to the copy; the
-  // rest of the system is linked entry by entry.
-  const ds = path.join(DIR, 'design-system')
-  fs.rmSync(ds, { recursive: true, force: true })
-  fs.mkdirSync(ds)
-  for (const entry of fs.readdirSync(path.resolve(SRC, '../design-system'))) {
-    const from = path.resolve(SRC, '../design-system', entry)
-    if (entry === 'dist') fs.cpSync(from, path.join(ds, entry), { recursive: true })
-    else fs.symlinkSync(from, path.join(ds, entry))
+  // The design system is copied, not linked, so that a mutant of its Menu (n-o8) is applied, and its dist generated, in the copy.
+  fs.rmSync(DS, { recursive: true, force: true })
+  fs.mkdirSync(DS)
+  for (const entry of fs.readdirSync(DS_SRC)) {
+    if (['node_modules', 'dist', 'reviews', 'flows', 'proposals'].includes(entry)) continue
+    fs.cpSync(path.join(DS_SRC, entry), path.join(DS, entry), { recursive: true })
   }
+  if (fs.existsSync(path.join(DS_SRC, 'node_modules'))) fs.symlinkSync(fs.realpathSync(path.join(DS_SRC, 'node_modules')), path.join(DS, 'node_modules'))
+  buildDesignSystem()
+}
+function buildDesignSystem() {
+  const r = spawnSync(process.execPath, ['tools/build.mjs'], { cwd: DS, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`the design system does not build: ${(r.stdout + r.stderr).slice(-600)}`)
 }
 
 function runChecks(checks) {
@@ -123,12 +127,15 @@ function main() {
     const orig = fs.readFileSync(file, 'utf8')
     const n = orig.split(m.from).length - 1
     if (n !== 1) { lines.push(`${m.name}: NOT APPLIED (the text occurs ${n} times)`); console.log(lines.at(-1)); continue }
+    const system = file.startsWith(DS + path.sep)
     fs.writeFileSync(file, orig.replace(m.from, () => m.to))
     let res
     try {
+      if (system) buildDesignSystem()
       res = runChecks(m.checks)
     } finally {
       fs.writeFileSync(file, orig)
+      if (system) buildDesignSystem()
     }
     const by = res.filter((r) => r.failed)
     if (by.length) killed++
