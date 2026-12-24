@@ -5,6 +5,7 @@
 .vz-chart[data-legend] > :is(.vz-chart-foot, .vz-table-wrap, .vz-legend-note), .vz-chart[data-legend] .vz-axis-unit { display: none; }
 .vz-chart[data-plot="panel"] { --chart-plot: calc(var(--plot) + var(--space-6)); }
 .vz-chart[data-plot="view"] { --chart-plot: var(--plot-view); }
+@container (max-width: 639px) { .vz-chart[data-plot="view"] { --chart-plot: var(--plot-watch); } }
 .vz-chart[data-plot="watch"] { --chart-plot: var(--plot-watch); }
 .vz-chart[data-plot="small"] { --chart-plot: var(--plot-sm); }
 .vz-chart[data-plot="fill"] { --chart-plot: calc(100% + var(--space-2)); flex: 1 1 0; min-height: 0; } /* token-lint-ignore: all of the room its cell has */
@@ -12,8 +13,6 @@
 .vz-legend-line > span { display: inline-flex; align-items: center; gap: var(--space-2); }
 .vz-legend-line b { font: var(--text-data); color: var(--ink); }
 .vz-legend-when { color: var(--ink-muted); }
-.vz-spark path { fill: none; stroke: var(--ink-muted); stroke-width: var(--icon-stroke); stroke-linejoin: round; stroke-linecap: round; }
-.vz-spark circle { fill: var(--ink); stroke: none; }
 .vz-plot .vz-wash { fill: var(--critical-wash); stroke: none; }
 .vz-plot .vz-peak { fill: none; stroke: var(--ink); stroke-width: var(--icon-stroke); }
 .vz-states { position: relative; height: var(--space-1); margin: 0 var(--space-2) 0 var(--axis); background: var(--rule); }

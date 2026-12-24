@@ -48,7 +48,7 @@
     if (radio) choose(radio)
     const item = e.target.closest('[role="menuitem"], [role="menuitemradio"], .vz-choice')
     if (item?.matches('[role="menuitemradio"]')) for (const x of all('[role="menuitemradio"]', item.closest('.vz-menu'))) x.setAttribute('aria-checked', String(x === item))
-    if (item && inside) shut(inside, true)
+    if (item && inside && !item.closest('.vz-range-moves')) shut(inside, true) // Earlier and Later are pressed more than once
     if (e.target.closest('.vz-search-close')) e.target.closest('dialog').close()
     if (e.target.matches('dialog.vz-search')) e.target.close() // a press beside it
     if (e.target.closest('.vz-bar-search')) openSearch()
