@@ -9,8 +9,10 @@
  *   - a dry run answers what the save would.
  */
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test'
+import fc from 'fast-check'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AlertUpdateV2 as AlertUpdate } from '../contracts-proposal/rules.v2'
+import { keepSecrets, redactConfig } from '../src/amconfig'
 import { verifySignature } from '../src/signature'
 import { fingerprint } from '../src/util'
 import { ALL_SCOPES, apiKey, call } from './api'
@@ -149,8 +151,89 @@ describe('sending back what was shown', () => {
     const { config } = await s.read()
     const [a, b] = config.receivers[0].webhook_configs
     const N = 'https://new.example.com/hook'
-    expect((await s.put({ route, receivers: [{ name: 'ops', webhook_configs: [{ ...a, url: N }, { ...b, secret: '' }, { url: A }] }] })).status).toBe(200)
+    const put = (first: object) => s.put({ route, receivers: [{ name: 'ops', webhook_configs: [first, { ...b, secret: '' }, { url: A }] }] })
+    expect((await put({ ...a, url: N })).status, 'it says that there is a secret for the new address').toBe(422)
+    expect((await put({ url: N })).status).toBe(200)
     expect(await s.delivered()).toEqual([[N, 'unsigned'], [B, 'unsigned'], [A, 'a']])
+  })
+
+  // The three tests on secrets below hold cases that the review of this rule found.
+  it('a renamed receiver keeps its secret, wherever else the address stands; when that leaves two, the secret has to be sent', async () => {
+    const both = (audit: object) => ({ route, receivers: [{ name: 'audit', webhook_configs: [{ url: A, ...audit }] }, { name: 'ops', webhook_configs: [{ url: A, secret: SECRET_A }] }] })
+    const renamed = async (s: Awaited<ReturnType<typeof saved>>) => {
+      const { receivers: [audit, ops] } = (await s.read()).config
+      return { route: { ...route, receiver: 'on-call' }, receivers: [audit, { ...ops, name: 'on-call' }] }
+    }
+    const s = await saved(both({}))
+    expect((await s.put(await renamed(s))).status).toBe(200)
+    expect(await s.delivered()).toEqual([[A, 'a']])
+
+    const t = await saved(both({ secret: SECRET_B }))
+    const next = await renamed(t)
+    const refused = await t.put(next)
+    expect([refused.status, refused.json.problems]).toEqual([422, [{ path: 'receivers[1].webhook_configs[0].secret', message: 'several secrets are stored for this address, and nothing says which one this entry signs with', fix: 'Send the secret itself.' }]])
+    expect(await t.delivered()).toEqual([[A, 'a']])
+    next.receivers[1].webhook_configs[0].secret = SECRET_A
+    expect((await t.put(next)).status).toBe(200)
+    expect(await t.delivered()).toEqual([[A, 'a']])
+  })
+
+  it('one address twice in a receiver, each with its secret: sent back as they were, each keeps its own; one alone has to bring it', async () => {
+    const s = await saved({ route, receivers: [{ name: 'ops', webhook_configs: [{ url: A, secret: SECRET_A }, { url: A, secret: SECRET_B, format: 'json' }] }] })
+    const { config } = await s.read()
+    expect((await s.put(config)).status).toBe(200)
+    expect(await s.delivered()).toEqual([[A, 'a'], [A, 'b']])
+    const second = config.receivers[0].webhook_configs[1]
+    const alone = (w: object) => s.put({ route, receivers: [{ name: 'ops', webhook_configs: [w] }] })
+    expect((await alone(second)).json.problems).toMatchObject([{ path: 'receivers[0].webhook_configs[0].secret' }])
+    expect((await alone({ ...second, secret: SECRET_B })).status).toBe(200)
+    expect(await s.delivered()).toEqual([[A, 'b']])
+  })
+
+  it('has_secret says what is stored: where it does not, the config is refused and nothing changes', async () => {
+    const s = await saved()
+    const { config } = await s.read()
+    const [a, , c] = config.receivers[0].webhook_configs.map((x: { url: string }) => x.url)
+    const entry = (w: object, receiver = 'ops') => s.put({ route: { ...route, receiver }, receivers: [{ name: receiver, webhook_configs: [w] }] })
+    const [no, yes] = ['has_secret is true, but no secret is stored for this address', 'has_secret is false, but a secret is stored for this address']
+    for (const [w, receiver, message] of [
+      [{ url: a, has_secret: false }, 'ops', yes], [{ url: A, has_secret: false }, 'ops', yes], [{ url: a, has_secret: false }, 'on-call', yes],
+      [{ url: c, has_secret: true }, 'ops', no], [{ url: C, has_secret: true }, 'on-call', no], [{ url: 'https://new.example.com/', has_secret: true }, 'ops', no],
+      [{ url: a, has_secret: 'yes' }, 'ops', 'has_secret must be true or false'],
+    ] as const) {
+      const r = await entry(w, receiver)
+      expect([r.status, r.json.problems], JSON.stringify([w, receiver])).toEqual([422, [{ path: 'receivers[0].webhook_configs[0].has_secret', message, fix: expect.any(String) }]])
+    }
+    expect((await s.read()).config).toEqual(config)
+    // Written out in full in a receiver of another name, an address is a new destination, unless has_secret says otherwise.
+    expect((await entry({ url: A, has_secret: true }, 'on-call')).status).toBe(200)
+    expect(await s.delivered()).toEqual([[A, 'a']])
+    expect((await entry({ url: A }, 'first-line')).status).toBe(200)
+    expect(await s.delivered()).toEqual([[A, 'unsigned']])
+  })
+
+  it('moved, renamed, copied and taken out at random: what is accepted reads as it was sent, and signs with a secret stored for its address', () => {
+    const marks = new Map([[A, '0000000a'], [B, '0000000b']])
+    const hook = fc.record({ url: fc.constantFrom(A, B), secret: fc.constantFrom(undefined, 'one', 'two'), format: fc.constantFrom(undefined, 'json') })
+    const names = ['w', 'x', 'y', 'z']
+    const seen = { accepted: 0, refused: 0 }
+    fc.assert(fc.property(
+      fc.array(fc.array(hook, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 3 }),
+      fc.uniqueArray(fc.tuple(fc.constantFrom(...names), fc.array(fc.nat(8), { minLength: 1, maxLength: 3 })), { selector: ([name]) => name, minLength: 1 }),
+      (lists, edits) => {
+        const stored = JSON.parse(JSON.stringify({ receivers: lists.map((webhook_configs, i) => ({ name: names[i], webhook_configs })) }))
+        const shown = redactConfig(stored, marks) as typeof stored
+        expect(keepSecrets(shown, stored, marks), 'as it was').toEqual({ config: stored, errors: [] })
+        const all = shown.receivers.flatMap((r: { webhook_configs: object[] }) => r.webhook_configs)
+        const sent = { receivers: edits.map(([name, picks]) => ({ name, webhook_configs: picks.map((n) => all[n % all.length]) })) }
+        const { config, errors } = keepSecrets(sent, stored, marks) as { config: typeof stored; errors: unknown[] }
+        if (errors.length > 0) return void seen.refused++
+        seen.accepted++
+        expect(redactConfig(config, marks)).toEqual(sent)
+        const secrets = (c: typeof stored) => c.receivers.flatMap((r: { webhook_configs: { url: string; secret?: string }[] }) => r.webhook_configs.map((w) => `${w.url} ${w.secret}`))
+        expect(secrets(stored)).toEqual(expect.arrayContaining(secrets(config)))
+      }), { numRuns: 1000, seed: 112 })
+    expect(Math.min(seen.accepted, seen.refused), JSON.stringify(seen)).toBeGreaterThan(100)
   })
 
   it('one that stands for no stored address is refused with its path, in a save and in a dry run, and nothing changes', async () => {

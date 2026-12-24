@@ -23,6 +23,7 @@ import {
   type Timeline,
   type TimelineEntry,
   type Refused,
+  type ValidationError,
 } from '../contracts-proposal/rules.v2'
 import { CONTROL_SERVICE_VERSION, type NotificationTarget, type NotificationTargetResult, type TenantServiceRpc } from '../../contracts/control'
 import {
@@ -1393,17 +1394,20 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return marks
   }
 
-  /** A config somebody sent, with what a read had cut out of it put back. */
-  private completed(config: unknown): unknown {
+  /** A config somebody sent, with what a read had cut out of it put back, and compiled. */
+  private completed(sent: unknown): { ok: true; config: unknown; compiled: CompiledConfig } | { ok: false; errors: ValidationError[] } {
     const stored = this.storedConfig()
-    return keepSecrets(config, stored, this.marks(stored))
+    const { config, errors } = keepSecrets(sent, stored, this.marks(stored))
+    const compiled = compileConfig(config, this.control?.target ?? null)
+    if (compiled.ok && errors.length === 0) return { ok: true, config, compiled: compiled.config }
+    return { ok: false, errors: [...errors, ...(compiled.ok ? [] : compiled.errors)] }
   }
 
   async checkConfig(tenant: string, config: unknown) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
-    const compiled = compileConfig(this.completed(config), this.control?.target ?? null)
-    return compiled.ok ? { status: 'ok' as const, receivers: this.summaries(compiled.config) } : { status: 'invalid' as const, errors: compiled.errors }
+    const next = this.completed(config)
+    return next.ok ? { status: 'ok' as const, receivers: this.summaries(next.compiled) } : { status: 'invalid' as const, errors: next.errors }
   }
 
   private summaries(cfg: CompiledConfig): ReceiverSummary[] {
@@ -1413,15 +1417,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   async setConfig(tenant: string, config: unknown) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
-    config = this.completed(config)
-    const compiled = compileConfig(config, this.control?.target ?? null)
-    if (!compiled.ok) return { status: 'invalid' as const, errors: compiled.errors }
+    const next = this.completed(config)
+    if (!next.ok) return { status: 'invalid' as const, errors: next.errors }
     const now = this.now()
     this.change(() => {
       this.exec(`INSERT OR IGNORE INTO self (one, name) VALUES (1, ?)`, this.tenant)
-      this.putMeta('config', config)
-      this.marks(config)
-      this.adopt(compiled.config, false, now)
+      this.putMeta('config', next.config)
+      this.marks(next.config)
+      this.adopt(next.compiled, false, now)
     })
     await this.rearm(now)
     return { status: 'ok' as const }

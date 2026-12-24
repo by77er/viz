@@ -555,29 +555,54 @@ export function redactConfig(stored: unknown, marks: Marks): unknown {
 
 /**
  * A config about to be saved, completed from the stored one. An address in its shown form stands
- * for the stored one, wherever in the config it has moved to, and brings its secret along; one that
- * stands for none stays as it is, and is refused (contracts/webhook.ts). A full address without a
- * `secret` field keeps the secret its receiver has for it. `secret: ""` removes a secret.
+ * for the stored one, wherever in the config it has moved to and whatever its receiver is called
+ * now; one that stands for none stays as it is, and is refused (contracts/webhook.ts).
+ *
+ * A webhook without a `secret` field keeps the secret that its receiver has for its address, or, if
+ * its receiver has none, the one stored with the address: an address in its shown form brings it
+ * along, and so does one with `has_secret: true`. `secret: ""` removes it. Nothing is guessed: when
+ * several secrets are stored for the address and nothing says which one is meant, or `has_secret` is
+ * not what is stored, that is an error. A receiver that checks signatures would refuse every
+ * notification signed with another secret, or with none.
  */
-export function keepSecrets(incoming: unknown, stored: unknown, marks: Marks): unknown {
-  if (!isObject(incoming)) return incoming
+export function keepSecrets(incoming: unknown, stored: unknown, marks: Marks): { config: unknown; errors: ValidationError[] } {
+  const c = new Ctx()
+  if (!isObject(incoming)) return { config: incoming, errors: [] }
   const out = JSON.parse(JSON.stringify(incoming)) as Record<string, unknown>
   const full = new Map(addressesOf(stored).map((url) => [shownAddress(url, marks), url]))
-  const held = receiversOf(stored).flatMap((r) => configs(r.webhook_configs).map((w, at) => ({ receiver: r.name, at, url: w.url, secret: w.secret })))
-  for (const r of receiversOf(out)) {
-    configs(r.webhook_configs).forEach((w, at) => {
-      delete w.has_secret
-      const url = full.get(w.url as string)
-      if (url !== undefined) w.url = url
-      if (w.secret === undefined) {
-        const same = held.filter((h) => h.url === w.url)
-        const own = same.filter((h) => h.receiver === r.name)
-        const was = own.find((h) => h.at === at) ?? own[0] ?? (url === undefined ? undefined : same[0])
-        if (was?.secret !== undefined) w.secret = was.secret
-      }
-      if (w.secret === '') delete w.secret
-    })
+  /** What tells two entries of one address apart, besides the secret. */
+  const like = (w: Record<string, unknown>) => JSON.stringify([w.format, w.send_resolved, w.max_alerts])
+  const held = receiversOf(stored).flatMap((r) => configs(r.webhook_configs).map((w) => ({ receiver: r.name, url: w.url, like: like(w), secret: typeof w.secret === 'string' ? w.secret : '' })))
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  list(out.receivers).forEach((r, i) => {
+    if (!isObject(r)) return
     for (const s of configs(r.slack_configs)) s.api_url = full.get(s.api_url as string) ?? s.api_url
-  }
-  return out
+    const hooks = list(r.webhook_configs).map((w, j) => (isObject(w) ? { w, says: w.has_secret, shown: full.get(w.url as string), path: `receivers[${i}].webhook_configs[${j}]` } : null)).filter((h) => h !== null)
+    for (const { w, shown } of hooks) {
+      delete w.has_secret
+      if (shown !== undefined) w.url = shown
+    }
+    for (const { w, says, shown, path } of hooks) {
+      if (says !== undefined && typeof says !== 'boolean') c.err(`${path}.has_secret`, 'has_secret must be true or false', 'Take it out: it is what a read shows.')
+      if (w.secret === '') delete w.secret
+      else if (w.secret === undefined) {
+        const all = held.filter((h) => h.url === w.url)
+        const own = all.filter((h) => h.receiver === r.name)
+        // An address written out in full in another receiver is a new destination, unless it says that there is a secret for it.
+        const known = own.length > 0 || shown !== undefined || says === true ? all : []
+        const fit = typeof says === 'boolean' ? known.filter((h) => says === (h.secret !== '')) : known
+        // Of something that is no address, it is enough to say that.
+        if (webhookUrlProblem(w.url) && all.length === 0) continue
+        if (fit.length === 0 && says === true) c.err(`${path}.has_secret`, 'has_secret is true, but no secret is stored for this address', 'Send the secret, or take has_secret out if the messages are not to be signed.')
+        else if (fit.length === 0 && known.length > 0) c.err(`${path}.has_secret`, 'has_secret is false, but a secret is stored for this address', 'Send "secret": "" if the messages are not to be signed any more, or take has_secret out to keep the secret.')
+        const here = hooks.filter((h) => h.w.url === w.url)
+        const asBefore = JSON.stringify(here.map((h) => like(h.w))) === JSON.stringify(own.map((h) => h.like))
+        const its = fit.filter((h) => (asBefore ? own[here.findIndex((x) => x.w === w)] === h : own.includes(h)))
+        const secrets = [...new Set((its.length > 0 ? its : fit).map((h) => h.secret))]
+        if (secrets.length > 1) c.err(`${path}.secret`, 'several secrets are stored for this address, and nothing says which one this entry signs with', 'Send the secret itself.')
+        else if (secrets[0]) w.secret = secrets[0]
+      }
+    }
+  })
+  return { config: out, errors: c.errors }
 }

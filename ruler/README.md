@@ -1134,8 +1134,16 @@ config holds the address; one saved by an earlier release gets its mark when it 
 
 **What is sent back** (`keepSecrets`). An address in its shown form stands for the stored one, wherever
 in the config it has moved to and whatever its receiver is called now, and it brings its secret along.
-One that stands for no stored address is a 422, never a guess. A full address without `secret` keeps
-the secret its receiver has for it, and `secret: ""` removes one. `PUT …/notifier?dryRun=true` asks the
+One that stands for no stored address is a 422, never a guess, and so is whatever a tool makes of a
+shown one on its way (the `…` encoded, lost or read in another character set; the mark cut off): saved
+as an address it would take the place of the real one, which nobody can read back out of viz. That is
+why an address may have no fragment, and why the shown form has a `…` at both ends. The last one is
+also how the release before this one knows a shown address, so a rollback is safe.
+
+A full address without `secret` keeps the secret its receiver has for it; in a receiver of another
+name it is a new destination. `has_secret: true` takes the secret stored for the address, and
+`secret: ""` removes one. When several secrets are stored for one address and nothing says which is
+meant, or `has_secret` is not what is stored, that is a 422 too. `PUT …/notifier?dryRun=true` asks the
 notifier (`checkConfig`), because only it knows what a shown form stands for: it answers as the save
 would.
 
