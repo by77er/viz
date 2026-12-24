@@ -1882,7 +1882,11 @@ All measured here unless it says Cloudflare.
   2026-12-27T23:57:30Z, so that a day ended while they ran, shard, flush, compact, janitor and stack passed too. So
   none of these takes today for granted at the times that have broken tests before (stack's retention tests, fixed
   in #26). What did were browser suites (D109) and the app's local stack, whose fixed day of data had become older
-  than the 30 days a tenant keeps.
+  than the 30 days a tenant keeps. **These runs missed one**, which CI met at 04:12:55Z the same day: stack's "a seal leads to a
+  flush…" took the minute for granted. With samples on both sides of a full hour its files sometimes lie in an order that
+  leaves nothing to merge: 0.5 to 1% of the cases between 7 and 25 minutes past the hour (the real planner, asked with modelled
+  files). Its samples now end in the last minute of the hour before (0.01%); 80 runs at 20 minutes of the hour passed, as did 80
+  without the change, so the planner's answers are the evidence, not these runs.
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in
