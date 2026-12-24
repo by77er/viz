@@ -7,8 +7,7 @@
  * Authorization header and nowhere else, the page's limit of six requests in flight. `dryRun`
  * is never sent: the UI acts or it does not.
  */
-import { PromApiError, recordingRefusal, type PromClient, type RequestOptions } from './client'
-import { now as clockNow } from '../lib/clock'
+import { PromApiError, type PromClient, type RequestOptions } from './client'
 
 export const MONITOR_STATES = ['firing', 'pending', 'no_data', 'error', 'ok', 'unknown', 'warming'] as const
 export type MonitorState = (typeof MONITOR_STATES)[number]
@@ -235,7 +234,7 @@ async function call(client: PromClient, method: 'GET' | 'POST', path: string, bo
     const problems = isObject(r.body) && Array.isArray(r.body.problems) ? r.body.problems.filter(isObject).map((p) => ({ path: str(p.path), message: str(p.message), fix: str(p.fix) })) : []
     throw new RulerApiError(e.code, e.message, r.status, problems, r.retryAfterMs)
   }
-  throw recordingRefusal(r.body, r.status, r.retryAfterMs) ?? new PromApiError('http', `HTTP ${r.status} ${r.statusText}`.trim(), r.status, r.retryAfterMs)
+  throw new PromApiError('http', `HTTP ${r.status} ${r.statusText}`.trim(), r.status, r.retryAfterMs)
 }
 
 const PATH = '/api/v1/monitors'
@@ -253,7 +252,7 @@ export async function listMonitors(client: PromClient, filter: MonitorFilter, op
   }
   const counts: Record<string, number> = {}
   if (isObject(v.counts)) for (const [k, n] of Object.entries(v.counts)) if (typeof n === 'number') counts[k] = n
-  return { monitors, counts, total: v.total, lastEvaluationMs: num(v.lastEvaluationMs), nowMs: num(v.nowMs) ?? clockNow() }
+  return { monitors, counts, total: v.total, lastEvaluationMs: num(v.lastEvaluationMs), nowMs: num(v.nowMs) ?? Date.now() }
 }
 
 /** `GET /api/v1/monitors/{id}` (monitors:read): the monitor and its merged history, oldest first. */
@@ -267,7 +266,7 @@ export async function getMonitor(client: PromClient, id: string, opts?: RequestO
     const r = readEntry(e)
     if (r) entries.push(r)
   }
-  return { monitor, history: { entries, dropped: num(h.dropped) ?? 0 }, nowMs: num(v.nowMs) ?? clockNow() }
+  return { monitor, history: { entries, dropped: num(h.dropped) ?? 0 }, nowMs: num(v.nowMs) ?? Date.now() }
 }
 
 /** `POST …/acknowledge` or `…/unacknowledge` (monitors:ack): every firing alert, or the one named. */
