@@ -5,7 +5,6 @@ restore the file, and report which tests failed.
     python3 tools/mutants.py            # all mutants
     python3 tools/mutants.py 3 7        # only these
     VIZ_MUTANTS_DIR=<dir> python3 …     # where the scratch tree goes
-    python3 tools/mutants.py --check    # runs nothing: every mutant's text still occurs exactly once
 
 A mutant is KILLED if at least one test fails, SURVIVED if the suite passes, and a BUILD
 ERROR is reported separately (it proves nothing). The unmutated suite is run first.
@@ -107,13 +106,14 @@ MUTANTS = [
      "    let matrix = viz_promql::query_range_expr(&src, &expr, start_ms, end_ms, step_ms, &opts.eval, Some(&agg::Canonical))\n        .map_err(|e| src.take_failure().unwrap_or_else(|| QueryError::from_promql(e)))?;",
      "    let matrix = viz_promql::query_range_expr(&src, &expr, start_ms, end_ms, step_ms, &opts.eval, Some(&agg::Canonical))\n        .map_err(QueryError::from_promql)?;"),
     ("label_values ignores the matchers", "meta.rs",
-     "filter(|(n, _)| n == name).collect();\n    let (listed, ids) = listed_as(input, &[matchers],", "filter(|(n, _)| n == name).collect();\n    let _ = matchers;\n    let (listed, ids) = listed_as(input, &[&[]],"),
+     "    for l in load(matchers, min_ts, max_ts, &src)? {\n        values.extend(", "    for l in load(&[], min_ts, max_ts, &src)? {\n        values.extend("),
     ("series() accepts a matcher set that matches everything", "meta.rs", "    if selective {\n        Ok(())", "    if selective || true {\n        Ok(())"),
     ("matcher operator mistranslated (!~ becomes =~)", "source.rs",
      "MatchOp::Nre => viz_storage::MatchOp::NotRe,", "MatchOp::Nre => viz_storage::MatchOp::Re,"),
     # ---- split execution (src/split.rs, src/agg.rs, src/exact.rs, src/cardinality.rs)
     ("split by file, not by series: a reader keeps every series of its files", "split.rs",
-     "let keep = own && selected;", "let keep = selected;"),
+     "let keep = key.part(&labels, parts) == part && !filter.intervals(&labels).is_empty();",
+     "let keep = !filter.intervals(&labels).is_empty();"),
     ("topk/bottomk merged with k one too small", "agg.rs",
      "rank(top, m, self.k.get(i).copied().unwrap_or(0));", "rank(top, m, self.k.get(i).copied().unwrap_or(0) - 1);"),
     ("avg merged as the mean of the parts' means", "agg.rs",
@@ -153,7 +153,7 @@ MUTANTS = [
      "let rows: Vec<Row> = (0..selected.len()).map(|i| Row::new(i as u32, nowhere, 0.0)).collect();",
      "let rows: Vec<Row> = (0..selected.len()).map(|i| Row::new(i as u32, reads[0].min_ts.max(0), 0.0)).collect();", PRUNING),
     ("series-only read: a file's row is in the window one millisecond late", "meta.rs",
-     "if row.min_ts > max_ts || row.max_ts < min_ts || !mine(row.series_id) {", "if row.min_ts >= max_ts || row.max_ts < min_ts || !mine(row.series_id) {", PRUNING),
+     "if row.min_ts > max_ts || row.max_ts < min_ts {", "if row.min_ts >= max_ts || row.max_ts < min_ts {", PRUNING),
     ("series-only read: a tail row at the window's start is not in it", "meta.rs",
      "            if t >= min_ts && t <= max_ts {\n                in_window", "            if t > min_ts && t <= max_ts {\n                in_window", PRUNING),
     ("series-only read: the tail is not read", "meta.rs",
@@ -187,21 +187,7 @@ def fingerprint():
     return h.hexdigest()[:16]
 
 
-def check():
-    """`--check`: every mutant still applies to the source. Reads only (deploy/test/mutants-check.test.mjs runs it)."""
-    stale = 0
-    for i, (name, file, old, new, *_) in enumerate(MUTANTS, 1):
-        n = open(shared_path(file)).read().count(old)
-        if n != 1 or old == new:
-            stale += 1
-            print(f"STALE  {i}. {name}: its text occurs {n} times in {file}")
-    print(f"{len(MUTANTS) - stale} of {len(MUTANTS)} mutants apply")
-    sys.exit(1 if stale else 0)
-
-
 def main():
-    if "--check" in sys.argv:
-        check()
     only = [int(a) for a in sys.argv[1:]]
     setup()
     print(f"scratch tree: {TOP} (copies of engine/query and engine/promql, a link to engine/storage)")

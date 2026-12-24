@@ -21,13 +21,12 @@
 // link over the navigation, and the system's layers in pairs over the real page (menu over a sticky cell, floating notice under a menu,
 // scrim over a menu, a notice and the list).
 //
-// Ports: VIZ_E2E_APP_PORT + 60 and VIZ_E2E_MOCK_PORT + 60 (the app on the mock), and + 62 each (the keys page, on a mock that needs a key):
-// the two are neighbours by default, so + 61 would be one port twice.
+// Ports: VIZ_E2E_APP_PORT + 60 and VIZ_E2E_MOCK_PORT + 60 (the app on the mock), and + 61 each (the keys page, on a mock that needs a key).
 const path = require('node:path')
 const fs = require('node:fs')
 const { spawn } = require('node:child_process')
 const lib = require('./lib.cjs')
-const { makeChecker, T0, T1, Q_RATE, Q_MANY } = lib
+const { chromium, makeChecker, T0, T1, Q_RATE, Q_MANY } = lib
 const { check, failed, results } = makeChecker()
 const only = (process.env.VIZ_ONLY || '').split(',').filter(Boolean)
 const want = (name) => only.length === 0 || only.includes(name)
@@ -37,7 +36,7 @@ const SHOTS = process.env.VIZ_SHOTS ? path.resolve(process.env.VIZ_SHOTS) : null
 const DIST = process.env.VIZ_DIST ? path.resolve(process.env.VIZ_DIST) : path.join(lib.ROOT, 'dist')
 
 const APP_PORT = lib.APP_PORT + 60, MOCK_PORT = lib.MOCK_PORT + 60
-const KEYS_APP_PORT = lib.APP_PORT + 62, KEYS_MOCK_PORT = lib.MOCK_PORT + 62
+const KEYS_APP_PORT = lib.APP_PORT + 61, KEYS_MOCK_PORT = lib.MOCK_PORT + 61
 const APP = `http://127.0.0.1:${APP_PORT}`, MOCK = `http://127.0.0.1:${MOCK_PORT}`
 const KEYS_APP = `http://127.0.0.1:${KEYS_APP_PORT}`, KEYS_MOCK = `http://127.0.0.1:${KEYS_MOCK_PORT}`
 const OWNER = 'viz_e2eOwnerKey000000_ownerSecretOwnerSecretOwnerSecret00'
@@ -206,7 +205,7 @@ async function inContexts(browser, fn) {
     const ctx = await browser.newContext({ ...LAYOUT[layout], colorScheme: theme, deviceScaleFactor: 1 })
     await ctx.addInitScript((t) => { try { localStorage.setItem('viz.theme', t) } catch {} }, theme)
     const page = await ctx.newPage()
-    lib.onPageError(page, (e) => check(`${tag}: no page error`, false, e.message))
+    page.on('pageerror', (e) => check(`${tag}: no page error`, false, e.message))
     try { await fn(page, { layout, theme, width, tag }) } catch (e) { check(`${tag}: ran to the end`, false, e.message.split('\n')[0]) }
     await ctx.close()
   }
@@ -218,7 +217,7 @@ async function inContexts(browser, fn) {
   stops.push(await lib.startMock(MOCK_PORT))
   stops.push(await preview(APP_PORT, MOCK, DIST))
   if (want('keys')) { stops.push(await lib.startMock(KEYS_MOCK_PORT, ['--require-token', READ, '--admin-token', OWNER])); stops.push(await preview(KEYS_APP_PORT, KEYS_MOCK, DIST)) }
-  const browser = await lib.launch()
+  const browser = await chromium.launch()
   console.log(`build: ${DIST}`)
   try {
     await inContexts(browser, async (page, c) => {
