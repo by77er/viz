@@ -1104,8 +1104,9 @@ export interface NotifierAlert {
 export interface NotifierRpc {
   /**
    * Replace the config. A shortened address, as a read shows it, stands for the stored one; it is
-   * refused when it stands for none. Notifications still waiting follow their destination: they go
-   * to the address that replaced theirs, and are given up on when it was removed.
+   * refused when it stands for none. Every destination the config names then hears at once what
+   * fires, unless it has been told. A notification still waiting stays only for the same address
+   * and the same messages; any other is given up on, and decided again.
    */
   setConfig(tenant: string, config: unknown): Promise<{ status: 'ok' } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** Apply a batch of transitions from one ruler shard (`source` = the shard's object name). Idempotent. */
