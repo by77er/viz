@@ -102,7 +102,10 @@ Everything here is covered by `tests/api.rs` and the differential run unless not
 | empty arrays | neither `= nil` nor `!= nil`; no element compares | `{ span.ea != nil }` and `{ span.ea = nil && name = "query" }` both empty |
 | NaN | unequal to every number; skipped by `sum/avg/min/max_over_time` | `{ span.r != 1.5 }` matched r = NaN; `avg_over_time` over `[1.5, NaN, 2.5]` is 2 |
 | numbers | int, float, duration compare and combine by value; int/int division truncates (`5/2 = 2`) | `{ .n / 2 = 2 }` matched n=5; `{ .n * 1.0 > 4 }` matched 4.5 |
-| `resource.service.name` | a missing one reads as `""`; `= nil` is a validation error | `by(resource.service.name)` gave `""` for a resource without it |
+| `resource.service.name` | a missing one reads as `""`; `= nil` is a validation error, `!= nil` holds | `by(resource.service.name)` gave `""` for a resource without it; `{ resource.service.name != nil }` matched it (v3.1.2) |
+| nil and intrinsics | `!= nil` holds wherever there is a value: every span for span and trace intrinsics, spans with an event or link for theirs; `= nil` is a validation error for each | 29 names in three forms (v3.1.2): `{ duration != nil }` every span, `{ event:name != nil }` those with events, `{ duration = nil }` 400 |
+| a trace without its root span | `rootName` and `rootServiceName` are `""`: they compare and group as that | `{ rootName = "" }` and `by (rootName)` on a trace whose first span has a parent that never came (v3.1.2) |
+| `nestedSetParent` | -1 for a span without a parent (every root of a trace with several), 0 for one whose parent is not in the trace, else a number of Tempo's own | `select(nestedSetParent, nestedSetLeft, nestedSetRight)` over a tree, an orphan, two roots (v3.1.2) |
 | event and link fields | the whole filter is evaluated per event (link); one event must satisfy it | `{ event:name = "log" && event.exception.message = "boom" }` empty when the two are on different events |
 | structural operators | only spans connected to a root take part; several roots are siblings | trace with a dangling parent: `{ } > { }` skipped the orphan subtree |
 | result keys | scoped span/trace intrinsics print by legacy name: `kind`, `duration`, `rootServiceName`, `traceDuration` | `by(span:kind)` → label `kind`; `sum(span:duration)` → `sum(duration)` |
@@ -149,8 +152,11 @@ Each returns `Error::Unsupported`, or a parse error where Tempo also rejects it.
 
 - `compare()` (Unsupported; its misuse with second stages and arithmetic is rejected as
   Tempo does).
-- The `parent.` scope and the `parent` intrinsic; the undocumented `nestedSetLeft`,
-  `nestedSetRight`, `nestedSetParent` intrinsics (type-checked, then Unsupported).
+- The `parent.` scope and the `parent` intrinsic; the undocumented `nestedSetLeft` and
+  `nestedSetRight` intrinsics (type-checked, then Unsupported). `nestedSetParent` is answered where
+  it only asks whether a span is a root (`{ nestedSetParent < 0 }`, which Grafana writes; `= -1`,
+  `>= 0`, `!= -1`, `!= nil`); compared with another number, selected or grouped by, it is
+  Unsupported: those numbers are Tempo's own.
 - Scalar filters other than `aggregate op constant`: aggregate against aggregate,
   arithmetic on aggregates, arithmetic between wrapped scalar pipelines (Tempo reports
   these as unsupported too).

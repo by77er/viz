@@ -154,6 +154,79 @@ fn regex_is_anchored_and_arrays_match_elements() {
     assert_eq!(ids(r#"{ span.r = 1.5 || span.r < 0 || span.r >= 0 }"#), Vec::<u8>::new());
 }
 
+/// Presence and root spans, as Tempo 3.1.2 answers them (README, "Semantics settled by
+/// observing Tempo").
+#[test]
+fn every_span_has_its_intrinsics_and_a_service_name() {
+    // `!= nil` holds for every span: Grafana's filters add it to a field that is grouped by.
+    let all: Vec<u8> = vec![0xa1, 0xa2, 0xa3, 0xa4, 0xb1, 0xb2, 0xd1, 0xd2, 0xd3, 0xd4];
+    for f in [
+        "resource.service.name", "name", "duration", "status", "kind", "statusMessage", "rootName", "rootServiceName", "traceDuration", "trace:id", "span:id",
+        "span:parentID", "span:childCount", "instrumentation:name", "instrumentation:version", "nestedSetParent", "(duration + 1s)", "1", "true",
+    ] {
+        assert_eq!(ids(&format!("{{ {f} != nil }}")), all, "{f}");
+        assert_eq!(ids(&format!("{{ nil != {f} }}")), all, "{f}");
+    }
+    // Events and links are there or not.
+    assert_eq!(ids("{ event:name != nil }"), vec![0xa2]);
+    assert_eq!(ids("{ event:timeSinceStart != nil && status = error }"), vec![0xa2]);
+    assert_eq!(ids("{ link:spanID != nil }"), Vec::<u8>::new());
+    assert_eq!(ids(r#"{ resource.service.name != nil && resource.service.name = "" }"#), vec![0xd4], "a missing one is empty, not nil");
+    // `= nil` of what is never missing is a mistake, and says so.
+    for f in ["resource.service.name", "name", "duration", "status", "kind", "event:name", "trace:rootService", "nestedSetParent"] {
+        for q in [format!("{{ {f} = nil }}"), format!("{{ nil = {f} }}"), format!("{{ ({f}) = nil }} | rate()")] {
+            assert!(matches!(parse(&q), Err(Error::Validation { ref msg, .. }) if msg.contains("is never nil")), "{q}: {:?}", parse(&q));
+        }
+    }
+    for q in ["{ duration > nil }", "{ name < nil }"] {
+        assert!(matches!(parse(q), Err(Error::Validation { .. })), "{q}");
+    }
+    // Attributes: as before.
+    assert_eq!(ids("{ span.foo != nil }"), vec![0xa1, 0xa2, 0xa4, 0xb2]);
+    assert_eq!(ids("{ span.foo = nil }").len(), 6);
+}
+
+#[test]
+fn nested_set_parent_finds_root_spans() {
+    let (roots, others) = (vec![0xa1, 0xb1, 0xd1], vec![0xa2, 0xa3, 0xa4, 0xb2, 0xd2, 0xd3, 0xd4]);
+    for q in ["nestedSetParent < 0", "nestedSetParent = -1", "nestedSetParent <= -1", "0 > nestedSetParent", "-1 = nestedSetParent", "nestedSetParent < -0.5"] {
+        assert_eq!(ids(&format!("{{ {q} }}")), roots, "{q}");
+    }
+    for q in ["nestedSetParent >= 0", "nestedSetParent != -1", "nestedSetParent > -1", "0 <= nestedSetParent", "!(nestedSetParent < 0)"] {
+        assert_eq!(ids(&format!("{{ {q} }}")), others, "{q}: a span whose parent is missing is not a root");
+    }
+    assert_eq!(ids("{ nestedSetParent < 0 && status = error }"), vec![0xb1]);
+    // The number of another span is Tempo's own numbering of the tree: refused, not guessed.
+    for q in ["{ nestedSetParent > 0 }", "{ nestedSetParent = 1 }", "{ nestedSetParent = 0 }", "{ nestedSetParent <= 0 }", "{ nestedSetParent + 1 < 0 }", "{ nestedSetParent < span.n }", "{ } | select(nestedSetParent)", "{ } | rate() by (nestedSetParent)", "{ nestedSetParent < 0 } | avg(nestedSetParent) > 0", "{ nestedSetLeft = 1 }", "{ nestedSetRight != nil }"] {
+        assert!(matches!(parse(q), Err(Error::Unsupported(_))), "{q}: {:?}", parse(q));
+    }
+    // Only the span itself is read, and its value is shown where it is known.
+    let p = plan("{ nestedSetParent < 0 } | rate() by (resource.service.name)", S, S + 60_000 * MS).unwrap();
+    assert!(p.span_local && !p.full_traces);
+    let src = MemSource::new(data());
+    let show = |q: &str| search(&src, q, &SearchRequest { limit: 100, ..Default::default() }).unwrap().to_json().matches(r#""key":"nestedSetParent""#).count();
+    assert_eq!((show("{ nestedSetParent < 0 }"), show("{ nestedSetParent >= 0 }")), (6, 0), "three spans, each in spanSet and in spanSets");
+    assert!(search(&src, "{ nestedSetParent < 0 }", &SearchRequest::default()).unwrap().to_json().contains(r#"{"key":"nestedSetParent","value":{"intValue":"-1"}}"#));
+}
+
+/// A trace whose root span has not arrived: its root names are empty strings, which compare and
+/// group (Tempo 3.1.2).
+#[test]
+fn a_trace_without_its_root_has_empty_root_names() {
+    let lost = Trace::new([0x0e; 16], vec![span(0xe1, Some(0xef), "lost", Some("backend"), Kind::Client, Status::Unset, 100, 10, vec![])]);
+    let src = MemSource::new([data(), vec![lost]].concat());
+    let n = |q: &str| search(&src, q, &SearchRequest { limit: 100, ..Default::default() }).unwrap().traces.iter().map(|t| t.trace_id.clone()).collect::<Vec<_>>();
+    let id = "0e".repeat(16).trim_start_matches('0').to_string();
+    for q in [r#"{ rootName = "" }"#, r#"{ rootServiceName = "" }"#, r#"{ name = "lost" && rootName != "GET /" }"#, r#"{ name = "lost" && rootName != nil }"#, r#"{ trace:rootService !~ "front.*" }"#] {
+        assert_eq!(n(q), vec![id.clone()], "{q}");
+    }
+    let r = query_range(&src, "{ } | count_over_time() by (rootServiceName)", &RangeRequest::instant(S - 1, S + 60_000 * MS)).unwrap();
+    let mut l: Vec<String> = r.series.iter().map(|s| format!("{:?}", s.labels)).collect();
+    l.sort();
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(l[0].contains(r#"Str("")"#), "{l:?}");
+}
+
 #[test]
 fn intrinsics_and_scopes() {
     assert_eq!(ids("{ status = error }"), vec![0xa2, 0xb1]);
@@ -350,6 +423,50 @@ fn quantiles_and_histograms_use_log2_buckets() {
     assert!(series("{ } | quantile_over_time(.f, 0.5)", req).is_empty(), "float values are not counted");
 }
 
+/// The body of `/api/metrics/query`: one `value` a series beside its labels, no time and no
+/// `samples`, and no series without a number. Tempo 3.1.2 wrote these shapes for the same kinds of
+/// query (README, "Metrics JSON"); before 2026-12-24 viz wrote `samples`, which Grafana read as 0.
+#[test]
+fn instant_json_is_one_value_a_series() {
+    let src = MemSource::new(data());
+    let body = |q: &str| {
+        let r = query_instant(&src, q, S, S + 20_000 * MS).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let j = r.to_json();
+        assert_eq!(r.json_len(), j.len() as u64, "{q}: the length charged is the length written");
+        assert!(!j.contains("samples") && !j.contains("timestampMs"), "{q}: {j}");
+        j[..j.find(",\"metrics\"").unwrap()].to_string()
+    };
+    let named = |f: &str, v: &str| format!(r#"{{"series":[{{"labels":[{{"key":"__name__","value":{{"stringValue":"{f}"}}}}],"value":{v}}}]"#);
+    // One series, of each function; a number that is 0 is written.
+    assert_eq!(body("{ } | count_over_time()"), named("count_over_time", "9"));
+    assert_eq!(body("{ } | rate()"), named("rate", "0.45"));
+    assert_eq!(body(r#"{ name = "nothing" } | count_over_time()"#), named("count_over_time", "0"));
+    assert_eq!(body("{ } | sum_over_time(.n)"), named("sum_over_time", "26.5"));
+    assert_eq!(body("{ } | min_over_time(.n)"), named("min_over_time", "1"));
+    assert_eq!(body("{ } | max_over_time(.n)"), named("max_over_time", "7"));
+    assert_eq!(body("{ } | avg_over_time(.n)"), named("avg_over_time", "3.7857142857142856"));
+    assert_eq!(body("({ status = error } | count_over_time()) / ({ } | count_over_time())"), named("(count_over_time / count_over_time)", "0.2222222222222222"));
+    // Several: groups, quantiles, buckets, the first of them.
+    assert_eq!(
+        body("{ } | count_over_time() by (.foo)"),
+        r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"bar"}}],"value":2},{"labels":[{"key":".foo","value":{"stringValue":"baz"}}],"value":1},{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#
+    );
+    assert_eq!(body("{ } | count_over_time() by (.foo) | topk(1)"), r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#);
+    let q = body("{ } | quantile_over_time(duration, 0.5, 1)");
+    assert!(q.starts_with(r#"{"series":[{"labels":[{"key":"p","value":{"doubleValue":0.5}}],"value":0."#) && q.matches("\"value\":0.").count() == 2 && q.contains(r#"{"key":"p","value":{"doubleValue":1}}"#), "{q}");
+    let h = body("{ } | histogram_over_time(duration)");
+    assert!(h.contains(r#"{"key":"__bucket","value":{"doubleValue":"#) && h.matches("}],\"value\":").count() > 1, "{h}");
+    // None: no group, no value to fold, a comparison nothing passes, a division by zero.
+    for q in [
+        r#"{ name = "nothing" } | rate() by (.foo)"#,
+        r#"{ name = "nothing" } | max_over_time(duration)"#,
+        "{ } | count_over_time() > 1000",
+        r#"({ } | count_over_time()) / ({ name = "nothing" } | count_over_time())"#,
+    ] {
+        assert_eq!(body(q), r#"{"series":["#.to_string() + "]", "{q}");
+    }
+}
+
 #[test]
 fn second_stages_and_arithmetic() {
     let req = RangeRequest::range(S, S + 20_000 * MS, 1_000 * MS);
@@ -423,50 +540,6 @@ fn plans_say_what_a_query_reads() {
     assert!(matches!(p.trace_filter, Pred::Filter(_)), "a negated operator needs only its right side");
     let p = plan("{ span:childCount > 1 }", 0, 0).unwrap();
     assert!(p.full_traces);
-}
-
-/// The body of `/api/metrics/query`: one `value` a series beside its labels, no time and no
-/// `samples`, and no series without a number. Tempo 3.1.2 wrote these shapes for the same kinds of
-/// query (README, "Metrics JSON"); before 2026-12-24 viz wrote `samples`, which Grafana read as 0.
-#[test]
-fn instant_json_is_one_value_a_series() {
-    let src = MemSource::new(data());
-    let body = |q: &str| {
-        let r = query_instant(&src, q, S, S + 20_000 * MS).unwrap_or_else(|e| panic!("{q}: {e}"));
-        let j = r.to_json();
-        assert_eq!(r.json_len(), j.len() as u64, "{q}: the length charged is the length written");
-        assert!(!j.contains("samples") && !j.contains("timestampMs"), "{q}: {j}");
-        j[..j.find(",\"metrics\"").unwrap()].to_string()
-    };
-    let named = |f: &str, v: &str| format!(r#"{{"series":[{{"labels":[{{"key":"__name__","value":{{"stringValue":"{f}"}}}}],"value":{v}}}]"#);
-    // One series, of each function; a number that is 0 is written.
-    assert_eq!(body("{ } | count_over_time()"), named("count_over_time", "9"));
-    assert_eq!(body("{ } | rate()"), named("rate", "0.45"));
-    assert_eq!(body(r#"{ name = "nothing" } | count_over_time()"#), named("count_over_time", "0"));
-    assert_eq!(body("{ } | sum_over_time(.n)"), named("sum_over_time", "26.5"));
-    assert_eq!(body("{ } | min_over_time(.n)"), named("min_over_time", "1"));
-    assert_eq!(body("{ } | max_over_time(.n)"), named("max_over_time", "7"));
-    assert_eq!(body("{ } | avg_over_time(.n)"), named("avg_over_time", "3.7857142857142856"));
-    assert_eq!(body("({ status = error } | count_over_time()) / ({ } | count_over_time())"), named("(count_over_time / count_over_time)", "0.2222222222222222"));
-    // Several: groups, quantiles, buckets, the first of them.
-    assert_eq!(
-        body("{ } | count_over_time() by (.foo)"),
-        r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"bar"}}],"value":2},{"labels":[{"key":".foo","value":{"stringValue":"baz"}}],"value":1},{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#
-    );
-    assert_eq!(body("{ } | count_over_time() by (.foo) | topk(1)"), r#"{"series":[{"labels":[{"key":".foo","value":{"stringValue":"nil"}}],"value":6}]"#);
-    let q = body("{ } | quantile_over_time(duration, 0.5, 1)");
-    assert!(q.starts_with(r#"{"series":[{"labels":[{"key":"p","value":{"doubleValue":0.5}}],"value":0."#) && q.matches("\"value\":0.").count() == 2 && q.contains(r#"{"key":"p","value":{"doubleValue":1}}"#), "{q}");
-    let h = body("{ } | histogram_over_time(duration)");
-    assert!(h.contains(r#"{"key":"__bucket","value":{"doubleValue":"#) && h.matches("}],\"value\":").count() > 1, "{h}");
-    // None: no group, no value to fold, a comparison nothing passes, a division by zero.
-    for q in [
-        r#"{ name = "nothing" } | rate() by (.foo)"#,
-        r#"{ name = "nothing" } | max_over_time(duration)"#,
-        "{ } | count_over_time() > 1000",
-        r#"({ } | count_over_time()) / ({ name = "nothing" } | count_over_time())"#,
-    ] {
-        assert_eq!(body(q), r#"{"series":["#.to_string() + "]", "{q}");
-    }
 }
 
 #[test]

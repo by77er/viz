@@ -133,6 +133,23 @@ MUTANTS = [
      "            if self.unholdable.is_none() {\n                if name.starts_with",
      "            if name.starts_with(|c: char| c.is_ascii_digit()) {\n                return Err(Error::Unsupported(String::new()));\n"
      "            }\n            if self.unholdable.is_none() {\n                if name.starts_with"),
+    # The instant answer, nil and root spans (tests/api.rs).
+    ("an instant answer written as samples", "src/json.rs", "        if req.instant {", "        if false && req.instant {"),
+    ("an instant series without a number written", "src/json.rs",
+     "!req.instant || s.values.first().is_some_and(|v| !v.is_nan())", "!req.instant || !s.values.is_empty()"),
+    ("`= nil` of what is never missing accepted", "src/parser.rs",
+     "                        if *op == BinOp::Eq {\n                            // Every span", "                        if false {\n                            // Every span"),
+    ("`!= nil` of what is never missing refused", "src/parser.rs",
+     "                        if *op == BinOp::Eq {\n                            // Every span", "                        if true {\n                            // Every span"),
+    ("the root names of a trace without its root are nil", "src/eval.rs",
+     "Intrinsic::TraceRootName => Val::Str(Cow::Borrowed(trace.summary.root.as_ref().map_or(\"\", |(_, n)| n))),",
+     "Intrinsic::TraceRootName => trace.summary.root.as_ref().map_or(Val::Nil, |(_, n)| Val::Str(Cow::Borrowed(n))),"),
+    ("nestedSetParent compared with 0 as if every other span were 0", "src/ast.rs",
+     "BinOp::Lte | BinOp::Gt | BinOp::Eq | BinOp::Neq => v < 0.0,", "BinOp::Lte | BinOp::Gt | BinOp::Eq | BinOp::Neq => v <= 0.0,"),
+    ("nestedSetParent with its sides exchanged compares as written", "src/ast.rs",
+     "(FieldExpr::Static(v), b) if is(b) => (op.flipped(), v),", "(FieldExpr::Static(v), b) if is(b) => (*op, v),"),
+    ("every span a root", "src/eval.rs", "if span.parent_span_id.is_none() { -1 } else { 0 }", "-1"),
+    ("nestedSetParent of a span that is no root shown", "src/lib.rs", "|| v == Val::Int(-1);", "|| true;"),
 ]
 
 SUITES = [
