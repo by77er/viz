@@ -25,29 +25,30 @@ export function count() {
   const blockOf = (e) => { let b = e; while (b && /^(inline|contents)$/.test(cs(b).display)) b = b.parentElement; return b }
   while (walker.nextNode()) { const t = walker.currentNode, e = t.parentElement; if (!t.data.trim() || !e || !shown(e)) continue
     range.selectNodeContents(t); const r = range.getBoundingClientRect(); if (cut(r) > 4) words += t.data.trim().split(/\s+/).length
-    if (e.closest('svg, table, [role="menu"], [role="listbox"], .vz-bar, .vz-segmented, dialog')) continue
+    if (e.closest('svg, table, .vz-menu, [role="listbox"], .vz-bar, .vz-segmented, dialog')) continue
     const b = blockOf(e); if (b) runs.set(b, `${runs.get(b) ?? ''}${t.data}`) }
   const line = (e, side) => parseFloat(cs(e)[`border${side}Width`]) > 0 && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs(e)[`border${side}Color`])
   const boxed = [...document.querySelectorAll('button, input, select, textarea, a, .vz-query, .vz-segmented')].filter((e) => shown(e) && !e.parentElement.closest('.vz-segmented') && line(e, 'Top') && line(e, 'Left') && cut(e.getBoundingClientRect()))
   // ---- rows of controls between the bar and the first data: controls whose heights overlap stand in one row ----
   const start = Math.max(0, ...[...document.querySelectorAll('.vz-bar, .vz-nav')].filter(shown).map((e) => e.getBoundingClientRect().bottom)), end = all.length ? Math.min(...all.map((r) => r.top)) : H, bands = []
-  for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, p, .vz-table-wrap')) continue
+  for (const e of main.querySelectorAll('button, input, select, textarea, a.vz-button, .vz-query[tabindex], .vz-segmented')) { if (!shown(e) || e.closest('.vz-panel, .vz-menu, p, .vz-table-wrap')) continue
     const r = e.getBoundingClientRect(); if (r.top < start - 1 || r.bottom > end + 1 || !r.height) continue
     const b = bands.find((x) => r.top < x.bottom - 2 && r.bottom > x.top + 2); if (b) { b.top = Math.min(b.top, r.top); b.bottom = Math.max(b.bottom, r.bottom) } else bands.push({ top: r.top, bottom: r.bottom }) }
   // ---- what is offered or said more than once on the whole page. A table's rows, a menu's items and the words of a failure repeat by design ----
   const tally = (list) => Object.fromEntries([...list.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]))
   const said = (s) => s.replace(/\s+/g, ' ').trim()
-  const acts = tally([...document.querySelectorAll('button, a[href], summary')].filter((e) => shown(e) && !e.closest('tbody, thead, [role="menu"], [role="listbox"], .vz-segmented, .vz-bar, .vz-nav, .vz-panel-missing, .vz-legend-table, dialog, .vz-timeline') && /\p{L}{2}/u.test(e.innerText ?? '')).map((e) => said(e.innerText)))
+  const acts = tally([...document.querySelectorAll('button, a[href], summary')].filter((e) => shown(e) && !e.closest('tbody, thead, .vz-menu, [role="listbox"], .vz-segmented, .vz-bar, .vz-nav, .vz-panel-missing, .vz-legend-table, dialog, .vz-timeline') && /\p{L}{2}/u.test(e.innerText ?? '')).map((e) => said(e.innerText)))
   // a line: three words or more, its figures left out, so "updated 12 s ago" and "updated 14 s ago" are one
   const lines = tally([...runs.values()].map((s) => said(s).replace(/\d[\d.,:]*/g, '#')).filter((s) => s.split(' ').filter((w) => /\p{L}/u.test(w)).length >= 3))
-  return { width: W, height: H, results, page: document.documentElement.scrollHeight, plots: plots.map(box), plotShare: share(plots), dataShare: share(all), firstData: first(all), firstPlot: first(plots), wholePlots: plots.filter(whole).length, wholeData: all.filter(whole).length, rows: rows.filter((r) => cut(r)).length, words, boxed: boxed.length, controlRows: bands.length, typed: !!main.querySelector('.vz-query[data-edit]'), acts, lines }
+  return { width: W, height: H, results, page: document.documentElement.scrollHeight, plots: plots.map(box), plotShare: share(plots), dataShare: share(all), firstData: first(all), firstPlot: first(plots), wholePlots: plots.filter(whole).length, wholeData: all.filter(whole).length, rows: rows.filter((r) => cut(r)).length, words, boxed: boxed.length, controlRows: bands.length, typed: !!main.querySelector('.vz-query[data-edit]'), failed: [...main.querySelectorAll('.vz-panel-missing')].filter(shown).length, acts, lines }
 }
 
-/** What is wrong with a count: the limits of review.md's two rows. */
+/** What is wrong with a count: the limits of review.md's two rows. A view with a panel that failed has a message where that panel's data would be, so
+    its share of data is counted and not judged. */
 export function judge(c) {
   const wide = c.width >= 1200, out = []
   if (c.results) {
-    if (wide && c.dataShare < 33) out.push(['first-screen', `data covers ${c.dataShare}% of the first ${c.width} by ${c.height} px of a view of results: a third or more (plots ${c.plotShare}%, first at y ${c.firstPlot})`])
+    if (wide && c.dataShare < 33 && !c.failed) out.push(['first-screen', `data covers ${c.dataShare}% of the first ${c.width} by ${c.height} px of a view of results: a third or more (plots ${c.plotShare}%, first at y ${c.firstPlot})`])
     if (!c.wholeData) out.push(['first-screen', `no plot, figure or row stands whole on the first ${c.width} by ${c.height} px (the first starts at y ${c.firstData})`])
     if (c.firstData > c.height / 2) out.push(['first-screen', `the answer starts at y ${c.firstData}, in the lower half of the first ${c.width} by ${c.height} px`])
     // Explore's question stands above its answer: its row, the query, and the row that says what came back
