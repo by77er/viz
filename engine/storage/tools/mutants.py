@@ -5,6 +5,7 @@
     python3 tools/mutants.py pruning         # only mutants whose name contains "pruning"
     python3 tools/mutants.py sigmerge tokens # compaction of spans and logs, the token filter
     VIZ_MUTANTS_DIR=<dir> python3 …          # where the scratch copy goes
+    python3 tools/mutants.py --check         # runs nothing: every mutant's text still occurs exactly once
 
 NOTHING IN THE SHARED TREE IS WRITTEN (AGENTS.md, "Tests must have teeth": others commit and
 snapshot the tree while this runs). The crate is copied to a scratch directory first (no
@@ -19,12 +20,14 @@ the start.
 import hashlib, os, shutil, subprocess, sys, tempfile
 
 SHARED = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # read, never written
-base = os.environ.get("VIZ_MUTANTS_DIR")
-if base:
-    os.makedirs(base, exist_ok=True)
-ROOT = os.path.join(tempfile.mkdtemp(prefix="viz-storage-mutants-", dir=base), "storage")
-shutil.copytree(SHARED, ROOT, ignore=shutil.ignore_patterns("target", "target-*"))
-print(f"scratch copy: {ROOT}", flush=True)
+CHECK = "--check" in sys.argv
+if not CHECK:
+    base = os.environ.get("VIZ_MUTANTS_DIR")
+    if base:
+        os.makedirs(base, exist_ok=True)
+    ROOT = os.path.join(tempfile.mkdtemp(prefix="viz-storage-mutants-", dir=base), "storage")
+    shutil.copytree(SHARED, ROOT, ignore=shutil.ignore_patterns("target", "target-*"))
+    print(f"scratch copy: {ROOT}", flush=True)
 PRUNING = ["--test", "pruning"]
 OTEL = ["--test", "otel"]
 SIGMERGE = ["--test", "sigmerge"]
@@ -201,10 +204,23 @@ def tests_fail(targets=None):
         return "pass", []
     return "fail", failed or ["(test binary aborted)"]
 
+def check():
+    """`--check`: every mutant still applies to the source. Reads only (deploy/test/mutants-check.test.mjs runs it)."""
+    stale = 0
+    for name, rel, old, new, *_ in MUTANTS:
+        n = open(os.path.join(SHARED, rel)).read().count(old)
+        if n != 1 or old == new:
+            stale += 1
+            print(f"STALE  {name}: its text occurs {n} times in {rel}")
+    print(f"{len(MUTANTS) - stale} of {len(MUTANTS)} mutants apply")
+    sys.exit(1 if stale else 0)
+
 def digest(rel):
     return hashlib.sha256(open(os.path.join(SHARED, rel), "rb").read()).hexdigest()
 
 def main():
+    if CHECK:
+        check()
     only = sys.argv[1:]
     chosen = [m for m in MUTANTS if not only or any(o in m[0] for o in only)]
     start = {m[1]: digest(m[1]) for m in chosen}

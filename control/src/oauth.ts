@@ -359,15 +359,19 @@ export function callback(redirectUri: string, params: Record<string, string | nu
 
 const KNOWN = new Set<string>(OAUTH_SCOPES)
 
+/** What a scope looks like, for one this server does not offer: such a word may be named in an answer, and no other word of a request is. */
+const SCOPE_SHAPED = /^[a-z0-9:._-]{1,40}$/
+
 /**
  * A `scope` parameter: space-separated, every one known. Empty or absent: the default (read
- * only). `offline_access` is accepted and dropped: refresh tokens are always issued.
+ * only). `offline_access` is accepted and dropped: refresh tokens are always issued. `unknown`: the first scope that is
+ * not offered, when it looks like one, else null.
  */
-export function parseScope(raw: string | undefined | null): { ok: OAuthScope[] } | { unknown: string[] } {
+export function parseScope(raw: string | undefined | null): { ok: OAuthScope[] } | { unknown: string | null } {
   const words = (raw ?? '').split(' ').filter((w) => w !== '' && w !== 'offline_access')
   if (words.length === 0) return { ok: [...OAUTH_DEFAULT_SCOPES] }
   const unknown = words.filter((w) => !KNOWN.has(w))
-  if (unknown.length) return { unknown: [...new Set(unknown)].map((w) => w.slice(0, 40)) }
+  if (unknown.length) return { unknown: unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null }
   // In OAUTH_SCOPES order, once each.
   return { ok: OAUTH_SCOPES.filter((s) => words.includes(s)) }
 }
