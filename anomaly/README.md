@@ -56,7 +56,7 @@ with a window of 1,500 points: D33 as rewritten, `ruler/README.md` part 8).
 | `bench/freeze.ts`, `bench/smd-frozen.json` | second benchmark, step 1: every parameter chosen on NAB alone and the SMD protocol, written with a timestamp before SMD was fetched (refuses to overwrite) |
 | `bench/fetch-smd.sh`, `bench/smd-manifest.json` | fetch SMD into `bench/data/smd/` (git-ignored; refuses to run before the freeze); SHA-256 of every SMD file used |
 | `bench/smd.ts`, `bench/smd-run.ts` | SMD loader and scorer (NAB-rule windows, don't-care spans, event metric, machine bootstrap); the run, resumable per machine |
-| `scripts/mutants.mjs` | 38 mutation checks, applied to a throw-away copy in a scratch directory; `--check` checks that each still applies, `--verify-clean` that the tree holds none; both only read |
+| `scripts/mutants.mjs` | 38 mutation checks, applied to a throw-away copy in a scratch directory; `--verify-clean` checks the tree read-only |
 | `scripts/make-fixtures.py`, `scripts/nab-sweeper-fixture.py` | fixture generators (independent implementations) |
 
 Dependencies (dev only): `vitest` (tests), `fast-check` (property tests), `typescript`

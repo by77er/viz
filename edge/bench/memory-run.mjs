@@ -13,7 +13,8 @@ export function runCase(E, c) {
       const col = new E.Collector(L, c.now, body.byteLength)
       if (c.json) E.decodeOtlpJson(body, col)
       else E.decodeOtlpProto(body, col)
-      const slots = new Int32Array(col.nSeries).map((_, i) => i % 4)
+      // By sender, as the shards are chosen: the series of one histogram have one slot.
+      const slots = new Int32Array(col.nSeries).map((_, i) => col.routeOf[i] % 4)
       const batches = E.buildBatches(col, slots, L.maxBatchBytes)
       return { outcome: 'ok', rows: col.nRows, rejected: col.rejectedTotal, reasons: col.rejectionSummary(), decoded: col.decoded ?? null, keep: [body, col, batches] }
     }

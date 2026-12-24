@@ -1,9 +1,0 @@
-{
-  "name": "@viz/browsers",
-  "license": "Apache-2.0",
-  "private": true,
-  "description": "The browsers CI runs the web app's and the design system's suites in: Playwright, pinned (deploy/README.md, \"CI\"). Not a dependency of the app or of anything deployed.",
-  "dependencies": {
-    "playwright": "1.63.0"
-  }
-}
