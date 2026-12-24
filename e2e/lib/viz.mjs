@@ -142,9 +142,22 @@ let nextKeyDeletion = 0
 /**
  * Makes a key through the control plane with the owner key (or `by`), waits until the deployment
  * accepts it, and deletes it at the end. Resolves to `{ id, key, name, scopes }`.
+ *
+ * A key answered with `"kv": "pending"` is refused by ingest and query on and off for a minute
+ * (CTL-F3), and a test that used it would fail for that alone. Such a key is deleted and made again;
+ * for about 40 s once, on 2026-12-24, every new key was one.
  */
 export async function mint(scopes, { name = `e2e ${runId} ${scopes.join('+')} ${undo.length}`, kind = 'key', by = target().owner, ...rest } = {}) {
-  const made = ok(await http('POST', '/api/v1/control/keys', { key: by, json: { name, kind, scopes, ...rest } }), 201).json
+  const remove = async (id) => ok(await http('DELETE', `/api/v1/control/keys/${id}`, { key: by, query: { confirmName: name } }), 200, 204, 404)
+  const deadline = Date.now() + 150_000
+  let made
+  while (true) {
+    made = ok(await http('POST', '/api/v1/control/keys', { key: by, json: { name, kind, scopes, ...rest } }), 201).json
+    if (made.kv !== 'pending') break
+    await remove(made.key.id)
+    if (Date.now() > deadline) throw new Error('for 150 s every new key was answered "kv": "pending"')
+    await sleep(3_000)
+  }
   const key = made.secret
   const id = made.key.id
   onCleanup(`key ${name}`, async () => {
@@ -152,7 +165,7 @@ export async function mint(scopes, { name = `e2e ${runId} ${scopes.join('+')} ${
     const at = Math.max(Date.now(), nextKeyDeletion)
     nextKeyDeletion = at + 1_200
     await sleep(at - Date.now())
-    ok(await http('DELETE', `/api/v1/control/keys/${id}`, { key: by, query: { confirmName: name } }), 200, 204, 404)
+    await remove(id)
   })
   await eventually(`the new key ${name} to be accepted`, async () => (await http('GET', '/api/v1/control/whoami', { key })).status === 200, { within: 90_000, every: 1_500 })
   return { id, key, name, scopes }

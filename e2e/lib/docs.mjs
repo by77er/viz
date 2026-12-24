@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { eventually, http, ok, onCleanup, redact, target } from './viz.mjs'
+import { http, ok, redact, target } from './viz.mjs'
 
 export const HERE = 'https://viz.example'
 const neutral = (s) => redact(s).replaceAll(target().url, HERE).replaceAll(target().hostname, new URL(HERE).hostname)
@@ -28,28 +28,6 @@ export const file = (path) => once.get(path) ?? once.set(path, get(path).then((r
 export const pages = async () => [...(await file('/sitemap.xml')).text.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1]).pathname)
 export const markdown = async (page) => (await file(`${page}.md`)).text
 export const html = async (page) => (await file(page)).text
-
-/**
- * Makes a key that every service takes at once, and deletes it at the end: `{ id, key, name, scopes }`.
- *
- * A key whose answer says `"kv": "pending"` is refused by ingest and query on and off for a minute
- * (CTL-F3), and a test that used it would fail for that alone. Such a key is deleted and made again;
- * for about 40 s once, on 2026-12-24, every new key was one.
- */
-export async function newKey(scopes, { name, ...more }) {
-  const by = { key: target().owner }
-  const made = async () => {
-    const { key, secret, kv } = ok(await http('POST', '/api/v1/control/keys', { ...by, json: { name, scopes, ...more } }), 201).json
-    const remove = async () => ok(await http('DELETE', `/api/v1/control/keys/${key.id}`, { ...by, query: { confirmName: name } }), 200, 404)
-    if (kv !== 'published') {
-      await remove()
-      return null
-    }
-    onCleanup(`key ${name}`, remove)
-    return { id: key.id, key: secret, name, scopes }
-  }
-  return (await eventually(`a new key that is published at once (${name})`, made, { within: 150_000, every: 3_000 })).value
-}
 
 // ───────────────────────── reading a page ─────────────────────────
 

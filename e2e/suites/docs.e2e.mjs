@@ -6,8 +6,8 @@
 // What the pages say about one API in depth is tested by that area's suite (CTL, ING, QRY, MCP).
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { attrs, cleanup, eventually, hexId, http, lokiPush, ns, ok, onCleanup, otlp, remoteWrite, runId, target } from '../lib/viz.mjs'
-import { HERE, amount, ask, codes, file, firstDifference, get, html, idsOf, linksOf, markdown, newKey, pages, printed, samples, shell, table, typed, words } from '../lib/docs.mjs'
+import { attrs, cleanup, eventually, hexId, http, lokiPush, mint, ns, ok, onCleanup, otlp, remoteWrite, runId, target } from '../lib/viz.mjs'
+import { HERE, amount, ask, codes, file, firstDifference, get, html, idsOf, linksOf, markdown, pages, printed, samples, shell, table, typed, words } from '../lib/docs.mjs'
 
 after(cleanup)
 
@@ -29,7 +29,7 @@ let guide // the key Getting started has the reader make: write and read
 let everything // every scope but admin
 before(async () => {
   scopes = table(await markdown('/docs/keys-and-scopes'), 'scopes').map(([scope]) => codes(scope)[0])
-  ;[guide, everything] = (await Promise.all([newKey(['write', 'read'], { name: `docs guide ${runId}` }), newKey(scopes.filter((s) => s !== 'admin'), { name: `docs all ${runId}` })])).map((k) => k.key)
+  ;[guide, everything] = (await Promise.all([mint(['write', 'read'], { name: `docs guide ${runId}` }), mint(scopes.filter((s) => s !== 'admin'), { name: `docs all ${runId}` })])).map((k) => k.key)
   ok(await http('POST', `${CONTROL}/dashboards`, { key: owner, json: { spec: SPEC } }), 201)
   onCleanup('the dashboard', async () => ok(await http('DELETE', `${CONTROL}/dashboards/${DASHBOARD}`, { key: owner, json: {} }), 200, 404))
 })
@@ -294,7 +294,7 @@ const knock = ({ method, path }, key) =>
   })
 
 test('DOC-30 each scope opens exactly the routes the Reference lists for it', async () => {
-  const keys = Object.fromEntries(await Promise.all(scopes.map(async (s) => [s, (await newKey([s], { name: `docs only ${s} ${runId}` })).key])))
+  const keys = Object.fromEntries(await Promise.all(scopes.map(async (s) => [s, (await mint([s], { name: `docs only ${s} ${runId}` })).key])))
   const routes = await listedRoutes()
   assert.ok(routes.length >= 75, `${routes.length} routes`)
   const wrong = await each(routes.flatMap((r) => scopes.map((s) => [r, s])), async ([r, s]) => {
@@ -397,7 +397,7 @@ test('DOC-35 a request that names a tenant is refused by every API that the page
 })
 
 test('DOC-36 every answer of the query API that the page says tells what it read does so', { todo: 'DOC-F14: a 401 and a 403 do not' }, async () => {
-  const { key: blind } = await newKey(['write'], { name: `docs blind ${runId}` })
+  const { key: blind } = await mint(['write'], { name: `docs blind ${runId}` })
   const without = []
   for (const [what, key, query] of [['200', guide, '1'], ['400', guide, 'sum('], ['422', guide, 'info(up)'], ['403', blind, '1'], ['401', undefined, '1']]) {
     const res = ok(await http('GET', '/api/v1/query', { key, query: { query } }), Number(what))
@@ -449,7 +449,7 @@ test('DOC-40 each control plane code that can be brought about has the printed s
   const at = `${CONTROL}/dashboards/${DASHBOARD}`
   const { revision } = ok(await http('GET', at, { key: owner }), 200).json
   const ops = [{ op: 'replace', path: '/panels/p_latency/title', value: 'Other' }]
-  const agent = (await newKey(['dashboards:write', 'dashboards:apply'], { kind: 'agent', name: `docs agent ${runId}` })).key
+  const agent = (await mint(['dashboards:write', 'dashboards:apply'], { kind: 'agent', name: `docs agent ${runId}` })).key
   const proposal = async () => ok(await http('POST', `${at}/proposals`, { key: agent, json: { baseRevision: revision, message: 'm', changes: [{ name: 'a', reason: 'b', ops }] } }), 201, 202).json.proposal.id
   const [open, closed] = [await proposal(), await proposal()]
   ok(await http('POST', `${CONTROL}/proposals/${closed}/decline`, { key: agent, json: { reason: 'x' } }), 200)
@@ -525,7 +525,7 @@ test('DOC-41 each agent API code that can be brought about has the printed statu
 })
 
 test('DOC-42 each query error type that can be brought about has the printed status', async () => {
-  const { key: blind } = await newKey(['write'], { name: `docs no read ${runId}` })
+  const { key: blind } = await mint(['write'], { name: `docs no read ${runId}` })
   const listed = await statuses('query-codes')
   for (const [type, method, options] of [
     ['bad_data', 'GET', { key: guide, query: { query: 'sum(' } }],
@@ -584,7 +584,7 @@ test('DOC-45 the address an error gives as its type leads to a page about it', {
 test('DOC-46 the words of the errors a sender or a reader meets first are in the documentation', { todo: 'DOC-R3: there is no page to look an error up in' }, async () => {
   const everyPage = (await Promise.all((await pages()).map(markdown))).join('\n')
   const at = Date.now()
-  const { key: reader } = await newKey(['read'], { name: `docs reader ${runId}` })
+  const { key: reader } = await mint(['read'], { name: `docs reader ${runId}` })
   const met = {
     'accept window': await remoteWrite(guide, [{ labels: { __name__: 'e2e_docs_old', run: runId }, samples: [[at - 2 * 3_600_000, 1]] }]),
     'lacks the': await remoteWrite(reader, [{ labels: { __name__: 'e2e_docs_old', run: runId }, samples: [[at, 1]] }]),
