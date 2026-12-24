@@ -1,5 +1,6 @@
 """Test-strength check: apply one semantic mutation at a time to a COPY of this crate in a scratch directory
-(never to the shared tree: AGENTS.md, Evidence), run the three test suites, restore the copy's file.
+(never to the shared tree: AGENTS.md, Evidence), run the three test suites, restore the copy's file. The suites
+must first pass without a mutant: one that fails anyway, or cannot be built, says nothing about any of them.
 
 Usage: [MUTATE_DIR=/path/to/scratch] python3 tools/mutate.py [index ...]
        python3 tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
@@ -68,6 +69,16 @@ shutil.copytree(CRATE, ROOT, ignore=shutil.ignore_patterns('target','target-*'))
 env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(scratch,'target'))
 print(f'scratch copy: {ROOT}',flush=True)
 only = [int(x) for x in sys.argv[1:]]
+def cargo_test(t):
+    return subprocess.run(['cargo','test','-j','2','--test',t,'--','--nocapture','--test-threads','2'],cwd=ROOT,env=env,capture_output=True,text=True)
+SUITES=['upstream','api','props']
+for t in SUITES:
+    p=cargo_test(t)
+    if p.returncode:
+        lines=[l for l in (p.stdout+p.stderr).splitlines() if re.search(r'FAILED|panicked|[Ee]rror',l)]
+        print(f'the unmutated tests fail ({t}):\n'+'\n'.join(lines[:8]),file=sys.stderr)
+        shutil.rmtree(scratch,ignore_errors=True)
+        sys.exit(2)
 for idx,(name,f,old,new) in enumerate(MUTS):
     if only and idx not in only: continue
     path=os.path.join(ROOT,f)
@@ -76,8 +87,8 @@ for idx,(name,f,old,new) in enumerate(MUTS):
     open(path,'w').write(orig.replace(old,new))
     try:
         res=[]
-        for t in ['upstream','api','props']:
-            p=subprocess.run(['cargo','test','-j','2','--test',t,'--','--nocapture','--test-threads','2'],cwd=ROOT,env=env,capture_output=True,text=True)
+        for t in SUITES:
+            p=cargo_test(t)
             out=p.stdout+p.stderr
             if 'could not compile' in out:
                 res.append(f'{t}: COMPILE ERROR'); print(out[-1500:]); continue

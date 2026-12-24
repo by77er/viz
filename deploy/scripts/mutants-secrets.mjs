@@ -107,7 +107,7 @@ const run = () => {
 const base = run()
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(1)
+  process.exit(2)
 }
 const only = process.argv[2]
 // `re:<pattern>` chooses the mutants whose name matches a regular expression.

@@ -9,6 +9,9 @@
 // Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
 // relative to the root of the tree the script sits in.
 //
+// The commands the chosen mutants name must first pass without one: any failure below counts as a
+// kill, so a copy whose tests cannot start would kill every mutant. When one fails, it exits with 2.
+//
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout (a mutant left in place was once captured for main). The script
 // refuses to run in a git checkout. Copy the components it touches (and their siblings' sources
@@ -372,10 +375,30 @@ if (CHECK) {
   checkMutants(ROOT, chosen.map(([p, name, file, , from, to]) => ({ name: `[${p}] ${name}`, edits: [[file, from, to]] })), { first: true })
 }
 
+/** The output of a command that failed, or null. */
+const failure = ([cwd, cmd]) => {
+  try {
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+for (const [key, command] of new Map(chosen.map((m) => [m[3].join(': '), m[3]]))) {
+  const out = failure(command)
+  if (out === null) continue
+  console.error(`the unmutated tests fail (${key}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
 const tally = {}
-for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
-  if (!selected(p, name, file)) continue
+for (const [p, name, file, command, from, to] of chosen) {
   const path = ROOT + file
   const original = readFileSync(path, 'utf8')
   tally[p] ??= { killed: 0, survived: 0 }
@@ -386,19 +409,18 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
     continue
   }
   writeFileSync(path, original.replace(from, () => to))
-  let failed = false
-  let detail = ''
+  let out
   try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
-      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
-      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    out = failure(command)
   } finally {
     writeFileSync(path, original)
   }
+  const failed = out !== null
+  const detail = failed
+    ? [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
+      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
+      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    : ''
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  [${p}] ${name}${detail ? `  ← ${detail}` : ''}`)

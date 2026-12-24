@@ -2,6 +2,9 @@
 //   node scripts/mutants.mjs [substring of a mutant name]      (from edge/, in a COPY)
 //   node scripts/mutants.mjs --check                            only check that every pattern applies
 //
+// The suite must first pass without a mutant: any failure below counts as a kill, so a copy whose
+// tests cannot start would kill every mutant. When it does not pass, the script exits with 2.
+//
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
 // shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
 // `shard/` and `edge/` (with links to their node_modules) elsewhere and run it there.
@@ -216,10 +219,31 @@ const mutants = [
 ]
 if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
+// No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const SUITE = 'npx vitest run --maxWorkers=2 --no-fsModuleCache'
+/** The suite's output if it failed, or null. */
+const failure = () => {
+  try {
+    execSync(SUITE, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
 const only = process.argv[2]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+const out = failure()
+if (out !== null) {
+  console.error(`the unmutated tests fail (${SUITE}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
-for (const [name, file, from, to] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, file, from, to] of chosen) {
   const original = readFileSync(file, 'utf8')
   if (!original.includes(from)) {
     console.log(`NOT APPLIED  ${name} (pattern not found in ${file})`)
@@ -227,18 +251,14 @@ for (const [name, file, from, to] of mutants) {
     continue
   }
   writeFileSync(file, original.replace(from, () => to))
-  let failed = false
-  let detail = ''
+  let out
   try {
-    // No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
-    execSync('npx vitest run --maxWorkers=2 --no-fsModuleCache', { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
+    out = failure()
   } finally {
     writeFileSync(file, original)
   }
+  const failed = out !== null
+  const detail = failed ? [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '') : ''
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
 }
