@@ -532,15 +532,28 @@ function plainOk(s: string): boolean {
   return true
 }
 
+/**
+ * What a file cannot hold as it is: control characters, line breaks that some readers know and
+ * others do not (U+0085, U+2028, U+2029), the byte order mark, and two code points that are no
+ * characters. Most readers refuse the whole file for one of them, so they are written as escapes.
+ */
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g
+const escaped = (s: string): string => s.replace(UNPRINTABLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
 function scalarText(s: string): string {
-  return plainOk(s) ? s : JSON.stringify(s)
+  return plainOk(s) ? s : escaped(JSON.stringify(s))
+}
+
+/** A comment of one line, whatever is in the text: a line break in it would end the comment and start YAML. */
+export function yamlComment(text: string): string {
+  return `# ${escaped(text)}\n`
 }
 
 /** A string that a literal block scalar reproduces exactly. */
 function blockOk(s: string): boolean {
-  if (!s.includes('\n') || /[\x00-\x09\x0b-\x1f\x7f\u0085\u2028\u2029\ufeff]/.test(s)) return false
-  if (/\n\n$/.test(s) || s.startsWith('\n') || s.startsWith(' ')) return false
-  return s.split('\n').every((line) => !/\s$/.test(line))
+  const lines = s.split('\n')
+  if (lines.length < 2 || /\n\n$/.test(s) || s.startsWith('\n') || s.startsWith(' ')) return false
+  return lines.every((line) => escaped(line) === line && !/\s$/.test(line))
 }
 
 function emit(v: unknown, indent: number, out: string[], lead: string): void {

@@ -37,6 +37,7 @@ import { adoptMonitors, ANOMALY_MONITOR_DEFAULTS, defaultGroup, mergeTimelines, 
 import { assign, DEFAULT_PLACEMENT, shardOf, type GroupSize, type PlacementLimits } from './placement'
 import { indexName } from './registry'
 import { exportRuleFile, importRuleFile, ruleFileDocument, sloEntry } from './rulefile'
+import { yamlComment } from './yaml'
 import { DEADMAN_GROUP } from './rules'
 import { mapLimit, parseDuration, rfc3339 } from './util'
 
@@ -578,7 +579,7 @@ async function importFile(c: Call): Promise<Response> {
 async function exportFile(c: Call): Promise<Response> {
   const ext = c.url.searchParams.get('extensions')
   const out = exportRuleFile((await fullSpecs(c)).map((g) => g.spec), { extensions: ext === null ? true : ext === 'true' || ext === '1' })
-  const note = out.dropped.length > 0 ? `# Left out because Prometheus has no such field (${out.dropped.length}):\n${out.dropped.map((d) => `#   ${d}`).join('\n')}\n` : ''
+  const note = out.dropped.length > 0 ? [`Left out because Prometheus has no such field (${out.dropped.length}):`, ...out.dropped.map((d) => `  ${d}`)].map(yamlComment).join('') : ''
   return new Response(note + out.yaml, { status: 200, headers: { 'content-type': 'application/yaml; charset=utf-8', 'x-viz-dropped-fields': String(out.dropped.length) } })
 }
 

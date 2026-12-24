@@ -11,13 +11,21 @@ import { parse as referenceParse } from 'yaml'
 import { DEFAULT_RULER_CONFIG } from '../src/ruler'
 import { exportRuleFile, importRuleFile, ruleFileDocument } from '../src/rulefile'
 import { parseRuleFile } from '../src/rules'
-import { core, parseYaml, toYaml, YamlError } from '../src/yaml'
+import { core, parseYaml, toYaml, yamlComment, YamlError } from '../src/yaml'
 import edgeCases from './fixtures/edge-cases.yaml?raw'
 import kubernetesApps from './fixtures/kubernetes-apps.yaml?raw'
 import nodeExporter from './fixtures/node-exporter.yaml?raw'
+import oddNames from './fixtures/odd-names.yaml?raw'
 import recording from './fixtures/recording.yaml?raw'
 
-const FIXTURES: Record<string, string> = { 'node-exporter': nodeExporter, 'kubernetes-apps': kubernetesApps, recording, 'edge-cases': edgeCases }
+const FIXTURES: Record<string, string> = { 'node-exporter': nodeExporter, 'kubernetes-apps': kubernetesApps, recording, 'edge-cases': edgeCases, 'odd-names': oddNames }
+
+/**
+ * The characters every YAML reader takes, in values and in comments (YAML 1.2.2 §5.1 `c-printable`,
+ * without the line breaks that only YAML 1.1 knows and the byte order mark). Many readers refuse the
+ * whole file for one other character; the two that read back here do not, so it is checked by itself.
+ */
+const READABLE = /^[\n\x20-\x7e\xa0-\u2027\u202a-\ufefe\uff00-\ufffd]*$/
 
 const load = (text: string) => {
   const r = importRuleFile(text)
@@ -100,6 +108,7 @@ describe('the parser agrees with an independent YAML implementation', () => {
       fc.string(),
       fc.constantFrom('', ' ', 'true', 'null', '~', '1', '1.5', '-', '- a', 'a: b', 'a #b', '#', '{{ $labels.x }}', "it's", '"q"', 'a\nb', 'a\nb\n', 'a\n\nb', ' lead', 'trail ', '\ttab', 'x\n  y\n', '| pipe', '> gt', '& amp', '* star', '! bang', '% pct', '@ at', '`tick`', '[a]', '{a}', 'a:', ':a', 'é', 'a\r\nb', '0x1f', '.inf', '1e3', 'yes', 'on'),
       fc.array(fc.constantFrom('a', ' ', '\n', ':', '#', '-', '"', "'", '{', '}', '\\', '|', '>', 'é', '0'), { maxLength: 12 }).map((cs) => cs.join('')),
+      fc.array(fc.constantFrom('a', 'b', '\n', '\0', '\x1b', '\x7f', '\x80', '\x85', '\x9f', '\u2028', '\u2029', '\ufeff', '\ufffe', '\uffff', '😀'), { maxLength: 8 }).map((cs) => cs.join('')),
     )
     const leaf = fc.oneof(text, fc.integer(), fc.boolean(), fc.constant(null), fc.double({ noNaN: true, noDefaultInfinity: true }))
     const key = text.filter((k) => k !== '__proto__')
@@ -109,6 +118,7 @@ describe('the parser agrees with an independent YAML implementation', () => {
     fc.assert(
       fc.property(tree, (value) => {
         const yaml = toYaml(value)
+        expect(yaml).toMatch(READABLE)
         const ours = core(parseYaml(yaml))
         // -0 and 0 are the same number in YAML.
         const want = JSON.parse(JSON.stringify(value))
@@ -200,6 +210,14 @@ describe('rule files: import, validate, export, and back', () => {
       expect(load(toYaml(file))).toEqual(file)
     })
   }
+
+  it('a comment stays one line that every reader takes, whatever is in it', () => {
+    const text = 'a\nb: c\r\u0085d\u2028e\0\x7f\ufeff\uffff é 😀 #'
+    const line = yamlComment(text)
+    expect(line).toBe('# a\\u000ab: c\\u000d\\u0085d\\u2028e\\u0000\\u007f\\ufeff\\uffff é 😀 #\n')
+    expect(line).toMatch(READABLE)
+    expect(referenceParse(`${line}groups: []\n`)).toEqual({ groups: [] })
+  })
 
   it('viz fields round-trip with extensions and are listed as dropped without them', () => {
     const file = {

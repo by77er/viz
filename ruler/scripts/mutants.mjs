@@ -1396,6 +1396,21 @@ export const MUTANTS = [
     edits: one('src/payload.ts', "s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')", "s.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/&/g, '&amp;')"),
     tests: ['test/unit.test.ts'],
   },
+  {
+    name: "export: a name's line break ends the comment it is written in",
+    edits: one('src/yaml.ts', 'return `# ${escaped(text)}\\n`', 'return `# ${text}\\n`'),
+    tests: ['test/yaml.test.ts', 'test/monitors.test.ts'],
+  },
+  {
+    name: 'export: a value keeps the characters that make readers refuse the file',
+    edits: one('src/yaml.ts', 'return plainOk(s) ? s : escaped(JSON.stringify(s))', 'return plainOk(s) ? s : JSON.stringify(s)'),
+    tests: ['test/yaml.test.ts'],
+  },
+  {
+    name: 'export: a text of several lines keeps them too',
+    edits: one('src/yaml.ts', 'return lines.every((line) => escaped(line) === line && !/\\s$/.test(line))', 'return lines.every((line) => !/\\s$/.test(line))'),
+    tests: ['test/yaml.test.ts'],
+  },
   // ───────────── dryRun, read in one place (README part 2) ─────────────
   {
     name: 'dryRun: a value that is neither true nor false is taken for false',

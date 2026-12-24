@@ -5,6 +5,7 @@
  * undo, M11 message, runbook and no-data fields).
  */
 import { describe, expect, it } from 'vitest'
+import { parse as referenceParse } from 'yaml'
 import type { MonitorView, TimelineEntry } from '../contracts-proposal/rules.v2'
 import { DEFAULT_NOTIFIER_LIMITS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
@@ -413,6 +414,22 @@ describe('updating and deleting a monitor', () => {
 })
 
 describe('rule groups and rule files over HTTP', () => {
+  it('an export stays a rule file whatever monitors are called: what it says of fields left out is comments, every line', async () => {
+    const s = await scene()
+    const name = 'a\nb: c \x7f\uffff'
+    expect((await call(s.key.auth, 'POST', '/api/v1/monitors', { name, expr: 'vector(0) > 1', group: 'odd\ngroup: x', noData: 'alerting', noDataFor: '10m' })).status).toBe(201)
+    for (const query of ['?extensions=false', '']) {
+      const { text } = await call(s.key.auth, 'GET', `/api/v1/monitors/rulefile${query}`)
+      expect(referenceParse(text)).toMatchObject({ groups: [{ name: 'odd\ngroup: x', rules: [{ alert: name, expr: 'vector(0) > 1' }] }] })
+      const header = text.slice(0, text.indexOf('groups:')).split('\n').slice(0, -1)
+      expect(header.map((l) => l.replace(/mon_[0-9a-f]{16}/, 'mon_…'))).toEqual(query === '' ? [] : [
+        '# Left out because Prometheus has no such field (2):',
+        '#   odd\\u000agroup: x/a\\u000ab: c \\u007f\\uffff: no_data alerting',
+        '#   odd\\u000agroup: x/a\\u000ab: c \\u007f\\uffff: monitor mon_…',
+      ])
+    }
+  })
+
   it('imports a kube-prometheus style YAML file (dry run first), lists it, exports it back, and a re-import changes nothing', async () => {
     const s = await scene()
     const dry = await call(s.key.auth, 'POST', '/api/v1/monitors/rulefile?dryRun=true', kubernetesApps)

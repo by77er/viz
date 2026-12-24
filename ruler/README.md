@@ -230,10 +230,12 @@ the line and a fix:** anchors, aliases, merge keys, tags, directives, several do
 complex keys, tabs in indentation, duplicate keys, multi-line flow collections. The rule-file
 schema is applied as Prometheus' typed decoder does (`expr: 1` is the string "1"). Export
 writes stable YAML; with `?extensions=false` viz's own fields (`no_data*`, `monitor`) are
-left out and listed in a header comment and `x-viz-dropped-fields`. Round trips:
+left out and listed in a header comment and `x-viz-dropped-fields`. A line break, a control
+character or another character that YAML readers refuse is written as an escape, in the values and in
+the header, so that one oddly named monitor cannot make the file unreadable. Round trips:
 `yaml.test.ts` against the `yaml` npm package as reference parser (property test on the
 emitter, kube-prometheus-style fixtures), and `tools/promcheck` through **Prometheus'
-`rulefmt.Parse`** with unknown fields refused: for each of the four fixtures, the rules
+`rulefmt.Parse`** with unknown fields refused: for each of the five fixtures, the rules
 Prometheus reads from viz's export equal the rules Prometheus reads from the file viz
 imported (group labels applied, default interval made explicit); the extended export is
 refused by strict `rulefmt` and accepted with unknown fields ignored.
@@ -1391,11 +1393,11 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `bench.test.ts` | 4 | measurements, single-call and batch form |
 | `batch.test.ts` | 17 | part 1 and part 7 |
 | `http.test.ts` | 24 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
-| `monitors.test.ts` | 20 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
+| `monitors.test.ts` | 21 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
 | `nodata.test.ts` | 19 | part 3, in the pure function and in the object |
 | `backtest.test.ts` | 10 | part 4 |
-| `yaml.test.ts` | 37 | part 5 |
+| `yaml.test.ts` | 41 | part 5; what the emitter writes holds no character that YAML readers refuse, in values and in comments |
 | `robust.test.ts` | 15 | registry, sweeper, placement, shard splits and moves |
 | `independent.test.ts` | 2 | captures for `tools/promcheck` |
 | `compat.test.ts` | 17 | versioned storage: version 2 storage with anomaly state upgraded to the latest (4) without a row changing, then SLO state surviving eviction; releases knowing 1, 1–2 or 1–3 still rollback targets (of version 4); schema goldens per class and version; the pre-versioning dump adopted; refusal and its effects; newer readable storage; version 1 storage with data upgraded to 2; the previous release still a rollback target |
