@@ -1499,8 +1499,8 @@ answered 200, and an unusable value answered 503.
   the ones that decompose).
 - **Label-matcher access policies, OAuth and OIDC** (design §9): keys with the `read`
   scope see their whole tenant.
-- **Revocation.** A deleted or disabled key keeps working for up to 60 s (edge's key
-  cache), a changed limits record for 30 s, a changed pool map for 30 s.
+- **Revocation.** A deleted or disabled key keeps working for up to 50 s after KV has the change (edge's key
+  cache and KV's own), a changed limits record for 30 s, a changed pool map for 30 s.
 - **A real time limit on the engine.** The engine has no clock; the deadline is checked
   between phases and a timer races the I/O. A query inside the engine runs to its end,
   bounded by the sample, step-point and scan limits.

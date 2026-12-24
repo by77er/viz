@@ -228,6 +228,9 @@ still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mut
 are KV expirations on the record, so edge needs no new field. A rotation issues a new
 `keyId`, because edge's record holds one hash per `keyId`.
 
+Since D114 whoever reads the record also refuses a secret from the `expiresAt` (Unix ms) in it, when it has one. This component does not write that field yet:
+readers come before the writer (`design/UPGRADES.md`).
+
 **Revocation generation.** `revocation:<tenant>` → `{ generation, revokedBefore }` is
 bumped whenever a credential stops being valid (disable, delete, rotation without overlap).
 `revokedBefore` is Unix milliseconds: a verifier that remembers when it last checked a key
@@ -238,11 +241,11 @@ against KV can refuse anything checked earlier and look again. Nothing reads it 
 | Where | Bound | Kind of number |
 |---|---|---|
 | This API | None: the `Tenant` object is asked on every request | Tested here |
-| Edge, in an isolate that has the key cached | Up to 60 s after KV shows the change (`HIT_TTL_MS` in `edge/src/auth.ts`) | Tested here with edge's clock parameter: accepted at 59 s, refused at 60.001 s |
-| KV propagation to other locations | Cloudflare documents "up to 60 seconds or more"; there is no hard upper bound | Training knowledge, not measured |
-| Total on the data path | Modelled: roughly 0 to 120 s, and longer if KV is slow | Modelled. `design/VERIFICATION.md` §4 style experiment: disable a key on a deployed viz-* stack and time the first 401 from several regions |
+| Edge, in an isolate that has the key cached | Up to 20 s after KV shows the change (`HIT_TTL_MS` in `edge/src/auth.ts`) | Tested here with edge's clock parameter: accepted at 19 s, refused at 20.001 s |
+| KV's own cache in a location | Up to 30 s: edge asks for a copy no older than that (`cacheTtl`, the least KV allows) | Cloudflare's documentation; that edge asks for it is tested in `edge/test/auth.test.ts` |
+| Total on the data path | 50 s after KV has the change, longer if KV itself is slow to pass it on, for which it gives no bound | The sum. To measure: disable a key on a deployed viz-* stack and time the first 401 from several regions |
 
-A deleted key is the same: edge's cached hit lives 60 s. If KV itself is down when a key
+A deleted key is the same. If KV itself is down when a key
 is revoked, the response says `"kv": "pending"` and the write is retried every 30 s; the
 key keeps working at edge until it lands, whatever KV threw. A write that breaks one of KV's
 limits (checked before it is sent) is not retried: it is set aside (a key's record deleted
@@ -2647,7 +2650,7 @@ Things outside this directory that this component needs or exposes. Only the gat
 2. **`edge/src/auth.ts`**: `Principal` should carry `verifiedAt` (when the record was last
    read from KV), and edge or the shard should compare it with
    `revocation:<tenant>.revokedBefore`. That is what would make a revocation take effect
-   faster than the 60 s cache.
+   faster than the two caches (50 s together).
 3. **Usage reporting**: something on the data path has to call
    `Tenant.recordUsage`. Today the key id stops at edge; the shard sees only the tenant.
 4. **`edge/README.md`** lists "any tooling to create keys" as not implemented; it now exists here.

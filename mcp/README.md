@@ -1169,7 +1169,7 @@ suite ran on the same machine.
   as JSON it is larger than the text. A host that puts it in the model's context pays for both.
 - **Edge's answer stands in for the control plane's** only while the control plane is
   unreachable, or is an older release that answers `whoami` 403 `no-scopes`: the key is then
-  read as an agent with edge's scopes, its liveness is edge's (up to 60 s cached, as at the
+  read as an agent with edge's scopes, its liveness is edge's (up to 50 s behind KV, as at the
   ruler), and it may not apply.
 - **SDK v2 is new** (2.4.0, October 2026). Its legacy path answers in SSE framing; its
   JSON-RPC error messages quote caller input (cleaned here).

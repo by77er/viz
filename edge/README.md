@@ -54,7 +54,8 @@ gateway, but the flag goes on only as "Needed changes" 2 says).
 
 KV layout:
 
-- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false }`
+- `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false, "expiresAt": 1830297600000 }`;
+  `expiresAt` (Unix ms) only for a secret that ends (D114; the control plane does not write it yet)
 - `pool:<tenant>` → a `PoolMap` (`{ pool, slots, spread, epoch }`)
 
 ## What is implemented
@@ -65,8 +66,11 @@ Basic (any username). The SHA-256 of the secret is compared with the stored hash
 an early exit, and is computed even when the key id is unknown. The tenant is the one in
 the key record; nothing in the request can change it. A record whose tenant id does not
 match `TENANT_ID` authenticates nobody (review R-9): its rows could never be flushed or read. Records are cached in memory for
-60 s and unknown key ids for 10 s. 401 for a missing, malformed, unknown, wrong, disabled
-or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
+20 s and unknown key ids for 10 s, and KV is asked for a copy of its own that is at most 30 s old
+(`cacheTtl`): a key that was disabled, deleted or rotated is refused everywhere 50 s after KV has the
+change. A secret whose record names an end (`expiresAt`) is refused from that moment on, from the cache
+as from KV; one without the field ends when KV removes its record. 401 for a missing, malformed,
+unknown, wrong, disabled, ended or unreadable key; 403 for a key without `write`. Nothing logs or echoes a credential.
 
 **Remote Write 1.0.** Labels are hashed and copied straight from the decompressed body and
 sample values are copied as their 8 wire bytes, so NaN payloads (the staleness marker
@@ -568,7 +572,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
 - Rate limiting at the edge. Quotas are the shard's job; the edge relays its backpressure
   and, while every shard of a tenant is inside an overload `Retry-After`, refuses that
   tenant's requests before decoding (an isolate-local hint, not a limit).
-- Key revocation faster than the 60 s cache, and any tooling to create keys.
+- Key revocation faster than the two caches (50 s together), and any tooling to create keys.
 - Metrics about the edge itself (rejections by reason, bytes per tenant).
 - Decoding without building: an item's attributes are still JavaScript objects while it is
   decoded (at most 65,536 values, 6.0 MiB at worst measured), not written from the wire to
@@ -806,6 +810,27 @@ decoding.
 | E8 every body of a suspect tenant refused early | another body of a refused tenant, and any body of another tenant… |
 | E9 no refusal before decoding | the same traces body sent while the buffer is full…; inside the Retry-After… |
 | E10 the probe ignored (refused until forgotten) | inside the Retry-After…; after it, with room… |
+
+### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
+
+Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 174 of 175 in 16
+files; one test of `admission.test.ts`, which sends bodies of several MiB, ran past vitest's 5 s beside other jobs, and the
+file alone with `--testTimeout 60000` passes, 16 of 16. The three new tests fail on the source before. New, in `test/auth.test.ts`, with the clock given:
+
+- a secret whose record names an end works a millisecond before it and is refused at it, with one read of KV in
+  all: from the record the isolate still has cached;
+- a record without the field, as a release before D114 writes it, has no end of its own; an end that is not a
+  whole number of milliseconds authenticates nobody;
+- a key that is disabled is taken as it was for 20 s in an isolate and refused after them, and KV is asked for a
+  copy at most 30 s old. That KV keeps to that is Cloudflare's documentation, not measured.
+
+| Mutant (`scripts/mutants.mjs`, on a copy, against `test/auth.test.ts`) | Killed by |
+|---|---|
+| a secret's end is ignored | is refused from the moment its record names… |
+| a secret works at the moment it ends | the same test |
+| an end that cannot be read counts as none | without the field… an end that cannot be read authenticates nobody |
+| a changed key is taken as it was for a minute by the isolate | is taken as it was for 20 s in an isolate… |
+| a changed key is taken as it was for a minute by KV's cache | the same test |
 
 ### The review of D77 (2026-11-28)
 
@@ -1182,8 +1207,9 @@ typed, and every request's resource is hashed over its canonical JSON.
 - **Decode limits name the values limit first.** An item over 65,536 values is refused for it
   even when it also breaks an attribute rule; a repeated key (which OTLP forbids) and entries
   that a mapping drops (empty values) count like any other.
-- **Caches are per isolate.** A disabled key keeps working for up to 60 s in each isolate
-  that has it cached, and KV's own propagation delay comes on top.
+- **Caches are per isolate.** A disabled key keeps working for up to 20 s in each isolate that has it
+  cached, after up to 30 s in KV's own cache in that location. The sum is the bound the documentation
+  gives (60 s, `docs/pages/60-keys-and-scopes.md`); it is not measured on Cloudflare.
 - **OTLP labels.** Resource attributes are copied onto every series rather than into
   `target_info`, which the compatibility spec prefers; high-cardinality resources make
   wide series. The `;` join of colliding attribute names follows arrival order, not the
