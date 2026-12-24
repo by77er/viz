@@ -67,7 +67,9 @@ otelcol.exporter.otlphttp "viz" {
 
 ### What metrics become {#otlp-metrics}
 
-Metrics become Prometheus series. The unit becomes a suffix (`s` gives `_seconds`). The resource's `service.name` becomes `job` and `service.instance.id` becomes `instance`; every other resource and point attribute becomes a label. Set `service.instance.id` when several copies of a service run: without it they write the same series.
+Metrics become Prometheus series, under Prometheus' names. A dot becomes an underscore and the unit a suffix: `http.server.request.duration` in `s` is `http_server_request_duration_seconds`, and a gauge in `1` ends in `_ratio`.
+
+The resource's `service.name` becomes `job`, with `service.namespace` in front of it if there is one (`shop/checkout`), and `service.instance.id` becomes `instance`. Every other resource and point attribute becomes a label, with underscores for dots. Set `service.instance.id` when several copies of a service run: without it they write the same series.
 
 | OpenTelemetry | In viz |
 |---|---|
@@ -101,13 +103,18 @@ An instrumentation that still follows the older naming (Python's, unless `OTEL_S
 - **Keep requests small.** One request holds at most {{n:limits.ingest.maxSeries}} series and {{bytes:limits.ingest.maxDecodedBytes}} of their labels. If a Collector batches your metrics, cap a batch at 500 data points: `sending_queue: { batch: { min_size: 500, max_size: 500 } }` on the exporter, or `send_batch_size` and `send_batch_max_size` of the `batch` processor. Gauges and sums are stored first, and the histograms that no longer fit are refused.
 - **Exemplars, a histogram's minimum and maximum, and start times are not stored.**
 
-Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, the first in the request is stored and the other is refused, with the metric's name in the answer. An attribute that tells the two apart keeps both. The Collector can add it:
+Gauges and sums do not have the library in their labels. If two libraries of a service send the same one with the same attributes, the first in the request is stored and the other is refused, with the metric's name in the answer. An attribute that tells the two apart keeps both. The Collector can add it, with a processor that the metrics pipeline names:
 
 ```yaml title=Collector_processor_for_one_metric
 processors:
   transform:
     metric_statements:
       - set(datapoint.attributes["otel.scope.name"], scope.name) where metric.name == "http.client.active_requests"
+
+service:
+  pipelines:
+    metrics:
+      processors: [transform]
 ```
 
 The answer is 200. What was refused is counted in its `partial_success`, with the reason and what to change, and senders do not retry it. Not every sender shows it: the Collector logs a warning, the Node.js SDK logs it when `OTEL_LOG_LEVEL=warn` is set, and the Python SDK says nothing.

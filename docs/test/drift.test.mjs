@@ -81,8 +81,8 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata'],
-    // The OpenTelemetry Collector's settings, and the metric of an older HTTP convention.
-    ...['delta_to_cumulative', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_duration_milliseconds'],
+    // The OpenTelemetry Collector's settings, and the metric of the HTTP conventions, now and before.
+    ...['delta_to_cumulative', 'sending_queue', 'min_size', 'max_size', 'send_batch_size', 'send_batch_max_size', 'http_server_request_duration_seconds', 'http_server_duration_milliseconds'],
     // The labels edge gives an OTLP histogram for its instrumentation scope, and Prometheus' setting for the same.
     ...['otel_scope_name', 'otel_scope_version', 'otel_scope_schema_url', 'promote_scope_metadata'],
   ])
