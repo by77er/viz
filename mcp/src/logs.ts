@@ -56,17 +56,27 @@ const WORDS: Record<string, Level> = {
 }
 const wordLevel = (v: string): Level | null => WORDS[v.trim().toLowerCase().replace(/[1-4]$/, '')] ?? null
 
-function numberLevel(v: string): Level | null {
+const RISING = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const
+
+/**
+ * What a number means as a level. In `severity_number` it is OpenTelemetry's, four to a level from 1
+ * to 24. Anywhere else only the tens say something, as pino and bunyan write them: 10 is trace, 60
+ * fatal. (Python's own numbers are one level apart from those, but Python writes words.) Any other
+ * number is left as it is: 3 is an error to syslog and GELF, and a trace to OpenTelemetry.
+ */
+function numberLevel(label: string, v: string): Level | null {
+  if (!/^\d{1,2}$/.test(v)) return null
   const n = Number(v)
-  if (!Number.isInteger(n) || n < 1 || n > 24) return null
-  return (['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const)[Math.floor((n - 1) / 4)]!
+  if (label === 'severity_number') return n >= 1 && n <= 24 ? RISING[Math.floor((n - 1) / 4)]! : null
+  return n % 10 === 0 ? (RISING[n / 10 - 1] ?? null) : null
 }
+const levelIn = (label: string, v: string): Level | null => wordLevel(v) ?? numberLevel(label, v)
 
 /** The level in the text of a line: a `level` field, or a level written in capitals near its start. */
 function levelInText(line: string): Level | null {
   const head = line.slice(0, 2000)
-  const field = /["']?\b(?:level|lvl|severity|levelname|log_level|loglevel)["']?\s*[=:]\s*["']?([A-Za-z]{1,13})\b/i.exec(head)
-  const level = field ? wordLevel(field[1]!) : null
+  const field = /["']?\b(?:level|lvl|severity|levelname|log_level|loglevel)["']?\s*[=:]\s*["']?([A-Za-z]{1,13}|\d{2})\b/i.exec(head)
+  const level = field ? levelIn('level', field[1]!) : null
   if (level) return level
   const word = /(?:^|[^A-Za-z0-9_])(FATAL|CRITICAL|PANIC|ERROR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE)(?![A-Za-z0-9_])/.exec(line.slice(0, 80))
   return word ? wordLevel(word[1]!) : null
@@ -77,11 +87,11 @@ export function levelOf(labels: Record<string, string>, line?: string): Level {
   for (const k of LEVEL_LABELS) {
     const v = labels[k]
     if (v === undefined || v === '') continue
-    const l = wordLevel(v) ?? numberLevel(v)
+    const l = levelIn(k, v)
     if (l) return l
   }
   const n = labels.severity_number
-  return (n !== undefined ? numberLevel(n) : null) ?? (line !== undefined ? levelInText(line) : null) ?? 'other'
+  return (n !== undefined ? numberLevel('severity_number', n) : null) ?? (line !== undefined ? levelInText(line) : null) ?? 'other'
 }
 
 // ---- where a line is from ----
@@ -214,7 +224,7 @@ const SPAN_LABELS = ['span_id', 'spanID', 'spanId', 'spanid', 'SpanId', 'otelSpa
  * sense of is shown as the label it is; so is `__error__`, which says that a parser gave up on the line.
  */
 const isElsewhere = (k: string, v: string): boolean =>
-  isOneOf(LEVEL_LABELS, k) ? wordLevel(v) !== null || numberLevel(v) !== null
+  isOneOf(LEVEL_LABELS, k) ? levelIn(k, v) !== null
   : isOneOf(TRACE_LABELS, k) ? traceIdOf(v) !== null
   : isOneOf(SPAN_LABELS, k) || isOneOf(['service_name', 'severity_number', 'observed_timestamp', 'flags', '__error_details__'], k)
 

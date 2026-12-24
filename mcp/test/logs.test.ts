@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { dataRegions } from '../src/untrusted'
-import { bucketsOf, countTimes, levelOf } from '../src/logs'
+import { bucketsOf, countTimes, levelOf, ownLabels } from '../src/logs'
 import type { FakeLine } from './fake/signals'
 import { type CallResult, type Harness, type Key, type TestTenant, NOW, NOW_MS, elapsed, harness, makeKey, mcp, newTenant, reset, rest } from './helpers'
 
@@ -132,9 +132,33 @@ describe('the digest', () => {
   })
 
   it('knows the levels clients write', () => {
-    expect([['CRITICAL', 'fatal'], ['Error', 'error'], ['WARN2', 'warn'], ['notice', 'info'], ['17', 'error'], ['24', 'fatal'], ['nonsense', 'other']].map(([v]) => levelOf({ level: v! }))).toEqual(['fatal', 'error', 'warn', 'info', 'error', 'fatal', 'other'])
-    expect(levelOf({ severity_number: '13' })).toBe('warn')
+    for (const [word, level] of [['CRITICAL', 'fatal'], ['Error', 'error'], ['WARN2', 'warn'], ['notice', 'info'], ['nonsense', 'other']] as const) expect(levelOf({ level: word })).toBe(level)
     expect(levelOf({ service_name: 'x' }, '{"time":1,"severity":"warning"}')).toBe('warn')
+  })
+
+  it('reads a number as a level where it says one, and shows it as it is where it does not', () => {
+    // OpenTelemetry's, four to a level.
+    expect(['1', '4', '5', '9', '13', '17', '21', '24'].map((v) => levelOf({ severity_number: v }))).toEqual(['trace', 'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'fatal'])
+    // pino's and bunyan's, as a label and in the text of a line.
+    for (const [n, level] of [['10', 'trace'], ['20', 'debug'], ['30', 'info'], ['40', 'warn'], ['50', 'error'], ['60', 'fatal']] as const) {
+      for (const label of ['level', 'severity', 'lvl']) expect(levelOf({ [label]: n })).toBe(level)
+      expect([levelOf({}, `{"level":${n},"time":1766500000000,"msg":"x"}`), levelOf({}, `level=${n} msg=x`)]).toEqual([level, level])
+    }
+    // 3 is an error to syslog and GELF and a trace to OpenTelemetry, 6 is info and debug.
+    for (const n of ['0', '1', '3', '6', '7', '17', '24', '35', '70', '500', '-10', '5.0']) {
+      expect([levelOf({ level: n }), levelOf({ severity: n }), levelOf({}, `{"level":${n}}`)], n).toEqual(['other', 'other', 'other'])
+      expect(ownLabels({ ts: 0n, line: '', labels: { severity: n, level: '50' } }, new Set())).toEqual([['severity', n]])
+    }
+    for (const n of ['0', '25', '3.5', '']) expect(levelOf({ severity_number: n }), n).toBe('other')
+  })
+
+  it('puts the errors of a client that writes numbers first', async () => {
+    const pino = (at: number, level: number, msg: string) => line(at, JSON.stringify({ level, time: at, msg }), {}, { app: 'api' })
+    has([...Array.from({ length: 40 }, (_, i) => pino(START + i * 1000, 20, `cache lookup ${i}`)), ...Array.from({ length: 40 }, (_, i) => pino(START + i * 1000 + 1, 30, `served ${i}`)), ...Array.from({ length: 6 }, (_, i) => pino(START + i * 1000 + 2, 50, `payment failed for order ${i}`))])
+    const r = await query({ expr: '{app="api"}' })
+    expect(Object.fromEntries(Object.entries(r.structured.counts.levels as Record<string, number[]>).map(([l, n]) => [l, n.reduce((a, b) => a + b, 0)]))).toEqual({ error: 6, info: 40, debug: 40 })
+    expect(items(r)[0]).toMatchObject({ lines: 6, levels: { error: 6 } })
+    expect(items(r)[0].pattern).toContain('payment failed')
   })
 })
 
