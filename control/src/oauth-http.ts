@@ -214,7 +214,7 @@ async function register(req: Request, cfg: OAuthConfig): Promise<Response> {
 // ---- the authorization request and the consent page ----
 
 const SCOPE_TEXT: Record<OAuthScope, string> = {
-  read: 'query and search your telemetry (metrics)',
+  read: 'query and search your telemetry: metrics, traces and logs',
   'dashboards:read': 'read dashboards and their history',
   'dashboards:write': 'propose dashboard changes and new dashboards, for a person to apply',
   'dashboards:apply': 'change dashboards directly, only if the tenant lets agents apply',
