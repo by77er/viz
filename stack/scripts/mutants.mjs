@@ -3,11 +3,14 @@
 //   node scripts/mutants.mjs [part] [substring of a mutant name]      (from stack/)
 //   MUTANT_FILES=compact/,janitor/ node scripts/mutants.mjs all          only mutants in those files
 //   node scripts/mutants.mjs --check [part] [substring]                 check mode: list every mutant
-//     whose pattern does not occur in its file (NOT APPLIED) or occurs more than once (only the
+//     whose pattern does not occur in its file (STALE) or occurs more than once (AMBIGUOUS: only the
 //     first is mutated); applies nothing, runs no test, writes nothing, so it may run in the
-//     checkout. Exits 1 if any pattern does not apply.
+//     checkout. Exits 1 if any pattern does not apply (deploy/ci/mutants-check.cjs).
 // Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
 // relative to the root of the tree the script sits in.
+//
+// The commands the chosen mutants name must first pass without one: any failure below counts as a
+// kill, so a copy whose tests cannot start would kill every mutant. When one fails, it exits with 2.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout (a mutant left in place was once captured for main). The script
@@ -25,7 +28,8 @@ if (!CHECK && existsSync(`${ROOT}.git`)) {
   process.exit(2)
 }
 // At most two test workers (AGENTS.md, shared machine).
-const W = '--maxWorkers=2'
+// And no module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const W = '--maxWorkers=2 --no-fsModuleCache'
 const T = {
   shardTrigger: ['shard', `npx vitest run ${W} test/trigger.test.ts`],
   shardSeries: ['shard', `npx vitest run ${W} test/series.test.ts`],
@@ -190,9 +194,9 @@ const mutants = [
   ['deletion', 'retention keeps one day too few', 'janitor/src/janitor.ts', T.janitor,
     "  const cutoff = now - days * DAY_MS", "  const cutoff = now - (days - 1) * DAY_MS"],
   ['deletion', 'retention is due at every midnight (idle tenants wake daily)', 'stack/src/maintain.ts', T.triggers,
-    "  if (days.length > 0 && expired.keepDays !== null) due.push(Date.parse(`${days[0]}T00:00:00Z`) + (expired.keepDays + 1) * DAY_MS)", "  if (days.length > 0) due.push((Math.floor(now / DAY_MS) + 1) * DAY_MS)"],
+    "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push(at)\n", "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push((Math.floor(now / DAY_MS) + 1) * DAY_MS)\n"],
   ['deletion', 'retention is due a day before the oldest day expires', 'stack/src/maintain.ts', T.triggers,
-    "(expired.keepDays + 1) * DAY_MS)", "expired.keepDays * DAY_MS)"],
+    "+ (keepDays + 1) * DAY_MS)", "+ keepDays * DAY_MS)"],
   ['deletion', 'an unreadable retention record means one day', 'janitor/src/janitor.ts', T.janitor,
     "  return parseRetention(raw)", "  const p = parseRetention(raw)\n  return p.status === 'ok' ? p : { status: 'ok', policy: { metric_samples_days: 1 }, source: 'default' }"],
 
@@ -224,11 +228,11 @@ const mutants = [
   ['limit', 'edge sends the whole limit to every shard (no share)', 'edge/src/route.ts', T.edge,
     "Math.ceil(limit / tenantSlots(map, tenant).length)", "limit"],
   ['limit', 'an unreadable limits record means no limit', 'edge/src/route.ts', T.edge,
-    "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n", "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n    else limit = Infinity\n"],
+    "  const out: IngestLimits = { activeSeries, rates }\n", "  if (unreadable) activeSeries = Infinity\n  const out: IngestLimits = { activeSeries, rates }\n"],
   ['limit', 'OTLP partial_success does not count the refused points', 'edge/src/index.ts', T.edge,
     "exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message)", "exportResponse(json, c.rejectedTotal, message)"],
   ['limit', 'edge sends no series ids', 'edge/src/route.ts', T.edge,
-    "seriesIds: b.seriesIds, seriesLimit })", "seriesLimit })"],
+    "seriesIds: b.seriesIds, seriesLimit,", "seriesLimit,"],
 
   // ── Part 6: the review of the completed write path (design/reviews/write-path-completion.md),
   //    the protocol model's F13/F14/F15 (spec/README.md), and contracts/COMPATIBILITY.md ──
@@ -273,11 +277,11 @@ const mutants = [
   ['review', 'R-7: the window of shards never moves on', 'flush/src/sweep.ts', T.cron,
     "  const start = (Math.floor(now / HOUR_MS) * max) % shards.length", "  const start = 0"],
   ['review', 'R-11(b): maintenance after every run, changed or not', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed)"],
   ['review', 'R-11(b): a redelivery after a failed request does not ask again', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.changed) await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.changed)"],
   ['review', 'R-11(b): a run that admitted something and then stopped does not ask', 'flush/src/consumer.ts', T.consumer,
-    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1))) await opts.onFlushed?.(result)"],
+    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1)))"],
   ['review', 'R-11(b): a flush never reports a change', 'flush/src/flush.ts', T.consumer,
     "  out.changed = out.segments.some(", "  out.changed = false && out.segments.some("],
   ['review', 'R-11(c): the marker write is not retried', 'stack/src/maintain.ts', T.cron,
@@ -366,29 +370,35 @@ const selected = (p, name, file) =>
   (!part || part === 'all' || p === part) && (!only || name.includes(only)) && (!files || files.some((f) => file.startsWith(f)))
 
 if (CHECK) {
-  let stale = 0
-  let checked = 0
-  for (const [p, name, file, , from, to] of mutants) {
-    if (!selected(p, name, file)) continue
-    checked++
-    const path = ROOT + file
-    const n = existsSync(path) ? readFileSync(path, 'utf8').split(from).length - 1 : -1
-    if (n <= 0 || from === to) {
-      stale++
-      const why = n < 0 ? `${file} does not exist` : n === 0 ? `pattern not found in ${file}` : 'the replacement equals the pattern'
-      console.log(`NOT APPLIED  [${p}] ${name} (${why})`)
-    } else if (n > 1) {
-      console.log(`AMBIGUOUS    [${p}] ${name} (${n} matches in ${file}; the first is mutated)`)
-    }
-  }
-  console.log(stale === 0 ? `${checked} mutant(s) checked: every pattern applies` : `${checked} mutant(s) checked: ${stale} pattern(s) do not apply`)
-  process.exit(stale === 0 ? 0 : 1)
+  const { default: checkMutants } = await import('../../deploy/ci/mutants-check.cjs')
+  const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
+  checkMutants(ROOT, chosen.map(([p, name, file, , from, to]) => ({ name: `[${p}] ${name}`, edits: [[file, from, to]] })), { first: true })
 }
 
+/** The output of a command that failed, or null. */
+const failure = ([cwd, cmd]) => {
+  try {
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+for (const [key, command] of new Map(chosen.map((m) => [m[3].join(': '), m[3]]))) {
+  const out = failure(command)
+  if (out === null) continue
+  console.error(`the unmutated tests fail (${key}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
 const tally = {}
-for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
-  if (!selected(p, name, file)) continue
+for (const [p, name, file, command, from, to] of chosen) {
   const path = ROOT + file
   const original = readFileSync(path, 'utf8')
   tally[p] ??= { killed: 0, survived: 0 }
@@ -398,20 +408,19 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
     tally[p].survived++
     continue
   }
-  writeFileSync(path, original.replace(from, to))
-  let failed = false
-  let detail = ''
+  writeFileSync(path, original.replace(from, () => to))
+  let out
   try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    failed = true
-    const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
-      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
-      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    out = failure(command)
   } finally {
     writeFileSync(path, original)
   }
+  const failed = out !== null
+  const detail = failed
+    ? [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
+      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
+      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
+    : ''
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  [${p}] ${name}${detail ? `  ← ${detail}` : ''}`)
