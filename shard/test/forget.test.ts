@@ -78,12 +78,24 @@ describe('forgetting the rows kept for retries', () => {
     expect(await append(s, 'a', 'f1')).toMatchObject({ status: 'ok', duplicate: false, seq: 5 })
   })
 
-  it('leaves a row that is due until its group is, so that requests one after another share an alarm', async () => {
+  it('sets no alarm for a row that is due until its group is, so that requests one after another share an alarm', async () => {
     const s = shard()
-    await store(s, 'a', [TTL + 5_000, TTL + 4_000])
+    // Not due yet when the alarm runs; the second follows the first by a second.
+    await store(s, 'a', [TTL - 5_000, TTL - 6_000])
     const { next } = await alarm(s)
     expect(await seqs(s, 'a')).toEqual([1, 2])
-    expect(next! - Date.now()).toBeGreaterThan(MINUTE - 10_000)
+    // The first is due in five seconds, its group a minute later.
+    expect(next! - Date.now()).toBeGreaterThan(MINUTE)
+  })
+
+  it('drops what is due of every tenant when the alarm runs, so that tenants share an alarm too', async () => {
+    const s = shard()
+    await store(s, 'a', [TTL + 2 * MINUTE])
+    // Due for a few seconds: by itself it would have an alarm of its own in a minute.
+    await store(s, 'b', [TTL + 5_000, TTL + 4_000, TTL - 20_000])
+    await alarm(s)
+    expect(await seqs(s, 'a')).toEqual([])
+    expect(await seqs(s, 'b')).toEqual([3])
   })
 
   it('drops no row early when the clock was stepped back between two of them', async () => {
@@ -98,7 +110,7 @@ describe('forgetting the rows kept for retries', () => {
   it('drops only the rows of the tenant they are due for, and of no batch whose payload is still there', async () => {
     const s = shard()
     await store(s, 'a', [TTL + 2 * MINUTE])
-    await store(s, 'b', [TTL + 5_000, TTL + 4_000])
+    await store(s, 'b', [TTL - 5_000, TTL - 6_000])
     // Not discarded yet: it came long ago and waits for its files.
     await append(s, 'a', 'waiting')
     await runInDurableObject(s, (_i, state) => {
@@ -107,6 +119,66 @@ describe('forgetting the rows kept for retries', () => {
     await alarm(s)
     expect(await seqs(s, 'a')).toEqual([2])
     expect(await seqs(s, 'b')).toEqual([1, 2])
+  })
+
+  it('keeps a batch whose files came only now, however long ago it arrived, until its payload is given up', async () => {
+    const s = shard()
+    await store(s, 'a', [TTL + 2 * MINUTE])
+    await append(s, 'a', 'late')
+    await append(s, 'a', 'fresh')
+    const seg = (await s.seal('a'))!
+    expect(await s.recorded('a', seg.incarnation, seg.seqHi)).toMatchObject({ status: 'ok' })
+    await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE batch SET at = at - ? WHERE tenant = 'a' AND fingerprint = 'late'`, TTL + 2 * MINUTE)
+    })
+    // A query that began before the files were recorded may still read both here.
+    await alarm(s)
+    const rows = await runInDurableObject(s, (_i, state) => state.storage.sql.exec(`SELECT seq, payload IS NOT NULL AS there FROM batch WHERE tenant = 'a' ORDER BY seq`).toArray())
+    expect(rows).toEqual([{ seq: 2, there: 1 }, { seq: 3, there: 1 }])
+    expect(await s.describe('a')).toMatchObject({ bufferedBytes: 32 })
+  })
+
+  it('a later discard does not put off the rows of an earlier one', async () => {
+    const s = shard()
+    await s.configure({ retainRecordedMs: 0 })
+    await store(s, 'a', [TTL - 4_000])
+    const oldest = await runInDurableObject(s, (_i, state) => state.storage.sql.exec(`SELECT at FROM batch WHERE tenant = 'a'`).one().at as number)
+    await append(s, 'a', 'new')
+    const seg = (await s.seal('a'))!
+    expect(await s.recorded('a', seg.incarnation, seg.seqHi)).toMatchObject({ status: 'ok' })
+    const { next } = await alarm(s)
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: 2 })
+    expect(next).toBe(oldest + TTL + MINUTE)
+  })
+
+  it('a discard that fails half-way leaves everything as it was, and the next one does it all', async () => {
+    const s = shard()
+    await s.configure({ retainRecordedMs: 0 })
+    await append(s, 'a', 'one')
+    const seg = (await s.seal('a'))!
+    expect(await s.recorded('a', seg.incarnation, seg.seqHi)).toMatchObject({ status: 'ok' })
+    const failed = await runInDurableObject(s, async (instance: Shard, state) => {
+      const sql = state.storage.sql
+      const exec = sql.exec
+      sql.exec = function (this: unknown, q: string, ...args: unknown[]) {
+        if (q.startsWith('UPDATE batch SET payload = NULL')) throw new Error('database or disk is full')
+        return exec.call(sql, q, ...(args as never[]))
+      } as typeof sql.exec
+      try {
+        await instance.alarm()
+        return 'nothing'
+      } catch (e) {
+        return (e as Error).message
+      } finally {
+        sql.exec = exec
+      }
+    })
+    expect(failed).toBe('database or disk is full')
+    const mark = await runInDurableObject(s, (_i, state) => state.storage.sql.exec(`SELECT discarded_through AS d FROM stream WHERE tenant = 'a'`).one().d)
+    expect(mark).toBe(0)
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: 0, bufferedBytes: 16 })
+    await alarm(s)
+    expect(await s.describe('a')).toMatchObject({ discardedThrough: 1, bufferedBytes: 0, totalBytes: 0 })
   })
 
   it('a discard reads the batches it gives up, not the rows kept from earlier ones', async () => {

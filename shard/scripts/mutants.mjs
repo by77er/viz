@@ -57,7 +57,7 @@ const REPLAY = '      for (let i = rows.length - 1; i >= 0; i--) this.charge(b, 
 const RATE_RETRY = "    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(used - window) + 1) }"
 const COMMIT_CHARGE = "      if (r.status !== 'ok' || r.duplicate || p.req.bytesPerSecond === undefined) return\n      const b = this.rates.get(p.req.tenant)\n      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)"
 const APPEND_RATE = "      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n      if (rate) return rate\n      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if ('refusal' in plan) return plan.refusal\n      through = plan.through"
-const FORGET_DUE = '      if (oldest !== undefined && this.forgetAt(oldest) <= now) this.forget(tenant, s, now)'
+const FORGET_DUE = '      if (oldest !== undefined && oldest + this.cfg.fingerprintTtlMs <= now) this.forget(tenant, s, now)'
 const FORGET_DROP = '    sql.exec(`DELETE FROM batch WHERE tenant = ? AND seq < ?`, tenant, kept ? (kept.seq as number) : s.discardedThrough + 1)'
 // [name, file, from, to, tests]
 const mutants = [
@@ -212,13 +212,16 @@ const mutants = [
   ['D85 S7: the level not rebuilt from the rows', F, REPLAY + '\n', '', T.rate],
   ['D85 S8: the alarm drops payload-gone rows at once', F, FORGET_DUE, '      if (oldest !== undefined) this.forget(tenant, s, Infinity)', T.rate],
   // ── forgetting the rows kept for retries ──
-  ['forget: a row goes as soon as it is due (an alarm a request)', F, FORGET_DUE, FORGET_DUE.replace('this.forgetAt(oldest)', 'oldest + this.cfg.fingerprintTtlMs'), T.forget],
+  ['forget: every tenant has an alarm of its own', F, FORGET_DUE, FORGET_DUE.replace('oldest + this.cfg.fingerprintTtlMs', 'this.forgetAt(oldest)'), T.forget],
   ['forget: the alarm is set for the oldest row, not for its group', F, 'due = Math.min(due, this.forgetAt(at))', 'due = Math.min(due, at + this.cfg.fingerprintTtlMs)', T.forget],
   ['forget: the look for the first row to keep reads them all', F, 'AND at + ? > ? ORDER BY seq LIMIT 1`', 'AND at + ? > ? ORDER BY at LIMIT 1`', T.forget],
   ['forget: drops past the discard mark', F, FORGET_DROP, FORGET_DROP.replace('s.discardedThrough + 1', 'Number.MAX_SAFE_INTEGER'), T.forget],
   ['forget: the first row to keep goes too', F, FORGET_DROP, FORGET_DROP.replace('seq < ?', 'seq <= ?'), T.forget],
   ['forget: the next deadline is not moved', F, '    if (kept) this.fingerprintsFrom.set(tenant, kept.at as number)\n    else this.fingerprintsFrom.delete(tenant)', '    if (!kept) this.fingerprintsFrom.delete(tenant)', T.forget],
   ['forget: a discard reads the rows kept from earlier ones', F, '    const lo = s.discardedThrough', '    const lo = 0', T.forget],
+  ['forget: rows go whose payload is still there', F, 'tenant, s.discardedThrough, this.cfg.fingerprintTtlMs, now)', 'tenant, s.recordedThrough, this.cfg.fingerprintTtlMs, now)', T.forget],
+  ['forget: a later discard puts off the rows of an earlier one', F, 'this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))', 'this.fingerprintsFrom.set(tenant, freed.at as number)', T.forget],
+  ['forget: a discard moves its mark even when the payloads stay', F, '    this.ctx.storage.transactionSync(() => {\n      sql.exec(`UPDATE stream SET discarded_through', '    ;((f: () => void) => f())(() => {\n      sql.exec(`UPDATE stream SET discarded_through', T.forget],
   ['D85 S12: a rate of 0 accepted', F, '&& Number.isSafeInteger(n) && n >= 1', '&& Number.isSafeInteger(n) && n >= 0', T.rate],
   ['D85 S13: a rate refusal not retryable (invalid)', F, RATE_RETRY, "    return { status: 'invalid', reason: 'over the rate' } as never", T.rate],
   ['D85 C7: configure does not check that a grant lives less than the window', F, '    if (pair !== null) throw new Error(`shard: configure: ${pair}; nothing was changed`)', '    void pair', T.rate],
