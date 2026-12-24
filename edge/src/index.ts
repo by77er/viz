@@ -95,8 +95,17 @@ const retryAfter = (ms: number): string => String(Math.max(1, Math.ceil(ms / 100
 
 /** What the sender is told when new series were refused: which limit, how full, how much was dropped. */
 export const limitMessage = (l: Limited): string =>
-  `active series limit reached: the limit is ${l.limit} active series per tenant (${l.share} on each of its shards, ${l.current} active on the fullest); ` +
-  `${l.series} new series with ${l.rows} samples refused; samples of series that are already active were accepted`
+  `${limitReached(l)}; ${l.series} new series with ${l.rows} samples refused; samples of series that are already active were accepted`
+
+/** The same for OTLP, whose unit is the data point: a histogram is one point of many series, stored whole or not at all. */
+export const limitMessageOtlp = (l: Limited): string =>
+  `${limitReached(l)}; ${l.points} data points refused for ${l.series} new series they need; points whose series are all active were accepted`
+
+const limitReached = (l: Limited): string =>
+  `active series limit reached: the limit is ${l.limit} active series per tenant (${l.share} on each of its shards, ${l.current} active on the fullest)`
+
+/** The longest list of refusal reasons an OTLP answer carries, in characters: each reason also says what to change. */
+const OTLP_SUMMARY_MAX = 2048
 
 /**
  * The most a rate refusal's `Retry-After` says, in seconds (D85, second re-check m-11): the shard's
@@ -204,8 +213,8 @@ async function otlpMetrics(req: Request, env: Env, limits: Limits): Promise<Resp
     // 200 means: every point not listed as rejected is durably appended.
     // Series refused for the active-series limit are a partial success too: a retry would not fix them.
     const l = outcome.limited
-    const message = [c.rejectionSummary(), l ? limitMessage(l) : ''].filter((x) => x !== '').join('; ')
-    return new Response(exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message), { status: 200, headers: { 'Content-Type': type } })
+    const message = [c.rejectionSummary(OTLP_SUMMARY_MAX), l ? limitMessageOtlp(l) : ''].filter((x) => x !== '').join('; ')
+    return new Response(exportResponse(json, c.rejectedTotal + (l?.points ?? 0), message), { status: 200, headers: { 'Content-Type': type } })
   } catch (e) {
     if (e instanceof HttpError) return fail(e.status, e.message, e.headers)
     throw e
