@@ -311,12 +311,28 @@ const refusal = (name: LimitName | null): Refusal | null => (name === null ? nul
 /** A credential the list of dead credentials holds: answered as its object answered, by the caller (src/deadlist.ts). */
 export const LISTED = 'listed' as const
 
+/** What a request that counts against its network is for. Each use has a count of its own, so that one cannot spend another's. */
+export type SourceUse = 'register' | 'authorize' | 'refused'
+
+/**
+ * Who sent a request, as the browser says: `Sec-Fetch-Site` is set by the browser and no page can change it (Fetch Metadata). `own`: a page of
+ * this origin. `other`: a page of another site, a subdomain's too. `none`: nobody's page, or a program that is no
+ * browser and says nothing, or a browser too old to say.
+ */
+export function sentBy(req: Request): 'own' | 'other' | 'none' {
+  const site = req.headers.get('Sec-Fetch-Site')
+  return site === 'same-origin' ? 'own' : site === 'cross-site' || site === 'same-site' ? 'other' : 'none'
+}
+
 /**
  * The client's network: first thing at `/oauth/register` and `/oauth/authorize`; at `/oauth/token`
  * and `/oauth/revoke`, only for a request the Worker refuses by itself without a genuine credential
- * (review M-1; round 2, m-2).
+ * (review M-1; round 2, m-2). Counted per use and per sender. People who share an address share these counts.
  */
-export const limitSource = async (env: RateLimitEnv, req: Request): Promise<Refusal | null> => refusal((await firstRefusal(env, sourceKeys(req.headers.get('CF-Connecting-IP')))) as LimitName | null)
+export const limitSource = async (env: RateLimitEnv, req: Request, use: SourceUse): Promise<Refusal | null> => {
+  const keys = sourceKeys(req.headers.get('CF-Connecting-IP')).map(([name, key]): [LimitName, string] => [name, `${use}.${sentBy(req)}|${key}`])
+  return refusal((await firstRefusal(env, keys)) as LimitName | null)
+}
 
 /**
  * A Client ID Metadata Document fetch (src/cimd.ts, D99), on a cache miss, per document URL: first per
