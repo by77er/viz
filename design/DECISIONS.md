@@ -6872,9 +6872,10 @@ ordinary way showed no latency at all.
   Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
   Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
   viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
-  split every histogram in two. One difference from Prometheus (measured here): there the scope's label
-  replaces a point's of the same name. Whoever put `otel.scope.name` on a point did it to tell points apart,
-  and with the scope's in its place they would be one series.
+  split every histogram in two. Two differences from Prometheus (measured here): there the scope's label
+  replaces a point's of the same name, and a scope without a name gets no labels at all. Whoever put
+  `otel.scope.name` on a point did it to tell points apart, and two scopes that differ in what else they
+  have are two; either way they would be one series there.
 - *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
   each of their series would become another one: a chart over the change shows both, `rate` has a gap,
   the active series double for an hour. A refusal costs only points that until now were written over
