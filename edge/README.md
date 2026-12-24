@@ -55,7 +55,7 @@ gateway, but the flag goes on only as "Needed changes" 2 says).
 KV layout:
 
 - `key:<keyId>` → `{ "tenant": "...", "secretSha256": "<hex>", "scopes": ["write"], "disabled": false, "expiresAt": 1830297600000 }`;
-  `expiresAt` (Unix ms) only for a secret that ends (D114; the control plane does not write it yet)
+  `expiresAt` (Unix ms) only for a secret that ends (D114)
 - `pool:<tenant>` → a `PoolMap` (`{ pool, slots, spread, epoch }`)
 
 ## What is implemented

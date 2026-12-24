@@ -73,7 +73,7 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 | `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique; every character of it can be seen: control, format and blank characters are a 422 that names the first, joiners inside emoji and scripts included; variation selectors are let through; a name an earlier release stored stays as it is and usable), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
-| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
+| `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long, and not a moment longer ("KV" below). An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
 | `DELETE /keys/{key}` | Needs `confirmName` equal to the key's name, in the body or the query |
 
 A tenant keeps an enabled admin key with no expiry (a *standing* admin key; D84, rewritten after
@@ -224,12 +224,16 @@ The D88 and D89 mutants were **not rerun** on this head; all 22 of their replace
 still apply to it (D85 changed `ops-settings.ts` and `tenant.ts` outside the mutated lines).
 
 **KV.** Every change is written through in edge's record format, exactly:
-`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled }`. Expiry and a rotation overlap
-are KV expirations on the record, so edge needs no new field. A rotation issues a new
+`key:<keyId>` → `{ tenant, secretSha256, scopes, disabled, expiresAt? }`. A rotation issues a new
 `keyId`, because edge's record holds one hash per `keyId`.
 
-Since D114 whoever reads the record also refuses a secret from the `expiresAt` (Unix ms) in it, when it has one. This component does not write that field yet:
-readers come before the writer (`design/UPGRADES.md`).
+A secret that ends says so in its record (D114): `expiresAt`, Unix milliseconds, is when the key
+expires or when the overlap after a rotation is over, whichever is first. Every service refuses the
+secret from that moment, also from a copy it has cached. The record's KV expiration only clears it
+away afterwards. KV takes no expiration nearer than 60 s, so a record that ends sooner than 90 s from
+the write is given one 90 s away (`kvExpiration`), and the shortest overlap the API takes, 60 s, is
+60 s long. A record written by an earlier release has no `expiresAt`: its secret ends when KV
+removes the record and the copies of it have gone, until the next change to the key writes it again.
 
 **Revocation generation.** `revocation:<tenant>` → `{ generation, revokedBefore }` is
 bumped whenever a credential stops being valid (disable, delete, rotation without overlap).

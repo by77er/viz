@@ -65,7 +65,7 @@ export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirati
  * Why KV can never take this write, checked before it is sent; null when it can (D88, after review
  * d83-keys-r4, N4-1). Only a write that breaks a known limit is set aside: what KV throws is never
  * read as permanent, since a transient failure may arrive as any error class, so every throw is retried.
- * An expiration under 60 s away is not a refusal: the drain removes such a record instead.
+ * An expiration too near for KV is not a refusal: the record is written with the nearest one KV takes (`kvExpiration`).
  */
 export function kvLimitBroken(row: { kv_key: string; value: string | null; expiration: number | null }): string | null {
   const bytes = (x: string) => new TextEncoder().encode(x).length
@@ -73,6 +73,24 @@ export function kvLimitBroken(row: { kv_key: string; value: string | null; expir
   if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`
   if (row.value !== null && row.expiration !== null && row.expiration > KV_LIMITS.expirationS) return `expiration ${row.expiration}, past KV's ${KV_LIMITS.expirationS}`
   return null
+}
+
+/** The nearest expiration a record is given. KV refuses one less than 60 s away; the rest is time for the write to get there. */
+const KV_NEAREST_EXPIRATION_S = 90
+
+/**
+ * The expiration to write a record with, or null when the record is over and is to be removed.
+ *
+ * Its expiration only clears a record away: when a secret ends is in the record (`expiresAt`), and
+ * readers go by that. So a record that ends sooner than KV can expire it stays a little longer, and
+ * the shortest overlap a rotation may ask for is an overlap. A record without the field (queued by a
+ * release before D114) has nothing else to end it, so it goes early rather than late.
+ */
+export function kvExpiration(row: { value: string; expiration: number }, now: number): number | null {
+  const left = row.expiration - now / 1000
+  if (left <= 0) return null
+  if ((JSON.parse(row.value) as { expiresAt?: number }).expiresAt === undefined) return left < 61 ? null : row.expiration
+  return Math.max(row.expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)
 }
 
 /** Thrown inside the transaction to undo it and still return what would have happened. */
@@ -315,10 +333,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
         continue
       }
       try {
-        // KV refuses an expiration less than 60 s away; a record that close to its end is removed instead.
-        const expired = row.expiration !== null && row.expiration - Date.now() / 1000 < 61
-        if (row.value === null || expired) await this.kv.delete(row.kv_key)
-        else await this.kv.put(row.kv_key, row.value, row.expiration !== null ? { expiration: row.expiration } : undefined)
+        const expiration = row.value === null || row.expiration === null ? undefined : kvExpiration({ value: row.value, expiration: row.expiration }, Date.now())
+        if (row.value === null || expiration === null) await this.kv.delete(row.kv_key)
+        else await this.kv.put(row.kv_key, row.value, expiration === undefined ? undefined : { expiration })
       } catch {
         return false // whatever KV threw, the row stays at the head and the alarm retries it
       }

@@ -12,12 +12,13 @@ import { decodeCursor, encodeCursor, fields, int, iso, nameStr, pageLimit, rando
  * API keys. The Tenant object is the authority; KV is what edge reads.
  *
  * KV record, exactly edge's (edge/src/auth.ts `KeyRecord`):
- *   key:<keyId> → { tenant, secretSha256, scopes, disabled }
+ *   key:<keyId> → { tenant, secretSha256, scopes, disabled, expiresAt? }
  * Only the SHA-256 of the secret is stored, here and in KV. The full key leaves this
  * object once, in the response to create or rotate.
  *
- * Expiry and the overlap after a rotation are KV expirations on the record, so they need
- * no alarm here and edge needs no new field.
+ * A secret that ends (its key expires, or the overlap after a rotation is over) carries the moment
+ * in `expiresAt`, and readers refuse it from then on. The record's KV expiration only clears it
+ * away afterwards, so neither needs an alarm here.
  *
  *   revocation:<tenant> → { generation, revokedBefore }
  * is bumped whenever a credential stops being valid (disable, delete, rotate without
@@ -39,6 +40,7 @@ interface KeyRow {
   last_used_at: number | null
 }
 
+const MIN_OVERLAP_S = 60
 const MAX_OVERLAP_S = 7 * 86_400
 const MIN_EXPIRY_MS = 5 * 60_000
 /** The latest KV `expiration` the binding takes (seconds; 2^31 - 1): measured in local workerd, not documented by Cloudflare (review d83-keys-r5, N5-3). */
@@ -118,7 +120,7 @@ function publishKey(t: Tenant, id: string, now: number): void {
       t.publish(`key:${s.key_id}`, null, now)
       continue
     }
-    const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }
+    const record = { tenant: t.tenant, secretSha256: s.secret_sha256, scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1, ...(end === null ? {} : { expiresAt: end }) }
     // A key made before D88 may expire later than KV can say; its record then ends at KV's limit,
     // earlier than the key (fail closed), rather than not being published at all.
     t.publish(`key:${s.key_id}`, record, now, end === null ? null : Math.min(Math.ceil(end / 1000), KV_MAX_EXPIRATION_S))
@@ -325,8 +327,8 @@ const setDisabled =
 const rotate: Op = (t, c) => {
   const b = fields(c.input.body, ['overlapSeconds', 'dryRun'], 'request body')
   const overlap = b.overlapSeconds === undefined ? 0 : int(b.overlapSeconds, 'overlapSeconds', 0, MAX_OVERLAP_S)
-  if (overlap > 0 && overlap < 60) {
-    throw invalid('"overlapSeconds" must be 0 or at least 60.', 'The overlap is a KV expiration, which cannot be shorter than 60 seconds. Use 0 to end the old secret now.', { field: 'overlapSeconds' })
+  if (overlap > 0 && overlap < MIN_OVERLAP_S) {
+    throw invalid(`"overlapSeconds" must be 0 or at least ${MIN_OVERLAP_S}.`, `Send at least ${MIN_OVERLAP_S}: every service needs about that long to hear of the new secret. Send 0 to end the old one now.`, { field: 'overlapSeconds' })
   }
   const row = load(t, c.input.params.key!)
   guardGrantKey(row, 'rotated')

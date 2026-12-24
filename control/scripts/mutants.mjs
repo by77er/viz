@@ -68,7 +68,7 @@ const mutants = [
     ['src/ops-dashboards.ts', "  t.audit(c.actor, c.now, 'dashboard.owner', 'dashboard', dash.id, { owner: dash.owner }, { owner })\n", ''],
   ]],
   ['disabled key still accepted by the Tenant object', [['src/tenant.ts', 'WHERE s.tenant = ? AND s.key_id = ? AND k.disabled = 0', 'WHERE s.tenant = ? AND s.key_id = ?']]],
-  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }']]],
+  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'disabled: row.disabled === 1, ...(end', 'disabled: false, ...(end']]],
   ['old secret kept in KV after a rotation without overlap', [['src/ops-keys.ts', "t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation", "[] as { key_id: string }[]) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation"]]],
   ['revocation generation not bumped on disable', [['src/ops-keys.ts', '    if (disabled) bumpRevocation(t, c.now)\n', '']]],
   ['key deleted without its name as confirmation', [['src/ops-keys.ts', 'if (confirm !== row.name) {', 'if (false) {']]],
@@ -315,6 +315,12 @@ const mutants = [
   ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
   ['D114 names: only control characters are refused', [['src/util.ts', String.raw`/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u`, String.raw`/[\p{Cc}]/u`]]],
   ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
+  // ---- D114: when a secret ends ----
+  ['D114 end: the record does not say when its secret ends', [['src/ops-keys.ts', '...(end === null ? {} : { expiresAt: end }) }', '}']]],
+  ['D114 end: a record with less than a minute to go is removed at once', [['src/tenant.ts', '  if (left <= 0) return null\n', '  if (left < 61) return null\n']]],
+  ['D114 end: a record with less than a minute to go is written with an expiration KV refuses', [['src/tenant.ts', 'return Math.max(row.expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)', 'return row.expiration']]],
+  ['D114 end: a record that does not say its end outlives it', [['src/tenant.ts', "  if ((JSON.parse(row.value) as { expiresAt?: number }).expiresAt === undefined) return left < 61 ? null : row.expiration\n", '']]],
+  ['D114 end: the later of the overlap and the expiry', [['src/ops-keys.ts', 'const end = ends.length ? Math.min(...ends) : null', 'const end = ends.length ? Math.max(...ends) : null']]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 
