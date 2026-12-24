@@ -42,6 +42,7 @@ import {
 import type { ParseContext } from './anomaly'
 import { classify, PromqlTextError } from './classify'
 import type { Series } from './statemachine'
+import { labelsBytes, longestOf, MAX_SLO_LABELS_BYTES } from './sizes'
 import { byteLength, fingerprint, formatDuration, parseDuration, type Labels } from './util'
 
 // ───────────────────────────── constants ─────────────────────────────
@@ -673,6 +674,11 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   if (buckets.size > spec.maxSeries) {
     return refuse('series_cap_exceeded', `series_cap_exceeded: the SLI returned ${buckets.size} series; this rule evaluates at most ${spec.maxSeries} (max_series). Nothing was evaluated and no state or alert changed. Aggregate the SLI or raise max_series.`)
   }
+  const labels = [...buckets.values()].map((b) => b.labels)
+  const bytes = labelsBytes(labels)
+  if (bytes > MAX_SLO_LABELS_BYTES) {
+    return refuse('series_cap_exceeded', `series_cap_exceeded: the labels of the SLI's ${buckets.size} series take ${bytes} bytes; a rule keeps at most ${MAX_SLO_LABELS_BYTES}. Nothing was evaluated and no state or alert changed. Aggregate the SLI by fewer labels: the longest here is ${longestOf(labels, 'label')}.`)
+  }
   const present: Series[] = [...buckets.values()].map((b) => ({ metric: b.labels, value: b.bad, text: String(b.bad) }))
   const g = sloGeometry(spec, intervalMs)
 
@@ -690,6 +696,16 @@ export function evalSlo(rule: SloRuleV2, rt: SloRt, series: Series[], ts: number
   let pruned = 0
   for (const [key, s] of rt.series) {
     if (!buckets.has(key) && s.seenAt !== null && ts - s.seenAt > g.fineSize * intervalMs) {
+      rt.series.delete(key)
+      pruned++
+    }
+  }
+  // One row holds the labels of all of them: those that have been away the longest make room.
+  let held = labelsBytes([...rt.series.values()].map((s) => s.labels))
+  if (held > MAX_SLO_LABELS_BYTES) {
+    for (const [key, s] of [...rt.series].filter(([key]) => !buckets.has(key)).sort(([, a], [, b]) => (a.seenAt ?? 0) - (b.seenAt ?? 0))) {
+      if (held <= MAX_SLO_LABELS_BYTES) break
+      held -= labelsBytes([s.labels])
       rt.series.delete(key)
       pruned++
     }

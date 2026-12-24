@@ -48,9 +48,10 @@ import {
   type Marks,
   type Route,
 } from './amconfig'
-import { jsonPayload, slackPayload, webhookPayload, type PayloadAlert } from './payload'
+import { jsonPayload, SLACK_LINES, slackPayload, webhookPayload, type PayloadAlert } from './payload'
 import { NOTIFIER_SCHEMA } from './schema'
 import { signatureHeader } from './signature'
+import { boundAlert, historyBody, shortened } from './sizes'
 import { backoffMs, hash64, LABEL_NAME_RE, resolveObjectName, stageExpired, type Labels } from './util'
 
 /**
@@ -559,17 +560,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   /**
    * Inside a transaction: add entries to a monitor's notification log. One row per monitor,
-   * at most `logLimit` entries; what falls off the front is counted in `dropped`.
+   * at most `logLimit` entries and no more than fits; what falls off the front is counted in `dropped`.
    */
   private appendLog(monitor: string, entries: TimelineEntry[]): void {
     if (entries.length === 0) return
     const log = this.readLog(monitor)
     log.entries.push(...entries)
-    const over = log.entries.length - DEFAULT_NOTIFIER_LIMITS.logLimit
-    if (over > 0) {
-      log.entries.splice(0, over)
-      log.dropped += over
-    }
     this.writeLog(monitor, log)
   }
 
@@ -579,7 +575,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   private writeLog(monitor: string, log: Timeline): void {
-    this.exec(`INSERT INTO notify_log (tenant, monitor, body) VALUES (?, ?, ?) ON CONFLICT (tenant, monitor) DO UPDATE SET body = excluded.body`, this.tenant, monitor, JSON.stringify(log))
+    this.exec(`INSERT INTO notify_log (tenant, monitor, body) VALUES (?, ?, ?) ON CONFLICT (tenant, monitor) DO UPDATE SET body = excluded.body`, this.tenant, monitor, historyBody(log, DEFAULT_NOTIFIER_LIMITS.logLimit))
   }
 
   /** Fingerprints by the monitor that generated them (alerts of plain rules have none). */
@@ -937,23 +933,27 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           const cap = integration.maxAlerts > 0 ? Math.min(integration.maxAlerts, DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts) : DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts
           const idem = this.idemKey(g.key, g.body, integration.key, entry)
           // Built once, here, and stored: every attempt sends these bytes.
+          const cut: string[] = []
           const body =
-            integration.kind === 'slack' ? slackPayload(group, alerts, integration.channel, tick)
+            integration.kind === 'slack' ? slackPayload(group, alerts, integration.channel, tick, cut)
             : integration.format === 'json' ? jsonPayload(group, alerts, idem, cap)
             : webhookPayload(group, alerts, cap)
           const unreachable = unsendable(integration)
           const address = this.failing.get(integration.url)
           // History, per monitor: who was told what, by which channel, under which key.
           const subjects = this.bySubject(listed)
+          const truncatedAlerts = 'truncatedAlerts' in body ? body.truncatedAlerts : Math.max(0, listed.length - SLACK_LINES)
           for (const [monitor, fps] of subjects) {
             const list = history.get(monitor) ?? []
             history.set(monitor, list)
+            const tooLong = shortened(fps.map((fp) => this.alerts.get(fp) as StoredAlert), cut)
             list.push({
               // The clock time of the decision, not the tick it was decided for: a repeat
               // released by an un-acknowledgement must read as coming after it.
               at: now, source: 'notifier', kind: 'notified', receiver: g.route.receiver, integration: integration.key, channel: integration.channel,
               status: about.lists.firing.length > 0 ? 'firing' : 'resolved', repeat: about.repeat === true, fingerprints: fps, idempotencyKey: idem, deliveredAt: null,
               failed: unreachable ?? (address && address.n >= cfg.delivery.maxAttempts ? address.why : null),
+              ...(truncatedAlerts > 0 ? { truncatedAlerts } : {}), ...(tooLong.length > 0 ? { shortened: tooLong } : {}),
             })
           }
           this.exec(`INSERT INTO outbox (tenant, id, gkey, receiver, integration, url, idem_key, body, status, attempts, created_at, next_attempt_at, last_error, subjects, about)
@@ -1449,12 +1449,13 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         if (u.at === cur.at && (cur.status === 'resolved' || (u.status === 'firing' && u.expiresAt === cur.expiresAt))) continue
       }
       if (u.status === 'firing') {
+        const { labels, annotations } = boundAlert(u.labels, u.annotations)
         if (cur && cur.status === 'firing') {
-          staged.set(u.fingerprint, { ...cur, annotations: u.annotations, value: u.value, at: u.at, expiresAt: u.expiresAt })
+          staged.set(u.fingerprint, { ...cur, annotations, value: u.value, at: u.at, expiresAt: u.expiresAt })
         } else {
           if (!cur) added++
           staged.set(u.fingerprint, {
-            fingerprint: u.fingerprint, labels: u.labels, annotations: u.annotations, status: 'firing', startsAt: u.startsAt, endsAt: null,
+            fingerprint: u.fingerprint, labels, annotations, status: 'firing', startsAt: u.startsAt, endsAt: null,
             value: u.value, at: u.at, receivedAt: now, resolvedReceivedAt: null, expiresAt: u.expiresAt, source, generator: u.generator,
           })
         }
