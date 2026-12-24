@@ -93,14 +93,50 @@ rounded up), a batch whose new series would take the stream past the limit is re
 
 Nothing of the batch is stored. `refused` holds the ids that are new to the window and do
 not fit; ids already active are never in it. `edge` rebuilds its batches without those
-series and appends again, so samples of existing series are accepted at the limit. The
-sender is told: Remote Write gets 429 naming the limit and how many samples were written;
-OTLP gets `partial_success` with the refused points counted and the same message.
+series and appends again, so samples of existing series are accepted at the limit; a point of
+several series is left out whole when any of its series is refused (next section). The sender
+is told: Remote Write gets 400 naming the limit and how many samples were written (D21); OTLP
+gets `partial_success` with the refused points counted and the same message.
+
+Such a refusal is about one batch. `edge` therefore still sends the shard the other batches of the
+request before it leaves anything out (after a refusal under a grant they are appended without
+one), and leaving rows out of a batch moves none from another batch into it: a batch that loses no
+row keeps its bytes and is not sent again. So a request of many batches is answered in a few
+rounds, and always answered: if it takes more than twice as many as a shard has batches, other
+senders are taking the room meanwhile, and the request is refused for a retry. (Added 2026-12-24,
+D108: until then `edge` learned of one batch a round, in at most three rounds, and a request with
+new series in more batches than that was refused with a retryable status on every retry.)
 
 The count is exact up to 4,096 ids per bucket and an estimate above (HyperLogLog, standard
 error 1.6%); membership above that threshold is a Bloom filter, so about 1% of new series
 can pass as existing while a stream is at its limit. A batch sent without `seriesIds` is
 not metered. `Shard.seriesCount(tenant)` reports the current count.
+
+## Points of several series (added 2026-12-24, D108)
+
+One OTLP histogram or summary data point is several rows, one per series, as Prometheus stores
+them:
+
+| Point | Series |
+|---|---|
+| Histogram | `<name>_bucket` with the label `le`, one for each explicit bound and one for `+Inf`, its value the count of observations up to and including the bound; `<name>_sum`, when the point has a sum; `<name>_count` |
+| Summary | `<name>` with the label `quantile`, one for each quantile value; `<name>_sum`; `<name>_count` |
+
+- **Whole or not at all.** `edge` sends every row of a point or none of them. The rows have one
+  timestamp and one routing key, so one shard; they stand next to each other and are in **one
+  batch**: a slot's rows are cut into batches between points, never inside one. A point that does
+  not fit a batch by itself is refused. So no refusal, failure or retry can leave part of a
+  histogram stored, which would be a wrong quantile and not a missing one.
+- **At the active-series limit** a point is left out whole when any of its series is refused, the
+  rows of its series that are already active included. A new series that only such a point has is
+  not sent, so it does not become active.
+- **`le` and `quantile` values are OpenMetrics canonical numbers**: the shortest decimal that reads
+  back as the same double. Below `1e-4` and from `1e+06` on it has an exponent of at least two digits
+  (`1e-05`, `2.5e+06`); between them it has none, and `.0` is appended to a whole number (`0.0`,
+  `0.005`, `1.0`, `100000.0`). Infinity is `+Inf`. A label is text, so another spelling of the same
+  number is another series.
+- **Nothing downstream knows of points.** To a shard and to the engine these are rows like any
+  other. A Remote Write request carries the same series as separate samples, and gets no grouping.
 
 ## Fingerprint and idempotency
 
@@ -174,15 +210,15 @@ is read, before anything is built, so an item is refused at the limit instead of
 been built. They are `edge`'s; nothing downstream checks them.
 
 - **Values per item.** At most **65,536 key-value entries and array elements**, at any depth,
-  counted as received, in each of: a span with its events and links; a resource with one of
-  its scopes (spans); a log resource; a log scope; a log record (its body and attributes) or a
-  Loki entry (its structured metadata); a Loki stream's label set; a metric resource; a metric
-  data point. Every entry counts, including a repeated key (which OTLP forbids: "keys MUST be
-  unique"), an entry with an empty value and an empty key-value list, which the mappings
-  then drop. An item over the limit is refused on its own, and the rest of the request is
-  decoded as before; a resource or scope over it refuses every span, record or point under
-  it. A data point (or every point of a resource) over it is refused as `label set too large
-  to fit one batch`: no series can hold that many labels.
+  counted as received, in each of: a span with its events and links; a resource with one of its
+  scopes (spans, and since D108 metrics, whose scopes were not read before); a log resource; a log
+  scope; a log record (its body and attributes) or a Loki entry (its structured metadata); a Loki
+  stream's label set; a metric data point. Every entry counts, including a repeated key (which OTLP
+  forbids: "keys MUST be unique"), an entry with an empty value and an empty key-value list, which
+  the mappings then drop. An item over the limit is refused on its own, and the rest of the request
+  is decoded as before; a resource or scope over it refuses every span, record or point under it. A
+  metric data point over it, and every point under a metric scope over it, is refused as `label set
+  too large to fit one batch`: no series can hold that many labels.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
   for its events or links, as before.
 - **Which reason.** An item over the values limit is refused for it after the checks that need
@@ -196,6 +232,13 @@ been built. They are `edge`'s; nothing downstream checks them.
   rows for spans and logs. Over it the request is refused whole: 413, nothing appended. This
   bounds the copies a resource makes: one resource's labels in every series of it, one
   resource's attributes in every (resource, scope) entry.
+- **Points of several series take what is left** (added 2026-12-24, D108). A default histogram is 17
+  series, each with every label of its resource, so a request can hold far fewer of them than of
+  gauges. OTLP gauges and sums are decoded first, whatever their place in the body, under the limits
+  above; histograms and summaries after them, each point only while the request stays within the
+  decoded size, the number of series and the number of samples. A point that does not fit is refused
+  on its own (`partial_success`), and the rest of the request is stored. So histograms never cost a
+  request its gauges and sums, and are never the reason for a 413.
 - **JSON bodies.** At most `maxJsonTokens` (1,048,576 by default) structural characters
   (`{`, `[`, `,` and `:` outside strings), counted before the body is parsed, because parsing
   builds every value at once. Over it: 413.
