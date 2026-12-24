@@ -3948,7 +3948,7 @@
       "post": {
         "operationId": "POST_oauth_approve",
         "summary": "Approve an application's OAuth request (the consent step)",
-        "description": "An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a \"request\" handle to approve here. It takes a key of kind \"key\" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in \"scopes\") that the approving key itself holds; admin counts for the dashboards scopes. The answer's \"redirect\" is the application's callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.",
+        "description": "An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a \"request\" handle to approve here. It takes a key of kind \"key\" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in \"scopes\") that the approving key itself holds; admin counts for the dashboards scopes. The answer's \"redirect\" is the application's callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. An application that signs in again keeps the grant it had: \"earlier\" lists its other connections that the same key approved, and \"ends\" takes the ones to end with this approval. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.",
         "security": [
           {
             "apiKey": [
@@ -3974,6 +3974,13 @@
                     "type": "array",
                     "items": {
                       "$ref": "#/components/schemas/OAuthScope"
+                    }
+                  },
+                  "ends": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "description": "A \"grant\" out of \"earlier\" in the answer to a dry run."
                     }
                   },
                   "dryRun": {
@@ -4006,6 +4013,72 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/OAuthScope"
+                      }
+                    },
+                    "earlier": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "grant": {
+                            "type": "string",
+                            "description": "The id of its grant."
+                          },
+                          "approvedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "lastUsedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time",
+                                "description": "When it last got a token, which an application in use does about once an hour."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "grant",
+                          "approvedAt",
+                          "lastUsedAt"
+                        ]
+                      }
+                    },
+                    "ended": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "grant": {
+                            "type": "string",
+                            "description": "The id of its grant."
+                          },
+                          "approvedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "lastUsedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time",
+                                "description": "When it last got a token, which an application in use does about once an hour."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "grant",
+                          "approvedAt",
+                          "lastUsedAt"
+                        ]
                       }
                     },
                     "returnsTo": {
@@ -4074,6 +4147,8 @@
                     "outcome",
                     "grant",
                     "withheld",
+                    "earlier",
+                    "ended",
                     "returnsTo",
                     "publishedOn",
                     "warnings",

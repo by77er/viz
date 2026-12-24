@@ -629,7 +629,7 @@ describe('a client identified by its metadata document, end to end', () => {
     expect(loop).not.toMatch(/WARNING|NOTE|verified/)
     for (const l of lines.filter((x) => x.startsWith('              ') && /[a-z]/.test(x) && !/^ {14}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
     // At most about 125 characters a line, apart from addresses and the curl command (design review round 2, R2-4).
-    for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('request: ') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
+    for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
     expect(lines).toContain('Opened in a browser, this address shows a page to sign in and approve on.')
     const same = (await authorize(id, challenge, { redirect: `https://${docHost}/cb` })).res.text
     expect(same).toContain(`Anyone who can put files on ${docHost}`)
@@ -688,7 +688,7 @@ describe('a client identified by its metadata document, end to end', () => {
     expect(res.status, res.text).toBe(200)
     expect(res.text).toMatch(/viz could not read the address again just now\. This is the copy it read less than a minute earlier, at \d\d:\d\d UTC\.\n {14}The description may have changed since\.\n/)
     // The snapshot signs when the copy was fetched, not when the page signed it (round 2, B3).
-    const snap = await verifyDocument(KEY, decodeRequest(/^request: (\S+)$/m.exec(res.text)![1]!)!.client_doc)
+    const snap = await verifyDocument(KEY, decodeRequest(/"request":"([A-Za-z0-9_-]+)"/.exec(res.text)![1]!)!.client_doc)
     expect(snap!.fetched).toBeLessThan(snap!.iat)
   })
 

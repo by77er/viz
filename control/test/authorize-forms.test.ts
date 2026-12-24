@@ -78,13 +78,18 @@ describe('which form a request gets', () => {
       expect(r.headers.get('Content-Type'), accept).toBe('text/plain; charset=utf-8')
     }
     for (const r of [plain, await html(url), await facts(url)]) expect(r.headers.get('Vary')).toBe('Accept')
-    expect(plain.text).toContain('\nOpened in a browser, this address shows a page to sign in and approve on.\nTo approve from a terminal, a person with an admin key of the tenant')
+    expect(plain.text).toContain('\nOpened in a browser, this address shows a page to sign in and approve on.\nTo approve from a terminal, send this with an admin key that a person holds, not an agent\'s:\n')
     // Reached by its parameter, the same address shows text in a browser too, so it does not say otherwise.
     const asked = await html(`${url}&${OAUTH_TEXT_PARAM}=1`)
     expect(asked.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
-    expect(asked.text).toContain('\nThe page to approve on needs JavaScript.\nTo approve without it, a person with an admin key of the tenant')
+    expect(asked.text).toContain('\nThe page to approve on needs JavaScript.\nTo approve without it, send this with an admin key that a person holds, not an agent\'s:\n')
     expect(asked.text).not.toContain('Opened in a browser')
-    for (const t of [plain.text, asked.text]) for (const l of t.split('\n').filter((x) => !x.includes('://') && !x.startsWith('request: ') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
+    // The handle once, in the command, and how to end what is approved.
+    for (const t of [plain.text, asked.text]) {
+      expect(t.split(/"request":"([A-Za-z0-9_-]+)"/.exec(t)![1]!)).toHaveLength(2)
+      expect(t).toContain('An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.')
+    }
+    for (const t of [plain.text, asked.text]) for (const l of t.split('\n').filter((x) => !x.includes('://') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
   })
 })
 
@@ -127,7 +132,7 @@ describe('the HTML form: a door to the approval page and nothing else', () => {
     const there = await html(href)
     expect(there.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
     expect(there.text).toContain('Application:  Test agent')
-    const handle = /^request: (\S+)$/m.exec(there.text)![1]!
+    const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(there.text)![1]!
     expect(decodeRequest(handle)).toMatchObject({ client_id: client, code_challenge: challenge, state: 'a b&c', scope: ['read'] })
   })
 
@@ -190,7 +195,7 @@ describe('the facts for the approval page', () => {
     })
     // Cleaned for display, and not escaped: the page writes it as text.
     expect(r.body.client.name).toBe('Claude (evil) <b>x</b>')
-    expect(decodeRequest(r.body.request)).toEqual(decodeRequest(/^request: (\S+)$/m.exec((await text(url)).text)![1]!))
+    expect(decodeRequest(r.body.request)).toEqual(decodeRequest(/"request":"([A-Za-z0-9_-]+)"/.exec((await text(url)).text)![1]!))
   })
 
   it('a decline goes to the address the application waits at, with its state and this issuer, and is never sent by the server', async () => {

@@ -562,9 +562,17 @@ takes its place, in one audit entry that names both; once the code was used, the
 run says the same and changes nothing. The record is the code's row, which goes about ten minutes after an approval whose code was
 never used: the request could then be approved again, and that grant ends by itself too unless its code is used.
 
+**An application's earlier connections** (D107). An application that signs in again gets a new grant; the one it had goes on until
+somebody ends it or it expires. The answer to an approval, and to its dry run, lists the same application's other live grants that the
+same key approved and whose code was taken (`earlier`, newest first: when each was approved, and when it last got a token).
+`"ends": [...]` in the body names the ones to end: in the approval's transaction, before the bounds are counted, so a tenant with no room can approve by ending
+one, and in the approval's audit entry (`endedGrants`). An id that is not in that list is 422 and nothing is approved, unless it is a grant of
+this application that has ended since, which is passed over: some applications end their own first. The application is its client id: one
+that registers itself anew at every sign-in has a new id each time, and its earlier grants are not listed.
+
 **The consent step: `POST /api/v1/control/oauth/approve`** (route table, scope `admin`, audited,
 `dryRun`). The page sends it with the person's key; a person without a browser sends it by hand:
-`{ "request": "<handle>", "scopes"?: [...] }`.
+`{ "request": "<handle>", "scopes"?: [...], "ends"?: [...] }`.
 - Only a **person**: kind `key` (later `user`) with `admin`. An agent key is refused with 403
   `approver-not-a-person`, whatever its scopes. Until a person signed in can be followed the way a
   key is, **only an API key approves**: an approver whose subject is not `key:<id>` is refused
@@ -1182,15 +1190,17 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 ## Verification
 
-2026-12-24, D107 (the approval page's side of `/oauth/authorize`, and one approval per request): `npx vitest run
---maxWorkers=2` with a fresh `--fsModuleCachePath`: 458 of 458 in 32 files; `tsc` clean. New: `test/authorize-forms.test.ts`
+2026-12-24, D107 (the approval page's side of `/oauth/authorize`, one approval per request, and an application's earlier connections): `npx vitest run
+--maxWorkers=2` with a fresh `--fsModuleCachePath`: 463 of 463 in 33 files; `tsc` clean. New: `test/authorize-forms.test.ts`
 (which form answers which `Accept`; the HTML's one script, its policy and headers; that it fetches, counts and stores nothing; a
 hostile query; the facts of a registered and a published application, a stale copy, an address of another host; every refusal with
-its code and with who may be told; that the text and the facts carry the same handle) and `test/approve-once.test.ts` (approved twice
-before and after the code was used, by dry run, in two tenants, and two requests of one application). The golden formats did not
-change. The whole flow, this Worker with the gateway, the page and the official MCP client, is run by `app/e2e/connect-flow.cjs`.
-**Mutants** (on copies outside git, one at a time, each with its own module cache, against the seven OAuth suites, 239 tests, first
-green unmutated): the seventeen new ones **17 of 17 killed**.
+its code and with who may be told; that the text and the facts carry the same handle), `test/approve-once.test.ts` (approved twice
+before and after the code was used, by dry run, in two tenants, and two requests of one application) and `test/earlier-connections.test.ts`
+(listed, and left when nothing is said; ended with the approval, in one audit entry; another application's, another key's, another tenant's and one still being made refused;
+one that ended meanwhile passed over; a full tenant). The golden formats did not change. The whole flow, this Worker with the gateway, the page and the official MCP client, is run by `app/e2e/connect-flow.cjs`.
+**Mutants** (on copies outside git, one at a time, each with its own module cache, each time against suites that were first green unmutated): the seventeen about
+the forms and the one approval against the seven OAuth suites (239 tests), **17 of 17 killed**; all twenty-five of D107 against `authorize-forms`, `approve-once`,
+`earlier-connections` and `oauth` (85 tests) once the earlier connections were there, **25 of 25 killed**.
 The mutants of earlier decisions whose text this change moved were run again; they are under the table.
 
 | Mutant (`scripts/mutants.mjs`, "D107:") | Killed by (tests failed) |
@@ -1212,6 +1222,14 @@ The mutants of earlier decisions whose text this change moved were run again; th
 | approving again leaves the first grant live | `approve-once` (1) |
 | a grant that gave way keeps its key | `approve-once`, `oauth` (6) |
 | the grant that gave way is not in the audit entry | `approve-once` (1) |
+| earlier connections: any grant named in `ends` is ended | `earlier-connections` (3) |
+| earlier connections: another approver's are listed | `earlier-connections` (1) |
+| earlier connections: another application's are listed | `earlier-connections` (1) |
+| earlier connections: one still being made is listed | `earlier-connections` (1) |
+| earlier connections: one that ended since fails the approval | `earlier-connections` (1) |
+| earlier connections: ended only after the bounds are counted | `earlier-connections` (1) |
+| earlier connections: said to have ended, and live | `earlier-connections` (2) |
+| earlier connections: the ended ones are not in the audit entry | `earlier-connections` (1) |
 
 The eight older mutants whose text this change moved, each run again: **8 of 8 killed**. Of the OAuth ones: a redirect address
 matched as a prefix (7 tests: `authorize-forms`, `cimd`, `loopback`, `oauth`), an error redirected by itself (7: `alias`,

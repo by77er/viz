@@ -47,7 +47,6 @@ function redact(s) {
     .replace(/viz_[A-Za-z0-9]{16}_[A-Za-z0-9]{40}/g, 'viz_<redacted>')
     .replace(/vzk1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}/g, 'vzk1.<client id>')
     .replace(/"request":"[A-Za-z0-9_-]+"/g, '"request":"<handle>"')
-    .replace(/request: [A-Za-z0-9_-]+/g, 'request: <handle>')
   for (const k of known) out = out.split(k).join('<redacted>')
   return out
 }
@@ -190,7 +189,7 @@ try {
   const pageRes = await traced(au)
   const page = await pageRes.text()
   for (const l of page.split('\n').slice(0, 12)) say(`  | ${l}`)
-  const handle = /^request: (\S+)$/m.exec(page)?.[1]
+  const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(page)?.[1]
   check('the page shows the client name, the redirect host and the approval command', page.includes('viz scripted client') && page.includes(`127.0.0.1:${CALLBACK_PORT}`) && page.includes('/api/v1/control/oauth/approve') && Boolean(handle))
 
   say('\n3. the person previews (dryRun), then approves with their key')

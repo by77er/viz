@@ -138,7 +138,7 @@ describe('the source limits: registration and the authorization page, per networ
     expect(page.headers.get('Retry-After')).toBe('60')
     expect(page.headers.get('Content-Type')).toMatch(/^text\/plain/)
     expect(page.text).toMatch(/too_many_requests/)
-    expect(page.text).not.toMatch(/request: /)
+    expect(page.text).not.toMatch(/"request":/)
     // Another network has its own budget.
     expect((await l.register(ip())).status).toBe(201)
   })

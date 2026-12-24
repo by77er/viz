@@ -57,7 +57,7 @@ async function connect(approver: string, scope = START): Promise<{ access: strin
   const { verifier, challenge } = await pkce()
   const q = new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', scope, state: 's', resource: SERVER })
   const page = await (await route(`${ORIGIN}/oauth/authorize?${q}`)).text()
-  const ap = await controlCall(approver, 'POST', '/oauth/approve', { request: /^request: (\S+)$/m.exec(page)![1] })
+  const ap = await controlCall(approver, 'POST', '/oauth/approve', { request: /"request":"([A-Za-z0-9_-]+)"/.exec(page)![1] })
   if (ap.status !== 201) throw new Error(`approve ${ap.status} ${JSON.stringify(ap.body)}`)
   const code = new URL(ap.body.redirect).searchParams.get('code')!
   const tok = (await (await route(`${ORIGIN}/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', client_id: reg.client_id, code, code_verifier: verifier, redirect_uri: REDIRECT, resource: SERVER }) })).json()) as any
@@ -172,7 +172,7 @@ describe('the official SDK v2 client does the whole flow', () => {
     // 2. the person reads the page and approves with their key
     const page = await (await route(url)).text()
     expect(page).toContain('SDK v2 client')
-    const ap = await controlCall(dana, 'POST', '/oauth/approve', { request: /^request: (\S+)$/m.exec(page)![1] })
+    const ap = await controlCall(dana, 'POST', '/oauth/approve', { request: /"request":"([A-Za-z0-9_-]+)"/.exec(page)![1] })
     expect(ap.status).toBe(201)
     const cb = new URL(ap.body.redirect)
     expect(cb.searchParams.get('state')).toBe(provider.st)

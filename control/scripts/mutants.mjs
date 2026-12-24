@@ -313,6 +313,15 @@ const mutants = [
   ['D107: approving again leaves the first grant live', [['src/ops-oauth.ts', "  if (replaced) endGrant(t, replaced, c.actor, c.now, 'replaced')\n", '']]],
   ['D107: a grant that gave way keeps its key', [['src/ops-oauth.ts', '  if (keyOf(t, g)) dropKey(t, g.key!, now)\n', '']]],
   ['D107: the grant that gave way is not in the audit entry', [['src/ops-oauth.ts', '    ...(replaced ? { replacedGrant:', '    ...(false && replaced ? { replacedGrant:']]],
+  // An application's earlier connections, and ending them with an approval (test/earlier-connections.test.ts).
+  ['D107: earlier connections: any grant named in "ends" is ended', [['src/ops-oauth.ts', "    const g = shown.find((x) => x.id === id)\n", "    const g = loadGrant(t, id)\n"]]],
+  ['D107: earlier connections: another approver\'s are listed', [['src/ops-oauth.ts', "    .filter((g) => `key:${approverKeyId(g)}` === by.subject)\n", '']]],
+  ['D107: earlier connections: another application\'s are listed', [['src/ops-oauth.ts', 'WHERE g.tenant = ? AND g.client = ? AND g.revoked_at IS NULL AND g.expires_at > ?\n', 'WHERE g.tenant = ? AND (g.client = ? OR TRUE) AND g.revoked_at IS NULL AND g.expires_at > ?\n']]],
+  ['D107: earlier connections: one still being made is listed', [['src/ops-oauth.ts', '         AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.tenant = g.tenant AND o.grant_id = g.id AND o.used_at IS NULL)\n', '']]],
+  ['D107: earlier connections: one that ended since fails the approval', [['src/ops-oauth.ts', "    if (was && client && was.client === client.id && (was.revoked_at !== null || was.expires_at <= now)) return []\n", '']]],
+  ['D107: earlier connections: ended only after the bounds are counted', [['src/ops-oauth.ts', "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n", ''], ['src/ops-oauth.ts', "  if (!client) {\n    // The client that gives way at the bound", "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n  if (!client) {\n    // The client that gives way at the bound"]]],
+  ['D107: earlier connections: said to have ended, and live', [['src/ops-oauth.ts', "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n", '']]],
+  ['D107: earlier connections: the ended ones are not in the audit entry', [['src/ops-oauth.ts', '    ...(ended.length ? { endedGrants:', '    ...(false && ended.length ? { endedGrants:']]],
 ]
 
 const only = process.argv[2]

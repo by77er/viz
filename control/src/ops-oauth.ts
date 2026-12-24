@@ -6,6 +6,7 @@ import {
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
   type OAuthApproveAnswer,
+  type OAuthEarlierConnection,
   type OAuthGrantView,
   type OAuthScope,
   isClientIdUrl,
@@ -240,8 +241,34 @@ export async function prepareApprove(t: Tenant, body: unknown): Promise<ApproveP
   return { request, registration, grantId, code, key, sealed: code === null ? '' : await seal(code, key.secret, sealAad(t.tenant, grantId)) }
 }
 
+/** The client's other live grants that the same approver made and whose code was taken, newest first. A grant whose code nobody took ends by itself within `codeSeconds`. */
+const connectionsOf = (t: Tenant, client: ClientRow, by: Actor, now: number): GrantRow[] =>
+  t
+    .all<GrantRow>(
+      `SELECT ${GRANT_COLS} FROM oauth_grants g WHERE g.tenant = ? AND g.client = ? AND g.revoked_at IS NULL AND g.expires_at > ?
+         AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.tenant = g.tenant AND o.grant_id = g.id AND o.used_at IS NULL)
+       ORDER BY g.created_at DESC, g.id`,
+      t.tenant, client.id, now,
+    )
+    .filter((g) => `key:${approverKeyId(g)}` === by.subject)
+
+/** The grants `ends` names, out of those the approver was shown. One that ended since (some applications end their own first) is passed over; any other is refused. */
+function namedToEnd(t: Tenant, client: ClientRow | null | undefined, shown: readonly GrantRow[], ends: unknown, now: number): GrantRow[] {
+  const refuse = () => invalid('"ends" must be a list of earlier connections of this application that your key approved.', 'Take them from "earlier" in the answer to a dry run.', { field: 'ends' })
+  if (!Array.isArray(ends) || !ends.every((id) => typeof id === 'string')) throw refuse()
+  return [...new Set<string>(ends)].flatMap((id) => {
+    const g = shown.find((x) => x.id === id)
+    if (g) return [g]
+    const was = loadGrant(t, id)
+    if (was && client && was.client === client.id && (was.revoked_at !== null || was.expires_at <= now)) return []
+    throw refuse()
+  })
+}
+
+const connection = (g: GrantRow): OAuthEarlierConnection => ({ grant: g.id, approvedAt: iso(g.created_at)!, lastUsedAt: iso(g.last_used_at) })
+
 const approve: Op = (t, c) => {
-  const b = fields(c.input.body, ['request', 'scopes', 'dryRun'], 'request body')
+  const b = fields(c.input.body, ['request', 'scopes', 'ends', 'dryRun'], 'request body')
   const p = c.prepared as ApprovePrep
   const req = p.request
   if (!req) throw invalid('"request" is not an authorization request this server issued.', 'Copy "request" exactly from the page /oauth/authorize showed.', { field: 'request' })
@@ -304,6 +331,13 @@ const approve: Op = (t, c) => {
   const replaced = earlier ? loadGrant(t, earlier.grant_id) : undefined
   if (replaced) endGrant(t, replaced, c.actor, c.now, 'replaced')
 
+  // The application's earlier connections by this approver, and the ones of them the approver ends with this approval: named one by
+  // one, so that what ends is what they were shown. They too end before the bounds count them, and are in this approval's audit entry.
+  const known = client ? connectionsOf(t, client, c.actor, c.now) : []
+  const ended = b.ends === undefined ? [] : namedToEnd(t, client, known, b.ends, c.now)
+  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')
+  const left = known.filter((g) => !ended.includes(g))
+
   // Scopes: what was asked, narrowed by the person if they wish, and never more than their own key holds.
   let wanted: OAuthScope[] = req.scope
   if (b.scopes !== undefined) {
@@ -365,6 +399,7 @@ const approve: Op = (t, c) => {
     ...view,
     ...(evicted ? { evictedClient: { id: evicted.id, name: evicted.name, redirectUris: JSON.parse(evicted.redirect_uris) as string[], lastUsedAt: iso(evicted.last_used_at) } } : {}),
     ...(replaced ? { replacedGrant: { id: replaced.id, scopes: JSON.parse(replaced.scopes) as OAuthScope[], createdAt: iso(replaced.created_at) } } : {}),
+    ...(ended.length ? { endedGrants: ended.map((g) => ({ id: g.id, scopes: JSON.parse(g.scopes) as OAuthScope[], createdAt: iso(g.created_at) })) } : {}),
   })
 
   // The answer says what the page said, in the same words: the approver may not be the person who
@@ -388,9 +423,11 @@ const approve: Op = (t, c) => {
   }
   if (replaced) warnings.push('This request was approved before and its approval code was not used. That approval has ended; this one takes its place.')
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
+  if (ended.length) warnings.push(`Earlier connections of this application that end with this approval: ${ended.length}.`)
+  if (left.length) warnings.push(`Earlier connections of this application that your key approved and that stay: ${left.length}. To end them with this approval, name them in "ends" ("earlier" lists them).`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
   const redirect = c.dryRun ? null : callback(req.redirect_uri, { code: p.code!, state: req.state, iss: cfg.issuer })
-  const answer: OAuthApproveAnswer = { outcome: 'approved', grant: view, withheld, returnsTo: { host, uri: req.redirect_uri }, publishedOn, warnings, redirect, codeExpiresAt: iso(codeExpires)!, shownOnce: true }
+  const answer: OAuthApproveAnswer = { outcome: 'approved', grant: view, withheld, earlier: left.map(connection), ended: ended.map(connection), returnsTo: { host, uri: req.redirect_uri }, publishedOn, warnings, redirect, codeExpiresAt: iso(codeExpires)!, shownOnce: true }
   return { status: 201, body: answer }
 }
 

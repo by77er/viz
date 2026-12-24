@@ -227,6 +227,9 @@ const D_APPLY = ['admin', 'dashboards:apply']
 const page = (item: Schema, extra: Record<string, Schema> = {}): Schema => obj({ items: arr(item), next: nullable(str('Opaque cursor for the next page; null on the last.')), ...extra }, ['items', 'next'])
 const PAGING = { limit: '1 to 200, default 50.', cursor: 'The "next" of the previous page.' }
 
+/** An application's other connection, in the answer to an approval (contracts/oauth.ts, `OAuthEarlierConnection`). */
+const EARLIER = obj({ grant: str('The id of its grant.'), approvedAt: time(), lastUsedAt: nullable(time('When it last got a token, which an application in use does about once an hour.')) }, ['grant', 'approvedAt', 'lastUsedAt'])
+
 const operations: Record<string, OpDoc> = {
   'GET /whoami': { summary: 'Who the credential is', description: 'Tenant, subject, kind, name, scopes, and mayApply: whether direct dashboard writes by this caller take effect.', scopes: ANY, ok: [200, 'The caller', ref('Identity')] },
 
@@ -373,15 +376,15 @@ const operations: Record<string, OpDoc> = {
   'POST /oauth/approve': {
     summary: 'Approve an application\'s OAuth request (the consent step)',
     description:
-      'An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a "request" handle to approve here. It takes a key of kind "key" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in "scopes") that the approving key itself holds; admin counts for the dashboards scopes. The answer\'s "redirect" is the application\'s callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.',
+      'An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a "request" handle to approve here. It takes a key of kind "key" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in "scopes") that the approving key itself holds; admin counts for the dashboards scopes. The answer\'s "redirect" is the application\'s callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. An application that signs in again keeps the grant it had: "earlier" lists its other connections that the same key approved, and "ends" takes the ones to end with this approval. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.',
     scopes: ADMIN,
-    body: obj({ request: str('The handle from /oauth/authorize.'), scopes: arr(ref('OAuthScope')), dryRun }, ['request']),
+    body: obj({ request: str('The handle from /oauth/authorize.'), scopes: arr(ref('OAuthScope')), ends: arr(str('A "grant" out of "earlier" in the answer to a dry run.')), dryRun }, ['request']),
     ok: [
       201,
       'Approved. The redirect is shown in this response only; null in a dry run.',
       obj(
-        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), returnsTo: obj({ host: str(), uri: str() }), publishedOn: nullable(obj({ host: str(), uri: str('The client id URL its metadata document was read at.'), readAt: time() })), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
-        ['outcome', 'grant', 'withheld', 'returnsTo', 'publishedOn', 'warnings', 'redirect'],
+        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), earlier: arr(EARLIER), ended: arr(EARLIER), returnsTo: obj({ host: str(), uri: str() }), publishedOn: nullable(obj({ host: str(), uri: str('The client id URL its metadata document was read at.'), readAt: time() })), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
+        ['outcome', 'grant', 'withheld', 'earlier', 'ended', 'returnsTo', 'publishedOn', 'warnings', 'redirect'],
       ),
     ],
     errors: [403, 409, 422, 429],
