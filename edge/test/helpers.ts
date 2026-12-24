@@ -197,8 +197,62 @@ function numberPoint(p: J): PbWriter {
   return w
 }
 
-/** Encode an OTLP/JSON-shaped ExportMetricsServiceRequest as protobuf. */
-export function otlpProto(req: J): Uint8Array<ArrayBuffer> {
+/** A repeated fixed64 or double: packed, as proto3 writers send it, or one field for each, which a reader must take too. */
+function repeated64(w: PbWriter, field: number, bits: bigint[], unpacked: boolean): void {
+  if (unpacked) for (const b of bits) w.fixed64Bits(field, b)
+  else if (bits.length > 0) {
+    const out = new DataView(new ArrayBuffer(8 * bits.length))
+    bits.forEach((b, i) => out.setBigUint64(8 * i, b, true))
+    w.bytes(field, new Uint8Array(out.buffer))
+  }
+}
+
+/** What a histogram's and a summary's point begin with. `sumBits` (not OTLP/JSON): the sum's IEEE bits, for a NaN with a payload. */
+function countAndSum(p: J): PbWriter {
+  const w = new PbWriter()
+  if (p.startTimeUnixNano !== undefined) w.fixed64Bits(2, BigInt(p.startTimeUnixNano))
+  if (p.timeUnixNano !== undefined) w.fixed64Bits(3, BigInt(p.timeUnixNano))
+  if (p.count !== undefined) w.fixed64Bits(4, BigInt(p.count))
+  if (p.sumBits !== undefined) w.fixed64Bits(5, p.sumBits)
+  else if (p.sum !== undefined) w.double(5, Number(p.sum))
+  return w
+}
+
+function histogramPoint(p: J, unpacked: boolean): PbWriter {
+  const w = countAndSum(p)
+  repeated64(w, 6, (p.bucketCounts ?? []).map(BigInt), unpacked)
+  repeated64(w, 7, (p.explicitBounds ?? []).map((b: number | string) => bitsOf(Number(b))), unpacked)
+  for (const e of p.exemplars ?? []) w.message(8, new PbWriter().fixed64Bits(2, BigInt(e.timeUnixNano)).double(3, e.asDouble))
+  for (const kv of p.attributes ?? []) w.message(9, keyValue(kv))
+  if (p.flags !== undefined) w.int(10, p.flags)
+  if (p.min !== undefined) w.double(11, p.min)
+  if (p.max !== undefined) w.double(12, p.max)
+  return w
+}
+
+/** Only what a receiver that refuses it reads: the time, and a scale and a bucket to look like one. */
+function exponentialPoint(p: J): PbWriter {
+  const w = new PbWriter()
+  for (const kv of p.attributes ?? []) w.message(1, keyValue(kv))
+  return w.fixed64Bits(3, BigInt(p.timeUnixNano ?? 0)).fixed64Bits(4, BigInt(p.count ?? 1)).int(6, 6).message(8, new PbWriter().int(1, 2).bytes(2, new Uint8Array([1])))
+}
+
+function summaryPoint(p: J): PbWriter {
+  const w = countAndSum(p)
+  for (const q of p.quantileValues ?? []) {
+    // A zero is not written, as in every proto3 writer.
+    const v = new PbWriter()
+    if (Number(q.quantile ?? 0) !== 0) v.double(1, Number(q.quantile))
+    if (Number(q.value ?? 0) !== 0) v.double(2, Number(q.value))
+    w.message(6, v)
+  }
+  for (const kv of p.attributes ?? []) w.message(7, keyValue(kv))
+  if (p.flags !== undefined) w.int(8, p.flags)
+  return w
+}
+
+/** Encode an OTLP/JSON-shaped ExportMetricsServiceRequest as protobuf. `unpacked`: repeated numbers as one field each. */
+export function otlpProto(req: J, { unpacked = false } = {}): Uint8Array<ArrayBuffer> {
   const out = new PbWriter()
   for (const rm of req.resourceMetrics ?? []) {
     const rmw = new PbWriter()
@@ -207,31 +261,33 @@ export function otlpProto(req: J): Uint8Array<ArrayBuffer> {
     rmw.message(1, res)
     for (const sm of rm.scopeMetrics ?? []) {
       const smw = new PbWriter()
-      if (sm.scope) smw.message(1, new PbWriter().string(1, sm.scope.name ?? ''))
+      if (sm.scope) {
+        const s = new PbWriter()
+        if (sm.scope.name) s.string(1, sm.scope.name)
+        if (sm.scope.version) s.string(2, sm.scope.version)
+        for (const kv of sm.scope.attributes ?? []) s.message(3, keyValue(kv))
+        smw.message(1, s)
+      }
       for (const m of sm.metrics ?? []) {
         const mw = new PbWriter()
         mw.string(1, m.name)
         if (m.description) mw.string(2, m.description)
         if (m.unit) mw.string(3, m.unit)
-        const numeric = (field: number, d: J, sum: boolean) => {
+        for (const [field, key, point] of [
+          [5, 'gauge', numberPoint], [7, 'sum', numberPoint], [9, 'histogram', (p: J) => histogramPoint(p, unpacked)],
+          [10, 'exponentialHistogram', exponentialPoint], [11, 'summary', summaryPoint],
+        ] as const) {
+          const d = m[key]
+          if (!d) continue
           const dw = new PbWriter()
-          for (const p of d.dataPoints ?? []) dw.message(1, numberPoint(p))
-          if (sum && d.aggregationTemporality !== undefined) dw.int(2, d.aggregationTemporality)
-          if (sum && d.isMonotonic !== undefined) dw.int(3, d.isMonotonic ? 1 : 0)
-          mw.message(field, dw)
-        }
-        if (m.gauge) numeric(5, m.gauge, false)
-        if (m.sum) numeric(7, m.sum, true)
-        // Histogram-like points: only enough structure for the receiver to count them.
-        for (const [field, key] of [[9, 'histogram'], [10, 'exponentialHistogram'], [11, 'summary']] as const) {
-          if (!m[key]) continue
-          const dw = new PbWriter()
-          for (const p of m[key].dataPoints ?? []) dw.message(1, new PbWriter().fixed64Bits(3, BigInt(p.timeUnixNano ?? 0)).int(4, 7))
-          if (m[key].aggregationTemporality !== undefined) dw.int(2, m[key].aggregationTemporality)
+          for (const p of d.dataPoints ?? []) dw.message(1, point(p))
+          if (d.aggregationTemporality !== undefined) dw.int(2, d.aggregationTemporality)
+          if (d.isMonotonic !== undefined) dw.int(3, d.isMonotonic ? 1 : 0)
           mw.message(field, dw)
         }
         smw.message(2, mw)
       }
+      if (sm.schemaUrl) smw.string(3, sm.schemaUrl)
       rmw.message(2, smw)
     }
     out.message(1, rmw)

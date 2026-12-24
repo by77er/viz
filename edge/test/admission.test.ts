@@ -131,11 +131,11 @@ describe('M-1: a grant is one append of its largest batch against the in-flight 
 })
 
 describe('M-2: no grant outlives its request', () => {
-  it('R2: a metrics request at the active-series limit (series rounds, then 429): no grant is left, and another tenant is not refused for load', async () => {
+  it('R2: a metrics request at the active-series limit (series rounds, then 400): no grant is left, and another tenant is not refused for load', async () => {
     const t = await tenant(1, 10)
     const series: PrwSeries[] = Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', 'api'], ['n', String(i)]], samples: [{ ts: Date.now(), value: i }] }))
     const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    expect([200, 429, 503]).toContain(res.status)
+    expect([res.status, res.headers.get('X-Prometheus-Remote-Write-Samples-Written')]).toEqual([400, '10'])
     const st = await shardStub(t.map, 0).stats()
     expect(st).toMatchObject({ reservations: 0, reservedBytes: 0 })
     expect(st.reserved).toBeGreaterThanOrEqual(2)
@@ -290,18 +290,32 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     expect((await storedBatches(spans, t.tenant)).get(0)!.length).toBe(before.get(0)!.length)
   })
 
-  it('R5: the series rounds give up after a part was stored: 503, never 429', async () => {
-    const t = await tenant(2, 20) // a share of 10 per shard
-    const a = servicesOn(t.map, t.tenant, 0, 1)[0]!
-    const b = servicesOn(t.map, t.tenant, 1, 1)[0]!
+  it('R5: the series rounds give up when other senders keep taking the room: 503 after a part was stored, 429 when nothing was', async () => {
     const at = Date.now()
-    const series: PrwSeries[] = [
-      ...Array.from({ length: 5 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', a], ['n', String(i)]] as [string, string][], samples: [{ ts: at, value: i }] })),
-      ...Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', b], ['n', String(i)]] as [string, string][], samples: [{ ts: at, value: i }] })),
-    ]
-    const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    expect(res.status, await res.clone().text()).toBe(503)
-    await noGrants([t.map])
+    const of = (job: string, n: number): PrwSeries[] => Array.from({ length: n }, (_, i) => ({ labels: [['__name__', 'up'], ['job', job], ['n', String(i)]], samples: [{ ts: at, value: i }] }))
+    const real = proto.append
+    for (const [part, status] of [[5, 503], [0, 429]] as const) {
+      const t = await tenant(2, 20) // a share of 10 per shard
+      const a = servicesOn(t.map, t.tenant, 0, 1)[0]!
+      const b = servicesOn(t.map, t.tenant, 1, 1)[0]!
+      // Whenever a batch of `b` is sent, its last series no longer fits: more rounds than the edge goes for.
+      let asked = 0
+      proto.append = async function (this: Shard, req) {
+        if (!new TextDecoder().decode(req.payload).includes(b)) return real.call(this, req)
+        asked++
+        return { status: 'series_limit', limit: 10, current: 10, refused: req.seriesIds!.slice(-1) }
+      }
+      try {
+        const res = await postWrite(t.key, [...of(a, part), ...of(b, 100)], { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
+        expect(res.status, await res.clone().text()).toBe(status)
+        expect(res.headers.get('Retry-After')).toBe('1')
+        expect(asked).toBeGreaterThan(10)
+      } finally {
+        proto.append = real
+      }
+      expect((await shardStub(t.map, 0).seriesCount(t.tenant)).count).toBe(part)
+      await noGrants([t.map])
+    }
   })
 
   it('R2: a remembered body is decoded again when the tenant\'s map moved (another epoch), not refused on its old plan', async () => {

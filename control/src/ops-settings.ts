@@ -1,7 +1,6 @@
 import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { PROPOSAL_TTL_DAYS } from './caps'
-import { oweStreams, settleStreams } from './streams'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import { fields, int, isRecord, iso } from './util'
 
@@ -437,12 +436,6 @@ const put: Op = (t, c) => {
   // maintenance request names, so a run can tell an older copy from the change (contracts/maintenance.ts).
   if (section === 'retention') t.publish(`${section}:${t.tenant}`, { ...(value as Record<string, number>), revision: version + 1 }, c.now)
   else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
-  // Its streams were registered before this transaction (`Tenant.registerAhead`), unless viz-ingest did
-  // not say so, or this is not the map it was asked about: then the alarm asks again (D111).
-  if (section === 'pool') {
-    if (c.prepared === text) settleStreams(t)
-    else oweStreams(t, Date.now())
-  }
   t.audit(c.actor, c.now, `settings.${section}`, 'setting', section, { version, value: before }, { version: version + 1, value })
   return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t) } }
 }
