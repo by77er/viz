@@ -1,9 +1,6 @@
 // The slow half of monitors.e2e.mjs, about eleven minutes: what takes a five-minute mark or two hundred
 // monitors to show. All but one use the second tenant (other.key), because a tenant has one notifier
 // config and one notifications setting, and monitors.e2e.mjs, which may run beside it, changes the first's.
-//
-// NOT RUN IN THIS FORM. The form before it passed once on the review stage and not twice in a row: in the
-// second run MON-70 passed with its defect there. That is corrected here, and has not been tried.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { addToNotifier, changeNotifier, groupsOf, life, monitorsApi, named, openSink } from '../lib/monitors.mjs'

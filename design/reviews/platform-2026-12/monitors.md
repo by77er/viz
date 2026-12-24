@@ -429,11 +429,11 @@ Some results are with the lead and will be added here when what they are about h
   for the purpose.
 - `monitors.e2e.mjs`, four runs in a row from 02:47 to 03:19 UTC: 30 passed, none failed, 14 known defects (13 in the
   first two, before MON-54 was added), about six minutes each.
-- `monitors-soak.e2e.mjs` has **not** passed twice in a row. It passed once at 04:07 UTC: 2 passed, none failed, 3 known
-  defects. In the run after that, two of the tests marked as known defects passed though nothing had been repaired:
-  MON-70 because of a fault of its own, and one about MON-F22 that depended on luck. The first was corrected and the
-  second taken out, and the file has not been run since. In three runs before those MON-72 failed because it believed
-  the time that MON-F22 is about; it now goes by what the group itself wrote, and passed in both runs since.
+- `monitors-soak.e2e.mjs`, twice in a row from 05:13 to 05:34 UTC: 2 passed, none failed, 2 known defects (MON-70, MON-73),
+  about eleven minutes each. Before that it had passed once: in the run after, MON-70 passed with its defect still
+  there, because of a fault of its own, now corrected, and so did a test about MON-F22 that depended on luck, now taken
+  out. In three earlier runs MON-72 failed because it believed the time that MON-F22 is about; it now goes by what the
+  group itself wrote, and has passed since.
 - The webhook receiver, `viz-review-sink`, is `deploy/trial/sink/`, changed for this review: it keeps what it received
   in a Durable Object for each tag, so that a test can read it at once, and can be slow or refuse for a while. It
   expires on 2026-12-26 at 06:00 UTC; `trial2.mjs sink-down --stage review` removes it earlier.
