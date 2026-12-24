@@ -51,8 +51,15 @@ deployment stores them).
 - the timestamp is the entry's (protobuf `Timestamp`: seconds and nanos; JSON: a decimal
   string of nanoseconds);
 - structured metadata is the entry's structured metadata (JSON: the optional third element,
-  an object of strings); an entry whose metadata breaks the name rule or repeats a name is
-  refused. The protobuf `parsed` field is ignored.
+  an object of strings). Its names are made legal by the name mapping below, and values that
+  meet under one name are joined with `;` in arrival order, as for OTLP attributes (since
+  2026-12-24, D116; before, such a name refused the entry): `trace.id` is stored as `trace_id`,
+  as Loki stores it. An entry with an empty name is refused. The protobuf `parsed` field is
+  ignored;
+- a push that holds no stream is refused (400, since 2026-12-24, D116; Loki 3.7.11 answers 422). A
+  JSON stream without `values`, such as one of Loki's older form with `labels` and `entries`, is
+  refused on its own and counted as one entry (Loki 3.7.11 answers 204 and stores nothing).
+  Acknowledged, either would be lost without a word.
 
 **OTLP logs** (`/v1/logs`, protobuf or JSON, optionally gzipped):
 
@@ -85,8 +92,18 @@ deployment stores them).
 - `observed_ts`, `severity_number` (1–24; 0 is absent, anything above 24 refuses the
   record), `severity_text`, `trace_id`, `span_id` (all-zero or empty is absent; another
   length than 16 or 8 refuses the record) and `flags` (0 is absent) go to their columns.
-- Not stored: `event_name`, the scope's name and version, `schema_url`, dropped attribute
-  counts.
+- **What a record has beside its attributes** and no column goes to structured metadata (since
+  2026-12-24, D116; before, it was dropped): the scope's name and version and its count of dropped
+  attributes as `scope_name`, `scope_version` and `scope_dropped_attributes_count`, and the
+  record's own count as `dropped_attributes_count`, the names Loki gives them (seen with Loki
+  3.7.11); and the record's event name as `event_name`, the name that the older attribute
+  `event.name` maps to (Loki 3.7.11 drops the field). Empty text and a count of 0 add nothing. An
+  attribute with one of these names, at any level, wins over it, so a sender that has been setting
+  one itself sees no change (in Loki the scope's own name and version win). They never cost a
+  record: they are added in the order `scope_name`, `scope_version`, `event_name`,
+  `dropped_attributes_count`, `scope_dropped_attributes_count`, each only if the row keeps within
+  its limits (§2) with it.
+- Not stored: `schema_url`, and the resource's count of dropped attributes.
 
 The tenant is never a column: files are tenant-pure and the tenant is part of every object
 key (`TABLES.md`, "Object keys"), and tail batches belong to one tenant. Every read names

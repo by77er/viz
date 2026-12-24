@@ -204,6 +204,14 @@ been built. They are `edge`'s; nothing downstream checks them.
   one of those is named for the values limit. An item under the limit is checked exactly as
   before. Likewise a span whose attribute list passes 256 KiB while it is encoded is refused
   as over 256 KiB without the keys after that point being checked.
+- **Nesting.** An attribute value or a log body nested more than **16** deep counts as over the
+  values limit, however few values it holds: its item is refused on its own, and what lies deeper is
+  skipped by its length, not read. (Changed 2026-12-24, D116: it refused the whole request with 400,
+  in all three signals, where every other limit costs the item that breaks it.)
+- **Bytes that are not UTF-8** in the strings of an OTLP request become U+FFFD, as the OTLP
+  specification recommends ("UTF-8 String Handling"), in every signal. (For metrics since 2026-12-24,
+  D116: until then one such byte refused the whole request with 400.) A Remote Write series with
+  such a label is refused on its own, as before.
 - **Decoded size per request.** At most `maxDecodedBytes` (16 MiB unless the deployment sets
   less or more) of decoded data: the series table for metrics, the entries (or streams) and
   rows for spans and logs. Over it the request is refused whole: 413, nothing appended. This
