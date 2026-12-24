@@ -175,13 +175,13 @@ test('DOC-15 an agent that has only /llms.txt and an API key can read a value', 
 
 // ───────────────────────── what is printed to be run ─────────────────────────
 
-test('DOC-16 the printed file for Prometheus has it send again all that the page asks a sender to send again', { todo: 'DOC-F8: without retry_on_http_429, which is off by default, Prometheus drops what is answered 429' }, async () => {
+test('DOC-16 the printed file for Prometheus has it send again all that the page asks a sender to send again', async () => {
   // Prometheus sends again after a 5xx by itself. Another right end: a full buffer is a 503 (ING-F5), and the page says so.
   const full = table(await markdown('/docs/ingest'), 'retries').find(([, why]) => /buffer is full/.test(why))
   if (full?.[0] === '429') assert.match(await sample('/docs/ingest', 'prometheus.yml'), /retry_on_http_429: true/)
 })
 
-test('DOC-17 the printed file for the Collector is whole', { todo: 'DOC-F9: the Collector says "no receiver configuration specified in config" and stops' }, async () => {
+test('DOC-17 the printed file for the Collector is whole', async () => {
   assert.match(await sample('/docs/ingest', 'OpenTelemetry Collector'), /^receivers:$/m)
 })
 
@@ -261,8 +261,9 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
   const config = samples(await markdown('/docs/mcp')).filter((s) => s.lang === 'json').map((s) => JSON.parse(s.code))
   assert.equal(config.length, 5)
   for (const c of config) assert.equal((c.mcpServers ?? c.servers).viz.url, `${HERE}/mcp`)
-  const senders = samples(await markdown('/docs/ingest')).filter((s) => s.lang === 'yaml' || s.lang === 'alloy').map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
-  assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push'])
+  // In the order of the page: Prometheus and Alloy; the Collector and Alloy; Alloy and Promtail. A sample that sends nothing names no address.
+  const senders = samples(await markdown('/docs/ingest')).filter((s) => s.lang === 'yaml' || s.lang === 'alloy').flatMap((s) => /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)?.[1] ?? [])
+  assert.deepEqual(senders.map((url) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push', '/loki/api/v1/push'])
 })
 
 test('DOC-29 the printed TraceQL and LogQL are taken', async () => {
@@ -306,7 +307,7 @@ test('DOC-30 each scope opens exactly the routes the Reference lists for it', as
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-31 every path the Reference lists exists', { todo: 'ING-F2: /api/v1/push is 404' }, async () => {
+test('DOC-31 every path the Reference lists exists', async () => {
   // With an id that nothing has, 404 is the right answer; then only the gateway's own 404 says that the path is unknown.
   const missing = await each(await listedRoutes(), async (r) => {
     const res = await knock(r, everything)
@@ -359,7 +360,7 @@ test('DOC-32 the limits of one item printed on Send data hold: stored at the val
   assert.deepEqual(wrong.filter(Boolean), [])
 })
 
-test('DOC-33 a limit that a refusal names is on the page of the limits', { todo: 'DOC-F7: five limits a log or trace sender meets are on no page' }, async () => {
+test('DOC-33 a limit that a refusal names is on the page of the limits', async () => {
   const rows = table(await markdown('/docs/ingest'), 'limits').map(([what, value]) => `${what}: ${value}`)
   const at = ns(Date.now())
   const push = (stream, line) => lokiPush(guide, [{ stream, values: [[at, line]] }])
@@ -421,7 +422,7 @@ test('DOC-37 the MCP server offers as many tools, resources and prompts as its p
   assert.match(past.text, /11,?000/)
 })
 
-test('DOC-38 what the page says of a request refused in part is what happens', { todo: 'DOC-F7: "A refused request stores nothing", but when one line of a push is refused with 400 the others are stored' }, async () => {
+test('DOC-38 what the page says of a request refused in part is what happens', async () => {
   const stream = { service_name: `docs-part-${runId}` }
   const at = Date.now() - 1_000
   ok(await lokiPush(guide, [{ stream, values: [[ns(at), 'good'], [ns(at + 1), 'x'.repeat(257 * 1024)]] }]), 400)
@@ -430,7 +431,7 @@ test('DOC-38 what the page says of a request refused in part is what happens', {
   assert.ok(!(await markdown('/docs/ingest')).includes('A refused request stores nothing'), 'the page says that nothing was stored')
 })
 
-test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', { todo: 'DOC-F17: nothing on dots, on a unit of 1, or on service.namespace, which is not "a label" but a part of job' }, async () => {
+test('DOC-39 the page says how an OpenTelemetry metric is renamed, so that its sender can find it', async () => {
   const resource = { attributes: attrs({ 'service.name': 'pay', 'service.namespace': `docs-${runId}`, 'cloud.region': 'eu' }) }
   const metric = { name: 'e2e.docs.load', unit: '1', gauge: { dataPoints: [{ asDouble: 0.5, timeUnixNano: ns(Date.now()) }] } }
   ok(await otlp(guide, 'metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ metrics: [metric] }] }] }), 200)

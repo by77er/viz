@@ -3,7 +3,7 @@
 // sender had. They are programs this repository does not carry: name a directory with those you have.
 //   VIZ_E2E_SENDERS=~/senders node e2e/run.mjs … --only ingest-senders
 // It may hold `prometheus` (3.x), `otelcol` (any build of the OpenTelemetry Collector with the otlp
-// receiver and the otlphttp exporter), `alloy` and `promtail`. A missing one is skipped. They are only
+// receiver and the otlp_http exporter, 0.144 or newer), `alloy` and `promtail`. A missing one is skipped. They are only
 // run here, never copied from (AGENTS.md, "Licensing").
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -116,7 +116,7 @@ describe('real senders with the documented configuration', { concurrency: true }
 
   test('ING-96 the OpenTelemetry Collector: spans, log records and metrics sent through it are stored as they were', { skip: needs('otelcol') }, async () => {
     const port = await freePort()
-    const snippet = file('otelcol.yaml', documented('yaml', /otlphttp/))
+    const snippet = file('otelcol.yaml', documented('yaml', /otlp_?http\/viz/))
     const ours = file('otelcol-receiver.yaml', `receivers: { otlp: { protocols: { http: { endpoint: '127.0.0.1:${port}' } } } }\nservice: { telemetry: { metrics: { level: none } } }\n`)
     await start('otelcol', ['--config', snippet, '--config', ours], `http://127.0.0.1:${port}/`)
     await throughOtlp(`http://127.0.0.1:${port}`, 'e2e-otelcol')
@@ -150,12 +150,13 @@ otelcol.receiver.otlp "in" {
     assert.ok(value.length === 1 && value[0].values.every(([, v]) => v === '1'), 'one series, always up')
   })
 
-  test('ING-99 a Prometheus that is told the ingest buffer is full waits and sends again, and nothing is lost', { skip: needs('prometheus'), todo: 'ING-F5: Prometheus drops what is answered 429 unless its queue_config sets retry_on_http_429, and the page does not set it' }, async () => {
-    // Stands between the two. For six seconds it answers as viz does when a buffer is full (edge/src/index.ts); the rest it passes on.
+  test('ING-99 a Prometheus that is told to wait, as viz says it (503) and as a proxy may (429), sends again, and nothing is lost', { skip: needs('prometheus') }, async () => {
+    // Stands between the two. For six seconds it refuses, by turns as viz does when a buffer is full (edge/src/index.ts) and with the 429 of a proxy; the rest it passes on.
     let refuse = 0
+    let refused = 0
     const between = createHttpServer(async (req, res) => {
       const body = Buffer.concat(await req.toArray())
-      if (Date.now() < refuse) return res.writeHead(429, { 'Content-Type': 'text/plain', 'Retry-After': '2' }).end('ingest buffer is full; retry the whole request\n')
+      if (Date.now() < refuse) return res.writeHead(refused++ % 2 ? 429 : 503, { 'Content-Type': 'text/plain', 'Retry-After': '1' }).end('ingest buffer is full; retry the whole request\n')
       const { authorization, ...rest } = req.headers
       const headers = Object.fromEntries(Object.entries({ Authorization: authorization, ...rest }).filter(([h]) => /^(authorization|content-type|content-encoding|user-agent|x-prometheus-.*)$/i.test(h)))
       const answer = await http('POST', req.url, { body, headers })
@@ -166,6 +167,7 @@ otelcol.receiver.otlp "in" {
     const local = await documentedPrometheus('told429', `http://127.0.0.1:${port}`)
     setTimeout(() => (refuse = Date.now() + 6_000), 12_000)
     await sameSamples(local, `e2e-told429-${runId}`)
+    assert.ok(refused >= 2, `it was refused ${refused} times`)
   })
 
   test('ING-98 Promtail: every line of a file is stored, blank ones, long ones and bytes that are not UTF-8 included', { skip: needs('promtail') }, async () => {

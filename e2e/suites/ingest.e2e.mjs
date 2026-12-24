@@ -93,7 +93,7 @@ describe('keys', () => {
     assert.deepEqual(lines.map((l) => l.line), ['payment provider timed out after 2500 ms'])
   })
 
-  test('ING-04 every path the Send data page lists takes what it says', { todo: 'ING-F2: the page lists /api/v1/push for metrics, and it answers 404' }, async () => {
+  test('ING-04 every path the Send data page lists takes what it says', async () => {
     const page = ok(await http('GET', '/docs/ingest.md'), 200).text
     const listed = [...page.matchAll(/^\| `(\/[^`]+)` \| ([^|]+) \| `write` \|$/gm)].map((m) => m[1])
     assert.ok(listed.length >= 5, 'the table of paths')
@@ -324,7 +324,7 @@ describe('OTLP metrics', () => {
     const got = (await prom.query(key, `{job="hist",run="${runId}",__name__=~"http_server.*"}`)).result.map((r) => [r.metric.__name__, r.metric.le, num(r.value[1])]).sort()
     assert.deepEqual(got, [['http_server_request_duration_seconds_bucket', '+Inf', 3], ['http_server_request_duration_seconds_bucket', '1', 1], ['http_server_request_duration_seconds_count', undefined, 3], ['http_server_request_duration_seconds_sum', undefined, 6]])
   })
-  test('ING-26 bytes that are not UTF-8 in one attribute do not cost the other metrics of the request', { todo: 'ING-F8: the whole request is refused with 400, where traces and logs replace the bytes as the OTLP specification asks' }, async () => {
+  test('ING-26 bytes that are not UTF-8 in one attribute do not cost the other metrics of the request', async () => {
     const res = await otlpProto(key, 'metrics', metricsOf(attrs({ 'service.name': 'utf8', run: runId }), [gauge('e2e.good'), gauge('e2e.bad', '', [point({ attributes: [{ key: 'x', value: S(Buffer.from([0x61, 0xff, 0x62])) }] })])]))
     ok(res, 200)
     assert.equal((await prom.query(key, `e2e_good{run="${runId}"}`)).result.length, 1)
@@ -449,7 +449,7 @@ describe('OTLP logs', () => {
     assert.deepEqual(lines.map((l) => l.line.length).sort((a, b) => a - b), good.map((r) => r.body.stringValue.length).sort((a, b) => a - b))
   })
 
-  test('ING-42 a record with a stack trace of 20 KB is stored: the page allows an attribute value 64 KiB', { todo: 'ING-F3: over 8,192 bytes in one attribute the whole log record is refused' }, async () => {
+  test('ING-42 a record with a stack trace of 20 KB is stored: the page allows an attribute value 64 KiB', { todo: 'ING-F3: every reader takes such a value since D116, and edge stores it once a later release sets INGEST_LOG_VALUE_BYTES' }, async () => {
     const stack = many(500, (i) => `\tat com.example.shop.Checkout.step${i}(Checkout.java:${i})`).join('\n')
     assert.ok(stack.length > 20_000 && stack.length < 65_536)
     const res = ok(await otlpProto(key, 'logs', logsOf(attrs({ 'service.name': 'e2e-stack', run: runId }), [record({ body: S('checkout failed'), attributes: attrs({ 'exception.type': 'java.lang.IllegalStateException', 'exception.stacktrace': stack }) })])), 200)
@@ -457,7 +457,7 @@ describe('OTLP logs', () => {
     assert.deepEqual((await read('e2e-stack')).map((l) => l.labels.exception_stacktrace), [stack])
   })
 
-  test('ING-43 the scope a record came from is kept, as Loki keeps it (scope_name, scope_version)', { todo: 'ING-F7: the scope\'s name and version are dropped, and the answer does not say so' }, async () => {
+  test('ING-43 the scope a record came from is kept, as Loki keeps it (scope_name, scope_version)', async () => {
     ok(await otlpProto(key, 'logs', logsOf(attrs({ 'service.name': 'e2e-scope', run: runId }), [record()], { name: 'com.example.shop', version: '1.2.3' })), 200)
     const [l] = await read('e2e-scope')
     assert.deepEqual([l.labels.scope_name, l.labels.scope_version], ['com.example.shop', '1.2.3'])
@@ -528,14 +528,14 @@ describe('Loki push', () => {
     ok(await send(gzipSync(good).subarray(0, 30), { ...JSON_TYPE, 'Content-Encoding': 'gzip' }), 400)
   })
 
-  test('ING-54 a push viz finds no stream in is refused, not acknowledged', { todo: 'ING-F9: {} and {"stream": [...]} are answered 204 and stored nowhere; Loki answers 422' }, async () => {
+  test('ING-54 a push viz finds no stream in is refused, not acknowledged', async () => {
     for (const body of ['{}', JSON.stringify({ stream: [{ stream: { run: runId }, values: [[ns(Date.now()), 'x']] }] })]) {
       const res = await http('POST', '/loki/api/v1/push', { key, body, headers: JSON_TYPE })
       assert.ok(res.status >= 400 && res.status < 500, `${body.slice(0, 20)}: ${res.status}`)
     }
   })
 
-  test('ING-55 a structured metadata name with a dot is stored with an underscore, as Loki stores it', { todo: 'ING-F10: the entry is refused with 400' }, async () => {
+  test('ING-55 a structured metadata name with a dot is stored with an underscore, as Loki stores it', async () => {
     ok(await lokiPush(key, [{ stream: { run: runId, c: 'dot' }, values: [[ns(Date.now()), 'x', { 'trace.id': 'abc' }]] }]), 204)
     assert.deepEqual((await linesOf(key, `{run="${runId}",c="dot"}`)).map((l) => l.labels.trace_id), ['abc'])
   })
