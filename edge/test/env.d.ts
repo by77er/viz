@@ -8,10 +8,6 @@ declare namespace Cloudflare {
     RULER_SINK: Service<import('../src/recorded').RecordedSamples>
     MCP_SINK: Service<import('../src/recorded').RecordedSamples>
     BARE_SINK: Service<import('../src/recorded').RecordedSamples>
-    /** The same three ways for `TenantStreams`: as control, as another Worker, and with no props. */
-    CONTROL_STREAMS: Service<import('../src/streams').TenantStreams>
-    RULER_STREAMS: Service<import('../src/streams').TenantStreams>
-    BARE_STREAMS: Service<import('../src/streams').TenantStreams>
   }
 }
 

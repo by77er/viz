@@ -11,11 +11,7 @@
   "services": [
     { "binding": "RULER_SINK", "service": "viz-edge", "entrypoint": "RecordedSamples", "props": { "caller": "viz-ruler" } },
     { "binding": "MCP_SINK", "service": "viz-edge", "entrypoint": "RecordedSamples", "props": { "caller": "viz-mcp" } },
-    { "binding": "BARE_SINK", "service": "viz-edge", "entrypoint": "RecordedSamples" },
-    // The same for the entrypoint control calls (TenantStreams, D111).
-    { "binding": "CONTROL_STREAMS", "service": "viz-edge", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } },
-    { "binding": "RULER_STREAMS", "service": "viz-edge", "entrypoint": "TenantStreams", "props": { "caller": "viz-ruler" } },
-    { "binding": "BARE_STREAMS", "service": "viz-edge", "entrypoint": "TenantStreams" }
+    { "binding": "BARE_SINK", "service": "viz-edge", "entrypoint": "RecordedSamples" }
   ],
   // API keys (`key:<keyId>`) and per-tenant pool maps (`pool:<tenant>`).
   "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000000" }],
