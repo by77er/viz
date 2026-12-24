@@ -383,6 +383,7 @@ async function main() {
       await page.waitForSelector('[data-testid=halted]')
       await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'retry', null, { timeout: 2000 }).catch(() => {})
       const focus = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
+      for (let i = 0; i < 40 && aborted.length === 0; i++) await sleep(50) // the browser reports the request after the page has said it stopped
       check('Cancel is offered from 2 s and aborts the request', cancelAt >= 1900 && aborted.some((e) => /abort|cancel/i.test(e || '')), `${cancelAt} ms, ${aborted.join()}`)
       timed('… and within 2.6 s of the press', cancelAt < 2600, `${cancelAt} ms`)
       check('M3: after Cancel by keyboard, focus is on Retry, which stands in its place', focus === 'retry', String(focus))
@@ -922,11 +923,12 @@ async function main() {
       {
         const { ctx, page } = await newPage({ viewport: { width: 1500, height: 700 } })
         await ctx.addInitScript(() => {
-          if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
           let kept = null
           try { kept = JSON.parse(sessionStorage.getItem('viz.scroll') || 'null') } catch {}
           window.__late = null
           const watch = () => {
+            // Asked in a frame: at document start, WebKit has no navigation entry yet.
+            if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
             if (kept && kept.y > 0 && Math.round(scrollY) === kept.y) setTimeout(() => { scrollTo(0, 0); setTimeout(() => { window.__late = { kept: kept.y, after: Math.round(scrollY) } }, 300) }, 150)
             else requestAnimationFrame(watch)
           }
