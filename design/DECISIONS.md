@@ -6803,6 +6803,10 @@ point. The ruler applies it to every receiver of a notifier config, control to t
    beside the config and the same wherever the same address stands. An address sent back in that form
    means the stored one; one that means none is refused. A field viz does not use is refused, and in a
    config stored before that it is shown without its value.
+5. **What one receiver may spend is bounded.** At most 16 destinations, and `delivery` within bounds:
+   `max_attempts` 1 to 50, `base_backoff` 1 s to 1 h, `max_backoff` from that to 1 h, `timeout` 100 ms
+   to 30 s. A config stored before this keeps its destinations, and a value outside counts as the
+   nearest one inside.
 
 **Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
 the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
@@ -6811,7 +6815,8 @@ front of the person who types it than found out when an alert does not arrive. T
 nothing about the second hop if redirects were followed. Stored addresses are treated by what they do
 today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
 noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
-on.
+on. Every destination is a stored row and up to `max_attempts` requests for each notification, and a
+request that never answers holds the notifier for `timeout`, so the three are what a config can cost.
 
 **Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
 does not see the address it connects to, so that is left to the platform: `fetch` goes out over the

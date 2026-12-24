@@ -5,7 +5,7 @@
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
 import { SHORTENED, webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
 import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
-import { LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
+import { formatDuration, LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
 export interface Matcher {
   name: string
@@ -168,6 +168,16 @@ function duration(c: Ctx, v: unknown, path: string, fallback: number, min: numbe
   return ms
 }
 
+/** Destinations of one receiver. Each of them is a row and up to `max_attempts` requests for every notification. */
+export const MAX_DESTINATIONS = 16
+
+/** A duration of `delivery`. Earlier releases had no upper bound: what they stored counts as the nearest value inside. */
+function bounded(c: Ctx, v: unknown, path: string, fallback: number, min: number, max: number): number {
+  const ms = duration(c, v, path, fallback, 1)
+  if (ms < min || ms > max) c.late(path, `must be from ${formatDuration(min)} to ${formatDuration(max)}`, `Use e.g. "${formatDuration(fallback)}", or leave it out for that.`)
+  return Math.min(max, Math.max(min, ms))
+}
+
 const ROUTE_FIELDS = new Set(['receiver', 'group_by', 'match', 'match_re', 'matchers', 'continue', 'group_wait', 'group_interval', 'repeat_interval', 'routes'])
 
 function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null, index: number, receivers: Set<string>, budget: { routes: number }): Route | null {
@@ -311,6 +321,7 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         if (cfg.channel !== undefined && typeof cfg.channel !== 'string') c.late(`${path}.channel`, 'channel must be a string', 'Write e.g. "#alerts", or leave it out for the address\'s own channel.')
         list.push({ key: `slack[${j}]`, kind: 'slack', ...address(c, cfg.api_url, `${path}.api_url`), sendResolved: cfg.send_resolved === true, maxAlerts: 0, channel: typeof cfg.channel === 'string' ? cfg.channel : null, secret: null, format: 'alertmanager' })
       })
+      if (list.length > MAX_DESTINATIONS) c.late(p, `receiver "${r.name}" has ${list.length} destinations; the limit is ${MAX_DESTINATIONS}`, 'Send to one address that passes it on, or split the receiver and route to both parts with "continue": true.')
       receivers.set(r.name, list)
     })
   }
@@ -341,11 +352,12 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
   onlyKnown(c, d, DELIVERY_FIELDS, 'delivery')
   const maxAttempts = d.max_attempts === undefined ? 8 : d.max_attempts
   if (typeof maxAttempts !== 'number' || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) c.err('delivery.max_attempts', 'max_attempts must be an integer from 1 to 50', 'Use e.g. 8.')
+  const baseBackoffMs = bounded(c, d.base_backoff, 'delivery.base_backoff', 1000, 1000, 3_600_000)
   const delivery: Delivery = {
     maxAttempts: typeof maxAttempts === 'number' ? maxAttempts : 8,
-    baseBackoffMs: duration(c, d.base_backoff, 'delivery.base_backoff', 1000, 1),
-    maxBackoffMs: duration(c, d.max_backoff, 'delivery.max_backoff', 5 * 60_000, 1),
-    timeoutMs: duration(c, d.timeout, 'delivery.timeout', 10_000, 100),
+    baseBackoffMs,
+    maxBackoffMs: bounded(c, d.max_backoff, 'delivery.max_backoff', Math.max(baseBackoffMs, 5 * 60_000), baseBackoffMs, 3_600_000),
+    timeoutMs: bounded(c, d.timeout, 'delivery.timeout', 10_000, 100, 30_000),
   }
   if (doc.external_url !== undefined && typeof doc.external_url !== 'string') c.err('external_url', 'external_url must be a string', 'Give the URL of the alerting UI.')
   if (c.errors.length > 0 || !root) return { ok: false, errors: c.errors }

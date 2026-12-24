@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileConfig, groupKey, groupLabels, inhibitedBy, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
+import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
 import { classify, maxWindowMs } from '../src/classify'
 import { slackPayload, webhookPayload } from '../src/payload'
 import { parseRuleFile } from '../src/rules'
@@ -354,6 +354,38 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
       'receivers[0].webhook_configs[0].url', 'receivers[1].name', 'receivers[2].pagerduty_configs', 'inhibit_rules[0].source_match', 'inhibit_rules[0].target_match', 'delivery.max_attempts', 'nope']) {
       expect(paths, p).toContain(p)
     }
+  })
+
+  it('bounds what one receiver and its delivery may spend; a config stored before that keeps its destinations and gets the nearest value', () => {
+    const hooks = (n: number) => Array.from({ length: n }, (_, i) => ({ url: `https://receiver.example.com/${i}` }))
+    const config = (webhooks: number, slack: number, delivery: object) => ({
+      ...base,
+      route: { receiver: 'a' },
+      receivers: [{ name: 'a', webhook_configs: hooks(webhooks), slack_configs: hooks(slack).map((h) => ({ api_url: h.url })) }],
+      delivery,
+    })
+    const problems = (input: unknown) => {
+      const r = compileConfig(input)
+      return r.ok ? [] : r.errors.map((e) => `${e.path}: ${e.message}`)
+    }
+    expect(problems(config(10, 6, {}))).toEqual([])
+    expect(problems(config(10, 7, {}))).toEqual(['receivers[0]: receiver "a" has 17 destinations; the limit is 16'])
+    expect(problems(config(1, 0, { max_attempts: 50, base_backoff: '1s', max_backoff: '1h', timeout: '30s' }))).toEqual([])
+    expect(problems(config(1, 0, { max_attempts: 1, base_backoff: '1h', timeout: '100ms' }))).toEqual([]) // max_backoff follows it up
+    expect(problems(config(1, 0, { max_attempts: 51, base_backoff: '999ms', max_backoff: '61m', timeout: '31s' }))).toEqual([
+      'delivery.max_attempts: max_attempts must be an integer from 1 to 50',
+      'delivery.base_backoff: must be from 1s to 1h',
+      'delivery.max_backoff: must be from 1s to 1h',
+      'delivery.timeout: must be from 100ms to 30s',
+    ])
+    expect(problems(config(1, 0, { base_backoff: '2h', max_backoff: '5m', timeout: '99ms' }))).toEqual([
+      'delivery.base_backoff: must be from 1s to 1h',
+      'delivery.max_backoff: must be from 1h to 1h',
+      'delivery.timeout: must be from 100ms to 30s',
+    ])
+    const stored = effectiveConfig(config(20, 5, { max_attempts: 50, base_backoff: '1ms', max_backoff: '30d', timeout: '10m' }), null)!
+    expect(stored.receivers.get('a')!.length).toBe(25)
+    expect(stored.delivery).toEqual({ maxAttempts: 50, baseBackoffMs: 1000, maxBackoffMs: 3_600_000, timeoutMs: 30_000 })
   })
 
   it('inhibits targets that share the `equal` labels with a firing source, and never lets an alert inhibit itself', () => {

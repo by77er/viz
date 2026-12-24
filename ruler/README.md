@@ -1145,6 +1145,11 @@ would.
 saved before that keeps its notifications: such a field is not used, and is shown as `…`, because it
 may hold a credential.
 
+**What one receiver may spend** (`MAX_DESTINATIONS`, `bounded`): at most 16 destinations, its webhooks
+and Slack entries together, and `delivery` within bounds (`max_attempts` 1 to 50, `base_backoff` 1s to
+1h, `max_backoff` from that to 1h, `timeout` 100ms to 30s). Outside them is a 422. A stored config
+keeps every destination it has, and a stored value outside counts as the nearest one inside.
+
 **A notification that waits follows its destination.** An outbox row keeps the address it was
 decided for, and can wait there for minutes or hours while a receiver is down. Whatever changes
 the configuration (`setConfig`, or another destination in control) settles every waiting row in
@@ -1389,7 +1394,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 
 | File | Tests | What |
 |---|---|---|
-| `unit.test.ts` | 23 | durations, alignment, backoff, templates, classification, validation, routing, inhibition, silences, payloads (a Slack message in which every name, label and annotation tries to be a mention, a link and an entity) |
+| `unit.test.ts` | 24 | durations, alignment, backoff, templates, classification, validation, routing, the bounds of a receiver and of `delivery` (refused, and stored ones), inhibition, silences, payloads (a Slack message in which every name, label and annotation tries to be a mention, a link and an entity) |
 | `prometheus.test.ts` | 27 | Prometheus semantics, each test named after the upstream test it encodes |
 | `ruler.test.ts` | 32 | scheduling, replays, write counts, evaluator errors, limits, sink, health, isolation, dead-man's switch |
 | `notifier.test.ts` | 25 | Alertmanager behaviour on a fake clock |

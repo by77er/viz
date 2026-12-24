@@ -1426,6 +1426,27 @@ export const MUTANTS = [
     edits: one('src/monitors.ts', "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, 'x'))", "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, (_t, at) => (at === 0 ? 'https://x' : 'x')))"),
     tests: ['test/monitors.test.ts'],
   },
+  // ───────────── what one receiver may spend (README part 17) ─────────────
+  {
+    name: 'destinations: a receiver may have any number of them',
+    edits: one('src/amconfig.ts', 'if (list.length > MAX_DESTINATIONS) c.late(', 'if (list.length > 1e9) c.late('),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'destinations: a stored receiver with more than the limit takes the whole config with it',
+    edits: one('src/amconfig.ts', 'if (list.length > MAX_DESTINATIONS) c.late(', 'if (list.length > MAX_DESTINATIONS) c.err('),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'delivery: a value outside its bounds is saved',
+    edits: one('src/amconfig.ts', '  if (ms < min || ms > max) c.late(path, `must be from', '  if (ms < 0) c.late(path, `must be from'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'delivery: a stored value outside its bounds is used as it is',
+    edits: one('src/amconfig.ts', '  return Math.min(max, Math.max(min, ms))', '  return ms'),
+    tests: ['test/unit.test.ts'],
+  },
   // ───────────── dryRun, read in one place (README part 2) ─────────────
   {
     name: 'dryRun: a value that is neither true nor false is taken for false',
