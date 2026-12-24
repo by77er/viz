@@ -857,7 +857,7 @@ configuration, which the deploy does not create yet ("Needed changes elsewhere")
 
 | Binding | Counted per | Where, and when | Proposed limit / 60 s | In the tests |
 |---|---|---|---|---|
-| `OAUTH_RL_SOURCE` | client network: IPv4 address, IPv6 /64 (an IPv4-mapped address as IPv4), from `CF-Connecting-IP`; without one, one shared key; Cloudflare's Workers address (`2a06:98c0:3600::103`) not at all | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD), first thing, before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Each of the three is counted by itself, and apart by sender, as the browser says it (`Sec-Fetch-Site`: a page of this origin, one of another site, or none) | 120 | 5 |
+| `OAUTH_RL_SOURCE` | client network: IPv4 address, IPv6 /64 (an IPv4-mapped address as IPv4), from `CF-Connecting-IP`; without one, one shared key; Cloudflare's Workers address (`2a06:98c0:3600::103`) not at all | `/oauth/register` (POST) and `/oauth/authorize` (GET, HEAD), first thing, before the body is read; `/oauth/token` and `/oauth/revoke` only for a request without a genuine credential (malformed, or no tag). Each of the three uses has a count of its own | 120 | 5 |
 | `OAUTH_RL_SOURCE_48` | the IPv6 /48 | the same, after the /64 | 1,200 | 8 |
 | `OAUTH_RL_CREDENTIAL` | the presented code, refresh token or access token (SHA-256 prefix), tagged, not expired, not listed dead | `/oauth/token` and `/oauth/revoke`, before the object | 5 | 3 |
 | `OAUTH_RL_TENANT` | its tenant: a fuse | the same, after the credential | 6,000 | 12 |
@@ -1171,8 +1171,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 2026-12-24, what the OAuth endpoints answer in and what a request is counted as: `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the
 whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.ts` (a refusal is a sentence of viz's own and names nothing of the request but one scope that looks like one; each use of
-the endpoints has a count of its own for each kind of sender; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
-Against the source before the change all seven of its tests fail.
+the endpoints has a count of its own, and no header a sender writes gives it another; what another site's page asks of `/oauth/authorize` other than in a window is a 403 before it is counted).
+Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
+character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and

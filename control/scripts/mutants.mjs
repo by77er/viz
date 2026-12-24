@@ -232,6 +232,14 @@ const mutants = [
   ["rate limit (D70) M-2: an absent limiter is logged on every request", [["src/ratelimit.ts", "  if (logged.has(what)) return\n", ""]]],
   ["rate limit (D70) M-2: an absent limiter is not logged", [["src/ratelimit.ts", "  logOnce(`${name}:absent`, ", "  void (`${name}:absent`, "]]],
   ["rate limit (D70) M-2: /healthz does not report the limiters", [["src/index.ts", "...LIMITERS.map((n) => `${n}: ${limits[n]}`), ", ""]]],
+  // ---- D70, answers and counts (24 December 2026); tests: test/oauth-answers.test.ts, test/ratelimit.test.ts ----
+  ["rate limit (D70) answers and counts: one count for every use of a network", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, key]"]]],
+  ["rate limit (D70) answers and counts: a count for each sender a request claims", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, `${use}.${req.headers.get('Sec-Fetch-Site')}|${key}`]"]]],
+  ["rate limit (D70) answers and counts: what nobody sees is served and counted", [["src/oauth-http.ts", "if (authorizes && unseen(req)) return", "if (false) return"]]],
+  ["rate limit (D70) answers and counts: a window of another site is refused too", [["src/oauth-http.ts", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') || ("]]],
+  ["rate limit (D70) answers and counts: every scope that is not offered is named", [["src/oauth.ts", "unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null", "unknown.join(' ')"]]],
+  ["rate limit (D70) answers and counts: error_description keeps every character", [["src/oauth-http.ts", "description.replace(/[^\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]/g, '')", "description"]]],
+  ["rate limit (D70) answers and counts: a repeated parameter is named whatever it is called", [["src/oauth-http.ts", "FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'", "`The parameter ${k}`"]]],
   // ---- the second review of D70 (design/reviews/d70-rate-limits-r2.md): the cascade, the share, m-2, and the list of dead credentials ----
   ["rate limit (D70) R2-M1: a wider key is asked after a narrower one was skipped (the fuse alone counts a dead credential again)", [["src/ratelimit.ts", "    if (verdict === 'unchecked') return null\n", ""]]],
   ["rate limit (D70) R2 m-2: an expired refresh token or code is counted against its network again", [["src/oauth-http.ts", "  if (credentialExpired(presented)) return unknownGrant()\n", "  if (credentialExpired(presented)) return refusedHere(req, env, unknownGrant())\n"]]],

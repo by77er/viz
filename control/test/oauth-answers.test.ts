@@ -1,6 +1,6 @@
 /**
  * What the OAuth endpoints answer in, and what a request is counted as: an answer's sentences are viz's own and hold nothing of
- * the request but one scope that looks like one, and each use of the endpoints, by each kind of sender, has a count of its own.
+ * the request but one scope that looks like one, and each use of the endpoints has a count of its own, whoever says they sent it.
  */
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -86,19 +86,21 @@ describe('who asks, and what it is counted as', () => {
     for (const headers of [WINDOW, OWN, {}]) expect(await ask(url, headers), JSON.stringify(headers)).toBe(200)
   })
 
-  it('windows of other sites, programs, registrations and refused token requests each have a count of their own', async () => {
+  it('registrations, the authorization page and refused token requests each have a count of their own, and what a request says of its sender gives it no other', async () => {
     const url = authorizeUrl(await newClient(), (await pkce()).challenge)
-    const { ask, keys } = counting(2)
+    const { ask, keys } = counting(3)
     const registration: RequestInit = { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [REDIRECT] }) }
-    const json = { 'Content-Type': 'application/json' }
-    const uses: [string, () => Promise<number>][] = [
-      ['a window of another site', () => ask(url, WINDOW)],
-      ['a program', () => ask(url)],
-      ['a program registers', () => ask('/oauth/register', json, registration)],
-      ['a site registers', () => ask('/oauth/register', { ...json, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }, registration)],
-      ['a token request without a credential', () => ask('/oauth/token', { 'Content-Type': FORM }, { method: 'POST', body: 'x=1' })],
+    const FROM: Record<string, string>[] = [{}, WINDOW, { ...WINDOW, 'Sec-Fetch-Site': 'same-origin' }, { ...WINDOW, 'Sec-Fetch-Site': 'same-site' }, OWN]
+    const uses: [string, (headers: Record<string, string>) => Promise<number>][] = [
+      ['the page', (h) => ask(url, h)],
+      ['a registration', (h) => ask('/oauth/register', { 'Content-Type': 'application/json', ...h }, registration)],
+      ['a token request without a credential', (h) => ask('/oauth/token', { 'Content-Type': FORM, ...h }, { method: 'POST', body: 'x=1' })],
     ]
-    for (const [what, go] of uses) expect([await go(), await go(), await go()].map((s) => s === 429), what).toEqual([false, false, true])
+    for (const [what, go] of uses) {
+      const answers: number[] = []
+      for (const headers of FROM) answers.push(await go(headers))
+      expect(answers.map((s) => s === 429), what).toEqual([false, false, false, true, true])
+    }
     expect(new Set(keys()).size).toBe(uses.length)
   })
 })

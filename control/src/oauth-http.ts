@@ -2,7 +2,7 @@ import { CLIENT_ID, CLIENT_METADATA, OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_SCOPES
 import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } from './cimd'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
-import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource, sentBy } from './ratelimit'
+import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource } from './ratelimit'
 import type { Tenant } from './tenant'
 import { randomId } from './util'
 
@@ -482,8 +482,12 @@ async function revoke(req: Request, env: OAuthHttpEnv, later: Later): Promise<Re
   return json(200, null)
 }
 
-/** Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything is counted or read. */
-const unseen = (req: Request): boolean => sentBy(req) === 'other' && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
+/**
+ * Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything
+ * is counted or read. The browser sets these headers and no page can change them (Fetch Metadata); a program can, and only has itself refused.
+ */
+const unseen = (req: Request): boolean =>
+  /^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
 
 export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: ExecutionContext): Promise<Response> {
   const path = new URL(req.url).pathname
