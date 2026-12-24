@@ -2,7 +2,7 @@
    the script computes geometry only, at the pixel size of its region, and redraws when that size changes. The functions under
    "rules as functions" are the Chart README's rules as code, pure (no page), and tools/test/chart-rules.test.mjs checks them as properties.
    This module is the chart's one source. Nothing in it reads the page before vzChart is called. tools/build.mjs copies it into dist/ for
-   applications (viz-chart.mjs) and, with src/chart-demos.js, into the Chart preview and dist/viz-chart.js as one
+   applications (viz-chart.mjs, its types from chart.d.ts) and, with src/chart-demos.js, into the Chart preview and dist/viz-chart.js as one
    script for pages (tools/chart-script.mjs, which asks for one export statement, at the end). */
 const MIN = 60000, H = 60 * MIN, D = 24 * H
 const key = (labels) => Object.keys(labels).sort().map((k) => k + '=' + labels[k]).join(',')
@@ -172,14 +172,41 @@ function chartFacts(m, vis, spec) {
 const seriesName = (m, s) => (s.slot ? '' : 'Other, ') + m.names.order.map((k) => s.labels[k]).filter((x) => x != null && x !== '').join(' · ')
 const TSTEPS = [MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, H, 2 * H, 3 * H, 6 * H, 12 * H, D, 2 * D, 7 * D]
 const two = (n) => String(n).padStart(2, '0'), DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const clock = (t) => { const d = new Date(t); return two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()) }
-const day = (t) => { const d = new Date(t); return DAYS[d.getUTCDay()] + ' ' + d.getUTCDate() }
-const stamp = (t, long) => (long ? new Date(t).getUTCDate() + ' ' + MONTHS[new Date(t).getUTCMonth()] + ' ' : '') + clock(t)
+/* Times. The data's times are instants (epoch milliseconds), and a chart writes all of them in one zone: 'UTC' (the default), 'local' (the
+   device's) or a function from an instant to its offset, in minutes east of UTC. An instant is moved by its zone's offset at that instant
+   and read with the UTC getters, so a range across a clock change is written right on both sides of it. `now` (a function, or null) is
+   what the words about a day are measured against: with it, a range of clock times that does not end today says its day. */
+function clockOf(zone, now = null) {
+  const offset = typeof zone === 'function' ? (t) => zone(t) * MIN : zone === 'local' ? (t) => -new Date(t).getTimezoneOffset() * MIN : () => 0
+  const at = (t) => new Date(t + offset(t)), clock = (t) => { const d = at(t); return two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()) }
+  const date = (t) => at(t).getUTCDate() + ' ' + MONTHS[at(t).getUTCMonth()], stamp = (t, long) => (long ? date(t) + ' ' : '') + clock(t)
+  const year = (t) => at(t).getUTCFullYear(), sameDay = (a, b) => date(a) === date(b) && year(a) === year(b)
+  return { clock, stamp, midnight: (t) => clock(t) === '00:00', day: (t) => DAYS[at(t).getUTCDay()] + ' ' + at(t).getUTCDate(),
+    /* A range: with its dates when it is longer than a day; else as clock times, after its day when it does not end today. */
+    range(a, b) { const long = b - a > D, words = stamp(a, long) + ' to ' + stamp(b, long); return long || !now || sameDay(b, now()) ? words : date(a) + (year(a) === year(now()) ? '' : ' ' + year(a)) + ', ' + words },
+    /* The instants in [a, b) at which the zone's clock stands at a whole number of `step`s. After a clock change a step counted from `a`
+       may land beside one (six hours after 00:00 it is 07:00, or 05:00) and is moved onto it; a time the change skipped has no tick. */
+    ticks(a, b, step) {
+      const out = [], base = offset(a), moved = (t) => t + base - offset(t), on = (t) => (t + offset(t)) % step === 0
+      for (let t = a - (a + base) % step; t < b || moved(t) < b; t += step) { const at = on(t) ? t : moved(t); if (at >= a && at < b && on(at)) out.push(at) }
+      return out } }
+}
+const UTC = clockOf('UTC')
+/* A duration, largest unit first: "15 s", "1 min 30 s", "2 h". */
+const durationWords = (ms) => { let left = Math.round(ms), out = ''; for (const [unit, size] of [['d', D], ['h', H], ['min', MIN], ['s', 1000], ['ms', 1]]) { const n = Math.floor(left / size); if (n) { out += ' ' + n + ' ' + unit; left -= n * size } } return out.trim() }
+/* What a step of the data holds: "every 6 min, max", and with no aggregate, a value read at each step, "one value every 15 s". */
+const stepWords = (spec) => (spec.agg ? `every ${durationWords(spec.step)}, ${spec.agg}` : `one value every ${durationWords(spec.step)}`)
+/* A word with the chart's unit after it, "Last, ms"; a result with no unit leaves no empty place for one. */
+const inUnit = (word, unit) => (unit ? word + ', ' + unit : word)
+/* A legend row's accessible name: the words the row shows, so that a person who speaks what they see is understood, then what they stand
+   for (its every label; what Other is), unless that holds the words already. */
+const rowName = (row) => (row.other ? `Other ${row.other} series, as one band` : row.shown === '' || row.full.includes(row.shown) ? row.full : row.shown + ': ' + row.full)
 /* The text form: the same facts in sentences, from the same model and facts as the picture (Chart README, "Text form"). */
 function textLines(m, vis, facts, spec, o) {
-  const fmt = o.fmt.value, unit = m.unit.unit, long = m.t1 - m.t0 > D, when = (t) => stamp(t, long), end = when(m.t1), list = (a, v) => (a.length ? a.map((s) => `${seriesName(m, s)} (${fmt(v(s))})`).join('; ') : 'none')
+  const times = o.clock ?? UTC, fmt = o.fmt.value, long = m.t1 - m.t0 > D, when = (t) => times.stamp(t, long), end = when(m.t1), list = (a, v) => (a.length ? a.map((s) => `${seriesName(m, s)} (${fmt(v(s))})`).join('; ') : 'none')
   const drawnN = facts.drawn.length, chosen = vis.lines.length < m.coloured.length || !vis.band && m.other.length
-  const lines = [`${o.title}, ${unit}, ${when(m.t0)} to ${end}, every ${spec.step / MIN} min, ${spec.agg}. ${m.listed.length} series${m.other.length ? `, ${m.coloured.length} drawn separately and ${m.other.length} as one band` : ''}${chosen ? `; ${drawnN} drawn, as chosen in the legend` : ''}.`]
+  const lines = [`${inUnit(o.title, m.unit.unit)}, ${times.range(m.t0, m.t1)}, ${stepWords(spec)}. ${m.listed.length} series${m.other.length ? `, ${m.coloured.length} drawn separately and ${m.other.length} as one band` : ''}${chosen ? `; ${drawnN} drawn, as chosen in the legend` : ''}.`]
+  if (spec.partial) lines.push(spec.partial)
   if (o.error) lines.unshift(`The latest query failed: ${o.error}. What follows is the previous query's result, which is not drawn.`)
   const common = Object.entries(m.names.common).filter(([k]) => k !== '__name__').map(([k, v]) => k + '="' + v + '"').join(', ')
   if (common && m.listed.length > 1) lines.push(`All series: ${common}.`)
@@ -195,13 +222,24 @@ function textLines(m, vis, facts, spec, o) {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const PATTERNS = ['solid', 'dash', 'dot'] // a member of Other picked out: ink, in this pattern, in the order picked; at most three at once
-const maps = {} // the colour map of each view; kept in sessionStorage, so a reload in the same tab keeps colours
-const loadMap = (id) => { if (!maps[id]) { try { const m = JSON.parse(sessionStorage.getItem('vz-series8:' + id)); maps[id] = m && m.v === 8 ? m : newMap() } catch { maps[id] = newMap() } } return maps[id] }
-const saveMap = (id) => { try { sessionStorage.setItem('vz-series8:' + id, JSON.stringify(maps[id])) } catch {} }
-const SVGNS = 'http://www.w3.org/2000/svg'
+/* The colour map of each view, kept in the tab's session, so a reload keeps colours. A chart whose view is null keeps its map to itself. */
+const STORE = 'vz-series8:', maps = {}
+const keptMap = (id) => { if (maps[id]) return maps[id]; try { const m = JSON.parse(sessionStorage.getItem(STORE + id)); return m && m.v === 8 ? m : null } catch { return null } }
+const loadMap = (id) => (maps[id] = keptMap(id) ?? newMap())
+const saveMap = (id) => { try { sessionStorage.setItem(STORE + id, JSON.stringify(maps[id])) } catch {} }
+/* The colours a view starts with, for an application that knows them before the view's chart is drawn (a dashboard gives a service one colour
+   in every panel): `slots` holds pairs of a series' key (seriesKey) and its slot, 1 to 8. From the first draw on the view follows the
+   algorithm above, as if those series had just left the screen. */
+function startColours(id, slots) { const map = (maps[id] = newMap()); for (const [k, slot] of slots) { map.owner[slot] = k; map.s[k] = { slot, held: 0, was: 'away' } } saveMap(id) }
+/* The colours of one view given to another as they are now, when a chart is drawn under a new name. */
+function copyColours(from, to) { const map = keptMap(from); if (map) { maps[to] = JSON.parse(JSON.stringify(map)); saveMap(to) } }
 
-function vzChart(root, spec) {
-  const view = root.dataset.view || 'view', small = root.dataset.size === 'sm'
+/* Draws `spec` in `root`, a `.vz-chart`, and returns the chart: what it draws can be replaced, asked for and taken away (chart.d.ts has the
+   whole interface, and what each option means). */
+function vzChart(root, spec, options = {}) {
+  const view = options.view !== undefined ? options.view : root.dataset.view || 'view', small = root.dataset.size === 'sm'
+  const times = clockOf(options.zone, options.now), { clock, day, stamp } = times, nameOf = options.rowName ?? rowName
+  const own = view == null ? newMap() : null, colours = () => own ?? loadMap(view), keep = () => own || saveMap(view)
   root.innerHTML = '<svg class="vz-plot" tabindex="0" role="group" aria-roledescription="chart"></svg><div class="vz-chart-foot"><div class="vz-readout" aria-hidden="true"></div><span class="vz-sr" role="status"></span><div class="vz-controls" data-size="sm"><button class="vz-button" data-size="sm" data-zoom="in">Zoom in</button><button class="vz-button" data-size="sm" data-zoom="out">Zoom out</button></div></div><div class="vz-table-wrap"><table class="vz-table vz-legend-table" role="table"><thead></thead><tbody></tbody></table></div><div class="vz-legend-note"></div>'
   const svg = root.querySelector('svg'), readout = root.querySelector('.vz-readout'), live = root.querySelector('.vz-sr'), thead = root.querySelector('thead'), tbody = root.querySelector('tbody'), note = root.querySelector('.vz-legend-note'), legendWrap = root.querySelector('.vz-table-wrap')
   let full = null, version = 0
@@ -223,7 +261,7 @@ function vzChart(root, spec) {
   /* The model of what is drawn. It depends on the data, the range and the filter only; a toggle, a sort, the crosshair and emphasis reuse it. */
   function model() {
     const k = version + '|' + st.t0 + '|' + st.t1 + '|' + st.filterId; if (cache && cache.k === k) return cache.m
-    const m = chartModel(spec, loadMap(view), { t0: st.t0, t1: st.t1, filter: st.filter }); saveMap(view)
+    const m = chartModel(spec, colours(), { t0: st.t0, t1: st.t1, filter: st.filter }); keep()
     cache = { k, m }; return m
   }
   const visibleSet = (m) => drawnSet(m, st)
@@ -270,10 +308,10 @@ function vzChart(root, spec) {
     // the unit: over the tick numbers when it fits the axis gutter, else from the chart's left edge into the strip, never off the page
     const uw = measure(m.unit.unit, t.micro), ufits = uw <= L - t.sp(2)
     o += `<text class="vz-axis-unit" x="${ufits ? L - t.sp(2) : 0}" y="${T - t.sp(2) - 2}" text-anchor="${ufits ? 'end' : 'start'}">${esc(m.unit.unit)}</text>`
-    const range = st.t1 - st.t0, tstep = TSTEPS.find((s) => plotW / (range / s) >= (long ? 56 : 64)) || 7 * D, tl = (tm) => (long ? (new Date(tm).getUTCHours() === 0 && new Date(tm).getUTCMinutes() === 0 ? day(tm) : clock(tm)) : clock(tm)), ty = T + plotH + t.sp(4)
+    const range = st.t1 - st.t0, tstep = TSTEPS.find((s) => plotW / (range / s) >= (long ? 56 : 64)) || 7 * D, tl = (tm) => (long && times.midnight(tm) ? day(tm) : clock(tm)), ty = T + plotH + t.sp(4)
     const endW = measure(stamp(st.t1, long), t.micro) + t.sp(4), startW = measure(stamp(st.t0, long), t.micro) + t.sp(4)
     o += `<text x="${L}" y="${ty}">${stamp(st.t0, long)}</text><text x="${L + plotW}" y="${ty}" text-anchor="end">${stamp(st.t1, long)}</text>`
-    for (let tm = Math.ceil(st.t0 / tstep) * tstep; tm < st.t1; tm += tstep) { const px = xt(tm); if (px - L < startW + t.sp(4) || L + plotW - px < endW + t.sp(4)) continue; o += `<line class="vz-gridline" x1="${px}" x2="${px}" y1="${T + plotH}" y2="${T + plotH + t.sp(1)}"/><text x="${px}" y="${ty}" text-anchor="middle">${tl(tm)}</text>` }
+    for (const tm of times.ticks(st.t0, st.t1, tstep)) { const px = xt(tm); if (px - L < startW + t.sp(4) || L + plotW - px < endW + t.sp(4)) continue; o += `<line class="vz-gridline" x1="${px}" x2="${px}" y1="${T + plotH}" y2="${T + plotH + t.sp(1)}"/><text x="${px}" y="${ty}" text-anchor="middle">${tl(tm)}</text>` }
     for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)), b = Math.min(L + plotW, xt(s.to)); if (b < L || a > L + plotW) continue; const w = Math.max(t.stroke, b - a)
       o += `<rect class="vz-span" x="${a}" y="${T}" width="${w}" height="${plotH}"/><line class="vz-span-edge" x1="${a}" x2="${a}" y1="${T}" y2="${T + plotH}"/><line class="vz-span-edge" x1="${a + w}" x2="${a + w}" y1="${T}" y2="${T + plotH}"/>` }
     if (st.brush) o += `<rect class="vz-brush" x="${Math.min(st.brush.a, st.brush.b)}" y="${T}" width="${Math.abs(st.brush.b - st.brush.a)}" height="${plotH}"/>`
@@ -305,13 +343,22 @@ function vzChart(root, spec) {
   /* Full draw: geometry, data, range or filter changed. */
   function draw() {
     const W = svg.clientWidth, HT = svg.clientHeight; if (!W) return; lastW = W; lastH = HT; tok = null; sizes.legendW = tbody.parentElement.clientWidth || W; sizes.readW = readout.clientWidth || W // every size is read before anything is written
-    root.querySelector(':scope > .vz-empty')?.remove(); root.removeAttribute('data-error'); legendWrap.inert = false
+    if (failure && failure.of !== st.error) { failure.el.remove(); failure = null } root.removeAttribute('data-error'); legendWrap.inert = false
     if (st.error) st.cursor = null
     const m = model(); g = layout(m, visibleSet(m)); drawPlot(g); legend(true); legendState(); cursor(); describe()
     if (st.error) showError()
-    const r = root.closest('.vz-panel')?.querySelector('[data-range]'); if (r) r.textContent = stamp(st.t0, g.long) + ' to ' + stamp(st.t1, g.long)
+    const r = root.closest('.vz-panel')?.querySelector('[data-range]'); if (r) r.textContent = times.range(st.t0, st.t1)
     root.querySelector('[data-zoom="out"]').disabled = st.t0 <= full.t0 && st.t1 >= full.t1; root.querySelector('[data-zoom="in"]').disabled = m.n <= 4
-    textForm()
+    textForm(); tell()
+  }
+  /* What the chart did, told to whoever asked: the instant under the crosshair, the range shown (null: the whole result) and the series
+     chosen in the legend, each only when it is another than the last one told. */
+  const told = { cursor: null, range: null, chosen: '' }
+  function tell() {
+    const at = st.cursor == null ? null : spec.t0 + (g.m.i0 + st.cursor) * spec.step, whole = st.t0 === full.t0 && st.t1 === full.t1, range = whole ? null : st.t0 + ' ' + st.t1, chosen = st.pickOrder.join('\n')
+    if (at !== told.cursor) { told.cursor = at; options.onCursor?.(at) }
+    if (range !== told.range) { told.range = range; options.onRange?.(whole ? null : { from: st.t0, to: st.t1 }) }
+    if (chosen !== told.chosen) { told.chosen = chosen; options.onChoose?.([...st.pickOrder]) }
   }
 
   /* A toggle changes only what it changes: the rows' attributes and which paths are displayed. The value axis and the direct labels are
@@ -328,7 +375,7 @@ function vzChart(root, spec) {
       for (const el of svg.querySelectorAll('[data-layer="lines"] > g')) { const s = m.byKey.get(el.dataset.key); if (s && s.slot) show(el, vis.lines.includes(s)) }
       show(svg.querySelector('[data-layer="band"]'), vis.band)
       svg.querySelector('[data-layer="labels"]').innerHTML = labelMarkup(g) }
-    legendState(); cursor(); describe(); textForm(); return true
+    legendState(); cursor(); describe(); textForm(); tell(); return true
   }
 
   /* Emphasis: a legend row under the pointer, focused, or held by a finger brings its line forward; every other line drops to a
@@ -363,22 +410,21 @@ function vzChart(root, spec) {
     // the legend, and for a sort or Show more (whose handlers do not restate the rows' state), every part is written afresh, as before,
     // so neither what is shown nor where focus goes changes (design-system/reviews/chart-speed, C5).
     const afresh = !reuse || !written.cols || legendWrap.contains(document.activeElement)
-    const colsHtml = '<colgroup>' + cols.map(([c, label]) => (c === 'name' ? '<col>' : `<col style="width:${Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4))}px">`)).join('') + '</colgroup>', headHtml = '<tr role="row">' + cols.map(([c, label, pr]) => `<th role="columnheader" class="vz-label${c === 'name' ? '' : ' vz-right'}"${pr === 2 ? ' data-priority="2"' : ''} data-col="${c}"><button class="vz-sort" data-col="${c}">${esc(c === 'last' ? 'Last, ' + unit : label)}</button></th>`).join('') + '</tr>'
+    const colsHtml = '<colgroup>' + cols.map(([c, label]) => (c === 'name' ? '<col>' : `<col style="width:${Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4))}px">`)).join('') + '</colgroup>', headHtml = '<tr role="row">' + cols.map(([c, label, pr]) => `<th role="columnheader" class="vz-label${c === 'name' ? '' : ' vz-right'}"${pr === 2 ? ' data-priority="2"' : ''} data-col="${c}"><button class="vz-sort" data-col="${c}">${esc(c === 'last' ? inUnit('Last', unit) : label)}</button></th>`).join('') + '</tr>'
     if (afresh || colsHtml !== written.cols) { tbody.parentElement.querySelector('colgroup')?.remove(); thead.insertAdjacentHTML('beforebegin', colsHtml); written.cols = colsHtml }
     if (afresh || headHtml !== written.head) { thead.innerHTML = headHtml; written.head = headHtml }
     const numW = cols.slice(1).reduce((w, [c, label]) => w + Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4)), 0), nameW = Math.max(t.sp(12), legendW - numW - t.sp(12))
     // every row shows the same labels: the most that fit on all of them
     let shownKeys = m.names.order.length; const fitsAll = (k) => m.series.every((s) => measure(m.names.order.slice(0, k).map((q) => s.labels[q] ?? '').join(' · '), t.small) <= nameW); while (shownKeys > 1 && !fitsAll(shownKeys)) shownKeys--
     g.nameKeys = m.names.order.slice(0, shownKeys); g.nameW = nameW
-    const name = (s) => `<span class="vz-series-name">${esc(fit(g.nameKeys.map((k) => s.labels[k] ?? ''), nameW, (q) => measure(q, t.small)))}</span>`
-    const title = (s) => esc(Object.entries(s.labels).map(([k, v]) => k + '="' + v + '"').join(', '))
+    const shownName = (s) => fit(g.nameKeys.map((k) => s.labels[k] ?? ''), nameW, (q) => measure(q, t.small)), fullName = (s) => Object.entries(s.labels).map(([k, v]) => k + '="' + v + '"').join(', ')
     const cells = (s) => [`<td role="cell" class="vz-num vz-right" data-c="last">${fmt.value(s.last)}</td>`, ...(narrow ? [] : [`<td role="cell" class="vz-num vz-right" data-priority="2">${fmt.value(s.min)}</td>`, `<td role="cell" class="vz-num vz-right" data-priority="2">${fmt.value(s.max)}</td>`])]
-    const row = (s, ds) => [`<tr role="row" data-key="${esc(s.key)}" title="${title(s)}"><td role="cell"><button class="vz-series" tabindex="-1" aria-pressed="false" aria-label="${title(s)}"><span class="vz-swatch" data-series="${ds}"></span>${name(s)}</button></td>`, cells(s)]
+    const row = (s, ds) => { const shown = shownName(s), whole = fullName(s); return [`<tr role="row" data-key="${esc(s.key)}" title="${esc(whole)}"><td role="cell"><button class="vz-series" tabindex="-1" aria-pressed="false" aria-label="${esc(nameOf({ shown, full: whole, labels: s.labels }))}"><span class="vz-swatch" data-series="${ds}"></span><span class="vz-series-name">${esc(shown)}</span></button></td>`, cells(s)] }
     const by = st.sort.col, cmp = (a, b) => (by === 'name' ? (a.key < b.key ? -1 : 1) * st.sort.dir : by === 'rank' ? a.slot - b.slot : ((a[by] ?? -Infinity) - (b[by] ?? -Infinity)) * st.sort.dir)
     // a row is [its first cell, its figure cells]: a figure that changed is written alone
     const rows = [...m.coloured].sort(cmp).map((s) => row(s, s.slot))
     if (m.other.length) { const rng = (c) => { const v = m.other.map((s) => s[c]).filter((p) => p != null); return v.length ? span(fmt.value, Math.min(...v), Math.max(...v)) : '' }
-      rows.push([`<tr role="row" data-key="other" title="${m.other.length} series drawn as one band, lowest to highest"><td role="cell"><button class="vz-series" tabindex="-1" aria-pressed="false" aria-label="Other: ${m.other.length} series as one band"><span class="vz-swatch" data-series="other"></span><span class="vz-series-name">Other</span><span class="vz-series-rest">${m.other.length} series</span></button></td>`, [`<td role="cell" class="vz-num vz-right" data-c="last">${rng('last')}</td>`, ...(narrow ? [] : [`<td role="cell" class="vz-num vz-right" data-priority="2">${rng('min')}</td>`, `<td role="cell" class="vz-num vz-right" data-priority="2">${rng('max')}</td>`])]])
+      rows.push([`<tr role="row" data-key="other" title="${m.other.length} series drawn as one band, lowest to highest"><td role="cell"><button class="vz-series" tabindex="-1" aria-pressed="false" aria-label="${esc(nameOf({ shown: 'Other', full: '', other: m.other.length }))}"><span class="vz-swatch" data-series="other"></span><span class="vz-series-name">Other</span> <span class="vz-series-rest">${m.other.length} series</span></button></td>`, [`<td role="cell" class="vz-num vz-right" data-c="last">${rng('last')}</td>`, ...(narrow ? [] : [`<td role="cell" class="vz-num vz-right" data-priority="2">${rng('min')}</td>`, `<td role="cell" class="vz-num vz-right" data-priority="2">${rng('max')}</td>`])]])
       rows.push(...[...m.other].sort(by === 'rank' ? byRank : cmp).slice(0, st.open).map((s) => row(s, 'other')))
       // the legend's last rows: what can be done with Other, one action to a row, each a legend row tall, so nothing wraps and the rows
       // the legend draws are the rows it reserves, at every width (v9: two actions in one row wrapped at 320 px, 44 px past the reservation)
@@ -413,7 +459,8 @@ function vzChart(root, spec) {
     for (const th of thead.querySelectorAll('th')) { const c = th.dataset.col, sorted = st.sort.col === c && !(c === 'last' && st.cursor != null); sorted ? th.setAttribute('aria-sort', st.sort.dir > 0 ? 'ascending' : 'descending') : th.removeAttribute('aria-sort') }
     const nameHead = thead.querySelector('[data-col="name"] .vz-sort'); if (nameHead) nameHead.textContent = (g.nameKeys.length && m.names.order.length > 1 ? 'Series (' + g.nameKeys.join(' · ') + ')' : 'Series') + (st.cursor != null && st.sort.col === 'last' ? ', by last value' : '')
   }
-  function describe() { const m = g.m; svg.setAttribute('aria-label', `${root.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? 'Chart'}, ${m.unit.unit}, ${stamp(st.t0, g.long)} to ${stamp(st.t1, g.long)}. ${m.series.length} series${m.other.length ? ', ' + m.coloured.length + ' drawn separately and ' + m.other.length + ' as one band' : ''}${st.picked.size ? ', ' + st.picked.size + ' chosen' : ''}. Left and right arrows read values; plus and minus zoom.`) }
+  const panelTitle = () => root.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? 'Chart'
+  function describe() { const m = g.m; svg.setAttribute('aria-label', `${inUnit(panelTitle(), m.unit.unit)}, ${times.range(st.t0, st.t1)}. ${m.series.length} series${m.other.length ? ', ' + m.coloured.length + ' drawn separately and ' + m.other.length + ' as one band' : ''}${st.picked.size ? ', ' + st.picked.size + ' chosen' : ''}. Left and right arrows read values; plus and minus zoom.${spec.partial ? ' The result may be incomplete.' : ''}`) }
 
   /* The crosshair moves without redrawing the chart: one SVG group, the readout and the legend's figure column change; nothing is laid out again.
      The readout names the series nearest the pointer (pointer or finger) and the highest drawn series (chartFacts: every drawn series, the
@@ -421,7 +468,7 @@ function vzChart(root, spec) {
   function cursor(fromKey) {
     const c = svg.querySelector('.vz-cursor'); if (!c || !g) return
     const m = g.m, fmt = g.fmt, t = tokens(), unit = m.unit.unit
-    const th = thead.querySelector('[data-col="last"] .vz-sort'); if (th) th.textContent = (st.cursor == null ? 'Last' : 'At ' + stamp(spec.t0 + (m.i0 + st.cursor) * spec.step, g.long)) + ', ' + unit
+    const th = thead.querySelector('[data-col="last"] .vz-sort'); if (th) th.textContent = inUnit(st.cursor == null ? 'Last' : 'At ' + stamp(spec.t0 + (m.i0 + st.cursor) * spec.step, g.long), unit)
     for (const tr of tbody.rows) { const s = m.byKey.get(tr.dataset.key), td = tr.querySelector('[data-c="last"]'); if (s && td) td.textContent = fmt.value(st.cursor == null ? s.last : s.v[st.cursor])
       else if (tr.dataset.key === 'other' && td) { const v = m.other.map((q) => (st.cursor == null ? q.last : q.v[st.cursor])).filter((p) => p != null); td.textContent = v.length ? span(fmt.value, Math.min(...v), Math.max(...v)) : '' } }
     if ((st.cursor == null) !== cursorWas) { cursorWas = st.cursor == null; legendState() }
@@ -441,20 +488,23 @@ function vzChart(root, spec) {
     const say = () => { live.textContent = when + (mk ? ', ' + mk.label : '') + parts.map(([w, s]) => `, ${w} ${who(s)} ${fmt.value(s.v[i])} ${unit}`).join('') }
     clearTimeout(liveTimer); if (fromKey) say(); else liveTimer = setTimeout(say, 500)
   }
+  const formEl = () => { const f = options.textForm ?? root.dataset.textForm; return typeof f === 'string' ? document.getElementById(f) : f } // looked up at each draw: the page may show it later than the chart
   function textForm() {
-    const id = root.dataset.textForm, el = id && document.getElementById(id); if (!el) return
-    const title = root.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? 'Chart'
-    const lines = textLines(g.m, g.vis, chartFacts(g.m, g.vis, spec), spec, { title, fmt: g.fmt, error: st.error && st.error.title })
+    const el = formEl(); if (!el) return
+    const lines = textLines(g.m, g.vis, chartFacts(g.m, g.vis, spec), spec, { title: panelTitle(), fmt: g.fmt, clock: times, error: st.error && st.error.title })
     el.innerHTML = '<ul>' + lines.map((l) => `<li>${esc(l)}</li>`).join('') + '</ul>'
   }
   /* An error after a result was drawn. The message lies over the plot, at its height (the plot stays laid out under it, hidden, so nothing
      moves and the next result draws at once). The legend keeps the previous result's names and figures, which is what "Showing the previous
      query" and the age in the head describe; it is inert, because there is no plot for its rows to change, and its swatches are hollow,
-     because no line is drawn for them. */
+     because no line is drawn for them. The words are the chart's (title, text and the action's button) or, with `host`, an element of the
+     caller's that holds its own; it stays in place while the error is the same, so a redraw does not take the focus from a button in it. */
+  let failure = null
   function showError() {
     root.setAttribute('data-error', ''); legendWrap.inert = true; readout.innerHTML = ''; live.textContent = ''
-    const e = document.createElement('div'); e.className = 'vz-empty'; e.setAttribute('role', 'alert'); root.prepend(e)
-    e.innerHTML = `<p class="vz-empty-title"><span class="vz-mark" data-state="critical"></span>${esc(st.error.title)}</p><p>${esc(st.error.text)}</p>` + (st.error.action ? `<div class="vz-controls"><button class="vz-button" data-size="sm">${esc(st.error.action)}</button></div>` : '')
+    if (failure) return
+    const e = st.error.host ?? document.createElement('div'); e.className = 'vz-empty'; e.setAttribute('role', 'alert'); root.prepend(e); failure = { el: e, of: st.error }
+    if (!st.error.host) e.innerHTML = `<p class="vz-empty-title"><span class="vz-mark" data-state="critical"></span>${esc(st.error.title)}</p><p>${esc(st.error.text)}</p>` + (st.error.action ? `<div class="vz-controls"><button class="vz-button" data-size="sm">${esc(st.error.action)}</button></div>` : '')
   }
 
   const indexAt = (e) => { const r = svg.getBoundingClientRect(); return Math.max(0, Math.min(g.m.n - 1, Math.round((e.clientX - r.left - g.L) / g.plotW * (g.m.n - 1)))) }
@@ -463,45 +513,49 @@ function vzChart(root, spec) {
   const zoom = (dir) => { const range = st.t1 - st.t0, len = dir > 0 ? range / 2 : range * 2, snap = (tm) => Math.round((tm - spec.t0) / spec.step) * spec.step + spec.t0
     let a, b; if (st.cursor != null) { const mid = spec.t0 + (g.m.i0 + st.cursor) * spec.step; a = snap(mid - len / 2); b = snap(mid + len / 2) } else { b = st.t1; a = snap(b - len) }
     if (a < full.t0) { b += full.t0 - a; a = full.t0 } if (b > full.t1) { a -= b - full.t1; b = full.t1 } st.t0 = Math.max(full.t0, a); st.t1 = Math.min(full.t1, b); if (st.t1 - st.t0 < 3 * spec.step) return; st.cursor = null; draw() }
+  const ended = new AbortController(), on = (el, type, fn) => el.addEventListener(type, fn, { signal: ended.signal }) // every listener goes with the chart
   // pointer: a mouse moves the crosshair and drags a range; a finger drags the crosshair (zoom is the two buttons)
-  const pointerY = (e) => e.clientY - svg.getBoundingClientRect().top
-  svg.addEventListener('pointermove', (e) => { if (!g) return; if (st.brush) { st.brush.b = Math.max(g.L, Math.min(g.L + g.plotW, e.clientX - svg.getBoundingClientRect().left)); const b = svg.querySelector('.vz-brush'); if (b) { b.setAttribute('x', Math.min(st.brush.a, st.brush.b)); b.setAttribute('width', Math.abs(st.brush.b - st.brush.a)) } else drawPlot(g); return } const i = indexAt(e), py = pointerY(e); if (i !== st.cursor || Math.abs((st.py ?? -99) - py) > 2) { st.cursor = i; st.py = py; cursor() } })
-  svg.addEventListener('pointerdown', (e) => { if (!g) return; svg.setPointerCapture?.(e.pointerId); st.cursor = indexAt(e); st.py = pointerY(e); cursor(); if (e.pointerType === 'mouse') { const px = e.clientX - svg.getBoundingClientRect().left; st.brush = { a: px, b: px } } })
-  svg.addEventListener('pointerup', () => { if (!st.brush) return; const { a, b } = st.brush; st.brush = null; svg.querySelector('.vz-brush')?.remove(); if (Math.abs(b - a) > 8) { const tm = (px) => Math.round((px - g.L) / g.plotW * (g.m.n - 1)) * spec.step + st.t0, lo = tm(Math.min(a, b)), hi = tm(Math.max(a, b)); if (hi - lo >= 3 * spec.step) { st.t0 = lo; st.t1 = hi; st.cursor = null; draw() } } })
-  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !st.brush) { st.cursor = null; st.py = null; cursor() } })
-  svg.addEventListener('keydown', (e) => { if (!g) return; const n = g.m.n - 1, k = e.key; let c = st.cursor
+  const pointerY = (e) => e.clientY - svg.getBoundingClientRect().top, point = (i, py, fromKey) => { st.cursor = i; st.py = py; cursor(fromKey); tell() }
+  on(svg, 'pointermove', (e) => { if (!g) return; if (st.brush) { st.brush.b = Math.max(g.L, Math.min(g.L + g.plotW, e.clientX - svg.getBoundingClientRect().left)); const b = svg.querySelector('.vz-brush'); if (b) { b.setAttribute('x', Math.min(st.brush.a, st.brush.b)); b.setAttribute('width', Math.abs(st.brush.b - st.brush.a)) } else drawPlot(g); return } const i = indexAt(e), py = pointerY(e); if (i !== st.cursor || Math.abs((st.py ?? -99) - py) > 2) point(i, py) })
+  on(svg, 'pointerdown', (e) => { if (!g) return; svg.setPointerCapture?.(e.pointerId); point(indexAt(e), pointerY(e)); if (e.pointerType === 'mouse') { const px = e.clientX - svg.getBoundingClientRect().left; st.brush = { a: px, b: px } } })
+  on(svg, 'pointerup', () => { if (!st.brush) return; const { a, b } = st.brush; st.brush = null; svg.querySelector('.vz-brush')?.remove(); if (Math.abs(b - a) > 8) { const tm = (px) => Math.round((px - g.L) / g.plotW * (g.m.n - 1)) * spec.step + st.t0, lo = tm(Math.min(a, b)), hi = tm(Math.max(a, b)); if (hi - lo >= 3 * spec.step) { st.t0 = lo; st.t1 = hi; st.cursor = null; draw() } } })
+  on(svg, 'pointerleave', (e) => { if (e.pointerType === 'mouse' && !st.brush) point(null, null) })
+  on(svg, 'keydown', (e) => { if (!g) return; const n = g.m.n - 1, k = e.key; let c = st.cursor
     if (k === 'ArrowLeft') c = c == null ? n : Math.max(0, c - (e.shiftKey ? 10 : 1)); else if (k === 'ArrowRight') c = c == null ? n : Math.min(n, c + (e.shiftKey ? 10 : 1)); else if (k === 'Home') c = 0; else if (k === 'End') c = n; else if (k === 'Escape') c = null; else if (k === '+' || k === '=') return zoom(1); else if (k === '-') return zoom(-1); else return
-    e.preventDefault(); st.cursor = c; st.py = null; cursor(true) })
-  root.addEventListener('click', (e) => { const z = e.target.closest('[data-zoom]'); if (z) return zoom(z.dataset.zoom === 'in' ? 1 : -1)
-    const sortBtn = e.target.closest('.vz-sort'); if (sortBtn) { const c = sortBtn.dataset.col; if (c === 'last' && st.cursor != null) { st.cursor = null; st.py = null } st.sort = st.sort.col === c ? { col: c, dir: -st.sort.dir } : { col: c, dir: c === 'name' ? 1 : -1 }; legend(); cursor(); thead.querySelector(`[data-col="${c}"] .vz-sort`)?.focus(); return }
+    e.preventDefault(); point(c, null, true) })
+  on(root, 'click', (e) => { const z = e.target.closest('[data-zoom]'); if (z) return zoom(z.dataset.zoom === 'in' ? 1 : -1)
+    const sortBtn = e.target.closest('.vz-sort'); if (sortBtn) { const c = sortBtn.dataset.col; if (c === 'last' && st.cursor != null) { st.cursor = null; st.py = null } st.sort = st.sort.col === c ? { col: c, dir: -st.sort.dir } : { col: c, dir: c === 'name' ? 1 : -1 }; legend(); cursor(); tell(); thead.querySelector(`[data-col="${c}"] .vz-sort`)?.focus(); return }
     if (e.target.closest('[data-more]')) { st.open = Math.min(g.m.other.length, st.open + 20); legend(); legendState(); cursor(); return } if (e.target.closest('[data-less]')) { st.open = 0; legend(); legendState(); cursor(); return }
-    if (e.target.closest('[data-recolour]')) { st.picked.clear(); st.pickOrder = []; recolour(loadMap(view), model()); saveMap(view); cache = null; draw(); return }
+    if (e.target.closest('[data-recolour]')) { st.picked.clear(); st.pickOrder = []; recolour(colours(), model()); keep(); cache = null; draw(); return }
     const tr = e.target.closest('tbody tr[data-key]'); if (tr) { const had = document.activeElement?.closest?.('.vz-series'); st.focusRow = [...tbody.querySelectorAll('.vz-series')].indexOf(tr.querySelector('.vz-series')); toggle(tr.dataset.key); if (had) tbody.querySelectorAll('.vz-series')[st.focusRow]?.focus() } })
   // emphasis from the legend: pointer over a row, keyboard focus on a row, or a finger held on it
   const rowKey = (e) => e.target.closest?.('tbody tr[data-key]')?.dataset.key
-  tbody.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const k = rowKey(e); if (k && k !== st.emph) emphasise(k) } })
-  tbody.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') emphasise(null) })
-  tbody.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') { const k = rowKey(e); if (k) emphasise(k) } })
-  for (const ev of ['pointerup', 'pointercancel']) tbody.addEventListener(ev, (e) => { if (e.pointerType !== 'mouse') emphasise(null) })
-  tbody.addEventListener('focusin', (e) => { const k = rowKey(e); if (k) emphasise(k) })
-  tbody.addEventListener('focusout', (e) => { if (!tbody.contains(e.relatedTarget)) emphasise(null) })
+  on(tbody, 'pointerover', (e) => { if (e.pointerType === 'mouse') { const k = rowKey(e); if (k && k !== st.emph) emphasise(k) } })
+  on(tbody, 'pointerleave', (e) => { if (e.pointerType === 'mouse') emphasise(null) })
+  on(tbody, 'pointerdown', (e) => { if (e.pointerType !== 'mouse') { const k = rowKey(e); if (k) emphasise(k) } })
+  for (const ev of ['pointerup', 'pointercancel']) on(tbody, ev, (e) => { if (e.pointerType !== 'mouse') emphasise(null) })
+  on(tbody, 'focusin', (e) => { const k = rowKey(e); if (k) emphasise(k) })
+  on(tbody, 'focusout', (e) => { if (!tbody.contains(e.relatedTarget)) emphasise(null) })
   // the legend is one tab stop; up and down move between rows, space or enter toggles the row
-  tbody.addEventListener('keydown', (e) => { const rows = [...tbody.querySelectorAll('.vz-series')], i = rows.indexOf(document.activeElement); if (i < 0) return; const to = e.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : e.key === 'ArrowUp' ? Math.max(0, i - 1) : -1; if (to < 0) return; e.preventDefault(); rows[i].tabIndex = -1; rows[to].tabIndex = 0; rows[to].focus(); st.focusRow = to })
-  new ResizeObserver(() => { const w = svg.clientWidth; if (w && (w !== lastW || svg.clientHeight !== lastH)) draw() }).observe(svg) // a hidden chart is not redrawn, and showing it again at the same size costs nothing
+  on(tbody, 'keydown', (e) => { const rows = [...tbody.querySelectorAll('.vz-series')], i = rows.indexOf(document.activeElement); if (i < 0) return; const to = e.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : e.key === 'ArrowUp' ? Math.max(0, i - 1) : -1; if (to < 0) return; e.preventDefault(); rows[i].tabIndex = -1; rows[to].tabIndex = 0; rows[to].focus(); st.focusRow = to })
+  const sized = new ResizeObserver(() => { const w = svg.clientWidth; if (w && (w !== lastW || svg.clientHeight !== lastH)) draw() }); sized.observe(svg) // a hidden chart is not redrawn, and showing it again at the same size costs nothing
   if (root.dataset.errorTitle) st.error = { title: root.dataset.errorTitle, text: root.dataset.errorText, action: root.dataset.errorAction }
-  draw(); document.fonts?.addEventListener?.('loadingdone', () => { widths.clear(); draw() }) // text is fitted by measuring it; a font that arrives later changes every width
+  draw(); if (document.fonts?.addEventListener) on(document.fonts, 'loadingdone', () => { widths.clear(); draw() }) // text is fitted by measuring it; a font that arrives later changes every width
   return { draw, state: st, toggle,
     setFilter(f) { st.filter = f; st.filterId++; draw() },
     /* A new result for the same view: the chart is kept, its data replaced. Colours (the view's map), chosen rows and sort order survive. */
     setData(next) { setSpec(next); st.error = null; cache = null; draw() },
     /* An error after a result was drawn: the message lies over the plot at its height; the legend keeps the previous result's figures. */
     setError(err) { st.error = err; draw() },
-    text() { const id = root.dataset.textForm; return id ? document.getElementById(id)?.textContent : '' },
-    slot(k) { return slotOf(loadMap(view), k) },
+    text() { return formEl()?.textContent ?? '' },
+    slot(k) { return slotOf(colours(), k) },
+    /* Takes the chart away: its listeners, what it watches and what it drew. The element keeps the height it reserved, so nothing under it
+       moves, and the view keeps its colours for the next chart. */
+    destroy() { ended.abort(); sized.disconnect(); clearTimeout(liveTimer); root.replaceChildren(); root.removeAttribute('data-error') },
     /* The members of Other, largest first: what "Show 20 more of Other" lists, and what can be picked out. */
     otherKeys() { return g.m.other.map((s) => s.key) },
     /* The figures the legend shows for each series it lists, in the chart's number format: what a composition's stats and tables must agree with. */
     figures() { const m = g.m, f = g.fmt; return m.listed.map((s) => ({ key: s.key, names: Object.values(s.labels), slot: s.slot, last: f.value(s.last), min: f.value(s.min), max: f.value(s.max) })) } }
 }
 
-export { vzChart, key as seriesKey, assignSeries, newMap, slotOf, recolour, legendActions, distinguish, fit, valueTicks, scaleUnit, numberFormat, chartModel, drawnSet, otherNote, chartFacts, textLines, seriesName }
+export { vzChart, key as seriesKey, startColours, copyColours, clockOf, durationWords, rowName, byRank, assignSeries, newMap, slotOf, recolour, legendActions, distinguish, fit, valueTicks, scaleUnit, numberFormat, chartModel, drawnSet, otherNote, chartFacts, textLines, seriesName }

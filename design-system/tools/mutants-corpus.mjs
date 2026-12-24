@@ -20,9 +20,11 @@
 //   A1-A4   the rendered page audit (tools/audit.mjs must fail)
 //   L1-L6   the layer tokens (explore-layers, D96): a literal z-index, an offset from a layer, a z-index from another token, two layers
 //           swapped, a layer outside the order, a z-index written in a script's style object and a style attribute
-//   G1-     the chart as a module (chart-v10, D118): a preview nobody rebuilt after its source changed
+//   G1-G21  the chart as a module (chart-v10, D118): a preview nobody rebuilt after its source changed, and each promise of the chart's
+//           interface broken: its words, its zone, what it tells the page, whose the colours are, an error's element, a chart taken away
 //   H1-H5   harmless edits (everything must pass)
-// Fields: id, what, edit { file, edit(text) }, run ('check' | 'chart' | 'audit'), args (extra arguments), render (the check's rendered audit
+// Fields: id, what, edit { file, edit(text) }, run ('check' | 'chart': the chart's rules and words, no browser | 'page': what it does in a
+// page | 'audit'), args (extra arguments), render (the check's rendered audit
 // is needed), expect ('fail' | 'pass'), all (each pattern must appear in the output: a mutant with several literals is caught only if every
 // one is reported), after (audit and check: the edit is made after the build, as a change nobody rebuilt). A mutant of src/chart.js or
 // src/chart-demos.js is built before it is checked, as its author would: the preview holds the script the build makes of them.
@@ -250,6 +252,26 @@ export const corpus = [
   { id: 'H5', what: 'harmless: a new rule on a layer token', edit: append('.vz-example { position: relative; z-index: var(--layer-raised); }'), expect: 'pass' },
   // ---- the chart as a module (chart-v10, D118) ----
   { id: 'G1', what: 'the chart changed and nobody ran the build: the Chart preview still holds the old script', edit: chart('pickedOther(m).length >= 3) return false', 'pickedOther(m).length >= 4) return false'), after: true, all: [/Chart preview's script is not what tools\/build\.mjs makes of src\/chart\.js/] },
+  { id: 'G2', what: 'a range that ended on another day is written as clock times only', run: 'chart', edit: chart("return long || !now || sameDay(b, now()) ? words : date(a)", "return true ? words : date(a)") },
+  { id: 'G3', what: 'a result with no aggregate said to have one ("every 15 s, undefined")', run: 'chart', edit: chart("const stepWords = (spec) => (spec.agg ?", "const stepWords = (spec) => (true ?") },
+  { id: 'G4', what: 'a result with no unit leaves a comma for it ("Last, ")', run: 'chart', edit: chart("(unit ? word + ', ' + unit : word)", "(word + ', ' + unit)") },
+  { id: 'G5', what: 'why a result may be incomplete said before the line that names the result', run: 'chart', edit: chart("if (spec.partial) lines.push(spec.partial)", "if (spec.partial) lines.unshift(spec.partial)") },
+  { id: 'G6', what: "a legend row's accessible name without the words the row shows (WCAG 2.5.3)", run: 'chart', edit: chart("row.shown === '' || row.full.includes(row.shown) ? row.full : row.shown + ': ' + row.full", "row.full") },
+  { id: 'G7', what: 'time ticks stepped from the start of the range across a clock change: 07:00, 13:00 where 06:00, 12:00 are meant', run: 'chart', edit: chart("const at = on(t) ? t : moved(t); if (at >= a && at < b && on(at)) out.push(at)", "if (t >= a && t < b) out.push(t)") },
+  { id: 'G8', what: "the colours a page starts a view with are not the view's: its first chart colours by size", run: 'chart', edit: chart("map.owner[slot] = k; map.s[k] = { slot, held: 0, was: 'away' }", "map.s[k] = { slot: 0, held: 0, was: 'away' }") },
+  { id: 'G9', what: 'something exported that chart.d.ts does not declare', run: 'chart', edit: chart("export { vzChart, ", "export { vzChart, stepWords, ") },
+  { id: 'G10', what: 'the page is not told that the crosshair is gone', run: 'page', edit: chart("if (at !== told.cursor) {", "if (at != null && at !== told.cursor) {") },
+  { id: 'G11', what: 'the page is told of every move of the pointer, not of every new instant', run: 'page', edit: chart("if (at !== told.cursor) {", "{") },
+  { id: 'G12', what: 'a new result shows the whole range again and the page is not told', run: 'page', edit: chart("if (range !== told.range) {", "if (range !== told.range && !whole) {") },
+  { id: 'G13', what: 'the chosen series told in the order of their names, not as they were chosen', run: 'page', edit: chart("options.onChoose?.([...st.pickOrder])", "options.onChoose?.([...st.pickOrder].sort())") },
+  { id: 'G14', what: "an error's element put in its place again at every draw: a button in it loses the focus", run: 'page', edit: chart("    if (failure) return\n", "    if (failure) { root.prepend(failure.el); return }\n") },
+  { id: 'G15', what: 'a chart that was taken away still listens: a press in the next chart of the same element is told twice', run: 'page', edit: chart("destroy() { ended.abort(); ", "destroy() { ") },
+  { id: 'G16', what: 'a chart that was taken away leaves its last picture behind', run: 'page', edit: chart("root.replaceChildren(); root.removeAttribute('data-error') }", "root.removeAttribute('data-error') }") },
+  { id: 'G17', what: 'a chart with no view keeps its colours in the tab', run: 'page', edit: chart("keep = () => own || saveMap(view)", "keep = () => { if (own) maps[view] = own; saveMap(view) }") },
+  { id: 'G18', what: "times in UTC where the page asked for the device's zone", run: 'page', edit: chart("zone === 'local' ? (t) => -new Date(t).getTimezoneOffset() * MIN : () => 0", "() => 0") },
+  { id: 'G19', what: "a result that may be incomplete is not said to be in the chart's accessible name", run: 'page', edit: chart("${spec.partial ? ' The result may be incomplete.' : ''}", "") },
+  { id: 'G20', what: "the page's own names for the legend's rows are ignored", run: 'page', edit: chart("nameOf = options.rowName ?? rowName", "nameOf = rowName") },
+  { id: 'G21', what: "one view's colours given to another as the same map: what one chart colours, the other takes", run: 'page', edit: chart("maps[to] = JSON.parse(JSON.stringify(map))", "maps[to] = map") },
   // ---- harmless ----
   { id: 'H1', what: 'harmless: a rule reformatted across lines', edit: css('.vz-stack { display: flex; flex-direction: column;', '.vz-stack {\n  display: flex;\n  flex-direction: column;'), expect: 'pass' },
   { id: 'H2', what: 'harmless: a comment added', edit: append('/* a note */'), expect: 'pass' },
