@@ -221,7 +221,15 @@ until then. No key is ever accepted by two shards.
    array element is counted before it is built and an item of more than 65,536 is refused on its
    own; a request whose JSON structure or decoded size passes its limit, or whose body is over
    8 MiB decompressed, is refused whole with 413 before anything is appended
-   (`contracts/BATCH.md`, "Decode limits").
+   (`contracts/BATCH.md`, "Decode limits"). An OTLP histogram with explicit buckets, or a summary,
+   becomes the classic series Prometheus makes of it (`_bucket` with `le`, or `quantile`, with
+   `_sum` and `_count`), and its point is stored whole or not at all: its rows share one batch, and
+   a point that does not fit the request's limits after the gauges and sums, or that has a series
+   over the active-series limit, is left out and counted. These series carry the library that
+   recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
+   when two libraries send the same one in a request, the second is refused and counted instead of
+   written over the first. Exponential histograms and delta temporality are refused, and the answer
+   says what the sender should change (D108).
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
@@ -232,8 +240,8 @@ until then. No key is ever accepted by two shards.
    its token, released, refused, or 5 s pass since its last use, and counts against the in-flight
    limits as one append of its largest batch; memory only); a refusal after any batch of the
    request was stored is a 503.
-   `partial_success` is used only for rows rejected by validation, which a retry would not
-   fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
+   `partial_success` is used only for what a retry would not fix: rows rejected by validation and
+   new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
@@ -244,8 +252,7 @@ until then. No key is ever accepted by two shards.
    (D37). A body `edge` refused with 429 is remembered by its hash in that isolate; sent again,
    it is refused before it is decoded while its `Retry-After` lasts, and after that if the
    shards, asked without holding anything, would still refuse exactly its batches (D77). A new stream whose registration is not yet logged (§4.3) is refused the same
-   way, at once and holding nothing, and answered 503 (D61); a new tenant's are registered
-   before its senders write, so they do not meet it (D111).
+   way, at once and holding nothing, and answered 503 (D61).
 5. Timestamps outside the **accept window** (per signal, configurable; for example one hour
    back and five minutes ahead for metrics) are rejected with a reason.
 
@@ -328,16 +335,9 @@ because rows between the old watermark and a loss are gone and that must be visi
 alert is raised for it yet. While a tenant's ledger cannot log, its new streams take no
 writes (fails closed, retryable, reported after a minute). A ledger that forgets a logged
 registration is outside the protocol (a lost or replaced log: tenant re-creation, a restore);
-the shard does not re-register then.
-
-**Registered ahead of senders** (D111). Production runs its shards that way, so somebody has to
-register a new tenant's streams before its senders write. `control` does: before it hands out a
-tenant's first key, and before it publishes a changed pool map, it asks viz-ingest's entrypoint
-`TenantStreams`, which has every shard the tenant routes to, for all three signals, register the
-stream and waits until each is logged, at most four seconds. A failure holds back neither the
-tenant nor the map; control's alarm asks again. What is left is one 503 with `Retry-After` on a
-stream nobody registered ahead: a slot a tenant from before D111 never used, a shard that lost
-its storage, a change of the deployment's default pool.
+the shard does not re-register then. As built, production turns this on in the release after
+the one in which `edge` maps the refusal (`shard/README.md`, "Rollout"); until then appends
+register lazily, at the stream's first flush.
 
 **Ledger durability** (D36, `contracts/LEDGER-LOG.md`). The ledger commits each change to
 SQLite together with an outbox row and answers; it does not wait for R2. Its alarm writes
@@ -420,7 +420,9 @@ rollback that overlaps a deploy turning the switch on is not caught; and only ma
 held to it, so production deploys only from main (an older commit's own tooling predates the
 check; older code goes out again as a new commit on main).
 
-Native histograms share the samples layout and are added after float samples work. Flat
+Histograms are classic series of floats (D108). Native histograms, OTLP's exponential ones among
+them, are to share the samples layout; they need a sample that is not a double, from the batch
+format to the PromQL engine, and nothing of that is built. Flat
 rows are chosen over chunk blobs for openness and simplicity, pending the read-slice spike.
 
 ### 5.2 Compaction, rollups, retention
@@ -1176,7 +1178,7 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | First-load query latency on flat rows | Read-slice spike before any PromQL breadth; chunk-blob rows are the fallback |
 | PromQL compliance is a long tail | Port from the reference with the upstream corpus; publish the supported subset |
 | ~~The ledger admits about one flush unit per second~~ (measured, `spikes/s4-ledger-scale/`) | **Fixed** (D36): it answers after the SQLite commit and logs in batched background segments; 234–422 units per second with eight writers, measured on Cloudflare 2026-11-19 |
-| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Closed** (D61, switched on by D111): a read naming a lost incarnation registers a fresh one; a new stream's registration is logged before its first write, and ahead of a new tenant's senders. Cost: one 503 and about a second on a stream nobody registered ahead; a tenant whose ledger cannot log takes no writes on new streams |
+| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Built** (D61): a read naming a lost incarnation registers a fresh one; registration logged before a new stream's first write, which production turns on in the release after edge maps the refusal to 503. Cost: about a second before a new stream's first acknowledgement; a tenant whose ledger cannot log takes no writes on new streams |
 | Plans grow with file count: 276 ms and 5.8 MB at 7,000 files | Not yet fixed. Index fragments inline only for small plans; consolidated partition indexes; paging |
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |
