@@ -6264,54 +6264,6 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
-## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
-
-(Considered 2026-12-09. Nothing on `main` implements it.)
-
-**What was considered.** The owner asked for a demo that anyone can read without a key. The first
-answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
-read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
-each client address, and one budget for all of them (per minute, and in total), would refuse a
-request before any backend was reached, and the mode would end with the stage. It was built on the
-branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
-hour and a half.
-
-**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
-its security review was stopped before it reported. A live stage costs money for as long as it
-stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
-Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
-as failures at load and in panels. And what a demo has to show, an incident with its monitors
-firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
-
-**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
-the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
-`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
-
-**Would change if.** Anonymous reading of live data is wanted (then this design with its security
-review, or an anonymous identity that control issues and can revoke, which production would need).
-
-## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
-
-(Owner decision, 2026-12-09.)
-
-**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
-Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
---domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
-hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
-production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
-workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
-refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
-holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
-deletes the Worker. Each deploy compares the account's custom domains before and after
-(`demo/README.md`, "Deploy").
-
-**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
-unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
-release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
-
-**Would change if.** The demo is deleted (then only production has hostnames again), or another
-deployment outside production needs one (then the owner decides again).
-
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6487,57 +6439,6 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
-
-## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
-
-(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
-
-**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
-build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
-answers as of one instant T, in the middle of an incident of a synthetic shop.
-
-- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
-  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
-  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
-  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
-  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
-  after T are compared with the Worker's, byte for byte.
-- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
-  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
-  request a view makes; a new view is recorded by adding its requests there.
-- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
-  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
-  from the API, as a small page elsewhere.
-- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
-  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
-  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
-  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
-  (production, every stage) gets the app exactly as it is, with no request more.
-- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
-  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
-  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
-  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
-  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
-- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
-  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
-
-**Alternatives.**
-
-1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
-   gateway to review, and limits for visitors to understand.
-2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
-   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
-   need it; traces and logs have it, until the app has views of them.
-3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
-   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
-   is deterministic, so its output, held to the stage's answers, is the simpler source.
-4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
-   page, in production too, to learn what the document can say.
-
-**Would change if.** The demo should be live again (then D93, with its review); the recording should
-be of another instant, or the app reads something that was not recorded (then it is recorded again:
-`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
-never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -6881,3 +6782,42 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
+## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+
+**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
+- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
+  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
+  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
+- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
+  took are printed there and not judged: a shared runner's speed is not the reference machine's.
+- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
+  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a branch
+  that changes Playwright's version, since that brings new builds of all three browsers.
+- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
+  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
+- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
+  to do ran and passed (`deploy/ci/passed.mjs`).
+- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
+  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
+  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
+  not make.
+
+**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
+`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
+at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
+be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+
+**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
+at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
+pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
+the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
+WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
+end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
+second spends money and holds them when nobody looks.
+
+**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
+until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
+protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
+to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
+production deploy, not only by hand).

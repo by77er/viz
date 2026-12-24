@@ -77,40 +77,50 @@ try {
 const env = { ...process.env, CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: '' }
 const SITE = join(DOCS, 'site.json')
 const site = readFileSync(SITE, 'utf8')
+/** What fails with the tree as it is, and whether that is a test that ran (or the build) or a run without a result; null when nothing does. */
+const failure = (opts) => {
+  if (opts.rebuild) {
+    try {
+      execFileSync('node', [...NODE, 'build.mjs'], { cwd: DOCS, env, stdio: 'pipe', timeout: 300_000 })
+    } catch (e) {
+      return { killed: true, by: `the build refused it: ${String(e.stderr ?? '').split('\n').find((l) => /Error/.test(l)) ?? 'error'}`.slice(0, 160) }
+    }
+  }
+  try {
+    execFileSync('node', [...NODE, '--test', '--test-concurrency=2', ...opts.tests], { cwd: DOCS, env, stdio: 'pipe', timeout: 600_000 })
+    return null
+  } catch (e) {
+    const out = String(e.stdout ?? '')
+    // Only a test that ran and failed kills a mutant; a file that did not load is reported as no result.
+    const names = [...out.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]).filter((n) => !/^test\/[^ ]+\.test\.mjs$/.test(n))
+    return names.length ? { killed: true, by: `${names.length} failed, e.g. "${names[0].slice(0, 120)}"` } : { killed: false, by: '(NO RESULT: no test ran to a failure; rerun)', out: out + String(e.stderr ?? '') }
+  }
+}
+
+const chosen = MUTANTS.filter(([name]) => !process.argv[2] || name.includes(process.argv[2]))
+// What the chosen mutants run must pass before the first of them: a test that fails anyway, or cannot start, says nothing about any.
+for (const key of new Set(chosen.map((m) => JSON.stringify(m[4])))) {
+  const opts = JSON.parse(key)
+  const failed = failure(opts)
+  writeFileSync(SITE, site)
+  if (!failed) continue
+  console.error(`the unmutated tests fail (${opts.rebuild ? 'build.mjs, then ' : ''}${opts.tests.join(' ')}): ${failed.by}\n${(failed.out ?? '').split('\n').filter((l) => /[Ee]rror|not find/.test(l)).slice(0, 8).join('\n')}`)
+  process.exit(2)
+}
 const results = []
-for (const [name, file, from, to, opts] of MUTANTS) {
-  if (process.argv[2] && !name.includes(process.argv[2])) continue
+for (const [name, file, from, to, opts] of chosen) {
   const edits = [[file, from, to]]
   const originals = edits.map(([f]) => [f, readFileSync(join(ROOT, f), 'utf8')])
-  let verdict = 'SURVIVED'
-  let by = ''
+  let failed
   try {
     for (const [f, a, b] of edits) writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace(a, () => b)) // literal: a $& in a replacement is text, not the match
-    if (opts.rebuild) {
-      try {
-        execFileSync('node', [...NODE, 'build.mjs'], { cwd: DOCS, env, stdio: 'pipe', timeout: 300_000 })
-      } catch (e) {
-        verdict = 'killed  '
-        by = `the build refused it: ${String(e.stderr ?? '').split('\n').find((l) => /Error/.test(l)) ?? 'error'}`.slice(0, 160)
-      }
-    }
-    if (!by) {
-      try {
-        execFileSync('node', [...NODE, '--test', '--test-concurrency=2', ...opts.tests], { cwd: DOCS, env, stdio: 'pipe', timeout: 600_000 })
-      } catch (e) {
-        const out = String(e.stdout ?? '')
-        // Only a test that ran and failed kills a mutant; a file that did not load is reported as no result.
-        const names = [...out.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]).filter((n) => !/^test\/[^ ]+\.test\.mjs$/.test(n))
-        if (names.length) {
-          verdict = 'killed  '
-          by = `${names.length} failed, e.g. "${names[0].slice(0, 120)}"`
-        } else by = '(NO RESULT: no test ran to a failure; rerun)'
-      }
-    }
+    failed = failure(opts)
   } finally {
     for (const [f, text] of originals) writeFileSync(join(ROOT, f), text)
     writeFileSync(SITE, site)
   }
+  const verdict = failed?.killed ? 'killed  ' : 'SURVIVED'
+  const by = failed?.by
   results.push({ name, killed: verdict !== 'SURVIVED' })
   console.log(`${verdict} ${name}${by ? ` — ${by}` : ''}`)
 }
