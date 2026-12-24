@@ -268,13 +268,49 @@ async function probe(env: Env, backend: Backend): Promise<{ ok: boolean; status:
   }
 }
 
+/** How long an isolate keeps what it found of the backends. */
+const HEALTH_KEPT_MS = 5_000
+/** How often a request looks whether another request's check is done. */
+const HEALTH_LOOK_MS = 25
+
+interface Health {
+  status: 'healthy' | 'unhealthy'
+  release: string | null
+  backends: Record<string, Awaited<ReturnType<typeof probe>> | undefined>
+}
+
+/** What this isolate found last, and since when a request of it has been asking (null: none is). By `env`, which is one object per version. */
+const healthKept = new WeakMap<Env, { found: { at: number; health: Health } | null; asking: number | null }>()
+
+/** The public health: anyone may ask and each check asks five backends, so an isolate keeps what it found for a few seconds and asks once however many callers wait. */
 async function health(req: Request, env: Env): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method not allowed' }, 'health', { Allow: 'GET, HEAD' })
+  let kept = healthKept.get(env)
+  if (!kept) healthKept.set(env, (kept = { found: null, asking: null }))
+  // Another request is asking: wait for what it finds. Its promise is not shared, because it would never settle if that
+  // caller went away; after the longest a check can take, this request asks for itself.
+  const fresh = () => kept.found !== null && Date.now() - kept.found.at < HEALTH_KEPT_MS
+  while (!fresh() && kept.asking !== null && Date.now() - kept.asking <= HEALTH_TIMEOUT_MS + 1_000) await new Promise((r) => setTimeout(r, HEALTH_LOOK_MS))
+  if (!fresh()) {
+    const since = Date.now()
+    kept.asking = since
+    try {
+      const h = await checkBackends(env)
+      kept.found = { at: Date.now(), health: h }
+    } finally {
+      if (kept.asking === since) kept.asking = null
+    }
+  }
+  const found = kept.found!.health
+  return json(found.status === 'healthy' ? 200 : 503, found, 'health')
+}
+
+async function checkBackends(env: Env): Promise<Health> {
   const names: Backend[] = ['ingest', 'query', 'control', 'ruler', 'mcp']
   const results = await Promise.all(names.map((b) => probe(env, b)))
   const backends = Object.fromEntries(names.map((b, i) => [b, results[i]]))
   const healthy = results.every((r) => r.ok)
-  return json(healthy ? 200 : 503, { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }, 'health')
+  return { status: healthy ? 'healthy' : 'unhealthy', release: env.VIZ_RELEASE ?? null, backends }
 }
 
 // ---- bootstrap ----

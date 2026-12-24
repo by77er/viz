@@ -18,7 +18,7 @@ const SITE = 'site.ts'
 const MUTANTS = [
   ['bootstrap accepts any token', 'if (token === null || !match) return json(401', 'if (false) return json(401'],
   ['bootstrap ignores the expiry', 'if (now >= secret.expiresAt) return', 'if (false) return'],
-  ['bootstrap accepts a body or query string', "if (url.search !== '' || body.byteLength > 0) {", 'if (false) {'],
+  ['bootstrap accepts a body or query string', "if (url.search !== '' || (await readCapped(req, 0)) === null) {", 'if (false) {'],
   ['bootstrap exists without the secret', 'if (!env.VIZ_BOOTSTRAP) return notFound()', "if (!env.VIZ_BOOTSTRAP) env = { ...env, VIZ_BOOTSTRAP: '{}' }"],
   ['no x-viz-route on forwarded answers', "out.headers.set('x-viz-route', backend)", '// header dropped'],
   ['the response body is buffered', 'const out = new Response(res.body, res)', 'const out = new Response(await res.arrayBuffer(), res)'],
@@ -50,6 +50,8 @@ const MUTANTS = [
   ['Tempo\'s /api/echo is not routed (a Grafana data source\'s check gets 404)', "  '/api/echo',\n", ''],
   ['/api/echo matched as a prefix (/api/echo/x, /api/echox reach query)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/api/echo') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
   ['every /loki/ path goes to query (/loki/api/v1/tail, index, rules reach it)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/loki/') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
+  ['health: every call asks the backends', '  if (!fresh()) {', '  if (true) {'],
+  ['health: callers that come while one asks all ask', '  while (!fresh() && kept.asking', '  while (false && kept.asking'],
   // D75: hosts
   ['D75: a data path is redirected on vis', '  if (isDataPath(url.pathname) || isAliasMcpPath(url.pathname)) {', '  if (isAliasMcpPath(url.pathname)) {'],
   // D102: /mcp and its metadata are served on an alias, the authorization server is not
