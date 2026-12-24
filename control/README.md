@@ -526,7 +526,7 @@ holds, revocable, and good only at `/mcp`. mcp/README.md describes the resource 
 |---|---|
 | `GET /.well-known/oauth-authorization-server` | RFC 8414: issuer `PUBLIC_URL`, the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, the five grantable scopes, `authorization_response_iss_parameter_supported: true` (RFC 9207). `registration_endpoint` and `client_id_metadata_document_supported: true` only when the signing key is set (D99) |
 | `POST /oauth/register` | RFC 7591, public clients only. **Stores nothing**: the client id is the registration (name, redirect URIs, issue time), signed with HMAC-SHA-256 under the Worker secret `OAUTH_CLIENT_KEY` (format `id.oauth-client`). Redirect URIs: 1 to 5, https or http on `localhost`/`127.0.0.1`/`[::1]`, no fragment, no user info, no spaces or backslashes, **ASCII only** (a bidirectional or invisible character could make the URI read as another on the consent page; percent-encode, and write an IDN host as punycode: review of D44, m-3), at most 512 characters. Confidential auth methods, other grant or response types and unknown scopes are refused. 503 without the key |
-| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers a **plain-text page** (no markup, `no-store`, CSP `default-src 'none'; frame-ancestors 'none'`): what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
+| `GET /oauth/authorize` | Validates the request: the client id (a signed registration, or an `https` URL whose Client ID Metadata Document it fetches, below), the redirect URI equal to a registered one, or for a registered loopback URI the same URI on any port (D100; else 400 and nothing is sent anywhere), `response_type=code`, a 43-character `code_challenge` with method `S256` (plain and none refused), known scopes (default `read dashboards:read monitors:read`), one `resource` equal to `<PUBLIC_URL>/mcp` or `https://<alias>/mcp` for a host in `VIZ_HOST_ALIASES` (D102; scheme and host compared without case; `<PUBLIC_URL>/mcp` when none is named). It answers in one of **three forms by `Accept`** (D107, "The page to approve on" below): plain text, a page that opens the app's approval page for a browser, and the facts for that page. All are `no-store`, `Vary: Accept`, `no-referrer`, and may not be framed. The text (no markup, CSP `default-src 'none'; frame-ancestors 'none'`) says what is asked and how a person approves it, with a request handle (format `oauth.request`). Errors the client should hear about are shown with the callback link that would deliver them; **this server never redirects by itself** (every redirect URI is the client's own claim, so an automatic redirect would make it an open redirector) |
 | `POST /oauth/token` | `authorization_code` (with `code_verifier`, `redirect_uri`, `client_id`, `resource`) and `refresh_token`. Form encoding only; a parameter sent twice, an `Authorization` header or a `client_secret` is refused. A code or refresh token without this deployment's tag (below) is `invalid_grant` **without asking any tenant's object**. Answers `{ access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope }`, `Cache-Control: no-store`. A grant or code approved for a resource this deployment no longer serves (one from before the address moved to viz.bitcru.sh, D75, or for an alias since removed, D102) is `invalid_grant` and nothing is spent, so its client authorizes again; the token is issued for the grant's own resource |
 | `POST /oauth/revoke` | RFC 7009 with `token` and `client_id`. An access token ends alone; a refresh token ends its grant. Unknown tokens and tokens of another client: 200, nothing changes; one without the tag reaches no object |
 
@@ -544,9 +544,27 @@ prefixes; the resource metadata sent to control) were run in a scratch copy on 2
 (`node gateway/scripts/mutants.mjs "OAuth:"`): 3 of 3 killed. `deploy/README.md`'s route table
 does not list these paths yet (another engineer's file).
 
+**The page to approve on** (D107) is the app's document `/connect` (`app/README.md`, "The approval page"). What control
+does for it, in `src/oauth-http.ts`:
+
+| `Accept` | Form |
+|---|---|
+| names `text/html`, not below `text/plain` | HTML, always 200: one script opens `/connect` with the same query, and the words are for a browser that runs none (what this is, the rule, a link to the text form by `viz_text=1`). It checks, fetches and counts nothing, so it says the same about every request; the policy allows that one script by its hash |
+| names `application/vnd.viz.oauth-request+json` | the facts (`OAuthRequestView`), or a problem document whose `code` says what is wrong and whose `tell` holds the link that tells the application, when there is one (`OAuthRequestProblem`) |
+| anything else, or nothing: a wildcard, `application/json`, `text/plain`; or the query has `viz_text` | plain text, as every client was answered before D107 |
+
+The text and the facts are made from one checked request (`checkRequest`), so they cannot say different things. The link that
+declines (`access_denied`, the state, `iss`) is made here and opened by the page, on a press.
+
+**One approval per request** (D107). A request is known by its PKCE challenge, which a client makes for one request.
+Approved again while the first code is unused (a lost answer, a second tab), the first grant ends (`replaced`) and the new one
+takes its place, in one audit entry that names both; once the code was used, the answer is 409 `already-approved`. A dry
+run says the same and changes nothing. The record is the code's row, which goes about ten minutes after an approval whose code was
+never used: the request could then be approved again, and that grant ends by itself too unless its code is used.
+
 **The consent step: `POST /api/v1/control/oauth/approve`** (route table, scope `admin`, audited,
-`dryRun`). There is no sign-in and no web UI yet, so the person approves through the API with
-their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
+`dryRun`). The page sends it with the person's key; a person without a browser sends it by hand:
+`{ "request": "<handle>", "scopes"?: [...] }`.
 - Only a **person**: kind `key` (later `user`) with `admin`. An agent key is refused with 403
   `approver-not-a-person`, whatever its scopes. Until a person signed in can be followed the way a
   key is, **only an API key approves**: an approver whose subject is not `key:<id>` is refused
@@ -653,20 +671,14 @@ JSON client document naming its own URL, nothing of a failed fetch returned to t
 private network behind Cloudflare's egress for viz to reach. Recorded in D99, with what would
 change it.
 
-**What the UI must later show** (and what this step stands in for until then):
-1. A consent page for a signed-in person, after `/oauth/authorize` validated the request: the
-   client's name **marked as its own unverified claim**; the redirect URI's **host**, prominently
-   (MCP "Localhost Redirect URI Risks": MUST), with the loopback warning; each scope in plain words,
-   which of them the person's own access lacks (withheld) and a way to untick any; the resource;
-   the lifetimes (1 h tokens, renewed for at most 90 days, revocable); which tenant is granted.
-2. Approve and Deny. Deny sends `error=access_denied` with `state` and `iss`; approval sends the
-   code. Once a signed-in person has decided, the page may redirect to the validated callback.
-3. Protection for the form: CSRF token bound to the session, `frame-ancestors 'none'`, and a
-   fresh sign-in for approval.
-4. A grants screen (settings): client, scopes, approved by, created, last used, expires, status
-   (`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
-   grant's key disabled and enabled). Grant-related audit entries alongside.
-The interface goes through design review (AGENTS.md, "Design changes"); none is built here.
+**What the UI shows, and what it must still.** What a consent page has to show was listed here before there was one: the
+client's name marked as its own claim; the redirect URI's host with the loopback warning (MCP "Localhost Redirect URI Risks":
+MUST); each scope in plain words, which of them the person's access lacks, and a way to untick any; the resource; the
+lifetimes; the tenant; approve and decline. `/connect` shows all of it (D107). Approval takes a key in a header and no cookie, so
+there is no form to protect with a token; the framing and the fresh-press rules are in D107's threat model. Still to build:
+a grants screen (settings): client, scopes, approved by, created, last used, expires, status
+(`live`, `suspended`, `revoked`, `expired`) and why it ended; revoke; suspend and resume (the
+grant's key disabled and enabled); grant-related audit entries alongside. Until then grants are listed and revoked through the API.
 
 **Grants, tokens and their lifecycle.**
 - Codes: single use, 10 minutes, bound to the client, the exact redirect URI, the PKCE challenge
@@ -931,7 +943,8 @@ exchange's included.
 key).
 - `Retry-After` is 60 for a binding, which does not say where in its window it is. For the per-grant
   limit it is the moment its oldest refresh leaves the window.
-- The authorization page answers a plain-text page with the same code and header.
+- The authorization page answers in the form it was asked for (text, or the approval page's problem document) with the same code
+  and header. The HTML form is not counted: the page it opens asks for the facts, which are.
 - No credential is spent and nothing in the object changes: a refused code, refresh token or
   revocation can be sent again. The narrower keys asked before the one that refused have counted the
   request (m-3). A request the token endpoint or revocation refused by itself has had its body read.
@@ -1157,17 +1170,56 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   over the 2026-11-19 production"). Whether any client was approved there is not recorded in the
   repository. Before that, two staged trials, both destroyed ("Trial on Cloudflare (2026-11-18)" and
   "Trial 2", 2026-11-19).
-- **OAuth, not built:** a consent page and grants screen (above), OpenID Connect discovery, RFC
+- **OAuth, not built:** a grants screen (above), OpenID Connect discovery, RFC
   7662 introspection over HTTP (introspection is an RPC only), a grace period for a refresh retried
   after a lost response (it counts as reuse), DPoP, and client authentication of any kind
   (`private_key_jwt` from a metadata document's keys included: every client is public, D99).
   Client ID Metadata Documents (D99) and the any-port loopback rule (D100) are built since
   2026-12-10. A check of where a document's host name resolves cannot be built on Workers (D99,
   "What a Worker cannot enforce", above). A document's `logo_uri`, `client_uri`, `policy_uri` and
-  `tos_uri` are not shown: the page is plain text and shows only the URL and the name. (Rate
+  `tos_uri` are not shown, in the text or on the page: they are the application's own claims and add nothing a person can check. (Rate
   limits on the OAuth endpoints: D70, above.)
 
 ## Verification
+
+2026-12-24, D107 (the approval page's side of `/oauth/authorize`, and one approval per request): `npx vitest run
+--maxWorkers=2` with a fresh `--fsModuleCachePath`: 458 of 458 in 32 files; `tsc` clean. New: `test/authorize-forms.test.ts`
+(which form answers which `Accept`; the HTML's one script, its policy and headers; that it fetches, counts and stores nothing; a
+hostile query; the facts of a registered and a published application, a stale copy, an address of another host; every refusal with
+its code and with who may be told; that the text and the facts carry the same handle) and `test/approve-once.test.ts` (approved twice
+before and after the code was used, by dry run, in two tenants, and two requests of one application). The golden formats did not
+change. The whole flow, this Worker with the gateway, the page and the official MCP client, is run by `app/e2e/connect-flow.cjs`.
+**Mutants** (on copies outside git, one at a time, each with its own module cache, against the seven OAuth suites, 239 tests, first
+green unmutated): the seventeen new ones **17 of 17 killed**.
+The mutants of earlier decisions whose text this change moved were run again; they are under the table.
+
+| Mutant (`scripts/mutants.mjs`, "D107:") | Killed by (tests failed) |
+|---|---|
+| the HTML's script opens an address the query names (an open redirect) | `authorize-forms` (1) |
+| its policy allows any inline script | `authorize-forms` (1) |
+| the query is written into it as it came | `authorize-forms` (2) |
+| it may be framed | `authorize-forms` (2) |
+| no referrer policy: the page's address is told to where it leads | `authorize-forms` (1) |
+| a page or its facts may be kept by a cache | `authorize-forms`, `oauth` (2) |
+| another site may read the facts (CORS) | `authorize-forms` (1) |
+| a client that names no HTML is given the HTML | `authorize-forms` (4) |
+| opening the HTML spends the network's allowance | `authorize-forms` (1) |
+| the facts are not counted against the network | `authorize-forms` (1) |
+| a refused address is offered as the way back | `authorize-forms`, `loopback`, `oauth` (4) |
+| a decline without the application's state | `authorize-forms` (1) |
+| an address of another host is not said to be one | `authorize-forms`, `cimd` (2) |
+| a request whose code was used is approved again | `approve-once` (2) |
+| approving again leaves the first grant live | `approve-once` (1) |
+| a grant that gave way keeps its key | `approve-once`, `oauth` (6) |
+| the grant that gave way is not in the audit entry | `approve-once` (1) |
+
+The eight older mutants whose text this change moved, each run again: **8 of 8 killed**. Of the OAuth ones: a redirect address
+matched as a prefix (7 tests: `authorize-forms`, `cimd`, `loopback`, `oauth`), an error redirected by itself (7: `alias`,
+`authorize-forms`, `moved`, `oauth`), a registration that never expires (1: `oauth`), the audience not checked (4: `alias`, `moved`,
+`oauth`), and the rule about approving only what one started said for loopback addresses only, on the page and in the approval's
+answer (1 each: `oauth-review`; with the seven OAuth suites alone these two survive, since the test that holds them is in an eighth).
+Of the keys: a disabled key published as enabled (5: `golden`, `keys`, `retention-apply`, `service`) and the last admin key deleted (3: `keys`), both against
+the whole suite but for `ratelimit` and `siglimits`, which read files of `mcp/` and `query/` that were not in that copy.
 
 2026-12-10, D99–D102 (MCP clients added by URL; branch `…-mcpauth`): `npx vitest run --maxWorkers=2`
 with a fresh `--fsModuleCachePath`: 386 of 386 in 30 files, then `cimd.test.ts` 100 of 100 and
@@ -2610,19 +2662,17 @@ ratelimit (1).
   strictness is documented above and RFC 9700 §4.14.2 permits it; the client learns at its next
   request (401). Open; a grace window would let a copied token through.
 - **OAuth: consent is not tied to the browser that started the flow** (review of D44, m-5).
-  Anyone can make an authorization link and ask an admin to run the `curl`; the warning to
-  approve only a connection one started is now shown for every redirect, but the real fix is a
-  sign-in (D44 "Would change if"). The `kind` of an approver key is a label: an agent given a
+  Anyone can make an authorization link and send it to an admin, who can now approve it with a press instead of a `curl`. A
+  server cannot tell who started a request in a public client. The page says to approve only a connection one started, and shows
+  who asks and where the answer goes before a press counts; for an https address, whoever runs that site gets the access
+  (D107, "What stays"). The `kind` of an approver key is a label: an agent given a
   person's admin key can approve itself. Open.
-- **OAuth: the consent page is `text/plain`, and at 400 px it loses its label column** (design
-  review of the page, C7: major for the page, predating the A7 change, recorded rather than fixed).
-  A phone browser wraps the aligned `Application:` / `Published on:` / `Returns to:` rows, so the
-  facts no longer line up under their labels, and there is no touch path to approve (C8: the
-  approval is a `curl`). Seen in Chromium at 400 px with a coarse pointer, in the images under
-  `design-system/reviews/mcp-consent-a7/compare/`; not tried on a real phone.
-  The fix is the sign-in page D44 names, in HTML built from the design system, with approve and
-  deny buttons of `control-touch` size (`design-system/project/README.md`, Words, "Plain-text
-  pages"). Open.
+- **OAuth: the plain text loses its label column at 400 px.** A phone browser wraps the aligned `Application:` / `Published on:` /
+  `Returns to:` rows. Since D107 a browser gets the approval page instead, and meets the text only when it runs no script and the
+  person asks for it.
+- **OAuth: a request can be approved again about ten minutes after an approval whose code was never used** (D107): by then the
+  code's row, which is how a second approval is recognised, is gone. The grant made then ends by itself unless its code is used,
+  and only the application that made the request can use it.
 - **OAuth: `localhost` is accepted as a loopback redirect host** (RFC 8252 §8.3: NOT
   RECOMMENDED; review of D44, m-7), because MCP clients register `http://localhost:<port>/…`;
   and a signed registration does not name its issuer, so two deployments sharing
@@ -2668,8 +2718,8 @@ Things outside this directory that this component needs or exposes. Only the gat
    is promoted, and never rotates it on its own; rotation is by hand, `deploy/README.md`. Not yet
    run on Cloudflare.) `PUBLIC_URL` (the issuer and the resource are built from it) is set for viz-control and
    viz-mcp from the deployment's one origin by `deploy/configure.mjs`, done: `https://viz.bitcru.sh`
-   in production since D75, and a stage's own workers.dev URL (finding S13-1). Still open, `app/`: the consent page and the grants screen ("What the UI must later show"), through
-   design review.
+   in production since D75, and a stage's own workers.dev URL (finding S13-1). The consent page is the app's `/connect` (D107). Still
+   open, `app/`: the grants screen ("What the UI shows, and what it must still"), through design review.
 
 ### Needed changes elsewhere (rate limits, D70)
 

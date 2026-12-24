@@ -502,7 +502,7 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
       ? [`              That is a program on the computer that opens the "redirect" link (below)${doc !== null ? `, not ${doc.host}` : ''}.`, '              Any program listening on that port can receive the approval code.']
       : v.returnsTo.otherHost
         ? [`              The approval code goes to ${new URL(v.returnsTo.uri).hostname}, not to ${doc!.host}, which published the description.`]
-        : []),
+        : ['              Whoever runs that site receives the approval code.']),
     'Asks for:',
     ...v.scopes.map((s) => `              ${s.padEnd(pad)}  ${OAUTH_SCOPE_WORDS[s]}`),
     `Resource:     ${v.resource}`,

@@ -214,6 +214,16 @@ describe('the facts for the approval page', () => {
     expect((await facts(authorizeUrl(id, challenge, { redirect: 'https://login.other-cloud.example/cb' }))).body.returnsTo).toEqual({ host: 'login.other-cloud.example', uri: 'https://login.other-cloud.example/cb', loopback: false, otherHost: true })
   })
 
+  it('the text says who receives the approval code, whatever the address: a program here, the publisher, another site', async () => {
+    const id = docUrl()
+    vi.stubGlobal('fetch', serveDoc(id))
+    const { challenge } = await pkce()
+    const under = async (redirect: string) => /Returns to: .*\n.*\n((?: {14}.*\n)+)Asks for:/.exec((await text(authorizeUrl(id, challenge, { redirect }))).text)![1]!.replace(/^ {14}/gm, '')
+    expect(await under('http://localhost:53123/callback')).toBe(`That is a program on the computer that opens the "redirect" link (below), not ${new URL(id).hostname}.\nAny program listening on that port can receive the approval code.\n`)
+    expect(await under(`https://${new URL(id).hostname}/cb`)).toBe('Whoever runs that site receives the approval code.\n')
+    expect(await under('https://login.other-cloud.example/cb')).toBe(`The approval code goes to login.other-cloud.example, not to ${new URL(id).hostname}, which published the description.\n`)
+  })
+
   it('a copy that could not be read again is said to be one, with when it was read', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 24, 9, 0, 0) })
     vi.spyOn(console, 'error').mockImplementation(() => {})
