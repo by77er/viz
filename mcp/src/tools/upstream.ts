@@ -1,4 +1,5 @@
 import type { QueryOptions, Result } from '../clients'
+import { PromQLSyntaxError, parsePromQL } from '../promql'
 import { type Session, addCost, allowSignalTime } from '../session'
 import { LANG_NAME, type Lang, type SignalLang, limitName, otherLanguage, rangeArgs, shorterRange } from '../signals'
 import { ToolError } from '../tool'
@@ -70,17 +71,54 @@ export function placeOf(error: string): { line: number; column: number } | null 
   return m ? { line: Number(m[1]), column: Number(m[2]) } : null
 }
 
-/** The line of the expression a parse error is on with a caret under the place, cleaned. */
-export function caretAt(expr: string, at: { line: number; column: number }): string {
+/** The line of the expression a parse error is on with a caret under the place (`length` characters of it), cleaned. */
+export function caretAt(expr: string, at: { line: number; column: number }, length = 1): string {
   const line = expr.split('\n')[at.line - 1] ?? ''
   const from = Math.max(0, at.column - 1 - 60)
-  return `${clean(line.slice(from, from + 120), { kind: 'expr', max: 160 })}\n${' '.repeat(Math.max(0, at.column - 1 - from))}^\n`
+  return `${clean(line.slice(from, from + 120), { kind: 'expr', max: 160 })}\n${' '.repeat(Math.max(0, at.column - 1 - from))}${'^'.repeat(Math.max(1, Math.min(length, 40)))}\n`
+}
+
+/** Where this server's own PromQL parser stops in an expression the query service refused; null when it takes it. */
+export function promqlPlace(expr: string): PromQLSyntaxError | null {
+  try {
+    parsePromQL(expr)
+    return null
+  } catch (e) {
+    if (e instanceof PromQLSyntaxError) return e
+    throw e
+  }
 }
 
 /** "Did you mean another language" for an expression one of them did not parse. */
 export function languageHint(expr: string, lang: Lang): string {
   const other = otherLanguage(expr)
   return other && other !== lang ? `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}". ` : ''
+}
+
+/**
+ * Whether what the query service refused is the expression itself. Another parameter (`invalid
+ * parameter "end"`), a limit or an outage says nothing about it.
+ */
+export const aboutExpression = (res: { errorType: string; error: string }): boolean =>
+  res.errorType === 'unsupported' || (res.errorType === 'bad_data' && !/^(?:invalid parameter "(?!query")|exceeded maximum resolution)/.test(res.error))
+
+/** What the query service did not answer of a PromQL query, as an error with the next step in it. */
+export function promError(res: Extract<Result<unknown>, { ok: false }>, expr: string): ToolError {
+  let detail = `error (${clean(res.errorType, { max: 40 })}): ${clean(res.error, { max: MAX.error })}\n`
+  let other: SignalLang | null = null
+  if (res.errorType === 'bad_data') {
+    other = aboutExpression(res) ? otherLanguage(expr) : null
+    const e = aboutExpression(res) ? promqlPlace(expr) : null
+    if (e) detail += `at ${e.position.line}:${e.position.column}:\n${caretAt(expr, e.position, e.length)}`
+  }
+  const fix =
+    res.errorType === 'bad_data' && !aboutExpression(res) ? 'Check "from", "to" and "step".'
+    : res.errorType === 'bad_data' ? (other ? `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}".` : 'Fix the expression (validate_query shows positions and near names) and run it again.')
+    : res.errorType === 'unsupported' ? 'Write it another way: the engine does not have this part of PromQL.'
+    : res.errorType === 'timeout' ? 'Shorten the range, raise the step, or aggregate; nothing partial is returned for a timed-out query.'
+    : res.status === 401 || res.status === 403 ? 'Use a key with the read scope.'
+    : 'Retry; narrow the query if it keeps failing.'
+  return new ToolError('query-failed', `The query service did not answer the query (${res.errorType}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
 }
 
 /** What the query service refused, as an error with the next step in it. The refusal's own text is shown as data. */

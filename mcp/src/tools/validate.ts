@@ -1,7 +1,7 @@
 import type { QueryPlanView } from '../clients'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, formatDuration } from '../args'
 import { budgetOf, type Item } from '../page'
-import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, parsePromQL, selectorText, selectorsOf, typeName, walk } from '../promql'
+import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, RENAMED, parsePromQL, selectorText, selectorsOf, typeName, walk } from '../promql'
 import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
@@ -11,7 +11,7 @@ import { type CursorState } from '../page'
 import type { ToolResult } from '../tool'
 import { type TimeRange, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
 import { checkNames, emptyReason, namesData, namesText } from './names'
-import { ask, caretAt, languageHint, placeOf, refusalText, signalError } from './upstream'
+import { aboutExpression, ask, caretAt, languageHint, placeOf, promError, refusalText, signalError } from './upstream'
 
 export const EXPR_ARG = { type: 'string', minLength: 1, maxLength: 10000, description: 'The query expression.' } as const
 export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], default: 'promql', description: 'The language of expr: promql for metrics (default), traceql for traces, logql for logs.' } as const
@@ -19,16 +19,6 @@ export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], 
 /** Assumed sample spacing for the scan estimate when nothing better is known. */
 export const ASSUMED_SCRAPE_SECONDS = 15
 const LOOKBACK_SECONDS = 300
-
-/** A caret under the error position, one line of context, all of it cleaned (the expression is untrusted). */
-export function caretText(expr: string, e: PromQLSyntaxError): string {
-  const lines = expr.split('\n')
-  const line = lines[e.position.line - 1] ?? ''
-  const from = Math.max(0, e.position.column - 1 - 60)
-  const shown = line.slice(from, from + 120)
-  const col = e.position.column - 1 - from
-  return `${clean(shown, { kind: 'expr', max: 160 })}\n${' '.repeat(Math.max(0, col))}${'^'.repeat(Math.max(1, Math.min(e.length, 40)))}\n`
-}
 
 interface Finding {
   severity: 'error' | 'warning' | 'info'
@@ -72,24 +62,47 @@ export const validateQuery: ToolDef = {
     const r = rangeOf(s, args, c)
     if (args.lang === 'traceql' || args.lang === 'logql') return validateSignal({ tool: this.name, s, args, c, lang: args.lang, expr, r, maxTokens: budgetOf(args.max_tokens, this.defaultTokens) })
     const findings: Finding[] = []
+    // The verdict is the query service's: its plan (what the query would read, and the refusal a limit
+    // would give, from one ledger read; the query is not run) parses the expression with the parser
+    // that would run it. Without that answer there is no verdict to give.
+    s.usage.upstreamCalls++
+    const planned = await s.query.plan(expr, r.start, r.end, r.step, { timeout: Math.max(0.05, Math.min(s.limits.queryTimeoutMs, s.deadline - performance.now()) / 1000) })
+    if (!planned.ok && !aboutExpression(planned)) throw promError(planned, expr)
+    const plan: QueryPlanView | null = planned.ok ? planned.data : null
+    // This server's own parser finds the place of an error, and the types and selectors the checks
+    // below are about.
     let ast: Node | null = null
     let type: string | null = null
+    let stopped: PromQLSyntaxError | null = null
     try {
       const p = parsePromQL(expr)
       ast = p.ast
       type = p.type
     } catch (e) {
       if (!(e instanceof PromQLSyntaxError)) throw e
-      const near = e.unknown?.kind === 'function' ? didYouMean(e.unknown.name, Object.keys(FUNCTIONS), 3) : []
-      findings.push({ severity: 'error', code: 'syntax', message: `${e.position.line}:${e.position.column}: parse error: ${e.message}`, caret: caretText(expr, e), position: e.position, ...(near.length ? { suggestion: near } : {}) })
+      stopped = e
+    }
+    if (!planned.ok) {
+      ast = null
+      type = null
+      const said = planned.error.replace(/^invalid parameter "query": /, '')
+      const unknown = stopped?.unknown?.name
+      const near = unknown === undefined ? [] : RENAMED[unknown] ? [RENAMED[unknown]!] : didYouMean(unknown, Object.keys(FUNCTIONS), 3)
+      findings.push({
+        severity: 'error',
+        code: planned.errorType === 'unsupported' ? 'unsupported' : 'syntax',
+        message: stopped ? `${stopped.position.line}:${stopped.position.column}: ${said}${sameWords(said, stopped.message) ? '' : ` (here: ${stopped.message})`}` : said,
+        ...(stopped ? { caret: caretAt(expr, stopped.position, stopped.length), position: stopped.position } : {}),
+        ...(near.length ? { suggestion: near } : {}),
+      })
       const other = otherLanguage(expr)
       if (other) findings.push({ severity: 'info', code: 'other-language', message: `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}".` })
+    } else {
+      if (plan!.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)} before reading anything: ${plan!.refusal.error}` })
+      if (stopped) findings.push({ severity: 'info', code: 'not-checked', message: 'The query service takes this expression. The names, types and series in it were not checked: this tool does not know all of its syntax.' })
     }
 
     const estimate: { selector: string; series: number | null; note?: string }[] = []
-    /** The query service's own plan (`/api/v1/plan`): files, bytes, scan bound, series, refusal. Null when it could not be had. */
-    let plan: QueryPlanView | null = null
-    let planNote: string | null = null
     if (ast) {
       if (type === 'matrix') findings.push({ severity: 'warning', code: 'range-vector', message: 'The result is a range vector: it can be queried only as an instant query, not over a range.' })
       if (type === 'string') findings.push({ severity: 'warning', code: 'string-result', message: 'The result is a string literal.' })
@@ -161,16 +174,6 @@ export const validateQuery: ToolDef = {
         else estimate.push({ selector: sel, series: x.value.data.length })
       })
       if (sels.length > toCount.length) estimate.push({ selector: `(${sels.length - toCount.length} more selectors not counted)`, series: null })
-      // The query service's plan: what it would read (lake files and bytes, the scan bound, a
-      // series estimate) and whether a limit would refuse it, from one ledger read. Not run.
-      if (performance.now() < s.deadline) {
-        s.usage.upstreamCalls++
-        const p = await s.query.plan(expr, r.start, r.end, r.step, { timeout: Math.max(0.001, (s.deadline - performance.now()) / 1000) })
-        if (p.ok) {
-          plan = p.data
-          if (plan.refusal) findings.push({ severity: 'warning', code: 'would-be-refused', message: `The query service would refuse this query over ${rangeText(r)} before reading anything: ${plan.refusal.error}` })
-        } else planNote = `the query service's plan is not available (${clean(p.error, { max: MAX.error })})`
-      } else planNote = "the query service's plan was not asked: the call reached its deadline"
     }
 
     const steps = Math.floor((r.end - r.start) / r.step) + 1
@@ -181,7 +184,7 @@ export const validateQuery: ToolDef = {
       const window = node.range ?? LOOKBACK_SECONDS
       return a + n * Math.ceil((r.end - r.start + window) / ASSUMED_SCRAPE_SECONDS)
     }, 0)
-    const valid = !findings.some((f) => f.severity === 'error')
+    const valid = planned.ok
     const items: Item[] = [
       ...findings.map((f, i) => ({
         key: `f${i}`,
@@ -203,9 +206,7 @@ export const validateQuery: ToolDef = {
         : '') +
       (plan
         ? `Plan (the query service's own, from one ledger read; rows still in the shards are not counted): ${plan.execution === 'none' ? 'reads nothing' : `${plan.execution} execution${plan.execution === 'split' ? ` over ${plan.leaves} leaves` : ''}`}; ${plan.filesToRead} file(s) to read of ${plan.filesListed} listed (${plan.filesSkipped} skipped), ${plan.bytesToRead} bytes, up to ${plan.scanSamples} samples to decode, about ${plan.seriesEstimate} series; ${plan.refusal ? `refused: ${plan.refusal.errorType}` : 'within the limits'}.\n`
-        : planNote
-          ? `Plan: ${planNote}.\n`
-          : '') +
+        : '') +
       (ast && largest > 5000 ? `High cardinality: aggregate (sum by (...)) or add topk(); step ${formatDuration(r.step)}.\n` : '')
     return pagedResult({
       tool: this.name,
@@ -222,12 +223,17 @@ export const validateQuery: ToolDef = {
         estimate: {
           series, steps, outputPoints: series * steps, samples, assumedScrapeSeconds: ASSUMED_SCRAPE_SECONDS, class: cls, ran: false,
           plan: plan ? { execution: plan.execution, leaves: plan.leaves, filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, scanSamples: plan.scanSamples, seriesEstimate: plan.seriesEstimate, refused: plan.refusal ? plan.refusal.errorType : null } : null,
-          ...(planNote ? { planNote } : {}),
         },
         range: { start: r.start, end: r.end, step: r.step },
       },
     })
   },
+}
+
+/** Whether two error messages say the same: letters and digits only, the engine's words for "parse error" left out. */
+function sameWords(a: string, b: string): boolean {
+  const words = (x: string) => x.toLowerCase().replace(/^parse error: /, '').replace(/[^a-z0-9]+/g, ' ').trim()
+  return words(a) === words(b)
 }
 
 // ---- TraceQL and LogQL ----

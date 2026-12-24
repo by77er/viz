@@ -1,7 +1,8 @@
 /**
- * A PromQL parser for `validate_query`: syntax with positions, value types, the selectors
+ * A PromQL parser for `validate_query`: the place of a syntax error, value types, the selectors
  * a query reads (so the cost can be estimated from series counts without running it) and
- * the functions it calls. It does not evaluate anything; the query service does that.
+ * the functions it calls. It evaluates nothing and decides nothing: whether an expression is valid
+ * is for the query service to say, whose parser runs it, and the two can differ.
  *
  * Covers Prometheus 3 syntax: number, string and duration literals; instant and range
  * selectors with `= != =~ !~` (quoted label names and a quoted metric name inside the
@@ -99,9 +100,9 @@ export const FUNCTIONS: Record<string, Signature> = {
   count_over_time: { args: [M], returns: V }, days_in_month: { args: [V], optionalFrom: 0, returns: V }, day_of_month: { args: [V], optionalFrom: 0, returns: V },
   day_of_week: { args: [V], optionalFrom: 0, returns: V }, day_of_year: { args: [V], optionalFrom: 0, returns: V }, deg: { args: [V], returns: V },
   delta: { args: [M], returns: V }, deriv: { args: [M], returns: V }, double_exponential_smoothing: { args: [M, S, S], returns: V },
-  exp: { args: [V], returns: V }, floor: { args: [V], returns: V }, histogram_avg: { args: [V], returns: V }, histogram_count: { args: [V], returns: V },
+  exp: { args: [V], returns: V }, first_over_time: { args: [M], returns: V }, floor: { args: [V], returns: V }, histogram_avg: { args: [V], returns: V }, histogram_count: { args: [V], returns: V },
   histogram_fraction: { args: [S, S, V], returns: V }, histogram_quantile: { args: [S, V], returns: V }, histogram_stddev: { args: [V], returns: V },
-  histogram_stdvar: { args: [V], returns: V }, histogram_sum: { args: [V], returns: V }, holt_winters: { args: [M, S, S], returns: V },
+  histogram_stdvar: { args: [V], returns: V }, histogram_sum: { args: [V], returns: V },
   hour: { args: [V], optionalFrom: 0, returns: V }, idelta: { args: [M], returns: V }, increase: { args: [M], returns: V },
   info: { args: [V, V], optionalFrom: 1, returns: V }, irate: { args: [M], returns: V },
   label_join: { args: [V, STR, STR, STR], variadic: true, optionalFrom: 3, returns: V }, label_replace: { args: [V, STR, STR, STR, STR], returns: V },
@@ -115,8 +116,12 @@ export const FUNCTIONS: Record<string, Signature> = {
   sort_by_label_desc: { args: [V, STR], variadic: true, optionalFrom: 1, returns: V }, sort_desc: { args: [V], returns: V },
   sqrt: { args: [V], returns: V }, stddev_over_time: { args: [M], returns: V }, stdvar_over_time: { args: [M], returns: V },
   sum_over_time: { args: [M], returns: V }, tan: { args: [V], returns: V }, tanh: { args: [V], returns: V }, time: { args: [], returns: S },
-  timestamp: { args: [V], returns: V }, vector: { args: [S], returns: V }, year: { args: [V], optionalFrom: 0, returns: V },
+  timestamp: { args: [V], returns: V }, ts_of_first_over_time: { args: [M], returns: V }, ts_of_last_over_time: { args: [M], returns: V },
+  ts_of_max_over_time: { args: [M], returns: V }, ts_of_min_over_time: { args: [M], returns: V }, vector: { args: [S], returns: V }, year: { args: [V], optionalFrom: 0, returns: V },
 }
+
+/** Functions Prometheus 3 renamed, by their old name. */
+export const RENAMED: Record<string, string> = { holt_winters: 'double_exponential_smoothing' }
 
 export const AGGREGATIONS = new Set(['sum', 'min', 'max', 'avg', 'group', 'stddev', 'stdvar', 'count', 'count_values', 'bottomk', 'topk', 'quantile', 'limitk', 'limit_ratio'])
 const PARAM_AGG: Record<string, ValueType> = { count_values: STR, bottomk: S, topk: S, quantile: S, limitk: S, limit_ratio: S }

@@ -97,7 +97,7 @@ call it lacks the scopes for is answered 403 `insufficient_scope` so the client 
 |---|---|---|
 | `search_telemetry` | read | `signal` `metrics` (default): metrics matching words (name, help), with type, unit, series in the last hour, label cardinalities; entity values (`service="checkout"`) and the metrics carrying them; near spellings. `traces`: operations (service and span name) with spans, errors and p95, the services, the attribute names, an example query. `logs`: sources with streams, lines by level and labels, an example query. The last two look over `from`–`to` (default the last hour), or over its most recent part when the whole is more than one query may read, and say which |
 | `describe_metric` | read | One metric: type and unit (metadata, else inferred from the name), labels with distinct counts and top values, sample series, example PromQL; near names when unknown |
-| `validate_query` | read | Syntax with offset/line/column and a caret; result type; metric and label names checked against this tenant's own (did-you-mean); `rate()` on a gauge; `histogram_quantile` without `le`; cost estimate from series counts, and the query service's own plan (`/api/v1/plan`: execution, files to read of those listed, bytes, the scan bound, a series estimate, and the refusal a limit would give, shown as the warning `would-be-refused`); the query is not run. TraceQL and LogQL (`lang`): the query service's plan (the verdict on the syntax, whether the query returns traces, lines or numbers, files, bytes and rows, the refusal and a shorter range that should fit), and the services, attributes and labels it names checked against what the range holds |
+| `validate_query` | read | Whether the expression is valid, which is what the query service's own plan says of it (`/api/v1/plan`; the query is not run); for one that is not, the place with offset, line, column and a caret, and near names of functions. The rest of the plan: execution, files to read of those listed, bytes, the scan bound, a series estimate, and the refusal a limit would give, shown as the warning `would-be-refused`. From this server's own parser: the result type, metric and label names checked against this tenant's own (did-you-mean), `rate()` on a gauge, `histogram_quantile` without `le`, a cost estimate from series counts. TraceQL and LogQL (`lang`): the query service's plan (the verdict on the syntax, whether the query returns traces, lines or numbers, files, bytes and rows, the refusal and a shorter range that should fit), and the services, attributes and labels it names checked against what the range holds |
 | `query` | read | PromQL, TraceQL or LogQL (`lang`) over a range or at an instant. Numbers: a digest per series (last, min, max, mean, trend, outliers, gaps), most important first, completeness stated, Explore link (PromQL); `table` (24 buckets, TSV) and `series` (every point, paged) on request. Traces: one row each, newest first. Log lines: counts by level over time, then patterns with an example each; `lines` (every line, paged) on request. See "Traces and logs" below |
 | `get_trace` | read | One trace by its id. `summary` (default): the errors that started it, with their messages, the critical path, then the tree with like spans in groups. `spans`: every span, paged. `logs`: the lines logged in it. `span_id`: one span whole, with attributes, events and links |
 | `search_dashboards` | dashboards:read | Dashboards with intent, tags, panels, revision, last change and by whom (person or agent) |
@@ -186,18 +186,18 @@ warning unknown-metric: No metric named "http_server_request_total" has data in 
 selector {__name__="http_server_request_total",service="checkout"}: 0 series
 ```
 ````
-Since the query service's plan is asked as well, the header gains one line after the estimate;
-against the fake query service, which has no lake files, it reads
+The verdict comes from the query service's plan, which also gives the header one line after the
+estimate; against the fake query service, which has no lake files, it reads
 `Plan (the query service's own, from one ledger read; rows still in the shards are not counted):
 single execution; 0 file(s) to read of 0 listed (0 skipped), 0 bytes, up to 0 samples to decode,
 about 56 series; within the limits.` (`tools.test.ts` holds this form), and
 `estimate.plan` in the structured copy carries the numbers. A query service that answers the plan
-with an error (an older release has no `/api/v1/plan`) leaves the series-count estimate and says
-`Plan: the query service's plan is not available (…)`. On Cloudflare, see `deploy/README.md`,
-"Trial 2".
+with an error that is not about the expression (an outage, a refused key, an older release without
+`/api/v1/plan`) gives no verdict: the tool answers `query-failed`, as `query` does. An expression the
+query service takes and this server's parser does not is valid, with the note `not-checked`: its names
+and types were not looked at. On Cloudflare, see `deploy/README.md`, "Trial 2".
 A syntax error instead (`sum(rate(…[5m])`, one parenthesis short) gives
-`error syntax: 1:60: parse error: unexpected end of input in aggregation, expected ")" or ","`
-with the line and a caret under column 60, and `"position": {"offset": 59, "line": 1, "column": 60}`.
+`error syntax: 1:60:` with the query service's words, the line and a caret under column 60, and `"position": {"offset": 59, "line": 1, "column": 60}`.
 
 **query** `{"expr":"sum by (route) (rate(http_server_requests_total{service=\"checkout\",env=\"prod\"}[5m]))","from":"now-1h"}`
 ````
@@ -1289,8 +1289,12 @@ suite ran on the same machine.
   keyed by policy.
 - **Cleaning changes values**, in the structured copy too: a label value with `<tag`
   comes back as `‹tag`. Programs that need exact values should use the Prometheus API.
-- **The PromQL parser is advisory.** `query` always asks the query service; `validate_query`
-  can disagree with the engine on edge cases. Regexes are not validated (JavaScript is not RE2).
+- **`validate_query` says of PromQL what the plan says.** Eleven functions and aggregations
+  (`limitk`, `limit_ratio`, `info`, `step`, `range` and six of native histograms) are taken by the
+  plan and refused by the evaluation: they read as valid until the query service's plan knows them
+  (`test/real/verdict.test.ts` lists them, over every function and aggregation). This server's parser
+  gives places, types and names only, and does not check regular expressions (JavaScript is not RE2);
+  the plan does.
 - **Every page re-runs its queries** (stateless): page 2 of `read_dashboard` costs what page 1 did.
 - **The structured copy is not counted against `max_tokens`**: it carries the same page, and as JSON
   it is larger than the text. Over MCP only a call that asks for it gets it.

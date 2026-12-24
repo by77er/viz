@@ -136,12 +136,12 @@ const MUTANTS = [
     changes: [['src/tools/dashboards.ts', 'const ordered = panelOrder(panels).map((i) => ({ p: panels[i]!, i }))', 'const ordered = panels.map((p, i) => ({ p, i }))']],
   },
   {
-    name: '`validate_query` does not ask the query service for its plan (the estimate is the series count alone)',
-    changes: [['src/tools/validate.ts', 'if (performance.now() < s.deadline) {\n        s.usage.upstreamCalls++\n        const p = await s.query.plan(', 'if (false) {\n        s.usage.upstreamCalls++\n        const p = await s.query.plan(']],
+    name: '`validate_query` leaves the plan out (the estimate is the series count alone)',
+    changes: [['src/tools/validate.ts', "      (plan\n        ? `Plan (the query", "      (plan && false\n        ? `Plan (the query"]],
   },
   {
     name: '`validate_query` drops the refusal the plan foresees',
-    changes: [['src/tools/validate.ts', 'if (plan.refusal) findings.push(', 'if (plan.refusal && false) findings.push(']],
+    changes: [['src/tools/validate.ts', 'if (plan!.refusal) findings.push(', 'if (plan!.refusal && false) findings.push(']],
   },
   {
     name: '`/healthz` says ok whatever is bound',
@@ -307,6 +307,15 @@ const MUTANTS = [
   {
     name: 'D110: a revision is cut in the text, which is all a model gets',
     changes: [['src/tools/dashboards.ts', "`#${Number(v.number)} ${String(v.revision).replace(/[^0-9a-f]/g, '')}", "`#${Number(v.number)} ${String(v.revision).slice(0, 12).replace(/[^0-9a-f]/g, '')}"]],
+  },
+  // validate_query's verdict on PromQL is the query service's.
+  {
+    name: "validate_query: this server's own parser has a say in the verdict",
+    changes: [['src/tools/validate.ts', 'const valid = planned.ok\n', 'const valid = planned.ok && !stopped\n']],
+  },
+  {
+    name: 'validate_query: an answer of the query service that is not about the expression is taken for a verdict',
+    changes: [['src/tools/validate.ts', 'if (!planned.ok && !aboutExpression(planned)) throw promError(planned, expr)', 'void aboutExpression']],
   },
 ]
 

@@ -140,7 +140,7 @@ describe('validate_query', () => {
     expect(r.text).toMatch(/Plan \(the query service's own, from one ledger read; rows still in the shards are not counted\): single execution; 0 file\(s\) to read of 0 listed \(0 skipped\), 0 bytes, up to 0 samples to decode, about \d+ series; within the limits\./)
   })
 
-  it('a refusal the plan foresees is a warning; a query service without the endpoint leaves the series estimate, with a note', async () => {
+  it('a refusal the plan foresees is a warning: the query is valid, and too much', async () => {
     h.prom.options.planRefusals = { http_server_requests_total: 'query exceeded limit max_files: 2,345 data files to read, the limit is 2,000. Narrow the time range.' }
     try {
       const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])', from: 'now-30d' })
@@ -151,15 +151,61 @@ describe('validate_query', () => {
     } finally {
       delete h.prom.options.planRefusals
     }
-    h.prom.options.noPlan = true
+  })
+
+  it('the verdict is the engine\'s, also where this server\'s own parser would say otherwise', async () => {
+    const good = 'rate(http_server_requests_total[5m])'
+    const odd = 'http_server_requests_total smoothed'
+    h.prom.options.planSays = {
+      [odd]: null,
+      [good]: [400, 'bad_data', 'invalid parameter "query": parse error: unknown function with name \'rate\''],
+      'x{a="b"}': [422, 'unsupported', 'unsupported: something'],
+      'holt_winters(': [400, 'bad_data', 'invalid parameter "query": parse error: unknown function with name \'holt_winters\''],
+    }
     try {
-      const r = await rest(h, agent.key, 'validate_query', { expr: 'rate(http_server_requests_total[5m])' })
-      ok(r)
-      expect(r.structured.estimate.plan).toBeNull()
-      expect(r.structured.estimate.series).toBeGreaterThan(0)
-      expect(r.structured.estimate.planNote).toMatch(/not available/)
-      expect(r.text).toMatch(/^Plan: the query service's plan is not available/m)
+      // Fine for the engine, not for this parser: valid, and the answer says that the names were not looked at.
+      const a = await rest(h, agent.key, 'validate_query', { expr: odd })
+      ok(a)
+      expect([a.structured.valid, a.structured.data.items.map((x: any) => [x.severity, x.code])]).toEqual([true, [['info', 'not-checked']]])
+      expect(a.text).toMatch(/^validate_query: valid PromQL; 0 error/)
+      // The other way round: invalid, in the engine's words; there is no place to point at.
+      const b = await rest(h, agent.key, 'validate_query', { expr: good })
+      ok(b)
+      expect([b.structured.valid, b.structured.resultType, b.structured.estimate.plan]).toEqual([false, null, null])
+      expect(b.structured.data.items).toEqual([{ severity: 'error', code: 'syntax', message: "parse error: unknown function with name 'rate'" }])
+      // What the engine does not have is not a syntax error.
+      const c = await rest(h, agent.key, 'validate_query', { expr: 'x{a="b"}' })
+      ok(c)
+      expect([c.structured.valid, c.structured.data.items[0].code]).toEqual([false, 'unsupported'])
+      // Both refuse it: the engine's words, this parser's place and suggestion.
+      const d = await rest(h, agent.key, 'validate_query', { expr: '1 + holt_winters(http_server_requests_total[5m], 0.5, 0.5)' })
+      ok(d)
+      expect(d.structured.data.items[0]).toMatchObject({ code: 'syntax', message: "1:5: parse error: unknown function with name 'holt_winters'", position: { offset: 4, line: 1, column: 5 }, suggestions: ['double_exponential_smoothing'] })
+      expect(d.structured.data.items[0].caret).toMatch(/\n {4}\^{12}\n$/)
     } finally {
+      delete h.prom.options.planSays
+    }
+  })
+
+  it('no answer from the engine is no verdict: an error, as query gives it', async () => {
+    const expr = 'rate(http_server_requests_total[5m])'
+    try {
+      for (const [says, status] of [
+        [[503, 'unavailable', 'try again'], 502],
+        [[503, 'timeout', 'query timed out'], 502],
+        [[403, 'forbidden', 'no'], 403],
+        [[400, 'bad_data', 'invalid parameter "end": too far away'], 400],
+      ] as const) {
+        h.prom.options.planSays = { [expr]: [...says] as [number, string, string] }
+        const r = await rest(h, agent.key, 'validate_query', { expr })
+        expect([r.status, r.structured.error?.code, 'valid' in r.structured], says[1]).toEqual([status, 'query-failed', false])
+      }
+      delete h.prom.options.planSays
+      h.prom.options.noPlan = true
+      const r = await rest(h, agent.key, 'validate_query', { expr })
+      expect([r.status, r.structured.error.code]).toEqual([422, 'query-failed'])
+    } finally {
+      delete h.prom.options.planSays
       delete h.prom.options.noPlan
     }
   })

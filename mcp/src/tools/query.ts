@@ -3,9 +3,8 @@ import type { TempoMetricsResponse } from '../../../contracts/engine'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG } from '../args'
 import type { PromData, Result } from '../clients'
 import { type CursorState, budgetOf } from '../page'
-import { PromQLSyntaxError, parsePromQL } from '../promql'
 import { type Session, addCost } from '../session'
-import { LANG_NAME, type Lang, type SignalLang, costText, looksLikeTraceMetrics, otherLanguage, selectsNoMetric } from '../signals'
+import { LANG_NAME, type Lang, type SignalLang, costText, looksLikeTraceMetrics, selectsNoMetric } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { matrixOf } from '../traces'
 import { clean, MAX } from '../untrusted'
@@ -14,8 +13,8 @@ import { MAX_SEARCH_TRACES, SEARCH_SPANS, SEARCH_TRACES, foundTraces } from './f
 import { DIGEST_LINES, MAX_LINES, linesDigest, linesList } from './lines'
 import { checkNames, emptyReason, namesData, namesText, stepNs, windowNs } from './names'
 import { SERIES_CHUNK, TABLE_BUCKETS, numbersResult } from './numbers'
-import { ask, signalError } from './upstream'
-import { EXPR_ARG, LANG_ARG, caretText } from './validate'
+import { ask, promError, signalError } from './upstream'
+import { EXPR_ARG, LANG_ARG } from './validate'
 
 export { SERIES_CHUNK, TABLE_BUCKETS }
 export const FORMATS = ['digest', 'table', 'series', 'lines'] as const
@@ -110,24 +109,7 @@ async function promQuery(q: Query): Promise<ToolResult> {
   // The query service gets the timeout; this call also stops waiting at its own deadline.
   const signal = AbortSignal.timeout(Math.max(1, Math.round(s.deadline - performance.now())))
   const res: Result<PromData> = instant ? await s.query.instant(expr, r.end, { timeout, signal }) : await s.query.range(expr, r.start, r.end, r.step, { timeout, signal })
-  if (!res.ok) {
-    let detail = `error (${clean(res.errorType, { max: 40 })}): ${clean(res.error, { max: MAX.error })}\n`
-    let other: SignalLang | null = null
-    if (res.errorType === 'bad_data') {
-      other = otherLanguage(expr)
-      try {
-        parsePromQL(expr)
-      } catch (e) {
-        if (e instanceof PromQLSyntaxError) detail += `at ${e.position.line}:${e.position.column}:\n${caretText(expr, e)}`
-      }
-    }
-    const fix =
-      res.errorType === 'bad_data' ? (other ? `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}".` : 'Fix the expression (validate_query shows positions and near names) and run it again.')
-      : res.errorType === 'timeout' ? 'Shorten the range, raise the step, or aggregate; nothing partial is returned for a timed-out query.'
-      : res.status === 401 || res.status === 403 ? 'Use a key with the read scope.'
-      : 'Retry; narrow the query if it keeps failing.'
-    throw new ToolError('query-failed', `The query service did not answer the query (${res.errorType}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
-  }
+  if (!res.ok) throw promError(res, expr)
   addCost(s.usage, res.headers)
   const note = notFor(q, 'numbers')
   return numbersResult(

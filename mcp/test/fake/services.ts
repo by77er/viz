@@ -23,6 +23,8 @@ export interface PromOptions extends SignalOptions {
   planRefusals?: Record<string, string>
   /** `/api/v1/plan` answers 404, as a query service from before the endpoint does. */
   noPlan?: boolean
+  /** What the plan says of an expression that contains the key, whatever this fake's own parser says: null for fine, or the refusal. */
+  planSays?: Record<string, null | [status: number, errorType: string, error: string]>
   /** Return these warnings with every successful query. */
   warnings?: string[]
   /** Delay every query (ms), or a query whose text contains the key. */
@@ -134,6 +136,9 @@ function answer(path: string, params: URLSearchParams, storage: FakeStorage, now
         // The shape of query/src/coordinator.ts QueryPlan. The fake has no lake files, so the
         // file and byte counts are 0; the series estimate is the series of the metrics named.
         if (opts.noPlan) return fail(404, 'not_found', 'not found')
+        const says = Object.entries(opts.planSays ?? {}).find(([k]) => (params.get('query') ?? '').includes(k))?.[1]
+        if (says) return fail(...says)
+        if (says === null) return ok({ execution: 'single', leaves: 0, filesListed: 0, filesSkipped: 0, filesToRead: 0, bytesToRead: 0, scanSamples: 0, seriesEstimate: 0, refusal: null })
         const q = params.get('query') ?? ''
         queryRange(storage, q, timeOf(params.get('start'), nowSec), timeOf(params.get('end'), nowSec), stepOf(params.get('step') ?? '60')) // parse errors as the real one: 400 bad_data
         const named = storage.all().filter((s) => q.includes(s.labels.__name__ ?? '\u0000'))
