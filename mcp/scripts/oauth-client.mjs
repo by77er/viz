@@ -186,7 +186,7 @@ try {
   check('registered as a public client (vzk1 client id, no secret)', /^vzk1\./.test(provider.info?.client_id ?? '') && provider.info?.client_secret === undefined)
   check('authorization URL: S256 challenge, resource = the MCP endpoint, scope from the 401 challenge', au.searchParams.get('code_challenge_method') === 'S256' && au.searchParams.get('resource') === SERVER && au.searchParams.get('scope') === 'read dashboards:read monitors:read')
 
-  say('\n2. the person opens the authorization URL (a plain-text page; no sign-in page exists yet)')
+  say('\n2. the person opens the authorization URL (this script asks for its plain-text form; a browser gets the page at /connect, D107)')
   const pageRes = await traced(au)
   const page = await pageRes.text()
   for (const l of page.split('\n').slice(0, 12)) say(`  | ${l}`)

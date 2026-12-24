@@ -178,7 +178,7 @@ const AUTH_PATHS = {
   '/.well-known/oauth-protected-resource': ['GET', 'Answers 404 naming the path form (ending /mcp), the only place the metadata is served (D103)'],
   '/.well-known/oauth-authorization-server': ['GET', 'RFC 8414 metadata of the authorization server'],
   '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591), for a client that does not publish a metadata document'],
-  '/oauth/authorize': ['GET', 'The authorization page; the client id may be the https URL of a client ID metadata document'],
+  '/oauth/authorize': ['GET', 'The authorization request: a page to approve it on in a browser, plain text for any other client. The client id may be the https URL of a client ID metadata document'],
   '/oauth/token': ['POST', 'Codes and refresh tokens for tokens'],
   '/oauth/revoke': ['POST', 'Token revocation (RFC 7009)'],
 }

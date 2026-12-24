@@ -53,7 +53,7 @@ Or in a project's `.mcp.json`, where `${VIZ_AGENT_KEY}` is read from the environ
 
 ### Claude (claude.ai and Claude Desktop) {#claude}
 
-Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude registers itself. Claude then opens the authorization page; [sign in](#sign-in) explains what to do there.
+Open Settings, then Connectors, and add a custom connector with the URL `https://viz.bitcru.sh/mcp`. Leave the OAuth fields empty: Claude registers itself. Claude then opens viz's approval page; [Approving a connection](#approve) says what to check on it.
 
 ### ChatGPT {#chatgpt}
 
@@ -135,7 +135,7 @@ viz is an OAuth 2.1 authorization server for its own MCP endpoint. A client disc
 1. `POST /mcp` answers 401. Its `WWW-Authenticate` header names the protected resource metadata and the scopes to ask for.
 2. `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728) names the resource, `https://viz.bitcru.sh/mcp`, and its authorization server, `https://viz.bitcru.sh`.
 3. `GET /.well-known/oauth-authorization-server` (RFC 8414) names the endpoints: `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`; the code flow with PKCE (`S256` only); and public clients (`token_endpoint_auth_method` `none`).
-4. The client registers itself at `/oauth/register` (dynamic client registration, RFC 7591) and sends you to `/oauth/authorize`.
+4. The client registers itself at `/oauth/register` (dynamic client registration, RFC 7591), or names the `https` address where it publishes its description (a client ID metadata document), and opens `/oauth/authorize` in your browser.
 
 ```sh title=See_the_discovery check=curl
 curl -si -X POST https://viz.bitcru.sh/mcp -H "Content-Type: application/json" -d '{}' | grep -i www-authenticate
@@ -145,7 +145,23 @@ curl -s https://viz.bitcru.sh/.well-known/oauth-authorization-server
 
 ### Approving a connection {#approve}
 
-viz has no sign-in page yet. The authorization page is plain text: it says which client asks for which scopes, and gives a request handle. A person who holds an API key with the `admin` scope approves it through the API, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
+Your client opens a page of viz in the browser. It shows which application is asking, where its description is published, where the answer goes, and what the application could do.
+
+1. Read who is asking and where the answer goes. **Approve only a connection you started yourself, in the application you mean to connect.** Anyone can make a link to this page and send it to you, and the application's name is only what it calls itself.
+2. Sign in with a person's API key that has the `admin` scope. In a tab that is signed in to viz the page uses that key. It then names the tenant and the key the application would act on. A key you type goes only to viz, in a request header, and is not stored.
+3. Untick what the application does not need, and press Approve. The browser goes back to the application, which finishes the connection by itself.
+
+Decline tells the application that you said no. If you did not start the connection, close the page instead: nothing has been stored, and nobody is told.
+
+The grant holds the scopes the client asked for that the approving key itself holds. `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+
+A request is approved once. Approved again before the application took its approval code, the first grant ends and the new one takes its place; after that the answer is `already-approved`, and you connect again from the application.
+
+**If the agent runs on another computer** (over SSH, in a container), the browser goes back to an address on `localhost` that only that computer answers, and shows an error. The approval worked: copy the whole address and give it to the agent that asks for it. It holds the approval code, which is a credential for 10 minutes: give it to nobody else.
+
+### Approving from a terminal {#approve-api}
+
+Asked by anything but a browser, `/oauth/authorize` answers the same facts as plain text, with a request handle. (The page links to that text when the browser runs no scripts.) A person who holds an API key with the `admin` scope approves the handle through the API, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
 
 ```sh title=Approve_a_connection check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/oauth/approve \
@@ -154,9 +170,7 @@ curl -sS https://viz.bitcru.sh/api/v1/control/oauth/approve \
   -d '{"request": "<the handle from the page>"}'
 ```
 
-Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first. Approve only a connection you started yourself: anyone can make an authorization link and send it to you.
-
-The grant holds the scopes the client asked for that the approving key itself holds (send `"scopes"` to approve fewer). `admin` stands for the dashboards scopes here, never for `read` or `monitors:read`, and is never granted itself. A grant follows its approver's key: while that key is disabled the grant is suspended, and when the key is deleted the grant ends.
+Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored, and `"scopes"` to approve fewer. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first.
 
 ### Tokens {#tokens}
 
