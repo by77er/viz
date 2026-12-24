@@ -18,6 +18,7 @@ import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { DEFAULT_RANGE, historyLines, lastChange, lastSilencer, lasted, mayAct, messageRow, monitorText, monitorUnit, ReadGuard, receiverWords, sentence, stateWords, thresholdWords, undoLeftMs, undoOpen, valueWords, when, who, type MonitorsSearch, type Undo } from './model'
 import { Ago, Status, Words } from './Status'
 import { isFrozen, now as clockNow } from '../lib/clock'
+import { webAddress } from '../shared/webAddress'
 
 type Action = 'acknowledge' | 'unacknowledge' | 'silence' | 'undo'
 const ACTION_WORDS: Record<Action, string> = { acknowledge: 'acknowledge the monitor', unacknowledge: 'take the acknowledgement back', silence: 'silence the monitor', undo: 'undo the silence' }
@@ -569,13 +570,7 @@ export function MonitorPage({ id, search }: { id: string; search: MonitorsSearch
                 <dd>{monitor.description || 'none'}</dd>
                 <dt>Runbook</dt>
                 <dd>
-                  {monitor.runbookUrl ? (
-                    <a className="vz-link" href={monitor.runbookUrl} rel="noreferrer noopener" target="_blank" data-testid="runbook">
-                      Open the runbook
-                    </a>
-                  ) : (
-                    'none'
-                  )}
+                  <Runbook text={monitor.runbookUrl} />
                 </dd>
                 <dt>Threshold</dt>
                 {/* A detector's threshold is a sentence. As a quantity it does not wrap and leaves a phone's screen, so a recording writes it as text; a live page still has it as a quantity. */}
@@ -888,3 +883,14 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
     </section>
   )
 })
+
+/** A monitor's runbook: a link when it is a web address, else what was written for one, as text. */
+function Runbook({ text }: { text: string }) {
+  const address = webAddress(text)
+  if (!address) return <>{text || 'none'}</>
+  return (
+    <a className="vz-link" href={address} rel="noreferrer noopener" target="_blank" data-testid="runbook">
+      Open the runbook
+    </a>
+  )
+}

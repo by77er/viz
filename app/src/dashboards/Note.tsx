@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { webAddress } from '../shared/webAddress'
 
 /**
  * A text note's Markdown as text a person reads (D-M1 of the third design review): headings as
@@ -83,7 +84,10 @@ function inlineParts(line: string): Part[] {
     if (m.index > at) out.push({ text: line.slice(at, m.index) })
     if (m[1] !== undefined || m[2] !== undefined) out.push({ text: (m[1] ?? m[2])!, strong: true })
     else if (m[3] !== undefined) out.push({ text: m[3], code: true })
-    else if (m[4] !== undefined) out.push(/^https?:\/\//.test(m[5]!) ? { text: m[4], href: m[5]! } : { text: m[4] })
+    else if (m[4] !== undefined) {
+      const href = webAddress(m[5]!)
+      out.push(href ? { text: m[4], href } : { text: m[4] })
+    }
     else out.push({ text: (m[6] ?? m[7])! })
     at = m.index + m[0].length
   }
