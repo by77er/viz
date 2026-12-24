@@ -77,8 +77,8 @@ its chart from it:
 - `src/main.tsx` imports `design-system/dist/viz.css` (tokens, components, the two
   self-hosted fonts; Vite copies the WOFF2 files into the build and `vite.config.ts` adds the
   preload link for the sans file). `index.html` puts `class="vz"` on the root.
-- **The chart is the system's own** (`design-system/dist/viz-chart.js`, the reference chart
-  built from the Chart component's preview), not a chart of the app's. `src/charts/` hands it
+- **The chart is the system's own** (`design-system/dist/viz-chart.js`, the reference chart,
+  whose source is `design-system/src/chart.js`), not a chart of the app's. `src/charts/` hands it
   a result and listens to it; it draws nothing. So the Chart rules hold by construction: the
   colour map ("what a person sees wins"), one Other band and one legend row past eight
   series, "Colour the eight largest" offered only when it would change a colour (D73), direct

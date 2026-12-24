@@ -4701,7 +4701,7 @@ after every production deploy.
 ## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
 
 **Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `project/components/Chart/preview.html`, and so in `dist/viz-chart.js`). `spec.series[k].values`
+Chart, `design-system/src/chart.js`). `spec.series[k].values`
 is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
 value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
 (`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no

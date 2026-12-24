@@ -1,5 +1,4 @@
-// The Chart rules as properties. Runs the reference chart's own functions (project/components/Chart/preview.html, the one source of
-// dist/viz-chart.js) without a page, over random sequences of what happens to a view: series arriving and leaving, a filter applied and
+// The Chart rules as properties. Runs the chart's own functions (src/chart.js, the one source of every form it is loaded in) without a page, over random sequences of what happens to a view: series arriving and leaving, a filter applied and
 // cleared (in the chart, or in the query), a query edited and edited back, values moving, Other opened and members picked, and the
 // person's "Colour the eight largest" (with or without a filter in force). After every step it checks the properties the Chart README
 // states ("Series colour", the algorithm: what a person sees wins). A series is on screen when it is in the result and the view's filter
@@ -29,13 +28,9 @@
 //                                                          version's colour failures apart from that one)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { loadChart } from '../chart-script.mjs'
 const root = process.env.VIZ_DS_ROOT ? process.env.VIZ_DS_ROOT.replace(/\/?$/, '/') : new URL('../..', import.meta.url).pathname
-const script = readFileSync(root + 'project/components/Chart/preview.html', 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1]
-const win = {}
-vm.runInNewContext(script, { window: win, document: { readyState: 'complete', querySelectorAll: () => [] }, sessionStorage: { getItem: () => null, setItem() {} }, Date, Math, JSON, Set, Map, Object, String, Number, Array, Infinity, console })
-const R = win.vzChartRules, D = win.vzChartDemos
+const { rules: R, demos: D } = await loadChart(root)
 // what the action row under Other offers (v7 and earlier had no function for it: their legend offered the recolour only when a member of
 // Other was larger than a coloured series or none was coloured)
 const actions = (m) => (R.legendActions ? R.legendActions(m) : m.other.length ? ['more', ...(m.larger.length || !m.coloured.length ? ['recolour'] : [])] : [])
