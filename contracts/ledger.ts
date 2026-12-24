@@ -312,6 +312,15 @@ export interface LedgerChange {
   watermark?: Watermark
   /** For `add_unit`: the sequence range admitted, so a reader can check contiguity. */
   unit?: { seqLo: number; seqHi: number }
+  /**
+   * For a `register_stream` that replaces an older incarnation of the stream: what was declared lost
+   * with it. A shard starts a new incarnation only when it has lost its storage, and with it the rows
+   * it had acknowledged and that had not reached files: those after `seq`, the last sequence number
+   * admitted. `through` is the newest time in the rows that did reach files, null when that is not
+   * known; so the rows that may be gone are those sent between `through` and the change's `at`.
+   * Written once per lost incarnation. Optional, and ignored by readers that do not need it (D113).
+   */
+  lost?: { incarnation: number; seq: number; through: number | null }
   /** For `base`: every stream's watermark. */
   watermarks?: Watermark[]
   /**
