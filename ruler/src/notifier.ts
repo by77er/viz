@@ -133,6 +133,8 @@ interface LogEntry {
   n: number
   /** When the destination accepted it. Absent until then, and in entries of earlier releases. */
   at?: number
+  /** What it may have heard besides, from a notification that was given up on when the config changed (`settle`). */
+  maybe?: Heard
 }
 
 interface GroupBody {
@@ -264,8 +266,37 @@ function isSubset(a: string[], b: string[]): boolean {
   return true
 }
 
+/** The same destination, whatever its receiver is called and wherever in the list it stands. */
+const sameDestination = (a: Integration, b: Integration): boolean => a.kind === b.kind && a.url === b.url && a.channel === b.channel
+
+/** ... and it gets the same messages: a notification made for one of them can go to the other. */
+const sameMessages = (a: Integration, b: Integration): boolean =>
+  sameDestination(a, b) && a.format === b.format && a.maxAlerts === b.maxAlerts && a.sendResolved === b.sendResolved
+
+/**
+ * Where the destinations of one list are in another, by the keys they had. One that is not there has
+ * no entry. An address can stand in a list more than once, so the closest match is taken first.
+ */
+function moves(was: Integration[], list: Integration[]): Map<string, Integration> {
+  const out = new Map<string, Integration>()
+  const taken = new Set<Integration>()
+  for (const match of [(a: Integration, b: Integration) => a.key === b.key && sameMessages(a, b), sameMessages, sameDestination]) {
+    for (const from of was) {
+      const to = out.has(from.key) ? undefined : list.find((i) => !taken.has(i) && match(from, i))
+      if (!to) continue
+      out.set(from.key, to)
+      taken.add(to)
+    }
+  }
+  return out
+}
+
+/** Where a stored notification goes, by its address alone. */
+const byAddress = (list: Integration[], row: Pick<Waiting, 'integration' | 'url'>): Integration | undefined =>
+  list.find((i) => i.key === row.integration && i.url === row.url) ?? list.find((i) => i.url === row.url && row.integration.startsWith(`${i.kind}[`))
+
 /** What tries without an answer may have told a destination, besides what it has accepted. */
-function mayHaveHeard({ about: { maybe, lists, unanswered } }: Open): Heard {
+function mayHaveHeard({ maybe, lists, unanswered }: About): Heard {
   return unanswered ? { firing: union(maybe.firing, lists.firing), resolved: union(maybe.resolved, lists.resolved) } : maybe
 }
 
@@ -333,6 +364,7 @@ export const GIVEN_UP = {
   again: 'the alert fired again before this could be delivered',
   muted: 'the alert was silenced or inhibited before this could be delivered',
   acknowledged: 'the alert was acknowledged before this could be delivered',
+  changed: 'the settings were changed before this could be delivered',
   replaced: 'a newer notification took its place',
   rerouted: 'the routes were changed before this could be delivered',
   late: 'given up, because the alert has been over for long',
@@ -477,6 +509,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       this.silences.set(r.id, { ...s, compiled: { id: r.id, matchers: compileSilenceMatchers(s.input.matchers), startsAt: s.input.startsAt, endsAt: s.input.endsAt } })
     }
     this.rebuildGroups(this.storedGroups())
+    // An earlier release kept the name that a group's receiver had when the group began.
+    for (const g of this.groups.values()) g.body.receiver = g.route.receiver
     this.failing = new Map((this.getMeta('failing') as [string, Failure][] | undefined) ?? [])
     this.nextOutboxId = (this.exec<{ top: number | null }>(`SELECT MAX(id) AS top FROM outbox WHERE tenant = ?`, t)[0]?.top ?? 0) + 1
     this.recover()
@@ -601,20 +635,22 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   /**
    * Inside a transaction: go over to another config; null is none, or one this release cannot use
-   * (then everything stored stays as it is, for the release that can). What a destination has been
-   * told, and what waits for it, stays with its address when that moves within its receiver, and
-   * with its place when another address takes that. Of a destination that is gone nothing is left:
-   * nothing more is sent to an address the tenant took out of its settings.
+   * (then everything stored stays as it is, for the release that can). Every destination the config
+   * names is then to know what fires, and to hear it once: what it has been told stays with it,
+   * wherever it stands now and whatever its receiver is called; a notification that waits for it
+   * stays if it still fits (`settle`); and for all others the groups decide again, at once. Nothing
+   * more is sent to an address that the tenant took out of its settings.
    */
   private adopt(cfg: CompiledConfig | null, unusable: boolean, now: number): void {
     const t = this.tenant
     const before = this.cfg
-    const { open } = this.outboxRows()
     const bodies = this.storedGroups()
+    for (const [key, { body }] of this.groups) (bodies.get(key) as GroupBody).receiver = body.receiver
     this.cfg = cfg
     this.unusable = unusable
     this.rebuildGroups(bodies)
     if (unusable) return
+    const undone = this.settle(bodies, before)
     for (const [key, body] of bodies) {
       const g = this.groups.get(key)
       if (!g) {
@@ -622,36 +658,90 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, t, key)
         continue
       }
-      const { log, moved } = this.movedLog(body, g.route.receiver, before)
       const { receiver } = g.route
-      if (!moved && receiver === body.receiver) continue
+      const moved = before && moves(before.receivers.get(body.receiver) ?? [], cfg?.receivers.get(receiver) ?? [])
+      const log: GroupBody['log'] = {}
+      let same = receiver === body.receiver && !undone.has(key)
+      for (const [integration, entry] of Object.entries(body.log)) {
+        // After a config that could not be used, only the place says whose entry it is.
+        const to = moved ? moved.get(integration)?.key : receiver === body.receiver ? integration : undefined
+        if (to !== integration) same = false
+        if (to !== undefined) log[to] = entry
+      }
+      if (same) continue
       g.body = { ...body, receiver, log, n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }
       this.putGroup(g)
     }
-    // Firing alerts get groups under the new tree, and those say what fires. Only an end is still
-    // told by the notification that was made for it.
     for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
-    const rerouted = [...open.values()].filter((o) => o.last.firing.length > 0 && this.groups.get(o.g.key)?.route.receiver !== o.row.receiver && this.destinationOf(o.row, before) !== null)
-    this.withdraw(rerouted.map((o) => o.row), GIVEN_UP.rerouted)
-    const held = [...open.values()].filter((o) => o.row.status === 'dead' && !rerouted.includes(o)).map((o) => o.row)
-    this.settle([...this.pendingRows(), ...held], before, now)
+    // Somebody is at work on it: whatever waits is tried now, whenever its next try would have been.
+    this.exec(`UPDATE outbox SET next_attempt_at = ? WHERE tenant = ? AND status = 'pending' AND next_attempt_at > ?`, now, t, now)
+    for (const [url, f] of this.failing) this.failing.set(url, { ...f, next: now })
+    this.putFailing()
     this.forgetFailures()
   }
 
-  /** The notification log of a group, moved to where its destinations are now. A route that names another receiver has told that one nothing. */
-  private movedLog(body: GroupBody, receiver: string, before: CompiledConfig | null): { log: Record<string, LogEntry>; moved: boolean } {
-    if (receiver !== body.receiver) return { log: {}, moved: true }
-    const list = this.cfg?.receivers.get(receiver) ?? []
-    const was = before?.receivers.get(receiver)
-    const log: Record<string, LogEntry> = {}
-    let moved = false
-    for (const [integration, entry] of Object.entries(body.log)) {
-      const url = was?.find((i) => i.key === integration)?.url
-      const to = url === undefined ? list.find((i) => i.key === integration) : this.destinationOf({ receiver, integration, url }, before)
-      if (to?.key !== integration) moved = true
-      if (to && !(to.key in log)) log[to.key] = entry
+  /**
+   * Inside a transaction: which of the waiting notifications stay under another config. One whose
+   * destination is still there, and gets the same messages, goes on waiting for it, wherever in the
+   * list it stands now. Any other is given up on, and its group (`bodies`) takes back that it was
+   * decided, so that it decides again for whoever is named now. Answers with the groups that did.
+   *
+   * `before` is the config the notifications were made under. The alarm does not know it: it looks
+   * for what an earlier release left waiting for an address that is gone.
+   *
+   * A notification for an address that nothing can arrive at stays, as `dead`, and is not tried: it
+   * leaves when the address is replaced or there is nothing left to say.
+   */
+  private settle(bodies: Map<string, GroupBody>, before: CompiledConfig | null): Set<string> {
+    const t = this.tenant
+    const undone = new Set<string>()
+    const given = new Map<string, Waiting[]>()
+    const failed: { row: Waiting; failed: string }[] = []
+    // Every message carries it.
+    const link = !before || before.externalUrl === this.cfg?.externalUrl
+    // For one of these a request may be out at this moment.
+    const sending = new Set((this.getMeta('sending') as number[] | undefined) ?? [])
+    for (const row of this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? ORDER BY id`, t)) {
+      const body = bodies.get(row.gkey)
+      const word = body ? this.lastWord(row, body) : null
+      const list = this.cfg?.receivers.get(row.receiver) ?? []
+      const was = before?.receivers.get(row.receiver) ?? []
+      const from = was.find((i) => i.key === row.integration && i.url === row.url)
+      const there = from ? moves(was, list).get(from.key) : byAddress(list, row)
+      const to = there && (!from || (link && sameMessages(from, there))) ? there : undefined
+      // Where the route has changed, the group tells its new receiver what fires. An end is still told by the notification that was made for it.
+      if (to && (!word || word.last.firing.length === 0 || this.groups.get(row.gkey)?.route.receiver === row.receiver)) {
+        if (to.key !== row.integration) this.exec(`UPDATE outbox SET integration = ? WHERE tenant = ? AND id = ?`, to.key, t, row.id)
+        const why = unsendable(to)
+        if (why === null || row.status !== 'pending') continue
+        this.exec(`UPDATE outbox SET status = 'dead', last_error = ? WHERE tenant = ? AND id = ?`, why, t, row.id)
+        failed.push({ row, failed: why })
+        continue
+      }
+      if (body && word) {
+        const { about, last: { ts, n } } = word
+        const { told } = about
+        const maybe = mayHaveHeard(sending.has(row.id) ? { ...about, unanswered: true } : about)
+        body.n0 = Math.max(body.n0 ?? 0, n)
+        delete body.log[row.integration]
+        // What this destination has been told is still of use while its address is known.
+        if (from || there) {
+          if (maybe.firing.length + maybe.resolved.length > 0) body.log[row.integration] = { ...(told ?? { firing: [], resolved: [], ts, n }), maybe }
+          else if (told) body.log[row.integration] = told
+        }
+        undone.add(row.gkey)
+      }
+      const here = list.find((i) => i.key === row.integration)
+      const why =
+        to ? GIVEN_UP.rerouted
+        : there || (here && !was.some((i) => sameDestination(i, here))) ? GIVEN_UP.changed
+        : [...(this.cfg?.receivers.values() ?? [])].some((i) => byAddress(i, row)) ? GIVEN_UP.rerouted
+        : DESTINATION_REMOVED
+      given.set(why, [...(given.get(why) ?? []), row])
     }
-    return { log, moved }
+    this.markLog(failed)
+    for (const [why, rows] of given) this.withdraw(rows, why)
+    return undone
   }
 
   // ───────────────────────── grouping and decisions ─────────────────────────
@@ -737,9 +827,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   private decideFor(g: GroupRt, tick: number, integration: Integration, open: Open | undefined, firing: string[], over: string[], muted: Set<string>): Decision | null {
-    const last = g.body.log[integration.key]
-    const told = open ? open.about.told : (last ?? null)
-    const maybe = open ? mayHaveHeard(open) : { firing: [], resolved: [] }
+    const last = g.body.log[integration.key] ?? null
+    const told = open ? open.about.told : last && { ...last, maybe: undefined }
+    const maybe = open ? mayHaveHeard(open.about) : (last?.maybe ?? { firing: [], resolved: [] })
     const received = (fp: string): number => this.alerts.get(fp)?.receivedAt ?? tick
     // An alert it speaks of began again after this tick, which cannot judge it then.
     if (open && [...open.last.firing, ...open.about.lists.resolved].some((fp) => received(fp) > tick)) return null
@@ -797,11 +887,11 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /** The idempotency key of a decision. Deterministic and independent of attempts: the same decision always yields it. */
-  private idemKey(g: GroupRt, integration: string, e: LogEntry): string {
+  private idemKey(gkey: string, group: GroupBody, integration: string, e: LogEntry): string {
     const state = hash64(`${e.firing.join(',')}|${e.resolved.join(',')}`)
     // `createdAt` tells apart two lives of the same group key: the log, and with it `n`, starts
     // again when a group empties and is later recreated.
-    const seed = `${this.tenant}\n${g.route.receiver}\n${integration}\n${g.key}\n${g.body.createdAt}\n${state}\n${e.n}`
+    const seed = `${this.tenant}\n${group.receiver}\n${integration}\n${gkey}\n${group.createdAt}\n${state}\n${e.n}`
     return hash64(seed) + hash64(`viz-notification\n${seed}`)
   }
 
@@ -840,7 +930,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           })
           const group = { groupKey: g.key, receiver: g.route.receiver, groupLabels: g.body.labels, externalUrl: cfg.externalUrl }
           const cap = integration.maxAlerts > 0 ? Math.min(integration.maxAlerts, DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts) : DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts
-          const idem = this.idemKey(g, integration.key, entry)
+          const idem = this.idemKey(g.key, g.body, integration.key, entry)
           // Built once, here, and stored: every attempt sends these bytes.
           const body =
             integration.kind === 'slack' ? slackPayload(group, alerts, integration.channel, tick)
@@ -903,7 +993,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const out = new Set<string>()
     for (const o of open.values()) {
       if (!this.cfg?.receivers.get(o.row.receiver)?.find((i) => i.key === o.row.integration)?.sendResolved) continue
-      for (const fp of [...(o.about.told?.firing ?? []), ...mayHaveHeard(o).firing, ...o.about.lists.resolved]) out.add(fp)
+      for (const fp of [...(o.about.told?.firing ?? []), ...mayHaveHeard(o.about).firing, ...o.about.lists.resolved]) out.add(fp)
     }
     for (const g of undecided) for (const fp of g.members) out.add(fp)
     return out
@@ -967,18 +1057,23 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   // ───────────────────────── what waits ─────────────────────────
 
-  /** What the row's group last said to its destination, when this is that notification. */
-  private openOf(row: Waiting): Open | null {
-    const g = this.groups.get(row.gkey)
-    const last = g?.body.log[row.integration]
-    if (!g || !last || g.route.receiver !== row.receiver) return null
+  /** What the row's group (`body`) last said to its destination, when this is that notification. */
+  private lastWord(row: Waiting, body: GroupBody): { about: About; last: LogEntry } | null {
+    const last = body.log[row.integration]
+    if (!last || body.receiver !== row.receiver) return null
     if (row.about !== null) {
       const about = JSON.parse(row.about) as About
-      return about.n === last.n ? { row, about, g, last } : null
+      return about.n === last.n ? { about, last } : null
     }
     // A row of an earlier release does not say what the destination had been told before: assume that it may have heard of everything.
-    if (this.idemKey(g, row.integration, last) !== row.idem_key) return null
-    return { row, about: { n: last.n, told: null, maybe: { firing: union(last.firing, last.resolved), resolved: [] }, lists: { firing: last.firing, resolved: last.resolved } }, g, last }
+    if (this.idemKey(row.gkey, body, row.integration, last) !== row.idem_key) return null
+    return { about: { n: last.n, told: null, maybe: { firing: union(last.firing, last.resolved), resolved: [] }, lists: { firing: last.firing, resolved: last.resolved } }, last }
+  }
+
+  private openOf(row: Waiting): Open | null {
+    const g = this.groups.get(row.gkey)
+    const word = g && g.route.receiver === row.receiver ? this.lastWord(row, g.body) : null
+    return g && word ? { row, g, ...word } : null
   }
 
   private outboxRows(): Outbox {
@@ -1038,56 +1133,6 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   // ───────────────────────── delivery ─────────────────────────
 
-  /**
-   * Where a stored notification goes under the current config; null when it has no destination any
-   * more. Its address decides: while the receiver still has it, that is where it goes, wherever in
-   * the list it stands now. An address that is gone was either replaced, and the notification goes
-   * to the one now in its place, or removed. `before` is the config before a change: with it, a
-   * neighbour that moved up into the place is not taken for a replacement (it has notifications of
-   * its own).
-   */
-  private destinationOf(row: Pick<Waiting, 'receiver' | 'integration' | 'url'>, before: CompiledConfig | null): Integration | null {
-    const list = this.cfg?.receivers.get(row.receiver) ?? []
-    const here = list.find((i) => i.key === row.integration)
-    if (here?.url === row.url) return here
-    const moved = list.find((i) => i.url === row.url && row.integration.startsWith(`${i.kind}[`))
-    if (moved) return moved
-    if (!here || before?.receivers.get(row.receiver)?.some((i) => i.url === here.url)) return null
-    return here
-  }
-
-  /**
-   * Inside a transaction: waiting notifications follow their destinations. One whose address was
-   * replaced starts afresh there, because the new address has not failed yet. One without a
-   * destination goes. One whose address nothing can arrive at stays, as `dead`, and is not tried:
-   * it leaves when the address is replaced or there is nothing left to say.
-   */
-  private settle(rows: Waiting[], before: CompiledConfig | null, now: number): void {
-    if (this.unusable) return
-    const t = this.tenant
-    const gone: Waiting[] = []
-    const failed: { row: Waiting; failed: string }[] = []
-    for (const row of rows) {
-      const to = this.destinationOf(row, before)
-      if (to === null) {
-        gone.push(row)
-        continue
-      }
-      const why = unsendable(to)
-      const replaced = to.url !== row.url
-      if (why !== null && (replaced || row.status === 'pending')) {
-        this.exec(`UPDATE outbox SET status = 'dead', url = ?, integration = ?, last_error = ? WHERE tenant = ? AND id = ?`, to.url, to.key, why, t, row.id)
-        failed.push({ row, failed: why })
-      } else if (replaced) {
-        this.exec(`UPDATE outbox SET status = 'pending', url = ?, integration = ?, attempts = 0, next_attempt_at = ?, last_error = NULL WHERE tenant = ? AND id = ?`, to.url, to.key, now, t, row.id)
-      } else if (to.key !== row.integration) {
-        this.exec(`UPDATE outbox SET integration = ? WHERE tenant = ? AND id = ?`, to.key, t, row.id)
-      }
-    }
-    this.markLog(failed)
-    this.withdraw(gone, DESTINATION_REMOVED)
-  }
-
   private pendingRows(): Waiting[] {
     return this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND status = 'pending' ORDER BY id`, this.tenant)
   }
@@ -1106,7 +1151,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     for (const { id } of due) {
       // Read again for every send: while one request is out the config can change, and a waiting row with it.
       const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]
-      const to = row ? this.destinationOf(row, null) : null
+      const to = row ? byAddress(this.cfg?.receivers.get(row.receiver) ?? [], row) : undefined
       if (!row || !to || !this.cfg || this.dueAt(row) > this.now()) continue
       const { delivery } = this.cfg
       const answer = await this.send(row, to, delivery.timeoutMs)
@@ -1241,7 +1286,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       await this.refreshControl(now)
       this.expire(now)
       // Settled when the config changed; this is for rows an earlier release left without a destination.
-      this.ctx.storage.transactionSync(() => this.settle(this.pendingRows(), null, now))
+      if (!this.unusable) this.change(() => {
+        for (const key of this.settle(new Map([...this.groups].map(([k, g]) => [k, g.body])), null)) this.putGroup(this.groups.get(key) as GroupRt)
+      })
       this.flush(now)
       this.fault('flush-committed')
       await this.drain()

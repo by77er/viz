@@ -6865,6 +6865,11 @@ notifications with the reason.
    that was heard.
 5. **An end goes to whoever was told of the beginning,** for a day after the alert was over. What came
    and went while a destination did not answer is not told to it.
+6. **When the settings change, whoever they name now is told what fires,** at once and once. A
+   destination is its address: what it has been told moves with it, whatever its receiver is called and
+   wherever in the list it stands, and an address that takes another's place has been told nothing. A
+   notification that waits stays only for the same address and the same messages; any other is given up
+   on, and decided again for whoever stands there now.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. Before,
 the log held a notification from the moment it was decided: one that was refused, or that failed eight
@@ -6882,7 +6887,11 @@ old: after an hour's outage a receiver would get a pile of messages, most of the
 Keep the log as it was and only raise `max_attempts`: the longest outage it covers is still a number
 somebody chose, and what is told after it may be over. (d) Try on without end at a fixed pause: a
 receiver that is gone for good costs the most, for every tenant that has one. (e) Say the end of every
-alert, heard of or not: a "resolved" about something nobody was told is a riddle at night.
+alert, heard of or not: a "resolved" about something nobody was told is a riddle at night. (f) Keep what
+was told by the receiver's name and the place in its list, as Alertmanager does: a receiver that is only
+renamed hears everything again, and an address that takes another's place hears nothing until
+`repeat_interval`. (g) Send what waits to the address that took the place, as it is: it has the format of
+the old entry, and a receiver that refuses that is never told.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
@@ -6894,7 +6903,7 @@ the address is switched off and its owner told by another way); receivers need e
 the state (then a log of changes to read, not more messages).
 
 **Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
-1), two rows of `meta` (k `failing`, `sending`) and `at` in the entries of a group's log. A row of an
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
 earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until

@@ -3,8 +3,9 @@
  *
  * Alerts begin and end at random. Two receivers are up, answer with an error, refuse, lose the
  * request, or take it and lose the answer, in spells of a minute to a quarter of an hour; the
- * notifier crashes at any point and is evicted. A receiver acts on each key once and remembers what
- * it was last told of each alert. Held for every seed:
+ * notifier crashes at any point and is evicted; and somebody is at work on the settings, also while
+ * a request is out. A receiver acts on each key once and remembers what it was last told of each
+ * alert. Held for every seed:
  *   - one key never names two notifications;
  *   - nothing arrives that has not been true for minutes;
  *   - ten minutes after the faults end, a receiver believes what fires and nothing else;
@@ -41,6 +42,23 @@ class Truth {
   since = (name: string, status: string, from: number) => this.changes.get(name)!.some(([, s], i, all) => s === status && (all[i + 1]?.[0] ?? Infinity) >= from)
 }
 
+/** The same two destinations, as somebody may arrange them. The second one is not told ends, and may be left out for a while. */
+function settings(all: string, noEnds: string) {
+  const [first, second] = [{ url: all }, { url: noEnds, send_resolved: false }]
+  const config = (name: string, webhooks: unknown[]) => ({
+    route: { receiver: name, group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '20m' },
+    receivers: [{ name, webhook_configs: webhooks }],
+  })
+  return [
+    config('ops', [first, second]),
+    config('ops', [second, first]),
+    config('on-call', [first, second]),
+    config('ops', [{ ...first, format: 'json' }, second]),
+    config('ops', [{ ...first, max_alerts: 100 }, { ...second, secret: 'a-secret-of-sixteen-or-more' }]),
+    config('ops', [first]),
+  ]
+}
+
 class Receiver {
   seen = new Map<string, string>()
   believes = new Map<string, string>()
@@ -71,15 +89,18 @@ async function scenario(seed: number) {
   const hook = (name: string) => `https://${name}.example.com/hook`
   const all = new Receiver(truth)
   const noEnds = new Receiver(truth)
-  const count = { taken: 0, failed: 0, unanswered: 0, crashes: 0, evictions: 0 }
-  ok(await notifier.setConfig(tenant, {
-    route: { receiver: 'ops', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '20m' },
-    receivers: [{ name: 'ops', webhook_configs: [{ url: hook('all') }, { url: hook('no-ends'), send_resolved: false }] }],
-  }))
+  const count = { taken: 0, failed: 0, unanswered: 0, crashes: 0, evictions: 0, changes: 0, meanwhile: 0 }
+  const configs = settings(hook('all'), hook('no-ends'))
+  ok(await notifier.setConfig(tenant, configs[0]))
 
   let calm = false
   const spells = new Map<string, { mood: Mood; until: number }>()
-  w.respond = (r) => {
+  w.respond = async (r) => {
+    if (!calm && random() < 0.02) {
+      count.meanwhile++
+      // With a stub of the notifier's own context: the test's cannot be used there.
+      ok(await notifierStub(tenant).setConfig(tenant, pick(configs)))
+    }
     let spell = spells.get(r.url)
     if (!spell || spell.until <= world.now) spells.set(r.url, (spell = { mood: pick(MOODS), until: world.now + MIN * (1 + Math.floor(random() * 14)) }))
     const mood = calm ? 'up' : spell.mood === 'mixed' ? pick(MIXED) : spell.mood
@@ -119,6 +140,10 @@ async function scenario(seed: number) {
   for (let minute = 0; minute < 90; minute++) {
     const at = T0 + minute * MIN + Math.floor(random() * 50) * 1000
     await run(at)
+    if (random() < 0.08) {
+      count.changes++
+      ok(await notifier.setConfig(tenant, pick(configs)))
+    }
     const updates = ALERTS.filter(() => random() < 0.15).map((name): AlertUpdate => {
       const [alertname, instance] = name.split('/') as [string, string]
       const labels = { alertname, instance }
@@ -132,12 +157,13 @@ async function scenario(seed: number) {
     if (updates.length > 0) ok(await notifier.ingest(tenant, `${tenant}/0`, updates))
   }
   calm = true
+  ok(await notifier.setConfig(tenant, pick(configs.slice(0, -1))))
   await run(T0 + 100 * MIN)
   return { truth, all, noEnds, count, health: ok(await notifier.health(tenant)), left: await runInDurableObject(stub, (_i, st) => st.storage.sql.exec(`SELECT k FROM meta WHERE k IN ('failing', 'sending')`).toArray()) }
 }
 
-it('90 minutes of outages, refusals, lost answers, crashes and evictions, and ten calm minutes', async () => {
-  const totals = { firing: 0, taken: 0, failed: 0, unanswered: 0, crashes: 0, evictions: 0 }
+it('90 minutes of outages, refusals, lost answers, crashes, evictions and changed settings, and ten calm minutes', async () => {
+  const totals = { firing: 0, taken: 0, failed: 0, unanswered: 0, crashes: 0, evictions: 0, changes: 0, meanwhile: 0 }
   for (let seed = 1; seed <= 24; seed++) {
     const { truth, all, noEnds, count, health, left } = await scenario(seed)
     const firing = truth.firing()
@@ -153,4 +179,5 @@ it('90 minutes of outages, refusals, lost answers, crashes and evictions, and te
   expect(totals.firing).toBeGreaterThan(20)
   expect(Math.min(totals.taken, totals.failed, totals.unanswered)).toBeGreaterThan(300)
   expect(Math.min(totals.crashes, totals.evictions)).toBeGreaterThan(100)
+  expect(Math.min(totals.changes, totals.meanwhile)).toBeGreaterThan(40)
 })

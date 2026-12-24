@@ -1149,27 +1149,36 @@ and Slack entries together, and `delivery` within bounds (`max_attempts` 1 to 50
 1h, `max_backoff` from that to 1h, `timeout` 100ms to 30s). Outside them is a 422. A stored config
 keeps every destination it has, and a stored value outside counts as the nearest one inside.
 
-**A notification that waits follows its destination.** An outbox row keeps the address it was
-decided for, and can wait there for minutes or hours while a receiver is down. Whatever changes
-the configuration (`setConfig`, or another destination in control) settles every waiting row in
-the same transaction (`Notifier.settle`):
+**When the settings change** (`setConfig`, or another destination in control: `Notifier.adopt`, in one
+transaction), whoever the new ones name is to know what fires, at once and once. People change them
+*because* a receiver does not answer, so this is where an alert is lost most easily. A destination is
+its address (kind, address, Slack channel), wherever in the list it stands and whatever its receiver
+is called:
 
-- **The address is still one of the receiver's:** it goes there, wherever in the list it stands now.
-- **It was replaced:** the row goes to the address now in its place, at once, with all its attempts
-  before it, under the same `Idempotency-Key` and signed with the new entry's secret.
-- **It was removed** (the entry, the receiver, or the webhook in control): the row goes, and the
-  history of each monitor it was for says "the destination was removed before this could be delivered".
+- **What it has been told (part 19) moves with it.** An address that goes to a receiver of another
+  name is not told again. One that takes another's place has been told nothing, and hears what fires,
+  also when the one before it had accepted that. (Alertmanager keeps what was told by the receiver's
+  name and the place in its list, so there it is the other way round.)
+- **A notification that waits stays** when its destination is still there and gets the same messages.
+  It keeps its `Idempotency-Key` and its bytes, and is tried at once.
+- **Any other is given up on** (`Notifier.settle`), and its group decides again: with a new key, in the
+  format, with the channel, the address and the secret that stand there now. So a receiver that refused
+  every message is told as soon as its `format`, `channel`, `max_alerts` or address is put right. The
+  history of each monitor says why: "the settings were changed before this could be delivered", "the
+  routes were changed …" or "the destination was removed …".
 - **Nothing can arrive at its address:** the row stays (`dead`) and is not tried; the history has the
   reason. It goes when the address is replaced, or when there is nothing left to say.
 
-What a destination has been told (part 19) moves with its address in the same way. Nothing is sent to
-an address the settings no longer hold, and a waiting row that is due is always work the alarm does:
-`rearm` never arms for a time that `drain` would pass over. What a request brings that was out while
-the configuration changed: a 2xx is a delivery; a failure counts against the address it was sent to,
-and changes nothing the change has settled.
+Nothing is sent to an address the settings no longer hold, and a waiting row that is due is always
+work the alarm does: `rearm` never arms for a time that `drain` would pass over. What a request brings
+that was out while the settings changed: a 2xx is a delivery; a failure counts against the address it
+was sent to, and changes nothing the change has settled. If the change replaced that very
+notification, its destination can hear the news twice, under two keys, because nobody knows at that
+moment what will come of the request. The cases are those of an independent review, which made the
+same changes to Alertmanager 0.29.0 beside viz (`destinations.test.ts`).
 
 Two cases come from other releases. A row that an earlier release left with a destination that has
-gone or changed is settled when it comes due. A stored configuration that this release cannot compile
+gone or changed is settled by the next alarm. A stored configuration that this release cannot compile
 (after a rollback) says nothing about where rows go: they are kept, unsent, and looked at every 15
 minutes (`UNUSABLE_CONFIG_RETRY_MS`) until a release that can read it runs.
 
@@ -1268,8 +1277,8 @@ rows by its own rules: `max_attempts` ends them.
   column `outbox.about`, null in the rows of earlier releases; `readableFrom` 1: `compat` stays 1, so
   the release before can open the storage and stays a rollback target; golden
   `test/golden/schema/notifier.v2.json`), two rows of `meta` (`failing`, `sending`) that a release
-  before does not read, and two optional fields of a stored group: `n0`, and `at` in an entry of its
-  log.
+  before does not read, and optional fields of a stored group: `n0`, and `at` and `maybe` in an entry
+  of its log.
 - **Rule health** (part 16, D95) adds, additively: `Ruler` migration 4 (the table `rule_health`,
   `readableFrom` 1: `compat` stays 1, so releases knowing migrations 1, 1–2 or 1–3 can open it and
   stay rollback targets; golden `test/golden/schema/ruler.v4.json`; storage at version 3 upgrades

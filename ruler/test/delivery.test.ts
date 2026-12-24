@@ -507,6 +507,56 @@ describe('what a failing receiver costs, and whom', () => {
 })
 
 describe('what a destination has been told moves with it', () => {
+  it('its receiver gets another name: it is not told again, and hears the end', async () => {
+    const t = await start()
+    await t.send(T0, 'firing', 'a')
+    await t.run(T0 + 2 * MIN)
+    ok(await t.stub.setConfig(t.tenant, { ...config(undefined, { receiver: 'on-call' }), receivers: [{ name: 'on-call', webhook_configs: [{ url: hook('ops') }] }] }))
+    expect(await t.state()).toMatchObject({ lastNotifiedAt: T0, nextRepeatAt: T0 + 4 * HOUR })
+    await t.send(T0 + 12 * MIN, 'resolved', 'a')
+    await t.run(T0 + HOUR)
+    expect(t.taken).toEqual([[0, 'firing:a'], [900, 'resolved:a']])
+    expect((t.w.received[1]!.body as WebhookPayload).receiver).toBe('on-call')
+    await t.nothingLeft()
+  })
+
+  it('another address takes its place: that one has been told nothing, so it hears what fires now, and only that', async () => {
+    const t = await start()
+    await t.send(T0, 'firing', 'a', 'b')
+    await t.send(T0 + 6 * MIN, 'resolved', 'b')
+    await t.run(T0 + 12 * MIN)
+    expect(t.taken).toEqual([[0, 'firing:a+b'], [600, 'firing:a resolved:b']])
+    ok(await t.stub.setConfig(t.tenant, config([{ url: hook('new') }])))
+    await t.run(T0 + 13 * MIN)
+    expect(t.w.received.slice(2).map((r) => [r.url, r.at - T0, says(r)])).toEqual([[hook('new'), 12 * MIN, 'firing:a']])
+    await t.send(T0 + 16 * MIN, 'resolved', 'a')
+    await t.run(T0 + HOUR)
+    expect(t.w.received.slice(3).map((r) => [r.url, says(r)])).toEqual([[hook('new'), 'resolved:a']])
+    await t.nothingLeft()
+  })
+
+  it.each([
+    ['a try that nobody answered', 'timeout' as const, false],
+    ['a request that is out when the settings change', 500, true],
+  ])('and what it may have heard: %s, then other messages are asked for, and the alert ends before one is accepted', async (_what, answer, meanwhile) => {
+    const t = await start()
+    const json = config([{ url: hook('ops'), format: 'json' }])
+    t.w.respond = async () => {
+      if (meanwhile && t.w.received.length === 1) ok(await notifierStub(t.tenant).setConfig(t.tenant, json))
+      return t.w.received.length === 1 ? answer : 500
+    }
+    await t.send(T0, 'firing', 'a')
+    await t.run(T0)
+    if (!meanwhile) ok(await t.stub.setConfig(t.tenant, json))
+    await t.run(T0 + 2 * MIN)
+    // Refused in the new form until the group has decided that `a` is over. Whether it had the first one nobody knows, so it is told.
+    await t.send(T0 + 2 * MIN, 'resolved', 'a')
+    t.w.respond = (r) => (r.at < T0 + 5 * MIN ? 500 : 200)
+    await t.run(T0 + HOUR)
+    expect(t.w.received.filter((r) => r.at >= T0 + 5 * MIN).map((r) => (r.body as any).status)).toEqual(['resolved'])
+    await t.nothingLeft()
+  })
+
   it('a dead neighbour is taken out: the healthy one, now first in the list, is not told again, and hears the end', async () => {
     const t = await start(config([{ url: hook('dead') }, { url: hook('ok') }]))
     t.w.respond = (r) => (r.url === hook('dead') ? 500 : 200)

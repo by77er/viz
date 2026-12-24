@@ -303,12 +303,14 @@ describe('notifications to the destination set in control', () => {
     expect((await call(s.monitors.auth, 'PUT', '/api/v1/monitors/notifier', { route: { receiver: 'viz:default' }, receivers: [{ name: 'viz:default', webhook_configs: [{ url: 'https://x.example.com' }] }] })).status).toBe(422)
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
     expect((s.w.received[0]!.body as any)).toMatchObject({ version: '4', status: 'firing', receiver: 'viz:default', alerts: [{ labels: { alertname: 'checkout errors' } }] })
-    // control's URL changes; after the refresh interval the next notification goes there.
+    // control's URL changes; after the refresh interval the new address is told what fires, and later that it is over.
     expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: 'https://second.receiver.example.com/h', webhookFormat: 'alertmanager' } } })).status).toBe(200)
     world.now += CONTROL_REFRESH_MS
-    s.w.evaluate = () => vec()
     for (let i = 0; i < 4 && s.w.received.length < 2; i++) await tick(s)
-    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], ['https://second.receiver.example.com/h', 'resolved']])
+    s.w.evaluate = () => vec()
+    for (let i = 0; i < 4 && s.w.received.length < 3; i++) await tick(s)
+    const second = 'https://second.receiver.example.com/h'
+    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], [second, 'firing'], [second, 'resolved']])
   })
 
   it('cleared in control while a delivery is being retried: it is given up on with the reason in the history, nothing more is sent, and the alarm rests', async () => {
@@ -334,7 +336,7 @@ describe('notifications to the destination set in control', () => {
     expect(history).toMatchObject([{ receiver: 'viz:default', deliveredAt: null, failed: `HTTP 500; ${DESTINATION_REMOVED}` }])
   })
 
-  it('replaced in control while a delivery is being retried: the delivery goes to the new address, signed with its secret', async () => {
+  it('replaced in control while a delivery is being retried: the new address gets a notification of its own, signed with its secret', async () => {
     const s = await withDestination('moved', { webhookUrl: HOOK, webhookFormat: 'json', webhookSecret: SECRET })
     s.w.respond = (r) => (r.url === HOOK ? 500 : 200)
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
@@ -348,7 +350,7 @@ describe('notifications to the destination set in control', () => {
     expect(after.slice(0, -1).every((r) => r.url === HOOK)).toBe(true)
     for (const r of after.slice(0, -1)) expect(await verifySignature(SECRET, r.signature ?? null, r.key!, r.raw!, r.at)).toBe(true)
     expect(last.url).toBe(next)
-    expect(last.key).toBe(s.w.received[0]!.key)
+    expect(last.key).not.toBe(s.w.received[0]!.key)
     expect(await verifySignature(`${SECRET}-2`, last.signature ?? null, last.key!, last.raw!, last.at)).toBe(true)
     expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
   })
@@ -368,8 +370,8 @@ describe('notifications to the destination set in control', () => {
     expect(s.w.received.map((r) => r.url)).toEqual([HOOK, HOOK])
     world.now += CONTROL_REFRESH_MS
     s.w.evaluate = () => vec()
-    for (let i = 0; i < 8 && s.w.received.length < 3; i++) await tick(s) // within the group's 5 minutes
-    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], [HOOK, 'firing'], [next, 'resolved']])
+    for (let i = 0; i < 16 && s.w.received.length < 4; i++) await tick(s) // each within the group's 5 minutes
+    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], [HOOK, 'firing'], [next, 'firing'], [next, 'resolved']])
   })
 
   it('the notifier learns of a change by any hand-off, also one that brings nothing new, and acts on it then', async () => {

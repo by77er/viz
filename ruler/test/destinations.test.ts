@@ -3,8 +3,9 @@
  * not answer, a retry to come) when the configuration changes under it.
  *
  * Properties held here:
+ *   - whoever the settings name is told what fires, at once and once, in the form they ask for;
  *   - a notification is only ever sent to an address the tenant's settings hold when it is sent;
- *   - one whose destination is gone goes too, and the monitor's history says why;
+ *   - one that is given up on leaves the reason in the monitor's history;
  *   - an address stored before the rule for them costs nobody else a notification, and is named;
  *   - a redirect is not followed;
  *   - the alarm is never armed for a time already past by work it will not do.
@@ -14,17 +15,17 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AlertUpdateV2 as AlertUpdate, ReceiverSummary } from '../contracts-proposal/rules.v2'
-import { DESTINATION_REMOVED, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
+import { DESTINATION_REMOVED, GIVEN_UP, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
 import { fingerprint } from '../src/util'
-import { T0, tenantWorld, world } from './harness'
+import { T0, tenantWorld, world, type Received } from './harness'
 import { MIN, newTenant, notifierStub, ok, runNotifierUntil } from './helpers'
 
 const SEC = 1000
 const SECRET = 'a-signing-secret-of-this-receiver-0001'
 const hook = (name: string) => `https://${name}.example.com/hook`
-/** What the history says of a notification whose destination was removed after it had failed (`waiting`). */
-const REMOVED = `HTTP 500; ${DESTINATION_REMOVED}`
+/** What the history says of a notification that had failed (`waiting`) when its destination was removed, changed, or left out by the routes. */
+const [REMOVED, CHANGED, REROUTED] = [DESTINATION_REMOVED, GIVEN_UP.changed, GIVEN_UP.rerouted].map((why) => `HTTP 500; ${why}`) as [string, string, string]
 
 beforeEach(() => {
   world.now = T0
@@ -36,6 +37,13 @@ const config = (webhooks: Record<string, unknown>[], extra: Record<string, unkno
   receivers: [{ name: 'ops', webhook_configs: webhooks }],
   delivery: { max_attempts: 20, base_backoff: '1s', max_backoff: '8s', timeout: '5s' },
   ...extra,
+})
+
+/** The same with receivers of these names, each with these addresses; the first is the one the route names, or `to`. */
+const named = (receivers: Record<string, string[]>, to = Object.keys(receivers)[0]!, route: Record<string, unknown> = {}) => ({
+  ...config([]),
+  route: { ...config([]).route, receiver: to, ...route },
+  receivers: Object.entries(receivers).map(([name, hooks]) => ({ name, webhook_configs: hooks.map((h) => ({ url: hook(h) })) })),
 })
 
 /** Each integration's `problem`, receiver by receiver, as a read shows them. (Part of the answer is `unknown`, which the stub's types make `never`.) */
@@ -80,6 +88,78 @@ async function dueAlarms(s: Awaited<ReturnType<typeof waiting>>, max = 20): Prom
   }
 }
 
+/**
+ * Alertmanager 0.29.0 does the same in every row that says so: it was given the first config with a
+ * receiver that fails, and then the next one by a reload. The cases are those of an independent review.
+ */
+describe('settings changed because a receiver does not answer', () => {
+  const ops = named({ ops: ['a'] })
+  const cases: { name: string; first: unknown; then: unknown[]; told: string; gaveUp: string }[] = [
+    { name: 'its receiver gets another name, and the route with it (as Alertmanager)', first: ops, then: [named({ 'on-call': ['a'] })], told: 'a', gaveUp: REROUTED },
+    { name: 'another receiver at another address takes its place (as Alertmanager)', first: ops, then: [named({ other: ['b'] })], told: 'b', gaveUp: REMOVED },
+    { name: 'the address is taken out and put back half a minute later (as Alertmanager)', first: ops, then: [named({ ops: [] }), ops], told: 'a', gaveUp: REMOVED },
+    { name: 'a second address goes beside it, and then the first one out (as Alertmanager)', first: ops, then: [named({ ops: ['a', 'b'] }), named({ ops: ['b'] })], told: 'b', gaveUp: REMOVED },
+    { name: 'its address is replaced', first: ops, then: [named({ ops: ['b'] })], told: 'b', gaveUp: CHANGED },
+    { name: 'the route goes to another receiver, and both stay', first: named({ ops: ['a'], other: ['b'] }), then: [named({ ops: ['a'], other: ['b'] }, 'other')], told: 'b', gaveUp: REROUTED },
+    { name: 'the route goes to another receiver, and groups by something else too', first: ops, then: [named({ other: ['b'] }, 'other', { group_by: ['alertname', 'x'] })], told: 'b', gaveUp: REMOVED },
+  ]
+  it.each(cases)('$name: whoever is named now is told at once, and once', async ({ first, then, told, gaveUp }) => {
+    const s = await waiting(first)
+    // The failure is 20 s old and the next try some seconds away: what comes at once comes because of the change.
+    await s.until(T0 + 20 * SEC)
+    s.w.respond = () => 200
+    const from = s.w.received.length
+    for (const [i, next] of then.entries()) {
+      if (i > 0) world.now += 30 * SEC
+      ok(await s.stub.setConfig(s.tenant, next))
+    }
+    const saved = world.now
+    await s.until(T0 + 3 * 60 * MIN)
+    expect(s.w.received.slice(from).map((r) => [r.url, r.at])).toEqual([[hook(told), saved]])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: gaveUp }, { integration: 'webhook[0]', delivered: true, failed: null }])
+    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
+  })
+
+  it('a second address is told as soon as it is there, and not again when the first one goes', async () => {
+    const s = await waiting(ops)
+    const from = s.w.received.length
+    s.w.respond = (r) => (r.url === hook('a') ? 500 : 200)
+    await s.until(T0 + 20 * SEC)
+    ok(await s.stub.setConfig(s.tenant, named({ ops: ['a', 'b'] })))
+    await s.until(T0 + MIN)
+    ok(await s.stub.setConfig(s.tenant, named({ ops: ['b'] })))
+    await s.until(T0 + 60 * MIN)
+    expect(s.w.received.slice(from).filter((r) => r.url === hook('b')).map((r) => r.at)).toEqual([T0 + 20 * SEC])
+    expect(s.w.received.at(-1)!.at).toBeLessThanOrEqual(T0 + MIN)
+  })
+
+  /** What a receiver answers that takes only messages of one form. */
+  const takes = (fits: (body: any) => boolean) => (r: Received) => (fits(r.body) ? 200 : 400)
+  const slack = (channel: string) => ({ ...config([]), receivers: [{ name: 'ops', slack_configs: [{ api_url: hook('slack'), channel }] }] })
+  it.each([
+    ['the format', config([{ url: hook('a') }]), config([{ url: hook('a'), format: 'json' }]), takes((b) => b.version === 'viz.notification/v1')],
+    ['the address and the format', config([{ url: hook('a') }]), config([{ url: hook('b'), format: 'json' }]), (r: Received) => (r.url === hook('b') && (r.body as any).version === 'viz.notification/v1' ? 200 : 400)],
+    ['the Slack channel', slack('#alrets'), slack('#alerts'), takes((b) => b.channel === '#alerts')],
+    ['how many alerts a message may list', config([{ url: hook('a') }]), config([{ url: hook('a'), max_alerts: 2 }]), takes((b) => b.alerts.length <= 2)],
+    ['what it names as its origin', config([{ url: hook('a') }]), { ...config([{ url: hook('a') }]), external_url: 'https://viz.example.com' }, takes((b) => b.externalURL !== '')],
+  ] as const)('a receiver that refuses the message as it is: once %s is right, the alerts arrive in that form', async (_what, wrong, right, respond) => {
+    const tenant = newTenant('form')
+    const stub = notifierStub(tenant)
+    const w = tenantWorld(tenant)
+    w.respond = respond
+    ok(await stub.setConfig(tenant, wrong))
+    ok(await stub.ingest(tenant, `${tenant}/0`, ['x', 'y', 'z'].map((instance) => down(T0, 'm_1', { alertname: 'Down', instance }))))
+    await runNotifierUntil(stub, tenant, T0 + 2 * MIN)
+    const refused = w.received.length
+    expect(refused).toBeGreaterThan(5)
+    ok(await stub.setConfig(tenant, right))
+    await runNotifierUntil(stub, tenant, T0 + 3 * 60 * MIN)
+    expect(w.received.slice(refused).map((r) => [r.at, respond(r)])).toEqual([[T0 + 2 * MIN, 200]])
+    const entries = ok(await stub.notificationLog(tenant, 'm_1')).entries.flatMap((e) => (e.kind === 'notified' ? [e.failed] : []))
+    expect(entries).toEqual([`HTTP 400; ${GIVEN_UP.changed}`, null])
+  })
+})
+
 describe('a notification still waiting when the configuration changes', () => {
   it('its receiver was removed: it goes at once, the history says why, and nothing more goes to the old address', async () => {
     const s = await waiting(config([{ url: hook('old'), secret: SECRET }]))
@@ -94,22 +174,33 @@ describe('a notification still waiting when the configuration changes', () => {
     expect(s.sent().map((r) => r.url)).toEqual([hook('other')])
   })
 
-  it('its address was replaced: it goes to the new one, signed, with all its attempts, and never again to the old one', async () => {
-    const s = await waiting(config([{ url: hook('old'), secret: SECRET }]))
-    await s.until(T0 + 5 * SEC)
-    const tried = (await s.outbox())[0]!.attempts as number
-    expect(tried).toBeGreaterThan(1)
-    const at = world.now
+  it('its address was replaced: it goes at once, the new address gets a notification of its own, signed with its secret, and the old one nothing more', async () => {
+    const s = await waiting(config([{ url: hook('old'), secret: 'the-secret-of-the-old-address-0001' }]))
     ok(await s.stub.setConfig(s.tenant, config([{ url: hook('new'), secret: SECRET }])))
-    expect(await s.outbox()).toMatchObject([{ status: 'pending', attempts: 0, url: hook('new') }])
+    expect(await s.outbox()).toEqual([])
     s.w.respond = () => 200
-    const n = s.w.received.length
     await s.until(T0 + 10 * MIN)
-    const after = s.w.received.slice(n)
-    expect(after.map((r) => [r.url, r.at])).toEqual([[hook('new'), at]])
-    expect(after[0]!.key).toBe(s.w.received[0]!.key)
-    expect(await verifySignature(SECRET, after[0]!.signature!, after[0]!.key!, after[0]!.raw!, after[0]!.at)).toBe(true)
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
+    const [r, ...more] = s.sent()
+    expect([r!.url, r!.at, more]).toEqual([hook('new'), T0, []])
+    expect(r!.key).not.toBe(s.w.received[0]!.key)
+    expect(await verifySignature(SECRET, r!.signature!, r!.key!, r!.raw!, r!.at)).toBe(true)
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: CHANGED }, { integration: 'webhook[0]', delivered: true, failed: null }])
+  })
+
+  it('nothing about its destination changed: it stays, with its key, and is tried again at once', async () => {
+    const s = await waiting(config([{ url: hook('a') }]))
+    await s.until(T0 + 40 * SEC)
+    // It has just been tried again, so the next try is at least four seconds away.
+    await s.until(ok(await s.stub.health(s.tenant)).alarmAtMs as number)
+    world.now += SEC
+    const [n, at] = [s.w.received.length, world.now]
+    s.w.respond = () => 200
+    ok(await s.stub.setConfig(s.tenant, config([{ url: hook('a'), secret: SECRET }], { inhibit_rules: [] })))
+    await s.until(T0 + 10 * MIN)
+    const [r, ...more] = s.w.received.slice(n)
+    expect([r!.at, r!.key, more]).toEqual([at, s.w.received[0]!.key, []])
+    // The secret is not part of a notification: it is read when that is sent.
+    expect(await verifySignature(SECRET, r!.signature!, r!.key!, r!.raw!, r!.at)).toBe(true)
   })
 
   it('one of two webhooks was removed: the other, now first in the list, keeps its own notification and gets no second one', async () => {
@@ -164,7 +255,18 @@ describe('a notification still waiting when the configuration changes', () => {
     await s.until(T0 + 10 * MIN)
     expect(s.sent().map((r) => r.url)).toEqual([hook('old'), hook('new')])
     expect(await s.outbox()).toEqual([])
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: CHANGED }, { integration: 'webhook[0]', delivered: true, failed: null }])
+  })
+
+  it('the old address accepts a request that was out: the history says so, and the new one is told all the same', async () => {
+    const s = await waiting(config([{ url: hook('old') }]))
+    s.w.respond = async (r) => {
+      if (r.url === hook('old')) await saveMeanwhile(s.tenant, config([{ url: hook('new') }]))
+      return 200
+    }
+    await s.until(T0 + 10 * MIN)
+    expect(s.sent().map((r) => r.url)).toEqual([hook('old'), hook('new')])
+    expect((await s.history()).map((e) => [e.delivered, e.failed])).toEqual([[true, null], [true, null]])
   })
 })
 
@@ -244,7 +346,7 @@ describe('a receiver that redirects', () => {
 })
 
 describe('a notification an earlier release left waiting', () => {
-  it('its address was replaced since: it goes to the new one, signed with that one\'s secret', async () => {
+  it('its address was replaced since: the new one gets a notification of its own', async () => {
     const s = await waiting(config([{ url: hook('old') }]))
     // That release stored the new config and left the row as it was.
     await runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`UPDATE meta SET v = ? WHERE k = 'config'`, JSON.stringify(config([{ url: hook('new'), secret: SECRET }]))))
@@ -255,7 +357,24 @@ describe('a notification an earlier release left waiting', () => {
     const [r, ...more] = s.sent()
     expect([r!.url, more]).toEqual([hook('new'), []])
     expect(await verifySignature(SECRET, r!.signature!, r!.key!, r!.raw!, r!.at)).toBe(true)
-    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
+    expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: CHANGED }, { integration: 'webhook[0]', delivered: true, failed: null }])
+  })
+
+  it('its receiver was given another name since: the group belongs to that one, and an unrelated change tells nobody again', async () => {
+    const onCall = (more: Record<string, string[]> = {}) => named({ 'on-call': ['a'], ...more })
+    const s = await waiting(onCall())
+    // That release kept the name the receiver had when the group began.
+    const rename = () => runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`UPDATE agg_group SET body = json_set(body, '$.receiver', 'ops')`))
+    await rename()
+    await evictDurableObject(s.stub)
+    s.w.respond = () => 200
+    await s.until(T0 + 10 * MIN)
+    expect(s.sent().map((r) => r.url)).toEqual([hook('a')])
+    await rename()
+    await evictDurableObject(s.stub)
+    ok(await s.stub.setConfig(s.tenant, onCall({ other: ['b'] })))
+    await s.until(T0 + 60 * MIN)
+    expect(s.sent()).toHaveLength(1)
   })
 })
 
