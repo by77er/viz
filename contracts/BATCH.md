@@ -98,6 +98,15 @@ several series is left out whole when any of its series is refused (next section
 is told: Remote Write gets 400 naming the limit and how many samples were written (D21); OTLP
 gets `partial_success` with the refused points counted and the same message.
 
+Such a refusal is about one batch. `edge` therefore still sends the shard the other batches of the
+request before it leaves anything out (after a refusal under a grant they are appended without
+one), and leaving rows out of a batch moves none from another batch into it: a batch that loses no
+row keeps its bytes and is not sent again. So a request of many batches is answered in a few
+rounds, and always answered: if it takes more than twice as many as a shard has batches, other
+senders are taking the room meanwhile, and the request is refused for a retry. (Added 2026-12-24,
+D108: until then `edge` learned of one batch a round, in at most three rounds, and a request with
+new series in more batches than that was refused with a retryable status on every retry.)
+
 The count is exact up to 4,096 ids per bucket and an estimate above (HyperLogLog, standard
 error 1.6%); membership above that threshold is a Bloom filter, so about 1% of new series
 can pass as existing while a stream is at its limit. A batch sent without `seriesIds` is
