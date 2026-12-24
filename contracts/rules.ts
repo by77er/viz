@@ -37,6 +37,10 @@
  * Version 5 (2026-11-19, additively): `WarmupStatus.exceeded` and the type `HistoryBudget` name the
  * budget a refused warm-up was over. A reader that does not know the field ignores it (it reads
  * `message`, as before); a status stored without it means the same as before.
+ * Version 6 (2026-12-24, additively, decision D117): an SLO's buckets are counted from the counter's
+ * samples instead of extrapolated ("The SLI" below), so an SLI whose samples come as seldom as its
+ * buckets has events; `SloEvalStatus` has `'no_data'`, for an SLI that shows none. No rule file,
+ * stored rule or stored bucket changes form.
  */
 
 import type { PromScalar, PromVector } from './engine'
@@ -445,7 +449,9 @@ export interface WarmupStatus {
 // 6×, ticket 1 d / 2 h at 3×, ticket 3 d / 6 h at 1×.
 //
 // Evaluation: ONE expression per rule per tick (`SloRule.expr`, derived): the events of the last
-// interval (one bucket), good or bad and total, distinguished by the label `SLO_PART_LABEL`. The
+// interval (one bucket), good or bad and total, distinguished by the label `SLO_PART_LABEL`. It is
+// read for the last two minutes of buckets as well, so a sample that arrives up to that late, and an
+// evaluation that was skipped, still count (version 6). The
 // ruler keeps each series' buckets for the longest window, and coarser buckets for the compliance
 // window (to say how much budget is left), as state (warmed from history, contract version 4). An
 // alert carries `severity` (`page` or `ticket`): one alert per series and severity, firing while any
@@ -457,6 +463,16 @@ export interface WarmupStatus {
  * bucket width: the group interval each tick (so `increase(x[$window])` is one bucket's events),
  * or a coarser width when it reads the compliance window. `rate()` works too (only ratios and
  * `min_events` see the unit).
+ *
+ * `increase(<selector>[$window])` and `rate(<selector>[$window])` are counted, not extrapolated
+ * (version 6): a bucket's events are the counter's increments, resets taken out, from the last sample
+ * at or before the bucket's start to the last one at or before its end. PromQL's own `increase` needs
+ * two samples inside the bucket and scales what it finds to the bucket's width, so it sees nothing
+ * when a sample comes once a bucket. Counted, the buckets of a window add up to the counter's increase
+ * over that window whatever the scrape interval; two samples more than five minutes (or three group
+ * intervals, if longer) apart have nothing between them, and a series' first sample is where its count
+ * starts, as in Prometheus. Any other use of `$window` is PromQL as it is written.
+ *
  *   { good, total }   bad = total - good; a series in `good` without one in `total` is an error;
  *                     a `total` series without a `good` one counts as all bad
  *   { bad, total }    a `total` series without a `bad` one counts as no errors
@@ -483,7 +499,10 @@ export interface SloSpecInput {
   alerts?: SloAlertInput[]
   /** Low-traffic guard: events a long window must hold before its alert may fire. Default 0. */
   min_events?: number
-  /** Fraction of a window's buckets that must be present for the window to count. Default 0.9. */
+  /**
+   * Fraction of a window's buckets that must be present for the window to count, rounded down to
+   * whole buckets (version 6), but at least one: of five, 0.9 asks for four. 0 asks for none. Default 0.9.
+   */
   min_coverage?: number
   /** Most series the SLI may return; above it the evaluation is refused, never cut. Default 10. */
   max_series?: number
@@ -554,7 +573,11 @@ export interface SloRule {
   kind: 'slo'
   /** The `alertname` of its alerts. */
   name: string
-  /** The per-tick query, derived from the SLI with `$window` = the group interval: both parts, in one expression. */
+  /**
+   * The per-tick query, derived from the SLI with `$window` = the group interval: both parts, in one
+   * expression, with counters counted as `SloSliInput` says. Derived again by each release from
+   * `slo.sli`, so a rule stored by an earlier one is evaluated, and shown, by the present rules.
+   */
   expr: string
   slo: SloSpec
   forMs: number
@@ -602,13 +625,18 @@ export interface SloDetail {
  * How an SLO rule's last evaluation went.
  *   ok                    evaluated
  *   warming               some window has less than `min_coverage` of its buckets (`message` says which)
+ *   no_data               there are no events to judge, so no alert can fire on it and it is not `ok`: the
+ *                         SLI returns no series, has no value over the shortest alert window, has
+ *                         counted no event over the longest, or has counted none for at least the
+ *                         shortest and more than twice as long as it ever paused in the buckets on
+ *                         record (`message` says which; version 6)
  *   series_cap_exceeded   refused: the SLI returned more than `maxSeries` series
  *   invalid_result        refused: the parts do not pair up (a good or bad series without a total)
  *   state_unreadable      refused: the stored state is in a format this release does not read
  *   unknown               not evaluated yet
  * A refused evaluation changes no state and no alert.
  */
-export type SloEvalStatus = 'ok' | 'warming' | 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable' | 'unknown'
+export type SloEvalStatus = 'ok' | 'warming' | 'no_data' | 'series_cap_exceeded' | 'invalid_result' | 'state_unreadable' | 'unknown'
 
 export interface SloRuleStatus {
   status: SloEvalStatus

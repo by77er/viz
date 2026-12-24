@@ -29,6 +29,8 @@
  *      an `over_budget` refusal; `POST /api/v1/monitors/{id}/backtest`; SLO monitors.
  *  10. (D95) Group bundles carry each evaluated rule's health and last evaluation (`RuleHealthV2`),
  *      so a group moved to another shard keeps them.
+ *  11. (D117, with contract version 6) `EvalRequest.range`: one expression at several times in one
+ *      call, for an SLO rule's last buckets.
  */
 import type { PromMatrix, PromScalar, PromVector } from '../../contracts/engine'
 import type {
@@ -74,11 +76,17 @@ export interface EvalRequest {
   id: string
   promql: string
   timeMs: number
+  /**
+   * ADDED (with contract version 6). The expression at every `stepMs` from `startMs` to `timeMs`, which is
+   * on that grid: the result is a matrix. An evaluator from before the field answers the instant
+   * at `timeMs`, and the caller takes that as the last step alone.
+   */
+  range?: { startMs: number; stepMs: number }
 }
 
-/** ADDED. `durationMs`, when the engine can attribute time to one expression, feeds `evaluationTime`. */
+/** ADDED. `durationMs`, when the engine can attribute time to one expression, feeds `evaluationTime`. A matrix answers a request with a `range`. */
 export type EvalResult =
-  | { id: string; ok: true; result: PromVector | PromScalar; durationMs?: number }
+  | { id: string; ok: true; result: PromVector | PromScalar | PromMatrix; durationMs?: number }
   | { id: string; ok: false; error: string; durationMs?: number }
 
 /**
@@ -339,6 +347,8 @@ export interface GroupBundle {
   anomalyState?: Record<string, string[]>
   /** EXTENDED (contract version 4). SLO rule key → its stored state rows (`slo_state`: part, block, body). Absent: the rules start cold. */
   sloState?: Record<string, { part: string; block: number; body: string }[]>
+  /** EXTENDED (contract version 6). The buckets in `sloState` are counted. Absent (a bundle from a release before it): the SLO rules are warmed again where they arrive. */
+  sloCounted?: 1
   /** EXTENDED (contract version 4). Anomaly and SLO rule key → its warm-up status, so a moved rule is not warmed again. */
   warmup?: Record<string, WarmupStatus>
   /**
