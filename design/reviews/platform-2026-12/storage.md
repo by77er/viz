@@ -193,6 +193,25 @@ little chance that anybody is told.
   merged files of both, and I read them back.
 - **Fix:** correct the texts (minutes), and decide about the switch.
 
+### STO-F13, major, repaired in #36: many small requests make a shard read a tenant's last 15 minutes again and again
+
+Held back until the repair was in production (`dee51ce4`, 2026-12-24, 05:12 UTC). Anybody with a write key could bring it about, and honest senders did.
+
+- **What happened.** A stored batch leaves a row behind for 15 minutes, so that a repeated request is recognised. When the oldest of these came due, the
+  shard's alarm ran a `DELETE` and a `SELECT MIN(at)` that each read every row the tenant had there, and set the next alarm for the next
+  row. So the work grew with the square of a tenant's request rate, whatever the size of the requests.
+- **Why it mattered.** Rows read are billed to the operator, and the shards are shared by all tenants. There is a limit on bytes and on series, none on
+  requests: 2,000 of one sample each, 201 a second from one client, were all accepted.
+- **Measured on Cloudflare** (analytics API, the review stage, 2026-12-24). The reviewers' ordinary use, shard `shared/c1/7`, 01:10 to 01:15 UTC: 59 calls, 334 alarms,
+  5,037,458 rows read, 2.6 s of CPU. My 2,000 requests, shard `shared/c1/4`: in the minute in which they fell due 127 alarms and 277,419 rows read, against 13 alarms
+  and 6,000 to 11,000 rows in the minutes around it.
+- **Measured here:** one alarm that forgets one batch read 1,506, 3,006, 6,006 and 12,006 rows with 500, 1,000, 2,000 and 4,000 batches stored.
+- **Modelled from these** (list price, 25 billion rows a month included), for one tenant's steady rate on one shard: 1 request a second, nothing extra; 10 a second, about
+  US$440 a month and 9% of the object's time; 33 a second, US$1,800 and a third of its time; 100 a second, US$5,600 and more time than the object has. A thousand
+  processes that export directly every 15 s are 67 a second. A sustained rate was not tried on the shared stage, so the effect on other tenants is not measured.
+- **The repair.** The alarm walks the rows in the order they came and stops at the first that is not due, for a minute's worth of rows at a time: what it reads is what it
+  forgets. Its review: [shard-forget.md](../shard-forget.md). A limit on requests for each tenant is a question of its own and stays open.
+
 ## Not tested
 
 - **Expiry and deletion on Cloudflare.** Retention counts whole UTC days, so nothing sent on the 24th could expire before
