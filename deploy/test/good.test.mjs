@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
 import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJson } from '../lib/common.mjs'
+import { formatsVar } from '../lib/formats.mjs'
 import { GOOD_KEY } from '../lib/good.mjs'
 import { deploy, passed, planOnly, rollback } from '../release.mjs'
 import { WITHOUT_APP, callsLike, captured, installFakeAccount, oauthGated, serving } from './fake-account.mjs'
@@ -46,21 +47,22 @@ after(() => {
 
 /**
  * One release, configured: `schema` viz-ingest's `{ latest, compat }` of ledger.Ledger; `without` Workers it does not have;
- * `migrations` Durable Object migration tags of viz-ingest.
+ * `migrations` Durable Object migration tags of viz-ingest; `formats` what Workers write and read, as `{ <worker>: { <format>:
+ * { writes, reads } } }`.
  */
-function configure(name, { schema = { latest: 1, compat: 1 }, without = [], migrations = [] } = {}) {
+function configure(name, { schema = { latest: 1, compat: 1 }, without = [], migrations = [], formats = {} } = {}) {
   const dir = join(tmp, name)
   mkdirSync(dir, { recursive: true })
-  const FORMATS = JSON.stringify({ v: 1, complete: true, formats: {} })
   const workers = ALL.filter((w) => !without.includes(w)).map((worker) => {
     const canonical = worker.replace(`viz-${STAGE}-`, 'viz-')
     const ingest = worker === INGEST
     const control = worker === CONTROL
     const schemas = ingest ? [{ component: 'ledger.Ledger', latest: schema.latest, compat: schema.compat, migrations: Array.from({ length: schema.latest }, (_, i) => ({ version: i + 1, readableFrom: i + 1 === schema.latest ? schema.compat : 1, name: `m${i + 1}` })) }] : []
-    const vars = { VIZ_RELEASE: name, VIZ_WORKER: canonical, VIZ_FORMATS: FORMATS, ...(ingest ? { VIZ_SCHEMAS: JSON.stringify({ v: 1, classes: { 'ledger.Ledger': { latest: schema.latest, compat: schema.compat, by: null } } }) } : {}), ...(control ? GATED.config.vars : {}) }
+    const declared = Object.entries(formats[worker] ?? {}).map(([format, f]) => ({ format, ...f }))
+    const vars = { VIZ_RELEASE: name, VIZ_WORKER: canonical, VIZ_FORMATS: formatsVar(declared), ...(ingest ? { VIZ_SCHEMAS: JSON.stringify({ v: 1, classes: { 'ledger.Ledger': { latest: schema.latest, compat: schema.compat, by: null } } }) } : {}), ...(control ? GATED.config.vars : {}) }
     const config = join(dir, `${canonical}.jsonc`)
     writeFileSync(config, JSON.stringify({ name: worker, vars, ...(control ? { ratelimits: GATED.config.ratelimits } : {}), ...(ingest && migrations.length ? { migrations: migrations.map((tag) => ({ tag })) } : {}) }))
-    return { name: worker, canonical, component: canonical, config: relative(REPO_ROOT, config), deploy: true, public: worker === GATEWAY, migrationTags: ingest ? migrations : [], migrationTag: ingest ? (migrations.at(-1) ?? null) : null, schemas, formats: [], floors: [], ...(control ? GATED.manifest : {}), ...(worker === GATEWAY ? WITHOUT_APP.worker : {}) }
+    return { name: worker, canonical, component: canonical, config: relative(REPO_ROOT, config), deploy: true, public: worker === GATEWAY, migrationTags: ingest ? migrations : [], migrationTag: ingest ? (migrations.at(-1) ?? null) : null, schemas, formats: declared, floors: [], ...(control ? GATED.manifest : {}), ...(worker === GATEWAY ? WITHOUT_APP.worker : {}) }
   })
   writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify({ target: `stage-${STAGE}`, stage: STAGE, release: name, durableObjectsCodeUpdate: 'deferred 30s', order: workers.map((w) => w.name), releaseFrom: INGEST, workers, ...WITHOUT_APP.manifest }))
 }
@@ -195,6 +197,45 @@ test('a promotion that fails over a mix puts every Worker back to the last good 
   }
 })
 
+test('a promotion that fails after a Worker\'s new version took over puts that Worker back too: at its triggers, or when wrangler only said it failed', async () => {
+  const failures = [
+    ['viz-gateway', { failOn: `triggers deploy --config ${join(tmp, 'b', 'viz-gateway.jsonc')}` }, [PUB, INGEST, CONTROL, QUERY, GATEWAY]],
+    ['viz-control', { failOn: `triggers deploy --config ${join(tmp, 'b', 'viz-control.jsonc')}` }, [PUB, INGEST, CONTROL]],
+    ['viz-query', { deployErrors: { [QUERY]: [{ code: 10013, applied: true }] } }, [PUB, INGEST, CONTROL, QUERY]],
+  ]
+  for (const [at, knob, back] of failures) {
+    writeState({ calls: [], counter: 100, workers: {} })
+    await good('a')
+    configure('b')
+    writeState({ ...readState(), calls: [], ...knob })
+    const r = await captured(() => deploy({ stage: STAGE }))
+    assert.ok(r.error, 'the deploy fails')
+    assert.match(r.log, new RegExp(`promotion failed at ${N(at.replace('viz-', ''))}: `))
+    assert.match(r.log, new RegExp(`rolling back what was promoted \\(${back.join(', ')}\\) to the previous release`))
+    assert.deepEqual(releases(), all('a'), at)
+  }
+})
+
+test('a migration that Cloudflare applied before wrangler failed counts as applied: nothing goes back across it', async () => {
+  await good('a')
+  const migrated = { migrations: ['v1'] }
+  configure('b', migrated)
+  writeState({ ...readState(), calls: [], newWorkerErrors: { [INGEST]: [10013] } })
+  const r = await captured(() => deploy({ stage: STAGE, ackText: 'viz-ingest@v1' }))
+  assert.ok(r.error)
+  assert.match(r.log, /A Durable Object migration has been applied, so nothing is rolled back/)
+  assert.deepEqual([releases()[PUB], releases()[INGEST], restored()], ['b', 'b', []])
+  // One that failed before Cloudflare did anything is not in the way.
+  writeState({ calls: [], counter: 100, workers: {} })
+  await good('a')
+  configure('b', migrated)
+  writeState({ ...readState(), calls: [], failOn: `deploy --config ${join(tmp, 'b', 'viz-ingest.jsonc')} --tag` })
+  const before = await captured(() => deploy({ stage: STAGE, ackText: 'viz-ingest@v1' }))
+  assert.ok(before.error)
+  assert.match(before.log, new RegExp(`rolling back what was promoted \\(${PUB}\\)`))
+  assert.deepEqual(releases(), all('a'))
+})
+
 test('an upload that fails over a mix changes nothing, and says how to put the last good release back', async () => {
   await good('a')
   await killed('b', [PUB, INGEST])
@@ -234,6 +275,19 @@ test('a release is forward-only over the last good release, also when a killed r
   const r = await run('b', forward)
   assert.equal(r.result.record.forwardOnly, true)
   assert.match(r.log, /NO AUTOMATIC ROLLBACK: .*\n\s+- this release is forward-only/)
+})
+
+test('a release that what serves could follow, and the release that would be put back could not read, is forward-only', async () => {
+  const reads = (writes, r) => ({ formats: { [INGEST]: { 'store.test': { writes, reads: r } }, [QUERY]: { 'store.test': { writes: null, reads: r } } } })
+  await good('a', reads(1, [1]))
+  // b teaches both Workers to read version 2, and is killed when both serve; c writes it.
+  await killed('b', [PUB, INGEST, CONTROL, QUERY], reads(1, [1, 2]))
+  const c = await run('c', reads(2, [1, 2]))
+  assert.equal(c.result.previous.release, 'a')
+  assert.deepEqual([c.result.record.forwardOnly, c.result.record.forwardOnlyBecause.map((f) => [f.worker, f.kind])], [true, [[INGEST, 'format']]])
+  assert.match(c.log, /NO AUTOMATIC ROLLBACK: .*\n\s+- this release is forward-only/)
+  // Over a itself, whole, and over a release that reads version 2, the same is said and not said.
+  assert.equal((await good('d', reads(2, [1, 2]))).record.forwardOnly, false)
 })
 
 test('a version that a secret made keeps its release and its run: the set that passed still counts as the last good one', async () => {
@@ -279,6 +333,16 @@ test('a Worker the release brings is left where it is by a rollback: the release
   assert.equal(back.result.exit, 0, back.log)
   assert.deepEqual(releases(), { ...all('a'), [QUERY]: 'b' })
   assert.match(back.log, new RegExp(`left as they serve \\(not part of a\\): ${QUERY}`))
+  // The same when the promotion itself stops after it: what is put back, and what is said of it, is the rest.
+  writeState({ calls: [], counter: 100, workers: {} })
+  await good('a', { without: [QUERY] })
+  configure('b')
+  writeState({ ...readState(), calls: [], failOn: `triggers deploy --config ${join(tmp, 'b', 'viz-gateway.jsonc')}` })
+  const stopped = await captured(() => deploy({ stage: STAGE }))
+  assert.ok(stopped.error)
+  assert.match(stopped.log, new RegExp(`${QUERY}: did not exist before this release; left as it is\\n\\s+rolling back what was promoted \\(${[PUB, INGEST, CONTROL].join(', ')}\\)`))
+  assert.match(readJson(join(stageDir, 'failed.json')).summary, new RegExp(`; ${[PUB, INGEST, CONTROL].join(', ')} put back to release a$`))
+  assert.deepEqual(releases(), { ...all('a'), [QUERY]: 'b' })
 })
 
 test('a record that cannot be read or is not this deployment\'s never stops a deploy, and is not used', async () => {

@@ -725,11 +725,8 @@ export async function deployNew(step, args, { run = wrangler } = {}) {
   return last.result
 }
 
-/** Promote one version at 100%, then apply the Worker's triggers (routes, custom domain, crons, queue consumers). */
-async function promoteVersion(manifest, step, versionId, message) {
-  await deployFresh(manifest, step, versionId, message)
-  await wrangler(['triggers', 'deploy', '--config', join(REPO_ROOT, step.config)], { label: step.name })
-}
+/** Applies a Worker's triggers: routes, custom domain, crons, queue consumers. They belong to the Worker, not to a version. */
+const applyTriggers = (step) => wrangler(['triggers', 'deploy', '--config', join(REPO_ROOT, step.config)], { label: step.name })
 
 async function restore(manifest, workers, reason) {
   // Callers first: an older callee never serves a newer caller.
@@ -852,11 +849,16 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   // Phase 2: promote, callees first.
   log('\nphase 2: promote')
   const promoted = []
+  let at = null
   let migrationApplied = false
   try {
     for (const step of plan.steps) {
+      at = step.name
       if (step.via === 'versions') {
-        await promoteVersion(manifest, step, uploaded[step.name], message)
+        await deployFresh(manifest, step, uploaded[step.name], message)
+        // It serves from here on, also when its triggers cannot be applied: it is one of those that go back then.
+        promoted.push(step.name)
+        await applyTriggers(step)
         log(`  ${step.name}: ${uploaded[step.name]} at 100%`)
       } else {
         const r = await deployNew(step, ['deploy', '--config', join(REPO_ROOT, step.config), '--tag', tag, '--message', message, ...doMode(manifest), ...runVar])
@@ -874,11 +876,16 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
             log(`  ${step.name}: ${s.versionId} (with its generated secrets) at 100%`)
           }
         }
+        promoted.push(step.name)
       }
-      promoted.push(step.name)
     }
   } catch (e) {
-    const at = plan.steps[promoted.length]?.name
+    // A step can fail after Cloudflare did what it asked: the version serves, or the migration is in force. Cloudflare says so;
+    // where it cannot be asked, a migration counts as applied.
+    const step = plan.steps.find((s) => s.name === at)
+    const there = await liveState([at], stage).then((l) => l[at], () => null)
+    if (!promoted.includes(at) && there?.versions.some((v) => v.version_id === uploaded[at])) promoted.push(at)
+    if (step.migration && there?.migrationTag !== step.migration.from) migrationApplied = true
     // A refusal here (SecretRefused, on a Worker that went out with wrangler deploy) is a failure in phase 2: exit 1 (review of D69, m-5).
     log(`\nrelease: ${e instanceof SecretRefused ? 'REFUSED in phase 2, after promotion began (exit 1)' : 'promotion failed'} at ${at}: ${e.message}`)
     // Cloudflare had not caught up with this run's own work: nothing is wrong with the release, and a new commit would not help.
