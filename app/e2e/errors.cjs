@@ -42,7 +42,7 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
     const page = await ctx.newPage()
     const pageErrors = []
-    page.on('pageerror', (e) => pageErrors.push(e.message))
+    lib.onPageError(page, (e) => pageErrors.push(e.message))
     const requests = []
     page.on('request', (r) => requests.push(r))
 

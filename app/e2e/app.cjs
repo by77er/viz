@@ -125,7 +125,7 @@ async function main() {
   const newPage = async (options = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', ...options })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => pageErrors.push(e.message))
+    lib.onPageError(page, (e) => pageErrors.push(e.message))
     return { ctx, page }
   }
   try {
@@ -495,6 +495,7 @@ async function main() {
       const { ctx, page } = await newPage()
       await page.goto(url(Q_RATE))
       await ready(page)
+      await page.waitForSelector('.cm-content') // the editor is loaded after the page: until it is there it is no stop
       const focusRgb = tokenRgb('focus', 'light')
       const stops = []
       await page.keyboard.press('Tab')

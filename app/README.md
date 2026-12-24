@@ -2833,7 +2833,7 @@ Entered in `design/DECISIONS.md` as part of D80.
   editor's linter knows full PromQL, so it will accept queries the mock rejects.
 - Its HTTP surface is the real API's, checked request by request by `e2e/contract.cjs`
   ("Mock and real API"): methods and statuses per endpoint, error types and wording (no
-  position in parse errors), `WWW-Authenticate`, the 34 `X-Viz-*` cost headers (most are 0:
+  position in parse errors), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
   the mock reads no files), CORS, gzip with `Vary: Origin, Accept-Encoding`, sorted label sets, label endpoints bounded by `start`
   and `end`, the query-size and nesting limits, times and steps in whole milliseconds, and,
   with `--require-token` / `--readless-token`, the 401 and 403 answers. Values agree with

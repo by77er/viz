@@ -82,7 +82,7 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', ...options })
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    lib.onPageError(page, (e) => errors.push(String(e)))
     return { ctx, page, errors }
   }
   const phone = { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true }
@@ -280,9 +280,10 @@ async function main() {
         window.__jump = null
         // Until the jump's frame has been read, the page's idle callbacks are held: an idle period between the jump and its frame
         // would otherwise draw the chart (drawSoon's idle path) and hide whether the frame's scroll steps do (round-4 mutant d1).
-        const ric = window.requestIdleCallback.bind(window)
+        // WebKit has no idle callbacks: the page uses a timer there, which is not held.
+        const ric = window.requestIdleCallback?.bind(window)
         const held = []
-        window.requestIdleCallback = (cb, o) => {
+        if (ric) window.requestIdleCallback = (cb, o) => {
           if (window.__jump == null) { held.push(cb); return 0 }
           return ric(cb, o)
         }

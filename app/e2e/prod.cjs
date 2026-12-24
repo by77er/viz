@@ -66,7 +66,7 @@ async function drive(browser, origin) {
   const page = await ctx.newPage()
   const errors = []
   const requests = []
-  page.on('pageerror', (e) => errors.push(e.message))
+  lib.onPageError(page, (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/401|Failed to load resource|Content Security Policy/.test(m.text())) errors.push(m.text().slice(0, 200)) }) // policy violations are counted by their own event
   page.on('request', (r) => requests.push(r.url()))
   await page.goto(`${origin}/explore?q=${encodeURIComponent(Q_RATE)}&from=${T0}&to=${T1}`)

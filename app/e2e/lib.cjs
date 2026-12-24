@@ -174,6 +174,16 @@ async function startServers(root = ROOT) {
 }
 
 /**
+ * Calls `fn` with every uncaught error of a page. WebKit counts as one a request that a navigation or a closing page cut off,
+ * whatever the page does about it, and words it as a cross-origin refusal; to these suites' own servers nothing is cross-origin,
+ * so there it is left out.
+ */
+const onPageError = (page, fn) => page.on('pageerror', (e) => {
+  if (ENGINE === 'webkit' && /^(https?:\/)?\/127\.0\.0\.1:\d+\/\S* due to access control checks\.$/.test(e.message)) return
+  fn(e)
+})
+
+/**
  * Artificial latency of the mock's query endpoints, in ms (0 = off). Like the real API, the
  * mock answers 503 `timeout` at 30 s; `stall` makes the delay a stalled connection instead,
  * to which no API time limit applies (the app's own 60 s stop is then what ends the wait).
@@ -379,5 +389,5 @@ async function axe(page, label, check) {
 module.exports = {
   launch, readsClipboard, ENGINE, chromium, clock, dated: clock.dated, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
   makeChecker, startServers, setMockDelay, setMockFailure, overflow, axe, ping, waitFor,
-  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings,
+  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
 }

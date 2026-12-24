@@ -41,7 +41,7 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(page, (e) => errors.push(e.message))
     const sent = []
     page.on('request', (r) => sent.push(r.url()))
 
@@ -107,7 +107,7 @@ async function main() {
     check('real API: the key that reads metrics only is told, in control\'s words, that it cannot read dashboards', refusedText.includes('This needs one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply.') && refusedText.includes('has read.'), refusedText)
     const dashCtx = await lib.contextWithKey(browser, keys.dash)
     const onReal = await dashCtx.newPage()
-    onReal.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(onReal, (e) => errors.push(e.message))
     const mockCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const onMock = await mockCtx.newPage()
     const list = (p) => p.evaluate(() => [...document.querySelectorAll('[data-testid=dashboard-row]')].map((tr) => [...tr.querySelectorAll('td')].slice(0, 4).map((td) => td.textContent.replace(/\s+/g, ' ').trim()).join(' | ')))
@@ -157,7 +157,7 @@ async function main() {
     // ---- D83 (S16-1): the key bootstrap hands over signs in, and manages the tenant's keys in Settings
     const ownerCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const owner = await ownerCtx.newPage()
-    owner.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(owner, (e) => errors.push(e.message))
     const ownerSent = []
     owner.on('request', (r) => ownerSent.push(r.url()))
     await owner.goto(`${real}/explore`)

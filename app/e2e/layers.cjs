@@ -206,7 +206,7 @@ async function inContexts(browser, fn) {
     const ctx = await browser.newContext({ ...LAYOUT[layout], colorScheme: theme, deviceScaleFactor: 1 })
     await ctx.addInitScript((t) => { try { localStorage.setItem('viz.theme', t) } catch {} }, theme)
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => check(`${tag}: no page error`, false, e.message))
+    lib.onPageError(page, (e) => check(`${tag}: no page error`, false, e.message))
     try { await fn(page, { layout, theme, width, tag }) } catch (e) { check(`${tag}: ran to the end`, false, e.message.split('\n')[0]) }
     await ctx.close()
   }

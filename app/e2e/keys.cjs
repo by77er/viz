@@ -82,7 +82,7 @@ async function main() {
     await lib.readsClipboard(ctx, APP)
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    lib.onPageError(page, (e) => errors.push(String(e)))
     const w = watch(page)
     await page.goto(`${APP}/settings`)
     return { ctx, page, errors, w }

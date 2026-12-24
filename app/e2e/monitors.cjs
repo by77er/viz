@@ -89,7 +89,7 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', ...options })
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    lib.onPageError(page, (e) => errors.push(String(e)))
     return { ctx, page, errors }
   }
   const phone = { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true }
