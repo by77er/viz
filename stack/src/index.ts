@@ -23,8 +23,10 @@
  * bindings of all of it (`bindings.ts`) where edge's own looks for edge's: it puts the components
  * behind one set of bindings.
  */
+import type { CompactPolicy } from '../../compact/src/compact'
 import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { fault, say } from '../../contracts/say'
+import { type Fields, options, optionsVar, wholeNumber } from '../../contracts/settings'
 import edge from '../../edge/src/index'
 import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
 import type { FlushMessage } from '../../shard/src/shard'
@@ -47,58 +49,57 @@ export interface StackEnv extends MaintEnv {
   MAINT_QUEUE: Queue<MaintMessage>
   DEFAULT_POOL?: string
   INGEST_LIMITS?: string
-  /** JSON overriding `MaintOptions` (graces, compaction policy). Tests and small deployments. */
+  /** JSON overriding maintenance's graces, limits and compaction policy (`MAINTENANCE_FIELDS`). Stages and small deployments. */
   MAINTENANCE?: string
-  /**
-   * JSON overriding the flush consumer's run options (`logWaitMs`, `logStallMs`,
-   * `maxConcurrentRuns`, `pipeline`: numbers; `recheckAdmitted`: a boolean; anything else ignored). Stage experiments
-   * (S19); production leaves it unset.
-   */
+  /** JSON overriding the flush consumer's run options (`FLUSH_FIELDS`). Stage experiments (S19); production leaves it unset. */
   FLUSH?: string
 }
 
 export const FLUSH_QUEUE_NAME = 'viz-flush'
 export const MAINT_QUEUE_NAME = 'viz-maint'
 
-function maintOptions(env: StackEnv): MaintOptions {
-  if (!env.MAINTENANCE) return {}
-  try {
-    return JSON.parse(env.MAINTENANCE) as MaintOptions
-  } catch {
-    return {}
-  }
+type Tuning = Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'>
+type Upkeep = Pick<MaintOptions, 'compaction' | 'maxCompactSteps' | 'maxCompactStepMs' | 'cpuBudgetMs' | 'deleteGraceMs' | 'orphanGraceMs' | 'orphanEveryMs' | 'stalledAfterMs' | 'publicationRecheckMs' | 'publisherTimeoutMs'>
+
+const between = (min: number, max?: number) => (name: string, v: unknown) => wholeNumber(name, v, min, max)
+/** What `FLUSH` may set. Its ranges hold the memory bound: about 4 MiB a segment held, and runs times pipeline of them (review of D90, m-4). */
+const FLUSH_FIELDS: Fields<Tuning> = {
+  logWaitMs: between(0, 10_000),
+  logStallMs: between(0, 10_000),
+  maxConcurrentRuns: between(1, 6),
+  pipeline: between(1, 4),
+  recheckAdmitted: (name, v) => {
+    if (typeof v !== 'boolean') throw new Error(`${name} must be true or false`)
+    return v
+  },
+}
+const POLICY_FIELDS: Fields<CompactPolicy> = {
+  minL0Files: between(1),
+  maxL0AgeMs: between(0),
+  closeAfterMs: between(0),
+  maxInputBytes: between(1),
+  maxInputPairs: between(1),
+  smallL2Bytes: between(0),
+  maxStepMs: between(1),
+  maxStepCpuMs: between(1),
+}
+/** What `MAINTENANCE` may set. */
+const MAINTENANCE_FIELDS: Fields<Upkeep> = {
+  compaction: (name, v) => options(name, v, POLICY_FIELDS),
+  maxCompactSteps: between(1),
+  maxCompactStepMs: between(0),
+  cpuBudgetMs: between(0),
+  deleteGraceMs: between(0),
+  orphanGraceMs: between(0),
+  orphanEveryMs: between(0),
+  stalledAfterMs: between(0),
+  publicationRecheckMs: between(0),
+  publisherTimeoutMs: between(1),
 }
 
-/** The numeric run options `FLUSH` sets; a value that is not a non-negative finite number is left at its default. */
-/** What `FLUSH` may set, and its inclusive range. */
-export const FLUSH_BOUNDS = [
-  ['logWaitMs', 0, 10_000],
-  ['logStallMs', 0, 10_000],
-  ['maxConcurrentRuns', 1, 6],
-  ['pipeline', 1, 4],
-] as const
-
-export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> {
-  if (!env.FLUSH) return {}
-  let v: unknown
-  try {
-    v = JSON.parse(env.FLUSH)
-  } catch {
-    return {}
-  }
-  const out: Pick<ConsumerOptions, 'logWaitMs' | 'logStallMs' | 'maxConcurrentRuns' | 'pipeline' | 'recheckAdmitted'> = {}
-  if (!v || typeof v !== 'object') return out
-  const re = (v as Record<string, unknown>).recheckAdmitted
-  if (typeof re === 'boolean') out.recheckAdmitted = re
-  // Each value within a range a measurement could want; anything else keeps the default (review of
-  // D90, m-4): more runs or a deeper pipeline lift the memory bound (about 4 MiB a segment held),
-  // and a wait near the invocation's length holds a run for all of it.
-  for (const [k, lo, hi] of FLUSH_BOUNDS) {
-    const x = (v as Record<string, unknown>)[k]
-    if (typeof x === 'number' && Number.isInteger(x) && x >= lo && x <= hi) out[k] = x
-  }
-  return out
-}
+/** Both throw on anything they do not take, so every batch then fails, by name, instead of running on defaults that were not asked for. */
+export const flushOptions = (env: Pick<StackEnv, 'FLUSH'>): Tuning => optionsVar('FLUSH', env.FLUSH, FLUSH_FIELDS)
+export const maintOptions = (env: Pick<StackEnv, 'MAINTENANCE'>): Upkeep => optionsVar('MAINTENANCE', env.MAINTENANCE, MAINTENANCE_FIELDS)
 
 /** One line per flush group: what the run did, and why it is retried (S19). */
 export function sayFlush(o: GroupOutcome, batchMs: number): void {

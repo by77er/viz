@@ -52,6 +52,7 @@ import {
 } from '../../contracts/ledger'
 import { type Fields, PlainError, TROUBLE_TABLE, fault, iso, say, sayTurn } from '../../contracts/say'
 import { type SchemaSpec, type SchemaTooNew, SchemaTooNewError, columnsOf, openSchema, refusalOf } from '../../contracts/schema'
+import { numberVar } from '../../contracts/settings'
 
 /**
  * The tenant ledger: one Durable Object per tenant; the tenant is the object's name.
@@ -100,6 +101,7 @@ import { type SchemaSpec, type SchemaTooNew, SchemaTooNewError, columnsOf, openS
 export interface LedgerEnv {
   BUCKET: R2Bucket
   CELL?: string
+  // The three below are whole numbers above 0, in digits; with anything else the ledger does not start.
   /** How long after the first unlogged commit the drain runs (ms). Default `DRAIN_DELAY_MS`. */
   LEDGER_DRAIN_DELAY_MS?: string
   /** Write a checkpoint after this many segments. Default `CHECKPOINT_EVERY`. */
@@ -553,9 +555,9 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     this.tenant = tenant
     this.cell = env.CELL || 'cell-0'
     this.bucket = env.BUCKET
-    this.drainDelayMs = Number(env.LEDGER_DRAIN_DELAY_MS ?? DRAIN_DELAY_MS)
-    this.checkpointEvery = Math.max(1, Number(env.LEDGER_CHECKPOINT_EVERY ?? CHECKPOINT_EVERY))
-    this.stateMaxBytes = Math.max(1, Number(env.LEDGER_STATE_MAX_BYTES ?? STATE_MAX_BYTES))
+    this.drainDelayMs = numberVar('LEDGER_DRAIN_DELAY_MS', env.LEDGER_DRAIN_DELAY_MS, DRAIN_DELAY_MS)
+    this.checkpointEvery = numberVar('LEDGER_CHECKPOINT_EVERY', env.LEDGER_CHECKPOINT_EVERY, CHECKPOINT_EVERY)
+    this.stateMaxBytes = numberVar('LEDGER_STATE_MAX_BYTES', env.LEDGER_STATE_MAX_BYTES, STATE_MAX_BYTES)
     // Local storage only inside: no R2, no network (AGENTS.md).
     void ctx.blockConcurrencyWhile(() => this.open())
   }

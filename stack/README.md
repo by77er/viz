@@ -438,8 +438,9 @@ from the same parse).
 
 **S19 (2026-12-05).** `FLUSH` (a JSON var, like `MAINTENANCE`) sets the flush consumer's run options on
 a stage: `logWaitMs` and `logStallMs` (integers 0–10,000), `maxConcurrentRuns` (1–6), `pipeline` (1–4)
-and `recheckAdmitted` (a boolean; D90); anything else, or out of range, keeps the default (review of
-D90, m-4: more runs or a deeper pipeline would lift the memory bound). Production leaves it unset, and
+and `recheckAdmitted` (a boolean; D90). A field either of the two does not take, or a value out of its
+range (review of D90, m-4: more runs or a deeper pipeline would lift the memory bound), is refused
+(D113): every batch then fails with an error that names it. Production leaves `FLUSH` unset, and
 `deploy/configure.mjs` refuses it in a production config (`STAGE_ONLY_VARS`). Each flush group's outcome
 is one line in the log (`flush`: "What it logs"), which is how S19 found the duplicate flush runs on
 Cloudflare (`spikes/s19-signals-on/README.md`). An exception's message is not in it, because it can

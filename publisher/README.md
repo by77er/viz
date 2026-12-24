@@ -35,8 +35,8 @@ and physical deletes wait. Nothing else.
 Bindings: Durable Object `PUBLISHER`, R2 bucket `BUCKET`, variable `ICEBERG_LOCATION_PREFIX`
 (default `s3://viz-lake`). Deployed as **viz-publisher**, before viz-ingest, which binds its
 `Publisher` class (`deploy/workers.json`). The Worker answers only `GET /healthz` (its release and
-the bindings it found and lacks, `contracts/health.ts`: 200 with both, 503 without one, 404 for
-anything else; it calls no object), which the gateway asks over a service binding for its own
+the bindings it found and lacks, `contracts/health.ts`: 200 with both, 503 without one or with a prefix it
+refuses, 404 for anything else; it calls no object), which the gateway asks over a service binding for its own
 `/healthz`; nothing else reaches the publisher over HTTP.
 
 ## What is implemented
@@ -486,7 +486,10 @@ Default `deflate`. No `eval`, no `new Function`, no Node API, no network.
 
 **URIs.** Iceberg metadata holds absolute URIs. The publisher writes
 `{locationPrefix}/{R2 key}`; `locationPrefix` comes from `ICEBERG_LOCATION_PREFIX` or
-`configure()` and cannot change once a table has a commit.
+`configure()` and cannot change once a table has a commit. A value that is no URI, or ends with a slash,
+is refused: by the constructor (every call then fails with an error that names the variable) and by
+`configure()`, which also refuses a setting it does not know and a number outside what the setting
+takes, and then changes nothing.
 
 ## Versioned storage and formats (`contracts/COMPATIBILITY.md`)
 

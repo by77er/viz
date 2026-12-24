@@ -7825,6 +7825,11 @@ entry records what keeps them going when a part of them fails.
    `lost`: the old incarnation, the last sequence number admitted of it, and the newest time in its files;
    and one line says the same. It bounds what is gone (rows sent after that time that had not reached
    files) and does not count it: nobody else knew those rows.
+11. **A setting that cannot be read stops what it is for.** The ledger's limits, the ingest Worker's `FLUSH` and
+   `MAINTENANCE` and the publisher's settings are read strictly (`contracts/settings.ts`): unset keeps the
+   default; anything else that is not what the setting takes throws and names it. A ledger with such a
+   limit does not start, a batch with such a `FLUSH` or `MAINTENANCE` fails and is delivered again, a
+   publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy.
 
 **Alternatives.**
 
@@ -7893,6 +7898,11 @@ entry records what keeps them going when a part of them fails.
   is not part of the flush unit that the ledger is told of; the newest time in the files is, though it is
   the senders' clocks'.
 
+- *Keep the default when a setting cannot be read, and log it.* The deployment then runs on a value that its
+  operator believes to have changed; a limit that was set because it was needed is not there.
+- *Check them only when viz is deployed.* `deploy/configure.mjs` could, but a stage, a test or another way to
+  deploy would not have it, and the code would still compare with a value that is no number.
+
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting
 failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
@@ -7905,6 +7915,8 @@ leaves, and a note written beforehand the only one that names the merge.
 
 Something nobody waits for is noticed only if it says so itself. A line for each failure while it lasts
 would be paid for and not read; one when it starts and one when it ends can be alerted on as they are.
+
+A limit read as "not a number" is no limit: every comparison with it is false, and nothing says so.
 
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
 million, hours apart once a merge keeps failing); or the ledger

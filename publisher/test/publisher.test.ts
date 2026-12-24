@@ -5,7 +5,7 @@ import type { FileEntry, Table } from '../../contracts/ledger'
 import { writeAvro } from '../src/avro'
 import { ledgerSegmentKey } from '../../contracts/ledger'
 import { CURSORS_KEY, MANIFEST_ENTRY_SCHEMA, manifestHeader, type ManifestEntryRecord } from '../src/iceberg'
-import type { CommitStep } from '../src/publisher'
+import { type CommitStep, Publisher } from '../src/publisher'
 import {
   DAY_MS,
   INC,
@@ -975,5 +975,31 @@ describe('driving', () => {
     expect((await p.tryConfigure({ locationPrefix: 's3://moved' })).error).toMatch(/cannot change/)
     expect((await p.tryConfigure({ minSnapshots: 1 })).error).toMatch(/at least 2/)
     expect(INC).toBe(7001)
+  })
+
+  it('refuses a setting it does not know or a value it does not take, and changes nothing then', async () => {
+    const p = publisher(fresh().cell)
+    const before = await p.configure({})
+    for (const [patch, why] of [
+      [{ retryMs: 5, retrys: 5 }, /has no field "retrys"/],
+      [{ retryMs: 5, minSnapshots: 1 }, /minSnapshots must be a whole number of at least 2, not 1/],
+      [{ snapshotWindowMs: Number.NaN }, /snapshotWindowMs must be a whole number of at least 0, not NaN/],
+      [{ snapshotWindowMs: '24h' }, /snapshotWindowMs must be .* not "24h"/],
+      [{ maxTenantsPerPublish: 0 }, /maxTenantsPerPublish must be a whole number of at least 1, not 0/],
+      [{ orphanGraceMs: -1 }, /orphanGraceMs must be a whole number of at least 0, not -1/],
+      [{ codec: 'zstd' }, /codec must be deflate or null/],
+      [{ locationPrefix: 's3://viz-lake/' }, /locationPrefix must be a URI without a slash at its end/],
+      [{ locationPrefix: 'viz-lake' }, /locationPrefix must be a URI/],
+    ] as const) expect((await p.tryConfigure(patch as never)).error, JSON.stringify(patch)).toMatch(why)
+    expect(await p.configure({})).toEqual(before)
+  })
+
+  it('does not start with an ICEBERG_LOCATION_PREFIX that readers could not follow', async () => {
+    const p = publisher(fresh().cell)
+    await runInDurableObject(p, (_i: Publisher, state) => {
+      const start = (prefix?: string) => new Publisher(state, { ...env, ICEBERG_LOCATION_PREFIX: prefix } as never)
+      for (const bad of ['', 'viz-lake', 's3://viz-lake/', 's3://', 's3://viz lake']) expect(() => start(bad), bad).toThrow(/ICEBERG_LOCATION_PREFIX must be a URI/)
+      for (const good of [undefined, 's3://viz-lake', 's3://viz-trial-lake/part', 'file:///data/export']) expect(() => start(good), good).not.toThrow()
+    })
   })
 })

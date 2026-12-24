@@ -1,24 +1,49 @@
 /**
- * S19: the flush consumer's run options can be set on a stage through `FLUSH` (as `MAINTENANCE`
- * sets maintenance's), and each flush group's outcome is one log line, so a tail shows how often
- * a run ends `awaiting_log`.
+ * S19: the flush consumer's run options can be set on a stage through `FLUSH`, and maintenance's
+ * through `MAINTENANCE`; and each flush group's outcome is one log line, so a tail shows how often a
+ * run ends `awaiting_log`.
  */
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { listen } from '../../contracts/test/listen'
-import { flushOptions, sayFlush } from '../src/index'
+import { flushOptions, maintOptions, sayFlush } from '../src/index'
 
 describe('FLUSH and the flush log line (S19)', () => {
-  it('takes the four numeric options within their bounds and ignores anything else', () => {
+  const flush = (v: unknown) => flushOptions({ FLUSH: typeof v === 'string' ? v : JSON.stringify(v) })
+  it('takes its options within their bounds and refuses anything else, naming it', () => {
     expect(flushOptions({})).toEqual({})
-    expect(flushOptions({ FLUSH: 'not json' })).toEqual({})
-    expect(flushOptions({ FLUSH: '[1]' })).toEqual({})
-    expect(flushOptions({ FLUSH: JSON.stringify({ logWaitMs: 5000, logStallMs: 0, maxConcurrentRuns: 2, pipeline: 1, other: 7 }) })).toEqual({ logWaitMs: 5000, logStallMs: 0, maxConcurrentRuns: 2, pipeline: 1 })
-    expect(flushOptions({ FLUSH: JSON.stringify({ logWaitMs: -1, logStallMs: '9', maxConcurrentRuns: null, recheckAdmitted: 'no' }) })).toEqual({})
-    expect(flushOptions({ FLUSH: JSON.stringify({ recheckAdmitted: false }) })).toEqual({ recheckAdmitted: false })
-    // Bounded above and below (review of D90, m-4): out of range keeps the default.
-    expect(flushOptions({ FLUSH: JSON.stringify({ logWaitMs: 10_000, logStallMs: 10_000, maxConcurrentRuns: 6, pipeline: 4 }) })).toEqual({ logWaitMs: 10_000, logStallMs: 10_000, maxConcurrentRuns: 6, pipeline: 4 })
-    expect(flushOptions({ FLUSH: JSON.stringify({ logWaitMs: 10_001, logStallMs: 1e9, maxConcurrentRuns: 1e9, pipeline: 5 }) })).toEqual({})
-    expect(flushOptions({ FLUSH: JSON.stringify({ maxConcurrentRuns: 0, pipeline: 0, logWaitMs: 1.5 }) })).toEqual({})
+    expect(flush('')).toEqual({})
+    expect(flush('{}')).toEqual({})
+    expect(flush({ logWaitMs: 5000, logStallMs: 0, maxConcurrentRuns: 2, pipeline: 1, recheckAdmitted: false })).toEqual({ logWaitMs: 5000, logStallMs: 0, maxConcurrentRuns: 2, pipeline: 1, recheckAdmitted: false })
+    // Bounded above and below: more runs or a deeper pipeline would lift the memory bound (review of D90, m-4).
+    expect(flush({ logWaitMs: 10_000, logStallMs: 10_000, maxConcurrentRuns: 6, pipeline: 4 })).toEqual({ logWaitMs: 10_000, logStallMs: 10_000, maxConcurrentRuns: 6, pipeline: 4 })
+    for (const [value, why] of [
+      ['not json', 'FLUSH is not JSON'],
+      ['[1]', 'FLUSH must be an object'],
+      [{ other: 7 }, 'FLUSH has no field "other"; it takes logWaitMs, logStallMs, maxConcurrentRuns, pipeline, recheckAdmitted'],
+      [{ logWaitMs: 10_001 }, 'FLUSH.logWaitMs must be a whole number from 0 to 10000, not 10001'],
+      [{ logWaitMs: -1 }, 'FLUSH.logWaitMs must be a whole number from 0 to 10000, not -1'],
+      [{ logStallMs: '9' }, 'FLUSH.logStallMs must be a whole number from 0 to 10000, not "9"'],
+      [{ maxConcurrentRuns: 0 }, 'FLUSH.maxConcurrentRuns must be a whole number from 1 to 6, not 0'],
+      [{ pipeline: 1.5 }, 'FLUSH.pipeline must be a whole number from 1 to 4, not 1.5'],
+      [{ pipeline: null }, 'FLUSH.pipeline must be a whole number from 1 to 4, not null'],
+      [{ recheckAdmitted: 'no' }, 'FLUSH.recheckAdmitted must be true or false'],
+    ] as const) expect(() => flush(value), JSON.stringify(value)).toThrow(why)
+  })
+
+  it('MAINTENANCE likewise, the compaction policy inside it included', () => {
+    const maint = (v: unknown) => maintOptions({ MAINTENANCE: typeof v === 'string' ? v : JSON.stringify(v) })
+    expect(maintOptions({})).toEqual({})
+    // What the stages S18 to S20 set (spikes/).
+    for (const v of [{ compaction: { closeAfterMs: 108_000_000 } }, { deleteGraceMs: 120_000, orphanGraceMs: 300_000, orphanEveryMs: 60_000, publicationRecheckMs: 300_000 }]) expect(maint(v)).toEqual(v)
+    for (const [value, why] of [
+      ['{', 'MAINTENANCE is not JSON'],
+      ['null', 'MAINTENANCE must be an object'],
+      [{ now: 5 }, 'MAINTENANCE has no field "now"'],
+      [{ cpuBudgetMs: '15000' }, 'MAINTENANCE.cpuBudgetMs must be a whole number of at least 0, not "15000"'],
+      [{ compaction: 8 }, 'MAINTENANCE.compaction must be an object'],
+      [{ compaction: { maxInputPair: 8 } }, 'MAINTENANCE.compaction has no field "maxInputPair"'],
+      [{ compaction: { maxInputPairs: 0 } }, 'MAINTENANCE.compaction.maxInputPairs must be a whole number of at least 1, not 0'],
+    ] as const) expect(() => maint(value), JSON.stringify(value)).toThrow(why)
   })
 
   it('says why a group is retried, or done', () => {

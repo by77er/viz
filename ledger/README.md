@@ -12,7 +12,7 @@ authority on what is visible. It implements `LedgerRpc`, `LedgerAdminRpc` and
 | `src/index.ts` | Worker entry; exports the class |
 | `scripts/mutants.mjs` | Mutation check (runs only on a copy outside the git checkout) |
 | `test/ledger.test.ts` | 39 tests: units, replay, registration, plan, replace, expire, names, the log's contents |
-| `test/segments.test.ts` | 27 tests of the segment log: crashes, exact rebuild, checkpoints, the first layout, a rollback across this release, starting an incarnation, F10/F11, the size limit, readers |
+| `test/segments.test.ts` | 29 tests of the segment log: crashes, exact rebuild, checkpoints, the first layout, a rollback across this release, starting an incarnation, F10/F11, the size limit, readers |
 | `test/checkpoint.test.ts` | 13 tests of checkpoints in parts (format 2) and the streaming rebuild: the state at the checkpoint's version whatever commits meanwhile, part boundaries, key order, a crash, lost answer or storage loss at every await of the checkpoint path, superseded checkpoints, tampered checkpoints, streaming, an untracked checkpoint, the release before reading this one's log and back, the format-2 golden |
 | `test/said.test.ts` | 9 tests of what it logs of itself (D113): a log that cannot be written or cannot go on, a start that fails, checkpoints that cannot be written (in one object and in parts), a full state, each when it starts, changes and is over and over evictions; and the incarnation a shard lost, in the change log and in one line, also after a restart from the log |
 | `test/compat.test.ts` | 9 tests of versioned storage and the log formats (`contracts/COMPATIBILITY.md` §8), including that the release before opens this storage |
@@ -24,7 +24,11 @@ authority on what is visible. It implements `LedgerRpc`, `LedgerAdminRpc` and
 | `bench/` | In workerd: the admission counterfactual against the frozen as-built ledger (`bench/asbuilt/`, `dc2a1c3`); checkpoints and rebuilds against the frozen release before checkpoints in parts (`bench/before/`, `44649de`; `checkpoint.bench.test.ts`, results in `bench/results/checkpoint.txt`); `rss.mjs` samples the processes' memory |
 
 Bindings: Durable Object `LEDGER`, R2 bucket `BUCKET`, variable `CELL` (default `cell-0`);
-optional `LEDGER_DRAIN_DELAY_MS` (default 200) and `LEDGER_CHECKPOINT_EVERY` (default 256).
+optional `LEDGER_DRAIN_DELAY_MS` (default 200), `LEDGER_CHECKPOINT_EVERY` (default 256) and
+`LEDGER_STATE_MAX_BYTES` (default 16 MiB). A value of these three that is not a whole number above 0,
+in digits, is refused (`contracts/settings.ts`): the object does not start, and every call to it fails
+with an error that names the variable. Production's value goes through the same check in `stack/`'s
+tests, whose configuration must equal it (`deploy/test/configure.test.mjs`).
 
 ## What is implemented
 

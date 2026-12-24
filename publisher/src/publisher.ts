@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { PlainError, sayTurn } from '../../contracts/say'
 import { openSchema, refusalOf, type SchemaState, SchemaTooNewError } from '../../contracts/schema'
+import { type Fields, options, wholeNumber } from '../../contracts/settings'
 import { TENANT_ID, type FileEntry, type LedgerTable, type SignalTable } from '../../contracts/ledger'
 import { readAvro, writeAvro, type AvroCodec } from './avro'
 import {
@@ -92,7 +93,7 @@ type Job = 'publish' | 'sweep' | `expire:${LedgerTable}`
 
 export interface PublisherEnv {
   BUCKET: R2Bucket
-  /** URI of the bucket root as readers see it, e.g. `s3://viz-lake`. No trailing slash. */
+  /** URI of the bucket root as readers see it, e.g. `s3://viz-lake`. No trailing slash (with one, or no URI, the publisher does not start). */
   ICEBERG_LOCATION_PREFIX?: string
 }
 
@@ -160,6 +161,39 @@ const DEFAULTS: Omit<PublisherConfig, 'locationPrefix'> = {
   maxRebaseFilesPerPublish: 100_000,
   maxTenantsPerPublish: 1_000,
   continueMs: 1_000,
+}
+
+/** The root every URI in the metadata starts with: readers would look for the objects somewhere else if it were wrong. */
+function location(name: string, v: unknown): string {
+  if (typeof v !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\/\S*[^\s/]$/.test(v)) throw new Error(`publisher: ${name} must be a URI without a slash at its end, such as s3://viz-lake`)
+  return v
+}
+/** Throws if the deployment's settings are not ones a publisher can work with. */
+export function checkSettings(env: Pick<PublisherEnv, 'ICEBERG_LOCATION_PREFIX'>): void {
+  if (env.ICEBERG_LOCATION_PREFIX !== undefined) location('ICEBERG_LOCATION_PREFIX', env.ICEBERG_LOCATION_PREFIX)
+}
+const least = (min: number) => (name: string, v: unknown) => wholeNumber(name, v, min)
+/** What `configure` takes. */
+const CONFIG_FIELDS: Fields<PublisherConfig> = {
+  locationPrefix: location,
+  snapshotWindowMs: least(0),
+  minSnapshots: least(2),
+  maxManifests: least(1),
+  manifestTargetEntries: least(1),
+  orphanGraceMs: least(0),
+  deleteGraceMs: least(0),
+  metadataLogMax: least(1),
+  retryMs: least(1),
+  publishIntervalMs: least(0),
+  codec: (name, v) => {
+    if (v !== 'deflate' && v !== 'null') throw new Error(`${name} must be deflate or null`)
+    return v
+  },
+  maxChangesPerTenant: least(1),
+  maxRebasesPerPublish: least(1),
+  maxRebaseFilesPerPublish: least(1),
+  maxTenantsPerPublish: least(1),
+  continueMs: least(0),
 }
 
 export interface R2Ops {
@@ -525,6 +559,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
     if (!name) throw new Error('publisher: the object must be addressed by name (the cell id)')
     this.cell = this.cellOf(name)
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(this.cell)) throw new Error('publisher: cell id must match [A-Za-z0-9_-]{1,64}')
+    checkSettings(env)
     // Versioned storage (contracts/COMPATIBILITY.md §2): migrate, or refuse storage a newer
     // release wrote. Local SQLite only, so holding other events off for it is allowed.
     void ctx.blockConcurrencyWhile(async () => {
@@ -583,7 +618,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
   private config(): PublisherConfig {
     const stored: Record<string, unknown> = {}
     for (const r of this.sql.exec(`SELECT k, v FROM config`).toArray()) stored[r.k as string] = JSON.parse(r.v as string)
-    return { ...DEFAULTS, locationPrefix: this.env.ICEBERG_LOCATION_PREFIX || 's3://viz-lake', ...stored } as PublisherConfig
+    return { ...DEFAULTS, locationPrefix: this.env.ICEBERG_LOCATION_PREFIX ?? 's3://viz-lake', ...stored } as PublisherConfig
   }
 
   private state(table: LedgerTable): TableState {
@@ -635,13 +670,14 @@ export class Publisher extends DurableObject<PublisherEnv> {
   // ───────────────────────────── public surface ─────────────────────────────
 
   /**
-   * Change settings. `locationPrefix` is written into every metadata file as part of
-   * absolute URIs, so it can only be set before the first commit.
+   * Change settings; one it does not have, or a value it does not take, changes nothing and throws.
+   * `locationPrefix` is written into every metadata file as part of absolute URIs, so it can only be
+   * set before the first commit.
    */
   async configure(patch: Partial<PublisherConfig>): Promise<PublisherConfig> {
     this.guard()
+    options('publisher', patch, CONFIG_FIELDS)
     if (patch.locationPrefix !== undefined) {
-      if (patch.locationPrefix.endsWith('/')) throw new Error('publisher: locationPrefix must not end with a slash')
       const current = this.config().locationPrefix
       const committed = TABLE_NAMES.some((t) => this.state(t).version > 0)
       if (committed && patch.locationPrefix !== current) throw new Error('publisher: locationPrefix cannot change once a table has been committed')
@@ -649,12 +685,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
       const ahead = (this.sql.exec(`SELECT COUNT(*) AS n FROM rebase_manifest`).one().n as number) > 0
       if (ahead && patch.locationPrefix !== current) throw new Error('publisher: locationPrefix cannot change while a re-base has manifests written ahead of its commit')
     }
-    if (patch.minSnapshots !== undefined && patch.minSnapshots < 2) throw new Error('publisher: minSnapshots must be at least 2')
-    if (patch.codec !== undefined && patch.codec !== 'deflate' && patch.codec !== 'null') throw new Error('publisher: codec must be deflate or null')
-    for (const [k, v] of Object.entries(patch)) {
-      if (!(k in DEFAULTS) && k !== 'locationPrefix') throw new Error(`publisher: unknown setting ${k}`)
-      this.sql.exec(`INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v`, k, JSON.stringify(v))
-    }
+    for (const [k, v] of Object.entries(patch)) this.sql.exec(`INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v`, k, JSON.stringify(v))
     return this.config()
   }
 
