@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearAuthCache } from '../../edge/src/auth'
 import type { Identity } from '../../control/src/identity'
 import type { OpName } from '../../control/src/routes'
-import worker, { health } from '../src/index'
+import worker from '../src/index'
 import { PROPAGATION_GRACE_MS, REISSUE_MIN_INTERVAL_MS } from '../src/credential'
 import { CONTROL_REFRESH_MS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
@@ -260,15 +260,16 @@ describe('rule evaluation through the query API, with a service key from control
   })
 
   it('/healthz: 200 with the production bindings, 503 naming a missing one, no credential needed', async () => {
-    const res = await worker.fetch(new Request('https://ruler.internal/healthz') as never, env as never)
-    expect([res.status, await res.text()]).toEqual([200, 'ok\n'])
-    const without = health(new Request('https://ruler.internal/healthz'), { ...(env as unknown as Record<string, unknown>), TENANT: undefined, QUERY: undefined } as never)
-    expect([without.status, await without.text()]).toEqual([503, 'missing binding: TENANT, QUERY\n'])
+    const ask = async (over: Record<string, unknown> = {}, method = 'GET') => {
+      const res = await worker.fetch(new Request('https://ruler.internal/healthz', { method }) as never, { ...(env as unknown as Record<string, unknown>), ...over } as never)
+      return [res.status, method === 'GET' ? ((await res.json()) as { missing: string[]; release: string | null }) : null] as const
+    }
+    expect(await ask({ VIZ_RELEASE: 'r1' })).toMatchObject([200, { v: 1, ok: true, release: 'r1', missing: [] }])
+    expect(await ask({ TENANT: undefined, QUERY: undefined })).toMatchObject([503, { ok: false, missing: ['TENANT', 'QUERY'] }])
     // Recording rules need a sink: the entrypoint, or Remote Write in a config from before it.
-    const noSink = health(new Request('https://ruler.internal/healthz'), { ...(env as unknown as Record<string, unknown>), SINK: undefined, INGEST: undefined } as never)
-    expect([noSink.status, await noSink.text()]).toEqual([503, 'missing binding: SINK\n'])
-    expect(health(new Request('https://ruler.internal/healthz'), { ...(env as unknown as Record<string, unknown>), INGEST: undefined } as never).status).toBe(200)
-    expect(health(new Request('https://ruler.internal/healthz', { method: 'POST' }), env as never).status).toBe(405)
+    expect(await ask({ SINK: undefined, INGEST: undefined })).toMatchObject([503, { missing: ['SINK'] }])
+    expect((await ask({ INGEST: undefined }))[0]).toBe(200)
+    expect((await ask({}, 'POST'))[0]).toBe(405)
   })
 })
 

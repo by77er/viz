@@ -113,7 +113,7 @@ const MUTANTS = [
   ['kept: the stamp records a kept file that did not fit the variable (staged, but the next release does not know it)', L, '  const keptIn = stageable.filter((k) => fits.has(k.path))', '  const keptIn = stageable'],
   // ── the record, the rollback, the smoke test, CI ──
   ['record: the release record does not name the app\'s build', 'release.mjs', '    app: appOfManifest(manifest),\n    withoutApp: manifest.withoutApp === true,', '    withoutApp: manifest.withoutApp === true,'],
-  ['record: what serves now is not read for its app (previous.json, the plan)', 'release.mjs', '      app = appOfVersion(v)\n', ''],
+  ['record: what serves now is not read for its app (previous.json, the plan)', 'release.mjs', '  app: appOfVersion(v),\n', '  app: null,\n'],
   ['rollback: going back to a version without the app is not said', 'release.mjs', "    if (a.build === null && a.was !== null) log(", '    if (false) log('],
   ['rollback: going back to another build is not said', 'release.mjs', "    else if (a.build !== a.was) log(", '    else if (false) log('],
   ['smoke: the web app is not checked after a deploy', 'smoke.mjs', "  const { app, why } = checkWebApp ? manifestApp(loadManifest(stage)) : { app: null, why: 'not asked (--no-app)' }", "  const { app, why } = { app: null, why: 'not asked (--no-app)' }"],

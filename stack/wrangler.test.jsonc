@@ -53,9 +53,6 @@
     // publication above 16 MiB have not been measured within a Durable Object's CPU limit on
     // Cloudflare. Lift it only in a release whose rollback floor has D47 and D55, after those
     // measurements. Keep this line equal in wrangler.jsonc and wrangler.test.jsonc.
-    "LEDGER_STATE_MAX_BYTES": "16777216",
-    // Registration before writes, as production runs it (D61, D111; the comment in wrangler.jsonc).
-    // The tests register a tenant's streams as control does (test/world.ts, test/sim.ts).
-    "SHARD_REGISTRATION": "logged"
+    "LEDGER_STATE_MAX_BYTES": "16777216"
   }
 }

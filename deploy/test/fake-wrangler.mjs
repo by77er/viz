@@ -33,6 +33,9 @@
 // that Cloudflare code (100146: "The requested Worker version could not be found"), the deployment
 // changed first when `applied` (a deploy that took effect although wrangler reported a failure).
 // Every version keeps its `--message` (the API's `workers/message`), and its config's `ratelimits` (D70).
+// A first deployment (seen on Cloudflare, S10 and 2026-12-24): `newWorkerErrors: { <worker>: [code, …] }` makes the next `wrangler
+// deploy` commands of that Worker fail, one code each, after they made the Worker and deployed the version, as wrangler does
+// when Cloudflare does not know the Worker yet (10007).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
 const statePath = process.env.VIZ_FAKE_WRANGLER_STATE
@@ -174,6 +177,8 @@ if (a === 'versions' && b === 'upload') {
   w.active = [...new Set([...(w.active ?? []), ...w.deployment.map((d) => d.version_id), v.id])]
   w.deployment = [{ version_id: v.id, percentage: 100 }]
   w.migrationTag = cfg.migrations?.at(-1)?.tag ?? w.migrationTag
+  const code = state.newWorkerErrors?.[cfg.name]?.shift()
+  if (code) fail(`✘ [ERROR] A request to the Cloudflare API (/accounts/x/workers/workers/${cfg.name}) failed.\n  ${code === 10007 ? 'This Worker does not exist on your account.' : 'fake wrangler: another Cloudflare error.'} [code: ${code}]`)
   output({ type: 'deploy', version_id: v.id })
   done(`Current Version ID: ${v.id}`)
 } else fail(`fake wrangler: unknown command ${line}`)

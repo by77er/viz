@@ -34,9 +34,10 @@ and physical deletes wait. Nothing else.
 
 Bindings: Durable Object `PUBLISHER`, R2 bucket `BUCKET`, variable `ICEBERG_LOCATION_PREFIX`
 (default `s3://viz-lake`). Deployed as **viz-publisher**, before viz-ingest, which binds its
-`Publisher` class (`deploy/workers.json`). The Worker answers only `GET /healthz` (200 `ok`
-with both bindings, 503 naming a missing one, 404 for anything else; it calls no object), for
-the deploy's record of a health route; nothing reaches the publisher over HTTP.
+`Publisher` class (`deploy/workers.json`). The Worker answers only `GET /healthz` (its release and
+the bindings it found and lacks, `contracts/health.ts`: 200 with both, 503 without one, 404 for
+anything else; it calls no object), which the gateway asks over a service binding for its own
+`/healthz`; nothing else reaches the publisher over HTTP.
 
 ## What is implemented
 
@@ -785,8 +786,8 @@ Earlier (2026-11-19, segment reader and triggers): **77 passed, 0 failed**; `tsc
 clean.
 
 With the health route (2026-11-19): **78 passed, 0 failed** (9 files, `npx vitest run --maxWorkers=2`); `tsc --noEmit` clean. The one test added
-(`test/smoke.test.ts`, "the Worker") calls `src/index.ts`'s `fetch`: `GET` and `HEAD /healthz` 200
-`ok`, 503 `misconfigured: no BUCKET binding` without the bucket, `POST` 405, `/` and `/publish`
+(`test/smoke.test.ts`, "the Worker") calls `src/index.ts`'s `fetch`: `GET` and `HEAD /healthz` 200,
+503 naming `BUCKET` without the bucket, `POST` 405, `/` and `/publish`
 404. The publisher's interface did not change. Run against `ledger/src/ledger.ts` as committed at `54cc31f` (segments, base first,
 checkpoints). The pool sets `LEDGER_DRAIN_DELAY_MS` to 60 s, so a ledger drains when a test
 says (`drain()`, `mirror`), and `LEDGER_CHECKPOINT_EVERY` to 3, so most logs carry checkpoints
@@ -986,8 +987,8 @@ reader treat a null and an empty `events` or `links` alike.
 `tools/mutants.mjs` copies the component (with `contracts/` and the ledger sources it imports,
 `node_modules` linked) to `$MUTANT_DIR` outside the shared tree, applies one mutant at a time
 to the copy, runs the suites it names with at most 2 workers, and restores the copy's file.
-The shared tree is only read (AGENTS.md). `DRY=1` only checks that every mutant's text occurs
-exactly once in the source.
+The shared tree is only read (AGENTS.md). `--check` only checks that every mutant's text occurs
+exactly once in the source (until 2026-12-24 that was `DRY=1`, which the older entries below name).
 
 **Run on 2026-11-26 after the adversarial review (`design/reviews/publisher-steps.md`): 38 mutants, 38
 killed, 0 survived** (`node tools/mutants.mjs` on a fresh copy under the session's scratch directory).

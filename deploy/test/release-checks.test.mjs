@@ -50,13 +50,12 @@ const migrations = (n) => Array.from({ length: n }, (_, i) => ({ version: i + 1,
 /**
  * Writes the generated configs and the manifest of one release, as configure.mjs would:
  * `publisher` the publisher's schema version; `query`/`ingest` whether they are stamped at the
- * floor of signal-data; `signals` viz-ingest's INGEST_SIGNALS; `shard` its shard's schema version and
- * `registration` its SHARD_REGISTRATION (each left out unless given); `anomaly` what the ruler writes and
+ * floor of signal-data; `signals` viz-ingest's INGEST_SIGNALS; `anomaly` what the ruler writes and
  * reads of store.anomaly-state (null: no Worker declares formats, as before D69); `ingestFormats`
  * viz-ingest's (workers.json declares formats for every Worker: viz-query and the gateway read none
  * here). Every declaring Worker carries a complete VIZ_FORMATS, also an empty one (review of D69, M-1).
  */
-function release(name, { publisher = 5, query = true, ingest = true, signals = null, anomaly = { w: 1, r: [1, 2] }, ingestFormats = { 'queue.flush': { w: 1, r: [1] } }, gateway = false, shard = null, registration = null } = {}) {
+function release(name, { publisher = 5, query = true, ingest = true, signals = null, anomaly = { w: 1, r: [1, 2] }, ingestFormats = { 'queue.flush': { w: 1, r: [1] } }, gateway = false } = {}) {
   const dir = join(tmp, name)
   mkdirSync(dir, { recursive: true })
   const workers = []
@@ -77,11 +76,7 @@ function release(name, { publisher = 5, query = true, ingest = true, signals = n
     formats: pubFormats.formats,
   })
   const ingFormats = formatsOf(ingestFormats)
-  const shardVars = shard ? { VIZ_SCHEMAS: JSON.stringify({ v: 1, classes: { 'shard.Shard': { latest: shard, compat: 1, by: null } } }) } : {}
-  add(INGEST, 'viz-ingest', { ...shardVars, ...(ingest ? { VIZ_FLOORS: stamp } : {}), ...(signals ? { INGEST_SIGNALS: signals } : {}), ...(registration ? { SHARD_REGISTRATION: registration } : {}), ...ingFormats.vars }, {
-    ...(shard ? { schemas: [{ component: 'shard.Shard', latest: shard, compat: 1, migrations: migrations(shard) }] } : {}),
-    floors: ingest ? ['signal-data'] : [], formats: ingFormats.formats,
-  })
+  add(INGEST, 'viz-ingest', { ...(ingest ? { VIZ_FLOORS: stamp } : {}), ...(signals ? { INGEST_SIGNALS: signals } : {}), ...ingFormats.vars }, { floors: ingest ? ['signal-data'] : [], formats: ingFormats.formats })
   const none = formatsOf({})
   add(QUERY, 'viz-query', { ...(query ? { VIZ_FLOORS: stamp } : {}), ...none.vars }, { floors: query ? ['signal-data'] : [], formats: none.formats })
   const rulerFormats = formatsOf(anomaly ? { 'store.anomaly-state': { w: anomaly.w, r: anomaly.r } } : {})
@@ -195,29 +190,6 @@ test('floors: rollbacks at or above every floor stay allowed: to the release bef
   // The data the switch let in is still there: below the floors stays refused.
   const below = await back(r0)
   assert.equal(below.result.exit, 3, below.log)
-})
-
-test('floors: SHARD_REGISTRATION goes on only over an ingest whose edge answers a registering refusal 503 (shard schema 3); once it has been on, a rollback below that is refused, one to the release before the switch is not', async () => {
-  const r0 = await shipped('r0', { shard: 1 })
-  const early = await ship('r1', { shard: 4, registration: 'logged' })
-  assert.equal(early.exit, 3, early.log)
-  assert.match(early.log, new RegExp(`this release sets SHARD_REGISTRATION=logged, and the ${INGEST} serving now is below its floor \\(shard\\.Shard schema 1, floor 3`))
-  assert.equal(servingRelease(INGEST), 'r0', 'nothing promoted')
-  const r2 = await shipped('r2', { shard: 4 })
-  const r3 = await shipped('r3', { shard: 4, registration: 'logged' })
-  assert.deepEqual(r3.floors.filter((f) => f.name === 'registration-before-writes'), [{
-    name: 'registration-before-writes', writer: INGEST, var: 'SHARD_REGISTRATION', value: 'logged', on: true, workers: [{ worker: INGEST, atFloor: true, servingAtFloor: true }],
-  }])
-  const below = await back(r0)
-  assert.equal(below.result.exit, 3, below.log)
-  assert.match(below.log, new RegExp(`${INGEST}: this rollback would restore version .* below its floor \\(shard\\.Shard schema 1, floor 3; .* set SHARD_REGISTRATION=logged`))
-  assert.deepEqual(restores(readState()), [], 'nothing restored')
-  const off = await back(r2)
-  assert.equal(off.result.exit, 0, off.log)
-  assert.equal(serving(readState(), INGEST).vars.SHARD_REGISTRATION, undefined, 'the switch is off again')
-  // An older ingest stays refused after that too: a kept version had the switch on.
-  const again = await back(r0)
-  assert.equal(again.result.exit, 3, again.log)
 })
 
 test('floors: a Worker the record does not name is judged as it serves (put below its floor outside the tool)', async () => {

@@ -76,7 +76,7 @@ function limited(bindings: Bindings) {
   const refresh = (clientId: string, token: string, from?: string) => form('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, refresh_token: token }, from)
   const revoke = (clientId: string, token: string, from?: string) => form('/oauth/revoke', { client_id: clientId, token }, from)
   const introspect = (token: string) => introspectFor(e as never, 'viz-mcp', token, RESOURCE)
-  const health = async () => (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).text()
+  const health = async () => ((await (await worker.fetch!(new Request('https://control.internal/healthz') as never, e as never, {} as ExecutionContext)).json()) as { says: string[] }).says.join('\n')
   return { e, gets, send, form, register, refresh, revoke, introspect, health }
 }
 
@@ -501,10 +501,9 @@ describe('one budget per request, a share per check (review m-1; round 2, m-1 an
 })
 
 describe('/healthz reports each limiter (review M-2, m-2)', () => {
-  it('bound or absent, one line each after "ok", and whether OAuth can issue anything; an absent limiter is not a 503', async () => {
+  it('bound or absent, one line each, and whether OAuth can issue anything; an absent limiter is not a 503', async () => {
     const some = limited({ OAUTH_RL_SOURCE: env.RL_TEST_SOURCE, OAUTH_RL_BEARER: env.RL_TEST_BEARER })
     const text = await some.health()
-    expect(text.split('\n')[0]).toBe('ok')
     expect(text).toMatch(/^OAUTH_CLIENT_KEY: set$/m)
     expect(text).toMatch(/^OAUTH_RL_SOURCE: bound$/m)
     expect(text).toMatch(/^OAUTH_RL_BEARER: bound$/m)
@@ -512,7 +511,7 @@ describe('/healthz reports each limiter (review M-2, m-2)', () => {
     expect(text).not.toMatch(/test-only-oauth/)
     const res = await worker.fetch!(new Request('https://control.internal/healthz') as never, { ...env, OAUTH_CLIENT_KEY: undefined } as never, {} as ExecutionContext)
     expect(res.status).toBe(200)
-    expect(await res.text()).toMatch(/^OAUTH_CLIENT_KEY: absent$/m)
+    expect(((await res.json()) as { says: string[] }).says).toContain('OAUTH_CLIENT_KEY: absent')
   })
 })
 
