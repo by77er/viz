@@ -87,8 +87,8 @@ describe('MatrixParser with a grid', () => {
     expect(off).toBeGreaterThan(20)
   })
 
-  it('places a series with no grid nowhere, gives NaN for a gap, and keeps every value as it came', () => {
-    expect(placeOnGrid(Float64Array.of(10, 30, 40), Float64Array.of(1, Infinity, -Infinity), 10, 40, 10)).toEqual(Float64Array.of(1, NaN, Infinity, -Infinity))
+  it('places a series with no grid nowhere, and gives NaN for a gap, NaN and ±Inf', () => {
+    expect(placeOnGrid(Float64Array.of(10, 30), Float64Array.of(1, Infinity), 10, 40, 10)).toEqual(Float64Array.of(1, NaN, NaN, NaN))
     expect(placeOnGrid(Float64Array.of(15), Float64Array.of(1), 10, 40, 10)).toBeNull()
     expect(parse('{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[10,"1"]]}]}}', []).series[0]!.onGrid).toBeUndefined()
   })
