@@ -31,17 +31,19 @@ function processed(w: TenantWorld, handled: (r: Received, n: number) => boolean 
 
 const summary = (ps: WebhookPayload[]) => ps.map((p) => `${p.status}:${p.alerts.map((a) => `${a.labels.instance}=${a.status}`).sort().join(',')}`)
 
+const settings = (groupInterval = '1m', groupWait = '0s') => ({
+  route: { receiver: 'hook', group_by: ['alertname'], group_wait: groupWait, group_interval: groupInterval, repeat_interval: '12h' },
+  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
+  delivery: { max_attempts: 50, base_backoff: '1s', max_backoff: '8s', timeout: '5s' },
+})
+
 async function env(tenant = newTenant('x'), opts: { groupWait?: string; rules?: unknown[] } = {}) {
   world.now = T0
   const ruler = rulerStub(tenant)
   const notifier = notifierStub(tenant)
   const w = tenantWorld(tenant)
   ok(await ruler.configure(tenant, { deadman: false, heartbeatMs: 30 * MIN }))
-  ok(await notifier.setConfig(tenant, {
-    route: { receiver: 'hook', group_by: ['alertname'], group_wait: opts.groupWait ?? '0s', group_interval: '1m', repeat_interval: '12h' },
-    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
-    delivery: { max_attempts: 50, base_backoff: '1s', max_backoff: '8s', timeout: '5s' },
-  }))
+  ok(await notifier.setConfig(tenant, settings('1m', opts.groupWait)))
   ok(await ruler.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: opts.rules ?? [{ alert: 'Down', expr: 'up == 0' }] }] }))
   const first = ok(await ruler.health(tenant)).groups[0]!.nextEvaluationMs
   return { tenant, ruler, notifier, w, first }
@@ -257,6 +259,49 @@ describe('crashes and failures in the notifier', () => {
     world.now = ok(await e.notifier.health(e.tenant)).alarmAtMs as number
     expect((await failing(1))[0]).toBeLessThan(SEC)
   })
+
+  // The review of this change found the case.
+  for (const [what, writes, act] of [
+    ['a new config', 0, (o, t) => o.setConfig(t, settings('2m'))],
+    ['a hand-off', 0, (o, t) => o.ingest(t, `${t}/0`, [{ fingerprint: '00000000000000c0', labels: { alertname: 'Down', instance: 'c' }, annotations: {}, status: 'firing', startsAt: world.now, endsAt: null, value: 0, at: world.now, generator: { group: 'g', rule: 'r' }, expiresAt: null }])],
+    ['what came of a request', 1, (o) => o.alarm()],
+  ] as [string, number, (o: TestNotifier, tenant: string) => Promise<unknown>][]) {
+    it(`${what} cannot be written, and storage cannot be read again either: nothing is decided or answered from empty memory`, async () => {
+      const e = await env()
+      e.w.evaluate = () => down('a')
+      await pump(e, e.first)
+      e.w.evaluate = () => down('a', 'b')
+      e.w.respond = () => 500
+      await pump(e, e.first + MIN)
+      expect(e.w.received.length).toBe(2)
+      world.now = Math.max(world.now, ok(await e.notifier.health(e.tenant)).alarmAtMs as number)
+      const attempt = (f: (o: TestNotifier) => Promise<unknown>) => runInDurableObject(e.notifier, (o) => f(o).then(() => 'ok', (err) => String(err)))
+
+      // From one write on, whatever touches storage fails.
+      await runInDurableObject(e.notifier, (o) => {
+        const inner = o as unknown as { exec: (q: string, ...args: unknown[]) => unknown }
+        const exec = inner.exec
+        let left = writes
+        inner.exec = function (q, ...args) {
+          if (left >= 0 && /^(INSERT|UPDATE|DELETE)/.test(q)) left--
+          if (left < 0) throw new Error('storage error')
+          return exec.call(this, q, ...args)
+        }
+      })
+      expect(await attempt((o) => act(o, e.tenant))).toContain('storage error')
+      expect(await attempt((o) => o.listAlerts(e.tenant))).toContain('storage error')
+      expect(await attempt((o) => o.alarm())).toContain('storage error')
+      const at = await runInDurableObject(e.notifier, (_o, st) => st.storage.getAlarm())
+      expect((at as number) - world.now).toBeGreaterThanOrEqual(SEC / 2)
+
+      await runInDurableObject(e.notifier, (o) => void delete (o as unknown as { exec?: unknown }).exec)
+      e.w.respond = () => 200
+      const before = e.w.received.length
+      await pump(e, world.now + 30 * SEC)
+      expect(summary(processed(e.w))).toEqual(['firing:a=firing', 'firing:a=firing,b=firing'])
+      expect(e.w.received.length - before).toBe(1)
+    })
+  }
 
   it('crash after the decision committed, before the outbox was drained: sent once after restart', async () => {
     const e = await env()

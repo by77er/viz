@@ -386,6 +386,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   protected tenant = ''
   /** What opening storage found. Anything but `ok`: every RPC answers `schema_too_new` and nothing is written. */
   private schema: SchemaState = { status: 'schema_too_new', component: NOTIFIER_SCHEMA.component, found: 0, compat: 0, known: 0, retryAfterMs: 0 }
+  /** Memory is what storage says (`load`). */
+  private loaded = false
   private cfg: CompiledConfig | null = null
   /** A config of the tenant's own is stored, and this release cannot use it (`cfg` is null then too). */
   private unusable = false
@@ -484,17 +486,17 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     try {
       return this.ctx.storage.transactionSync(work)
     } catch (e) {
-      this.cfg = null
-      this.alerts.clear()
-      this.silences.clear()
-      this.groups.clear()
-      this.failing.clear()
       this.load()
       throw e
     }
   }
 
+  /** Memory from storage. When that fails too, nothing may be decided from what is there: whoever comes next loads again first. */
   private load(): void {
+    this.loaded = false
+    this.alerts.clear()
+    this.silences.clear()
+    this.groups.clear()
     const t = this.tenant
     const own = this.storedConfig()
     this.control = (this.getMeta('control_target') as ControlCopy | undefined) ?? null
@@ -514,6 +516,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     this.failing = new Map((this.getMeta('failing') as [string, Failure][] | undefined) ?? [])
     this.nextOutboxId = (this.exec<{ top: number | null }>(`SELECT MAX(id) AS top FROM outbox WHERE tenant = ?`, t)[0]?.top ?? 0) + 1
     this.recover()
+    this.loaded = true
   }
 
   /**
@@ -595,6 +598,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private wrongTenant(tenant: string): Refused | null {
     const refused = refusalOf(this.schema)
     if (refused) return refused
+    if (!this.loaded) this.load()
     return this.tenant !== '' && tenant === this.tenant ? null : { status: 'wrong_tenant' }
   }
 
@@ -1283,6 +1287,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const now = this.now()
     let failed = true
     try {
+      if (!this.loaded) this.load()
       await this.refreshControl(now)
       this.expire(now)
       // Settled when the config changed; this is for rows an earlier release left without a destination.
@@ -1297,9 +1302,13 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     } finally {
       // What committed is durable and the rest is decided again, so coming back is safe; just not at once.
       this.alarmFailures = failed ? this.alarmFailures + 1 : 0
-      this.recover()
       const later = this.now()
-      await this.rearm(later, failed ? later + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`) : undefined)
+      const pause = later + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`)
+      if (!this.loaded) await this.ctx.storage.setAlarm(pause)
+      else {
+        this.recover()
+        await this.rearm(later, failed ? pause : undefined)
+      }
     }
   }
 
