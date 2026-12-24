@@ -6782,3 +6782,20 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
+## D131. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+
+**Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
+400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
+with nothing honoured and ends. (3) The answer of any request ends at the latest 10 s after the longest a tool may take.
+
+**Why.** Only MCP 2025-03-26 has batches; later revisions removed them, and neither official SDK's client sends any
+(1.32.2 and 2.4.0, read in their sources), so 10 is room for a client nobody here has seen. The lists
+change only with a release or with the credential, and a stateless server has no connection to say so on, so it does not promise
+to. An answer ends whether or not every request in it was answered: a client may cancel one in the same batch.
+
+**Alternatives.** (a) Refuse batches altogether: simpler, but 2025-03-26 is a revision this server says it speaks. (b) The SDK's own
+bound, 100: more than any client needs. (c) Hand the subscriber's stream on as it is: a connection on which nothing would be said.
+
+**Would change if.** A client in use sends larger batches, support for 2025-03-26 ends (then no batches), or the server gets
+something to announce.
