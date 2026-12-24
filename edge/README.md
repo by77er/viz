@@ -1233,8 +1233,8 @@ fit, where it was 429 (`admission.test.ts` R2), and R5 had to keep taking the ro
 **The mutants of earlier changes** (127, each against the whole suite, GitHub runners, 209 of 209 passed without one): **124
 killed, 3 survive, the same three as before.** "2xx on shard error" and "a shard status edge does not know counts as
 stored" each remove one of two checks, and the last one in `appendAll` still answers 503 (read again for the rounds of
-this change). "JSON tokens counted after parsing" gives the same answers; the heap budget caught it on 2026-11-19 (above).
-The 16 mutants of `stack/scripts/mutants.mjs` about the active-series limit, which this change touches: 16 of
+this change). "JSON tokens counted after parsing" gives the same answers; `bench/memory.mjs --node --check "traces json"`
+catches it (89.4 MiB in Node of 64 allowed, and no case over its budget without the mutant). The 16 mutants of `stack/scripts/mutants.mjs` about the active-series limit, which this change touches: 16 of
 16 killed, by `shard/test/series.test.ts` and `test/limit.test.ts`.
 
 ### Decode throughput
