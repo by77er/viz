@@ -395,7 +395,7 @@ echo "$*\${SMOKE_KEY:+ [with a key]}" >> "${at}/calls"
 case "$*" in
   "deploy/release.mjs deploy"*) cp "${at}/release.json" "${out}/release.json"; [ -f "${at}/failed.json" ] && cp "${at}/failed.json" "${out}/failed.json"; exit ${exit} ;;
   "deploy/release.mjs rollback"*) echo '{"answers":"good-1"}' > "${out}/rollback.json"; ${back} ;;
-  "deploy/smoke.mjs"*) ${smoke} ;;
+  "deploy/smoke.mjs"*) echo '{"says":"data checked: metrics, logs"}' > "${out}/smoke.json"; ${smoke} ;;
 esac
 exit 0
 `, { mode: 0o755 })
@@ -410,6 +410,7 @@ test('deploy.sh: a release that passes is recorded as the last good one; without
   const r = shell({ release: CAN })
   assert.equal(r.status, 0, r.out)
   assert.deepEqual(r.calls, ['deploy/release.mjs deploy --stage trial', 'deploy/smoke.mjs --stage trial --expect-release new-1', 'deploy/release.mjs passed --stage trial'])
+  assert.match(r.out, /\n {2}smoke: passed; data checked: metrics, logs\n/, 'the summary says what was checked, or that nobody did (smoke.mjs dataWords)')
   const skipped = shell({ release: CAN, args: ['--stage', 'trial', '--skip-smoke'] })
   assert.deepEqual([skipped.status, skipped.calls], [0, ['deploy/release.mjs deploy --stage trial']])
 })
@@ -420,7 +421,7 @@ test('deploy.sh: after a failed smoke test it restores previous.json, then check
   assert.deepEqual(r.calls.slice(1).map((c) => c.replace(/--record \S+\/generated/, '--record …/generated')), [
     'deploy/smoke.mjs --stage trial --expect-release new-1 [with a key]',
     'deploy/release.mjs rollback --stage trial --record …/generated/stage-trial/previous.json --reason smoke test of new-1 failed [with a key]',
-    'deploy/smoke.mjs --stage trial --no-hosts --no-app --no-docs --health-timeout 180 --expect-release good-1 [with a key]',
+    'deploy/smoke.mjs --stage trial --after-rollback [with a key]',
   ])
   assert.match(r.out, /rollback: put back release good-1 \(it passed its smoke test at 2026-12-24T01:00:00\.000Z\)\n\s+after rollback: release good-1 answers, and passed the checks above/)
   const sick = shell({ release: CAN, smoke: 'exit 1' })

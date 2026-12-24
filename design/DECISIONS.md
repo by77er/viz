@@ -6852,7 +6852,8 @@ not have, and neither a stage nor a laptop has one. (c) KV: a read can be older 
 rollback to the release before last would look like a success. (d) A file in the repository: every deploy would push a commit.
 
 **Decision, the key a deploy checks itself with.** The smoke test makes a key for the tenant `smoke`, which belongs to the
-deploy: 32 random bytes that never leave the process's memory. It writes only their SHA-256 to KV, as an ordinary key record
+deploy: its secret, 40 random letters and digits (238 bits), never leaves the process's memory. It writes only the SHA-256 of
+that to KV, as an ordinary key record
 with the scopes `write`, `read`, `monitors:read` and `monitors:write`, that ends by itself after 15 minutes, and deletes it
 when the checks are done. The write path, the query service and the ruler take their keys from KV, so they take this one.
 control's object is the authority on its own keys and has never heard of it: it **adopts** a key whose record says that a
@@ -6860,6 +6861,14 @@ deploy made it, only in the tenant `smoke`, only until the record's end and neve
 scopes whatever the record says, and with an entry in the tenant's audit log. Those scopes open one route of control:
 `whoami`. If `SMOKE_KEY` is set, that key is used instead and none is made. Where no key can be had, the deploy says in its
 summary, as a warning, that nobody checked whether data flows.
+
+With the key it asks what a sender, a person, an agent and a rule would (`deploy/lib/checks.mjs`): samples, log lines and a
+trace are written and must come back, exactly; 4.5 MB of log lines, more than an ingest shard keeps to itself, must come back
+from a file in R2, because a viz that acknowledges and never stores passes every other check; `whoami` and one tool of `/mcp`
+must answer; and a recording rule of its own must be evaluated and its result stored. Everything written carries the run's id
+and leaves with the tenant's retention. The rule is deleted at the end; one that a killed check left is deleted by the next.
+After the first check the ruler keeps its watchdog for the tenant, evaluated once a minute for good (modelled: US$0.1 to 0.3 a
+month; the bill of a tenant with one rule would settle it).
 
 **Why.** `SMOKE_KEY` was optional and was never set, so no production deploy ever wrote or read anything: a release that
 stored nothing would have been called healthy. A step that waits for the owner stays undone. Whoever can write that KV

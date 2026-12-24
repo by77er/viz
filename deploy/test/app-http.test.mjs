@@ -188,20 +188,21 @@ test('smoke: a failed app check does not hide the data check; both are run and r
   }
   const brokenPage = (req, a) => (SERVE.documents.includes(req.url) && a.status === 200 ? { ...a, headers: Object.fromEntries(Object.entries(a.headers).filter(([k]) => k !== 'content-security-policy')) } : a)
   // This server serves the app, not the docs: their check (step 5) is test/smoke.test.mjs's.
-  const run = (s, write) => quiet(() => smoke({ stage: STAGE, url: s.url, expectRelease: 'http-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false, ...(write ? { write } : {}) }))
+  const run = (s, check) => quiet(() => smoke({ stage: STAGE, url: s.url, expectRelease: 'http-1', healthTimeoutMs: 10_000, appTimeoutMs: 0, checkTheDocs: false, ...(check ? { check } : {}) }))
   const savedKey = process.env.SMOKE_KEY
   try {
     process.env.SMOKE_KEY = DUMMY
     const calls = []
-    const passes = async (base, key) => (calls.push([base, key === DUMMY]), { ok: true, writeStatus: 204, writeMs: 12, visibleAfterMs: 900, samples: 9 })
-    const fails = async (base, key) => (calls.push([base, key === DUMMY]), { ok: false, step: 'read', writeStatus: 204, queryStatus: 503, detail: 'unavailable' })
+    const CHECKS = [{ name: 'metrics', ok: true, said: '9 samples written, and returned by PromQL 0.9 s later', ms: 950 }, { name: 'rules', ok: null, said: 'the key lacks the scope monitors:read', ms: 0 }]
+    const passes = async ({ base, key, own }) => (calls.push([base, key === DUMMY, own]), { ok: true, samples: 9, checks: CHECKS })
+    const fails = async ({ base, key, own }) => (calls.push([base, key === DUMMY, own]), { ok: false, samples: 9, checks: [{ name: 'metrics', ok: false, said: '9 samples were accepted (204), and 60.0 s later PromQL answered 503 unavailable', ms: 60_000 }] })
     // The page is broken, the data path works: the operator learns both.
     await against(brokenPage, async (s) => {
       const out = await run(s, passes)
       assert.deepEqual([out.r.ok, out.r.web.ok, out.r.data.ok], [false, false, true])
-      assert.deepEqual(calls, [[s.url, true]], 'the data check ran although the app check failed')
+      assert.deepEqual(calls, [[s.url, true, false]], 'the data check ran although the app check failed')
       assert.match(out.log, /smoke: FAILED at the web app .*\n {2}- GET \/: Content-Security-Policy is null/)
-      assert.match(out.log, /smoke: Remote Write 204 in 12 ms; all 9 samples returned/)
+      assert.match(out.log, /smoke: the data, with the key in SMOKE_KEY:\n {2}metrics {2}ok {10}9 samples written, and returned by PromQL 0\.9 s later\n {2}rules {4}not checked the key lacks the scope monitors:read/)
       assert.match(out.log, /smoke: the web app FAILED; the data path PASSED \(writes and reads work\)\./)
       // What the suggested way back costs, said where it is suggested.
       assert.match(out.log, /viz-gateway alone can go back: release\.mjs rollback --record <previous\.json> --only viz-gateway/)
@@ -212,7 +213,7 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     await against(brokenPage, async (s) => {
       const out = await run(s, fails)
       assert.deepEqual([out.r.ok, out.r.web.ok, out.r.data.ok], [false, false, false])
-      assert.match(out.log, /smoke: FAILED at read: write 204, query 503: unavailable/)
+      assert.match(out.log, /\n {2}metrics {2}FAILED {6}9 samples were accepted \(204\), and 60\.0 s later PromQL answered 503 unavailable/)
       assert.match(out.log, /the web app FAILED; the data path FAILED too/)
     })
     // The page is fine, the data path is not: a failure, and no advice about the gateway.
@@ -226,8 +227,9 @@ test('smoke: a failed app check does not hide the data check; both are run and r
       assert.deepEqual([out.r.ok, out.r.web.ok, out.r.data.ok], [true, true, true])
       // What it found is kept for the record of a stage (no key, no body).
       const { file, record } = writeSmokeRecord(STAGE, out.r, { release: 'http-1', base: s.url, at: '2026-11-28T09:05:00.000Z' })
-      assert.deepEqual([record.ok, record.release, record.web.ok, record.web.checked, record.data, record.target], [true, 'http-1', true, out.r.web.checked, { ok: true, samples: 9 }, `stage-${STAGE}`])
+      assert.deepEqual([record.ok, record.release, record.web.ok, record.web.checked, record.data, record.target], [true, 'http-1', true, out.r.web.checked, { ok: true, samples: 9, key: 'given', checks: CHECKS }, `stage-${STAGE}`])
       assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), record)
+      assert.equal(record.says, 'data checked: metrics; not checked: rules')
       assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(DUMMY))
     })
     // No key: the data check is skipped and said to be; a broken page still fails.
@@ -235,8 +237,10 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     await against(brokenPage, async (s) => {
       const out = await run(s)
       assert.deepEqual([out.r.ok, out.r.data], [false, 'skipped'])
-      assert.match(out.log, /the web app FAILED; the data path was not checked \(no SMOKE_KEY\)/)
-      assert.equal(writeSmokeRecord(STAGE, out.r, { release: 'http-1' }).record.ok, false)
+      assert.match(out.log, /smoke: WARNING: nobody checked whether this viz stores and answers anything: SMOKE_KEY is not set, and with --url no key is made/)
+      assert.match(out.log, /the web app FAILED; the data path was not checked \(see above\)/)
+      const { record } = writeSmokeRecord(STAGE, out.r, { release: 'http-1' })
+      assert.deepEqual([record.ok, record.data, record.dataWhy], [false, 'skipped', 'SMOKE_KEY is not set, and with --url no key is made'])
     })
   } finally {
     if (savedKey === undefined) delete process.env.SMOKE_KEY

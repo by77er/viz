@@ -190,7 +190,7 @@ const MUTANTS = [
   ['last good: a Worker that did not exist before the release is put back with the others', 'release.mjs', 'const back = promoted.filter((n) => !keyed.has(n) && !previous.absent.includes(n))', 'const back = promoted.filter((n) => !keyed.has(n))', GOOD],
   ['deploy.sh: rolls back though there is nothing to go back to', 'deploy.sh', 'if [ -n "$NO_BACK" ]; then\n', 'if false; then\n', GOOD],
   ['deploy.sh: a release that passed is not recorded', 'deploy.sh', '  if node deploy/release.mjs passed ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then', '  if true; then', GOOD],
-  ['deploy.sh: after a rollback the release that failed is expected', 'deploy.sh', '${ANSWERS:+--expect-release "$ANSWERS"}', '--expect-release "$VIZ_RELEASE_SHA"', GOOD],
+  ['deploy.sh: after a rollback the release that failed is expected', 'deploy.sh', ' --after-rollback; then', ' --no-hosts --no-app --no-docs --expect-release "$VIZ_RELEASE_SHA"; then', GOOD],
   // A Worker Cloudflare does not find yet, right after this run made it (10007).
   ['first deployment: 10007 is not retried', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      throw e', GOOD],
   ['first deployment: every error is retried as 10007', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      if (step.exists) throw e', GOOD],

@@ -26,6 +26,7 @@ const HARNESSES = [
   'deploy/scripts/mutants-ci.mjs',
   'deploy/scripts/mutants-release.mjs',
   'deploy/scripts/mutants-secrets.mjs',
+  'deploy/scripts/mutants-smoke.mjs',
   'design-system/tools/mutants.mjs',
   'docs/scripts/mutants.mjs',
   'edge/scripts/mutants.mjs',

@@ -218,7 +218,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # No `env` here either: the credentials go to the two steps that call Cloudflare.
+    # No `env` here either: the credentials go to the two steps that call Cloudflare (the smoke test makes itself a key).
     steps:
       - name: Only main, with main's own deploy tooling (D69; review of D69, M-2)
         run: |
@@ -257,12 +257,13 @@ jobs:
         run: node deploy/release.mjs rollback --record release/release.json --only "$ONLY" --reason "workflow_dispatch by $GITHUB_ACTOR"
       - name: Smoke test
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SMOKE_KEY: ${{ secrets.SMOKE_KEY }}
           SHA: ${{ inputs.rollback_to }}
         run: |
           node deploy/configure.mjs --ids-optional --release "$SHA" --quiet > /dev/null
-          # --no-hosts: the restored release may predate D75 (its issuer is then vis.bitcru.sh); --no-docs: it may predate D98.
-          node deploy/smoke.mjs --no-hosts --no-docs
+          node deploy/smoke.mjs --after-rollback
       - name: Rollback record
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -10,7 +10,9 @@
 #   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   required (not for --install-only)
 #   VIZ_RELEASE_SHA        the release id (CI: the git SHA; default GITHUB_SHA)
 #   VIZ_ACK_MIGRATIONS     acknowledged Durable Object migrations, e.g. "viz-ingest@v2"
-#   SMOKE_KEY              optional: an API key with write and read scopes, for the data check
+#   SMOKE_KEY              optional: an API key with the scopes write, read and monitors:read, for the smoke
+#                          test's data check. Without it the smoke test makes a key of its own, which lives
+#                          as long as the check does (design/DECISIONS.md D120)
 #   VIZ_WASM_PREBUILT=1    use the .wasm modules already in place (CI: built and tested by the checks)
 #   VIZ_SKIP_NPM_CI=1      use node_modules as they are (a shared checkout where others are working; or
 #                          the workflow, after --install-only). An app build made HERE then links app/'s
@@ -253,7 +255,8 @@ NO_BACK=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&!r.p
 if [ $SMOKE -eq 0 ]; then note "smoke: skipped (--skip-smoke), so the next deploy does not go back to this release"; exit 0; fi
 step "smoke test"
 if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --expect-release "$VIZ_RELEASE_SHA"; then
-  note "smoke: passed$([ -z "${SMOKE_KEY:-}" ] && echo ' (no data check: SMOKE_KEY not set)')"
+  # Which checks of the data it made, or that nobody made any (smoke.mjs `dataWords`).
+  note "smoke: passed; $(node -e 'try{console.log(require(process.argv[1]).says)}catch{}' "$OUT/smoke.json")"
   if node deploy/release.mjs passed ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then note "last good release: this one"
   else note "last good release: NOT RECORDED (see above); the next deploy will not know that this release passed"; fi
   exit 0
@@ -284,9 +287,7 @@ if node deploy/release.mjs rollback ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --record
   note "rollback: put back release $BACK"
   # What the public address answers for after it: the restored gateway's release (after a rollback of some Workers only, not the record's).
   ANSWERS=$(node -e 'console.log(require(process.argv[1]).answers??"")' "$OUT/rollback.json")
-  # --no-app: the manifest describes the release just rolled back, not the web app the previous one serves.
-  # --no-hosts: the release rolled back to may be from before D75's host rules.
-  if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --no-hosts --no-app --no-docs --health-timeout 180 ${ANSWERS:+--expect-release "$ANSWERS"}; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
+  if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --after-rollback; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
   else note "after rollback: release ${ANSWERS:-put back} is NOT healthy (see above)"; fi
 else
   note "rollback: FAILED or refused (see above); release $VIZ_RELEASE_SHA still serves, or part of it"
