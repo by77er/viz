@@ -6,6 +6,7 @@ import { type ToolDef, ToolError, pagedResult } from '../tool'
 import { cell, clean, labelsText, MAX, quoted } from '../untrusted'
 import { cursorOf, inferType, inferUnit, rangeOf, rangeText } from './common'
 import { discoverLogs, discoverTraces } from './discover'
+import { errorKind } from './upstream'
 
 /** Labels whose values name things an agent asks about by name: services, jobs, nodes. */
 const ENTITY_LABELS = ['service', 'job', 'app', 'application', 'namespace', 'component', 'cluster', 'node', 'cell', 'pod', 'instance', 'peer_service', 'env', 'environment']
@@ -214,7 +215,7 @@ export const describeMetric: ToolDef = {
     s.usage.upstreamCalls++
     const res = await s.query.series([`{__name__=${JSON.stringify(name)}}`], { start: r.start, end: r.end })
     if (!res.ok) {
-      throw new ToolError('query-failed', `The query service could not list the series (${res.errorType}).`, 'Check the name with search_telemetry, or retry.', { status: res.status === 401 || res.status === 403 ? res.status : 502, detail: `error: ${clean(res.error, { max: MAX.error })}` })
+      throw new ToolError('query-failed', `The query service could not list the series (${errorKind(res.errorType)}).`, 'Check the name with search_telemetry, or retry.', { status: res.status === 401 || res.status === 403 ? res.status : 502, detail: `error: ${clean(res.error, { max: MAX.error })}` })
     }
     if (res.data.length === 0) {
       const names = await s.metricNames()

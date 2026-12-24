@@ -49,6 +49,9 @@ export async function fitting<T>(s: Session, r: TimeRange, call: (w: TimeRange, 
 
 // ---- refusals ----
 
+/** The kind of an error as the query service names it (`bad_data`, `timeout`), or `error` when it is not one word. */
+export const errorKind = (type: string): string => (/^[a-z_]{1,20}$/.test(type) ? type : 'error')
+
 export const EXAMPLES: Record<SignalLang, { search: string; numbers: string }> = {
   traceql: {
     search: '{ resource.service.name = "checkout" && status = error && duration > 500ms }',
@@ -118,7 +121,7 @@ export function promError(res: Extract<Result<unknown>, { ok: false }>, expr: st
     : res.errorType === 'timeout' ? 'Shorten the range, raise the step, or aggregate; nothing partial is returned for a timed-out query.'
     : res.status === 401 || res.status === 403 ? 'Use a key with the read scope.'
     : 'Retry; narrow the query if it keeps failing.'
-  return new ToolError('query-failed', `The query service did not answer the query (${res.errorType}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
+  return new ToolError('query-failed', `The query service did not answer the query (${errorKind(res.errorType)}).`, fix, { status: res.status === 401 || res.status === 403 ? res.status : res.errorType === 'bad_data' ? 400 : res.status >= 500 ? 502 : 422, detail })
 }
 
 /** What the query service refused, as an error with the next step in it. The refusal's own text is shown as data. */
@@ -153,7 +156,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
   }
   if (res.errorType === 'execution') return new ToolError('query-failed', `${name} could not be evaluated over these ${q.lang === 'logql' ? 'lines' : 'spans'}.`, q.lang === 'logql' ? 'Lines the query could not parse carry __error__: add | __error__="" before the aggregation to leave them out.' : 'Change the expression as the detail says.', { status: 422, detail })
   if (res.errorType === 'too_large') return new ToolError('query-failed', 'The answer is larger than this server reads.', 'Ask for less: a lower "limit", a shorter range, or an aggregation.', { status: 422, detail })
-  return new ToolError('query-failed', `The query service did not answer (${/^[a-z_]{1,20}$/.test(res.errorType) ? res.errorType : 'error'}).`, 'Retry in a moment; narrow the query if it keeps failing.', { status: res.status >= 500 ? 502 : 422, detail })
+  return new ToolError('query-failed', `The query service did not answer (${errorKind(res.errorType)}).`, 'Retry in a moment; narrow the query if it keeps failing.', { status: res.status >= 500 ? 502 : 422, detail })
 }
 
 /** The refusal's own words, short, for a line inside a data block. */

@@ -5,7 +5,7 @@ import { durationSeconds } from '../promql'
 import type { Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
 import { cell, clean, cleanLabels, labelsText, MAX } from '../untrusted'
-import { cursorOf } from './common'
+import { badCursor, cursorOf } from './common'
 import { needRuler } from './misc'
 
 /**
@@ -180,7 +180,9 @@ const badArg = (path: string, message: string, fix = 'Fix the argument and call 
 /** The absolute range: pinned by the cursor when continuing, else from the arguments and their defaults. */
 function rangeFor(s: Session, args: Record<string, unknown>, pinned: Record<string, unknown> | undefined, kind: Kind, intervalMs: number): Range {
   if (pinned && [pinned.f, pinned.t, pinned.st].every((x) => typeof x === 'number')) {
-    return { fromMs: pinned.f as number, toMs: pinned.t as number, stepMs: pinned.st as number, raisedFromMs: typeof pinned.r === 'number' ? pinned.r : null }
+    const p = { fromMs: pinned.f as number, toMs: pinned.t as number, stepMs: pinned.st as number, raisedFromMs: typeof pinned.r === 'number' ? pinned.r : null }
+    if (p.fromMs < 0 || p.toMs > s.now || p.toMs <= p.fromMs || !(p.stepMs > 0)) throw badCursor()
+    return p
   }
   let start: number
   let end: number

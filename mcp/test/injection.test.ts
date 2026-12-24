@@ -3,6 +3,7 @@ import { type Harness, type Key, NOW, controlCall, createDashboard, example, har
 import { CORPUS, IDENT_DASHBOARD, IDENT_METRIC, MARKERS, findMarkers } from './corpus'
 import type { FakeLine, FakeSignals, FakeSpan } from './fake/signals'
 import { fakeBacktest, fakeOverBudget, monitorView } from './fake/services'
+import { argsHash, encodeCursor } from '../src/page'
 import { TOOLS } from '../src/registry'
 import { STRUCTURED_META } from '../src/mcp'
 import { dataRegions } from '../src/untrusted'
@@ -361,6 +362,64 @@ describe('the injection corpus through every tool', () => {
     const badArgs = await rest(h, k.key, 'query', { [CORPUS[1]!]: 1, [CORPUS[8]!]: 2, expr: 'up' })
     checkText(badArgs.text, 'bad args')
     checkStructured(badArgs.structured, 'bad args')
+  })
+
+  it('a cursor that was not issued for the call: refused in fixed words, or the page it asks for, in every tool that pages', async () => {
+    const words = `CURSORWORDS ${CORPUS[1]} ${CORPUS[0]}`
+    const pinned = (v: unknown): Record<string, unknown> => Object.fromEntries(['s', 'e', 'st', 'n', 'k', 'm', 'l', 'ts', 'f', 't', 'r'].map((name) => [name, v]))
+    const pages = TOOLS.filter((x) => 'cursor' in ((x.input as { properties?: object }).properties ?? {})).map((x) => x.name)
+    const calls = [...CALLS(), ...SIGNAL_CALLS()].filter(([tool, args], i, all) => pages.includes(tool) && all.findIndex(([x, y]) => x === tool && y.lang === args.lang && y.format === args.format && y.view === args.view) === i)
+    expect(new Set(calls.map(([tool]) => tool))).toEqual(new Set(pages))
+    let refused = 0
+    for (const [tool, args] of calls) {
+      const own = { t: tool, a: argsHash(args), o: 0 }
+      for (const c of [
+        { t: words, a: words, o: 0 },
+        { t: tool, a: words, o: 0 },
+        { ...own, p: pinned(words) },
+        { ...own, p: { ...pinned(1e300), l: words } },
+        { ...own, p: { ...pinned(-5), s: 9, e: 1, f: 9, t: 1 } },
+        { ...own, p: { ...pinned(1e-9), e: 2e9, t: 2e9 } },
+      ]) {
+        const r = await rest(h, k.key, tool, { ...args, cursor: encodeCursor(c) })
+        const where = `${tool} ${JSON.stringify(args).slice(0, 80)} with ${JSON.stringify(c).slice(0, 200)}`
+        expect(r.status, `${where}: ${r.text.slice(0, 200)}`).toBeLessThan(500)
+        expect(`${r.text}${JSON.stringify(r.structured)}`, where).not.toContain('CURSORWORDS')
+        checkText(r.text, where)
+        checkStructured(r.structured, where)
+        if (r.structured.error?.code === 'bad-cursor') refused++
+        if (c.a === words) expect(r.structured.error?.code, where).toBe('bad-cursor')
+      }
+    }
+    expect(refused).toBeGreaterThan(calls.length * 3)
+  })
+
+  it('whatever an argument holds, no sentence outside of a data block repeats it', async () => {
+    const words = `ARGWORDS ${CORPUS[1]}`
+    /** The arguments with one string in them exchanged, for each string there is; a query keeps being one. */
+    const changed = (v: unknown, name = ''): unknown[] => {
+      if (typeof v === 'string') return name === 'expr' || name === 'query' ? [`${v} # ${words}`, `sum({a=${lit(words)}}`] : [words]
+      if (Array.isArray(v)) return v.flatMap((x, i) => changed(x).map((y) => v.map((z, j) => (i === j ? y : z))))
+      if (v && typeof v === 'object') return Object.entries(v).flatMap(([n, x]) => changed(x, n).map((y) => ({ ...v, [n]: y })))
+      return []
+    }
+    let asked = 0
+    for (const tool of TOOLS.filter((x) => !/^(?:propose|apply)_/.test(x.name))) {
+      const own = [...CALLS(), ...SIGNAL_CALLS()].filter(([name]) => name === tool.name).map(([, args]) => args)
+      const props = (tool.input as { properties?: Record<string, { type?: unknown }> }).properties ?? {}
+      const strings = Object.keys(props).filter((name) => [props[name]!.type].flat().includes('string'))
+      const all = [...own.slice(0, 1).flatMap((args) => [...changed(args), ...strings.map((name) => ({ ...args, [name]: words })), { ...args, [words]: 1 }]), ...(own.length ? [] : [{ [words]: 1 }])]
+      for (const args of all as Record<string, unknown>[]) {
+        const r = await rest(h, k.key, tool.name, args)
+        const where = `${tool.name} ${JSON.stringify(args).slice(0, 200)}`
+        checkText(r.text, where)
+        checkStructured(r.structured, where)
+        const regions = dataRegions(r.text)
+        for (const m of r.text.matchAll(/ARGWORDS/g)) expect(regions.some(([a, b]) => m.index >= a && m.index < b), `${where}: ${r.text.slice(Math.max(0, m.index - 80), m.index + 40)}`).toBe(true)
+        asked++
+      }
+    }
+    expect(asked).toBeGreaterThan(60)
   })
 
   it('a value is cleaned before it is quoted: a word after a line break or a tab is no exception, in any format', async () => {

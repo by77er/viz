@@ -9,7 +9,7 @@ import type { Session } from '../session'
 import { NS_PER_S, costText, countText, isoNs, plural } from '../signals'
 import { type ToolResult, ToolError, pagedResult } from '../tool'
 import { cell, clean, cleanLabels, isExact, labelsText, MAX } from '../untrusted'
-import { type TimeRange, pinRange, spanText } from './common'
+import { type TimeRange, badCursor, pinRange, spanText } from './common'
 import { stepNs, windowNs } from './names'
 import { ask, signalError } from './upstream'
 
@@ -252,7 +252,7 @@ interface Place {
 function placeIn(c: CursorState | null): Place | null {
   if (!c) return null
   const p = c.p as { ts?: unknown; n?: unknown } | undefined
-  if (typeof p?.ts !== 'string' || !/^\d{1,19}$/.test(p.ts) || !Number.isSafeInteger(p.n) || (p.n as number) < 0 || (p.n as number) > MAX_LINES) throw new ToolError('bad-cursor', 'The cursor is not one this server issued.', 'Call again without "cursor" to start from the first page.')
+  if (typeof p?.ts !== 'string' || !/^\d{1,19}$/.test(p.ts) || !Number.isSafeInteger(p.n) || (p.n as number) < 0 || (p.n as number) > MAX_LINES) throw badCursor()
   return { ts: BigInt(p.ts), n: p.n as number, seen: c.o }
 }
 

@@ -12,7 +12,7 @@ import { budgetOf, charsFor, encodeCursor, argsHash, tokensOf, type Item } from 
 import type { Session } from '../session'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { DATA_NOTICE, FENCE_OVERHEAD, cell, clean, cleanDeep, MAX, fenced } from '../untrusted'
-import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, exploreLink, pinRange, rangeOf, rangeText, resolveSpec, runPanels } from './common'
+import { type PanelRun, badgeOf, cleanDigest, controlError, cursorOf, exploreLink, pinRange, rangeOf, wholeOf, rangeText, resolveSpec, runPanels } from './common'
 
 export const ID_ARG = { type: 'string', pattern: ID_PATTERN, maxLength: 48, description: 'Dashboard id (metadata.id), e.g. "service_red". From search_dashboards.' } as const
 
@@ -72,7 +72,7 @@ export const searchDashboards: ToolDef = {
       text: `${cell(d.id, 48)} | ${cell(d.name, MAX.title)} | ${(d.tags ?? []).map((t: unknown) => cell(t, 40)).join(',') || '-'} | ${Number(d.panels)} panels | rev ${Number(d.number)} | ${cell(d.lastChangedAt, 30)} by ${actorText(d.lastChangedBy)} | intent: ${cell(d.intent, 160)}\n`,
       data: cleanDeep({ id: d.id, title: d.name, intent: d.intent, tags: d.tags, owner: d.owner, panels: d.panels, number: d.number, revision: d.revision, lastChangedAt: d.lastChangedAt, lastChangedBy: d.lastChangedBy }),
     }))
-    const skip = typeof c?.p?.k === 'number' ? (c.p.k as number) : 0
+    const skip = wholeOf(c, 'k') ?? 0
     const hash = argsHash(args)
     const nextRemote = r.body.next as string | null
     const result = pagedResult({
@@ -158,7 +158,7 @@ export const getDashboard: ToolDef = {
     const c = cursorOf(this.name, args)
     const id = String(args.id)
     const view = (args.view as string | undefined) ?? 'outline'
-    const number = typeof c?.p?.n === 'number' ? (c.p.n as number) : (args.revision as number | undefined)
+    const number = wholeOf(c, 'n') ?? (args.revision as number | undefined)
     const { spec, revision, number: n, current } = await loadSpec(s, id, number)
     let items: Item[]
     let prelude = ''
@@ -240,7 +240,7 @@ export const listRevisions: ToolDef = {
         ` | ${cell(v.message, 200)} | ${(v.summary as unknown[]).slice(0, 6).map((x) => cell(x, 160)).join(' ; ')}${(v.summary as unknown[]).length > 6 ? ' ; …' : ''}\n`,
       data: cleanDeep({ number: v.number, revision: v.revision, at: v.at, by: v.by, kind: v.kind, message: v.message, summary: v.summary, proposal: v.proposal, proposedBy: v.proposedBy, revertedTo: v.revertedTo }),
     }))
-    const skip = typeof c?.p?.k === 'number' ? (c.p.k as number) : 0
+    const skip = wholeOf(c, 'k') ?? 0
     const hash = argsHash(args)
     const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number revision | at | by | kind | message | changes\n`, items, offset: skip, meta: { current: Number(r.body.current) } })
     const shownTo = skip + (res.structured.shown as number)
@@ -286,7 +286,7 @@ export const readDashboard: ToolDef = {
   async run(s, args) {
     const c = cursorOf(this.name, args)
     const id = String(args.id)
-    const number = typeof c?.p?.n === 'number' ? (c.p.n as number) : (args.revision as number | undefined)
+    const number = wholeOf(c, 'n') ?? (args.revision as number | undefined)
     const { spec, revision, number: n } = await loadSpec(s, id, number)
     const r = rangeOf(s, args, c, { from: spec.time?.from ?? 'now-1h', to: spec.time?.to ?? 'now' })
     const resolved = resolveSpec(spec, args.variables as Record<string, string | string[]> | undefined, r)

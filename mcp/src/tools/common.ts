@@ -21,6 +21,17 @@ import { clean, cleanLabels, MAX } from '../untrusted'
 
 // ---- cursors and ranges ----
 
+/** For a cursor that reads as one but holds what this server never puts in one. */
+export const badCursor = (): ToolError => new ToolError('bad-cursor', 'The cursor is not one this server issued.', 'Call again without "cursor" to start from the first page.')
+
+/** A whole number the cursor holds under `name`: undefined when it holds none, refused when it is something else. */
+export function wholeOf(c: CursorState | null, name: string): number | undefined {
+  const v = c?.p?.[name]
+  if (v === undefined) return undefined
+  if (!Number.isSafeInteger(v) || (v as number) < 0) throw badCursor()
+  return v as number
+}
+
 export function cursorOf(tool: string, args: Record<string, unknown>): CursorState | null {
   if (args.cursor === undefined) return null
   try {
@@ -43,7 +54,12 @@ export interface TimeRange {
  */
 export function rangeOf(s: Session, args: Record<string, unknown>, c: CursorState | null, dflt: { from: string; to: string } = { from: 'now-1h', to: 'now' }): TimeRange {
   const p = c?.p as { s?: unknown; e?: unknown; st?: unknown } | undefined
-  if (p && typeof p.s === 'number' && typeof p.e === 'number' && typeof p.st === 'number') return { start: p.s, end: p.e, step: p.st }
+  if (p && typeof p.s === 'number' && typeof p.e === 'number' && typeof p.st === 'number') {
+    const pinned = { start: p.s, end: p.e, step: p.st }
+    // Unix seconds up to the year 9999, a range, and no more points than a call may ask for.
+    if (pinned.start < 0 || pinned.end > 253_402_300_799 || pinned.end <= pinned.start || !(pinned.step > 0) || (pinned.end - pinned.start) / pinned.step > s.limits.maxPoints + 1) throw badCursor()
+    return pinned
+  }
   try {
     const start = parseTime(args.from ?? dflt.from, s.now, '/from')
     const end = parseTime(args.to ?? dflt.to, s.now, '/to')
