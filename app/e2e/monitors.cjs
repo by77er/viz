@@ -567,7 +567,7 @@ async function main() {
       check('[touch] Silence… opens as a sheet across the bottom of the screen, its rows and button taking 44 px taps', sheet.bottom === 800 && sheet.left === 0 && sheet.width === 400 && [...menuAreas.small, ...menuAreas.covered].filter((c) => /^(15 min|1 h|4 h|silence-confirm)/.test(c)).length === 0, JSON.stringify({ sheet, ...menuAreas }))
       await page.tap('[data-testid=silence-confirm]')
       await page.waitForSelector('[data-testid=undo]')
-      const undoBox = await page.evaluate(() => { const r = document.querySelector('[data-testid=undo]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+      const undoBox = await lib.atRest(page, '[data-testid=undo]') // it moves down once more when the monitor has been read again, a frame or two later
       await page.touchscreen.tap(undoBox.x, undoBox.y - 19)
       const undid = await page.waitForSelector('[data-testid=silence]', { timeout: 5000 }).then(() => true, () => false)
       check('[touch] a tap 19 px above the centre of the small Undo takes it', undid)
