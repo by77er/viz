@@ -16,6 +16,7 @@
  *   review m-1, m-5, m-7                   the alert, the cap on calls in flight, S5 healing
  *   skew and rollback                      a ledger of the release before D61 (no `logged`); the
  *                                          shard release before D61 on the same storage, and back
+ *   registered ahead of its senders (D111) a stream that holds nothing costs the shard's others nothing
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
@@ -383,5 +384,52 @@ describe('skew and rollback (contracts/COMPATIBILITY.md; shard/README.md "Rollou
     await useLedgers(s, undefined)
     expect(await s.tailRead(tenant, 5, 0)).toEqual({ status: 'incarnation_mismatch', incarnation: 0 })
     expect(await s.ensureStream(tenant)).toEqual({ incarnation: 0, registered: false })
+  })
+})
+
+/** Control registers a new tenant's streams before its senders write, so a shard of the shared pool holds one for every tenant it serves. */
+describe('streams registered ahead of their senders (D111)', () => {
+  it('those that hold nothing add no statement to another tenant\'s append, the alarm or the cron\'s question; one that is written to is looked after as any other', async () => {
+    const { s, tenant, l } = await setup({ sealAgeMs: 0 })
+    while (!(await s.ensureStream(tenant)).registered) await l.drain()
+    const statements = (f: (i: Shard) => Promise<unknown>) => runInDurableObject(s, async (i: Shard, st) => {
+      const sql = st.storage.sql
+      const real = sql.exec
+      let k = 0
+      sql.exec = function (this: unknown, q: string, ...args: unknown[]) {
+        k++
+        return real.call(sql, q, ...args)
+      } as typeof sql.exec
+      try {
+        await f(i)
+        return k
+      } finally {
+        sql.exec = real
+      }
+    })
+    const each = async (fp: string) => {
+      const append = await statements((i) => i.append({ tenant, epoch: 1, fingerprint: fp, payload: new Uint8Array(64).fill(1), rows: 1 }))
+      return { append, question: await statements((i) => i.pendingTenants()), alarm: await statements((i) => i.alarm()) }
+    }
+    // The first append of an instance and the first seal of a shard do more: compare what comes after them.
+    const restarted = async (fp: string) => {
+      await evictDurableObject(s)
+      await each(`${fp}-first`)
+      return each(fp)
+    }
+    const alone = await restarted('a')
+    expect(alone.append).toBeGreaterThan(0)
+    const idle = Array.from({ length: 40 }, (_, i) => `idle-${i}-${tenant}`)
+    await runInDurableObject(s, (_i: Shard, st) => {
+      for (const [i, t] of idle.entries()) st.storage.sql.exec(`INSERT INTO stream (tenant, incarnation, epoch, sealed_through, recorded_through, discarded_through, registered) VALUES (?, ?, 1, 0, 0, 0, ?)`, t, 1_000 + i, 1_000 + i)
+    })
+    expect(await restarted('b')).toEqual(alone)
+    expect((await s.describe(idle[39]!))!.registered).toBe(true)
+
+    // The first batch of one of them: sealed by the alarm, and named to the cron.
+    expect(await put(s, idle[7]!, 'x')).toMatchObject({ status: 'ok', seq: 1 })
+    await runInDurableObject(s, (i: Shard) => i.alarm())
+    expect((await s.describe(idle[7]!))!.sealedThrough).toBe(1)
+    expect((await s.pendingTenants()).map((p) => p.tenant)).toEqual(expect.arrayContaining([tenant, idle[7]!]))
   })
 })

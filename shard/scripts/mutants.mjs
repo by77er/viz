@@ -104,6 +104,12 @@ const mutants = [
   ['D61: S5 is not healed (m-7)', F, '    if (!s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1) return', '    return', T.registration],
   ['D61: the alarm does not retry registrations', F, '    const due = [...this.regs].filter(([, r]) => r.inFlight === null && r.at <= now)', '    const due = [...this.regs].filter(() => false)', T.registration],
   ["D61: a new stream's registration is not rebuilt from storage", F, '        if (!s.registered && s.nextSeq === 1 && !this.regs.has(tenant)) this.regs.set(tenant, this.newRegistration(s.incarnation, at))', '', T.registration],
+  // ── streams registered ahead of their senders (D111) ──
+  ['D111: an append looks into every stream that holds nothing', F, '    for (const [tenant, s] of this.streams) {\n      if (holdsNothing(s)) continue\n      const unsent', '    for (const [tenant, s] of this.streams) {\n      const unsent', T.registration],
+  ['D111: the look for pending segments goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', '      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', T.registration],
+  ["D111: the cron's question goes into every stream that holds nothing", F, '      if (holdsNothing(s)) continue\n      const r = sql.exec(`SELECT COUNT(*)', '      const r = sql.exec(`SELECT COUNT(*)', T.registration],
+  ['D111: the alarm goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      // 1. Seal streams', '      // 1. Seal streams', T.registration],
+  ['D111: a stream with one batch is taken for one that holds nothing', F, 'const holdsNothing = (s: Stream): boolean => s.nextSeq === 1', 'const holdsNothing = (s: Stream): boolean => s.nextSeq <= 2', T.registration],
   // ── time bounds of span and log batches (D72; review m-3 of design/reviews/signals-end-to-end.md) ──
   ['D72: hull lower edge off by one (a batch whose last start is exactly minTs is skipped)', TT, SKIP, SKIP.replace('t.max_ts < ?', 't.max_ts <= ?'), T.bounds],
   ['D72: hull upper edge off by one (a batch whose first start is exactly maxTs is skipped)', TT, SKIP, SKIP.replace('t.min_ts > ?', 't.min_ts >= ?'), T.bounds],
