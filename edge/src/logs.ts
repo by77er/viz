@@ -1,6 +1,6 @@
 import { type Batch, fnv1a64 } from './batch'
 import { badRequest, tooLarge } from './errors'
-import type { Limits } from './limits'
+import { type Limits, METADATA_VALUE_BYTES } from './limits'
 import {
   type AnyV,
   Buf,
@@ -46,11 +46,16 @@ export const LOG = {
   maxSeverityText: 1024,
   maxLabels: 32,
   maxNameBytes: 1024,
+  /** A stream label's value; a metadata value's own limit is `metadataValueBytes` (src/limits.ts). */
   maxValueBytes: 8192,
   maxMetadata: 128,
   maxMetadataBytes: 65_536,
   rowFixedBytes: 61,
 } as const
+
+function metadataValueReason(max: number): string {
+  return `structured metadata value over ${max.toLocaleString('en-US')} bytes or with a NUL byte`
+}
 
 export const LogReject = {
   noTime: 'log record without a timestamp',
@@ -69,7 +74,7 @@ export const LogReject = {
   tooManyLabels: 'stream with more than 32 labels',
   labelSyntax: 'stream labels do not parse as {name="value", ...}',
   mdName: 'structured metadata name breaks [A-Za-z_][A-Za-z0-9_]* or is over 1,024 bytes',
-  mdValue: 'structured metadata value over 8,192 bytes or with a NUL byte',
+  mdValue: metadataValueReason(METADATA_VALUE_BYTES.min),
   mdDup: 'structured metadata name repeated',
   mdTooMany: 'more than 128 structured metadata entries',
   mdTooLarge: 'structured metadata over 64 KiB',
@@ -137,13 +142,13 @@ const ZERO16 = new Uint8Array(16)
 const ZERO8 = new Uint8Array(8)
 const zero = (b: Uint8Array): boolean => b.every((x) => x === 0)
 
-/** Canonical name-value pairs: empty values dropped, names checked, sorted by UTF-8 bytes. */
-function pairs(raw: readonly [string, string][], nameReason: string, valueReason: string, dupReason: string): [string, string][] | string {
+/** Canonical name-value pairs: empty values dropped, names and values checked, sorted by UTF-8 bytes. */
+function pairs(raw: readonly [string, string][], maxValueBytes: number, nameReason: string, valueReason: string, dupReason: string): [string, string][] | string {
   const out: [string, string][] = []
   for (const [n, v] of raw) {
     if (v === '') continue
     if (!NAME.test(n) || n.length > LOG.maxNameBytes) return nameReason
-    if (v.includes('\u0000') || (v.length * 3 > LOG.maxValueBytes && utf8(v).length > LOG.maxValueBytes)) return valueReason
+    if (v.includes('\u0000') || (v.length * 3 > maxValueBytes && utf8(v).length > maxValueBytes)) return valueReason
     out.push([n, v])
   }
   out.sort((a, b) => cmpUtf8(a[0], b[0]))
@@ -177,8 +182,11 @@ export class LogCollector {
   readonly rejected = new Map<string, number>()
   private readonly minMs: number
   private readonly maxMs: number
+  private readonly mdValueReason: string
 
-  constructor(readonly limits: Limits, now: number) {
+  /** `maxMetadataValueBytes`: the longest metadata value to take, `metadataValueBytes` of the deployment (src/limits.ts). */
+  constructor(readonly limits: Limits, now: number, private readonly maxMetadataValueBytes: number = METADATA_VALUE_BYTES.min) {
+    this.mdValueReason = metadataValueReason(maxMetadataValueBytes)
     // Rows past the decoded-size limit are refused (413), so the heap need not double past it and one more row.
     this.heap = new Buf(1 << 16, limits.maxDecodedBytes + LOG.maxLine + LOG.maxMetadataBytes + 4096)
     this.minMs = Math.max(now - limits.logAcceptBackMs, 0)
@@ -217,7 +225,7 @@ export class LogCollector {
    * the routing key; by default it is built from the `job` and `instance` labels.
    */
   stream(raw: readonly [string, string][], route?: string): number | string {
-    const labels = pairs(raw, LogReject.labelName, LogReject.labelValue, LogReject.labelDup)
+    const labels = pairs(raw, LOG.maxValueBytes, LogReject.labelName, LogReject.labelValue, LogReject.labelDup)
     if (typeof labels === 'string') return labels
     if (labels.length === 0) return LogReject.noLabels
     if (labels.length > LOG.maxLabels) return LogReject.tooManyLabels
@@ -295,14 +303,17 @@ export class LogCollector {
     if (x.severityText.length > LOG.maxSeverityText) return undo(LogReject.severityText)
     const stLen = h.str(x.severityText)
     if (stLen > LOG.maxSeverityText) return undo(LogReject.severityText)
-    const md = pairs(x.metadata, LogReject.mdName, LogReject.mdValue, LogReject.mdDup)
+    const md = pairs(x.metadata, this.maxMetadataValueBytes, LogReject.mdName, this.mdValueReason, LogReject.mdDup)
     if (typeof md === 'string') return undo(md)
     if (md.length > LOG.maxMetadata) return undo(LogReject.mdTooMany)
     const m0 = h.n
     h.u16(md.length)
     let total = 0
-    for (const [n, v] of md) total += h.strU16(n) + h.strU16(v)
-    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)
+    for (const [n, v] of md) {
+      total += h.strU16(n) + h.strU16(v)
+      // Refused at the limit, not after the last entry: 128 long values are 8 MB.
+      if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)
+    }
     if (this.nRows >= this.limits.maxLogRecords) throw tooLarge(`more than ${this.limits.maxLogRecords} log records in one request`)
     const size = h.n - at
     this.charge(size)

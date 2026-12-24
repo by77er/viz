@@ -218,6 +218,15 @@ const mutants = [
   ['review (D77): F1 a slot that stopped early does not release its grant (M-2)', 'src/route.ts', 'if (token !== null && stub !== null && sent < batches.length) {', 'if (false) {'],
   ['review (D77): F2 the refused-body cache not bounded by bytes (m-5)', 'src/early.ts', 'bodyBytes + cost > MAX_BODY_BYTES)', 'false)'],
   ['review (D77): F3 a plan over a sixteenth of the bound is remembered (m-5)', 'src/early.ts', 'if (cost > MAX_BODY_BYTES / 16) return', 'if (false) return'],
+  // long metadata values, only where the deployment says so (D116; BATCH.md "Longer metadata values")
+  ['value (D116): a metadata value over 8,192 bytes is stored although no deployment asked for it', 'src/limits.ts', "raw === '') return METADATA_VALUE_BYTES.min", "raw === '') return METADATA_VALUE_BYTES.max"],
+  ['value (D116): OTLP logs ignore INGEST_LOG_VALUE_BYTES', 'src/index.ts', 'new LogCollector(limits, now, metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))', 'new LogCollector(limits, now)'],
+  ['value (D116): Loki push ignores INGEST_LOG_VALUE_BYTES', 'src/index.ts', 'new LogCollector(limits, Date.now(), metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))', 'new LogCollector(limits, Date.now())'],
+  ['value (D116): a setting past the format is taken at its word', 'src/limits.ts', 'n > METADATA_VALUE_BYTES.max) throw', 'n > 1e9) throw'],
+  ['value (D116): a setting under 8,192 is taken: values every release stores are refused', 'src/limits.ts', 'if (n < METADATA_VALUE_BYTES.min || ', 'if (n < 1 || '],
+  ['value (D116): a stream label may be as long as a metadata value', 'src/logs.ts', 'pairs(raw, LOG.maxValueBytes, LogReject.labelName', 'pairs(raw, this.maxMetadataValueBytes, LogReject.labelName'],
+  ['value (D116): the refusal names 8,192 bytes whatever the deployment allows', 'src/logs.ts', 'this.mdValueReason = metadataValueReason(maxMetadataValueBytes)', 'this.mdValueReason = LogReject.mdValue'],
+  ['value (D116): a record is written whole before its metadata is found too large', 'src/logs.ts', "      if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n    }\n", "    }\n    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n"],
   // the status decides whether the data survives (D116; README "What senders do with each status")
   ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
   ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],

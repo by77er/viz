@@ -8,7 +8,7 @@
  * the bodies are written by hand (test/wire.ts).
  */
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_LIMITS, type Limits } from '../src/limits'
+import { DEFAULT_LIMITS, type Limits, METADATA_VALUE_BYTES } from '../src/limits'
 import { LogCollector, LogReject, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from '../src/logs'
 import { BUILT, DECODE } from '../src/meter'
 import { SpanCollector, SpanReject, decodeTracesJson, decodeTracesProto } from '../src/spans'
@@ -221,6 +221,16 @@ describe('decode limits: a request', () => {
     const body = request(SVC, cat(...Array.from({ length: 100 }, () => record(ld(0x2a, str(0x0a, 'x'.repeat(1000)))))))
     expect(run('logs', false, body, { ...DEFAULT_LIMITS, maxDecodedBytes: 200_000 }).rows).toBe(100)
     expect(status(() => run('logs', false, body, { ...DEFAULT_LIMITS, maxDecodedBytes: 50_000 }))).toBe(413)
+  })
+
+  it('logs: a record is refused when its metadata passes 64 KiB, before the rest of it is written', () => {
+    const c = new LogCollector(DEFAULT_LIMITS, Date.now(), METADATA_VALUE_BYTES.max)
+    const long = 'x'.repeat(60_000)
+    decodeLokiJson(json(JSON.stringify({ streams: [{ stream: { job: 'a' }, values: [[String(NS), 'big', Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, long]))], [String(NS), 'ok']] }] })), c)
+    expect([c.nRows, c.rejectionSummary()]).toEqual([1, `1 ${LogReject.mdTooLarge}`])
+    // The buffer all rows are written to: two of those values, not the 3.8 MB of them all.
+    const written = (c as unknown as { heap: { b: Uint8Array } }).heap.b.length
+    expect(written).toBeLessThan(1 << 20)
   })
 
   it('JSON bodies: more than maxJsonTokens structural characters is 413 before parsing, as many is accepted', async () => {

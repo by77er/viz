@@ -474,9 +474,10 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
   })
   otlpParts.push(rs)
 }
-// Maximal values: a line of exactly 256 KiB, a metadata value of 8,192 bytes.
+// Maximal values: a line of exactly 256 KiB, a metadata value of 60,000 bytes beside a resource's
+// (and, below, one that takes a row's metadata to exactly 64 KiB).
 otlpParts[0][0].scopes[0].logs[0].body = { s: 'X'.repeat(262_144) }
-otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(8192) }])
+otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(60_000) }])
 const lokiParts = []
 for (let q = 0; q < Math.round(25 * SCALE); q++) {
   lokiParts.push(Array.from({ length: 1 + int(4) }, () => {
@@ -492,6 +493,8 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
     }
   }))
 }
+const full = lokiParts[0][0].entries[0]
+full.md = byName([...full.md, ['big', 'w'.repeat(65_536 - full.md.reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 'big'.length))]])
 // Retries: one OTLP request and one push sent again whole (stored once), and one OTLP request
 // sent again with every severity text changed (same row keys: the later one wins).
 otlpParts.push(otlpParts[1])
@@ -505,7 +508,7 @@ for (let i = 0; i < Math.max(otlpParts.length, lokiParts.length); i++) {
 }
 for (const [kind, part] of queue) {
   const json = chance(0.5)
-  const c = new E.LogCollector(limits, NOW_MS)
+  const c = new E.LogCollector(limits, NOW_MS, E.METADATA_VALUE_BYTES.max)
   if (kind === 'otlp') {
     const body = logsBody(part, json)
     keepRequest('/v1/logs', body, json ? 'application/json' : 'application/x-protobuf')

@@ -81,6 +81,22 @@ export const DEFAULT_LIMITS: Limits = {
   logAcceptAheadMs: 5 * 60_000,
 }
 
+/** One structured metadata value: what every release reads, and the most a row can hold (contracts/BATCH.md, "Longer metadata values"). */
+export const METADATA_VALUE_BYTES = { min: 8192, max: 65_535 } as const
+
+/**
+ * The longest structured metadata value to store, from `INGEST_LOG_VALUE_BYTES`; unset, 8,192. A
+ * var of its own and not a field of `INGEST_LIMITS`: a release that sets it is checked against what
+ * the Workers beside it can read (deploy/workers.json, `rollback_floors`). One that is no whole
+ * number from 8,192 to 65,535 is not guessed at: refused as an unusable `INGEST_LIMITS` is.
+ */
+export function metadataValueBytes(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return METADATA_VALUE_BYTES.min
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0
+  if (n < METADATA_VALUE_BYTES.min || n > METADATA_VALUE_BYTES.max) throw new HttpError(503, 'INGEST_LOG_VALUE_BYTES is not usable', { 'Retry-After': '30' })
+  return n
+}
+
 let cachedRaw: string | undefined
 let cached: Limits = DEFAULT_LIMITS
 
