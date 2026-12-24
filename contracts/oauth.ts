@@ -75,10 +75,10 @@ export type OAuthScope = (typeof OAUTH_SCOPES)[number]
  * today, which is all a grant reaches: `read` runs PromQL there, and no tool returns traces or logs.
  */
 export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
-  read: 'query and search your telemetry (metrics)',
+  read: 'read your metrics',
   'dashboards:read': 'read dashboards and their history',
-  'dashboards:write': 'propose dashboard changes and new dashboards, for a person to apply',
-  'dashboards:apply': 'change dashboards directly, only if the tenant lets agents apply',
+  'dashboards:write': 'suggest new dashboards and changes, for a person to apply',
+  'dashboards:apply': 'change dashboards without asking, if this tenant allows it',
   'monitors:read': 'read monitors and their alerts',
 }
 
@@ -569,7 +569,20 @@ export interface OAuthRequestProblem {
 }
 
 /**
- * The answer to `POST /api/v1/control/oauth/approve` (201), the consent preview when `dryRun` is true
+ * Another connection of the application being approved: a live grant that the approving key made and whose code the application took.
+ * `lastUsedAt`: when it last got a token, which an application in use does about once an hour.
+ */
+export interface OAuthEarlierConnection {
+  grant: string
+  approvedAt: string
+  lastUsedAt: string | null
+}
+
+/**
+ * The body of `POST /api/v1/control/oauth/approve`: `request` (the handle), and as wanted `scopes` (fewer than asked for), `ends`
+ * (grants out of `earlier` below, ended in the same transaction) and `dryRun`.
+ *
+ * The answer (201), the consent preview when `dryRun` is true
  * (then `redirect` is null and nothing is stored). The approver may be a person who saw the text form
  * of `/oauth/authorize`, or one who did not see it at all, so the answer carries what the page
  * says (design review of the consent page, C3).
@@ -586,6 +599,17 @@ export interface OAuthApproveAnswer {
   grant: OAuthGrantView
   /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. */
   withheld: OAuthScope[]
+  /**
+   * The application's earlier connections, newest first, that stay as they are. An application that signs in again gets a new grant,
+   * and whether an earlier one is its own or another device's is not known here: every copy of an application that publishes its
+   * description has the same client id. So nothing ends by itself, and the person who approves may end them with `ends`.
+   */
+  earlier: OAuthEarlierConnection[]
+  /**
+   * The ones `ends` named, which this approval ended. One that had ended by itself since it was shown is passed over; a grant that is not
+   * an earlier connection of this application by this key is refused (422), and then nothing is approved.
+   */
+  ended: OAuthEarlierConnection[]
   /** Where the approval code goes: the redirect URI and its host (with port). */
   returnsTo: { host: string; uri: string }
   /**
@@ -598,7 +622,7 @@ export interface OAuthApproveAnswer {
   /**
    * Sentences for the approver, the page's included: the decision rule, the unverified name, where the
    * description was published, that it is an older copy when the page showed a stale one, where the
-   * code goes, what was withheld.
+   * code goes, what was withheld, which earlier connections end or stay.
    */
   warnings: string[]
   /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
