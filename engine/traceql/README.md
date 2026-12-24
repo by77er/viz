@@ -408,6 +408,15 @@ source tree is never modified. A suite that dies of a stack overflow is reported
 | 41 | a second re-wrap of the same atom not counted | goregex (`rewraps_are_assembled_in_place`) |
 | 42 | each re-wrap inserted at the atom's start again (the quadratic version; same output) | goregex (`rewrapping_costs_linear_time`) |
 | 43 | names kept: a leading digit is Unsupported at once, before Go's refusal of a later error | goregex (`group_names_are_gos`) |
+| 44 | an instant answer written as samples | api (`instant_json_is_one_value_a_series`) |
+| 45 | a series without a number answered | not run yet (below) |
+| 46 | `= nil` of what is never missing accepted | api (`every_span_has_its_intrinsics_and_a_service_name`) |
+| 47 | `!= nil` of what is never missing refused | api (that one, `a_trace_without_its_root_has_empty_root_names`, `nested_set_parent_finds_root_spans`) |
+| 48 | the root names of a trace without its root are nil | api (`a_trace_without_its_root_has_empty_root_names`) |
+| 49 | `nestedSetParent` compared with 0 as if every other span were 0 | api (`nested_set_parent_finds_root_spans`) |
+| 50 | `nestedSetParent` with its sides exchanged compares as written | api (`nested_set_parent_finds_root_spans`) |
+| 51 | every span a root | api (`nested_set_parent_finds_root_spans`) |
+| 52 | `nestedSetParent` of a span that is no root shown | api (`nested_set_parent_finds_root_spans`) |
 
 Mutants 33–43 (group names and re-wrapping in `engine/goregex`, the PR #4 review nits) were
 run on 2026-11-19 on the final code with `--only 33,…,43`: **11 of 11 caught**, the copies
@@ -417,6 +426,12 @@ of the first failing test binary (cargo stops there). Mutant 42 changes no outpu
 timing test, on a 2 MiB nested pattern, can see it. The conformance suite skipped in these runs
 (Tempo's examples are not in the tree); fetched into a scratch copy and run separately after
 the changes, it gives the same table as before (282 valid queries accepted, 0 failures).
+
+Mutants 44 and 46–52 (the instant answer, nil, root spans) were run on 2026-12-24 on one of GitHub's
+runners, `api`, `limits` and `conformance` passing first on the unmutated code: **8 of 8 caught**, the
+copies restored and re-run green. The ninth, 45, removed a check in the writer that evaluation had already
+made, so nothing could catch it; the check is gone and the mutant now removes the one in
+`src/metrics.rs`. **That version of 45 has not been run.**
 
 **31 of 32 caught** on the final run of 2026-11-19 (final code: regex dialect, `MAX_DEPTH`
 100); the copies were restored and re-run green after each, then deleted. Mutants 1–24 are
