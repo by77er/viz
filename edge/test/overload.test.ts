@@ -58,6 +58,8 @@ describe('an overloaded shard', () => {
       for (const res of [await postWrite(t.key, series(3)), await postOtlp(t.key, otlp(), 'application/x-protobuf')]) {
         expect(res.status).toBe(503)
         expect(res.headers.get('Retry-After')).toBe('1')
+        // It says what it is: whoever reads the sender's log must not look for an overload.
+        expect(new TextDecoder().decode(await res.arrayBuffer())).toContain('a new stream is being registered; retry the whole request')
       }
       // One stream being registered is not an overloaded shard: the second request still reached
       // the shard instead of being refused early (the early refusal stays keyed to `overload`).
@@ -68,6 +70,22 @@ describe('an overloaded shard', () => {
       expect((await postWrite(t.key, series(3))).status).toBe(204)
       expect((await postWrite(t.key, series(3))).status).toBe(204) // a retry: stored once
       expect((await tailOfSlot(t.map, 0, t.tenant)).batches).toHaveLength(1)
+    } finally {
+      proto.append = real
+    }
+  })
+
+  it('one shard overloaded and another registering: called an overload, with the longer wait', async () => {
+    const t = await tenant(2)
+    const proto = Shard.prototype as unknown as { append: Shard['append'] }
+    const real = proto.append
+    let n = 0
+    proto.append = async () => (n++ === 0 ? { status: 'backpressure', scope: 'registering', retryAfterMs: 2500 } : { status: 'backpressure', scope: 'overload', retryAfterMs: 700 })
+    try {
+      const many: PrwSeries[] = Array.from({ length: 40 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', `job-${i}`]], samples: [{ ts: now, value: i }] }))
+      const res = await postWrite(t.key, many)
+      expect([res.status, res.headers.get('Retry-After'), n]).toEqual([503, '3', 2])
+      expect(await res.text()).toContain('ingest shard is overloaded')
     } finally {
       proto.append = real
     }

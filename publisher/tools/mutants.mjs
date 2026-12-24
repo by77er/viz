@@ -15,7 +15,6 @@
  * puts the copy's file back. The shared tree is only read.
  *
  * Usage: node tools/mutants.mjs [id ...]
- *        node tools/mutants.mjs --check   runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
  */
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -24,23 +23,19 @@ import { join, resolve } from 'node:path'
 
 const source = resolve(import.meta.dirname, '..')
 const repo = resolve(source, '..')
-/** Makes the copy and returns its `publisher/`. */
-function makeCopy() {
-  const dir = process.env.MUTANT_DIR ? resolve(process.env.MUTANT_DIR) : mkdtempSync(join(tmpdir(), 'viz-publisher-mutants-'))
-  if (dir === repo || dir.startsWith(`${repo}/`)) throw new Error(`MUTANT_DIR must be outside the shared tree (${repo})`)
-  const root = join(dir, 'publisher')
-  mkdirSync(root, { recursive: true })
-  for (const f of ['src', 'test', 'tools/mutants.mjs', 'package.json', 'tsconfig.json', 'vitest.config.ts', 'wrangler.jsonc', 'wrangler.test.jsonc']) {
-    cpSync(join(source, f), join(root, f), { recursive: true })
-  }
-  if (!existsSync(join(root, 'node_modules'))) symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'))
-  cpSync(join(repo, 'contracts'), join(dir, 'contracts'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'src'), join(dir, 'ledger', 'src'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'bench', 'asbuilt'), join(dir, 'ledger', 'bench', 'asbuilt'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'bench', 'before'), join(dir, 'ledger', 'bench', 'before'), { recursive: true })
-  console.log(`mutating a copy under ${dir}`)
-  return root
+const dir = process.env.MUTANT_DIR ? resolve(process.env.MUTANT_DIR) : mkdtempSync(join(tmpdir(), 'viz-publisher-mutants-'))
+if (dir === repo || dir.startsWith(`${repo}/`)) throw new Error(`MUTANT_DIR must be outside the shared tree (${repo})`)
+const root = join(dir, 'publisher')
+mkdirSync(root, { recursive: true })
+for (const f of ['src', 'test', 'tools/mutants.mjs', 'package.json', 'tsconfig.json', 'vitest.config.ts', 'wrangler.jsonc', 'wrangler.test.jsonc']) {
+  cpSync(join(source, f), join(root, f), { recursive: true })
 }
+if (!existsSync(join(root, 'node_modules'))) symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'))
+cpSync(join(repo, 'contracts'), join(dir, 'contracts'), { recursive: true })
+cpSync(join(repo, 'ledger', 'src'), join(dir, 'ledger', 'src'), { recursive: true })
+cpSync(join(repo, 'ledger', 'bench', 'asbuilt'), join(dir, 'ledger', 'bench', 'asbuilt'), { recursive: true })
+cpSync(join(repo, 'ledger', 'bench', 'before'), join(dir, 'ledger', 'bench', 'before'), { recursive: true })
+console.log(`mutating a copy under ${dir}`)
 
 const P = 'src/publisher.ts'
 const L = 'src/log.ts'
@@ -266,11 +261,23 @@ const mutants = [
     edits: [["    if (committed) this.dueNoLaterThan('sweep', this.now() + cfg.orphanGraceMs)\n", '']] },
 ]
 
-if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, mutants.map((m) => ({ name: `${m.id} ${m.what}`, edits: m.edits.map(([from, to]) => [m.file, from, to]) })))
-
 const only = process.argv.slice(2)
 const results = []
-const root = makeCopy()
+// DRY=1: only check that every mutant's text occurs exactly once (after an edit of the source).
+if (process.env.DRY) {
+  let bad = 0
+  for (const m of mutants) {
+    let text = readFileSync(join(root, m.file), 'utf8')
+    for (const [from, to] of m.edits) {
+      if (text.split(from).length !== 2) {
+        bad++
+        console.log(`${m.id}: not found exactly once in ${m.file}: ${from.slice(0, 80)}`)
+      } else text = text.replace(from, () => to)
+    }
+  }
+  console.log(`${mutants.length} mutants, ${bad} edits that do not apply`)
+  process.exit(bad > 0 ? 1 : 0)
+}
 for (const m of mutants) {
   if (only.length > 0 && !only.includes(m.id)) continue
   const path = join(root, m.file)
@@ -285,7 +292,7 @@ for (const m of mutants) {
   try {
     writeFileSync(path, text)
     try {
-      out = execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...(m.tests ?? ['test/publisher.test.ts'])], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 })
+      out = execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', ...(m.tests ?? ['test/publisher.test.ts'])], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 })
     } catch (e) {
       failed = true
       out = `${e.stdout ?? ''}${e.stderr ?? ''}`

@@ -15,8 +15,6 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
@@ -52,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "edge tests", "install": "edge", "wasm": true, "run": "cd edge && npx vitest run --maxWorkers=4 2>&1 | tail -15", "minutes": 30, "artifact": "edge-tests"}, {"name": "shard suite", "install": "shard ledger", "wasm": false, "run": "cd shard && npx vitest run --maxWorkers=4 2>&1 | tail -15", "minutes": 30, "artifact": "shard-suite"}]
+        include: [{"name": "edge mutants", "install": "edge", "wasm": false, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; ls -d contracts shard ledger edge control stack query deploy; cd edge; echo \"== unmutated\"; npx vitest run --maxWorkers=4 2>&1 | tail -12; echo \"== unmutated passed\"; rc=0; node scripts/mutants.mjs 'streams (D111)' || rc=1; node scripts/mutants.mjs 'D61: a' || rc=1; exit $rc", "minutes": 30, "artifact": "edge-mutants"}, {"name": "control mutants", "install": "control", "wasm": false, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; ls -d contracts shard ledger edge control stack query deploy; cd control; echo \"== unmutated\"; npx vitest run --maxWorkers=4 test/streams.test.ts 2>&1 | tail -12; echo \"== unmutated passed\"; rc=0; MUTANT_TESTS=test/streams.test.ts MUTANT_TIMEOUT_S=300 node scripts/mutants.mjs 'streams (D111)' || rc=1; exit $rc", "minutes": 40, "artifact": "control-mutants"}, {"name": "shard mutants", "install": "shard ledger", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; ls -d contracts shard ledger edge control stack query deploy; cd shard; echo \"== unmutated\"; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -12; echo \"== unmutated passed\"; rc=0; node scripts/mutants.mjs D111 || rc=1; node scripts/mutants.mjs D61 || rc=1; exit $rc", "minutes": 40, "artifact": "shard-mutants"}, {"name": "stack mutants", "install": "stack bench", "wasm": true, "run": "set -e; mkdir -p /tmp/c; tar -cf - --exclude=.git . | tar -xf - -C /tmp/c; cd /tmp/c; ls -d contracts shard ledger edge control stack query deploy; cd stack; echo \"== unmutated\"; npx vitest run --maxWorkers=4 test/registration.test.ts 2>&1 | tail -12; npx vitest run -c vitest.gateway.config.ts --maxWorkers=4 2>&1 | tail -12; echo \"== unmutated passed\"; rc=0; node scripts/mutants.mjs registration || rc=1; exit $rc", "minutes": 45, "artifact": "stack-mutants"}, {"name": "query mutants 118 119", "install": "query edge", "wasm": true, "run": "set -e; rustup toolchain install \"$RUST_TOOLCHAIN\" --profile minimal >/dev/null 2>&1; rustup default \"$RUST_TOOLCHAIN\" >/dev/null 2>&1; (cd query && bash tools/gen-signal-fixtures.sh 2>&1 | tail -4); cd query; VIZ_MUTANTS_DIR=/tmp/q node tools/mutants.mjs 118 119", "minutes": 60, "artifact": "query-mutants-118-119"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
