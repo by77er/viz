@@ -49,8 +49,6 @@ export const Reject = {
   TooOld: 7,
   TooNew: 8,
   SeriesTooLarge: 9,
-  PointTooLarge: 10,
-  RequestFull: 11,
 } as const
 
 const REASONS: Record<number, string> = {
@@ -63,8 +61,6 @@ const REASONS: Record<number, string> = {
   [Reject.TooOld]: 'timestamp older than the accept window',
   [Reject.TooNew]: 'timestamp too far in the future',
   [Reject.SeriesTooLarge]: 'label set too large to fit one batch',
-  [Reject.PointTooLarge]: 'histogram or summary with too many buckets or label bytes to fit one batch',
-  [Reject.RequestFull]: 'histogram or summary that did not fit the limits of one request (send fewer data points per request: in the Collector, sending_queue.batch.max_size of the exporter, or send_batch_max_size of the batch processor)',
 }
 
 const utf8Strict = new TextDecoder('utf-8', { fatal: true })
@@ -95,11 +91,6 @@ function validUtf8(buf: Uint8Array, s: number, e: number): boolean {
   }
 }
 
-const pad8 = (n: number): number => (n + 7) & ~7
-
-/** The size of a batch of `rows` rows whose series table entries take `tableBytes`. */
-const batchBytes = (tableBytes: number, rows: number): number => pad8(16 + tableBytes) + pad8(4 * rows) + 16 * rows
-
 /** Accumulates the validated series and rows of one request. */
 export class Collector {
   // Series table: encoded entries back to back in one arena.
@@ -114,15 +105,11 @@ export class Collector {
   private readonly routeByHash = new Map<number, number>()
   private readonly byHash = new Map<number, number>()
   private readonly nextSameHash: number[] = []
-  /** The labels `measure` kept, in the order they are stored, and how many. */
   private order = new Int32Array(64)
-  private kept = 0
 
   // Rows, in arrival order.
   nRows = 0
   rowSeries = new Uint32Array(1024)
-  /** 1: this row belongs to the same data point as the row before it, and is stored with it or not at all. */
-  rowPart = new Uint8Array(1024)
   rowTs = new Float64Array(1024)
   rowVal = new Uint8Array(8 * 1024)
   private valView = new DataView(this.rowVal.buffer)
@@ -131,8 +118,6 @@ export class Collector {
   received = 0
   rejectedTotal = 0
   readonly rejected = new Map<string, number>()
-  /** For some reasons, the first metric refused for it. */
-  private readonly rejectedIn = new Map<string, string>()
 
   private readonly minTs: number
   private readonly maxTs: number
@@ -164,32 +149,26 @@ export class Collector {
     return new DataView(this.arena.buffer, this.arena.byteOffset + this.entryOff[i]!, 8).getBigInt64(0, true)
   }
 
-  /** `metric`: named in the summary if it is the first refused for this reason. */
-  reject(reason: number | string, count: number, metric = ''): void {
+  reject(reason: number | string, count: number): void {
     if (count <= 0) return
     const r = typeof reason === 'string' ? reason : REASONS[reason]!
     this.rejected.set(r, (this.rejected.get(r) ?? 0) + count)
-    if (metric !== '' && !this.rejectedIn.has(r)) this.rejectedIn.set(r, metric.length > 100 ? `${metric.slice(0, 97)}...` : metric)
     this.rejectedTotal += count
     this.received += count
   }
 
   /** "3 timestamp older than the accept window; 1 duplicate label name" */
-  rejectionSummary(max = 512): string {
-    const s = [...this.rejected].map(([r, n]) => {
-      const metric = this.rejectedIn.get(r)
-      return `${n} ${r}${metric === undefined ? '' : `, first in ${metric}`}`
-    }).join('; ')
-    return s.length > max ? `${s.slice(0, max - 3)}...` : s
+  rejectionSummary(): string {
+    const s = [...this.rejected].map(([r, n]) => `${n} ${r}`).join('; ')
+    return s.length > 512 ? `${s.slice(0, 509)}...` : s
   }
 
   /**
-   * Check and sort one label set without storing it. `offs` holds four offsets into `buf` per
-   * label: name start, name end, value start, value end. Returns the bytes its entry takes in
-   * the series table, or `-Reject` if it is refused. (NUL bytes and invalid UTF-8 are found only
-   * when it is stored.)
+   * Canonicalise one label set and add it to the series table (or find it there).
+   * `offs` holds four offsets into `buf` per label: name start, name end, value start,
+   * value end. Returns the series index, or `-Reject` if the series is invalid.
    */
-  measure(buf: Uint8Array, offs: Int32Array, n: number): number {
+  addSeries(buf: Uint8Array, offs: Int32Array, n: number): number {
     const L = this.limits
     if (this.order.length < n) this.order = new Int32Array(Math.max(n, this.order.length * 2))
     const order = this.order
@@ -220,23 +199,9 @@ export class Collector {
       order[j] = i
       m++
     }
-    this.kept = m
 
     // A batch must hold at least one row of this series: header, this entry, one row.
-    if (batchBytes(bytes, 1) > L.maxBatchBytes) return -Reject.SeriesTooLarge
-    return bytes
-  }
-
-  /**
-   * Canonicalise one label set and add it to the series table (or find it there). `offs` as for
-   * `measure`. Returns the series index, or `-Reject` if the series is invalid.
-   */
-  addSeries(buf: Uint8Array, offs: Int32Array, n: number): number {
-    const bytes = this.measure(buf, offs, n)
-    if (bytes < 0) return bytes
-    const L = this.limits
-    const order = this.order
-    const m = this.kept
+    if (pad8(16 + bytes) + 8 + 16 > L.maxBatchBytes) return -Reject.SeriesTooLarge
 
     if (this.arenaLen + bytes > this.arena.length) {
       // Doubling, but not past the decoded-size limit (checked below, once the series is known new).
@@ -397,27 +362,20 @@ export class Collector {
     return idx
   }
 
-  /** 0 if `ts` is inside the accept window, else the reason it is refused. */
-  outside(ts: number): number {
-    // Integers beyond 2^53 are far outside any window; which side depends on the sign.
-    if (!(ts >= this.minTs)) return Reject.TooOld
-    if (!(ts <= this.maxTs)) return Reject.TooNew
-    return 0
-  }
-
   /** Validates the timestamp and reserves a row; returns the byte offset of its value, or -1. */
   private row(series: number, ts: number): number {
-    const outside = this.outside(ts)
-    if (outside !== 0) {
-      this.reject(outside, 1)
+    this.received++
+    // Integers beyond 2^53 are far outside any window; which side depends on the sign.
+    if (!(ts >= this.minTs)) {
+      this.rejectedTotal++
+      this.rejected.set(REASONS[Reject.TooOld]!, (this.rejected.get(REASONS[Reject.TooOld]!) ?? 0) + 1)
       return -1
     }
-    this.received++
-    return this.push(series, ts, 0)
-  }
-
-  /** Reserves a row; returns the byte offset of its value. */
-  private push(series: number, ts: number, part: 0 | 1): number {
+    if (!(ts <= this.maxTs)) {
+      this.rejectedTotal++
+      this.rejected.set(REASONS[Reject.TooNew]!, (this.rejected.get(REASONS[Reject.TooNew]!) ?? 0) + 1)
+      return -1
+    }
     const i = this.nRows
     if (i >= this.limits.maxSamples) throw tooLarge(`more than ${this.limits.maxSamples} samples in one request`)
     if (i === this.rowTs.length) {
@@ -425,9 +383,6 @@ export class Collector {
       const s = new Uint32Array(cap)
       s.set(this.rowSeries)
       this.rowSeries = s
-      const g = new Uint8Array(cap)
-      g.set(this.rowPart)
-      this.rowPart = g
       const t = new Float64Array(cap)
       t.set(this.rowTs)
       this.rowTs = t
@@ -437,37 +392,9 @@ export class Collector {
       this.valView = new DataView(v.buffer)
     }
     this.rowSeries[i] = series
-    this.rowPart[i] = part
     this.rowTs[i] = ts
     this.nRows = i + 1
     return i * 8
-  }
-
-  /**
-   * Whether there is room for a data point of `n` series whose table entries take `bytes`
-   * (contracts/BATCH.md, "Points of several series"): 0, or the reason the point is refused. It
-   * must fit one batch by itself and the request must stay within its limits. Every series is
-   * counted as new to the request, so the answer needs no lookup and nothing has to be undone.
-   */
-  room(n: number, bytes: number): number {
-    const L = this.limits
-    if (batchBytes(bytes, n) > L.maxBatchBytes) return Reject.PointTooLarge
-    if (this.nSeries + n > L.maxSeries || this.nRows + n > L.maxSamples || this.arenaLen + bytes > L.maxDecodedBytes) return Reject.RequestFull
-    return 0
-  }
-
-  /**
-   * Add a data point of several series: one row for each of `series[0..n)`, all at `ts`, with the
-   * eight value bytes at `values[8 * i..]`. The rows stay together (`rowPart`). The caller has
-   * asked `outside` and `room`, so all of them are added.
-   */
-  addPoint(series: ArrayLike<number>, n: number, ts: number, values: Uint8Array): void {
-    this.received++
-    for (let i = 0; i < n; i++) {
-      const p = this.push(series[i]!, ts, i === 0 ? 0 : 1)
-      const v = this.rowVal
-      for (let k = 0; k < 8; k++) v[p + k] = values[8 * i + k]!
-    }
   }
 
   /**
@@ -511,26 +438,26 @@ export interface MetricBatch extends Batch {
   seriesIds: BigInt64Array
 }
 
+const pad8 = (n: number): number => (n + 7) & ~7
+
 /**
  * Split the collected rows into `VZB1` batches: rows are grouped by `slotOf(series)`,
- * and each slot's rows are cut into batches of at most `maxBatchBytes`. A cut is only ever
- * made between data points: the rows of one point are in one batch, and a batch holds at
- * least one point. Row order within a slot is arrival order.
- *
- * Rows marked in `skip` are left out (`leaveOut` in src/route.ts marks whole points), and the
- * cuts stay where they are without it: a batch that loses no row comes out byte-identical, and
- * no row moves from one batch to another.
+ * and each slot's rows are cut into batches of at most `maxBatchBytes` (a batch always
+ * holds at least one row). Row order within a slot is arrival order. Rows of a series
+ * marked in `skip` are left out (series a shard refused for the active-series limit).
  */
 export function buildBatches(c: Collector, slotOfSeries: ArrayLike<number>, maxBatchBytes: number, skip?: Uint8Array): Map<number, MetricBatch[]> {
   const nSeries = c.nSeries
   const counts = new Map<number, number>()
   for (let r = 0; r < c.nRows; r++) {
+    if (skip && skip[c.rowSeries[r]!]) continue
     const slot = slotOfSeries[c.rowSeries[r]!]!
     counts.set(slot, (counts.get(slot) ?? 0) + 1)
   }
   const rowsOf = new Map<number, { rows: Uint32Array; n: number }>()
   for (const [slot, n] of counts) rowsOf.set(slot, { rows: new Uint32Array(n), n: 0 })
   for (let r = 0; r < c.nRows; r++) {
+    if (skip && skip[c.rowSeries[r]!]) continue
     const s = rowsOf.get(slotOfSeries[c.rowSeries[r]!]!)!
     s.rows[s.n++] = r
   }
@@ -539,66 +466,38 @@ export function buildBatches(c: Collector, slotOfSeries: ArrayLike<number>, maxB
   const stamp = new Int32Array(nSeries)
   const local = new Int32Array(nSeries)
   let gen = 0
-  /** The batch that starts at `rows[from]`: where it ends, and its series table. */
-  const cut = (rows: Uint32Array, from: number): Cut => {
-    gen++
-    const series: number[] = []
-    let tableBytes = 0
-    // Where the last point began: the batch ends there if that point does not fit.
-    let point = from
-    let pointSeries = 0
-    let pointBytes = 0
-    for (let to = from; to < rows.length; to++) {
-      if (c.rowPart[rows[to]!] === 0) {
-        point = to
-        pointSeries = series.length
-        pointBytes = tableBytes
-      }
-      const s = c.rowSeries[rows[to]!]!
-      const isNew = stamp[s] !== gen
-      const table = tableBytes + (isNew ? c.entryLen[s]! : 0)
-      if (point > from && batchBytes(table, to - from + 1) > maxBatchBytes) {
-        series.length = pointSeries
-        return { to: point, series, tableBytes: pointBytes }
-      }
-      if (isNew) {
-        stamp[s] = gen
-        local[s] = series.length
-        series.push(s)
-        tableBytes = table
-      }
-    }
-    return { to: rows.length, series, tableBytes }
-  }
   const out = new Map<number, MetricBatch[]>()
   for (const [slot, { rows }] of rowsOf) {
     const batches: MetricBatch[] = []
-    for (let from = 0; from < rows.length; ) {
-      let table = cut(rows, from)
-      let own = rows.subarray(from, table.to)
-      from = table.to
-      if (skip && own.some((r) => skip[r])) {
-        own = own.filter((r) => !skip[r])
-        if (own.length === 0) continue
-        table = cut(own, 0)
+    let from = 0
+    while (from < rows.length) {
+      gen++
+      const series: number[] = []
+      let tableBytes = 0
+      let to = from
+      for (; to < rows.length; to++) {
+        const s = c.rowSeries[rows[to]!]!
+        const isNew = stamp[s] !== gen
+        const table = tableBytes + (isNew ? c.entryLen[s]! : 0)
+        const n = to - from + 1
+        if (n > 1 && pad8(16 + table) + pad8(4 * n) + 16 * n > maxBatchBytes) break
+        if (isNew) {
+          stamp[s] = gen
+          local[s] = series.length
+          series.push(s)
+          tableBytes = table
+        }
       }
-      batches.push(encodeBatch(c, table, own, local))
+      batches.push(encodeBatch(c, series, rows, from, to, local, tableBytes))
+      from = to
     }
-    if (batches.length > 0) out.set(slot, batches)
+    out.set(slot, batches)
   }
   return out
 }
 
-interface Cut {
-  /** The row after the batch's last one. */
-  to: number
-  /** The batch's series in table order, and what their entries take. */
-  series: number[]
-  tableBytes: number
-}
-
-function encodeBatch(c: Collector, { series, tableBytes }: Cut, rows: Uint32Array, local: Int32Array): MetricBatch {
-  const n = rows.length
+function encodeBatch(c: Collector, series: number[], rows: Uint32Array, from: number, to: number, local: Int32Array, tableBytes: number): MetricBatch {
+  const n = to - from
   const idxAt = pad8(16 + tableBytes)
   const tsAt = idxAt + pad8(4 * n)
   const valAt = tsAt + 8 * n
@@ -617,7 +516,7 @@ function encodeBatch(c: Collector, { series, tableBytes }: Cut, rows: Uint32Arra
     p += c.entryLen[s]!
   }
   for (let i = 0; i < n; i++) {
-    const r = rows[i]!
+    const r = rows[from + i]!
     view.setUint32(idxAt + 4 * i, local[c.rowSeries[r]!]!, true)
     // i64 from a safe integer, without BigInt: two's complement by halves.
     const ts = c.rowTs[r]!
@@ -636,7 +535,7 @@ function encodeBatch(c: Collector, { series, tableBytes }: Cut, rows: Uint32Arra
     view.setUint32(tsAt + 8 * i + 4, hi >>> 0, true)
   }
   for (let i = 0; i < n; i++) {
-    const src = rows[i]! * 8
+    const src = rows[from + i]! * 8
     bytes.set(c.rowVal.subarray(src, src + 8), valAt + 8 * i)
   }
   return { bytes, rows: n, seriesIds: BigInt64Array.from(series, (s) => c.seriesId(s)) }
