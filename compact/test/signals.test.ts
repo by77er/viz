@@ -161,6 +161,27 @@ describe('compaction of spans, trace_index and logs', () => {
     expect(new TextDecoder().decode(new Uint8Array(file, tok[0], 4))).toBe('VZT1')
   })
 
+  it('logs with metadata values of 65,535 bytes merge whole, beside rows with short ones', async () => {
+    const s = signalStream('logs', 'long')
+    const value = (i: number, k: number) => `${i}.${k} `.padEnd(65_535, 'at com.example.Shop.checkout ')
+    for (let i = 0; i < 4; i++) {
+      const ts = BigInt(T0 + i * 60_000) * NS
+      const rows = Array.from({ length: 20 }, (_, k) => ({ entry: 0, ts: ts + BigInt(k), line: `line ${i} ${k}`, metadata: [['x', k % 4 === 0 ? value(i, k) : `${k}`]] as [string, string][] }))
+      // A row of the segment before it again: the merge must see that the long values are the same.
+      if (i > 0) rows.push({ entry: 0, ts: BigInt(T0 + (i - 1) * 60_000) * NS, line: `line ${i - 1} 0`, metadata: [['x', value(i - 1, 0)]] })
+      await append(s.shard, s.tenant, encodeLogBatch([{ labels: { service_name: 'api' } }], rows))
+      await s.shard.seal(s.tenant)
+    }
+    expect(await flushSettled(env, engine, s.tenant, s.shardName)).toMatchObject({ status: 'ok', awaitingLog: false })
+    const before = await reader(s.ledger)
+    expect(before.logs).toHaveLength(80)
+    expect(before.logs.filter((x) => x.length > 65_535)).toHaveLength(20)
+    const r = await compactStep(env, engine, s.tenant, { now: QUIET })
+    expect(r).toMatchObject({ status: 'merged', job: { table: 'logs', level: 1 }, outputs: [{ rows: 80 }] })
+    const after = await reader(s.ledger)
+    expect(after.logs.length === 80 && after.logs.every((x, i) => x === before.logs[i])).toBe(true)
+  })
+
   it('a closed day: spans become one level-2 file per hour, trace_index and logs one per day; the rows never change', async () => {
     // Spans over three hours of one day, and logs, each four units.
     const at = (i: number) => T0 + (i % 3) * HOUR + i * 1000

@@ -215,7 +215,8 @@ test('oauth-public: once a kept viz-control version had OAUTH_PUBLIC, an unstamp
 test('oauth-public: the signal-data rule keeps D69\'s refusal (serving_below_floor defaults to refuse)', async () => {
   const { floorRules, floorForwardOnly, deployFloorProblems } = await import('../lib/floors.mjs')
   const plan = JSON.parse((await import('node:fs')).readFileSync(new URL('../workers.json', import.meta.url), 'utf8'))
-  const [signals, oauth] = floorRules(plan, undefined)
+  const rules = floorRules(plan, undefined)
+  const [signals, oauth] = ['signal-data', 'oauth-public'].map((name) => rules.find((r) => r.name === name))
   assert.deepEqual([signals.servingBelow, oauth.servingBelow], ['refuse', 'forward-only'])
   const below = (rule) => ({ value: 'x', workers: rule.floors.map((f) => ({ floor: f, now: { schemas: { 'publisher.Publisher': { latest: 9 } }, floors: [rule.name] }, serving: { schemas: null, floors: null } })) })
   assert.equal(deployFloorProblems(signals, below(signals)).length, 3)

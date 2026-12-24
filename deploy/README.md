@@ -1225,6 +1225,21 @@ at exactly 4 ever serves there, the oldest publisher a rollback can reach once t
 the first with D67, and the D67 → D64 rollback that `publisher/test/signals.test.ts` shows does not
 exist there; nothing is lost by that. To have it, deploy a commit with D64 and without D67 first.
 
+**The rule `log-metadata-values`** (D116, 2026-12-24; its switch is not set in production yet).
+`INGEST_LOG_VALUE_BYTES` on viz-ingest is the longest structured metadata value of a log record that
+edge stores. Unset it is 8,192 bytes, what every release reads; over that, edge writes batches that a
+decoder from before D116 refuses whole (`contracts/BATCH.md`, "Longer metadata values"):
+
+| Worker | Floor | Judged by | What an older one does with the data |
+|---|---|---|---|
+| viz-query | D116 | `VIZ_FLOORS` stamp, given by configure only when `query/src/shards.ts` exports `LOG_METADATA_VALUE_BYTES` | fails every log query that reads the tail of a shard holding such a batch, until the shard has been flushed |
+| viz-ingest | D116 | `VIZ_FLOORS` stamp, when `flush/src/formats.ts` exports `LOG_METADATA_VALUE_BYTES` | cannot encode the segment: it and everything of that tenant's shard after it wait (stuck, not lost) |
+
+Judged as `signal-data` is. So it takes two releases: the one that brings the rule stamps both Workers,
+and the next may set the var (`"INGEST_LOG_VALUE_BYTES": "65535"` in `stack/wrangler.jsonc`). A release
+that does both at once is refused, because the Workers it replaces are not stamped, and they are what
+a failed promotion would put back. **Never rename the rule.**
+
 **The second rule, `oauth-public`** (D69, point 6; second review of D70, m-3; added 2026-11-26).
 Once OAuth is public, rolling viz-control back to `3cbabb8` or earlier (PR #8, what production first
 served, among them) would mint credentials without an expiry the Worker can see and bring B-1 back;

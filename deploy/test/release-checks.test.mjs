@@ -213,6 +213,51 @@ test('floors: while the switch was never on, they refuse nothing', async () => {
   assert.equal(servingRelease(PUB), 'r0')
 })
 
+test('floors: INGEST_LOG_VALUE_BYTES goes on only over a viz-query and a viz-ingest that read such values; once it has been on, neither goes back below that, and the release before the switch stays in reach', async () => {
+  const RULE = 'log-metadata-values'
+  /** As `shipped`: `reads` stamps viz-query and viz-ingest at the rule's floor too, `bytes` is viz-ingest's INGEST_LOG_VALUE_BYTES. */
+  const long = async (name, { reads = true, bytes = null } = {}) => {
+    release(name)
+    const file = join(stageDir, 'manifest.json')
+    const manifest = readJsonc(file)
+    for (const w of manifest.workers.filter((x) => [INGEST, QUERY].includes(x.name))) {
+      const cfg = readJsonc(join(REPO_ROOT, w.config))
+      if (reads) {
+        w.floors = ['signal-data', RULE]
+        cfg.vars.VIZ_FLOORS = JSON.stringify({ v: 1, at: w.floors })
+      }
+      if (bytes && w.name === INGEST) cfg.vars.INGEST_LOG_VALUE_BYTES = bytes
+      writeFileSync(join(REPO_ROOT, w.config), JSON.stringify(cfg))
+    }
+    writeFileSync(file, JSON.stringify(manifest))
+    const { result, error, log } = await captured(() => deploy({ stage: STAGE }))
+    assert.equal(error, undefined, `${name}: ${error?.stack}\n${log}`)
+    return { exit: result.exit, record: result.record, log }
+  }
+  const r0 = await long('r0', { reads: false })
+  assert.equal(r0.exit, 0, r0.log)
+  // Reader and writer in one release (contracts/COMPATIBILITY.md §7): refused for both Workers as they serve.
+  const both = await long('r1', { bytes: '65535' })
+  assert.equal(both.exit, 3, both.log)
+  assert.equal(both.log.match(/serving now is below its floor/g).length, 2, both.log)
+  for (const w of [QUERY, INGEST]) assert.match(both.log, new RegExp(`this release sets INGEST_LOG_VALUE_BYTES=65535, and the ${w} serving now is below its floor \\(not stamped`))
+  assert.equal(servingRelease(INGEST), 'r0', 'nothing promoted')
+  const r2 = await long('r2')
+  assert.equal(r2.exit, 0, r2.log)
+  const r3 = await long('r3', { bytes: '65535' })
+  assert.equal(r3.exit, 0, r3.log)
+  assert.deepEqual(r3.record.floors.filter((f) => f.name === RULE), [{
+    name: RULE, writer: INGEST, var: 'INGEST_LOG_VALUE_BYTES', value: '65535', on: true, workers: [QUERY, INGEST].map((worker) => ({ worker, atFloor: true, servingAtFloor: true })),
+  }])
+  const below = await back(r0.record)
+  assert.equal(below.result.exit, 3, below.log)
+  for (const w of [QUERY, INGEST]) assert.match(below.log, new RegExp(`${w}: this rollback would restore version .* below its floor \\(not stamped .* set INGEST_LOG_VALUE_BYTES=65535`))
+  assert.deepEqual(restores(readState()), [], 'nothing restored')
+  const off = await back(r2.record)
+  assert.equal(off.result.exit, 0, off.log)
+  assert.equal(serving(readState(), INGEST).vars.INGEST_LOG_VALUE_BYTES, undefined, 'the switch is off again')
+})
+
 // ───────────────────────── format versions (review of D60, m-13; D69) ─────────────────────────
 
 test('m-13: a rollback below the release that reads store.anomaly-state 2 is refused once a release wrote it; to the reader it is allowed', async () => {

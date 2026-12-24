@@ -50,13 +50,15 @@ describe('spans and logs end to end (INGEST_SIGNALS on)', () => {
     const pb = tracesProto([{ attrs: [['service.name', { s: 'svc-0' }], ['service.instance.id', { s: 'pod-0' }]], scopes: [{ name: 'lib', spans: pbSpans }] }])
     expect((await postSignal('/v1/traces', t.key, pb, 'application/x-protobuf', { env: SIGNAL_INGEST })).status).toBe(200)
     for (const s of pbSpans) model.spans.set(spanKey(hex(s.traceId), hex(s.spanId)), { start: s.start, v: `${s.name} @${s.start}` })
-    // Loki push (protobuf, snappy-compressed by the writer), one stream with structured metadata.
-    const loki = [{ labels: '{job="nginx", instance="n-1"}', entries: [{ ts: now, line: 'GET / 200', md: [['user', 'ann']] as [string, string][] }, { ts: now + 1n, line: 'GET /x 404' }] }]
+    // Loki push (protobuf, snappy-compressed by the writer), one stream with structured metadata, one value of it long.
+    const trace: [string, string][] = [['stack', 'at com.example.Shop.checkout(Shop.java:42) '.repeat(2000).slice(0, 65_000)], ['user', 'bob']]
+    const loki = [{ labels: '{job="nginx", instance="n-1"}', entries: [{ ts: now, line: 'GET / 200', md: [['user', 'ann']] as [string, string][] }, { ts: now + 1n, line: 'GET /x 404' }, { ts: now + 2n, line: 'POST /pay 500', md: trace }] }]
     const pushed = await postSignal('/loki/api/v1/push', t.key, lokiProto(loki), 'application/x-protobuf', { env: SIGNAL_INGEST })
     expect(pushed.status, await pushed.clone().text()).toBe(204)
     const sid = streamIdOf([['instance', 'n-1'], ['job', 'nginx']])
     model.logs.set(logKey(sid, now, 'GET / 200', [['user', 'ann']]), { ts: now, v: 'sev 0' })
     model.logs.set(logKey(sid, now + 1n, 'GET /x 404', []), { ts: now + 1n, v: 'sev 0' })
+    model.logs.set(logKey(sid, now + 2n, 'POST /pay 500', trace), { ts: now + 2n, v: 'sev 0' })
 
     // Nothing flushed yet: everything comes from the tails, and nothing from the metric pool.
     expect((await checkSignals(t.name, model, sim.signalShards, 'before flush')).files).toEqual([])
@@ -148,7 +150,7 @@ describe.skipIf(!corpus.SIGNALS_CORPUS_REQUESTS)('an OTLP corpus through the wri
     const requests = JSON.parse(corpus.SIGNALS_CORPUS_REQUESTS!) as { path: string; contentType: string; contentEncoding?: string; body: string }[]
     // The corpus was decoded with its own clock: accept everything around it (contract limits stay).
     const limits = { maxSpans: 1e7, maxLogRecords: 1e7, maxDecompressedBytes: 1 << 30, maxBodyBytes: 1 << 30, spanAcceptBackMs: 1e13, spanAcceptAheadMs: 1e13, logAcceptBackMs: 1e13, logAcceptAheadMs: 1e13 }
-    const ingestEnv = { INGEST_SIGNALS: 'traces,logs', INGEST_LIMITS: JSON.stringify(limits) }
+    const ingestEnv = { INGEST_SIGNALS: 'traces,logs', INGEST_LOG_VALUE_BYTES: '65535', INGEST_LIMITS: JSON.stringify(limits) }
     sim = await createSim(1, 1, { signals: true })
     const t = sim.tenants[0]!
     // Small segments: many units, so duplicates and retries cross units as they do in production.
