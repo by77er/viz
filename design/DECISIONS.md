@@ -6782,3 +6782,44 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D130. What is a query is made in Explore; a change is a draft until it is saved, and what can be undone asks nothing
+
+**Decision.** Everything a person can read in the app they can also make, change, take back and decide there. The
+flows are in `design-system/flows/v10/README.md`. What binds them:
+
+- A panel and a monitor are a query with a frame, made and changed in Explore: a head and a few fields round the query
+  and its result. The order, width and sections of a dashboard are changed on the dashboard itself. A small choice opens
+  from its button. There is no second query editor, no wizard, and no JSON to write; the JSON stays as a view.
+- A change is a draft in the person's browser until it is saved, and what it will do is shown first, on the tenant's own
+  data: a panel at its place, a monitor by when it would have fired in the last week, a proposal as before and after, a
+  shorter retention by what it deletes.
+- What can be taken back asks nothing and offers *Undo* where the act was: deleting a dashboard is two presses, and it can
+  be brought back for 30 days. What cannot be taken back says so in a dialog, and asks for a typed word only if nobody can
+  make the thing again (a monitor's history, data past a shorter retention).
+- When two people save at the same time, changes that do not touch each other are put together by the app and shown before
+  the save. Where both changed the same thing, both are drawn and the person chooses.
+- A proposal is one row for each change, taken or left by itself. An application's name is shown as its own claim.
+- Which alerts go where is a list of sentences, first that fits counts. It stands with the monitors, not in the settings.
+
+**Alternatives.** (a) An editor of its own for each thing, a panel editor and an alert form: two query editors that drift
+apart, and the chart that prompted the change is no longer on the screen. (b) Dialogs for the small forms: they cover the
+data the choice is about. (c) Every change is live for everybody at once, with the history as the only net: no moment at
+which a person says "this is what I mean", and one revision a press, of which a dashboard may have 500. (d) A question
+before every delete: always answered with yes, it protects nobody, and it is an act more each time. (e) The last save
+wins, or a lock while somebody edits: the first loses work, the second blocks a team on a forgotten tab. (f) The tree of
+matchers of Alertmanager's configuration as the editor: right for those who know it, and kept as text; most teams need
+one level.
+
+**Why.** The platform review of 2026-12 found that every one of these acts needs a command and JSON written by hand:
+three commands to decide a proposal, another key and about 14 lines for a monitor. In the flows it is two and three acts,
+counted on the design and not yet measured on a build. The control API already answers what this needs for dashboards
+(base revisions, what changed since, messages, restore for 30 days, changes that are taken one by one), so the design
+shows what exists. The monitors' API lacks some of it: versions, a silence for alerts that start later, a test message;
+the requests are listed with the flows.
+
+**Cost.** A draft lives in one browser, so it cannot be continued on another computer or by somebody else. A frame in
+Explore has more states than a form of its own. Sentences do not hold every configuration of the notifier; what they do
+not hold is shown and kept, and changed as text.
+
+**Would change if.** Dashboards are lost by the press that asks nothing (then it asks); drafts are wanted on another
+computer (then control keeps them); or most teams' alerts turn out to need rules inside rules.
