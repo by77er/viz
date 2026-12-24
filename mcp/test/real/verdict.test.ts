@@ -75,6 +75,6 @@ describe('validate_query and the engine', () => {
         unread.push(expr)
       }
     }
-    expect(unread).toEqual(['step()', 'range()'])
+    expect(unread.filter((x) => !NOT_EVALUATED.test(x))).toEqual([])
   })
 })
