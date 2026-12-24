@@ -900,6 +900,62 @@ const MUTANTS = [
     find: 'rf.refused, msRange(bound.lo, bound.hi), c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
     replace: 'rf.refused, {}, c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
   },
+  {
+    name: 'D110: the plan of a trace or log query leaves out the refusal the query would get',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: "if (e instanceof ApiError && e.errorType === 'execution') return { errorType: e.errorType, error: e.message }",
+    replace: "if (e instanceof ApiError && e.errorType === 'execution') return null",
+  },
+  {
+    name: "D110: a trace or log query is planned under PromQL's limits, not its own signal's",
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/index.ts',
+    find: 'const limits = await tenantLimits(c.env, c.tenant, signal)\n    checkServable(limits)',
+    replace: 'const limits = c.limits',
+  },
+  {
+    name: 'D110: a query of a signal the deployment does not answer is planned',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/index.ts',
+    find: "    if (!signalEnabled(c.env, signal)) throw new ApiError('unsupported', `this deployment does not answer queries of ${signal}`)\n",
+    replace: '',
+  },
+  {
+    name: 'D110: the plan of a search does not say that its numbers are partial',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: 'return answer(returns, [index, spans], spans, true, refusal)',
+    replace: 'return answer(returns, [index, spans], spans, false, refusal)',
+  },
+  {
+    name: 'D110: a search is planned without the spans of its range',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: '      windowSpans(c, spans.certain)\n',
+    replace: '',
+  },
+  {
+    name: 'D110: the trace index is planned over the window, not the bound',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: "const first = await planTable(c, 'trace_index', b.minTs, b.maxTs)\n    const second = await planTable(c, 'spans', w.minTs, w.maxTs)",
+    replace: "const first = await planTable(c, 'trace_index', w.minTs, w.maxTs)\n    const second = await planTable(c, 'spans', w.minTs, w.maxTs)",
+  },
+  {
+    name: 'D110: a log query is planned over the range of its first selector only',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: 'const hull = hullOf(plan.selectors)\n    if (!hull) return answer(',
+    replace: 'const hull = hullOf(plan.selectors.slice(0, 1))\n    if (!hull) return answer(',
+  },
+  {
+    name: 'D110: a log plan calls every row it reads certain',
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: 'rowsAtLeast: rows?.certain ?? 0,',
+    replace: 'rowsAtLeast: rows?.rows ?? 0,',
+  },
 ]
 
 function run(cmd, args, opts = {}) {
@@ -912,8 +968,12 @@ function buildWasm() {
 
 function suite(files = []) {
   const out = join(mkdtempSync(join(tmpdir(), 'viz-query-mutants-')), 'result.json')
-  // At most two workers: the machine is shared with other engineers' builds.
-  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`])
+  // At most two workers: the machine is shared with other engineers' builds. A module cache of its
+  // own for every run: `node_modules` is the shared tree's, and a cache used by two runs can hand a
+  // mutant the code of another.
+  const cache = mkdtempSync(join(scratch, 'cache-'))
+  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--fsModuleCachePath', cache, '--reporter=json', `--outputFile=${out}`])
+  rmSync(cache, { recursive: true, force: true })
   let json
   try {
     json = JSON.parse(readFileSync(out, 'utf8'))

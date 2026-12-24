@@ -13,7 +13,7 @@ import { ApiError } from './coordinator'
 import type { Route } from './index'
 import { NS_PER_S, count, defaultStep, duration, lokiTime, nowNs, tempoMetricsTime, tempoSeconds, traceIdParam } from './sigparams'
 import { traceProto } from './otlpproto'
-import { logLabels, logQuery, traceById, traceMetrics, traceSearch, traceTagValues, traceTags } from './signals'
+import { logLabels, logQuery, signalPlan, traceById, traceMetrics, traceSearch, traceTagValues, traceTags } from './signals'
 
 const HOUR = 3600n * NS_PER_S
 
@@ -212,3 +212,28 @@ export function lokiRoute(path: string): Route | null {
   const name = decode(m[1]!)
   return name === null ? null : l(lokiLabels('values'), name)
 }
+
+// ─────────────────────────────────── plan ───────────────────────────────────
+
+/**
+ * viz's `/api/v1/plan` for a TraceQL or LogQL query (`lang`; index.ts `plan`, D110). A range
+ * (`start`, `end`, `step`; the last hour and a dynamic step without them) or, for a LogQL metric
+ * query, one `time`. Times as Loki's API reads them: integers of ten or fewer digits are seconds.
+ */
+export const planRoute =
+  (lang: 'traceql' | 'logql'): Route['handler'] =>
+  async (c, params) => {
+    const query = opt(params, 'query')
+    if (query === null) throw new ApiError('bad_data', 'missing parameter query')
+    const t = opt(params, 'time')
+    if (t !== null && lang === 'traceql') throw new ApiError('bad_data', 'invalid parameter "time": a TraceQL query is planned over a range; use start and end')
+    if (t !== null) {
+      const time = lokiTime('time', t)
+      return JSON.stringify(await signalPlan(c, { lang, query, instant: true, startNs: time, endNs: time, stepNs: 1n }))
+    }
+    const { start, end } = lokiWindow(params, HOUR)
+    const st = opt(params, 'step')
+    const step = st === null ? defaultStep(start, end) : duration('step', st)
+    if (step <= 0n) throw new ApiError('bad_data', 'invalid parameter "step": must be positive')
+    return JSON.stringify(await signalPlan(c, { lang, query, instant: false, startNs: start, endNs: end, stepNs: step }))
+  }
