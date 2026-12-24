@@ -7,12 +7,14 @@ import type { Actor, DashboardList, DashboardSummary } from '../api/types'
 import { formatAge, useWaiting } from '../explore/waiting'
 import { Ago } from '../monitors/Status'
 import { useSession } from '../shell/session'
+import { RecordingRefusal } from '../shell/RecordingRefusal'
 import type { DashboardsSearch } from './model'
+import { isFrozen, now as clockNow } from '../lib/clock'
 
 /** How long after the last keystroke the list is asked for again, in ms. A wait, not a motion. */
 const SEARCH_DELAY = 250
 /** The most dashboards one request returns (control's limit). */
-const PAGE = 200
+export const PAGE = 200
 
 /** The key of the list as the query cache holds it; the dashboard page reads a name from it before its own answer arrives. */
 export const listKey = (connectionId: string, q: string, tag: string) => ['dashboards', connectionId, q, tag] as const
@@ -110,9 +112,12 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
   // Every dashboard is here: in order of name. Some are not: in the API's order (by id), and the caption says so.
   const whole = !!data && data.items.length === data.total
   const rows = useMemo(() => (data ? (data.items.length === data.total ? [...data.items].sort((a, b) => a.name.localeCompare(b.name, 'en')) : data.items) : []), [data])
-  const now = Date.now()
+  const now = clockNow()
   const forbidden = error instanceof PromApiError && error.status === 403
   const firstRun = !!data && data.total === 0 && !filtered && !list.isPlaceholderData
+  // A recording is never read again: when it was read is the notice's instant, so the head does not say it.
+  const recorded = isFrozen()
+  const subLines = recorded ? undefined : '2'
 
   return (
     <div className="vz-page" data-testid="dashboards-list">
@@ -121,12 +126,17 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
           <h1 className="vz-page-title">Dashboards</h1>
           {/* As on Monitors (PageHeader, "List pages"): how many dashboards the tenant has and when the list was read, one line each, kept from the first frame; waiting while it is first asked for, not drawn in a first run or an error. */}
           {data && all.data && all.data.total > 0 ? (
-            <p className="vz-page-sub" data-lines="2" data-testid="dashboards-sub">
-              <span className="vz-qty">{all.data.total}</span> {all.data.total === 1 ? 'dashboard' : 'dashboards'}.<br />
-              Read <Ago ms={list.dataUpdatedAt} />.
+            <p className="vz-page-sub" data-lines={subLines} data-testid="dashboards-sub">
+              <span className="vz-qty">{all.data.total}</span> {all.data.total === 1 ? 'dashboard' : 'dashboards'}.
+              {!recorded && (
+                <>
+                  <br />
+                  Read <Ago ms={list.dataUpdatedAt} />.
+                </>
+              )}
             </p>
           ) : !error && !firstRun && !(data && all.data) ? (
-            <p className="vz-page-sub" data-lines="2" data-waiting="" data-testid="dashboards-sub" />
+            <p className="vz-page-sub" data-lines={subLines} data-waiting="" data-testid="dashboards-sub" />
           ) : null}
         </div>
       </header>
@@ -179,6 +189,12 @@ export function DashboardsListPage({ search }: { search: DashboardsSearch }) {
         {error ? (
           forbidden ? (
             <NoPermission error={error} onSignIn={() => signOut('left')} />
+          ) : errorKind(error) === 'recording' ? (
+            <RecordingRefusal error={error} what="dashboards" testId="list-refused">
+              <Link to="/dashboards" search={{}} className="vz-link" data-testid="list-refused-back">
+                See every dashboard
+              </Link>
+            </RecordingRefusal>
           ) : (
             <div className="vz-empty" role="alert" data-testid="list-error">
               <p className="vz-empty-title">

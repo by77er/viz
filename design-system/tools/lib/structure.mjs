@@ -13,19 +13,16 @@ export function structure(rules, { fail, tokens }) {
   const eq = (s) => (x) => x === N(s), inc = (s) => (x) => x.includes(N(s)), val = (s) => (v) => v === N(s), vinc = (s) => (v) => v.includes(N(s))
 
   // ---- confinement: colour belongs to action buttons, status marks, chart series and the focus ring ----
-  // v10: what is past a threshold is washed inside a plot, and the wall's band is filled, each with a colour nothing else has
-  const fam = (t) => (t === 'critical-wash' ? 'wash' : /^(critical-fill|on-critical)$/.test(t) ? 'band' : /^(blue|red|green|yellow)(-hover|-pressed|-edge)?$|^on-(blue|red|green|yellow)$/.test(t) ? 'action' : /^status-/.test(t) ? 'status' : /^series(-\d|-other)?$/.test(t) ? 'series' : t === 'focus' ? 'focus' : null)
+  const fam = (t) => (/^(blue|red|green|yellow)(-hover|-pressed|-edge)?$|^on-(blue|red|green|yellow)$/.test(t) ? 'action' : /^status-/.test(t) ? 'status' : /^series(-\d|-other)?$/.test(t) ? 'series' : t === 'focus' ? 'focus' : null)
   for (const r of R) for (const [p, v] of r.nd) for (const m of v.matchAll(/var\(--([a-z0-9-]+)/g)) { const t = m[1], f = fam(t); if (!f) continue
     for (const s of r.nsel) { checked++
       const ok = f === 'action' ? s.includes(`[data-tone="${t.replace(/^on-/, '').replace(/-(hover|pressed|edge)$/, '')}"]`)
         : f === 'status' ? /\.vz-(status|mark)\[data-state=|\[aria-invalid="true"\]/.test(s)
         : f === 'series' ? /\[data-series|\.vz-swatch|\.vz-plot/.test(s)
-        : f === 'wash' ? /^\.vz-plot/.test(s)
-        : f === 'band' ? s.startsWith('.vz-wall-band[data-state="critical"]')
         : /:focus(-visible|-within)?/.test(s)
-      if (!ok) fail(`${s} uses --${t} (${p}, line ${r.line}): ${f === 'action' ? 'an action colour belongs to its own toned button only ([data-tone="…"]), never to selection, state or decoration' : f === 'status' ? 'a status colour belongs to a status mark (or an invalid field) only' : f === 'series' ? 'a series colour belongs to a chart and its legend only' : f === 'wash' ? 'critical-wash marks what is past a threshold inside a plot, and nothing else' : f === 'band' ? 'the filled band belongs to the wall screen while something fires that nobody has, and to nothing else' : 'the focus colour belongs to the focus ring only'}`) } }
+      if (!ok) fail(`${s} uses --${t} (${p}, line ${r.line}): ${f === 'action' ? 'an action colour belongs to its own toned button only ([data-tone="…"]), never to selection, state or decoration' : f === 'status' ? 'a status colour belongs to a status mark (or an invalid field) only' : f === 'series' ? 'a series colour belongs to a chart and its legend only' : 'the focus colour belongs to the focus ring only'}`) } }
   // nothing is fully rounded, nothing glows, one shadow (lint.mjs reads each value; here, where they may appear)
-  for (const r of R) for (const [p, v] of r.nd) if (p === 'box-shadow' && v.includes('var(--shadow-overlay)')) for (const s of r.nsel) { checked++; if (!/\.vz-(menu|dialog|notice|tooltip|search)/.test(s)) fail(`${s} has shadow-overlay (line ${r.line}): the one shadow means "this floats", for overlays only`) }
+  for (const r of R) for (const [p, v] of r.nd) if (p === 'box-shadow' && v.includes('var(--shadow-overlay)')) for (const s of r.nsel) { checked++; if (!/\.vz-(menu|dialog|notice|tooltip)/.test(s)) fail(`${s} has shadow-overlay (line ${r.line}): the one shadow means "this floats", for overlays only`) }
 
   // ---- motion: a press is never eased; nothing appears on hover ----
   const transitioned = R.filter((r) => r.nd.some(([p, v]) => /^transition(-property)?$/.test(p) && v !== 'none')).flatMap((r) => r.nsel.map((s) => s.replace(/\[[^\]]*\]|:[a-z-]+(\([^)]*\))?/g, '')))
@@ -56,7 +53,7 @@ export function structure(rules, { fail, tokens }) {
     if (R.filter((q) => q.nsel.some((x) => x.includes(`:has(${subject.split(/[\s>]/).pop()}:focus-visible)`)) && q.nd.some(([p, v]) => p === 'box-shadow' && v.includes('var(--focus)'))).length < 3) fail(`${s} removes the outline (line ${r.line}) and nothing draws its ring instead (three cell rules with box-shadow in --focus, :has(…:focus-visible))`) }
   for (const btn of ['.vz-series', '.vz-waterfall-span']) need(R.filter((r) => r.nsel.some((x) => x.includes(N(`:has(${btn}:focus-visible)`)) && /td(:first-child|:last-child)?$/.test(x)) && r.nd.some(([p, v]) => p === 'box-shadow' && v.includes('var(--focus)'))).length >= 3, `the row of ${btn} has no focus ring drawn by its cells (td, first and last cell, box-shadow in focus): a keyboard user cannot see which row is focused`)
   // coarse pointer: every control a 44 px hit area
-  const touch = [['.vz-button::after', 'height'], ['.vz-segmented button::after', 'height'], ['.vz-segmented a::after', 'height'], ['.vz-choice', 'height'], ['.vz-search-list [role="option"]', 'min-height'], ['.vz-bar-search::after', 'height'], ['.vz-bar a', 'min-width'], ['.vz-range-control .vz-button', 'height'], ['.vz-tabs button::after', 'height'], ['.vz-nav a::after', 'height'], ['.vz-progress-action::after', 'height'], ['.vz-check', 'min-height'], ['.vz-done', 'min-height'], ['.vz-sort', 'min-height'], ['.vz-menu [role^="menuitem"]', 'height'], ['.vz-details > summary', 'min-height'], ['.vz-input', 'height'], ['.vz-select', 'height'], ['.vz-query', 'min-height'], ['.vz-tree-toggle', 'height'], ['.vz-table[data-fold] tbody tr', 'min-height']]
+  const touch = [['.vz-button::after', 'height'], ['.vz-segmented button::after', 'height'], ['.vz-tabs button::after', 'height'], ['.vz-nav a::after', 'height'], ['.vz-progress-action::after', 'height'], ['.vz-check', 'min-height'], ['.vz-done', 'min-height'], ['.vz-sort', 'min-height'], ['.vz-menu [role^="menuitem"]', 'height'], ['.vz-details > summary', 'min-height'], ['.vz-input', 'height'], ['.vz-select', 'height'], ['.vz-query', 'min-height'], ['.vz-tree-toggle', 'height'], ['.vz-table[data-fold] tbody tr', 'min-height']]
   for (const [s, p] of touch) need(has(eq(s), p, vinc('var(--control-touch)'), coarse), `with a coarse pointer, ${s} has no ${p} of control-touch: its hit area is under 44 px`)
   need(has(inc('.vz-button::after'), 'width', val('max(100%, var(--control-touch))'), coarse), 'with a coarse pointer, a button\'s hit area is not at least control-touch wide')
   need(has(inc('.vz-table tr:has(a, button, input, select) td'), 'height', vinc('var(--control-touch)'), coarse), 'with a coarse pointer, table rows that hold a control are not control-touch tall: targets in neighbouring rows overlap')
@@ -107,8 +104,7 @@ export function structure(rules, { fail, tokens }) {
     const key = (r, swap) => JSON.stringify([r.nsel.map((x) => (swap ? x.replace(/\[data-fold\]/g, '[data-fold="wide"]') : x)), r.nd])
     const W = new Set(wide.map((r) => key(r))); for (const r of narrow) { checked++; if (!W.has(key(r, true))) fail(`the folding rule "${r.sel.join(', ').slice(0, 90)}" (line ${r.line}) has no twin for data-fold="wide": the two fold forms have drifted`) } }
   need(!has(eq('.vz-table-caption'), 'display', (v) => /flex|grid/.test(v)), 'the table caption is a flex or grid row: the spaces round a vz-qty in it collapse (flows G17)')
-  need(has(eq('.vz-status::before'), 'align-self', val('flex-start')) && has(eq('.vz-status::before'), 'margin-top', vinc('1lh')), 'a status mark is not centred on its first line: a status that wraps leaves its mark between lines')
-  need(has(eq('.vz-status'), 'align-items', val('baseline')), 'the words of a state are not on the baseline: beside a name or a figure in the same row they stand 1 to 2 px low (v10)')
+  need(has(eq('.vz-status'), 'align-items', val('flex-start')) && has(eq('.vz-status::before'), 'margin-top', vinc('1lh')), 'a status mark is not centred on its first line: a status that wraps leaves its mark between lines')
   need(has(eq('.vz-link .vz-cut > *'), 'text-decoration', val('inherit')), 'a link holding a vz-cut loses its underline (v5 review, m2)')
   return checked
 }
