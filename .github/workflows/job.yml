@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "main layers", "install": "app design-system", "wasm": false, "run": "npm i -g --no-audit --no-fund playwright@1.63.0 > \"$OUT/setup.log\" 2>&1 && playwright install chromium >> \"$OUT/setup.log\" 2>&1 && export NODE_PATH=\"$(npm root -g)\" TZ=UTC\ncd app && npm run build > \"$OUT/build.log\" 2>&1 || { tail -20 \"$OUT/build.log\"; exit 1; }\nVIZ_E2E_APP_PORT=8820 VIZ_E2E_MOCK_PORT=9020 node e2e/layers.cjs > \"$OUT/layers.log\" 2>&1; rc=$?\ngrep -E \"^FAIL|rror:\" \"$OUT/layers.log\" | cut -c1-400 | head -20\necho \"RESULT layers rc=$rc pass=$(grep -c ^PASS \"$OUT/layers.log\") fail=$(grep -c ^FAIL \"$OUT/layers.log\")\" | tee \"$OUT/summary.txt\"\n", "minutes": 40, "artifact": "main-layers"}]
+        include: [{"name": "must pass", "install": "", "wasm": false, "run": "echo fine", "minutes": 5, "artifact": "must-pass"}, {"name": "must fail", "install": "", "wasm": false, "run": "echo about to fail; exit 3", "minutes": 5, "artifact": "must-fail"}, {"name": "must fail in a pipe", "install": "", "wasm": false, "run": "false | cat", "minutes": 5, "artifact": "must-fail-in-a-pipe"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -30,10 +30,13 @@ jobs:
         env: { DIRS: '${{ matrix.install }}' }
         run: for d in $DIRS; do (cd "$d" && npm ci --no-audit --no-fund); done
       - name: Run
+        shell: bash
         env: { RUN: '${{ matrix.run }}' }
         run: |
           export OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          set +e
           bash -o pipefail -c "$RUN" 2>&1 | tee "$OUT/log.txt"
+          rc=${PIPESTATUS[0]}; echo "$rc" > "$OUT/exit-code"; exit "$rc"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: '${{ matrix.artifact }}', path: '${{ runner.temp }}/out', retention-days: 3 }

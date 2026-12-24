@@ -13,6 +13,7 @@
 //   VIZ_MUTANT_DIR=<scratch dir> ONLY=<part of a name> node e2e/mutants.cjs   some, and no result file
 //   SET=review2 ...   the fixes for the second design review instead (results in mutants-review2.txt)
 //   PART=unit | PART=e2e   the mutants that only unit tests are asked to catch, or the others; results in mutants-v9-<part>.txt
+//   node e2e/mutants.cjs --check   runs nothing: every mutant of both sets still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // A mutant names the checks that must catch it: `unit` (vitest, the whole suite) or sections
 // of e2e/app.cjs (the copy is then built and only those sections run), or `prod` (e2e/prod.cjs).
@@ -22,11 +23,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const SOURCE = path.resolve(__dirname, '..')
-if (!process.env.VIZ_MUTANT_DIR) {
+const CHECK = process.argv.includes('--check')
+if (!CHECK && !process.env.VIZ_MUTANT_DIR) {
   console.error('VIZ_MUTANT_DIR is required: mutants are applied to a copy outside the shared tree')
   process.exit(2)
 }
-const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR), 'app')
+const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR || path.parse(SOURCE).root), 'app')
 if (ROOT.startsWith(path.resolve(SOURCE, '..') + path.sep)) {
   console.error('VIZ_MUTANT_DIR is inside the repository: refusing')
   process.exit(2)
@@ -57,7 +59,7 @@ const LIST = [
   m('sign-in: the key\'s whole text is shown as its label', U, 'src/shell/session.tsx', "return m ? `${m[1]}_…` : ''", 'return key'),
   m('whoami: the key is sent in the address', U, 'src/api/client.ts', "const res = await this.send('/api/v1/control/whoami', { method: 'GET' }, opts)", "const res = await this.send('/api/v1/control/whoami?key=' + this.token, { method: 'GET' }, opts)"),
   m('whoami: any 200 is trusted as an identity', U, 'src/api/client.ts', "if (!v || typeof v.tenant !== 'string' || !Array.isArray(v.scopes)) throw new PromApiError('parse', 'The answer is not an identity', res.status)", "if (!v) throw new PromApiError('parse', 'The answer is not an identity', res.status)\n    v.tenant ??= ''\n    v.scopes ??= ['read']"),
-  m('mock whoami: a key without the read scope is not told who it is', U, 'mock/handler.ts', "if (opts.readlessToken && token === opts.readlessToken) return identity('write-only key', ['write'])", ''),
+  m('mock whoami: a key without the read scope is not told who it is', U, 'mock/handler.ts', "        [opts.readlessToken, 'write-only key', ['write']],\n", ''),
   // ---- sign-in on the page
   m('sign-in: the key is kept in localStorage', ['signin'], 'src/shell/session.tsx', "if (key) sessionStorage.setItem(KEY_STORE, key)", "if (key) { sessionStorage.setItem(KEY_STORE, key); localStorage.setItem(KEY_STORE, key) }"),
   ['sign-in: the key field has a name and the form is a GET', ['signin'], [['src/shell/SignIn.tsx', 'method="post"', 'method="get"'], ['src/shell/SignIn.tsx', 'data-mono=""\n              type={show', 'data-mono=""\n              name="key"\n              type={show']]],
@@ -111,7 +113,7 @@ const LIST = [
   m('the address is written with the router\'s default: the page goes to the top after a change of form', ['shift'], 'src/explore/ExplorePage.tsx', 'replace, resetScroll: false }),', 'replace }),'),
   m('the table prepared for an earlier result is shown for a later one', ['flow'], 'src/explore/ExplorePage.tsx', 'if (have && have.aligned === a && have.chart === c) return have.table', 'if (have) return have.table'),
   // ---- what the gateway serves
-  m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/help", "/settings"]', '"documents": ["/", "/explore", "/dashboards", "/help"]'),
+  m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help"]'),
   m('serve.json: the policy allows inline scripts', U, 'serve.json', "script-src 'self';", "script-src 'self' 'unsafe-inline';"),
   m('the theme is applied by an inline script', ['prod'], 'vite.config.ts', "return [{ tag: 'script', attrs: { src }, injectTo: 'head-prepend' }]", "return [{ tag: 'script', children: readFileSync(file, 'utf8'), injectTo: 'head-prepend' }]"),
 ]
@@ -147,6 +149,7 @@ const REVIEW2 = [
   m('B2, dashboards: a panel\'s links stand in a plain list, under 44 px with a finger (the check that passes over "Min" must still fail)', ['dash:narrow'], 'src/dashboards/PanelView.tsx', '<ul className="vz-links" data-testid="panel-links">', '<ul data-testid="panel-links">'),
   m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', "if (backendDown) wasDown.current = true\n    else if (backendUp && wasDown.current) {", "if (backendDown) wasDown.current = true\n    else if (backendUp) {"),
 ]
+if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, [...LIST, ...REVIEW2].map(([name, , edits]) => ({ name, edits })))
 const SET = process.env.SET === 'review2' ? { list: REVIEW2, file: 'mutants-review2', title: 'Mutants of the fixes for the second design review (SET=review2 e2e/mutants.cjs)' } : { list: LIST, file: 'mutants-v9', title: 'Mutants of the move to design system v9 (e2e/mutants.cjs)' }
 
 const only = process.env.ONLY
@@ -161,7 +164,7 @@ const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE
 function checksOf(checks) {
   const failed = []
   if (checks.includes('unit')) {
-    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run'])
+    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', '--no-fsModuleCache'])
     for (const l of (r.stdout + r.stderr).split('\n')) { const x = /^\s*(?:×|✗|FAIL)\s+(.+?)(?:\s+\d+ms)?$/.exec(l); if (x && !/^src\/|^mock\//.test(x[1])) failed.push(`unit: ${x[1].trim().slice(0, 110)}`) }
     if (r.status !== 0 && failed.length === 0) failed.push('unit: the run failed (a type or import error)')
   }
@@ -201,7 +204,7 @@ for (const [name, checks, edits] of list) {
     if (!saved.has(p)) saved.set(p, src)
     const cur = fs.readFileSync(p, 'utf8')
     if (!cur.includes(from)) { applied = false; break }
-    fs.writeFileSync(p, cur.replace(from, to))
+    fs.writeFileSync(p, cur.replace(from, () => to))
   }
   let line
   if (!applied) line = `NOT APPLIED  ${name}  (the text to change was not found: the mutant is out of date)`

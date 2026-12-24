@@ -1,10 +1,11 @@
-"""Test-strength check: apply one semantic mutation at a time, run the three test suites, restore the file.
+"""Test-strength check: apply one semantic mutation at a time to a COPY of this crate in a scratch directory
+(never to the shared tree: AGENTS.md, Evidence), run the three test suites, restore the copy's file.
 
-Usage: python3 tools/mutate.py [index ...]   (needs CARGO_TARGET_DIR-independent cargo; run from anywhere)
+Usage: [MUTATE_DIR=/path/to/scratch] python3 tools/mutate.py [index ...]
+       python3 tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
 """
-import subprocess, sys, re, os, shutil
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-env=dict(os.environ, CARGO_TARGET_DIR=ROOT+'/target')
+import subprocess, sys, re, os, shutil, tempfile
+CRATE=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # read, never written
 MUTS=[
  ("range window closed on the left", 'src/eval.rs',
   '                let lo = s.ts.partition_point(|&t| t <= start);\n                let hi = s.ts.partition_point(|&t| t <= e);\n                if hi <= lo {\n                    continue;\n                }\n                let w = Window',
@@ -53,6 +54,19 @@ MUTS=[
  ("stddev aggregation returns the variance", 'src/eval.rs',
   'token::T_STDDEV => (g.value / g.count).sqrt(),', 'token::T_STDDEV => g.value / g.count,'),
 ]
+if '--check' in sys.argv:  # deploy/test/mutants-check.test.mjs runs it
+    stale=0
+    for name,f,old,new in MUTS:
+        n=open(os.path.join(CRATE,f)).read().count(old)
+        if n!=1 or old==new:
+            stale+=1; print(f'STALE  {name}: its text occurs {n} times in {f}')
+    print(f'{len(MUTS)-stale} of {len(MUTS)} mutants apply')
+    sys.exit(1 if stale else 0)
+scratch=tempfile.mkdtemp(prefix='viz-promql-mutants-', dir=os.environ.get('MUTATE_DIR'))
+ROOT=os.path.join(scratch,'promql')
+shutil.copytree(CRATE, ROOT, ignore=shutil.ignore_patterns('target','target-*'))
+env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(scratch,'target'))
+print(f'scratch copy: {ROOT}',flush=True)
 only = [int(x) for x in sys.argv[1:]]
 for idx,(name,f,old,new) in enumerate(MUTS):
     if only and idx not in only: continue
@@ -63,7 +77,7 @@ for idx,(name,f,old,new) in enumerate(MUTS):
     try:
         res=[]
         for t in ['upstream','api','props']:
-            p=subprocess.run(['cargo','test','--test',t,'--','--nocapture'],cwd=ROOT,env=env,capture_output=True,text=True)
+            p=subprocess.run(['cargo','test','-j','2','--test',t,'--','--nocapture','--test-threads','2'],cwd=ROOT,env=env,capture_output=True,text=True)
             out=p.stdout+p.stderr
             if 'could not compile' in out:
                 res.append(f'{t}: COMPILE ERROR'); print(out[-1500:]); continue
@@ -80,3 +94,6 @@ for idx,(name,f,old,new) in enumerate(MUTS):
         print(f'[{idx}] {name}\n     '+' | '.join(res),flush=True)
     finally:
         open(path,'w').write(orig)
+# The copy and its target directory run to gigabytes on a shared disk: delete them.
+shutil.rmtree(scratch,ignore_errors=True)
+print(f'scratch copy {scratch} deleted')

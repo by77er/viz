@@ -2,6 +2,7 @@
 // it to FAIL, restore the file.
 //   node scripts/mutants.mjs [substring of a mutant name]
 //   node scripts/mutants.mjs --stack      the same mutants against the end-to-end suite in ../stack
+//   node scripts/mutants.mjs --check      runs nothing: every pattern still applies, once (deploy/ci/mutants-check.cjs)
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout. The script refuses to run in a git checkout; copy the tree
@@ -12,7 +13,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
-if (existsSync(`${ROOT}.git`)) {
+const CHECK = process.argv.includes('--check')
+if (!CHECK && existsSync(`${ROOT}.git`)) {
   console.error(`mutants: ${ROOT} is a git checkout. Run this on a copy in a scratch directory (AGENTS.md, Evidence).`)
   process.exit(2)
 }
@@ -88,6 +90,7 @@ const mutants = [
   ['M-3: the watermark read walks every metric_series file', F,
     "minTs: Number.MAX_SAFE_INTEGER, maxTs: 0 })", 'minTs: 1, maxTs: 0 })'],
 ]
+if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}flush`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })))
 
 const stack = process.argv.includes('--stack')
 const only = process.argv.slice(2).find((a) => a !== '--stack')
@@ -101,7 +104,7 @@ for (const [name, file, from, to] of mutants) {
     survived++
     continue
   }
-  writeFileSync(path, original.replace(from, to))
+  writeFileSync(path, original.replace(from, () => to))
   let failed = false
   let detail = ''
   let cache = ''

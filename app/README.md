@@ -154,8 +154,23 @@ node e2e/real.cjs                           # the app on the real API, sign-in i
 node real/stack.mjs stop
 ```
 
-The end-to-end scripts use the globally installed Playwright (`require('playwright')`), start
-the mock and `vite preview` (or their own static server) themselves and stop them afterwards.
+The end-to-end scripts take Playwright from `NODE_PATH`: the machine's global one, or the pinned one of
+`../deploy/ci/browsers`. They start the mock and `vite preview` (or their own static server) themselves and
+stop them afterwards. A pull request that changes what they read runs them all in CI, in Chromium; a weekly
+run has them in Firefox and WebKit and at other times (`deploy/README.md`, "CI"). To run one as CI does:
+
+```sh
+npm ci --ignore-scripts --prefix deploy/ci/browsers && node deploy/ci/browsers.mjs install    # once, from the repository's root
+node deploy/ci/browsers.mjs run monitors          # builds the app first; `list` names the jobs
+```
+
+| Variable | What it does |
+|---|---|
+| `VIZ_E2E_NOW` | the time the suite, the mock and every page believe it is when the run starts: an instant (`2027-01-01T00:04:00Z`) or an offset (`+9h`). Unset: the machine's. A test that takes today for granted fails at some of these; one that expects a date of the fixtures asks `dated` for the app's way to write it then (the year is left out this year only). Not for `real.cjs` and `contract.cjs`: the local stack's clock cannot be set (`e2e/clock.cjs`) |
+| `VIZ_E2E_BROWSER` | `firefox` or `webkit`; unset, `chromium`. The images and the measurements are Chromium's alone |
+| `VIZ_E2E_TIMES=0` | upper limits on how long something took are printed and not judged: for a machine that is not the reference one |
+| `VIZ_E2E_OUT=<dir>` | an image of every open page at each failed check |
+
 `e2e/app.cjs` and `e2e/errors.cjs` use ports 8820 and 8821 unless `VIZ_E2E_APP_PORT` and
 `VIZ_E2E_MOCK_PORT` are set (plus app port + 20 and mock port + 10 for a mock that requires a
 key); `e2e/prod.cjs` uses `VIZ_PROD_PORT` (18940) and the two after it.
@@ -2818,7 +2833,7 @@ Entered in `design/DECISIONS.md` as part of D80.
   editor's linter knows full PromQL, so it will accept queries the mock rejects.
 - Its HTTP surface is the real API's, checked request by request by `e2e/contract.cjs`
   ("Mock and real API"): methods and statuses per endpoint, error types and wording (no
-  position in parse errors), `WWW-Authenticate`, the 34 `X-Viz-*` cost headers (most are 0:
+  position in parse errors), `WWW-Authenticate`, the `X-Viz-*` cost headers (most are 0:
   the mock reads no files), CORS, gzip with `Vary: Origin, Accept-Encoding`, sorted label sets, label endpoints bounded by `start`
   and `end`, the query-size and nesting limits, times and steps in whole milliseconds, and,
   with `--require-token` / `--readless-token`, the 401 and 403 answers. Values agree with
@@ -3103,7 +3118,7 @@ on this tree:
 | 5 | Version what the app stores in the browser, and ignore what it does not know | **Not done as versions.** What is stored (`viz.key`, `viz.identity`, `viz.chart.reserve:<view>` and the chart's `vz-series8:<view>` in `sessionStorage`; `viz.theme` in `localStorage`) is read defensively (a value of the wrong shape is ignored) and carries no version; the earlier app's `viz.settings` is removed on start. The address's parameters are unchanged from the earlier app |
 | 6 | `serve.json` is read strictly: change it and `deploy/` together | **Holds today.** `serve.json` has been unchanged since early in this change (one change then: the policy's `style-src 'self' 'unsafe-inline'` in place of `style-src 'self'; style-src-attr 'unsafe-inline'`, because the editor adds `<style>` elements); `e2e/prod.cjs` fails if the build writes a file `serve.json` does not cover; the build writes no source map |
 | 7 | The document must fit a variable (about 3.6 kB) | **Holds today**: `dist/index.html` is 921 bytes, with no inline script or style. Nothing in the build enforces the limit |
-| 8 | The browser the suites need is in no `package.json` | **Not done.** `e2e/` uses the Playwright installed on this machine; no lockfile installs it, so CI cannot run `e2e/app.cjs`, `errors.cjs` or `prod.cjs` |
+| 8 | The browser the suites need is in no `package.json` | **Done on 2026-12-24 (D109).** `deploy/ci/browsers/package-lock.json` pins Playwright, and CI runs every suite in it. Until then `e2e/` used the Playwright installed on one machine, and CI ran none of them |
 
 ## Needed changes in the design system
 

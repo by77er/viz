@@ -4,6 +4,7 @@
 // edit, must pass.
 //
 //   VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs [--only M1,M2]
+//   node e2e/mutants-spacing.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // Each copy links node_modules, dashboard/ and contracts/ from this checkout (read, never written) and is deleted afterwards.
 const path = require('node:path')
@@ -48,6 +49,7 @@ const MUTANTS = [
   { id: 'M23', what: 'second review N5: below 640 px the top bar keeps the order of its markup (the name, the sections, the tenant and Settings wrap where they fall)', file: CSS, from: '  .vz-nav > :is(.vz-nav-name, .vz-nav-end, .vz-nav-end ~ *) { order: 2; }\n', to: '' },
   { id: 'M24', what: 'second review, at 320 px: a select in a filters row is as wide as its longest option', file: CSS, from: '.vz-filters > .vz-field > .vz-select { width: calc(var(--overlay-min) / 2); }', to: '.vz-filters > .vz-field > .vz-select { }' },
 ]
+if (process.argv.includes('--check')) require('../../deploy/ci/mutants-check.cjs')(TREE, MUTANTS.map((m) => ({ name: m.id, edits: [[m.file, m.from, m.to], ...(m.and ? [[m.file, ...m.and]] : [])] })))
 
 /** app/ and design-system/ without what is large and not needed to build and measure. */
 function copy(dir) {
