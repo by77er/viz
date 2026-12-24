@@ -20,7 +20,6 @@ Durable Object.
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
 | `src/limits.ts` | Limits and the accept window, with defaults |
 | `src/recorded.ts` | `RecordedSamples`: the entrypoint the ruler writes recording-rule samples to over a service binding (contracts/ingest.ts) |
-| `src/streams.ts` | `TenantStreams`: the entrypoint through which control has a tenant's streams registered before its senders write (contracts/ingest.ts, D111) |
 | `src/otel.ts` | What OTLP traces and logs share: AnyValue and KeyValue decoding (protobuf, JSON), canonical OTLP JSON and plain JSON text, the typed attribute list encoding, a byte writer, partial-success bodies |
 | `src/spans.ts` | OTLP/HTTP traces (protobuf, JSON) → validated spans → `VZB1` signal 2 batches |
 | `src/logs.ts` | OTLP/HTTP logs (protobuf, JSON) and Loki push (protobuf, JSON) → validated log records → `VZB1` signal 3 batches; the OTLP-to-labels mapping |
@@ -41,12 +40,11 @@ only to cross-check the hand-written codecs.
 | `POST /loki/api/v1/push` | Loki push: `application/x-protobuf` with a snappy block body, or `application/json` optionally gzipped; only when `INGEST_SIGNALS` contains `logs` |
 | `GET /healthz` | `200 ok` |
 
-And two RPC entrypoints, reachable only through a service binding (never over HTTP):
+And one RPC entrypoint, reachable only through a service binding (never over HTTP):
 
 | Entrypoint | Method |
 |---|---|
 | `RecordedSamples` (contracts/ingest.ts) | `write(tenant, batches: SampleBatch[]): Promise<void>`: the ruler's recording-rule output |
-| `TenantStreams` (contracts/ingest.ts) | `register(tenant, pool: TenantPool \| null): Promise<TenantStreamsResult>`: a tenant's streams registered before its senders write, for control |
 
 Bindings: `SHARD` (Durable Object namespace), `CONFIG` (KV), `DEFAULT_POOL` (JSON `PoolMap`
 for tenants without their own), optionally `INGEST_LIMITS` (JSON overriding any field
@@ -145,7 +143,6 @@ shared pool.
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
 | Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
 | Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
-| Any slot is new to the tenant and its registration not yet logged (`backpressure`, scope `registering`, D61): only where nobody registered it ahead (below) | 503, `Retry-After: 1`, "a new stream is being registered"; nothing of the request is stored in that slot | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
@@ -266,26 +263,6 @@ involved.
   unreadable, a shard unreachable, an unexpected error) is `unavailable`. A rejection without a
   word therefore comes only from the platform (no entrypoint, the callee's CPU or memory limit, a
   lost connection), which is when the ruler falls back to Remote Write (D52).
-
-## A tenant's streams registered ahead (contracts/ingest.ts, D111)
-
-In production a shard refuses the first write of a new stream until the tenant's ledger has logged the
-stream's registration (`SHARD_REGISTRATION: "logged"`, D61), and edge answers that write 503 with
-`Retry-After`. `TenantStreams`, a second named entrypoint of the ingest Worker, does that step without
-a write. viz-control calls it for a new tenant and before it publishes a changed pool map, so the
-tenant's first writes find their streams registered.
-
-- **Who may call.** As for `RecordedSamples`: only a binding that names the entrypoint and whose
-  `props.caller` is in `TENANT_STREAMS_CALLERS` (`viz-control`).
-- **Which shards.** Exactly those edge would route the tenant's writes to under that map, in the three
-  pools (metrics, `{pool}/traces`, `{pool}/logs`), by the router's own functions. All three whatever
-  `INGEST_SIGNALS` says. The map is the caller's argument; `null` is the shared pool, `DEFAULT_POOL`.
-- **What it does.** It calls `ensureStream` on each shard, at most six at a time, and asks those that
-  are not yet registered again after 0.2 to 0.5 s: the ledger logs a registration about 0.2 s after it
-  committed it, plus one R2 write.
-- **Bounded.** It answers within 4 s whatever the shards do (`TENANT_STREAMS_WAIT_MS`): `registered`,
-  or `pending` with how many are. A shard that was asked goes on by itself. It never throws.
-- **Idempotent.** A stream that exists is left as it is; asked again, nothing is written.
 
 ## Active-series limit
 
@@ -570,9 +547,6 @@ Conflict risk with the unmerged branches: none in `edge/`.
 
 ## Not implemented
 
-- **Waiting for a registration instead of refusing.** A write to a stream nobody registered ahead (a slot
-  an older tenant never used, a shard that lost its storage) is answered 503 at once and is the sender's
-  to repeat; edge does not hold the request (D111, "Alternatives").
 - **D77's refusal before decoding is per isolate**, and the probe's answer is not carried into the
   append ("A 429 stores nothing; a known refusal is not decoded again").
 
@@ -743,14 +717,10 @@ over the active-series limit is 400 and the existing series are written, also at
 **Registration before writes (D61).** A shard's `registering` refusal (the stream's
 registration is not yet logged) is answered 503 with `Retry-After`, never 429, for Remote
 Write and OTLP, and is not taken for an overloaded shard: the tenant's next request still
-reaches the shard (`test/overload.test.ts`, "a stream being registered (D61)…"). Its text says what it is,
-"a new stream is being registered; retry the whole request", unless a shard of the same request is
-overloaded too. Mutants,
+reaches the shard (`test/overload.test.ts`, "a stream being registered (D61)…"). Mutants,
 run on a scratch copy and both caught by that test: `registering` answered 429 ("expected 429
 to be 503"), and `registering` noted as overload ("expected 1 to be 2"). This is release A's
-edge half of D61 (`shard/README.md`, "Needed changes elsewhere" 1). Production runs the shards that way since
-D111 ("A tenant's streams registered ahead"); every way in is tested against real shards and ledgers in
-`stack/test/registration.test.ts`.
+edge half of D61 (`shard/README.md`, "Needed changes elsewhere" 1).
 
 **Mutation check of 2026-11-19** (`node scripts/mutants.mjs` on a copy of `contracts/`,
 `shard/` and `edge/` in a scratch directory; each mutant against the whole suite): **41 of
@@ -871,34 +841,6 @@ that no longer applied to `route.ts` (written before D77 changed it) were re-anc
 killed; **"a shard status edge does not know counts as stored" survived**, equivalent as before (the
 fail-closed check at the end of `appendAll` refuses an unknown status whatever `appendSlot` does with
 it). `node scripts/mutants.mjs --check`: all 127 patterns apply.
-
-### Streams registered ahead, and the refusal's own words (D111, 2026-12-24)
-
-`npx vitest run --maxWorkers=2 --fsModuleCachePath <fresh dir>`: **183 passed (17 files)**; `npx tsc --noEmit` clean.
-New: `test/streams.test.ts` (10) and one test in `test/overload.test.ts`. The shards here have no ledger, so
-these tests cover who is asked, how often and for how long; that a stream is registered in the end, and
-what a sender then sees on each path, is tested with the real ledger in `stack/test/registration.test.ts`
-and through control in `stack/test/gateway/registration.e2e.test.ts`.
-
-**Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a GitHub runner, in a full copy of the
-checkout without `.git` in which the whole unmutated suite passed first, a fresh module cache each): **17 of 17
-killed.**
-
-| Mutant (`src/streams.ts` unless named) | Caught by |
-|---|---|
-| asked for metrics only; for the tenant's first slot only; for every slot of the pool | "asks once per slot of the tenant for metrics, traces and logs…", "the shards it asks are exactly those edge sends the tenant's writes to…" |
-| a shard that answers "not registered" is taken as done; asked once, never again; a registered one is asked again | "asks the shards still waiting again, and only those…" |
-| a shard that fails is taken as done; one that hangs is waited for without end | "answers in time whatever the shards do…" |
-| more than six calls at once | "holds at most six calls at once" |
-| the caller is not checked | "refuses a binding that does not name control…" |
-| the tenant id is not checked; a map edge would not route with is used; no limit on the slots | "refuses a tenant or a map edge would not route with…" |
-| a registration under way is called an overload (`src/route.ts`) | "a stream being registered (D61)…" |
-| an overload beside a registration is called a registration (`src/route.ts`) | "one shard overloaded and another registering…" |
-| a stream being registered answered 429; or noted as an overloaded shard (`src/route.ts`) | "a stream being registered (D61)…" |
-
-Three older patterns of `scripts/mutants.mjs` do not apply to the present source (`--check` lists them: "no
-re-split after too_large", "E7 the probe holds room", "R9 an early refusal's Retry-After fixed at 1 s"). They did
-not before this change either, and nothing here re-ran them.
 
 ### Stage 3 of traces and logs (2026-11-19)
 

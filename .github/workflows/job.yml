@@ -9,48 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "cost of a new tenant", "install": "stack bench", "wasm": true, "run": "set -e; cd stack; for i in 1 2 3; do npx vitest run -c vitest.gateway.config.ts --reporter=verbose --silent=false test/gateway/cost.e2e.test.ts; done", "minutes": 20, "artifact": "cost-of-a-new-tenant"}]
+        include: [{"name": "histograms docs pictures", "install": "", "wasm": false, "run": "set -eu\nnpm install --silent --no-save --prefix \"$RUNNER_TEMP/pw\" playwright@1.63.0\nexport NODE_PATH=\"$RUNNER_TEMP/pw/node_modules\"\n\"$RUNNER_TEMP/pw/node_modules/.bin/playwright\" install --with-deps chromium > \"$RUNNER_TEMP/install.log\" 2>&1 || { tail -20 \"$RUNNER_TEMP/install.log\"; exit 1; }\ngit fetch -q --depth=1 origin main:refs/remotes/origin/main\ngit show origin/main:docs/site.json > \"$RUNNER_TEMP/before.json\"\ncat > \"$RUNNER_TEMP/serve.mjs\" <<'JS'\n// serve-site.mjs <site.json> <port>: the documentation as the gateway serves it, for pictures.\nimport { readFileSync } from 'node:fs'\nimport { createServer } from 'node:http'\nconst site = JSON.parse(readFileSync(process.argv[2], 'utf8'))\ncreateServer((req, res) => {\n  const f = site.files[new URL(req.url, 'http://x').pathname]\n  if (!f) return res.writeHead(404).end()\n  res.writeHead(200, { 'Content-Type': f.type }).end(f.base64 !== undefined ? Buffer.from(f.base64, 'base64') : f.text)\n}).listen(Number(process.argv[3]), '127.0.0.1')\nJS\nnode \"$RUNNER_TEMP/serve.mjs\" \"$RUNNER_TEMP/before.json\" 38993 & a=$!\nnode \"$RUNNER_TEMP/serve.mjs\" docs/site.json 38994 & b=$!\nsleep 1\nfor p in ingest changelog; do\n  node design-system/tools/shots.mjs capture \"http://127.0.0.1:38993/docs/$p\" \"$OUT/before\" \"$p\"\n  node design-system/tools/shots.mjs capture \"http://127.0.0.1:38994/docs/$p\" \"$OUT/after\" \"$p\"\ndone\nkill $a $b\ntest \"$(ls \"$OUT/before\" \"$OUT/after\" | grep -c png)\" = 16\n", "minutes": 20, "artifact": "histograms-docs-pictures"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }

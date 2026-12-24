@@ -112,9 +112,8 @@ app although no stage is recorded to have gone before it, "A stage before produc
  4 consumers,    LEDGER from  dashboards,       QUERY, SINK and    each call with the caller's
  hourly cron,    viz-ingest   settings);        INGEST service     own key; OAUTH: control's
  RecordedSamples              OAuthIntrospection bindings; TENANT  OAuthIntrospection
- and                          entrypoint;       (control's         entrypoint (no DO binding)
- TenantStreams                STREAMS: ingest's Tenant) by script_name;
- entrypoints                  TenantStreams (D111)
+ entrypoint                   entrypoint        (control's         entrypoint (no DO binding)
+                                                Tenant) by script_name;
      │ PUBLISHER (DO, by script_name): nudged by    cron */15
      │ maintenance runs, asked before deletion
  viz-publisher: Publisher DO, one per cell (Iceberg metadata in viz-lake); no route, no cron
@@ -992,9 +991,7 @@ every object of that class, for any tenant. `configure.mjs` deploys one only whe
 why (review of D44, M-1). Today: viz-ingest → viz-publisher's `Publisher`, viz-query →
 viz-ingest's `Shard` and `Ledger`, viz-ruler and viz-gateway → viz-control's `Tenant`. viz-mcp has
 none: it binds viz-control's `OAuthIntrospection` entrypoint (`OAUTH`, with `props: { caller:
-"viz-mcp" }`), which answers one question. viz-control has none either: to have a tenant's streams
-registered it binds viz-ingest's `TenantStreams` entrypoint (`STREAMS`, `props: { caller:
-"viz-control" }`; D111), not the shards' class. A Worker that needs one answer from another binds a
+"viz-mcp" }`), which answers one question. A Worker that needs one answer from another binds a
 named entrypoint that gives that answer; the existing entrypoint check makes sure the callee
 exports it before the caller is deployed.
 
@@ -1045,9 +1042,7 @@ these five (Trial 2 measured the four before viz-publisher was deployed).
   "floors": [{ "name": "signal-data", "writer": "viz-ingest", "var": "INGEST_SIGNALS", "value": null, "on": false,
     "workers": [{ "worker": "viz-publisher", "atFloor": true, "servingAtFloor": true }, "…"] },
     { "name": "oauth-public", "writer": "viz-control", "var": "OAUTH_PUBLIC", "value": "1", "on": true,
-    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] },
-    { "name": "registration-before-writes", "writer": "viz-ingest", "var": "SHARD_REGISTRATION", "value": "logged", "on": true,
-    "workers": [{ "worker": "viz-ingest", "atFloor": true, "servingAtFloor": true }] }],
+    "workers": [{ "worker": "viz-control", "atFloor": true, "servingAtFloor": true }] }],
   "via": { "viz-ingest": "deploy", "viz-control": "versions", "...": "..." },
   "secrets": [{ "worker": "viz-control", "name": "OAUTH_CLIENT_KEY", "action": "kept", "versionId": "…" }],
   "run": "<the VIZ_DEPLOY_RUN of every version this run uploaded>",
@@ -1253,22 +1248,6 @@ release over the 2026-11-19 production"). From the moment this release's viz-con
 as for `signal-data`: once a kept viz-control version had the switch, a release or a rollback that
 leaves viz-control below its floor is refused (exit 3), and so is a release while `OAUTH_PUBLIC` is a
 secret on viz-control. **Never rename the rule.**
-
-**The third rule, `registration-before-writes`** (D111, 2026-12-24). With `SHARD_REGISTRATION` set, a
-shard refuses the first writes of a stream its tenant's ledger has not logged, and edge must answer the
-sender 503 with `Retry-After`. Edge and the shards are one Worker, so one release always fits itself;
-during a promotion or a rollback they are not one version (Durable Objects take new code up to 30 s
-late), and an older edge then asks shards that still refuse. viz-ingest is both the writer and the one
-floor Worker:
-
-| Worker | Floor | Judged by | What an older one does |
-|---|---|---|---|
-| viz-ingest | D61 | `shard.Shard` schema ≥ 3 (VIZ_SCHEMAS). The first commit of `main` whose edge answers 503 is `375e9ba` (2026-11-28), which brought the shard's migration 3; every `main` commit before it has schema 1, and none had 2 | answers the refusal 429, which Prometheus does not retry by default: it drops those samples |
-
-Judged as `signal-data` is: refused, not forward-only, when the viz-ingest being replaced serves below
-the floor. Any non-empty value counts as on, `lazy` included: the check does not read what the value
-means, and the floor has served since November, so neither value holds a release back. **Never rename
-the rule.**
 
 `previous.json` is the same shape, captured from Cloudflare just before phase 1: what an
 automatic rollback restores. Every version is also tagged with the release SHA on
@@ -1637,37 +1616,6 @@ paths at once and edge 404 on the signal ingest paths; the data stays. A `releas
 The synthetic floor refusals (`release-checks.test.mjs`, `workflow.test.mjs`, `review-d69.test.mjs`)
 are unchanged.
 
-## The registration switch (D111)
-
-`"SHARD_REGISTRATION": "logged"` in `stack/wrangler.jsonc` (viz-ingest) is D61's second release: a
-shard takes a stream's first write only once the tenant's ledger has logged the stream. The same change
-gives viz-control the `STREAMS` binding, through which it has a new tenant's streams, and those of a
-changed pool map, registered before anybody writes to them.
-
-**Order.** One release carries both. viz-ingest is promoted before viz-control ("callees first"), so for
-some seconds the switch is on and viz-control does not yet register ahead: a tenant made in those
-seconds gets one 503 with `Retry-After` on the first write of each of its streams. The other way round,
-a viz-control with the binding over a viz-ingest without the entrypoint, happens on a rollback of
-viz-ingest alone: the call fails, the tenant is made all the same, and control asks again later.
-
-**What the tooling checks at its deploy**: viz-ingest at its floor ("Rollback floors", the third rule)
-in this release and as it serves. Production has served such a viz-ingest since 2026-11-28 by the
-repository's history; production itself was not read.
-
-**Rollback.** Setting the variable to `lazy`, or removing it, in a pull request; or `release.mjs
-rollback` to any record at the floor. Streams stay registered, and the older code takes every write. A
-rollback below the floor is refused while a viz-ingest version with the switch is among those
-Cloudflare keeps.
-
-**The deploy tests.** Setting it in the repository changed what these tests say:
-
-| Test | Now |
-|---|---|
-| `configure.test.mjs` | two new ones: every configuration that runs shards sets the variable, production's included, and names no other value; viz-control's `STREAMS` names viz-ingest's `TenantStreams` with its caller, in production and on a stage |
-| `domains.test.mjs`, `upgrade-production.test.mjs`, "the release before the switches" | `releaseBeforeSwitch` in `test/fake-account.mjs` removes this variable too, and asserts that it removed exactly the three |
-| `upgrade-production.test.mjs`, the switch release over fb77292 | refused with four problems instead of three: viz-ingest is below this floor as well |
-| `release.test.mjs`, `release-checks.test.mjs` | new: the rule by itself (what the schema of a version says about its edge), and a release, a rollback and a rollback of viz-ingest alone, refused below schema 3 and allowed at it |
-
 ## CI
 
 `.github/workflows/ci.yml` runs on pull requests to `main`, pushes to `claude/**`, and is
@@ -1715,19 +1663,6 @@ module proxy and cross-checked against GitHub's tag pages). Rust comes from the 
 ## How it was verified
 
 All measured here unless it says Cloudflare.
-
-- **The registration switch and its rollback floor (D111, 2026-12-24).** `npx tsc --noEmit` clean; `node --test
-  --test-concurrency=2 'test/*.test.mjs'` **257 of 257**; `npx vitest run --maxWorkers=2 --fsModuleCachePath
-  <fresh dir>` **418 of 418**. New tests: the table in "The registration switch (D111)". **Mutants**: four new in
-  `scripts/mutants-release.mjs`, on a copy of the tree outside git (the unmutated files passed first),
-  `node scripts/mutants-release.mjs 'registration (D111)'`: **4 of 4 killed**. What caught each: the floor lets
-  every viz-ingest pass (`at_least` 1) → 63 tests, since configure refuses a floor its evidence does not bear out;
-  the rule watches another variable → 4, first "viz-ingest's floor of registration-before-writes, shard schema 3…"
-  and "SHARD_REGISTRATION goes on only over an ingest whose edge answers…"; production runs its shards `lazy` → 3,
-  first "stack/wrangler.test.jsonc differs from the config production is generated from only by…" and
-  "SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged`…"; viz-control's binding does not say who calls
-  → "viz-control's STREAMS: viz-ingest's TenantStreams entrypoint with props naming control…". On Cloudflare:
-  `spikes/s27-registration/`.
 
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
