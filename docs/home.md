@@ -7,7 +7,7 @@
 
 ## HTTP APIs
 
-- Ingest: Prometheus Remote Write 1.0 at `/api/v1/write`; OTLP/HTTP at `/v1/metrics`, `/v1/traces`, `/v1/logs`; Loki push at `/loki/api/v1/push`. [/docs/ingest.md](/docs/ingest.md)
+- Ingest: Prometheus Remote Write 1.0 at `/api/v1/write` or `/api/v1/push`; OTLP/HTTP at `/v1/metrics`, `/v1/traces`, `/v1/logs`; Loki push at `/loki/api/v1/push`. [/docs/ingest.md](/docs/ingest.md)
 - Query: the Prometheus HTTP API at `/api/v1/…`, Tempo's at `/api/traces/…` and `/api/search`, Loki's at `/loki/api/v1/…`. [/docs/query.md](/docs/query.md)
 - Control plane (keys, dashboards, proposals, settings, audit) at `/api/v1/control/…`; monitors and alerts at `/api/v1/monitors/…`. OpenAPI 3.1: [/openapi.json](/openapi.json).
 - Every credential is one tenant's: no request names a tenant.

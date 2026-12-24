@@ -53,6 +53,10 @@ The app's own document (`app/index.html`) carries the same discovery: `<link>` e
 - the code they describe (`lib/sources.mjs`): control's and the ruler's route tables, scopes and OpenAPI documents, mcp's
   registry, OAuth constants, rate limits and REST mirror, the gateway's `routeOf` and path tables, the limits in
   `contracts/limits.mjs` and control's settings ranges, and the error codes each service raises (scanned from its source);
+- edge's decoders, asked rather than described (D116): the limits of a span and of a log record are the tables of
+  `edge/src/{spans,logs}.ts`, and the two tables that say under which name an OpenTelemetry attribute or metric is found hold
+  what those decoders made of the examples in the build. Two numbers are the deployment's to choose, the length of a metadata
+  value and the shards a tenant's limits are divided over, and come from `stack/wrangler.jsonc`;
 - **the MCP server itself**: `liveMcp()` runs `serveMcp` from `mcp/src` in this process with a credential that holds every
   scope the MCP surface honours, and asks it `initialize` (each protocol revision it accepts, including `server/discover` for
   2026-07-28), `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list`. The tool catalog, its titles,
@@ -80,6 +84,10 @@ Every example on the pages is run through the code that would receive it (`test/
   a method that route accepts and a scope that exists, and sends the body through the receiving code: OTLP JSON through
   edge's decoder and collector, Loki pushes through the log decoder, Remote Write is not in a curl example; control request
   bodies are parsed as JSON and checked against the route's fields; monitors go through `backtest_monitor`'s input schema;
+- the senders' configuration files on Send data are held to two things that went wrong with them: Prometheus is told to send
+  again after a 429, and every part that a pipeline of the Collector names is in the file. That the released programs take
+  the files as printed is tried by hand, before a change of the page is committed: `edge/scripts/senders/trial.mjs` reads them
+  from the page of a running viz, starts the programs with them, and compares what each had with what viz stored;
 - every PromQL expression (in `query=` parameters, request bodies, tool examples and `promql` blocks) goes through viz's
   own PromQL parser (`mcp/src/promql.ts`); `json` blocks must parse;
 - `examples/tools.json` holds one example per tool, each validated against the live input schema; an example for a tool the
@@ -97,9 +105,13 @@ Every example on the pages is run through the code that would receive it (`test/
 - every tool has a catalog entry; every `snake_case` code span is a tool, an argument, a field the code defines or one of a
   short list of other words; every `x:y` span is a scope and every scope is explained; every `kebab-case` span is an error
   code, a prompt or one of a short list of words; every error code the services raise is listed;
-- the numbers in the limit and rate-limit tables, the default scopes and the protocol revisions are the code's;
+- the numbers in the limit and rate-limit tables, the default scopes and the protocol revisions are the code's; the two that a
+  deployment chooses are those of `stack/wrangler.jsonc`;
+- the names tables on Send data: each row's attributes are sent through edge again and found where the row says, as a label
+  of the stream exactly when it is printed in braces;
 - `/openapi.json` holds control's and the ruler's documents path for path, has an operation for every gateway path, and
-  describes nothing the gateway does not route;
+  describes nothing the gateway does not route; each ingest path has the statuses it answers (200 for OTLP, 204 for the
+  others, 429 only where a tenant can have a rate);
 - the server card and `tools.json` name the live endpoint, revisions, tools and annotations.
 
 `test/render.test.mjs`: escaping, the refusals above, the generated-block checks, freshness of `site.json`, and that every

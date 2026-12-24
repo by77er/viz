@@ -18,7 +18,7 @@ const { checkArgs } = await import(join(ROOT, 'mcp/src/args.ts'))
 const { parsePromQL } = await import(join(ROOT, 'mcp/src/promql.ts'))
 const { Collector } = await import(join(ROOT, 'edge/src/batch.ts'))
 const { decodeOtlpJson } = await import(join(ROOT, 'edge/src/otlp.ts'))
-const { LogCollector, decodeLokiJson } = await import(join(ROOT, 'edge/src/logs.ts'))
+const { LogCollector, decodeLogsJson, decodeLokiJson } = await import(join(ROOT, 'edge/src/logs.ts'))
 const { DEFAULT_LIMITS } = await import(join(ROOT, 'edge/src/limits.ts'))
 const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
 const examples = JSON.parse(readFileSync(join(HERE, 'examples', 'tools.json'), 'utf8')).tools
@@ -96,6 +96,68 @@ test('bodies go through the code that would receive them', () => {
     for (const f of r.form) if (f.startsWith('query=') && !/loki/.test(r.path)) parsePromQL(f.slice(6))
   }
   assert.ok(checked >= 6, `only ${checked} bodies checked`)
+})
+
+test('the configuration files on Send data are whole: Prometheus sends again after a 429, and each part a pipeline of the Collector names is there', () => {
+  const files = parse(pages.find((p) => p.file === '30-ingest.md').body).filter((b) => b.type === 'code' && b.lang === 'yaml').map((b) => b.text)
+  const one = (what) => {
+    const found = files.filter((t) => what.test(t))
+    assert.equal(found.length, 1, String(what))
+    return found[0]
+  }
+  // Without it Prometheus drops what is answered 429 (edge/README.md, "What senders do with each status").
+  assert.match(one(/^remote_write:/m), /^ {4}queue_config:\n {6}retry_on_http_429: true$/m)
+  const collector = one(/^exporters:/m)
+  const named = [...collector.matchAll(/^ {6}(receivers|processors|exporters): \[(.+)\]$/gm)].flatMap(([, kind, list]) => list.split(', ').map((name) => [kind, name]))
+  assert.ok(named.length >= 6, `${named.length} parts in the pipelines`)
+  for (const [kind, name] of named) {
+    const defined = new RegExp(`^${kind}:\\n((?: .*\\n|\\n)*)`, 'm').exec(collector)?.[1] ?? ''
+    assert.match(defined, new RegExp(`^ {2}${name}:`, 'm'), `a pipeline names ${name}, which is not under ${kind}`)
+  }
+})
+
+test('the tables of names on Send data say what edge makes of each, and where it puts it', () => {
+  const md = site.files['/docs/ingest.md'].text
+  const [head, ...rows] = md.slice(md.indexOf('{#names}')).split(/\n## /)[0].split('\n').filter((l) => l.startsWith('|') && !/^\|[-|]+\|$/.test(l)).map((l) => l.slice(1, -1).split(/(?<!\\)\|/).map((c) => c.trim().replaceAll('\\|', '|')))
+  assert.deepEqual(head, ['What you set', 'In metrics', 'In logs', 'In traces'])
+  const attributes = (o) => Object.entries(o).map(([key, stringValue]) => ({ key, value: { stringValue } }))
+  const at = { timeUnixNano: `${NOW}000000000` }
+  // How a label, or an entry of metadata, lies in a batch (contracts/BATCH.md): the length of the name, the name, and the same of the value.
+  const pair = (name, value) => Buffer.concat([name, value].flatMap((t) => [Buffer.of(Buffer.byteLength(t) & 255, Buffer.byteLength(t) >> 8), Buffer.from(t)]))
+  const holds = (bytes, cell) => {
+    const [, name, value] = /(\w+)="([^"]*)"/.exec(cell)
+    return Buffer.from(bytes).includes(pair(name, value))
+  }
+  const metric = (resource, point, kind, name, unit) => {
+    const c = new Collector(DEFAULT_LIMITS, Date.now())
+    const data = { dataPoints: [{ asDouble: 1, ...at, attributes: attributes(point) }], ...(kind === 'gauge' ? {} : { aggregationTemporality: 2, isMonotonic: kind === 'counter' }) }
+    decodeOtlpJson(Buffer.from(JSON.stringify({ resourceMetrics: [{ resource: { attributes: attributes(resource) }, scopeMetrics: [{ metrics: [{ name, unit, [kind === 'gauge' ? 'gauge' : 'sum']: data }] }] }] })), c)
+    assert.equal(c.nSeries, 1)
+    return c.entry(0)
+  }
+  // Each row adds its attribute to those of the rows above it, as a sender would.
+  const sent = { resource: {}, span: {} }
+  let checked = 0
+  for (const [what, metrics, logs, traces] of rows.filter((r) => r.length === 4)) {
+    const [, of, key, value] = /^`\{ (resource|span)\.(\S+) = "([^"]+)" \}`$/.exec(traces) ?? []
+    if (of) sent[of][key] = value
+    const c = new LogCollector(DEFAULT_LIMITS, Date.now())
+    decodeLogsJson(Buffer.from(JSON.stringify({ resourceLogs: [{ resource: { attributes: attributes(sent.resource) }, scopeLogs: [{ logRecords: [{ ...at, body: { stringValue: 'x' }, attributes: attributes(sent.span) }] }] }] })), c)
+    c.seal()
+    const [batch] = c.build([0], 1 << 20).get(0)
+    if (!of) continue
+    assert.ok(holds(metric(sent.resource, sent.span, 'gauge', 'm', ''), metrics), `metrics: ${what}: ${metrics}`)
+    assert.equal(holds(c.streamBytes[0], logs), logs.startsWith('`{'), `a label exactly when it stands in braces: ${what}: ${logs}`)
+    assert.ok(holds(batch.bytes, logs), `logs: ${what}: ${logs}`)
+    checked++
+  }
+  const kinds = { Gauge: 'gauge', Counter: 'counter', 'Up-down counter': 'updown' }
+  for (const [sentAs, unit, name] of rows.filter((r) => r.length === 3 && r[0] !== 'Metric')) {
+    const [, kind, otel] = /^(\D+) `([^`]+)`$/.exec(sentAs)
+    assert.ok(holds(metric({}, {}, kinds[kind], otel, unit.replaceAll('`', '')), `__name__="${name.replaceAll('`', '')}"`), sentAs)
+    checked++
+  }
+  assert.ok(checked >= 8, `only ${checked}`)
 })
 
 test('every example names a tool the server has, and is valid for its input schema', () => {

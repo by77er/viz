@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadFacts, liveMcp } from '../lib/sources.mjs'
+import { ROOT, loadFacts, liveMcp } from '../lib/sources.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
@@ -80,6 +80,14 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.limits.tenantFields,
     ...f.settings.retentionKeys,
     ...f.errors.query.map((e) => e.errorType),
+    ...Object.keys(f.names.series({ 'host.name': 'x', 'http.route': 'x' })),
+    ...['service.name', 'service.namespace', 'service.instance.id', 'host.name', 'http.route'].map((k) => Object.values(f.names.log(k))[0]),
+    // What a log record has beside its attributes (edge/src/logs.ts), the metrics of a generated table, and settings of Prometheus and of the Collector.
+    ...['scope_name', 'scope_version', 'event_name', 'severity_text'],
+    ...['system_cpu_utilization_ratio', 'system_network_io_bytes_total', 'http_server_active_requests'],
+    // The last part of OpenTelemetry's own dotted names: `cloud.availability_zone`, `http.server.active_requests`.
+    ...f.names.streamLabels.map((k) => k.split('.').at(-1)), 'active_requests',
+    ...['retry_on_http_429', 'remote_write', 'sending_queue'],
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata'],
   ])
   const unknown = new Set()
@@ -129,6 +137,15 @@ test('the numbers on the pages are the code\'s: limits, lifetimes and rate limit
   for (const v of live.versions) assert.ok(mcpPage.includes(`\`${v}\``), `the protocol revision ${v}`)
 })
 
+test('the two numbers on Send data that a deployment chooses are those of the product\'s own configuration', () => {
+  const vars = readFileSync(join(ROOT, 'stack/wrangler.jsonc'), 'utf8')
+  const value = Number(/^ *"INGEST_LOG_VALUE_BYTES": "(\d+)"/m.exec(vars)?.[1] ?? 8192) // without the setting: contracts/BATCH.md, "Longer metadata values"
+  const spread = Number(/^ *"DEFAULT_POOL": ".*\\"spread\\":(\d+)/m.exec(vars)[1])
+  const ingest = md['/docs/ingest.md']
+  assert.ok(ingest.includes(`| The value of one entry | ${value % 1024 ? `${value.toLocaleString('en-US')} bytes` : `${value / 1024} KiB`} |`), `${value}`)
+  assert.ok(ingest.includes(`evenly over the tenant's ${spread} shards`), `${spread}`)
+})
+
 test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {
   for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
   const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
@@ -138,6 +155,17 @@ test('/openapi.json holds the control plane\'s and the ruler\'s documents unchan
   for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
   // and nothing the gateway does not route
   for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
+})
+
+test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
+  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
+  const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
+  assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
+  for (const [p, got] of Object.entries(statuses)) {
+    assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
+    assert.equal(got.includes('429'), f.gateway.signalIngestPaths.includes(p), `${p}: only traces and logs have a rate (contracts/BATCH.md)`)
+    assert.ok(got.includes('503'), p)
+  }
 })
 
 test('the server card and the catalog name the endpoints as they are', () => {

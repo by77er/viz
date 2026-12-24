@@ -57,6 +57,15 @@ const MUTANTS = [
   ['D29 a code span breaks inside a host name', 'docs/lib/markdown.mjs', "html.replace(/([/?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", "html.replace(/([/.?,]|&amp;)(?=[^\\s])/g, '$1<wbr>')", R],
   ['D30 a date breaks at its hyphens', 'docs/lib/markdown.mjs', "'<span class=\"vz-docs-nowrap\">$&</span>'", "'$&'", R],
   ['D31 the 404 ways forward are a sentence, not standalone links', 'docs/build.mjs', '<ul class="vz-links"><!--viz:near--><li><a class="vz-link" href="/docs">Overview</a></li></ul>', '<p class="vz-text"><!--viz:near--> <a class="vz-link" href="/docs">Overview</a></p>', R],
+  // What Send data and /openapi.json say of the ingest paths (D116).
+  ['D32 the printed prometheus.yml loses what is answered 429', 'docs/pages/30-ingest.md', '    queue_config:\n      retry_on_http_429: true\n', '', R],
+  ['D33 the printed Collector file has no receivers', 'docs/pages/30-ingest.md', 'receivers:\n  otlp:\n    protocols:\n      grpc:\n      http:\n\n', '', R],
+  ['D34 a metadata entry of a log is printed as a label of its stream', 'docs/lib/generate.mjs', 'code(label ? matcher({ [label]: value }) : `| ${metadata}="${value}"`)', 'code(matcher({ [label ?? metadata]: value }))', R],
+  ['D35 a metric is printed without the suffix of its unit', 'docs/lib/generate.mjs', 'f.names.series({}, {}, { name, unit, kind }).__name__', 'f.names.series({}, {}, { name, kind }).__name__', R],
+  ['D36 an ingest path the page has no words for', 'docs/lib/generate.mjs', "  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],\n", '', R],
+  ['D37 /openapi.json: OTLP is answered 204', 'docs/lib/openapi.mjs', '...(otlp ? { 200:', '...(false ? { 200:', R],
+  ['D38 /openapi.json: Remote Write is answered 429', 'docs/lib/openapi.mjs', '...(rated ? { 429:', '...(true ? { 429:', R],
+  ['D39 the page gives the length of a metadata value that edge could take, not the one it does', 'docs/lib/sources.mjs', 'edgeLimits.metadataValueBytes(ingestVars.INGEST_LOG_VALUE_BYTES)', "edgeLimits.metadataValueBytes('65535')", R],
   ['D28 the pages name the read-only tools as the ones that write', 'docs/lib/sources.mjs', 'registry.TOOLS.filter((t) => !t.readOnly)', 'registry.TOOLS.filter((t) => t.readOnly)', { tests: ['test/render.test.mjs'] }],
 ]
 

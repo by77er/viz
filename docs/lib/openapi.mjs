@@ -24,10 +24,24 @@ const both = (summary, description, parameters) => {
   return { get, post: { ...get, parameters: parameters.filter((x) => x.in !== 'query'), requestBody: { content: { 'application/x-www-form-urlencoded': { schema: form } } } } }
 }
 
-const ingest = (summary, description, types) =>
+/**
+ * One ingest path. OTLP answers 200 and counts what it refused in the answer; the others answer 204, or 400 when they refused a
+ * part. `rated` is the signal whose byte rate a tenant can have, the only thing that is answered 429 (contracts/BATCH.md).
+ */
+const ingest = (summary, description, types, { otlp = false, rated } = {}) =>
   op('ingest', summary, `${description} Needs the write scope; the key may also be the password of Basic auth.`, {
     requestBody: { required: true, content: Object.fromEntries(types.map((t) => [t, { schema: { type: 'string', format: 'binary' } }])) },
-    responses: { 200: text('Accepted (OTLP: an export response, with partial_success when some data was refused).'), 204: text('Accepted (Remote Write).'), 400: text('Malformed, or partly refused; the body says what.'), 401: text('No key, or a key that is not valid.'), 403: text('The key lacks the write scope.'), 413: text('The body is over a limit.'), 415: text('A content type or encoding this path does not take.'), 429: text('Over a limit of the tenant; retry after Retry-After.'), 503: text('Not stored; retry after Retry-After.') },
+    responses: {
+      ...(otlp ? { 200: text('Stored. The export response counts in partial_success what was refused, and says why.') } : { 204: text('Stored.') }),
+      400: text(otlp ? 'The body cannot be read; nothing was stored.' : 'The body cannot be read, or a part of it was refused: then it says how many and why, and the rest is stored.'),
+      401: text('No key, or a key that is not valid.'),
+      403: text('The key lacks the write scope.'),
+      ...(rated ? { 404: text(`This deployment does not take ${rated}.`) } : {}),
+      413: text('Over a size limit; nothing was stored.'),
+      415: text('A content type or encoding this path does not take.'),
+      ...(rated ? { 429: text(`Over the tenant's rate for ${rated}; nothing was stored. Send all of it again after Retry-After.`) } : {}),
+      503: text('viz cannot take it now. Send all of it again after Retry-After; what was stored is not counted twice.'),
+    },
   })
 
 /** The operations viz-gateway answers that no service's own OpenAPI document describes. Paths as OpenAPI writes them. */
@@ -35,11 +49,11 @@ export function gatewayPaths() {
   const range = [q('query', 'PromQL.', true), q('start', TIME, true), q('end', TIME, true), q('step', 'Seconds, or a duration such as 1m.', true), q('timeout', 'A duration.')]
   return {
     '/api/v1/write': { post: ingest('Prometheus Remote Write 1.0', 'Snappy-compressed protobuf WriteRequest (Remote Write 1.0). Remote Write 2.0 is refused with 415.', ['application/x-protobuf']) },
-    '/v1/metrics': { post: ingest('OTLP/HTTP metrics', 'ExportMetricsServiceRequest as protobuf or JSON, optionally gzip.', ['application/x-protobuf', 'application/json']) },
-    '/v1/traces': { post: ingest('OTLP/HTTP traces', 'ExportTraceServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables traces.', ['application/x-protobuf', 'application/json']) },
-    '/v1/logs': { post: ingest('OTLP/HTTP logs', 'ExportLogsServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables logs.', ['application/x-protobuf', 'application/json']) },
-    '/loki/api/v1/push': { post: ingest('Loki push', 'Loki PushRequest as JSON or snappy-compressed protobuf; when the deployment enables logs.', ['application/json', 'application/x-protobuf']) },
-    '/api/v1/push': { post: op('ingest', 'Not served', 'Routed to ingest, which answers 404: use /api/v1/write.', { responses: { 404: text('Not served.') } }) },
+    '/api/v1/push': { post: ingest('Prometheus Remote Write 1.0, at the path of Mimir and Cortex', 'The same endpoint as /api/v1/write, for a sender whose configuration has the path that Mimir and Cortex use.', ['application/x-protobuf']) },
+    '/v1/metrics': { post: ingest('OTLP/HTTP metrics', 'ExportMetricsServiceRequest as protobuf or JSON, optionally gzip.', ['application/x-protobuf', 'application/json'], { otlp: true }) },
+    '/v1/traces': { post: ingest('OTLP/HTTP traces', 'ExportTraceServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables traces.', ['application/x-protobuf', 'application/json'], { otlp: true, rated: 'traces' }) },
+    '/v1/logs': { post: ingest('OTLP/HTTP logs', 'ExportLogsServiceRequest as protobuf or JSON, optionally gzip; when the deployment enables logs.', ['application/x-protobuf', 'application/json'], { otlp: true, rated: 'logs' }) },
+    '/loki/api/v1/push': { post: ingest('Loki push', 'Loki PushRequest as JSON or snappy-compressed protobuf; when the deployment enables logs.', ['application/json', 'application/x-protobuf'], { rated: 'logs' }) },
     '/api/v1/query': both('Instant query', 'PromQL at one time.', [q('query', 'PromQL.', true), q('time', TIME), q('timeout', 'A duration.')]),
     '/api/v1/query_range': both('Range query', 'PromQL over a range, at a step.', range),
     '/api/v1/labels': both('Label names', 'Label names, optionally of the series that match.', [q('match[]', 'Series selector.'), q('start', TIME), q('end', TIME)]),

@@ -30,7 +30,7 @@ curl -sS https://viz.bitcru.sh/v1/metrics \
   -d '{"resourceMetrics":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"getting-started"}}]},"scopeMetrics":[{"metrics":[{"name":"demo_temperature","unit":"Cel","gauge":{"dataPoints":[{"asDouble":21.5,"timeUnixNano":"'"$(date +%s)"'000000000"}]}}]}]}]}'
 ```
 
-An empty JSON object answers success. A Prometheus server or an OpenTelemetry Collector sends the same way: [Send data](/docs/ingest) has their configuration.
+viz answers `{}`: the sample is stored. Any other answer says what is wrong and what to change. A Prometheus server or an OpenTelemetry Collector sends the same way: [Send data](/docs/ingest) has their configuration.
 
 ## 3. Query it {#query-it}
 

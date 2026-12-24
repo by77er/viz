@@ -130,6 +130,45 @@ export async function liveMcp(calls = []) {
   }
 }
 
+/** The limits of an item that a sender can meet: without the size of what viz itself adds to a row. */
+const received = ({ rowFixedBytes: _own, ...limits }) => ({ ...limits })
+
+/**
+ * What the names an OpenTelemetry sender uses are called in viz, asked of the code that changes them: metrics go through
+ * edge's own decoder and are read back from the series it makes; log attributes through the two rules of edge/src/logs.ts.
+ */
+async function ingestNames(logs, limits) {
+  const { Collector } = await imp('edge/src/batch.ts')
+  const { decodeOtlpJson } = await imp('edge/src/otlp.ts')
+  const attributes = (o) => Object.entries(o).map(([key, stringValue]) => ({ key, value: { stringValue } }))
+  const now = Date.now()
+  return {
+    /** The labels of a gauge of one point sent with these attributes: `{ label: value }`, `__name__` among them. */
+    series(resource, point = {}, { name = 'm', unit = '', kind = 'gauge' } = {}) {
+      const data = { dataPoints: [{ asDouble: 1, timeUnixNano: `${now}000000`, attributes: attributes(point) }], ...(kind === 'gauge' ? {} : { aggregationTemporality: 2, isMonotonic: kind === 'counter' }) }
+      const c = new Collector(limits, now)
+      decodeOtlpJson(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ resource: { attributes: attributes(resource) }, scopeMetrics: [{ metrics: [{ name, unit, [kind === 'gauge' ? 'gauge' : 'sum']: data }] }] }] })), c)
+      if (c.nSeries !== 1 || c.rejectedTotal !== 0) throw new Error(`docs: edge refuses the example metric ${name}: ${c.rejectionSummary()}`)
+      return labelsOf(c.entry(0))
+    },
+    /** An attribute of a log's resource or record: `{ label }` when it names the stream, `{ metadata }` when it stays with the line. */
+    log: (key, of = 'resource') => ({ [of === 'resource' && logs.STREAM_LABEL_KEYS.has(key) ? 'label' : 'metadata']: logs.labelName(key) }),
+    streamLabels: [...logs.STREAM_LABEL_KEYS],
+  }
+}
+
+/** The labels of one entry of a batch's series table (contracts/BATCH.md): its id, a count, and pairs of a length and that many bytes. */
+function labelsOf(entry) {
+  const v = new DataView(entry.buffer, entry.byteOffset, entry.byteLength)
+  let at = 12
+  const text = () => {
+    const n = v.getUint16(at, true)
+    at += 2 + n
+    return new TextDecoder().decode(entry.subarray(at - n, at))
+  }
+  return Object.fromEntries(Array.from({ length: v.getUint32(8, true) }, () => [text(), text()]))
+}
+
 /** Everything the docs state that the code defines. */
 export async function loadFacts() {
   const registry = await imp('mcp/src/registry.ts')
@@ -144,6 +183,8 @@ export async function loadFacts() {
   const gateway = { ...gatewayModule, ...gatewayModule.ROUTE_TABLES }
   const edgeLimits = await imp('edge/src/limits.ts')
   const otel = await imp('edge/src/otel.ts')
+  const logs = await imp('edge/src/logs.ts')
+  const spans = await imp('edge/src/spans.ts')
   const limits = await imp('contracts/limits.mjs')
   const mcpSource = read('mcp/src/mcp.ts')
   const restSource = read('mcp/src/rest.ts')
@@ -156,6 +197,7 @@ export async function loadFacts() {
   // The JSON surface's routes, as rest.ts's own header lists them (its dispatch is held to that list by docs/test/drift.test.mjs).
   const restRoutes = [...restSource.matchAll(/^ \* {2,}(GET|POST) +(\/api\/v1\/agent\S*) +(.*)$/gm)].map((m) => ({ method: m[1], path: m[2], what: m[3].trim() }))
   const controlWrangler = jsonc(read('control/wrangler.jsonc'))
+  const ingestVars = jsonc(read('stack/wrangler.jsonc')).vars
   // control/src/ops-settings.ts cannot be imported alone (it and the tenant object import each other), so its tables are read as text.
   const settingsSource = read('control/src/ops-settings.ts')
   const grab = (re, what) => {
@@ -252,7 +294,13 @@ export async function loadFacts() {
       ingest: { ...edgeLimits.DEFAULT_LIMITS },
       contract: { ...edgeLimits.CONTRACT },
       otel: { ...otel.LIMITS },
+      span: received(spans.SPAN),
+      // Two are the deployment's to say, and are what the product's own configuration gives: how long a metadata value may be, and
+      // over how many shards a tenant's data and its limits are divided.
+      log: { ...received(logs.LOG), metadataValueBytes: edgeLimits.metadataValueBytes(ingestVars.INGEST_LOG_VALUE_BYTES) },
+      shards: JSON.parse(ingestVars.DEFAULT_POOL).spread,
     },
+    names: await ingestNames(logs, edgeLimits.DEFAULT_LIMITS),
     errors: {
       // control: new Problem(status, 'code', …); mcp: problem(status, 'code', …), new AuthError(status, 'code', …) and
       // new ToolError('code', …, { status }); query: its STATUS map (Prometheus errorType → HTTP status).
