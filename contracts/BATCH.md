@@ -93,14 +93,41 @@ rounded up), a batch whose new series would take the stream past the limit is re
 
 Nothing of the batch is stored. `refused` holds the ids that are new to the window and do
 not fit; ids already active are never in it. `edge` rebuilds its batches without those
-series and appends again, so samples of existing series are accepted at the limit. The
-sender is told: Remote Write gets 429 naming the limit and how many samples were written;
-OTLP gets `partial_success` with the refused points counted and the same message.
+series and appends again, so samples of existing series are accepted at the limit; a point of
+several series is left out whole when any of its series is refused (next section). The sender
+is told: Remote Write gets 400 naming the limit and how many samples were written (D21); OTLP
+gets `partial_success` with the refused points counted and the same message.
 
 The count is exact up to 4,096 ids per bucket and an estimate above (HyperLogLog, standard
 error 1.6%); membership above that threshold is a Bloom filter, so about 1% of new series
 can pass as existing while a stream is at its limit. A batch sent without `seriesIds` is
 not metered. `Shard.seriesCount(tenant)` reports the current count.
+
+## Points of several series (added 2026-12-24, D108)
+
+One OTLP histogram or summary data point is several rows, one per series, as Prometheus stores
+them:
+
+| Point | Series |
+|---|---|
+| Histogram | `<name>_bucket` with the label `le`, one for each explicit bound and one for `+Inf`, its value the count of observations up to and including the bound; `<name>_sum`, when the point has a sum; `<name>_count` |
+| Summary | `<name>` with the label `quantile`, one for each quantile value; `<name>_sum`; `<name>_count` |
+
+- **Whole or not at all.** `edge` sends every row of a point or none of them. The rows have one
+  timestamp and one routing key, so one shard; they stand next to each other and are in **one
+  batch**: a slot's rows are cut into batches between points, never inside one. A point that does
+  not fit a batch by itself is refused. So no refusal, failure or retry can leave part of a
+  histogram stored, which would be a wrong quantile and not a missing one.
+- **At the active-series limit** a point is left out whole when any of its series is refused, the
+  rows of its series that are already active included. A new series that only such a point has is
+  not sent, so it does not become active.
+- **`le` and `quantile` values are OpenMetrics canonical numbers**: the shortest decimal that reads
+  back as the same double. Below `1e-4` and from `1e+06` on it has an exponent of at least two digits
+  (`1e-05`, `2.5e+06`); between them it has none, and `.0` is appended to a whole number (`0.0`,
+  `0.005`, `1.0`, `100000.0`). Infinity is `+Inf`. A label is text, so another spelling of the same
+  number is another series.
+- **Nothing downstream knows of points.** To a shard and to the engine these are rows like any
+  other. A Remote Write request carries the same series as separate samples, and gets no grouping.
 
 ## Fingerprint and idempotency
 
@@ -196,6 +223,13 @@ been built. They are `edge`'s; nothing downstream checks them.
   rows for spans and logs. Over it the request is refused whole: 413, nothing appended. This
   bounds the copies a resource makes: one resource's labels in every series of it, one
   resource's attributes in every (resource, scope) entry.
+- **Points of several series take what is left** (added 2026-12-24, D108). A default histogram is 17
+  series, each with every label of its resource, so a request can hold far fewer of them than of
+  gauges. OTLP gauges and sums are decoded first, whatever their place in the body, under the limits
+  above; histograms and summaries after them, each point only while the request stays within the
+  decoded size, the number of series and the number of samples. A point that does not fit is refused
+  on its own (`partial_success`), and the rest of the request is stored. So histograms never cost a
+  request its gauges and sums, and are never the reason for a 413.
 - **JSON bodies.** At most `maxJsonTokens` (1,048,576 by default) structural characters
   (`{`, `[`, `,` and `:` outside strings), counted before the body is parsed, because parsing
   builds every value at once. Over it: 413.
