@@ -4,11 +4,27 @@
 
 const BASE = 'https://api.cloudflare.com/client/v4'
 
+/**
+ * The codes Cloudflare answers with when it does not take the token: 9106 and 9109 for one that has expired or was revoked,
+ * 10000 for one without the permission as well, 6003, 6111 and 1000 for something that is no token at all.
+ */
+const TOKEN_REFUSED = new Set([1000, 1001, 6003, 6111, 9103, 9106, 9107, 9109, 10000, 10001])
+
+/** What to do about it: the one trouble here that nothing in the repository can repair (deploy/RUNNING.md). */
+export const TOKEN_WORDS =
+  'Cloudflare did not take the token in CLOUDFLARE_API_TOKEN: it has expired, was revoked, or may not do this. What serves is untouched. ' +
+  'The deploy workflow has it from the secret CLOUDFLARE_API_TOKEN of the GitHub environment "production"; on a laptop it is the environment variable. ' +
+  'How to replace it: deploy/RUNNING.md, "The Cloudflare token does not work any more".'
+
 export class CfError extends Error {
   constructor(status, path, errors) {
-    super(`Cloudflare API ${status} on ${path}: ${(errors ?? []).map((e) => `${e.code} ${e.message}`).join('; ') || 'no detail'}`)
+    const said = `Cloudflare API ${status} on ${path}: ${(errors ?? []).map((e) => `${e.code} ${e.message}`).join('; ') || 'no detail'}`
+    const token = status === 401 || (errors ?? []).some((e) => TOKEN_REFUSED.has(e.code))
+    super(token ? `${said}\n  ${TOKEN_WORDS}` : said)
     this.status = status
     this.errors = errors ?? []
+    /** Cloudflare refused the credential, not the request. */
+    this.token = token
   }
 }
 
@@ -35,14 +51,15 @@ const timeoutMs = () => {
 
 /**
  * One API call under /accounts/{id}. Retries 429, 5xx, unreachable and timed out a few times. Returns the parsed envelope.
- * `raw`: the Response itself, whatever its status. `text`: `body` is the text to send, not a value to write as JSON.
+ * `raw`: the Response itself, whatever its status. `text`: `body` is the text to send, not a value to write as JSON; a string
+ * is its content type, instead of JSON's.
  */
 export async function cf(method, path, body, { raw = false, okStatuses = [], text = false } = {}) {
   const url = `${BASE}/accounts/${account()}${path}`
   for (let attempt = 0; ; attempt++) {
     const init = { method, headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, signal: AbortSignal.timeout(timeoutMs()) }
     if (body !== undefined) {
-      init.headers['Content-Type'] = 'application/json'
+      init.headers['Content-Type'] = typeof text === 'string' ? text : 'application/json'
       init.body = text ? body : JSON.stringify(body)
     }
     let res
@@ -60,12 +77,12 @@ export async function cf(method, path, body, { raw = false, okStatuses = [], tex
       continue
     }
     if (raw) return res
-    const text = await res.text()
+    const answer = await res.text()
     let json
     try {
-      json = JSON.parse(text)
+      json = JSON.parse(answer)
     } catch {
-      json = { success: res.ok, result: text }
+      json = { success: res.ok, result: answer }
     }
     if (okStatuses.includes(res.status)) return { ...json, status: res.status }
     if (!res.ok || json.success === false) throw new CfError(res.status, path, json.errors)
