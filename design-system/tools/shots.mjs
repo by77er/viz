@@ -8,6 +8,7 @@
 //   { "url": "dist/reference.html",            a URL, or a file path relative to where the command is run
 //     "name": "reference",                     prefix of the image names
 //     "themes": ["light", "dark"],             default both
+//     "clock": "2026-12-09T20:28:30Z",           optional: the page's Date stands at this instant (also per state)
 //     "states": [
 //       { "name": "pressed-quiet", "steps": [{ "press": ".vz-button[data-quiet]" }], "clip": ".vz-button[data-quiet]", "pad": 24 },
 //       { "name": "waiting-800",   "steps": [{ "click": "#run" }, { "wait": 800 }] },
@@ -80,6 +81,8 @@ async function runState(browser, sc, state, theme, outDir) {
   const ctx = await browser.newContext({ viewport: { width, height: state.height ?? 900 }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: state.reducedMotion ? 'reduce' : 'no-preference', ...(state.coarse ? { hasTouch: true, isMobile: true } : {}) })
   const page = await ctx.newPage()
   page.on('pageerror', (e) => console.log(`  page error: ${e.message}`))
+  // "clock": an ISO instant the page's Date stands at (timers still run), so a before and an after show the same data.
+  if (state.clock ?? sc.clock) await page.clock.setFixedTime(new Date(state.clock ?? sc.clock))
   await page.goto(href(state.url ?? sc.url), { waitUntil: 'load' })
   await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
   await page.evaluate(() => document.fonts.ready)
@@ -105,6 +108,8 @@ async function runState(browser, sc, state, theme, outDir) {
       const [shift, y1] = await page.evaluate(() => [window.__shift, scrollY]); console.log(`${sc.name ?? 'view'}-${state.name}-${theme}: reloaded at ${Math.round(y0)} px, now at ${Math.round(y1)} px; layout shift ${shift.toFixed(4)}`) }
     else throw new Error('unknown step ' + kind)
   }
+  // A page that grew during the steps (an answer landed) is fitted again, so the image is still the whole page.
+  if (!state.height) { const h = await page.evaluate(() => document.documentElement.scrollHeight); if (h > page.viewportSize().height) { await page.setViewportSize({ width, height: Math.min(h, 16000) }); await page.waitForTimeout(200) } }
   if (state.greyscale) await page.addStyleTag({ content: 'html{filter:grayscale(1)}' })
   const tag = `${sc.name ?? 'view'}-${state.name}-${theme}`
   if (state.measure) {
