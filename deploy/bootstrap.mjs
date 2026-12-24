@@ -8,7 +8,9 @@
 //    an earlier run may hold its key), and creates both files, empty and 0600, before anything
 //    else: a path that cannot be created stops the run before a key exists. A file no key was
 //    written to is removed at the end.
-// 2. Generates a one-time token here (32 random bytes). Only its SHA-256 leaves this machine
+// 2. Waits while another bootstrap's one-time secret is set on the gateway and its token can still be used:
+//    replacing it would end that run, and the deletion of either would hit the other. It says so.
+//    Then generates a one-time token here (32 random bytes). Only its SHA-256 leaves this machine
 //    as configuration: the Worker secret VIZ_BOOTSTRAP on the gateway holds
 //    {tenant, tokenSha256, expiresAt (10 minutes)}, set with `wrangler secret put` reading
 //    stdin (never a command line, never a log).
@@ -25,18 +27,20 @@
 // 5. Deletes the secret and checks that it is gone, whatever happened before (a finally). Ctrl-C,
 //    SIGTERM and a closed terminal (SIGHUP) do not skip that: the run asks nothing more, lets a
 //    request under way finish and hands over a key that came of it, deletes the secret, says what
-//    exists, and only then ends, by that signal. A second signal ends it at once. A secret that could
+//    exists, and only then ends, by that signal. A second signal ends it at once, but for the key files
+//    nothing was written to, which it still removes. A secret that could
 //    not be deleted is said, with the command that deletes it and when it expires by itself.
 // 6. With the first key, makes the key the operator keeps: "owner", with admin, read,
 //    dashboards:read, monitors:read and monitors:ack (D83; lib/owner.mjs), and hands it over the
 //    moment it exists (--key-file is replaced, or it is printed), before removing the first key.
-// 7. With --smoke-key-file it also creates a key with the write and read scopes named "smoke"
-//    (for SMOKE_KEY) and writes it there; it is printed only if that write fails.
+// 7. With --smoke-key-file it also creates a key named "smoke" with the scopes write, read and
+//    monitors:read (for SMOKE_KEY, where a deploy is not to make its own: deploy/smoke.mjs) and
+//    writes it there; it is printed only if that write fails.
 // Every request has a timeout. Each key is printed to stdout or written to its file, never to the log.
 import { randomBytes, createHash } from 'node:crypto'
 import { constants } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { deleteSecret, listSecrets } from './lib/cf.mjs'
+import { deleteSecret, listSecrets, listVersions } from './lib/cf.mjs'
 import { checkStage, log, parseArgs } from './lib/common.mjs'
 import { assertAbsent, closeKeyFd, namesFd, openNewKeyFile, replaceKeyFile, writeKeyFd } from './lib/keyfile.mjs'
 import { wrangler } from './lib/wrangler.mjs'
@@ -79,6 +83,7 @@ export const DEFAULTS = {
   fetchFn: (...a) => globalThis.fetch(...a),
   wrangler,
   listSecrets,
+  listVersions,
   deleteSecret,
   loadManifest,
   publicUrl,
@@ -151,6 +156,7 @@ function listen(d) {
       if (stop.signal) {
         if (signal === 'SIGHUP' || d.now() - stop.at < SAME_PRESS_MS) return
         stop.end()
+        stop.tidy?.()
         d.log(`bootstrap: ${signal} again: ended at once.${stop.secret ? ` The secret ${SECRET} may still be set on ${stop.secret.gateway}: ${byHand(stop.secret.gateway, stop.secret.expiresAt)}.` : ''}`)
         d.endBy(signal)
         return
@@ -167,6 +173,28 @@ function listen(d) {
   return stop
 }
 
+/** When the newest version was made that a change of a secret made: the gateway has no other secret than this one. NaN where Cloudflare does not say. */
+const secretSetAt = async (d, gateway) => Date.parse((await d.listVersions(gateway)).find((v) => v.annotations?.['workers/triggered_by'] === 'secret')?.metadata?.created_on ?? '')
+
+/**
+ * Waits while another run's one-time secret is set on the gateway: that run deletes it when it ends. One that was killed
+ * leaves it, and then this waits until its token is refused in any case, WINDOW_MS after it was set.
+ */
+async function waitForOther(d, gateway, stop) {
+  let until = null
+  while (!stop.signal && (await d.listSecrets(gateway)).some((s) => s.name === SECRET)) {
+    if (until === null || d.now() >= until) {
+      const set = await secretSetAt(d, gateway)
+      // A date Cloudflare does not say counts as now, once.
+      const end = (Number.isFinite(set) ? set : until === null ? d.now() : -Infinity) + WINDOW_MS
+      if (d.now() >= end) return d.log(`bootstrap: ${gateway} has a one-time secret that an earlier run left. Its token is refused by now, and this run replaces it.`)
+      if (until === null) d.log(`bootstrap: another bootstrap has its one-time secret on ${gateway}: it is still running, or it was killed. Waiting until that secret is gone, at most until ${new Date(end).toISOString().slice(11, 19)} UTC, when its token is refused. If you know that the other run was killed, delete its secret, and this run goes on: npx wrangler secret delete ${SECRET} --name ${gateway}`)
+      until = end
+    }
+    await Promise.race([d.sleep(ASK_AGAIN_MS), stop.arrived])
+  }
+}
+
 export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }, deps = {}) {
   const d = { ...DEFAULTS, ...deps }
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(tenant ?? '')) throw new Error('--tenant must match [A-Za-z0-9_-]{1,64}')
@@ -176,6 +204,7 @@ export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }, d
   const stop = listen(d)
   // ...and so would one that cannot be created: create both now, and write through them later (N-2).
   const files = []
+  stop.tidy = () => files.splice(0).forEach((f) => d.keyFiles.close(f.fd, f.path))
   const open = (path, flag) => {
     try {
       const f = { path, fd: d.keyFiles.open(path) }
@@ -190,7 +219,7 @@ export async function bootstrap({ tenant, stage, url, keyFile, smokeKeyFile }, d
     const smokeOut = smokeKeyFile ? open(smokeKeyFile, '--smoke-key-file') : null
     return await run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop)
   } finally {
-    for (const f of files) d.keyFiles.close(f.fd, f.path)
+    stop.tidy()
     stop.end()
   }
 }
@@ -225,6 +254,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
   const manifest = d.loadManifest(stage)
   const gateway = manifest.workers.find((w) => w.public).name
   const base = url ?? (await d.publicUrl(stage))
+  await waitForOther(d, gateway, stop)
   if (stop.signal) throw new Stopped(stop.signal, `stopped by ${stop.signal}. Nothing was done.`)
   const token = d.randomBytes(32).toString('base64url')
   const expiresAt = d.now() + WINDOW_MS
@@ -345,7 +375,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
   }
 
   if (smokeOut) {
-    // A key that can write and read: what the deploy's smoke test uses as SMOKE_KEY.
+    // A key that can write and read, monitors too: what the deploy's smoke test uses as SMOKE_KEY.
     let res = null
     let body = null
     const deadline = d.now() + 90_000
@@ -354,7 +384,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
         res = await d.fetchFn(`${base}/api/v1/control/keys`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${owner.key}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: 'smoke', scopes: ['write', 'read'], kind: 'key' }),
+          body: JSON.stringify({ name: 'smoke', scopes: ['write', 'read', 'monitors:read'], kind: 'key' }),
           signal: AbortSignal.timeout(d.timeoutMs),
         })
         body = await res.json().catch(() => null)
@@ -369,7 +399,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
     if (res.status !== 201 || !body?.secret) {
       problems.push(`creating the smoke key failed: ${res.status} ${body?.code ?? ''}${unknownStatus(res.status) ? '. It may have been created without its secret reaching this machine: delete any key named "smoke" in Settings, Keys and run the smoke key step again' : ''}`)
     } else {
-      if (deliver(d, smokeOut, body.secret, 'the key "smoke"')) d.log(`bootstrap: key "smoke" (write, read) written to ${smokeOut.path} (mode 0600)`)
+      if (deliver(d, smokeOut, body.secret, 'the key "smoke"')) d.log(`bootstrap: key "smoke" (write, read, monitors:read) written to ${smokeOut.path} (mode 0600)`)
     }
   }
   if (problems.length) throw new Error(`the keys above were handed over, but: ${problems.join('; ')}`)

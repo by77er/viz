@@ -80,6 +80,8 @@ function fakeWorld({ hang = false, boot = [201], createOwner = 201, whoami = 200
     fetchFn,
     wrangler: async (args) => void events.push({ what: `wrangler ${args.slice(0, 2).join(' ')}`, listening: listening() }),
     listSecrets: async () => (secretLeft ? [{ name: 'VIZ_BOOTSTRAP' }] : []),
+    // Long ago: what is listed before this run sets its own is not waited for (bootstrap-turns.test.mjs is about that).
+    listVersions: async () => [{ annotations: { 'workers/triggered_by': 'secret' }, metadata: { created_on: '1970-01-01T00:00:00Z' } }],
     deleteSecret: async () => {},
     loadManifest: () => ({ workers: [{ name: 'viz-gw', public: true }] }),
     publicUrl: async () => 'https://viz.example',
