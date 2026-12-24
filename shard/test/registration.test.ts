@@ -213,15 +213,28 @@ describe('review M-1: the registration is off the append path', () => {
 })
 
 describe('review M-2 (the shard\'s side): the refusal is its own retryable scope', () => {
-  it('`backpressure` with scope `registering` and a Retry-After between registerRetryAfterMs and twice it; never `tenant` or `shard` (which edge answers 429)', async () => {
-    const { s, tenant } = await setup({ registerRetryAfterMs: 500 })
+  it('`backpressure` with scope `registering`, never `tenant` or `shard` (which edge answers 429); it says to come back when the registration is usually done, then every registerRetryAfterMs, each with up to as much again of jitter', async () => {
+    const { s, tenant } = await setup({ registerRetryAfterMs: 200, registerExpectedMs: 1_500 })
+    const t0 = Date.now()
+    let since = Infinity // when the registration began: within the first append
+    const refusedFor = async (fp: string) => {
+      const from = Date.now()
+      const r = await put(s, tenant, fp)
+      since = Math.min(since, Date.now())
+      expect(r).toMatchObject({ status: 'backpressure', scope: 'registering' })
+      return { from, to: Date.now(), ms: (r as Extract<AppendResult, { status: 'backpressure' }>).retryAfterMs }
+    }
     for (let i = 0; i < 20; i++) {
-      const r = await put(s, tenant, `r${i}`)
-      expect(r.status).toBe('backpressure')
-      const b = r as Extract<AppendResult, { status: 'backpressure' }>
-      expect(b.scope).toBe('registering')
-      expect(b.retryAfterMs).toBeGreaterThanOrEqual(500)
-      expect(b.retryAfterMs).toBeLessThan(1000)
+      const { from, to, ms } = await refusedFor(`r${i}`)
+      expect(ms).toBeGreaterThanOrEqual(Math.max(200, 1_500 - (to - t0)))
+      expect(ms).toBeLessThan(Math.max(200, 1_500 - (from - since)) + 200)
+    }
+    // Later than usual: no longer told to wait for what should have been done by now.
+    await sleep(since + 1_600 - Date.now())
+    for (let i = 0; i < 20; i++) {
+      const { ms } = await refusedFor(`s${i}`)
+      expect(ms).toBeGreaterThanOrEqual(200)
+      expect(ms).toBeLessThan(400)
     }
   })
 })

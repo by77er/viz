@@ -55,7 +55,9 @@ dedicated tenants run the same code.
   - `append` to a stream that is not confirmed: the stream row is created (fresh incarnation,
     `registered = 0`), a registration call is started in the background if none is in flight
     and its backoff is over, and the append is answered at once `{ status: 'backpressure',
-    scope: 'registering', retryAfterMs }` (500–1000 ms, jittered): before any quota, metering
+    scope: 'registering', retryAfterMs }`: what is left of the time a registration usually takes
+    on Cloudflare (`registerExpectedMs`, 1.5 s), at least 500 ms, plus up to 500 ms of jitter, so
+    edge says 2 s at first and 1 s to a stream that takes longer (D111). Before any quota, metering
     or group, with no await; nothing is stored, counted or held (review M-1; D37's bound is
     unchanged). A stream that already holds acknowledged rows (made by the release before D61,
     or in `lazy` mode) keeps accepting while it is confirmed in the background: refusing it
@@ -1137,7 +1139,8 @@ the ledger in the same script (`wrangler.test.jsonc`; its drain only when a test
     1 + log2(1 + t / 250 ms) calls in the t its 100 appends take (2 below 0.75 s);
     concurrent reads after a loss and concurrent `ensureStream` calls share one call.
   - **review M-2, the shard's side**: the refusal is `backpressure` / `registering` with a
-    `Retry-After` of 500–1000 ms, never a scope edge answers 429.
+    `Retry-After` that says when a registration is usually done, then every 500–1000 ms (D111;
+    until then 500–1000 ms from the first on), never a scope edge answers 429.
   - **spec test 3, shard half** (`LIVE_R2`): after a storage loss a read naming the lost
     stream is answered with a fresh, newer stream that the ledger already has; concurrent reads
     get the same one; read from 0 it is empty; once logged it takes writes. A registration call

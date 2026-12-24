@@ -6803,12 +6803,12 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
    edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
    samples unless told to retry.
 
-**What a sender still sees.** One 503 with `Retry-After: 1` ("a new stream is being registered"), and success
+**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
 after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
 a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
 down or an older release. A stream that holds rows is never refused, whatever state its registration is in. A
 recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
-longer than the tick's retries (one to two seconds), that tick's sample is missing.
+longer than the tick's retries (two to three seconds), that tick's sample is missing.
 
 **Alternatives.**
 - *The switch alone.* Every stream of every new tenant refuses its first write once.
