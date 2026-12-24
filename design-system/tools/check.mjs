@@ -132,8 +132,8 @@ for (const th of themes) for (const i of S) { checked++; const r = ratio(v('seri
     if (!/^\d+$/.test(String(k.value))) { fail(`${name} is ${k.value}: a layer is a whole number`); continue }
     if (prev && +k.value <= +prev.value) fail(`${name} (${k.value}) is not above ${prev.name} (${prev.value}): the layers stack in the order ${ORDER.join(' < ')}`)
     prev = k } }
-// micro is the smallest text (v5 review, X32)
-{ const styles = t.type.groups.flatMap((g) => g.styles), micro = parseFloat(styles.find((x) => x.name === 'micro').fontSize); for (const x of styles) { checked++; if (parseFloat(x.fontSize) < micro) fail(`type style ${x.name} is ${x.fontSize}, below micro (${micro}px), the smallest text`) } }
+// micro is the smallest text (v5 review, X32), and carries the figures of every axis: at 11 px their digits were 8 px high and half of each stroke faded (platform readability review, R15)
+{ const styles = t.type.groups.flatMap((g) => g.styles), micro = parseFloat(styles.find((x) => x.name === 'micro').fontSize); checked++; if (!(micro >= 12)) fail(`type style micro is ${micro}px: no text is under 12px`); for (const x of styles) { checked++; if (parseFloat(x.fontSize) < micro) fail(`type style ${x.name} is ${x.fontSize}, below micro (${micro}px), the smallest text`) } }
 
 // ---- 2. component CSS, as CSS ----
 const compPath = root + 'src/components.css', comp = readFileSync(compPath, 'utf8')

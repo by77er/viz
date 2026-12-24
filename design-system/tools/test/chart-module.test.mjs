@@ -44,6 +44,13 @@ test('a range: clock times inside a day, both dates over a midnight, its day onl
   assert.equal(chart.clockOf('UTC', () => utc(2026, 10, 18, 23, 30)).range(a, b), '09:30 to 12:30')
 })
 
+test('the text form is read away from the page, so it names the zone of its times, and both when the clock changes in the range', () => {
+  const zone = (z, a, b = a) => chart.clockOf(z).zone(a, b), winter = utc(2026, 10, 18), change = utc(2026, 9, 25, 1)
+  assert.deepEqual([zone('UTC', winter), zone(berlin, winter), zone(berlin, utc(2026, 6, 1)), zone(() => -570, winter), zone(() => 330, winter), zone(() => 0, winter)], ['UTC', 'UTC+1', 'UTC+2', 'UTC−9:30', 'UTC+5:30', 'UTC'])
+  assert.equal(zone(berlin, change - 6 * H, change + 6 * H), 'UTC+2, then UTC+1')
+  assert.match(form(spec({ t0: change - 6 * H, step: H }), { clock: chart.clockOf(berlin) })[0], /^Requests, req\/s, 24 Oct 21:00 to 25 Oct 08:00 UTC\+2, then UTC\+1, one value every 1 h\. /)
+})
+
 test('time ticks stand at whole steps of the zone\'s clock, also across a clock change, in order, none left out', () => {
   const steps = [5 * MIN, 30 * MIN, H, 2 * H, 3 * H, 6 * H, 12 * H, D]
   for (const change of [utc(2026, 2, 29, 1), utc(2026, 9, 25, 1)]) for (const step of steps) for (let k = 0; k < 40; k++) {
@@ -64,16 +71,16 @@ function form(s, o = {}) {
   return chart.textLines(m, vis, chart.chartFacts(m, vis, s), s, { title: 'Requests', ...o })
 }
 test('the text form says the step as it is: a value read at each step, or what was made of each step', () => {
-  assert.equal(form(spec())[0], 'Requests, req/s, 09:30 to 09:33, one value every 15 s. 2 series.')
-  assert.equal(form(spec({ step: 2 * H }))[0], 'Requests, req/s, 18 Nov 09:30 to 19 Nov 09:30, one value every 2 h. 2 series.')
-  assert.equal(form(spec({ step: 90000, agg: 'max' }))[0], 'Requests, req/s, 09:30 to 09:48, every 1 min 30 s, max. 2 series.')
+  assert.equal(form(spec())[0], 'Requests, req/s, 09:30 to 09:33 UTC, one value every 15 s. 2 series.')
+  assert.equal(form(spec({ step: 2 * H }))[0], 'Requests, req/s, 18 Nov 09:30 to 19 Nov 09:30 UTC, one value every 2 h. 2 series.')
+  assert.equal(form(spec({ step: 90000, agg: 'max' }))[0], 'Requests, req/s, 09:30 to 09:48 UTC, every 1 min 30 s, max. 2 series.')
   assert.deepEqual([500, 15000, 60000, 90000, 7.5 * MIN, H, 36 * H].map(chart.durationWords), ['500 ms', '15 s', '1 min', '1 min 30 s', '7 min 30 s', '1 h', '1 d 12 h'])
 })
 test('a result with no unit leaves no empty place for one', () => {
-  assert.equal(form(spec({ unit: '' }))[0], 'Requests, 09:30 to 09:33, one value every 15 s. 2 series.')
+  assert.equal(form(spec({ unit: '' }))[0], 'Requests, 09:30 to 09:33 UTC, one value every 15 s. 2 series.')
 })
 test('the text form is in the page\'s zone and says the day the head says', () => {
-  assert.equal(form(spec(), { clock: chart.clockOf(berlin, () => utc(2026, 10, 20)) })[0], 'Requests, req/s, 18 Nov 10:30 to 10:33, one value every 15 s. 2 series.')
+  assert.equal(form(spec(), { clock: chart.clockOf(berlin, () => utc(2026, 10, 20)) })[0], 'Requests, req/s, 18 Nov 10:30 to 10:33 UTC+1, one value every 15 s. 2 series.')
 })
 test('why a result may be incomplete is said straight after the line that names it, also under an error', () => {
   const why = 'store-2 did not answer.', plain = form(spec({ partial: why }))

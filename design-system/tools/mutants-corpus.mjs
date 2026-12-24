@@ -24,6 +24,8 @@
 //           interface broken: its words, its zone, what it tells the page, whose the colours are, an error's element, a chart taken away
 //   F1-F40  figures, the scale and the value axis (chart-v10, D118b): each rule of the Chart README's "Unit", "Value axis" and "Numbers"
 //           broken, what a page may set from outside, and the widths that keep points in line
+//   P1-P9   the words round the plot (chart-v10): their size, the unit's place over the top tick, what is said and what is not, the zone of
+//           a text that is read elsewhere, an interval's words, no unit after "+Inf", and the colours that stay when the system replaces the page's
 //   H1-H5   harmless edits (everything must pass)
 // Fields: id, what, edit { file, edit(text) }, run ('check' | 'chart': the chart's rules and words, no browser | 'page': what it does in a
 // page | 'audit'), args (extra arguments), render (the check's rendered audit
@@ -315,6 +317,16 @@ export const corpus = [
   { id: 'F38', what: 'a new scale shows the whole range again and takes the crosshair away', run: 'page', edit: chart("spec = { ...spec, scale }; version++; draw() }", "setSpec({ ...spec, scale }); draw() }") },
   { id: 'F39', what: "a person's own letter spacing not measured: names and figures cut", run: 'page', edit: chart("ctx.measureText(text).width + kind.letter * text.length", "ctx.measureText(text).width") },
   { id: 'F40', what: "a person's own style sheet that arrives later is not noticed", run: 'page', edit: chart("sized.observe(svg); sized.observe(probe)", "sized.observe(svg)") },
+  // ---- the words round the plot ----
+  { id: 'P1', what: 'micro at 11 px again', edit: file('project/tokens.json', '"name": "micro",\n            "fontSize": "12px"', '"name": "micro",\n            "fontSize": "11px"'), all: [/micro is 11px/] },
+  { id: 'P2', what: 'the unit lies on the top tick', run: 'page', edit: chart("word = T - t.sp(3)", "word = T - t.sp(2) - 2") },
+  { id: 'P3', what: 'a screen reader is taken through every tick', run: 'page', edit: chart(`let o = '<g aria-hidden="true">'`, `let o = '<g>'`) },
+  { id: 'P4', what: "an interval's words cut although two lines hold them", run: 'page', edit: chart("if (lines.length > 2 || lines.some", "if (lines.length > 1 || lines.some") },
+  { id: 'P5', what: "an interval's words on two lines run past the plot", run: 'page', edit: chart("|| lines.some((line) => wide(line) > room)", "") },
+  { id: 'P6', what: 'the text form does not say the zone of its times', run: 'chart', edit: chart("${times.range(m.t0, m.t1)} ${times.zone(m.t0, m.t1)}, ${stepWords(spec)}.", "${times.range(m.t0, m.t1)}, ${stepWords(spec)}.") },
+  { id: 'P8', what: "a unit after what is no number: \"+Inf%\"", run: 'chart', edit: chart(" || /Inf$|^NaN$/.test(figure)", "") },
+  { id: 'P9', what: 'in forced colours the swatches vanish and nothing ties a line to its name', edit: css(".vz-chart :is(.vz-plot, .vz-swatch) { forced-color-adjust: none; }", ""), all: [/forced colours/] },
+  { id: 'P7', what: 'a range over a clock change named by one of its two zones', run: 'chart', edit: chart("return first === last ? last : first + ', then ' + last", "return last") },
   // ---- harmless ----
   { id: 'H1', what: 'harmless: a rule reformatted across lines', edit: css('.vz-stack { display: flex; flex-direction: column;', '.vz-stack {\n  display: flex;\n  flex-direction: column;'), expect: 'pass' },
   { id: 'H2', what: 'harmless: a comment added', edit: append('/* a note */'), expect: 'pass' },

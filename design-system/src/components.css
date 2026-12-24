@@ -322,6 +322,8 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-plot { display: block; width: 100%; height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); overflow: visible; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
 .vz-plot[hidden] { display: none; }
 .vz-chart > .vz-empty { height: calc(var(--chart-plot) - var(--space-6) + var(--strip)); padding-top: var(--strip); max-width: none; } /* empty in the plot's place, at its height */
+.vz-chart > .vz-empty > p { max-width: var(--measure); } /* its ground covers the plot; its sentences keep the measure */
+@media (forced-colors: active) { .vz-chart :is(.vz-plot, .vz-swatch) { forced-color-adjust: none; } .vz-plot { background: var(--ground); } } /* a line and its key keep the one colour that ties them together, on the ground they were chosen for */
 /* An error after a result was drawn: the message lies over the plot (laid out, hidden), the legend keeps the previous result's figures and is inert. */
 .vz-chart[data-error] > .vz-empty { position: absolute; inset: 0 0 auto 0; z-index: var(--layer-raised); background: var(--ground); }
 .vz-chart[data-error] > .vz-plot, .vz-chart[data-error] .vz-chart-foot > .vz-controls { visibility: hidden; }

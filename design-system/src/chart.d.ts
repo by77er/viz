@@ -243,6 +243,8 @@ export interface ChartClock {
   midnight(at: number): boolean
   day(at: number): string
   range(from: number, to: number): string
+  /** The zone those words are in, "UTC", "UTC−9:30"; with both offsets when the clock changes between the two instants. */
+  zone(from: number, to: number): string
   ticks(from: number, to: number, step: number): number[]
 }
 export function clockOf(zone?: ChartZone, now?: (() => number) | null): ChartClock

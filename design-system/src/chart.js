@@ -181,8 +181,8 @@ function figureFormat(scale, whole = false) {
 }
 // a range of Other's figures, lowest to highest; one figure when both ends read the same ("< 0.001", not "< 0.001 to < 0.001")
 const span = (f, lo, hi) => { const a = f(lo), b = f(hi); return a === b ? a : a + ' to ' + b }
-/* A figure with its unit after it: a space between, none before % and none before a bare period ("7/h"). */
-const quantity = (figure, unit) => (figure === '' || !unit ? figure : unit === '%' || unit[0] === '/' ? figure + unit : figure + ' ' + unit)
+/* A figure with its unit after it: a space between, none before % and none before a bare period ("7/h"). What is no number has no unit. */
+const quantity = (figure, unit) => (figure === '' || !unit || /Inf$|^NaN$/.test(figure) ? figure : unit === '%' || unit[0] === '/' ? figure + unit : figure + ' ' + unit)
 /* A series over the window [from, to): its values as they are drawn, in which null is a gap, and its figures. The chart takes either form of
    a series' values (design/DECISIONS.md D76): an array, in which null is a gap, or a Float64Array, in which NaN is one. A typed series with
    no gap in the window is held as a view of it, without a copy; everything after this reads one form, and draws the same for both. The chart
@@ -279,11 +279,14 @@ function clockOf(zone, now = null) {
   const at = (t) => new Date(t + offset(t)), clock = (t, seconds) => { const d = at(t); return two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()) + (seconds ? ':' + two(d.getUTCSeconds()) : '') }
   const date = (t) => at(t).getUTCDate() + ' ' + MONTHS[at(t).getUTCMonth()], stamp = (t, long, seconds) => (long ? date(t) + ' ' : '') + clock(t, seconds)
   const year = (t) => at(t).getUTCFullYear(), sameDay = (a, b) => date(a) === date(b) && year(a) === year(b)
+  const zoneAt = (t) => { const east = Math.round(offset(t) / MIN), size = Math.abs(east); return 'UTC' + (east ? (east < 0 ? MINUS : '+') + Math.floor(size / 60) + (size % 60 ? ':' + two(size % 60) : '') : '') }
   return { clock, stamp, midnight: (t) => clock(t) === '00:00', day: (t) => DAYS[at(t).getUTCDay()] + ' ' + at(t).getUTCDate(),
     /* A range: with both dates when it ends on another day than it starts; else as clock times, after their day when that is not today. A
        date in another year than `now` names it. */
     range(a, b) { const dated = (t) => date(t) + (!now || year(t) === year(now()) ? '' : ' ' + year(t)) + ' ' + clock(t)
       return sameDay(a, b) ? (!now || sameDay(b, now()) ? clock(a) : dated(a)) + ' to ' + clock(b) : dated(a) + ' to ' + dated(b) },
+    /* The zone of a range: "UTC", "UTC−9:30", and both of its offsets when the clock changes in it. */
+    zone(a, b) { const first = zoneAt(a), last = zoneAt(b); return first === last ? last : first + ', then ' + last },
     /* The instants in [a, b) at which the zone's clock stands at a whole number of `step`s. After a clock change a step counted from `a`
        may land beside one (six hours after 00:00 it is 07:00, or 05:00) and is moved onto it; a time the change skipped has no tick. */
     ticks(a, b, step) {
@@ -305,7 +308,7 @@ const rowName = (row) => (row.other ? `Other ${row.other} series, as one band` :
 function textLines(m, vis, facts, spec, o) {
   const times = o.clock ?? UTC, unit = m.unit.unit, fmt = (v) => quantity(m.fmt.value(v), unit), long = isLong(m.t0, m.t1), when = (t) => times.stamp(t, long), end = when(m.t1), list = (a, v) => (a.length ? a.map((s) => `${seriesName(m, s)} (${fmt(v(s))})`).join('; ') : 'none')
   const drawnN = facts.drawn.length, chosen = vis.lines.length < m.coloured.length || !vis.band && m.other.length
-  const lines = [`${inUnit(o.title, unit)}, ${times.range(m.t0, m.t1)}, ${stepWords(spec)}. ${m.listed.length} series${m.other.length ? `, ${m.coloured.length} drawn separately and ${m.other.length} as one band` : ''}${chosen ? `; ${drawnN} drawn, as chosen in the legend` : ''}.`]
+  const lines = [`${inUnit(o.title, unit)}, ${times.range(m.t0, m.t1)} ${times.zone(m.t0, m.t1)}, ${stepWords(spec)}. ${m.listed.length} series${m.other.length ? `, ${m.coloured.length} drawn separately and ${m.other.length} as one band` : ''}${chosen ? `; ${drawnN} drawn, as chosen in the legend` : ''}.`]
   if (spec.partial) lines.push(spec.partial)
   if (o.error) lines.unshift(`The latest query failed: ${o.error}. What follows is the previous query's result, which is not drawn.`)
   const common = Object.entries(m.names.common).filter(([k]) => k !== '__name__').map(([k, v]) => k + '="' + v + '"').join(', ')
@@ -417,16 +420,16 @@ function vzChart(root, spec, options = {}) {
 
   /* The plot: every layer rebuilt. Called when the geometry, the range, the data or the value axis changes; a toggle that keeps the axis does not call it. */
   function drawPlot(gg) {
-    const t = tokens(), { m, vis, L, T, plotW, plotH, xt, y, ax, tick, long } = gg, xs = xText(gg); let o = ''
+    const t = tokens(), { m, vis, L, T, plotW, plotH, xt, y, ax, tick, long } = gg, xs = xText(gg), word = T - t.sp(3); let o = '<g aria-hidden="true">' // the axes' words are one group, not read out figure by figure: the chart's name says its range and unit
     for (const v of ax.ticks) o += `<line class="${v === 0 ? 'vz-baseline' : 'vz-gridline'}" x1="${L}" x2="${L + plotW}" y1="${y(v * m.unit.div)}" y2="${y(v * m.unit.div)}"/><text x="${L - t.sp(2)}" y="${y(v * m.unit.div) + 4}" text-anchor="end">${tick(v)}</text>`
     // the unit: over the tick numbers when it fits the axis gutter, else from the chart's left edge into the strip, never off the page
     const uw = measure(m.unit.unit, t.micro), ufits = uw <= L - t.sp(2)
-    o += `<text class="vz-axis-unit" x="${ufits ? L - t.sp(2) : 0}" y="${T - t.sp(2) - 2}" text-anchor="${ufits ? 'end' : 'start'}">${esc(m.unit.unit)}</text>`
+    o += `<text class="vz-axis-unit" x="${ufits ? L - t.sp(2) : 0}" y="${word}" text-anchor="${ufits ? 'end' : 'start'}">${esc(m.unit.unit)}</text>`
     const range = st.t1 - st.t0, tstep = TSTEPS.find((s) => plotW / (range / s) >= (long ? 56 : 64)) || 7 * D, tl = (tm) => (long && times.midnight(tm) ? day(tm) : clock(tm)), ty = T + plotH + t.sp(4)
     const endW = measure(stamp(st.t1, long), t.micro) + t.sp(4), startW = measure(stamp(st.t0, long), t.micro) + t.sp(4)
     o += `<text x="${L}" y="${ty}">${stamp(st.t0, long)}</text><text x="${L + plotW}" y="${ty}" text-anchor="end">${stamp(st.t1, long)}</text>`
     for (const tm of times.ticks(st.t0, st.t1, tstep)) { const px = xt(tm); if (px - L < startW + t.sp(4) || L + plotW - px < endW + t.sp(4)) continue; o += `<line class="vz-gridline" x1="${px}" x2="${px}" y1="${T + plotH}" y2="${T + plotH + t.sp(1)}"/><text x="${px}" y="${ty}" text-anchor="middle">${tl(tm)}</text>` }
-    for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)), b = Math.min(L + plotW, xt(s.to)); if (b < L || a > L + plotW) continue; const w = Math.max(t.stroke, b - a)
+    o += '</g>'; for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)), b = Math.min(L + plotW, xt(s.to)); if (b < L || a > L + plotW) continue; const w = Math.max(t.stroke, b - a)
       o += `<rect class="vz-span" x="${a}" y="${T}" width="${w}" height="${plotH}"/><line class="vz-span-edge" x1="${a}" x2="${a}" y1="${T}" y2="${T + plotH}"/><line class="vz-span-edge" x1="${a + w}" x2="${a + w}" y1="${T}" y2="${T + plotH}"/>` }
     if (st.brush) o += `<rect class="vz-brush" x="${Math.min(st.brush.a, st.brush.b)}" y="${T}" width="${Math.abs(st.brush.b - st.brush.a)}" height="${plotH}"/>`
     // Other: one band from the lowest to the highest folded series at each step, under the lines
@@ -435,13 +438,17 @@ function vzChart(root, spec, options = {}) {
     o += '<g data-layer="lines">' + [...m.coloured].reverse().map((s) => lineMarkup(s, s.slot, null, xs, y, !vis.lines.includes(s))).join('') + vis.picked.map((s) => lineMarkup(s, 'picked', patternOf(s.key), xs, y, false)).join('') + '</g>'
     // markers: a hairline with its word above the plot; words that would collide are dropped (the readout names a marker under the crosshair)
     // a marker an agent placed says "Agent:" and carries the agent's rule before its word
-    let lastEnd = -1e9, words = ''; for (const k of [...(spec.markers || [])].sort((a, b) => a.t - b.t)) { const px = xt(k.t); if (px < L || px > L + plotW) continue; const label = k.agent && !/^Agent:/.test(k.label) ? 'Agent: ' + k.label : k.label, pad = k.agent ? t.sp(2) : 0, w = measure(label, t.micro) + pad, left = px + 3 + w <= L + plotW ? px + 3 : Math.max(L, px - 3 - w), ty = T - t.sp(2) - 2
+    let lastEnd = -1e9, words = ''; for (const k of [...(spec.markers || [])].sort((a, b) => a.t - b.t)) { const px = xt(k.t); if (px < L || px > L + plotW) continue; const label = k.agent && !/^Agent:/.test(k.label) ? 'Agent: ' + k.label : k.label, pad = k.agent ? t.sp(2) : 0, w = measure(label, t.micro) + pad, left = px + 3 + w <= L + plotW ? px + 3 : Math.max(L, px - 3 - w), ty = word
       o += `<line class="vz-marker" x1="${px}" x2="${px}" y1="${T - t.sp(1)}" y2="${T + plotH}"/>`; if (left > lastEnd + t.sp(2)) { words += (k.agent ? `<line class="vz-agent-rule" x1="${left + 1}" x2="${left + 1}" y1="${ty - t.micro.lh + 4}" y2="${ty + 3}"/>` : '') + `<text x="${left + pad}" y="${ty}">${esc(label)}</text>`; lastEnd = left + w } }
     // the threshold's words sit on its line, above it; when that would put them in the strip (a threshold at the top tick), under it
     if (spec.threshold) { const ty2 = y(spec.threshold.value), above = ty2 - t.sp(1) - t.micro.lh + 4 >= T; o += `<line class="vz-threshold" x1="${L}" x2="${L + plotW}" y1="${ty2}" y2="${ty2}"/>`; words += `<text class="vz-on-plot" x="${L + t.sp(1)}" y="${above ? ty2 - t.sp(1) : ty2 + t.sp(1) + t.micro.lh - 4}">${esc(spec.threshold.label)}</text>` }
-    // an interval's word starts at its span; one too long for the room ends at the plot's edge, and if that would put it over time before the span, it is cut to its first word
-    for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)); if (a > L + plotW || xt(s.to) < L) continue; let label = s.label, w = measure(label, t.micro); if (a + t.sp(1) + w > L + plotW && L + plotW - t.sp(1) - w < a) { label = s.label.split(' ')[0]; w = measure(label, t.micro) } const right = a + t.sp(1) + w > L + plotW; words += `<text class="vz-on-plot" x="${right ? L + plotW - t.sp(1) : a + t.sp(1)}" y="${T + t.sp(3)}" text-anchor="${right ? 'end' : 'start'}">${esc(label)}</text>` }
-    o += words + '<g data-layer="labels">' + labelMarkup(gg) + '</g><g class="vz-cursor"></g>'
+    // an interval's words start at its span; when they are too long for the room they end at the plot's edge, and if that would put them over time before the span they
+    // take a second line, and only when two lines do not hold them are they cut to the first word
+    for (const s of spec.spans || []) { const a = Math.max(L, xt(s.from)), end = L + plotW; if (a > end || xt(s.to) < L) continue
+      const wide = (words) => measure(words, t.micro), room = end - a - 2 * t.sp(1), [first, ...rest] = s.label.split(' '), over = wide(s.label) > room + t.sp(1)
+      let lines = [s.label]; if (over && end - t.sp(1) - wide(s.label) < a) { lines = [first]; for (const part of rest) { const more = lines.at(-1) + ' ' + part; if (wide(more) <= room) lines[lines.length - 1] = more; else lines.push(part) } if (lines.length > 2 || lines.some((line) => wide(line) > room)) lines = [first] }
+      lines.forEach((line, i) => { const right = a + t.sp(1) + wide(line) > end; words += `<text class="vz-on-plot" x="${right ? end - t.sp(1) : a + t.sp(1)}" y="${T + t.sp(3) + i * t.micro.lh}" text-anchor="${right ? 'end' : 'start'}">${esc(line)}</text>` }) }
+    o += words + '<g data-layer="labels" aria-hidden="true">' + labelMarkup(gg) + '</g><g class="vz-cursor"></g>'
     svg.setAttribute('viewBox', `0 0 ${lastW} ${lastH}`); svg.innerHTML = o
     if (st.emph) emphasise(st.emph)
   }

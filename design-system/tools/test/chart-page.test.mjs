@@ -78,10 +78,10 @@ test('an error lies over the plot in the page\'s own element, stays where it is 
 })
 test('times in the device\'s zone, with the day when the range does not end today, in the head, the name, the axis and the text form', { skip }, async () => {
   const p = await open(`{ zone: 'local', now: () => ${T0 + 3 * 86400000} }`, { zone: 'Europe/Berlin' }), name = await p.plot.getAttribute('aria-label')
-  assert.equal(await p.page.locator('[data-range]').textContent(), '18 Nov 10:30 to 16:30'); assert.match(name, /^Requests by route, req\/s, 18 Nov 10:30 to 16:30\. 3 series\./); assert.match((await p.form())[0], /, 18 Nov 10:30 to 16:30, one value every 6 min\./)
-  const words = await p.page.locator('svg.vz-plot > text').allTextContents(); assert.ok(words.includes('10:30') && words.includes('16:30') && words.includes('12:00'), words.join(' '))
+  assert.equal(await p.page.locator('[data-range]').textContent(), '18 Nov 10:30 to 16:30'); assert.match(name, /^Requests by route, req\/s, 18 Nov 10:30 to 16:30\. 3 series\./); assert.match((await p.form())[0], /, 18 Nov 10:30 to 16:30 UTC\+1, one value every 6 min\./)
+  const words = await p.page.locator('svg.vz-plot > g[aria-hidden] > text').allTextContents(); assert.ok(words.includes('10:30') && words.includes('16:30') && words.includes('12:00'), words.join(' '))
   await p.plot.focus(); await p.page.keyboard.press('Home'); assert.match(await p.page.locator('.vz-legend-table thead').textContent(), /At 10:30/); assert.deepEqual((await p.told()).pop(), ['cursor', T0], 'what the page is told is the instant')
-  await p.page.click('[data-zoom=in]'); assert.match(await p.page.locator('[data-range]').textContent(), /^18 Nov, \d\d:\d\d to /)
+  await p.page.click('[data-zoom=in]'); assert.match(await p.page.locator('[data-range]').textContent(), /^18 Nov \d\d:\d\d to /)
   await p.close()
 })
 test('a result with no unit: no comma where a unit would be; a result that may be incomplete: the name says so', { skip }, async () => {
@@ -130,7 +130,7 @@ test('the legend is as wide as its names and figures; decimal points are in line
 test('Other folded: its range is in line with the rows by its upper end, and small members nobody sees take no room', { skip }, async () => {
   const p = await open(), rows = () => p.page.$$eval('.vz-legend-table tbody td[data-c=last]', (tds) => tds.map((td) => td.textContent + (td.dataset.pad ? '|' + td.dataset.pad : '')))
   await p.page.evaluate(() => { const s = window.make(12); s.series.forEach((x, i) => (x.values = x.values.map(() => (i < 8 ? 100 + i + 0.5 : [2.25, 0.5, 0.03, 0.002][i - 8])))); window.chart.setData(s) })
-  assert.deepEqual((await rows()).slice(-2), ['101|.00', '0.002 to 2.25']); await p.page.click('[data-more]'); assert.deepEqual((await rows()).slice(-6), ['101|.000', '0.002 to 2.25|0', '2.25|0', '0.500', '0.030', '0.002'])
+  assert.deepEqual((await rows()).slice(-2), ['104|.00', '0.002 to 2.25']); await p.page.click('[data-more]'); assert.deepEqual((await rows()).slice(-6), ['104|.000', '0.002 to 2.25|0', '2.25|0', '0.500', '0.030', '0.002'])
   await p.close()
 })
 test('a step under a minute: the time under the crosshair has its seconds', { skip }, async () => {
@@ -139,12 +139,12 @@ test('a step under a minute: the time under the crosshair has its seconds', { sk
 })
 test('a last value that is no number is in the legend as it came', { skip }, async () => {
   const p = await open(); await p.page.evaluate(() => { const s = window.make(3); s.series.forEach((x, i) => { x.values = Float64Array.from(x.values); if (i < 2) x.values[60] = [Infinity, NaN][i] }); s.series[1].last = NaN; window.chart.setData(s) })
-  assert.deepEqual((await points(p)).words, ['+Inf', 'NaN', '140']); assert.deepEqual(await p.page.evaluate(() => window.chart.figures().map((f) => f.last)), ['+Inf', 'NaN', '140']); await p.close()
+  assert.deepEqual((await points(p)).words, ['+Inf', 'NaN', '14']); assert.deepEqual(await p.page.evaluate(() => window.chart.figures().map((f) => f.last)), ['+Inf', 'NaN', '14']); await p.close()
 })
 test('a scale from outside: other words and the shared axis, the same range, crosshair and chosen rows; a part of the result has an axis of its own', { skip }, async () => {
-  const p = await open(), top = () => p.page.$$eval('svg.vz-plot > text[text-anchor=end]', (t) => Math.max(...t.map((x) => +x.textContent.replace(/,/g, '')).filter(isFinite)))
+  const p = await open(), top = () => p.page.$$eval('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]', (t) => Math.max(...t.map((x) => +x.textContent.replace(/,/g, '')).filter(isFinite)))
   const look = async () => ({ top: await top(), range: await p.page.evaluate(() => [window.chart.state.t0, window.chart.state.t1, window.chart.state.cursor]), last: (await points(p)).words[0] })
-  await p.page.evaluate(() => { const s = window.make(3); s.unit = 's'; window.chart.setData(s) }); await p.plot.focus(); await p.page.keyboard.press('Home'); const own = await look(); assert.deepEqual([own.top, own.last], [60, '30.0'])
+  await p.page.evaluate(() => { const s = window.make(3); s.unit = 's'; window.chart.setData(s) }); await p.plot.focus(); await p.page.keyboard.press('Home'); const own = await look(); assert.deepEqual([own.top, own.last], [60, '30'], 'whole numbers, in their own unit')
   await p.page.evaluate(() => { window.scale = { unit: { unit: 'ms', div: 0.001, letter: '', binary: false, dec: 3 }, axis: { lo: 0, hi: 0.15, threshold: null, whole: false } }; window.chart.setScale(window.scale) }); assert.deepEqual(await look(), { ...own, top: 60000, last: '30,000' })
   await p.page.evaluate(() => { window.scale.unit = { unit: 's', div: 1, letter: '', binary: false, dec: 3 }; window.scale.axis.hi = 150; window.chart.setScale({ ...window.scale }) }); assert.deepEqual(await look(), { ...own, top: 200 })
   await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), 20, 'a chosen row fits the axis to itself'); await p.page.locator('.vz-series').nth(2).click(); assert.equal(await top(), 200)
@@ -156,6 +156,20 @@ test('text that a person spaces out (WCAG 1.4.12) is measured as it is drawn: th
   const width = () => p.page.evaluate(() => document.querySelector('.vz-legend-table').getBoundingClientRect().width), before = await width(); assert.deepEqual(await cut(), [])
   await p.page.addStyleTag({ content: '*{letter-spacing:0.12em!important;word-spacing:0.16em!important}' }); await p.page.waitForTimeout(150)
   assert.ok(await width() > before + 20, `the legend is as wide as before: ${before} and ${await width()}`); assert.deepEqual(await cut(), []); await p.close()
+})
+test('the words round the plot: the unit clear of the top tick, the axes one group nobody has to listen to, what is marked still said', { skip }, async () => {
+  const p = await open(); await p.page.evaluate(() => window.chart.setData({ ...window.make(4), threshold: { value: 500, label: '500 req/s limit' }, markers: [{ t: window.make(1).t0 + 3600000, label: 'Deploy 10:30' }], spans: [{ from: window.make(1).t0 + 7200000, to: window.make(1).t0 + 1e8, label: 'Firing since 11:30' }] }))
+  const [unit, tick] = await p.page.evaluate(() => { const box = (e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom] }, ticks = [...document.querySelectorAll('svg.vz-plot > g[aria-hidden] > text[text-anchor=end]:not(.vz-axis-unit)')].filter((t) => /^[\d,]+$/.test(t.textContent)); return [box(document.querySelector('.vz-axis-unit')), box(ticks.at(-1))] })
+  assert.ok(unit[1] <= tick[0] + 0.5, `the unit ends at ${unit[1]} and the top tick begins at ${tick[0]}`)
+  const said = await p.page.$$eval('svg.vz-plot text', (els) => els.filter((e) => !e.closest('[aria-hidden]')).map((e) => e.textContent)); assert.deepEqual(said.sort(), ['500 req/s limit', 'Deploy 10:30', 'Firing since 11:30'])
+  await p.close()
+})
+test('the words of an interval that began near the end: on a second line, whole, before they are cut', { skip }, async () => {
+  const p = await open(), words = async (from) => { await p.page.evaluate((from) => { const s = window.make(1); window.chart.setData({ ...s, spans: [{ from: s.t0 + from * s.step, to: s.t0 + 1e8, label: 'Firing since 11:30' }] }) }, from)
+    return p.page.evaluate(() => { const end = +document.querySelector('.vz-baseline').getAttribute('x2'), from = +document.querySelector('.vz-span').getAttribute('x'); return [...document.querySelectorAll('.vz-plot text.vz-on-plot')].map((t) => { const b = t.getBBox(); return { text: t.textContent, inside: b.x >= from - 0.5 && b.x + b.width <= end + 0.5, y: b.y } }) }) }
+  const at = (list) => list.map((w) => w.text), room = await words(20); assert.deepEqual(at(room), ['Firing since 11:30'])
+  const two = await words(53); assert.deepEqual(at(two), ['Firing since', '11:30']); assert.ok(two.every((w) => w.inside) && two[1].y >= two[0].y + 15, JSON.stringify(two))
+  assert.deepEqual(at(await words(57)), ['Firing'], 'no room for either line: the first word'); await p.close()
 })
 test('a chart that was taken away does nothing more: no drawing, no listening, no word; its element keeps its height', { skip }, async () => {
   const p = await open()

@@ -16,7 +16,7 @@
 //   cut           a word cut by the edge of a box that clips it, or out of view, or outside its own table cell (lying over the next one),
 //                 outside a strip that scrolls on purpose (a wide table in its scroll form, the navigation, tabs) and outside text cut on
 //                 purpose with an ellipsis (vz-cut, a legend name);
-//   tiny          text below micro (11 px);
+//   tiny          text below micro (12 px);
 //   sentence-link with a coarse pointer, a link inside running text drawn as a 44 px control (it breaks its line), or a link standing alone
 //                 whose hit area is under 44 px. A link is inside a sentence when its block holds other words; standing alone otherwise.
 //   overlap       a word whose centre, hit-tested with the page scrolled to it, belongs to another element (drawn over a neighbour, or a
