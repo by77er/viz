@@ -1,5 +1,4 @@
 import { type Collector, Reject } from './batch'
-import { CUMULATIVE, DELTA, Distribution, REFUSED } from './distribution'
 import { badRequest } from './errors'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
 import { PbReader, checkUtf8, utf8String } from './pb'
@@ -11,39 +10,23 @@ import { PbReader, checkUtf8, utf8String } from './pb'
  *  - Gauge                         → one sample per point
  *  - Sum, cumulative, monotonic    → counter: name gets `_total`
  *  - Sum, cumulative, not monotonic→ gauge
- *  - Histogram, cumulative         → `_bucket` per bound (label `le`), `_sum`, `_count`
- *  - Summary                       → one series per quantile (label `quantile`), `_sum`, `_count`
- *  - Sum or Histogram, delta or unspecified, and every ExponentialHistogram → rejected
- *    (reported in partial_success, with what the sender can change)
+ *  - Sum, delta or unspecified     → rejected (reported in partial_success)
+ *  - Histogram, ExponentialHistogram, Summary → rejected (reported in partial_success)
  *  - metric name sanitised, unit appended as a suffix
  *  - resource `service.name` (with `service.namespace/` in front if set) → `job`,
  *    `service.instance.id` → `instance`; every other resource attribute and every point
  *    attribute becomes a label with a sanitised name (point attributes win a clash)
- *  - the instrumentation scope → `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
- *    `otel_scope_<attribute>` on histograms and summaries. Gauges and sums have none: two scopes of a
- *    request that send the same series are found, and the second one's points are rejected
  *  - a point flagged NO_RECORDED_VALUE becomes a Prometheus staleness marker
  *
  * The protobuf and JSON front-ends below both feed `OtlpMapper`, so the mapping exists once.
- * Each goes through the request twice: gauges and sums first, then histograms and summaries,
- * which take what the first leave of the request's limits (contracts/BATCH.md, "Decode
- * limits"): a histogram is many series, and must not cost a request its other points.
  *
- * Memory (edge/README.md, "Memory per request"): the attribute values of a resource with one of its
- * scopes, and of a data point, are counted while they are decoded (src/meter.ts). A scope over the
- * limit refuses every point under it, a point over it is refused on its own ("label set too large
+ * Memory (edge/README.md, "Memory per request"): the attribute values of a resource and of a
+ * data point are counted while they are decoded (src/meter.ts). A resource over the limit
+ * refuses every point under it, a point over it is refused on its own ("label set too large
  * to fit one batch": a series cannot hold 65,536 values), and neither is built past the limit.
  */
 
 type Attr = readonly [key: string, value: string]
-
-/** The instrumentation scope that metrics were recorded under, and the schema URL of its metrics. */
-interface Scope {
-  name: string
-  version: string
-  schemaUrl: string
-  attrs: Attr[]
-}
 
 const UNIT: Record<string, string> = {
   d: 'days', h: 'hours', min: 'minutes', s: 'seconds', ms: 'milliseconds', us: 'microseconds', ns: 'nanoseconds',
@@ -86,10 +69,10 @@ export function labelName(key: string): string {
   return name
 }
 
-function unitSuffix(unit: string, ratio: boolean): string {
+function unitSuffix(unit: string, counter: boolean): string {
   const u = unit.replace(/\{[^}]*\}/g, '').trim()
   if (u === '') return ''
-  if (u === '1') return ratio ? 'ratio' : ''
+  if (u === '1') return counter ? '' : 'ratio'
   const slash = u.indexOf('/')
   if (slash >= 0) {
     const a = u.slice(0, slash).trim()
@@ -100,103 +83,45 @@ function unitSuffix(unit: string, ratio: boolean): string {
   return sanitise(UNIT[u] ?? u, false)
 }
 
-/** `ratio`: whether the unit `1` is written as `_ratio`, which it is for gauges only. */
-export function metricName(name: string, unit: string, counter: boolean, ratio = !counter): string {
+export function metricName(name: string, unit: string, counter: boolean): string {
   let n = sanitise(name, true)
   if (n.length > 0 && n.charCodeAt(0) >= 48 && n.charCodeAt(0) <= 57) n = `_${n}`
   if (counter && n.endsWith('_total')) n = n.slice(0, -6)
   n = n.replace(/(?<=.)_+$/, '')
-  const suffix = unitSuffix(unit, ratio).replace(/^_+|_+$/g, '')
+  const suffix = unitSuffix(unit, counter).replace(/^_+|_+$/g, '')
   if (suffix !== '' && !n.endsWith(`_${suffix}`)) n = `${n}_${suffix}`
   if (counter) n = `${n}_total`
   return n
 }
 
+const CUMULATIVE = 2
 const FLAG_NO_RECORDED_VALUE = 1
-
-type Kind = 'gauge' | 'sum' | 'histogram' | 'exponential histogram' | 'summary'
 
 const enc = new TextEncoder()
 
 /**
- * A number for a scope, to know it again within a request: the same whenever name, version, schema
- * URL and attributes are, and never 0. Of 2^53, so that two scopes do not get one by chance; a
- * number, so that a request of very many scopes needs no more memory than eight bytes a series.
- */
-function scopeNumber({ name, version, schemaUrl, attrs }: Scope): number {
-  let [a, b] = hashes([name, version, schemaUrl])
-  // Added up, so that the order of the attributes does not matter.
-  for (const attr of attrs) {
-    const [x, y] = hashes(attr)
-    a += x
-    b += y
-  }
-  return (a >>> 0) * 2 ** 21 + (b >>> 11) + 1
-}
-
-/** Two hashes, of 32 bits each, of a list of strings. */
-function hashes(strings: readonly string[]): [number, number] {
-  let a = 0x811c9dc5
-  let b = 0x9747b28c
-  const add = (c: number): void => {
-    a = Math.imul(a ^ c, 0x01000193)
-    b = Math.imul(b ^ c, 0x5bd1e995)
-  }
-  for (const s of strings) {
-    for (let i = 0; i < s.length; i++) add(s.charCodeAt(i))
-    add(0x10000) // the end of a string: no character
-  }
-  return [a, b]
-}
-
-/**
  * Label bytes are laid out in one scratch buffer, so that a point costs only its own
- * attributes:   [ resource labels … ][ scope labels … ][ __name__ = metric ][ this point's attributes … ]
- * The first part is written once per resource, the second once per scope, the third once per
- * metric. Only histograms and summaries have the second; they have three names, and after the
- * attributes one more label, `le` or `quantile`, written again for each series.
+ * attributes:   [ resource labels … ][ __name__ = metric ][ this point's attributes … ]
+ * The first part is written once per resource, the second once per metric.
  */
 export class OtlpMapper {
   private buf = new Uint8Array(1 << 14)
   private offs = new Int32Array(4 * 64)
   private p = 0
-  /** Resource labels: how many, and where their bytes end. */
+  /** Resource labels: how many, where their bytes end, and which slot each name is in. */
   private nResource = 0
   private resourceEnd = 0
-  /** The same with the scope's after them: the labels that a metric's points share. */
-  private nShared = 0
-  private sharedEnd = 0
-  /** Which slot each shared label is in, by its name. */
-  private sharedSlot = new Map<string, number>()
-  /** What the scope changed of the resource's: the names it added, and the labels it replaced (`replace`). */
-  private readonly scopeNames: string[] = []
-  private readonly scopeReplaced: number[] = []
+  private resourceSlot = new Map<string, number>()
   private metricEnd = 0
-  /** The current scope with its resource is over the decode limit: its points are refused. */
-  private over = false
-  /** The current scope (`scopeNumber`), and the scope that each series of the request has rows of, or 0. */
-  private current = 1
-  private scopeOf = new Float64Array(256)
-  /** Set by a decoder when the request has metrics whose points are several series: it goes through the request again for them. */
-  several = false
+  /** The current resource was over the decode limit: its points are refused. */
+  resourceOver = false
   // Scratch for one point.
   private ownNames: string[] = []
   private ownValues: string[] = []
   private ownIndex = new Map<string, number>()
-  private readonly replaced: number[] = []
-  /** The metric's name as stored, for the refusals that are about the metric. */
-  private name = ''
-  // A histogram or summary: the label its first series carry, and where in `buf` the values of
-  // `__name__` are for those series, for the sum's and for the count's: start and end of each.
-  private partLabel: 'le' | 'quantile' = 'le'
-  private readonly partNames = new Int32Array(6)
-  private partSeries = new Int32Array(64)
-  /** The histogram or summary point being decoded. */
-  readonly distribution: Distribution
+  private saved: number[] = []
 
-  constructor(private readonly c: Collector) {
-    this.distribution = new Distribution(c.limits.maxBatchBytes)
-  }
+  constructor(private readonly c: Collector) {}
 
   /** Append a string's UTF-8 bytes at `p`; ASCII is written directly. */
   private write(s: string): void {
@@ -233,7 +158,8 @@ export class OtlpMapper {
     this.offs[o + 3] = this.p
   }
 
-  resourceAttrs(attrs: Attr[]): void {
+  resourceAttrs(attrs: Attr[], over = false): void {
+    this.resourceOver = over
     const m = new Map<string, string>()
     let service = ''
     let namespace = ''
@@ -248,102 +174,25 @@ export class OtlpMapper {
     }
     if (service !== '') m.set('job', namespace !== '' ? `${namespace}/${service}` : service)
     this.p = 0
-    this.sharedSlot.clear()
-    this.scopeNames.length = this.scopeReplaced.length = 0
+    this.resourceSlot.clear()
     let n = 0
     for (const [k, v] of m) {
-      this.sharedSlot.set(k, n)
+      this.resourceSlot.set(k, n)
       this.label(n++, k, v)
     }
-    this.nResource = this.nShared = n
-    this.resourceEnd = this.sharedEnd = this.metricEnd = this.p
+    this.nResource = n
+    this.resourceEnd = this.metricEnd = this.p
   }
 
-  /**
-   * Start the metrics of a scope. `labelled`: their series carry it as labels (histograms and
-   * summaries: design/DECISIONS.md D108). `over`: it has too many attributes, with its resource's.
-   */
-  scope(scope: Scope, labelled: boolean, over: boolean): void {
-    this.over = over
-    this.current = scopeNumber(scope)
-    // The resource's labels as they were before the last scope.
-    this.restore(this.scopeReplaced)
-    for (const name of this.scopeNames) this.sharedSlot.delete(name)
-    this.scopeNames.length = 0
+  /** Start a gauge or sum. Returns a rejection reason if its points cannot be stored. */
+  metric(name: string, unit: string, sum: boolean, temporality: number, monotonic: boolean): string | null {
+    if (sum && temporality !== CUMULATIVE) {
+      return temporality === 1 ? 'delta temporality sums are not supported' : 'sum without an aggregation temporality'
+    }
     this.p = this.resourceEnd
-    let n = this.nResource
-    if (labelled) {
-      const m = new Map<string, string>()
-      for (const [k, v] of scope.attrs) {
-        const name = attrLabel(`otel_scope_${k}`)
-        m.set(name, join(m.get(name), v))
-      }
-      // Over an attribute that would take one of these names, also when the scope has no such field:
-      // the specification drops the attribute.
-      m.set('otel_scope_name', scope.name).set('otel_scope_version', scope.version).set('otel_scope_schema_url', scope.schemaUrl)
-      for (const [name, v] of m) {
-        if (v === '') continue
-        const slot = this.sharedSlot.get(name)
-        if (slot !== undefined) this.replace(slot, v, this.scopeReplaced)
-        else {
-          this.sharedSlot.set(name, n)
-          this.scopeNames.push(name)
-          this.label(n++, name, v)
-        }
-      }
-    }
-    this.nShared = n
-    this.sharedEnd = this.p
-  }
-
-  /** Give the label in `slot` another value; `restore` gives it its own back. */
-  private replace(slot: number, value: string, replaced: number[]): void {
-    const o = 4 * slot
-    replaced.push(o, this.offs[o + 2]!, this.offs[o + 3]!)
-    this.offs[o + 2] = this.p
-    this.write(value)
-    this.offs[o + 3] = this.p
-  }
-
-  /** Undo every `replace` in the list, the last one first: a label may have been replaced twice. */
-  private restore(replaced: number[]): void {
-    for (let i = replaced.length - 3; i >= 0; i -= 3) {
-      const o = replaced[i]!
-      this.offs[o + 2] = replaced[i + 1]!
-      this.offs[o + 3] = replaced[i + 2]!
-    }
-    replaced.length = 0
-  }
-
-  /** Start a metric with `points` data points. False, and they are counted as refused, if none of them can be stored. */
-  metric(name: string, unit: string, kind: Kind, points: number, temporality = 0, monotonic = false): boolean {
-    this.name = name === '' ? '' : metricName(name, unit, kind === 'sum' && monotonic, kind === 'gauge' || (kind === 'sum' && !monotonic))
-    let reason: number | string = 0
-    if (name === '') reason = Reject.MissingName
-    else if (kind === 'exponential histogram') reason = REFUSED.exponential
-    else if ((kind === 'sum' || kind === 'histogram') && temporality !== CUMULATIVE) reason = temporality === DELTA ? REFUSED.delta : REFUSED.noTemporality
-    // Too many attributes on the resource and the scope: they would be on every series.
-    else if (this.over) {
-      this.rejectPoints(Reject.SeriesTooLarge, points)
-      return false
-    }
-    if (reason !== 0) {
-      this.c.reject(reason, points, this.name)
-      return false
-    }
-    this.p = this.sharedEnd
-    if (kind === 'histogram' || kind === 'summary') {
-      this.partLabel = kind === 'histogram' ? 'le' : 'quantile'
-      this.label(this.nShared, '__name__', '')
-      const suffixes = [kind === 'histogram' ? '_bucket' : '', '_sum', '_count']
-      suffixes.forEach((suffix, i) => {
-        this.partNames[2 * i] = this.p
-        this.write(this.name + suffix)
-        this.partNames[2 * i + 1] = this.p
-      })
-    } else this.label(this.nShared, '__name__', this.name)
+    this.label(this.nResource, '__name__', metricName(name, unit, sum && monotonic))
     this.metricEnd = this.p
-    return true
+    return null
   }
 
   rejectPoints(reason: string | number, n: number): void {
@@ -352,115 +201,18 @@ export class OtlpMapper {
 
   /** `value` is a number, or 8 IEEE bytes at `src[off..]`, or absent. */
   point(attrs: Attr[], tsMs: number, flags: number, value: number | undefined, src?: Uint8Array, off?: number): void {
-    const n = this.layout(attrs)
-    const series = this.c.addSeries(this.buf, this.offs, n)
-    this.restore(this.replaced)
-    if (series < 0) return this.c.reject(-series, 1)
-    if (this.ofAnotherScope(series)) return this.c.reject(REFUSED.scope, 1, this.name)
-    const rows = this.c.nRows
-    if (flags & FLAG_NO_RECORDED_VALUE) this.c.addStale(series, tsMs)
-    else if (src !== undefined) this.c.addSampleBytes(series, tsMs, src, off!)
-    else if (value !== undefined) this.c.addSampleNumber(series, tsMs, value)
-    else this.c.reject('data point without a value', 1)
-    if (this.c.nRows > rows) this.take(series)
-  }
-
-  /** Whether the request already has rows in this series from another scope: two values for one series, of which one would be lost. */
-  private ofAnotherScope(series: number): boolean {
-    const scope = this.scopeOf[series] ?? 0
-    return scope !== 0 && scope !== this.current
-  }
-
-  /** The current scope has rows in this series. */
-  private take(series: number): void {
-    if (series >= this.scopeOf.length) {
-      const grown = new Float64Array(Math.max(series + 1, 2 * this.scopeOf.length))
-      grown.set(this.scopeOf)
-      this.scopeOf = grown
-    }
-    this.scopeOf[series] = this.current
-  }
-
-  /**
-   * The point in `distribution`, a histogram's or a summary's: all of its series are stored, or
-   * none and the point is counted once (contracts/BATCH.md, "Points of several series").
-   */
-  distributionPoint(attrs: Attr[]): void {
-    const d = this.distribution
-    const outside = this.c.outside(d.tsMs)
-    if (outside !== 0) return this.c.reject(outside, 1)
-    let reason = d.resolve(this.partLabel === 'le')
-    if (reason === 0) {
-      reason = this.addParts(this.layout(attrs))
-      this.restore(this.replaced)
-    }
-    for (let i = 0; i < d.rows && reason === 0; i++) if (this.ofAnotherScope(this.partSeries[i]!)) reason = REFUSED.scope
-    if (reason !== 0) return this.c.reject(reason, 1, this.name)
-    for (let i = 0; i < d.rows; i++) this.take(this.partSeries[i]!)
-    this.c.addPoint(this.partSeries, d.rows, d.tsMs, d.values)
-  }
-
-  /** The series of a histogram's or summary's rows, into `partSeries`. `n`: the labels laid out. Returns 0, or why the point is refused. */
-  private addParts(n: number): number {
-    const { rows, labelled, texts } = this.distribution
-    const c = this.c
-    this.label(n, this.partLabel, '')
-    const offs = this.offs
-    const nameAt = 4 * this.nShared
-    const partAt = 4 * n
-    const textAt = this.p
-    // A label of the sender's with that name gives way on the rows that need it, and stays on the sum and the count.
-    const own = this.sharedSlot.get(this.partLabel) ?? (this.ownIndex.has(this.partLabel) ? this.nShared + 1 + this.ownIndex.get(this.partLabel)! : -1)
-    const ownEnd = own < 0 ? 0 : offs[4 * own + 3]!
-
-    // Which of the three names row `i` has, and its labels: the name, `le` or `quantile`, and the sender's own.
-    const part = (i: number): number => (i < labelled ? 0 : i < rows - 1 ? 2 : 4)
-    const row = (i: number): void => {
-      offs[nameAt + 2] = this.partNames[part(i)]!
-      offs[nameAt + 3] = this.partNames[part(i) + 1]!
-      if (own >= 0) offs[4 * own + 3] = i < labelled ? offs[4 * own + 2]! : ownEnd
-      this.p = textAt
-      if (i < labelled) this.write(texts[i]!)
-      offs[partAt + 2] = textAt
-      offs[partAt + 3] = this.p
-    }
-
-    // The entries differ only in those labels, so the size of all of them follows from the first's:
-    // a point without room is refused before any of it is hashed or stored.
-    const ownBytes = own < 0 || ownEnd === offs[4 * own + 2]! ? 0 : 4 + this.partLabel.length + ownEnd - offs[4 * own + 2]!
-    const varying = (i: number): number => this.partNames[part(i) + 1]! - this.partNames[part(i)]! + (i < labelled ? 4 + this.partLabel.length + texts[i]!.length : ownBytes)
-    row(0)
-    const first = c.measure(this.buf, offs, n + 1)
-    let refused = first < 0 ? -first : 0
-    if (refused === 0) {
-      let bytes = 0
-      for (let i = 0; i < rows; i++) bytes += first - varying(0) + varying(i)
-      refused = c.room(rows, bytes)
-    }
-
-    if (this.partSeries.length < rows) this.partSeries = new Int32Array(2 * rows)
-    for (let i = 0; i < rows && refused === 0; i++) {
-      row(i)
-      const series = c.addSeries(this.buf, offs, n + 1)
-      if (series < 0) refused = -series
-      else this.partSeries[i] = series
-    }
-    if (own >= 0) offs[4 * own + 3] = ownEnd
-    return refused
-  }
-
-  /** Lay the labels of a point out after the metric's. Returns how many labels there are; `restore` must follow. */
-  private layout(attrs: Attr[]): number {
     this.p = this.metricEnd
     const names = this.ownNames
     const values = this.ownValues
     const index = this.ownIndex
-    names.length = values.length = 0
+    const saved = this.saved
+    names.length = values.length = saved.length = 0
     index.clear()
-    const first = this.nShared + 1
+    const first = this.nResource + 1
     for (let a = 0; a < attrs.length; a++) {
       const name = attrLabel(attrs[a]![0])
       let v = attrs[a]![1]
+      const rs = this.resourceSlot.get(name)
       // A Map, not `indexOf`: a point may carry thousands of attributes before it is refused.
       let k = index.get(name) ?? -1
       if (k < 0) {
@@ -468,20 +220,34 @@ export class OtlpMapper {
         index.set(name, k)
         names.push(name)
         values.push(v)
+        if (rs !== undefined) saved.push(rs, this.offs[4 * rs + 2]!, this.offs[4 * rs + 3]!)
       } else {
         // Two attributes of this point that sanitise to one name are joined with `;`.
         v = values[k] = join(values[k], v)
       }
-      const shared = this.sharedSlot.get(name)
-      if (shared !== undefined) {
-        // A point attribute replaces the label of the same name that the resource or the scope
-        // has, for this point only: its value goes into that label's slot, and its own slot
-        // stays empty, which the collector drops.
-        this.replace(shared, v, this.replaced)
+      if (rs !== undefined) {
+        // A point attribute replaces the resource attribute of the same name, for this
+        // point only: its value goes into the resource label's slot (restored below), and
+        // its own slot stays empty, which the collector drops.
+        const o = 4 * rs
+        this.offs[o + 2] = this.p
+        this.write(v)
+        this.offs[o + 3] = this.p
         this.label(first + k, '', '')
       } else this.label(first + k, name, v)
     }
-    return first + names.length
+    const n = first + names.length
+    const series = this.c.addSeries(this.buf, this.offs, n)
+    for (let i = 0; i < saved.length; i += 3) {
+      const o = 4 * saved[i]!
+      this.offs[o + 2] = saved[i + 1]!
+      this.offs[o + 3] = saved[i + 2]!
+    }
+    if (series < 0) return this.c.reject(-series, 1)
+    if (flags & FLAG_NO_RECORDED_VALUE) this.c.addStale(series, tsMs)
+    else if (src !== undefined) this.c.addSampleBytes(series, tsMs, src, off!)
+    else if (value !== undefined) this.c.addSampleNumber(series, tsMs, value)
+    else this.c.reject('data point without a value', 1)
   }
 }
 
@@ -508,24 +274,14 @@ function attrString(v: unknown): string {
 //   ExportMetricsServiceRequest { repeated ResourceMetrics resource_metrics = 1; }
 //   ResourceMetrics { Resource resource = 1; repeated ScopeMetrics scope_metrics = 2; }
 //   Resource        { repeated KeyValue attributes = 1; }
-//   ScopeMetrics    { InstrumentationScope scope = 1; repeated Metric metrics = 2; string schema_url = 3; }
-//   InstrumentationScope { string name = 1; string version = 2; repeated KeyValue attributes = 3; }
+//   ScopeMetrics    { repeated Metric metrics = 2; }
 //   Metric          { string name = 1; string unit = 3; Gauge gauge = 5; Sum sum = 7;
 //                     Histogram histogram = 9; ExponentialHistogram exponential_histogram = 10;
 //                     Summary summary = 11; }
 //   Gauge           { repeated NumberDataPoint data_points = 1; }
 //   Sum             { repeated NumberDataPoint data_points = 1;
 //                     AggregationTemporality aggregation_temporality = 2; bool is_monotonic = 3; }
-//   Histogram       { repeated HistogramDataPoint data_points = 1;
-//                     AggregationTemporality aggregation_temporality = 2; }
-//   Summary         { repeated SummaryDataPoint data_points = 1; }
 //   NumberDataPoint { fixed64 time_unix_nano = 3; double as_double = 4; sfixed64 as_int = 6;
-//                     repeated KeyValue attributes = 7; uint32 flags = 8; }
-//   HistogramDataPoint { fixed64 time_unix_nano = 3; fixed64 count = 4; optional double sum = 5;
-//                     repeated fixed64 bucket_counts = 6; repeated double explicit_bounds = 7;
-//                     repeated KeyValue attributes = 9; uint32 flags = 10; }
-//   SummaryDataPoint { fixed64 time_unix_nano = 3; fixed64 count = 4; double sum = 5;
-//                     repeated ValueAtQuantile quantile_values = 6 { double quantile = 1; double value = 2; }
 //                     repeated KeyValue attributes = 7; uint32 flags = 8; }
 //   KeyValue        { string key = 1; AnyValue value = 2; }
 //   AnyValue        { string_value = 1; bool_value = 2; int_value = 3; double_value = 4;
@@ -540,23 +296,14 @@ export function decodeOtlpProto(body: Uint8Array, c: Collector): void {
   const m = new OtlpMapper(c)
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength)
   const meter = new Meter()
-  // Gauges and sums, then the metrics whose points are several series, if there are any.
-  for (const fields of [SINGLE, SEVERAL]) {
-    r.pos = 0
-    while (r.pos < r.end) {
-      const tag = r.uint32()
-      if (tag === 0x0a) resourceMetrics(r, m, view, meter, fields)
-      else r.skip(tag & 7)
-    }
-    if (!m.several) break
+  while (r.pos < r.end) {
+    const tag = r.uint32()
+    if (tag === 0x0a) resourceMetrics(r, m, view, meter)
+    else r.skip(tag & 7)
   }
 }
 
-/** The data messages of a Metric, by their tags: gauge 5 and sum 7; histogram 9, exponential histogram 10 and summary 11. */
-const SINGLE: Readonly<Record<number, Kind>> = { 0x2a: 'gauge', 0x3a: 'sum' }
-const SEVERAL: Readonly<Record<number, Kind>> = { 0x4a: 'histogram', 0x52: 'exponential histogram', 0x5a: 'summary' }
-
-function resourceMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, fields: Readonly<Record<number, Kind>>): void {
+function resourceMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter): void {
   const end = r.len()
   const start = r.pos
   const attrs: Attr[] = []
@@ -581,88 +328,52 @@ function resourceMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Mete
   }
   r.done(end)
   if (scopes === 0) return
-  m.resourceAttrs(attrs)
-  const used = meter.used
+  m.resourceAttrs(attrs, meter.over)
   r.pos = start
   while (r.pos < end) {
     const tag = r.uint32()
-    if (tag === 0x12) scopeMetrics(r, m, view, meter.reset(used), fields)
-    else r.skip(tag & 7)
+    if (tag !== 0x12) {
+      r.skip(tag & 7)
+      continue
+    }
+    const send = r.len()
+    while (r.pos < send) {
+      const t = r.uint32()
+      if (t === 0x12) metric(r, m, view, meter)
+      else r.skip(t & 7)
+    }
+    r.done(send)
   }
   r.pos = end
 }
 
-/** `meter`: with the resource's values counted. */
-function scopeMetrics(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, fields: Readonly<Record<number, Kind>>): void {
-  const end = r.len()
-  const start = r.pos
-  const scope: Scope = { name: '', version: '', schemaUrl: '', attrs: [] }
-  let metrics = 0
-  while (r.pos < end) {
-    const tag = r.uint32()
-    if (tag === 0x0a) {
-      const send = r.len()
-      while (r.pos < send) {
-        const t = r.uint32()
-        if (t === 0x0a) scope.name = string(r)
-        else if (t === 0x12) scope.version = string(r)
-        else if (t === 0x1a) {
-          const kv = keyValue(r, view, meter)
-          if (kv) scope.attrs.push(kv)
-        } else r.skip(t & 7)
-      }
-      r.done(send)
-    } else if (tag === 0x12) {
-      metrics++
-      r.pos = r.len()
-    } else if (tag === 0x1a) scope.schemaUrl = string(r)
-    else r.skip(tag & 7)
-  }
-  r.done(end)
-  if (metrics === 0) return
-  m.scope(scope, fields === SEVERAL, meter.over)
-  r.pos = start
-  while (r.pos < end) {
-    const tag = r.uint32()
-    if (tag === 0x12) metric(r, m, view, meter, fields)
-    else r.skip(tag & 7)
-  }
-}
-
-function string(r: PbReader): string {
-  const end = r.len()
-  const s = utf8String(r.buf, r.pos, end)
-  r.pos = end
-  return s
-}
-
-function metric(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, fields: Readonly<Record<number, Kind>>): void {
+function metric(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter): void {
   const end = r.len()
   const start = r.pos
   let name = ''
   let unit = ''
   while (r.pos < end) {
     const tag = r.uint32()
-    if (tag === 0x0a) name = string(r)
-    else if (tag === 0x1a) unit = string(r)
-    else r.skip(tag & 7)
+    if (tag === 0x0a || tag === 0x1a) {
+      const e = r.len()
+      const s = utf8String(r.buf, r.pos, e)
+      r.pos = e
+      if (tag === 0x0a) name = s
+      else unit = s
+    } else r.skip(tag & 7)
   }
   r.done(end)
-  // The data messages, in order.
+  // The data messages, in order: gauge 5, sum 7, histogram 9, exponential histogram 10, summary 11.
   r.pos = start
   while (r.pos < end) {
     const tag = r.uint32()
-    const kind = fields[tag]
-    if (kind !== undefined) data(r, m, view, meter, kind, name, unit)
-    else {
-      if (SEVERAL[tag] !== undefined) m.several = true
-      r.skip(tag & 7)
-    }
+    if (tag === 0x2a || tag === 0x3a || tag === 0x4a || tag === 0x52 || tag === 0x5a) data(r, m, view, meter, tag >>> 3, name, unit)
+    else r.skip(tag & 7)
   }
   r.pos = end
 }
 
-function data(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, kind: Kind, name: string, unit: string): void {
+function data(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, field: number, name: string, unit: string): void {
   const dend = r.len()
   const dstart = r.pos
   let points = 0
@@ -673,27 +384,28 @@ function data(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter, kind: Ki
     if (t === 0x0a) {
       points++
       r.pos = r.len()
-    } else if (t === 0x10 && kind !== 'gauge' && kind !== 'summary') temporality = r.uint32()
-    else if (t === 0x18 && kind === 'sum') monotonic = r.uint32() !== 0
+    } else if (t === 0x10 && (field === 7 || field === 9 || field === 10)) temporality = r.uint32()
+    else if (t === 0x18 && field === 7) monotonic = r.uint32() !== 0
     else r.skip(t & 7)
   }
   r.done(dend)
-  if (m.metric(name, unit, kind, points, temporality, monotonic)) {
-    const point = kind === 'histogram' ? histogramDataPoint : kind === 'summary' ? summaryDataPoint : numberDataPoint
-    r.pos = dstart
-    while (r.pos < dend) {
-      const t = r.uint32()
-      if (t === 0x0a) point(r, m, view, meter)
-      else r.skip(t & 7)
+  if (field === 9) m.rejectPoints('histograms are not supported', points)
+  else if (field === 10) m.rejectPoints('exponential histograms are not supported', points)
+  else if (field === 11) m.rejectPoints('summaries are not supported', points)
+  else {
+    const reason = m.metric(name, unit, field === 7, temporality, monotonic)
+    if (reason !== null) m.rejectPoints(reason, points)
+    else if (m.resourceOver) m.rejectPoints(Reject.SeriesTooLarge, points)
+    else {
+      r.pos = dstart
+      while (r.pos < dend) {
+        const t = r.uint32()
+        if (t === 0x0a) numberDataPoint(r, m, view, meter)
+        else r.skip(t & 7)
+      }
     }
   }
   r.pos = dend
-}
-
-/** The next eight bytes, a `*_unix_nano`, as whole milliseconds: floor(nanos / 1e6) exactly, 2^32 being 4294 * 1e6 + 967296. */
-function unixMs(r: PbReader): number {
-  r.fixed64()
-  return r.hi * 4294 + Math.floor((r.hi * 967296 + r.lo) / 1e6)
 }
 
 function numberDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter): void {
@@ -708,7 +420,9 @@ function numberDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Mete
     const tag = r.uint32()
     switch (tag) {
       case 0x19: // time_unix_nano, fixed64
-        tsMs = unixMs(r)
+        r.fixed64()
+        // floor(nanos / 1e6) exactly: 2^32 = 4294 * 1e6 + 967296.
+        tsMs = r.hi * 4294 + Math.floor((r.hi * 967296 + r.lo) / 1e6)
         break
       case 0x21: // as_double
         doubleAt = r.fixed64At()
@@ -735,118 +449,6 @@ function numberDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Mete
   if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
   if (doubleAt >= 0) m.point(attrs, tsMs, flags, undefined, r.buf, doubleAt)
   else m.point(attrs, tsMs, flags, int)
-}
-
-/** A HistogramDataPoint into the mapper's `distribution`. The two repeated scalar fields may be packed or not. */
-function histogramDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter): void {
-  const end = r.len()
-  const attrs: Attr[] = []
-  const d = m.distribution
-  d.reset()
-  meter.reset()
-  while (r.pos < end) {
-    const tag = r.uint32()
-    switch (tag) {
-      case 0x19: // time_unix_nano
-        d.tsMs = unixMs(r)
-        break
-      case 0x21: // count
-        r.fixed64()
-        d.countLo = r.lo
-        d.countHi = r.hi
-        break
-      case 0x29: // sum
-        d.setSum(r.buf, r.fixed64At())
-        break
-      case 0x31: // one of bucket_counts
-        r.fixed64()
-        d.bucket(r.lo, r.hi)
-        break
-      case 0x32: {
-        const e = r.len()
-        while (r.pos < e) {
-          r.fixed64()
-          d.bucket(r.lo, r.hi)
-        }
-        r.done(e)
-        break
-      }
-      case 0x39: // one of explicit_bounds
-        d.bound(view.getFloat64(r.fixed64At(), true))
-        break
-      case 0x3a: {
-        const e = r.len()
-        while (r.pos < e) d.bound(view.getFloat64(r.fixed64At(), true))
-        r.done(e)
-        break
-      }
-      case 0x4a: {
-        const kv = keyValue(r, view, meter)
-        if (kv) attrs.push(kv)
-        break
-      }
-      case 0x50:
-        d.flags = r.uint32()
-        break
-      default:
-        r.skip(tag & 7)
-    }
-  }
-  r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
-  m.distributionPoint(attrs)
-}
-
-/** A SummaryDataPoint into the mapper's `distribution`. */
-function summaryDataPoint(r: PbReader, m: OtlpMapper, view: DataView, meter: Meter): void {
-  const end = r.len()
-  const attrs: Attr[] = []
-  const d = m.distribution
-  d.reset()
-  meter.reset()
-  while (r.pos < end) {
-    const tag = r.uint32()
-    switch (tag) {
-      case 0x19: // time_unix_nano
-        d.tsMs = unixMs(r)
-        break
-      case 0x21: // count
-        r.fixed64()
-        d.countLo = r.lo
-        d.countHi = r.hi
-        break
-      case 0x29: // sum
-        d.setSum(r.buf, r.fixed64At())
-        break
-      case 0x32: { // one of quantile_values; a field left out is 0
-        const e = r.len()
-        let quantile = 0
-        let valueAt = -1
-        while (r.pos < e) {
-          const t = r.uint32()
-          if (t === 0x09) quantile = view.getFloat64(r.fixed64At(), true)
-          else if (t === 0x11) valueAt = r.fixed64At()
-          else r.skip(t & 7)
-        }
-        r.done(e)
-        d.quantile(quantile, valueAt < 0 ? null : r.buf, valueAt)
-        break
-      }
-      case 0x3a: {
-        const kv = keyValue(r, view, meter)
-        if (kv) attrs.push(kv)
-        break
-      }
-      case 0x40:
-        d.flags = r.uint32()
-        break
-      default:
-        r.skip(tag & 7)
-    }
-  }
-  r.done(end)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
-  m.distributionPoint(attrs)
 }
 
 /** A KeyValue as a label: counted as one value; null when it is not built (its point or resource is over). */
@@ -1013,41 +615,32 @@ export function decodeOtlpJson(body: Uint8Array, c: Collector): void {
   if (typeof root !== 'object' || root === null || Array.isArray(root)) bad('body is not an object')
   const m = new OtlpMapper(c)
   const meter = new Meter()
-  // Gauges and sums, then the metrics whose points are several series, as `decodeOtlpProto`.
-  for (const fields of [JSON_SINGLE, JSON_SEVERAL]) {
-    for (const rmRaw of list((root as Record<string, unknown>).resourceMetrics, 'resourceMetrics')) {
-      const rm = object(rmRaw, 'resourceMetrics[]')
-      meter.reset()
-      m.resourceAttrs(jsonAttrs(object(rm.resource, 'resource').attributes, meter))
-      const used = meter.used
-      for (const smRaw of list(rm.scopeMetrics, 'scopeMetrics')) {
-        const sm = object(smRaw, 'scopeMetrics[]')
-        const scope = object(sm.scope, 'scope')
-        meter.reset(used)
-        const attrs = jsonAttrs(scope.attributes, meter)
-        m.scope({ name: text(scope.name, 'scope name'), version: text(scope.version, 'scope version'), schemaUrl: text(sm.schemaUrl, 'schemaUrl'), attrs }, fields === JSON_SEVERAL, meter.over)
-        for (const metricRaw of list(sm.metrics, 'metrics')) {
-          const metric = object(metricRaw, 'metrics[]')
-          const name = text(metric.name, 'metric name')
-          const unit = text(metric.unit, 'metric unit')
-          if (JSON_SEVERAL.some(([field]) => metric[field] != null)) m.several = true
-          for (const [field, kind] of fields) {
-            if (metric[field] == null) continue
-            const data = object(metric[field], field)
-            const points = list(data.dataPoints, 'dataPoints')
-            if (!m.metric(name, unit, kind, points.length, temporality(data.aggregationTemporality), data.isMonotonic === true)) continue
-            const point = kind === 'histogram' ? jsonHistogramPoint : kind === 'summary' ? jsonSummaryPoint : jsonPoint
-            for (const p of points) point(m, object(p, 'dataPoints[]'), meter)
-          }
+  for (const rmRaw of list((root as Record<string, unknown>).resourceMetrics, 'resourceMetrics')) {
+    const rm = object(rmRaw, 'resourceMetrics[]')
+    meter.reset()
+    m.resourceAttrs(jsonAttrs(object(rm.resource, 'resource').attributes, meter), meter.over)
+    for (const smRaw of list(rm.scopeMetrics, 'scopeMetrics')) {
+      for (const metricRaw of list(object(smRaw, 'scopeMetrics[]').metrics, 'metrics')) {
+        const metric = object(metricRaw, 'metrics[]')
+        const name = text(metric.name, 'metric name')
+        const unit = text(metric.unit, 'metric unit')
+        if (metric.histogram != null) m.rejectPoints('histograms are not supported', list(object(metric.histogram, 'histogram').dataPoints, 'dataPoints').length)
+        if (metric.exponentialHistogram != null) m.rejectPoints('exponential histograms are not supported', list(object(metric.exponentialHistogram, 'exponentialHistogram').dataPoints, 'dataPoints').length)
+        if (metric.summary != null) m.rejectPoints('summaries are not supported', list(object(metric.summary, 'summary').dataPoints, 'dataPoints').length)
+        for (const sum of [false, true]) {
+          const raw = sum ? metric.sum : metric.gauge
+          if (raw == null) continue
+          const data = object(raw, sum ? 'sum' : 'gauge')
+          const points = list(data.dataPoints, 'dataPoints')
+          const reason = m.metric(name, unit, sum, temporality(data.aggregationTemporality), data.isMonotonic === true)
+          if (reason !== null) m.rejectPoints(reason, points.length)
+          else if (m.resourceOver) m.rejectPoints(Reject.SeriesTooLarge, points.length)
+          else for (const p of points) jsonPoint(m, object(p, 'dataPoints[]'), meter)
         }
       }
     }
-    if (!m.several) break
   }
 }
-
-const JSON_SINGLE: readonly (readonly [field: string, Kind])[] = [['gauge', 'gauge'], ['sum', 'sum']]
-const JSON_SEVERAL: readonly (readonly [field: string, Kind])[] = [['histogram', 'histogram'], ['exponentialHistogram', 'exponential histogram'], ['summary', 'summary']]
 
 function temporality(v: unknown): number {
   if (v === undefined || v === null) return 0
@@ -1068,70 +661,6 @@ function jsonPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): voi
   const ts = nanosToMs(p.timeUnixNano)
   if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
   m.point(attrs, ts, flags, value)
-}
-
-function jsonHistogramPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
-  const d = m.distribution
-  jsonDistribution(d, p)
-  if (p.sum !== undefined && p.sum !== null) d.setSum(doubleBytes(jsonNumber(p.sum, 'sum')), 0)
-  for (const n of list(p.bucketCounts, 'bucketCounts')) {
-    const count = jsonUint64(n, 'bucketCounts[]')
-    d.bucket(count.lo, count.hi)
-  }
-  for (const b of list(p.explicitBounds, 'explicitBounds')) d.bound(jsonNumber(b, 'explicitBounds[]'))
-  jsonDistributionPoint(m, p, meter)
-}
-
-function jsonSummaryPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
-  const d = m.distribution
-  jsonDistribution(d, p)
-  if (p.sum !== undefined && p.sum !== null) d.setSum(doubleBytes(jsonNumber(p.sum, 'sum')), 0)
-  for (const raw of list(p.quantileValues, 'quantileValues')) {
-    const q = object(raw, 'quantileValues[]')
-    const zero = (v: unknown, what: string): number => (v === undefined || v === null ? 0 : jsonNumber(v, what))
-    d.quantile(zero(q.quantile, 'quantile'), doubleBytes(zero(q.value, 'quantile value')), 0)
-  }
-  jsonDistributionPoint(m, p, meter)
-}
-
-/** What a histogram's and a summary's data point have in common. */
-function jsonDistribution(d: Distribution, p: Record<string, unknown>): void {
-  d.reset()
-  d.tsMs = nanosToMs(p.timeUnixNano)
-  d.flags = typeof p.flags === 'number' ? p.flags : 0
-  if (p.count !== undefined && p.count !== null) {
-    const count = jsonUint64(p.count, 'count')
-    d.countLo = count.lo
-    d.countHi = count.hi
-  }
-}
-
-function jsonDistributionPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
-  meter.reset()
-  const attrs = jsonAttrs(p.attributes, meter)
-  if (meter.over) return m.rejectPoints(Reject.SeriesTooLarge, 1)
-  m.distributionPoint(attrs)
-}
-
-const eight = new Uint8Array(8)
-const eightView = new DataView(eight.buffer)
-
-/** The bytes of a double, as protobuf has them; the same eight bytes every time. */
-function doubleBytes(v: number): Uint8Array {
-  eightView.setFloat64(0, v, true)
-  return eight
-}
-
-/** An unsigned 64-bit integer (a decimal string, or a number), as its two halves. */
-function jsonUint64(v: unknown, what: string): { lo: number; hi: number } {
-  if (typeof v === 'string' && /^\d{1,20}$/.test(v)) {
-    if (v.length > 15) {
-      const n = BigInt(v)
-      if (n < 1n << 64n) return { lo: Number(n & 0xffffffffn), hi: Number(n >> 32n) }
-    } else v = Number(v)
-  }
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v >= 2 ** 64) return bad(`${what} is not an unsigned integer`)
-  return { lo: v % 4294967296, hi: Math.floor(v / 4294967296) }
 }
 
 function jsonNumber(v: unknown, what: string): number {

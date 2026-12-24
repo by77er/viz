@@ -221,15 +221,7 @@ until then. No key is ever accepted by two shards.
    array element is counted before it is built and an item of more than 65,536 is refused on its
    own; a request whose JSON structure or decoded size passes its limit, or whose body is over
    8 MiB decompressed, is refused whole with 413 before anything is appended
-   (`contracts/BATCH.md`, "Decode limits"). An OTLP histogram with explicit buckets, or a summary,
-   becomes the classic series Prometheus makes of it (`_bucket` with `le`, or `quantile`, with
-   `_sum` and `_count`), and its point is stored whole or not at all: its rows share one batch, and
-   a point that does not fit the request's limits after the gauges and sums, or that has a series
-   over the active-series limit, is left out and counted. These series carry the library that
-   recorded them (`otel_scope_name`, `otel_scope_version` and so on); gauges and sums do not, and
-   when two libraries send the same one in a request, the second is refused and counted instead of
-   written over the first. Exponential histograms and delta temporality are refused, and the answer
-   says what the sender should change (D108).
+   (`contracts/BATCH.md`, "Decode limits").
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
@@ -240,8 +232,8 @@ until then. No key is ever accepted by two shards.
    its token, released, refused, or 5 s pass since its last use, and counts against the in-flight
    limits as one append of its largest batch; memory only); a refusal after any batch of the
    request was stored is a 503.
-   `partial_success` is used only for what a retry would not fix: rows rejected by validation and
-   new series over the active-series limit. Retries are safe in two layers: a batch fingerprint stops a shard storing an
+   `partial_success` is used only for rows rejected by validation, which a retry would not
+   fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
@@ -420,9 +412,7 @@ rollback that overlaps a deploy turning the switch on is not caught; and only ma
 held to it, so production deploys only from main (an older commit's own tooling predates the
 check; older code goes out again as a new commit on main).
 
-Histograms are classic series of floats (D108). Native histograms, OTLP's exponential ones among
-them, are to share the samples layout; they need a sample that is not a double, from the batch
-format to the PromQL engine, and nothing of that is built. Flat
+Native histograms share the samples layout and are added after float samples work. Flat
 rows are chosen over chunk blobs for openness and simplicity, pending the read-slice spike.
 
 ### 5.2 Compaction, rollups, retention
