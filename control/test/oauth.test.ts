@@ -245,6 +245,26 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const none = await approve(t.admin, handle!)
     expect(none.status).toBe(403)
     expect(none.body.code).toBe('nothing-to-grant')
+    // What a granted scope includes is granted with it, so it is not said to be withheld, and the page and the answer say it (OAUTH_SCOPE_INCLUDES).
+    const wide = async (scope: string, scopes?: string[]) => {
+      const { res, handle } = await authorize(await newClient(), (await pkce()).challenge, { scope })
+      return { page: res.text, ...(await approve(await personKey(t.admin), handle!, { dryRun: true, ...(scopes ? { scopes } : {}) })).body }
+    }
+    const suggests = await wide('dashboards:read dashboards:write', ['dashboards:write'])
+    expect(suggests.page).toMatch(/for a person to apply\n {32}includes dashboards:read\n/)
+    expect([suggests.grant.scopes, suggests.withheld]).toEqual([['dashboards:write'], []])
+    expect(suggests.warnings).toContain('dashboards:write includes dashboards:read: the application can do that too.')
+    const changes = await wide('read dashboards:apply')
+    expect(changes.page).toMatch(/only if the tenant lets agents apply\n {32}includes dashboards:read and dashboards:write\n/)
+    expect([changes.grant.scopes, changes.withheld]).toEqual([['read', 'dashboards:apply'], []])
+    expect(changes.warnings).toContain('dashboards:apply includes dashboards:read and dashboards:write: the application can do that too.')
+    const two = await wide('dashboards:read dashboards:write dashboards:apply', ['dashboards:write', 'dashboards:apply'])
+    expect(two.warnings).toContain('dashboards:write and dashboards:apply include dashboards:read: the application can do that too.')
+    const both = await wide('dashboards:read dashboards:write')
+    expect(both.warnings.join(' ')).not.toContain('include')
+    const left = await wide('dashboards:read dashboards:write dashboards:apply', ['dashboards:read'])
+    expect(left.withheld).toEqual(['dashboards:write', 'dashboards:apply'])
+    expect(left.warnings).toContain('Not granted, because your key does not hold them or you left them out: dashboards:write, dashboards:apply.')
     // A person may narrow, never widen.
     const dana = await personKey(t.admin)
     const narrowed = await approve(dana, (await authorize(await newClient(), challenge, { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })

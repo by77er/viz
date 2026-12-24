@@ -747,9 +747,15 @@ killed by the same files as before.
 
 2026-11-28, D75: the public origin is `https://viz.bitcru.sh` (`DEFAULT_PUBLIC_URL`, `APP_URL`, problem `type` URIs); `deploy/configure.mjs` sets `PUBLIC_URL` and `APP_URL` from the deployment's one origin, a stage's own workers.dev URL included. `npx vitest run --maxWorkers=2` 225 of 225, `tsc` clean. An access token issued for `https://vis.bitcru.sh/mcp` is refused at `/mcp` as issued for another resource (control's introspection, `control/test/moved.test.ts`).
 
+2026-12-24, what counts as invisible is the contract's set (`contracts/text.ts`), as in control: it adds musical and shorthand
+format characters, the variation selectors above U+E00FF and unassigned code points. `npx vitest run --maxWorkers=2` with a fresh
+`--fsModuleCachePath`: 251 of 251 in 13 files, `tsc` clean. New: "shows that there was something where nothing shows" in
+`units.test.ts`, 14 characters by number. Mutants, on a copy: number 11 (invisible text not neutralised) is killed as before, and
+the list of its own that `src/untrusted.ts` had, put back, by `units.test.ts` and `injection.test.ts`.
+
 ```
 npm install
-npm test               # 225 tests in 11 files, in workerd (npx vitest run --maxWorkers=2)
+npm test               # 251 tests in 13 files, in workerd (npx vitest run --maxWorkers=2)
 npx tsc --noEmit       # clean
 npm run mutants        # 43 mutants, in a copy outside git only (it refuses a work tree: AGENTS.md); vitest with at most 2 workers
 npm run conformance    # the official conformance suite against wrangler dev on 127.0.0.1:8921

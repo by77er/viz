@@ -69,6 +69,19 @@ export const OAUTH_VERSION = 1
 export const OAUTH_SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] as const
 export type OAuthScope = (typeof OAUTH_SCOPES)[number]
 
+/**
+ * What a scope includes: whoever holds it can do these too, whether they are named or not (`control/src/routes.ts` and
+ * `mcp/src/auth.ts` decide so; a test in each holds this table to them). A person who approves is told, and nothing says of an
+ * included scope that it was left out.
+ */
+export const OAUTH_SCOPE_INCLUDES: Readonly<Record<OAuthScope, readonly OAuthScope[]>> = {
+  read: [],
+  'dashboards:read': [],
+  'dashboards:write': ['dashboards:read'],
+  'dashboards:apply': ['dashboards:read', 'dashboards:write'],
+  'monitors:read': [],
+}
+
 /** What a client gets when it names no scope, and what the resource advertises as enough to start: read only. */
 export const OAUTH_DEFAULT_SCOPES = ['read', 'dashboards:read', 'monitors:read'] as const satisfies readonly OAuthScope[]
 
@@ -457,7 +470,7 @@ export interface OAuthGrantView {
 export interface OAuthApproveAnswer {
   outcome: 'approved'
   grant: OAuthGrantView
-  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. */
+  /** Asked for, not granted: the approving key does not hold them, or `scopes` left them out. None that a granted one includes (`OAUTH_SCOPE_INCLUDES`). */
   withheld: OAuthScope[]
   /** Where the approval code goes: the redirect URI and its host (with port). */
   returnsTo: { host: string; uri: string }
@@ -469,9 +482,9 @@ export interface OAuthApproveAnswer {
    */
   publishedOn: { host: string; uri: string; readAt: string } | null
   /**
-   * Sentences for the approver, the page's included: the decision rule, the unverified name, where the
+   * Sentences for the approver, the page's included: the decision rule, that the name is unverified (the name itself is in `grant.client`), where the
    * description was published, that it is an older copy when the page showed a stale one, where the
-   * code goes, what was withheld.
+   * code goes, what a granted scope includes, what was withheld.
    */
   warnings: string[]
   /** The client's callback with code, state and iss, to open in the browser that started the connection; null in a dry run. */
