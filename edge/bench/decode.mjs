@@ -21,6 +21,11 @@ await build({
     loader: 'ts',
   },
   bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'error',
+  // The shard's module needs the Workers runtime; the decoders take one constant from it.
+  plugins: [{ name: 'stubs', setup(b) {
+    b.onResolve({ filter: /shard\/src\/shard$/ }, () => ({ path: 'shard', namespace: 'shard-stub' }))
+    b.onLoad({ filter: /.*/, namespace: 'shard-stub' }, () => ({ contents: 'export const MAX_BATCH_BYTES = 1_048_576', loader: 'js' }))
+  } }],
 })
 const { Collector, buildBatches, decodeRemoteWrite, decodeOtlpProto, decodeOtlpJson, snappyDecompress, DEFAULT_LIMITS, fnv1a64 } = await import(pathToFileURL(out).href)
 
@@ -31,7 +36,8 @@ message Label { string name = 1; string value = 2; }
 message Sample { double value = 1; int64 timestamp = 2; }`, { keepCase: true }).root.lookupType('p.WriteRequest')
 
 const now = Date.now()
-const limits = { ...DEFAULT_LIMITS, maxDecompressedBytes: 256 << 20, maxSamples: 5e6, maxSeries: 5e6 }
+// Bodies of 50,000 points are over what one request may have; the limits are not what is measured here.
+const limits = { ...DEFAULT_LIMITS, maxDecompressedBytes: 256 << 20, maxDecodedBytes: 256 << 20, maxJsonTokens: 1e9, maxSamples: 5e6, maxSeries: 5e6 }
 
 // A Prometheus-like request: N series, ~10 labels each, one sample per series (what the
 // Prometheus queue manager sends: max_samples_per_send = 2000 by default).
