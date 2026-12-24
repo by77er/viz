@@ -132,7 +132,7 @@ export async function serveMcp(req: Request, state: McpState): Promise<Response>
 
 /**
  * The most JSON-RPC messages one HTTP request may hold. Only MCP 2025-03-26 has batches; neither official
- * SDK's client sends any (D131).
+ * SDK's client sends any (D135).
  */
 export const MAX_BATCH_MESSAGES = 10
 

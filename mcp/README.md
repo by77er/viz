@@ -70,7 +70,7 @@ SDK's stateless legacy fallback **2025-11-25, 2025-06-18, 2025-03-26** (`initial
 answered `-32601`: `logging/setLevel` (deprecated in 2026-07-28), `completion/complete`,
 `resources/subscribe`. `GET` and `DELETE /mcp` are 405 (no stream, no session).
 
-**One request, bounded** (D131). A request holds at most 10 JSON-RPC messages (only 2025-03-26 has batches); with more,
+**One request, bounded** (D135). A request holds at most 10 JSON-RPC messages (only 2025-03-26 has batches); with more,
 none is handled and the answer is 400 `-32600`. `listChanged` is `false` for tools, resources and prompts, so a
 `subscriptions/listen` is acknowledged with nothing honoured and ends at once. An answer's stream ends at the latest 10 s
 after the longest a tool may take (65 s with the default limits), with what it holds by then, also when
@@ -706,7 +706,7 @@ with a deadline and partial results; the budget hook.
 
 ## Verification
 
-2026-12-24, what tools say of tenant text and how a request is bounded (D131): `npx vitest run --maxWorkers=2` with a fresh
+2026-12-24, what tools say of tenant text and how a request is bounded (D135): `npx vitest run --maxWorkers=2` with a fresh
 `--fsModuleCachePath`: 264 of 264 in 13 files; `tsc` clean. 14 tests are new (13 of them and four older ones, over the
 longer corpus or with a new line, fail on the source before; "leaves a word alone" holds on both). The new entries of the corpus are a word right
 after a line break or an escape, addresses of programs, other ways to write a role, special tokens with the fullwidth bar, and

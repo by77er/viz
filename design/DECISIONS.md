@@ -6834,7 +6834,7 @@ protecting (then the image by digest); a runner of known speed exists (the budge
 to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
 production deploy, not only by hand).
 
-## D131. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
+## D135. One request to /mcp is bounded: at most 10 messages, no promise of list changes, and an answer that ends
 
 **Decision.** (1) An HTTP request to `/mcp` holds at most 10 JSON-RPC messages; with more, none is handled and the answer is
 400 `-32600`. (2) `listChanged: false` is declared for tools, resources and prompts, so a `subscriptions/listen` is acknowledged
