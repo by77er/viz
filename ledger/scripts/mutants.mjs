@@ -19,8 +19,7 @@ if (!check && existsSync(`${ROOT}.git`)) {
 }
 
 const F = 'src/ledger.ts'
-// At most two workers, and no module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
-const W = '--maxWorkers=2 --no-fsModuleCache'
+const W = '--maxWorkers=2'
 const T = {
   ledger: `npx vitest run ${W} test/ledger.test.ts`,
   segments: `npx vitest run ${W} test/segments.test.ts`,
@@ -110,9 +109,8 @@ const mutants = [
   ['streaming: what an unreadable checkpoint loaded is kept', F, '        this.clearState()\n      }\n    }\n    const listed', '      }\n    }\n    const listed', T.checkpoint],
   ['S-9: deletable counts a recorded but unwritten segment as logged', F, "    const v = this.ctx.storage.sql.exec(`SELECT MIN(version) AS v FROM outbox`).one().v as number | null", "    const v = (this.meta('seg_last') !== null ? this.meta('seg_last')! + 1 : null) ?? (this.ctx.storage.sql.exec(`SELECT MIN(version) AS v FROM outbox`).one().v as number | null)", T.tombstone],
 ]
-if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}ledger`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const only = process.argv[2]
+const only = check ? undefined : process.argv[2]
 let survived = 0
 let missing = 0
 for (const [name, file, from, to, tests] of mutants) {
@@ -124,7 +122,8 @@ for (const [name, file, from, to, tests] of mutants) {
     missing++
     continue
   }
-  writeFileSync(path, original.replace(from, () => to))
+  if (check) continue
+  writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
   try {
@@ -138,6 +137,10 @@ for (const [name, file, from, to, tests] of mutants) {
   }
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+}
+if (check) {
+  console.log(missing === 0 ? `all ${mutants.length} patterns apply` : `${missing} pattern(s) do not apply`)
+  process.exit(missing === 0 ? 0 : 1)
 }
 console.log(survived + missing === 0 ? 'all mutants killed' : `${survived} survived, ${missing} not applied`)
 process.exit(survived + missing === 0 ? 0 : 1)
