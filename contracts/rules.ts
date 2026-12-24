@@ -944,13 +944,24 @@ export interface NotifierConfigInput {
   inhibit_rules?: InhibitRuleInput[]
   /** Printed in payloads as `externalURL`. */
   external_url?: string
-  /** Delivery policy; not part of Alertmanager's file. */
+  /**
+   * Delivery policy; not part of Alertmanager's file. A destination has been told once it answered
+   * 2xx. Until then it is tried again, for as long as there is something to say: that an alert fires
+   * while it does, that one it was told of is over for a day (D112).
+   */
   delivery?: {
-    /** Attempts before a notification is dead-lettered, 1 to 50. Default 8. */
+    /**
+     * Tries after which a notification that no try delivered counts as failed: the monitor's history
+     * then says so, with the reason, and it is still tried. 1 to 50. A refusal (a 3xx, a 4xx other
+     * than 408 and 429) counts as failed at once. Default 8.
+     */
     max_attempts?: number
-    /** First retry delay, at least "1s"; doubles each attempt up to `max_backoff`, with seeded jitter. Default "1s". */
+    /** Wait after the first try that failed, at least "1s"; doubles with each up to a minute, with seeded jitter. Default "1s". */
     base_backoff?: string
-    /** `base_backoff` to "1h". Default "5m". */
+    /**
+     * The longest wait between two tries, `base_backoff` to "1h". More than a minute is waited only
+     * at an address that has failed for long: a hundredth of that time. Default "5m".
+     */
     max_backoff?: string
     /** Per-request timeout, "100ms" to "30s". Default "10s". */
     timeout?: string
@@ -1053,8 +1064,10 @@ export interface OutboxEntry {
    * The same for every delivery attempt of one notification; different for a repeat.
    */
   idempotencyKey: string
+  /** `dead`: not tried. Nothing can arrive at its address, or a release before D112 gave it up. */
   status: 'pending' | 'dead'
   attempts: number
+  /** Since when its destination has had something to be told. */
   createdAt: number
   nextAttemptAt: number
   lastError: string | null
@@ -1066,8 +1079,10 @@ export interface NotifierHealth {
   alerts: { firing: number; resolved: number }
   groups: number
   silences: number
+  /** Notifications that wait for their destination to take them. */
   outboxDepth: number
   oldestUndeliveredAgeMs: number | null
+  /** Those that are not tried (`OutboxEntry.status` `dead`). */
   deadLetters: number
   alarmAtMs: number | null
   /** Since this instance was constructed (resets on eviction). */
@@ -1100,10 +1115,7 @@ export interface NotifierRpc {
   expireSilence(tenant: string, id: string): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   listSilences(tenant: string): Promise<{ status: 'ok'; silences: Silence[] } | Refused>
   listAlerts(tenant: string): Promise<{ status: 'ok'; alerts: NotifierAlert[] } | Refused>
-  /** Undelivered and dead-lettered notifications. */
+  /** The notifications that no destination has taken yet. */
   outbox(tenant: string): Promise<{ status: 'ok'; entries: OutboxEntry[] } | Refused>
-  /** Put a dead-lettered notification back in the queue with its original idempotency key. `not_found`: no such one, or its destination is no longer in the config. */
-  retryDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
-  discardDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   health(tenant: string): Promise<({ status: 'ok' } & NotifierHealth) | Refused>
 }

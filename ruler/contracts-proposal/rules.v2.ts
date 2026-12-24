@@ -18,8 +18,9 @@
  *   4. Ruler RPC: `snapshot`, `timeline`, `backtest`, `exportGroup` / `importGroup` /
  *      `releaseGroup` (shard moves), `saveGroups` unchanged.
  *   5. Notifier RPC: acknowledge / unacknowledge, alert-scoped silences with undo, a bounded
- *      notification log per monitor, `describe` (who is notified, acknowledged, silenced),
- *      `getConfig` (secrets redacted), `checkConfig` (a dry run of `setConfig`).
+ *      notification log per monitor, `describe` (who is notified, what has not arrived, who
+ *      acknowledged or silenced it), `getConfig` (secrets redacted), `checkConfig` (a dry run of
+ *      `setConfig`).
  *   6. `WebhookConfig.secret`: outbound requests are signed (`SIGNATURE_HEADER`).
  *   7. `AlertUpdate.generator` names the monitor so the notifier can key its log by it.
  *   8. `RulerIndexRpc`: the registry of ruler objects the cron sweeper walks.
@@ -283,7 +284,12 @@ export type TimelineEntry =
       idempotencyKey: string
       /** Null until the receiver answered 2xx. */
       deliveredAt: number | null
-      /** Set when the notification was dead-lettered. */
+      /**
+       * Why it has not arrived: set once it was refused or `delivery.max_attempts` tries failed, and
+       * when it is given up on, with what came between (the alert was over, a newer notification
+       * took its place). While its alerts fire it is still tried, so it may be null again, with
+       * `deliveredAt` set.
+       */
       failed: string | null
     }
   | { at: number; source: 'notifier'; kind: 'acknowledged' | 'unacknowledged'; by: string; fingerprints: string[] }
@@ -527,9 +533,26 @@ export interface AlertNotifyState {
   silencedUntil: number | null
   silencedBy: string[]
   inhibited: boolean
+  /** When a destination last took a notification that lists the alert as firing; null when none has. */
   lastNotifiedAt: number | null
   /** Null when nothing will repeat (acknowledged, silenced, or never notified). */
   nextRepeatAt: number | null
+  /** ADDED (D112): absent when the notifier runs an older release. Null when nothing is outstanding. */
+  lastFailure?: DeliveryFailure | null
+}
+
+/** ADDED (D112). A destination that should have been told that an alert fires, and has not taken it: its last try. */
+export interface DeliveryFailure {
+  at: number
+  receiver: string
+  /** `webhook[0]`, `slack[1]`. */
+  integration: string
+  /** What a person knows the destination by, as the history shows it: the Slack channel. Null for a webhook. */
+  channel: string | null
+  /** In the words of the history's `failed`. */
+  reason: string
+  /** When it is tried again; null when it is not, because nothing can arrive at its address. */
+  nextAttemptAt: number | null
 }
 
 export interface DescribeItem {
@@ -784,8 +807,11 @@ export interface MonitorAlertView {
   acknowledged: Acknowledgement | null
   silencedUntil: number | null
   inhibited: boolean
+  /** When a destination last took a notification that lists the alert as firing; null when none has. */
   lastNotifiedAt: number | null
   nextRepeatAt: number | null
+  /** ADDED (D112). A destination that should have been told that it fires, and has not taken it. Null when nothing is outstanding. */
+  lastFailure?: DeliveryFailure | null
   /** False while the notifier has not received the alert yet. */
   handedOff: boolean
 }
@@ -828,6 +854,10 @@ export interface MonitorView {
   /** Set when every active alert is acknowledged / silenced. */
   acknowledged: Acknowledgement | null
   silencedUntil: number | null
+  /** ADDED (D112), for a list that shows no history: the latest `lastNotifiedAt` of its firing alerts. */
+  lastNotifiedAt?: number | null
+  /** ADDED (D112). The newest `lastFailure` of its firing alerts: somebody who should know of one does not. */
+  lastFailure?: DeliveryFailure | null
   alerts: MonitorAlertView[]
   /** False for a rule saved without monitor metadata: no history is recorded for it. */
   historyRecorded: boolean
