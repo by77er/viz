@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
+import { compileConfig, effectiveConfig, groupKey, groupLabels, inhibitedBy, inhibitors, matchRoutes, silencedBy, compileSilenceMatchers, validateSilence } from '../src/amconfig'
 import { classify, maxWindowMs } from '../src/classify'
 import { slackPayload, webhookPayload } from '../src/payload'
 import { parseRuleFile } from '../src/rules'
@@ -399,6 +399,41 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     expect(inhibitedBy(cfg.inhibit, src.labels, [src])).toBeNull()
     // A label missing on both sides counts as equal.
     expect(inhibitedBy(cfg.inhibit, { severity: 'warning' }, [{ fingerprint: 't', labels: { severity: 'critical' } }])).toBe('t')
+  })
+
+  it('answers for many targets as for one at a time, and goes over the sources once', () => {
+    const cfg = compile({
+      ...base, route: { receiver: 'default' },
+      inhibit_rules: [
+        { source_match: { severity: 'critical' }, target_match_re: { severity: 'warning|critical' }, equal: ['cluster', 'zone'] },
+        { source_match_re: { zone: '.+' }, target_match: { severity: 'info' }, equal: [] },
+        { source_match: { alertname: 'A' }, target_match_re: { alertname: 'A|B' }, equal: ['severity'] },
+      ],
+    })
+    // The rule as it is documented, one source at a time.
+    const plain = (target: Record<string, string>, sources: { fingerprint: string; labels: Record<string, string> }[]) => {
+      const is = (m: (typeof cfg.inhibit)[number]['source'], l: Record<string, string>) => m.length === 0 || silencedBy([{ id: 'x', matchers: m, startsAt: 0, endsAt: 2 }], l, 1).length > 0
+      for (const r of cfg.inhibit) {
+        if (!is(r.target, target)) continue
+        const s = sources.find((x) => is(r.source, x.labels) && !(is(r.source, target) && is(r.target, x.labels)) && r.equal.every((n) => (x.labels[n] ?? '') === (target[n] ?? '')))
+        if (s) return s.fingerprint
+      }
+      return null
+    }
+    const all = ['A', 'B', 'C'].flatMap((alertname) => ['critical', 'warning', 'info', ''].flatMap((severity) => ['a', 'b', ''].flatMap((cluster) => ['x', ''].map((zone) => Object.fromEntries(Object.entries({ alertname, severity, cluster, zone }).filter(([, v]) => v !== ''))))))
+      .map((labels, i) => ({ fingerprint: `f${i}`, labels }))
+    let muted = 0
+    for (let from = 0; from < all.length; from += 5) {
+      const sources = all.filter((_, i) => i >= from && (i - from) % 7 === 0)
+      let asked = 0
+      const by = inhibitors(cfg.inhibit, () => (asked++, sources))
+      for (const t of all) {
+        expect(by(t.labels), `${from} ${JSON.stringify(t.labels)}`).toBe(plain(t.labels, sources))
+        if (by(t.labels) !== null) muted++
+      }
+      expect(asked).toBe(1)
+    }
+    expect(muted).toBeGreaterThan(100)
   })
 
   it('matches silences by matchers and time window', () => {

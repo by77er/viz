@@ -33,7 +33,7 @@ import {
   effectiveConfig,
   groupKey,
   groupLabels,
-  inhibitedBy,
+  inhibitors,
   keepSecrets,
   matchRoutes,
   receiverSummary,
@@ -256,6 +256,9 @@ interface Failure {
 
 /** What came of one try. */
 type Answer = { ok: true } | { ok: false; why: string; refused: boolean; /** It may have arrived all the same. */ unanswered: boolean }
+
+/** Whether alerts that fire at a tick mute one with these labels. */
+type Inhibition = (labels: Labels, tick: number) => boolean
 
 const slot = (gkey: string, integration: string): string => `${gkey}\n${integration}`
 const same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
@@ -786,9 +789,20 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     for (const a of this.alerts.values()) if (this.firingAsOf(a, tick)) yield a
   }
 
-  private muted(a: StoredAlert, tick: number): boolean {
-    if (silencedBy(this.compiledSilences(), a.labels, tick).length > 0) return true
-    return this.cfg !== null && this.cfg.inhibit.length > 0 && inhibitedBy(this.cfg.inhibit, a.labels, this.sourcesAsOf(tick)) !== null
+  /** What is inhibited at which tick, for as long as no alert changes: for one pass over the groups, never kept. */
+  private inhibition(): Inhibition {
+    const { cfg } = this
+    if (!cfg || cfg.inhibit.length === 0) return () => false
+    const byTick = new Map<number, ReturnType<typeof inhibitors>>()
+    return (labels, tick) => {
+      let by = byTick.get(tick)
+      if (!by) byTick.set(tick, (by = inhibitors(cfg.inhibit, () => this.sourcesAsOf(tick))))
+      return by(labels) !== null
+    }
+  }
+
+  private muted(a: StoredAlert, tick: number, inhibited: Inhibition): boolean {
+    return silencedBy(this.compiledSilences(), a.labels, tick).length > 0 || inhibited(a.labels, tick)
   }
 
   private *compiledSilences(): Iterable<CompiledSilence> {
@@ -804,14 +818,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
    * is tried first, because it was decided for a tick that has passed and every decision is tried
    * once. `due` is left out to ask what a later tick would do.
    */
-  private decide(g: GroupRt, tick: number, open: Outbox['open'], due: (row: Waiting) => boolean = () => false): Decision[] {
+  private decide(g: GroupRt, tick: number, open: Outbox['open'], inhibited: Inhibition, due: (row: Waiting) => boolean = () => false): Decision[] {
     const firing: string[] = []
     const resolved: string[] = []
     const muted = new Set<string>()
     for (const fp of g.members) {
       const a = this.alerts.get(fp)
       if (!a || a.receivedAt > tick) continue
-      if (this.muted(a, tick)) muted.add(fp)
+      if (this.muted(a, tick, inhibited)) muted.add(fp)
       else if (this.firingAsOf(a, tick)) firing.push(fp)
       else resolved.push(fp)
     }
@@ -902,11 +916,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const cfg = this.cfg
     const t = this.tenant
     const { open } = this.outboxRows()
+    const inhibited = this.inhibition()
     const plans: { g: GroupRt; tick: number; decisions: Decision[] }[] = []
     for (const g of this.groups.values()) {
       const tick = this.tickAt(g, now)
       if (tick === null) continue
-      const decisions = this.decide(g, tick, open, (row) => row.status === 'pending' && this.dueAt(row) <= now)
+      const decisions = this.decide(g, tick, open, inhibited, (row) => row.status === 'pending' && this.dueAt(row) <= now)
       if (decisions.length > 0) plans.push({ g, tick, decisions })
     }
     if (plans.length === 0) return
@@ -986,10 +1001,10 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /** Groups that have something to decide at the tick that has come: an update arrived exactly on it, or a delivery came in between. */
-  private undecided(now: number, open: Outbox['open']): Set<GroupRt> {
+  private undecided(now: number, open: Outbox['open'], inhibited = this.inhibition()): Set<GroupRt> {
     return new Set([...this.groups.values()].filter((g) => {
       const tick = this.tickAt(g, now)
-      return tick !== null && this.decide(g, tick, open).length > 0
+      return tick !== null && this.decide(g, tick, open, inhibited).length > 0
     }))
   }
 
@@ -1322,7 +1337,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       // `drain` takes whatever is due, except under a config this release cannot use: never arm for a time it would pass over.
       at = Math.min(at, this.unusable ? Math.max(this.dueAt(row), now + UNUSABLE_CONFIG_RETRY_MS) : this.dueAt(row))
     }
-    const undecided = this.undecided(now, open)
+    const inhibited = this.inhibition()
+    const undecided = this.undecided(now, open, inhibited)
     const owed = this.owed(open, undecided)
     for (const a of this.alerts.values()) {
       if (a.status === 'firing' && a.expiresAt !== null) at = Math.min(at, a.expiresAt)
@@ -1343,7 +1359,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         continue
       }
       const nextTick = (this.tickAt(g, now) as number) + g.route.groupIntervalMs
-      if (this.decide(g, nextTick, open).length > 0) {
+      if (this.decide(g, nextTick, open, inhibited).length > 0) {
         at = Math.min(at, nextTick)
         continue
       }
@@ -1664,6 +1680,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const now = this.now()
     const cfg = this.cfg
     const { open } = this.outboxRows()
+    const inhibition = this.inhibition()
     const results: DescribeResult[] = items.map((item) => {
       const receivers = cfg ? [...new Set(matchRoutes(cfg.root, item.labels).map((r) => r.receiver))].map((name) => receiverSummary(cfg, name)) : []
       const alerts = item.fingerprints.map((fp): AlertNotifyState => {
@@ -1672,7 +1689,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           return { fingerprint: fp, known: false, acknowledged: null, silencedUntil: null, silencedBy: [], inhibited: false, lastNotifiedAt: null, nextRepeatAt: null, lastFailure: null }
         }
         const by = silencedBy(this.compiledSilences(), a.labels, now)
-        const inhibited = cfg !== null && inhibitedBy(cfg.inhibit, a.labels, this.sourcesAsOf(now)) !== null
+        const inhibited = inhibition(a.labels, now)
         let last: number | null = null
         let next: number | null = null
         let failure: DeliveryFailure | null = null
@@ -1760,6 +1777,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const now = this.now()
+    const inhibited = this.inhibition()
     const alerts: NotifierAlert[] = [...this.alerts.values()].map((a) => ({
       fingerprint: a.fingerprint,
       labels: a.labels,
@@ -1770,7 +1788,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       silencedBy: silencedBy(this.compiledSilences(), a.labels, now),
       acknowledged: a.ack ?? null,
       silencedUntil: silencedBy(this.compiledSilences(), a.labels, now).reduce<number | null>((m, id) => Math.max(m ?? 0, this.silences.get(id)?.compiled.endsAt ?? 0), null),
-      inhibited: this.cfg !== null && inhibitedBy(this.cfg.inhibit, a.labels, this.sourcesAsOf(now)) !== null,
+      inhibited: inhibited(a.labels, now),
       receivers: this.cfg ? [...new Set(matchRoutes(this.cfg.root, a.labels).map((r) => r.receiver))] : [],
     }))
     return { status: 'ok' as const, alerts }

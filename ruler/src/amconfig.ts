@@ -419,33 +419,49 @@ export function groupKey(route: Route, group: Labels): string {
 }
 
 /**
- * Is `target` inhibited by any of `sources` (the firing alerts)?
+ * Which of `sources` (the firing alerts) inhibits a target, or null: one question, asked for many targets.
  * alertmanager/inhibit/inhibit.go: a source inhibits when the rule's source matchers match
  * it, the target matchers match the target, and both carry the same value for every
  * `equal` label (a label missing on both counts as equal). An alert that matches both
  * sides of a rule cannot be inhibited by a source that also matches both sides, which
  * stops an alert from inhibiting itself.
+ *
+ * The sources are gone over once for each rule, when it is first needed; after that a target is a
+ * lookup by its `equal` labels. So many targets cost the number of alerts, not its square.
  */
-export function inhibitedBy(rules: InhibitRule[], target: Labels, sources: Iterable<{ fingerprint: string; labels: Labels }>): string | null {
+export function inhibitors(rules: InhibitRule[], sources: () => Iterable<{ fingerprint: string; labels: Labels }>): (target: Labels) => string | null {
+  /** By the values of the `equal` labels: the first source there is, and the first that is not a target too. */
+  type Index = { any: Map<string, string>; only: Map<string, string> }
+  const indexes = new Map<InhibitRule, Index>()
   let list: { fingerprint: string; labels: Labels }[] | null = null
-  for (const rule of rules) {
-    if (!matchesAll(rule.target, target)) continue
-    const targetIsAlsoSource = matchesAll(rule.source, target)
-    list ??= [...sources]
+  const equal = (rule: InhibitRule, labels: Labels): string => JSON.stringify(rule.equal.map((n) => labelValue(labels, n)))
+  const indexOf = (rule: InhibitRule): Index => {
+    let index = indexes.get(rule)
+    if (index) return index
+    indexes.set(rule, (index = { any: new Map(), only: new Map() }))
+    list ??= [...sources()]
     for (const s of list) {
       if (!matchesAll(rule.source, s.labels)) continue
-      if (targetIsAlsoSource && matchesAll(rule.target, s.labels)) continue
-      let equal = true
-      for (const n of rule.equal) {
-        if (labelValue(s.labels, n) !== labelValue(target, n)) {
-          equal = false
-          break
-        }
-      }
-      if (equal) return s.fingerprint
+      const key = equal(rule, s.labels)
+      if (!index.any.has(key)) index.any.set(key, s.fingerprint)
+      if (!index.only.has(key) && !matchesAll(rule.target, s.labels)) index.only.set(key, s.fingerprint)
     }
+    return index
   }
-  return null
+  return (target) => {
+    for (const rule of rules) {
+      if (!matchesAll(rule.target, target)) continue
+      const { any, only } = indexOf(rule)
+      const by = (matchesAll(rule.source, target) ? only : any).get(equal(rule, target))
+      if (by !== undefined) return by
+    }
+    return null
+  }
+}
+
+/** The same question for one target. */
+export function inhibitedBy(rules: InhibitRule[], target: Labels, sources: Iterable<{ fingerprint: string; labels: Labels }>): string | null {
+  return inhibitors(rules, () => sources)(target)
 }
 
 export interface CompiledSilence {
@@ -501,7 +517,7 @@ export function silencedBy(silences: Iterable<CompiledSilence>, labels: Labels, 
 /** What is wrong with an address that could not be saved today, and whether it is still sent to. */
 function addressProblem(i: Integration): string | null {
   if (!i.problem) return null
-  return `the address ${i.problem.message}. ${unsendable(i) ? 'Nothing can arrive there, so every notification for it fails' : 'It is still used, until this receiver is next saved'}`
+  return `the address ${i.problem.message}. ${unsendable(i) ? 'Nothing can arrive there, so every notification for it fails' : 'It is still used, but no change of the notifier config can be saved until it is replaced'}`
 }
 
 /** Who a receiver is and how it notifies, with nothing secret in it. */
