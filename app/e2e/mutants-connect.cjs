@@ -1,0 +1,176 @@
+/* eslint-disable */
+// The approval page's safety properties (D107, "What could go wrong") broken one at a time, on a copy of the app OUTSIDE the
+// tree (AGENTS.md, "Tests must have teeth": a mutant is never applied in place). Control's half of them is in
+// control/scripts/mutants.mjs, the gateway's and the deploy's in deploy/.
+//
+//   VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-connect.cjs [name …]      some, and no result file, when names are given
+//                                                                           (VIZ_MUTANT_RESULT=<file> writes one there)
+//   … --part=1/3                                                            every third, to run three at once: a directory and a VIZ_CONNECT_PORT each
+//   node e2e/mutants-connect.cjs --check                                    only that every edit's text is there once
+//
+// The copy is <dir>/app, with ../design-system, ../dashboard, ../deploy and ../contracts linked beside it and node_modules
+// linked into it. The unmutated copy must pass first. Then, for each mutant, its edits are applied, the checks it names run
+// (`unit`: the page's unit tests; `e2e:<parts>`: a build of the copy and those parts of e2e/connect.cjs), and the files are
+// restored. It is killed when one of them fails.
+const fs = require('node:fs')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+
+const SRC = path.resolve(__dirname, '..')
+const CHECK_ONLY = process.argv.includes('--check')
+const DIR = process.env.VIZ_MUTANT_DIR
+if (!CHECK_ONLY && !DIR) throw new Error('set VIZ_MUTANT_DIR to a scratch directory outside the tree')
+if (DIR && path.resolve(DIR).startsWith(path.resolve(SRC, '..'))) throw new Error('VIZ_MUTANT_DIR is inside the tree')
+const APP = CHECK_ONLY ? SRC : path.join(DIR, 'app')
+const [P, M, A, T] = ['src/connect/ConnectPage.tsx', 'src/connect/model.ts', 'src/connect/api.ts', 'src/connect/start.tsx']
+
+const MUTANTS = [
+  // The key stays in this page's memory, and goes to control's API in one header.
+  { name: 'key-in-storage', property: 'The key is not stored', edits: [[P, '      key.current = candidate\n', '      key.current = candidate\n      sessionStorage.setItem(KEY_STORE, candidate)\n']], checks: ['e2e:behaviour'] },
+  { name: 'key-in-attribute', property: 'The key is in no attribute', edits: [[P, 'onInput={() => keyProblem && setKeyProblem(null)}', "onInput={(e) => { e.currentTarget.setAttribute('value', e.currentTarget.value); if (keyProblem) setKeyProblem(null) }}"]], checks: ['e2e:behaviour'] },
+  { name: 'key-field-named', property: 'No form can send the key', edits: [[P, '                    ref={field}\n', '                    ref={field}\n                    name="key"\n']], checks: ['e2e:behaviour'] },
+  { name: 'key-with-the-question', property: 'The question about a request carries no key', edits: [[A, 'headers: { Accept: OAUTH_REQUEST_TYPE }', "headers: { Accept: OAUTH_REQUEST_TYPE, Authorization: `Bearer ${sessionStorage.getItem('viz.key')}` }"]], checks: ['e2e:behaviour'] },
+  { name: 'key-kept-when-left', property: 'A page that is left keeps no key', edits: [[P, '    const gone = () => forget()\n', '    const gone = () => {}\n']], checks: ['e2e:behaviour'] },
+  { name: 'tab-signed-in', property: 'A cut-off or mistyped key is not sent', edits: [[P, 'if (!/^[\\x21-\\x7e]+$/.test(candidate)) {', "if (candidate === '') {"]], checks: ['e2e:behaviour'] },
+  // The page opens the address it showed, and nothing else.
+  { name: 'answer-followed-anywhere', property: 'An answer for another address is not opened', edits: [[P, '    if (!atAddress(link, to.uri)) {\n', '    if (false) {\n'], [M, 'return atAddress(a.body.redirect, uri) ?', 'return typeof a.body.redirect === \'string\' ?']], checks: ['e2e:behaviour'] },
+  { name: 'address-by-host-only', property: 'Same scheme, port and path, not only the host', edits: [[M, 'a.origin === b.origin && a.pathname === b.pathname', 'a.hostname === b.hostname']], checks: ['unit'] },
+  { name: 'address-with-a-user', property: 'No user name in the address opened', edits: [[M, " && a.username === '' && a.password === ''", '']], checks: ['unit'] },
+  { name: 'told-without-a-press', property: 'Nothing goes to the application without a press', edits: [[P, "    setReading(r)\n    if (r.kind !== 'request') return\n", "    setReading(r)\n    if (r.kind === 'refused' && r.problem.tell) return leave('told', r.problem.tell, r.problem.tell.link)\n    if (r.kind !== 'request') return\n"]], checks: ['e2e:states'], env: { VIZ_ONLY: 'not-offered' } },
+  { name: 'back-to-the-page', property: 'Back from the application passes over the page', edits: [[P, 'window.location.replace(link)', 'window.location.assign(link)']], checks: ['e2e:behaviour'] },
+  // Which press counts.
+  { name: 'pressed-twice-asked-twice', property: 'A double click approves once', edits: [[P, 'if (!view || !approver || inFlight.current || chosen.length === 0) return', 'if (!view || !approver || chosen.length === 0) return']], checks: ['e2e:behaviour'] },
+  { name: 'no-wait-as-the-button-appears', property: 'A double click on Sign in approves nothing', edits: [[P, '    if (offered) guard.current.settle(performance.now())\n', '    if (offered) guard.current.settle(0)\n']], checks: ['e2e:guard'] },
+  { name: 'no-wait-as-the-window-comes-up', property: 'A press aimed at another window approves nothing', edits: [[P, "    window.addEventListener('focus', settle)\n", '']], checks: ['e2e:guard'] },
+  { name: 'held-key-counts', property: 'A key held since before approves nothing', edits: [[P, '                      if (!e.repeat) began.current = performance.now()\n', '                      if (true) began.current = performance.now()\n']], checks: ['e2e:guard'] },
+  { name: 'every-press-counts', property: 'Which press counts (the rule itself)', edits: [[M, '    if (began - this.since < SETTLE_MS) {', '    if (false) {']], checks: ['unit', 'e2e:guard'] },
+  { name: 'a-run-of-presses-counts', property: 'A run of presses never ends by counting', edits: [[M, '      this.since = Math.max(this.since === Number.POSITIVE_INFINITY ? now : this.since, now)\n', '      if (this.since === Number.POSITIVE_INFINITY) this.since = now\n']], checks: ['unit'] },
+  { name: 'approve-focused', property: 'Signing in does not put the focus on Approve', edits: [[P, "requestAnimationFrame(() => yourKey.current?.focus())", "requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=approve]')?.focus())"]], checks: ['e2e:behaviour'] },
+  { name: 'facts-need-not-be-seen', property: 'Approve needs who asks and where it goes to have been on screen', edits: [[M, "    return this.read ? null : 'unread'\n", '    return null\n']], checks: ['unit', 'e2e:facts'] },
+  { name: 'facts-seen-unseen', property: 'On screen means in the window', edits: [[P, '        for (const e of entries) if (e.isIntersecting) unseen.delete(e.target)\n', '        for (const e of entries) unseen.delete(e.target)\n']], checks: ['e2e:facts'] },
+  { name: 'ids-known-in-advance', property: 'No fragment written in advance scrolls the page', edits: [[P, '  const [id] = useState(randomId)\n', "  const [id] = useState('connect')\n"]], checks: ['e2e:facts'] },
+  { name: 'fragment-kept', property: 'The address\'s fragment is dropped', edits: [[T, "if (window.location.hash !== '')", 'if (false)']], checks: ['e2e:behaviour'] },
+  // What it shows.
+  { name: 'name-as-markup', property: 'The name is text', edits: [[P, '        <bdi data-fact="" data-testid="client-name">\n          {view.client.name}\n        </bdi>', '        <bdi data-fact="" data-testid="client-name" dangerouslySetInnerHTML={{ __html: view.client.name }} />']], checks: ['e2e:behaviour'] },
+  { name: 'name-in-the-title', property: 'The name is not in the window\'s title', edits: [[P, '  const [id] = useState(randomId)\n', "  const [id] = useState(randomId)\n  useEffect(() => { if (reading?.kind === 'request') document.title = `${reading.view.client.name} · viz` })\n"]], checks: ['e2e:behaviour'] },
+  { name: 'name-from-the-address', property: 'Nothing in the address is shown', edits: [[P, '          {view.client.name}\n', "          {new URLSearchParams(window.location.search).get('client_name') ?? view.client.name}\n"]], checks: ['e2e:behaviour'] },
+  { name: 'half-the-facts', property: 'All of the facts or none', edits: [[M, "|| !text(returnsTo.host) || !text(returnsTo.uri) ||", '||']], checks: ['unit'] },
+  { name: 'other-host-unmarked', property: 'An address that is not the publisher\'s is marked and named', edits: [[P, '<Said warn={to.otherHost}>', '<Said>']], checks: ['e2e:behaviour'] },
+  { name: 'stale-unsaid', property: 'An old copy is said to be one', edits: [[P, '            {doc.stale && (', '            {false && (']], checks: ['e2e:behaviour'] },
+  { name: 'host-broken-at-a-hyphen', property: 'A host is not broken inside a part', edits: [['src/connect/connect.css', '.connect-whole { display: inline-block; }', '.connect-whole { display: inline; }']], checks: ['e2e:behaviour'] },
+  { name: 'refusal-in-parameters', property: 'A refusal is said for the person first', edits: [[P, '        {REFUSED_WHY[p.code] && <p data-testid="why">{REFUSED_WHY[p.code]}</p>}\n', '']], checks: ['e2e:behaviour'] },
+  { name: 'short-host-broken', property: 'A host that fits a line is in one piece', edits: [[M, '(host.length <= LINE ? [host] : host.split(/(?<=\\.)/))', 'host.split(/(?<=\\.)/)']], checks: ['unit'] },
+  { name: 'address-rewritten', property: 'An address is shown as it was sent', edits: [[M, '/s.exec(uri) ??', '/s.exec(URL.canParse(uri) ? new URL(uri).href : uri) ??']], checks: ['unit'] },
+  // What is approved.
+  { name: 'approves-what-was-unticked', property: 'What is unticked is not approved', edits: [[P, 'await approve(key.current, view.request, chosen, ', 'await approve(key.current, view.request, view.scopes, ']], checks: ['e2e:behaviour'] },
+  { name: 'withheld-offered', property: 'What the key does not hold cannot be ticked', edits: [[M, 'held: !withheld.includes(scope)', 'held: true']], checks: ['unit'] },
+  { name: 'earlier-ticked-for-them', property: 'Ending an earlier connection is the person\'s choice', edits: [[P, '      setEndEarlier(false)\n', '      setEndEarlier(true)\n']], checks: ['e2e:behaviour'] },
+  { name: 'earlier-ended-unasked', property: 'What is not ticked does not end', edits: [[P, 'endEarlier ? approver.earlier.map((e) => e.grant) : []', 'approver.earlier.map((e) => e.grant)']], checks: ['e2e:behaviour'] },
+  { name: 'earlier-choice-outlives-the-key', property: 'The choice is about the key that was signed in with', edits: [[P, '      setEndEarlier(false)\n', '']], checks: ['e2e:behaviour'] },
+  { name: 'earlier-some-left', property: 'All that were shown end, or none', edits: [[P, 'endEarlier ? approver.earlier.map((e) => e.grant) : []', 'endEarlier ? approver.earlier.slice(0, 1).map((e) => e.grant) : []']], checks: ['e2e:behaviour'] },
+  { name: 'unknown-scope-offered', property: 'What the page has no words for cannot be allowed', edits: [[M, 'rows.filter((r) => r.words !== null && r.held', 'rows.filter((r) => r.held']], checks: ['unit'] },
+  { name: 'old-page-approves', property: 'A page past its time offers nothing', edits: [[P, "    const t = setTimeout(() => setOver((cur) => cur ?? 'expired'), Math.max(0, ms))\n    return () => clearTimeout(t)\n", '    return\n']], checks: ['e2e:behaviour'] },
+  { name: 'old-page-from-memory', property: 'A page brought back by Back is loaded afresh', edits: [[P, '      if (e.persisted) window.location.reload()\n', '      void e\n']], checks: ['e2e:behaviour'] },
+  { name: 'lost-said-refused', property: 'A lost answer is not said to be a refusal', edits: [[M, "{ kind: 'over', refusal } : { kind: 'lost' }", "{ kind: 'over', refusal } : { kind: 'refused', refusal: { status: 0, code: 'none', detail: 'Nothing was approved.', fix: '' } }"]], checks: ['unit', 'e2e:behaviour'] },
+  { name: 'lost-said-unstored', property: 'With no answer the page does not say that nothing was stored', edits: [[P, '      setUnanswered(true)\n', '']], checks: ['e2e:behaviour'] },
+  // How it is served.
+  { name: 'framed', property: 'No other page can frame it', edits: [['serve.json', "; frame-ancestors 'none'", ''], ['serve.json', '      "X-Frame-Options": "DENY",\n', '']], checks: ['e2e:behaviour'] },
+  { name: 'referrer-sent', property: 'The application is told no address of viz\'s', edits: [['serve.json', '"Referrer-Policy": "no-referrer"', '"Referrer-Policy": "unsafe-url"']], checks: ['e2e:behaviour'] },
+  { name: 'opener-cut-off', property: 'A web page keeps hold of the window it opened', edits: [['serve.json', '"keepsOpener": ["/connect"]', '"keepsOpener": []']], checks: ['e2e:behaviour'] },
+]
+
+const sh = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: APP, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, ...env } })
+let runs = 0
+
+function copy() {
+  fs.rmSync(APP, { recursive: true, force: true })
+  fs.mkdirSync(APP, { recursive: true })
+  for (const entry of fs.readdirSync(SRC)) {
+    if (['node_modules', 'dist', 'screenshots', 'reviews'].includes(entry) || entry.startsWith('.vitest')) continue
+    fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) && !p.includes(`${path.sep}.wrangler`) })
+  }
+  fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
+  for (const sib of ['design-system', 'dashboard', 'deploy', 'contracts']) {
+    const at = path.join(DIR, sib)
+    if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
+  }
+}
+
+function runChecks(m) {
+  const out = []
+  let built = false
+  for (const c of m.checks) {
+    const [kind, what] = c.split(':')
+    let r
+    if (kind === 'unit') r = sh('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', path.join(DIR, `vitest-cache-${process.pid}-${++runs}`), 'src/connect'])
+    else {
+      if (!built) {
+        const b = sh(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--logLevel', 'error'])
+        // Not a kill: a mutant that does not build proves nothing about the checks.
+        if (b.status !== 0) return [{ check: 'build', broken: true, detail: (b.stdout + b.stderr).slice(-300) }]
+        built = true
+      }
+      r = sh(process.execPath, ['e2e/connect.cjs', what], m.env)
+    }
+    const text = r.stdout + r.stderr
+    const names = kind === 'unit' ? [...text.matchAll(/^ (?:FAIL|×) +([^\n]+)/gm)].map((x) => x[1].trim()) : (text.match(/^FAIL .*/gm) ?? []).map((l) => l.slice(5, 165))
+    out.push({ check: c, failed: r.status !== 0, detail: [...new Set(names)].slice(0, 3).join(' | ') || (r.status !== 0 ? text.trim().slice(-200) : '') })
+  }
+  return out
+}
+
+function main() {
+  if (!CHECK_ONLY) copy()
+  const pick = process.argv.slice(2).filter((a) => !a.startsWith('--'))
+  const unknown = pick.filter((n) => !MUTANTS.some((m) => m.name === n))
+  if (unknown.length) throw new Error(`no mutant ${unknown.join(', ')}`)
+  const [part, parts] = (process.argv.find((a) => a.startsWith('--part='))?.slice(7) ?? '1/1').split('/').map(Number)
+  const list = MUTANTS.filter((m, i) => (pick.length === 0 || pick.includes(m.name)) && i % parts === part - 1)
+  const lines = [`mutants of the approval page, ${new Date().toISOString()}`]
+  if (!CHECK_ONLY) {
+    const plain = runChecks({ checks: ['unit', 'e2e:behaviour', 'e2e:guard', 'e2e:facts'] })
+    if (plain.some((r) => r.failed || r.broken)) throw new Error(`the unmutated copy does not pass, so a mutant would prove nothing: ${JSON.stringify(plain.filter((r) => r.failed || r.broken))}`)
+    lines.push('unmutated: unit, e2e:behaviour, e2e:guard and e2e:facts pass')
+    console.log(lines.at(-1))
+  }
+  let killed = 0
+  let applies = 0
+  for (const m of list) {
+    const originals = new Map()
+    let applied = true
+    for (const [rel, from, to] of m.edits) {
+      const file = path.join(APP, rel)
+      if (!originals.has(file)) originals.set(file, fs.readFileSync(file, 'utf8'))
+      const cur = CHECK_ONLY ? originals.get(file) : fs.readFileSync(file, 'utf8')
+      const n = cur.split(from).length - 1
+      if (n !== 1) { applied = false; lines.push(`${m.name}: NOT APPLIED (an edit's text occurs ${n} times in ${rel})`); break }
+      if (!CHECK_ONLY) fs.writeFileSync(file, cur.replace(from, () => to))
+    }
+    if (applied) applies++
+    if (CHECK_ONLY) { if (!applied) console.log(lines.at(-1)); continue }
+    let res = []
+    try {
+      if (applied) res = runChecks(m)
+    } finally {
+      for (const [file, text] of originals) fs.writeFileSync(file, text)
+    }
+    if (applied) {
+      const by = res.filter((r) => r.failed)
+      if (by.length) killed++
+      const verdict = res.some((r) => r.broken) ? 'DOES NOT BUILD' : by.length ? 'KILLED' : 'SURVIVED'
+      lines.push(`${m.name} [${m.property}]: ${verdict}; ${res.map((r) => `${r.check} ${r.failed ? 'failed' : r.broken ? 'broken' : 'passed'}${r.detail ? ` (${r.detail})` : ''}`).join('; ')}`)
+    }
+    console.log(lines.at(-1))
+  }
+  if (CHECK_ONLY) { console.log(`${applies} of ${list.length} apply`); process.exit(applies === list.length ? 0 : 1) }
+  lines.push(`${killed} of ${list.length} killed`)
+  console.log(lines.at(-1))
+  const result = process.env.VIZ_MUTANT_RESULT ?? (pick.length === 0 && parts === 1 ? path.join(SRC, 'e2e/measurements/mutants-connect.txt') : null)
+  if (result) {
+    fs.mkdirSync(path.dirname(result), { recursive: true })
+    fs.writeFileSync(result, lines.join('\n') + '\n')
+  }
+  process.exit(killed === list.length ? 0 : 1)
+}
+
+main()

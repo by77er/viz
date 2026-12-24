@@ -4,7 +4,7 @@
 //
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-monitors.cjs [name …]
 //
-// The copy is <dir>/app, with ../dashboard and ../ruler linked beside it, ../design-system's dist copied and the rest linked, and
+// The copy is <dir>/app, with ../dashboard, ../ruler and ../contracts linked beside it, ../design-system's dist copied and the rest linked, and
 // node_modules linked into it. For each mutant: the text is replaced (it must occur once), the
 // checks it names run (`unit:<files>` the unit suite on those files; `e2e:<sections>` a build of
 // the copy and those sections of e2e/monitors.cjs), and the file is restored. A mutant is killed
@@ -68,7 +68,7 @@ function copy() {
     fs.cpSync(path.join(SRC, entry), path.join(APP, entry), { recursive: true, filter: (p) => !p.includes(`${path.sep}measurements${path.sep}`) })
   }
   fs.symlinkSync(fs.realpathSync(path.join(SRC, 'node_modules')), path.join(APP, 'node_modules'))
-  for (const sib of ['dashboard', 'ruler']) {
+  for (const sib of ['dashboard', 'ruler', 'contracts']) {
     const at = path.join(DIR, sib)
     if (!fs.existsSync(at)) fs.symlinkSync(path.resolve(SRC, '..', sib), at)
   }

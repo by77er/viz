@@ -1,0 +1,42 @@
+/** What the approval page asks control (contracts/oauth.ts). The key goes in the Authorization header of two of these and nowhere else. */
+import { OAUTH_REQUEST_TYPE, type OAuthScope } from '../../../contracts/oauth'
+import { PromClient } from '../api/client'
+import { keyPrefix } from '../shell/session'
+import { namesRequest, readAnswer, readApproval, readKeyCheck, type Answer, type Approval, type KeyCheck, type Reading } from './model'
+
+const APPROVE_PATH = '/api/v1/control/oauth/approve'
+/** The design system's last row of waiting: after a minute, stop and say so. */
+const GIVE_UP_MS = 60_000
+
+/** The request this page was opened with, as control reads it. The query goes on exactly as it came; no key goes with it. */
+export async function readRequest(search: string): Promise<Reading> {
+  if (!namesRequest(search)) return { kind: 'nothing' }
+  try {
+    const res = await fetch(`/oauth/authorize${search}`, { headers: { Accept: OAUTH_REQUEST_TYPE }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(GIVE_UP_MS) })
+    const body = await res.text()
+    return readAnswer(res.status, res.headers.get('Content-Type') ?? '', body, res.headers.get('Retry-After'), performance.now())
+  } catch {
+    return { kind: 'unread', status: 0 }
+  }
+}
+
+async function ask(key: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Answer> {
+  try {
+    const { status, body: answer } = await new PromClient({ token: key }).json(method, path, body, { signal: AbortSignal.timeout(GIVE_UP_MS) })
+    return { status, body: answer }
+  } catch {
+    // Nothing answered, or it stopped half way: for an approval, whether it was made is then not known.
+    return { status: 0, body: null }
+  }
+}
+
+/** Whose key it is and what it may grant of this request: both asked at once, and nothing is approved. */
+export async function checkKey(key: string, request: string): Promise<KeyCheck> {
+  const [who, dry] = await Promise.all([ask(key, 'GET', '/api/v1/control/whoami'), ask(key, 'POST', APPROVE_PATH, { request, dryRun: true })])
+  return readKeyCheck(keyPrefix(key), who, dry)
+}
+
+/** The approval. `ends`: the earlier connections to end with it. `uri`: the address the person was shown; an answer that names another is not followed. */
+export async function approve(key: string, request: string, scopes: readonly OAuthScope[], ends: readonly string[], uri: string): Promise<Approval> {
+  return readApproval(await ask(key, 'POST', APPROVE_PATH, { request, scopes, ...(ends.length > 0 ? { ends } : {}) }), uri)
+}

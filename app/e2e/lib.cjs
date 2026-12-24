@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 const http = require('node:http')
+const zlib = require('node:zlib')
 
 const ROOT = path.resolve(__dirname, '..')
 const APP_PORT = Number(process.env.VIZ_E2E_APP_PORT || 8820)
@@ -172,6 +173,42 @@ async function startPreview(port, target, root = ROOT) {
   return stop
 }
 
+/**
+ * The build as the gateway serves it: a static server over dist/ that follows serve.json (which paths are documents, which
+ * are hashed assets, which headers each carries, a JSON 404 for the rest). The API's paths go to `apiPort` when one is given.
+ * `csp` overrides the policy (a negative control). Returns a function that stops it.
+ */
+function serveBuild(port, apiPort, csp) {
+  const DIST = path.join(ROOT, 'dist')
+  const SERVE = JSON.parse(fs.readFileSync(path.join(ROOT, 'serve.json'), 'utf8'))
+  const document = (p) => Object.fromEntries(Object.entries({ ...SERVE.headers.document, ...(csp ? { 'Content-Security-Policy': csp } : {}) }).filter(([k]) => !(k === 'Cross-Origin-Opener-Policy' && SERVE.keepsOpener.includes(p))))
+  const notFound = (res) => { const body = JSON.stringify({ status: 'error', errorType: 'not_found', error: 'not found' }); res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(body) }
+  const send = (req, res, file, headers) => {
+    let body
+    try { body = fs.readFileSync(file) } catch { return notFound(res) }
+    const type = SERVE.contentTypes[path.extname(file)] ?? headers['Content-Type']
+    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && !/\.woff2$/.test(file)
+    const out = gzip ? zlib.gzipSync(body) : body
+    res.writeHead(200, { ...headers, ...(type ? { 'Content-Type': type } : {}), ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}), 'Content-Length': out.length })
+    res.end(req.method === 'HEAD' ? undefined : out)
+  }
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x')
+    // The API comes first, as in the gateway: its paths are never the app's.
+    if (apiPort && /^\/(api|oauth)\//.test(u.pathname)) {
+      const proxied = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${apiPort}` } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
+      proxied.on('error', () => { res.writeHead(502); res.end() })
+      return void req.pipe(proxied)
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return notFound(res)
+    if (SERVE.documents.includes(u.pathname)) return send(req, res, path.join(DIST, 'index.html'), document(u.pathname))
+    if (u.pathname.startsWith(SERVE.assetsPrefix) && !u.pathname.includes('..')) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.asset)
+    if (SERVE.files.includes(u.pathname)) return send(req, res, path.join(DIST, u.pathname), SERVE.headers.file)
+    notFound(res)
+  })
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(() => server.close())))
+}
+
 /** The mock server on `port` with extra arguments; returns a stop function. */
 async function startMock(port, args = []) {
   if (await ping(`http://127.0.0.1:${port}/__mock/delay`)) throw new Error(`port ${port} is already in use`)
@@ -291,5 +328,5 @@ async function axe(page, label, check) {
 module.exports = {
   chromium, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
   makeChecker, startServers, setMockDelay, setMockFailure, overflow, axe, ping, waitFor,
-  REAL, realUp, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings,
+  REAL, realUp, ensureRealStack, realKeys, realKv, startPreview, startMock, serveBuild, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings,
 }

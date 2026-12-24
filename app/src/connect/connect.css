@@ -1,0 +1,37 @@
+/*
+ * The approval page: the little the system's components leave to it. Every value is a token
+ * (node ../design-system/tools/check.mjs src).
+ */
+
+/* One column of facts and a form, no wider than a line is read. */
+.connect { max-width: calc(var(--measure) + 2 * var(--space-6)); }
+
+/* On a phone a fact's name stands over its value: a host and an address have to be read whole, so they get the width of the screen. */
+@container (max-width: 639px) {
+  .connect .connect-facts { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .connect .connect-facts > dd:not(:last-child) { margin-bottom: var(--space-4); }
+}
+
+/* A host is read letter by letter: no two characters are drawn as one sign (the mono face joins "://", "--" and "->"), and each of
+   its pieces (model.ts, hostParts) moves to the next line as a whole. One longer than a line, or on a screen with larger text, is
+   broken inside its own box and never pushes the page sideways. */
+.connect :is(.vz-num, .vz-qty) { font-variant-ligatures: none; }
+.connect-whole { display: inline-block; }
+/* A host or an address in a sentence is as long as its owner made it: it may take a second line, which a quantity may not. */
+.connect .connect-breaks { white-space: normal; overflow-wrap: anywhere; }
+
+/* A value of the key still awaited keeps its line, so nothing under it moves when it comes. At the row's start: an empty box has
+   no baseline, and aligned by one it would open the row. */
+.connect dd[data-waiting] { align-self: start; min-height: 1lh; }
+
+/* A choice with a line under it: its box is on the first line of its words. Padded, two lines are a finger tall, so the scopes, read
+   down one column, stand evenly whether their words take one line or two. */
+.connect-choice { align-items: flex-start; padding-block: var(--space-1); }
+.connect-choice input { margin-top: var(--space-half); }
+.connect-scopes > .vz-stack { gap: 0; margin-block: var(--space-1); }
+
+/* A title of two lines keeps its mark on the first. */
+.connect .vz-empty-title { align-items: baseline; }
+
+/* Where the focus goes after signing in and at the end of the page is a place to read from, not a control. */
+.connect [tabindex="-1"]:focus { outline: none; }

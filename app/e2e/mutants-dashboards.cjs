@@ -5,7 +5,7 @@
 //
 // Mutants are applied to a COPY of the app, never in place in the shared tree: the app's
 // source, mock, e2e and configuration are copied to VIZ_MUTANT_DIR (which must be given: a
-// directory in the session's scratch area), node_modules, design-system and dashboard are
+// directory in the session's scratch area), node_modules, design-system, dashboard and contracts are
 // linked, every mutant is applied, checked and undone there, and only the result file is
 // written back to e2e/measurements/mutants-dashboards.txt.
 //
@@ -37,7 +37,7 @@ function makeCopy() {
   fs.mkdirSync(ROOT, { recursive: true })
   for (const f of ['src', 'mock', 'e2e', 'public', 'scripts', 'index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'serve.json']) fs.cpSync(path.join(SOURCE, f), path.join(ROOT, f), { recursive: true })
   fs.symlinkSync(path.join(SOURCE, 'node_modules'), path.join(ROOT, 'node_modules'))
-  for (const sibling of ['design-system', 'dashboard']) {
+  for (const sibling of ['design-system', 'dashboard', 'contracts']) {
     const link = path.join(ROOT, '..', sibling)
     if (!fs.existsSync(link)) fs.symlinkSync(path.resolve(SOURCE, '..', sibling), link)
   }
