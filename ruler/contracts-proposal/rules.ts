@@ -883,6 +883,7 @@ export interface RouteInput {
 }
 
 export interface WebhookConfig {
+  /** https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be a credential, so every read shows it shortened. */
   url: string
   /** Default true. */
   send_resolved?: boolean
@@ -906,13 +907,14 @@ export interface WebhookConfig {
 export const CONTROL_RECEIVER = 'viz:default'
 
 export interface SlackConfig {
-  /** A Slack-compatible incoming-webhook URL. */
+  /** A Slack-compatible incoming-webhook URL, under the rule for a webhook's `url`. */
   api_url: string
   channel?: string
   /** Default false, as in Alertmanager. */
   send_resolved?: boolean
 }
 
+/** At most 16 destinations, the two lists together (D112). */
 export interface ReceiverInput {
   name: string
   webhook_configs?: WebhookConfig[]
@@ -937,13 +939,13 @@ export interface NotifierConfigInput {
   external_url?: string
   /** Delivery policy; not part of Alertmanager's file. */
   delivery?: {
-    /** Attempts before a notification is dead-lettered. Default 8. */
+    /** Attempts before a notification is dead-lettered, 1 to 50. Default 8. */
     max_attempts?: number
-    /** First retry delay; doubles each attempt up to `max_backoff`, with seeded jitter. Default "1s". */
+    /** First retry delay, at least "1s"; doubles each attempt up to `max_backoff`, with seeded jitter. Default "1s". */
     base_backoff?: string
-    /** Default "5m". */
+    /** `base_backoff` to "1h". Default "5m". */
     max_backoff?: string
-    /** Per-request timeout. Default "10s". */
+    /** Per-request timeout, "100ms" to "30s". Default "10s". */
     timeout?: string
   }
 }
@@ -1037,6 +1039,7 @@ export interface OutboxEntry {
   receiver: string
   /** `webhook[0]`, `slack[1]`, ... within the receiver. */
   integration: string
+  /** Shortened, as every read shows an address. */
   url: string
   /**
    * `hash(tenant, receiver, integration, group key, state hash, notification number)`.
@@ -1077,6 +1080,11 @@ export interface NotifierAlert {
 }
 
 export interface NotifierRpc {
+  /**
+   * Replace the config. A shortened address, as a read shows it, stands for the stored one; it is
+   * refused when it stands for none. Notifications still waiting follow their destination: they go
+   * to the address that replaced theirs, and are given up on when it was removed.
+   */
   setConfig(tenant: string, config: unknown): Promise<{ status: 'ok' } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   /** Apply a batch of transitions from one ruler shard (`source` = the shard's object name). Idempotent. */
   ingest(tenant: string, source: string, updates: AlertUpdate[]): Promise<IngestResult>
@@ -1087,7 +1095,7 @@ export interface NotifierRpc {
   listAlerts(tenant: string): Promise<{ status: 'ok'; alerts: NotifierAlert[] } | Refused>
   /** Undelivered and dead-lettered notifications. */
   outbox(tenant: string): Promise<{ status: 'ok'; entries: OutboxEntry[] } | Refused>
-  /** Put a dead-lettered notification back in the queue with its original idempotency key. */
+  /** Put a dead-lettered notification back in the queue with its original idempotency key. `not_found`: no such one, or its destination is no longer in the config. */
   retryDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   discardDeadLetter(tenant: string, id: number): Promise<{ status: 'ok' } | { status: 'not_found' } | Refused>
   health(tenant: string): Promise<({ status: 'ok' } & NotifierHealth) | Refused>
