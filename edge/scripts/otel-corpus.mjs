@@ -262,11 +262,11 @@ function logsBody(resources, json) {
       resourceLogs: resources.map((r) => ({
         resource: { attributes: jkvs(r.attrs) },
         scopeLogs: r.scopes.map((sc) => ({
-          scope: { name: 'lib', attributes: jkvs(sc.attrs) },
+          scope: { name: sc.name, version: sc.version, attributes: jkvs(sc.attrs), droppedAttributesCount: sc.dropped },
           logRecords: sc.logs.map((x) => ({
             timeUnixNano: x.time === undefined ? undefined : String(x.time), observedTimeUnixNano: x.observed === undefined ? undefined : String(x.observed),
             severityNumber: x.severity, severityText: x.severityText, body: x.body ? jv(x.body) : undefined, attributes: jkvs(x.attrs), flags: x.flags,
-            traceId: x.traceId ? hex(x.traceId) : undefined, spanId: x.spanId ? hex(x.spanId) : undefined,
+            traceId: x.traceId ? hex(x.traceId) : undefined, spanId: x.spanId ? hex(x.spanId) : undefined, eventName: x.eventName, droppedAttributesCount: x.dropped,
           })),
         })),
       })),
@@ -276,11 +276,11 @@ function logsBody(resources, json) {
     resource_logs: resources.map((r) => ({
       resource: { attributes: pkvs(r.attrs) },
       scope_logs: r.scopes.map((sc) => ({
-        scope: { name: 'lib', attributes: pkvs(sc.attrs) },
+        scope: { name: sc.name, version: sc.version, attributes: pkvs(sc.attrs), dropped_attributes_count: sc.dropped },
         log_records: sc.logs.map((x) => ({
           time_unix_nano: x.time === undefined ? undefined : L(x.time), observed_time_unix_nano: x.observed === undefined ? undefined : L(x.observed),
           severity_number: x.severity, severity_text: x.severityText, body: x.body ? pv(x.body) : undefined, attributes: pkvs(x.attrs), flags: x.flags,
-          trace_id: x.traceId, span_id: x.spanId,
+          trace_id: x.traceId, span_id: x.spanId, event_name: x.eventName, dropped_attributes_count: x.dropped,
         })),
       })),
     })),
@@ -451,12 +451,14 @@ const logKey = (o) => JSON.stringify([o.stream_id, o.ts, o.line, o.metadata])
 let logRequests = 0
 let logBatches = 0
 const otlpParts = []
+const logScopes = [{ name: 'io.example.app', version: '2.0.1', dropped: 1 }, { name: 'lib', version: '' }, { name: '', version: '' }]
 for (let q = 0; q < Math.round(25 * SCALE); q++) {
   const rs = Array.from({ length: 1 + int(3) }, () => {
     const r = int(resources.length)
     return {
       attrs: resources[r].attrs,
-      scopes: Array.from({ length: 1 + int(2) }, () => ({
+      scopes: Array.from({ length: 1 + int(2) }, (_, i) => ({
+        ...logScopes[(q + i) % logScopes.length],
         attrs: chance(0.3) ? [['scope.attr', { s: 'v' }], ['a.b', { i: 1n }]] : [],
         logs: Array.from({ length: 1 + int(40) }, (_, k) => {
           const t = T0 + BigInt(int(3 * 3600)) * 1_000_000_000n + BigInt(int(1e9))
@@ -466,7 +468,7 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
             severity: pick([0, 5, 9, 13, 17, 21]), severityText: pick(['', 'INFO', 'WARN', 'ERROR']),
             body: chance(0.85) ? { s: logLine(k) } : chance(0.5) ? value() : undefined,
             attrs: [...(chance(0.5) ? [['http.route', { s: pick(routes) }]] : []), ...(chance(0.3) ? [['user', { l: [['id', { i: BigInt(int(50)) }], ['tier', { s: 'gold' }]] }]] : []), ...(chance(0.2) ? [['level', { s: pick(['info', 'error']) }]] : [])],
-            flags: sp ? 1 : 0, traceId: sp?.traceId, spanId: sp?.spanId,
+            flags: sp ? 1 : 0, traceId: sp?.traceId, spanId: sp?.spanId, eventName: ['', '', 'order.placed', 'é'][k % 4], dropped: k % 7 === 3 ? k : 0,
           }
         }).filter((x) => x.time !== undefined || x.observed !== undefined),
       })),
@@ -474,9 +476,10 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
   })
   otlpParts.push(rs)
 }
-// Maximal values: a line of exactly 256 KiB, a metadata value of 8,192 bytes.
+// Maximal values: a line of exactly 256 KiB, a metadata value of 60,000 bytes beside a resource's
+// (and, below, one that takes a row's metadata to exactly 64 KiB).
 otlpParts[0][0].scopes[0].logs[0].body = { s: 'X'.repeat(262_144) }
-otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(8192) }])
+otlpParts[0][0].scopes[0].logs[0].attrs.push(['big', { s: 'v'.repeat(60_000) }])
 const lokiParts = []
 for (let q = 0; q < Math.round(25 * SCALE); q++) {
   lokiParts.push(Array.from({ length: 1 + int(4) }, () => {
@@ -487,11 +490,14 @@ for (let q = 0; q < Math.round(25 * SCALE); q++) {
       entries: Array.from({ length: 1 + int(40) }, (_, k) => ({
         ts: T0 + BigInt(int(3 * 3600)) * 1_000_000_000n + BigInt(int(1e9)),
         line: logLine(k),
-        md: byName(Object.entries({ ...(chance(0.4) ? { trace_id: hex(bytes(16)) } : {}), ...(chance(0.3) ? { user: String(int(50)) } : {}) })),
+        // Every third has a name to be mended, and every sixth two that meet under one.
+        md: Object.entries({ ...(chance(0.4) ? { trace_id: hex(bytes(16)) } : {}), ...(chance(0.3) ? { user: String(int(50)) } : {}), ...(k % 3 === 0 ? { 'http.route': '/a' } : {}), ...(k % 6 === 0 ? { http_route: '/b' } : {}) }),
       })),
     }
   }))
 }
+const full = lokiParts[0][0].entries[1] ?? lokiParts[0][0].entries[0]
+full.md = byName([...full.md.filter(([n]) => !n.startsWith('http')), ['big', 'w'.repeat(65_536 - full.md.reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 'big'.length))]])
 // Retries: one OTLP request and one push sent again whole (stored once), and one OTLP request
 // sent again with every severity text changed (same row keys: the later one wins).
 otlpParts.push(otlpParts[1])
@@ -505,7 +511,7 @@ for (let i = 0; i < Math.max(otlpParts.length, lokiParts.length); i++) {
 }
 for (const [kind, part] of queue) {
   const json = chance(0.5)
-  const c = new E.LogCollector(limits, NOW_MS)
+  const c = new E.LogCollector(limits, NOW_MS, E.METADATA_VALUE_BYTES.max)
   if (kind === 'otlp') {
     const body = logsBody(part, json)
     keepRequest('/v1/logs', body, json ? 'application/json' : 'application/x-protobuf')
@@ -524,6 +530,7 @@ for (const [kind, part] of queue) {
         for (const x of sc.logs) {
           const md = new Map()
           for (const l of [level(r.attrs, true), level(sc.attrs, false), level(x.attrs, false)]) for (const [n, v] of l) md.set(n, v)
+          for (const [n, v] of [['scope_name', sc.name], ['scope_version', sc.version], ['event_name', x.eventName], ['dropped_attributes_count', x.dropped], ['scope_dropped_attributes_count', sc.dropped]]) if (v && !md.has(n)) md.set(n, String(v))
           const o = {
             stream_id: String(streamId(labels)), labels, ts: String(x.time ?? x.observed), observed_ts: String(x.observed ?? 0n),
             trace_id: x.traceId ? hex(x.traceId) : '0'.repeat(32), span_id: x.spanId ? hex(x.spanId) : '0'.repeat(16), flags: x.flags,
@@ -536,7 +543,7 @@ for (const [kind, part] of queue) {
   } else {
     for (const s of part) {
       for (const e of s.entries) {
-        const o = { stream_id: String(streamId(s.labels)), labels: s.labels, ts: String(e.ts), observed_ts: '0', trace_id: '0'.repeat(32), span_id: '0'.repeat(16), flags: 0, severity_number: 0, severity_text: '', line: e.line, metadata: e.md }
+        const o = { stream_id: String(streamId(s.labels)), labels: s.labels, ts: String(e.ts), observed_ts: '0', trace_id: '0'.repeat(32), span_id: '0'.repeat(16), flags: 0, severity_number: 0, severity_text: '', line: e.line, metadata: byName([...level(e.md.map(([n, v]) => [n, { s: v }]), false)]) }
         expectedLogs.set(logKey(o), o)
       }
     }

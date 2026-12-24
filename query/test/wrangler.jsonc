@@ -20,9 +20,6 @@
   "vars": {
     "CELL": "cell-0",
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":2,\"spread\":2,\"epoch\":1}",
-    // As production's (stack/wrangler.jsonc): a shard takes no write to a stream its tenant's ledger
-    // has not logged. test/world.ts registers its tenants' streams first, as control does.
-    "SHARD_REGISTRATION": "logged",
     "LEAF_POOL_SIZE": "8",
     "CORS_ORIGINS": "https://app.viz.test,https://viz.bitcru.sh",
     "FILE_CACHE_TTL_S": "3600",
@@ -31,7 +28,8 @@
     // The workload has fixed timestamps (so expected results can be computed once): let
     // edge accept them whatever the wall clock says.
     "INGEST_LIMITS": "{\"acceptBackMs\":9000000000000000,\"acceptAheadMs\":9000000000000000,\"maxSamples\":5000000,\"maxBodyBytes\":67108864,\"maxDecompressedBytes\":268435456,\"spanAcceptBackMs\":9000000000000000,\"spanAcceptAheadMs\":9000000000000000,\"logAcceptBackMs\":9000000000000000,\"logAcceptAheadMs\":9000000000000000,\"maxSpans\":10000000,\"maxLogRecords\":10000000}",
-    // Spans and logs through edge (test/signals.e2e.test.ts).
-    "INGEST_SIGNALS": "traces,logs"
+    // Spans and logs through edge (test/signals.e2e.test.ts), with the corpus's longest metadata values.
+    "INGEST_SIGNALS": "traces,logs",
+    "INGEST_LOG_VALUE_BYTES": "65535"
   }
 }

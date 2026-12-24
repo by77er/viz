@@ -1,6 +1,9 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
-//   node scripts/mutants.mjs [substring of a mutant name]      (from edge/, in a COPY)
+//   node scripts/mutants.mjs [substring of a mutant name] [-- test/a.test.ts …]   (from edge/, in a COPY)
 //   node scripts/mutants.mjs --check                            only check that every pattern applies
+//
+// Test files after `--`: run only those (a mutant has to fail them). Each run has a module cache of
+// its own, or it may be served the code of the mutant before it (AGENTS.md, Shared machine).
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
 // shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
@@ -19,25 +22,7 @@ if (!check && existsSync(`${ROOT}.git`)) {
 }
 process.chdir(`${ROOT}edge`)
 
-const ST = 'src/streams.ts'
-// [name, file, from, to, tests]: `tests` limits the run to the files that should notice (default: the whole suite).
-const STREAMS = 'test/streams.test.ts'
 const mutants = [
-  // ── a tenant's streams registered ahead of its senders (D111) ──
-  ['streams (D111): asked for metrics only', ST, 'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]', STREAMS],
-  ["streams (D111): asked for the tenant's first slot only", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = tenantSlots(map, tenant).slice(0, 1)\n  return', STREAMS],
-  ["streams (D111): asked for every slot of the pool, not the tenant's", ST, 'const slots = tenantSlots(map, tenant)\n  return', 'const slots = Array.from({ length: map.slots }, (_, i) => i)\n  return', STREAMS],
-  ['streams (D111): a shard that answers "not registered" is taken as done', ST, 'r?.registered === true', "typeof r?.registered === 'boolean'", STREAMS],
-  ['streams (D111): a shard that fails is taken as done', ST, '.catch(() => false), late])', '.catch(() => true), late])', STREAMS],
-  ['streams (D111): asked once, never again', ST, 'if (Date.now() + pause >= deadline) return', 'if (Date.now() + pause >= 0) return', STREAMS],
-  ['streams (D111): a shard that hangs is waited for without end', ST, 'setTimeout(() => r(false), Math.max(0, ms))', 'setTimeout(() => r(false), 2 ** 30)', STREAMS],
-  ['streams (D111): a shard whose stream is registered is asked again', ST, '    waiting = left\n', '    waiting = shards\n', STREAMS],
-  ['streams (D111): a shard there was no time to ask is taken as done', ST, 'if (ms <= 0 || !(await registeredWithin(ask(shard), ms))) left.push(shard)', 'if (ms > 0 && !(await registeredWithin(ask(shard), ms))) left.push(shard)', STREAMS],
-  ['streams (D111): more than six calls at once', ST, 'const IN_FLIGHT = 6\n', 'const IN_FLIGHT = 60\n', STREAMS],
-  ['streams (D111): the caller is not checked', ST, "if (typeof caller !== 'string' || !TENANT_STREAMS_CALLERS.includes(caller)) return", 'if (false) return', STREAMS],
-  ['streams (D111): the tenant id is not checked', ST, "if (typeof tenant !== 'string' || !TENANT_ID.test(tenant)) return", "if (typeof tenant !== 'string') return", STREAMS],
-  ['streams (D111): a map edge would not route with is used', ST, 'pool === null ? defaultMap(env) : mapOf(pool)', 'pool === null ? defaultMap(env) : (pool as PoolMap)', STREAMS],
-  ['streams (D111): no limit on the slots', ST, 'if (tenantSlots(map, tenant).length > TENANT_STREAMS_MAX_SLOTS) return', 'if (false) return', STREAMS],
   ['tenant taken from a header', 'src/index.ts',
     "const { tenant } = await authenticate(req, env.CONFIG, 'write')\n\n  const contentType",
     "const tenant = req.headers.get('X-Scope-OrgID') ?? (await authenticate(req, env.CONFIG, 'write')).tenant\n\n  const contentType"],
@@ -93,7 +78,7 @@ const mutants = [
   ['label set larger than a batch not rejected', 'src/batch.ts', 'if (pad8(16 + bytes) + 8 + 16 > L.maxBatchBytes) return -Reject.SeriesTooLarge', ''],
   ['OTLP point attribute job/instance not renamed', 'src/otlp.ts', "return name === 'job' ? 'exported_job' : name === 'instance' ? 'exported_instance' : name", 'return name'],
   ['too_large from a shard treated as success', 'src/route.ts', "const tooLarge = results.filter((r) => r.status === 'too_large')", 'const tooLarge = [] as typeof results'],
-  ['no re-split after too_large', 'src/route.ts', ';({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, stored))\n', ''],
+  ['no re-split after too_large', 'src/route.ts', ';({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))\n', ''],
   // review fixes, early refusal, compatibility, names (2026-11-19)
   ['R-4: Remote Write answers 429 for new series over the limit', 'src/index.ts',
     "    return text(400, `${limitMessage(outcome.limited)}; ${outcome.rows} samples written${also}`, written)",
@@ -155,7 +140,7 @@ const mutants = [
   ['otel: stream_id without the separator after each value', 'src/logs.ts', '      idInput.bytes(vb)\n      idInput.u8(0)\n', '      idInput.bytes(vb)\n'],
   ['otel: stream_id over values only (names left out)', 'src/logs.ts', '      idInput.bytes(nb)\n      idInput.u8(0)\n', ''],
   ['otel: span attributes after the third dropped', 'src/spans.ts', '        const kv = pbKeyValue(r, m)\n        if (kv) s.attrs.push(kv)', '        const kv = pbKeyValue(r, m)\n        if (kv && s.attrs.length < 3) s.attrs.push(kv)'],
-  ['otel: resource and scope attributes dropped from log metadata', 'src/logs.ts', '    metadata: rec.over ? [] : mergeLevels(...base, own),', '    metadata: rec.over ? [] : mergeLevels(own),'],
+  ['otel: resource and scope attributes dropped from log metadata', 'src/logs.ts', '    metadata: rec.over ? [] : mergeLevels(...base.levels, own),', '    metadata: rec.over ? [] : mergeLevels(own),'],
   ['otel: the first of a repeated attribute key kept, not the last', 'src/otel.ts', '    m.delete(k)\n    m.set(k, v)', '    if (!m.has(k)) m.set(k, v)'],
   ['otel: end before start stored as is', 'src/spans.ts', "    if (endHi < s.startHi || (endHi === s.startHi && endLo < s.startLo)) {", '    if (false) {'],
   ['otel: span accept window not applied', 'src/spans.ts', '    if (startMs < this.minMs) return no(SpanReject.tooOld)', ''],
@@ -164,8 +149,6 @@ const mutants = [
   ['otel: log record without a timestamp stored at 0', 'src/logs.ts', '    if (x.ts === null) return this.reject(LogReject.noTime)', '    if (x.ts === null) x.ts = [0, 0]'],
   ['otel: spans appended to the metrics pool', 'src/route.ts', '  const derived = signalPool(map, signal)\n', '  const derived: PoolMap | null = map\n'],
   ['otel: routes served without INGEST_SIGNALS', 'src/index.ts', 'if (signal !== null && signalEnabled(env, signal)) {', 'if (signal !== null) {'],
-  ['D61: a registration under way is called an overload', 'src/route.ts', "...(busy ? {} : { registering: true as const })", '', 'test/overload.test.ts'],
-  ['D61: an overload beside a registration is called a registration', 'src/route.ts', "    if (scope !== 'registering') busy = true\n", '', 'test/overload.test.ts'],
   ['D61: a stream being registered answered 429', 'src/route.ts', "if (scope === 'overload' || scope === 'registering') overloadMs", "if (scope === 'overload') overloadMs"],
   ['D61: a stream being registered noted as an overloaded shard', 'src/route.ts', "if (last.status === 'backpressure' && (last as { scope: string }).scope === 'overload') noteOverload", "if (last.status === 'backpressure' && ['overload', 'registering'].includes((last as { scope: string }).scope)) noteOverload"],
   // decode limits (review M-3; contracts/BATCH.md "Decode limits"): counted before building, refused at the limit
@@ -192,13 +175,8 @@ const mutants = [
   ['decode: off by one, a Loki label set of exactly the limit refused', 'src/logs.ts', 'if (out.length >= max) return TOO_MANY_PAIRS', 'if (out.length >= max - 1) return TOO_MANY_PAIRS'],
   ['decode: off by one, events past the 128th built (a span of 128 events loses one)', 'src/spans.ts', 'const keep = ++s.nEvents <= SPAN.maxEvents && !m.over', 'const keep = ++s.nEvents < SPAN.maxEvents && !m.over'],
   ['decode: a value past the limit not read (a malformed body accepted)', 'src/otel.ts',
-    "  const end = r.len()\n  let value: AnyV = NONE\n  while (r.pos < end) {\n    const tag = r.uint32()\n    const keep = !m.over",
-    "  const end = r.len()\n  if (m.over) {\n    r.pos = end\n    return NONE\n  }\n  let value: AnyV = NONE\n  while (r.pos < end) {\n    const tag = r.uint32()\n    const keep = !m.over"],
-  ['decode: invalid UTF-8 in a key not built goes unchecked (metrics)', 'src/otlp.ts',
-    '      if (keep) key = utf8String(r.buf, r.pos, e)\n      else checkUtf8(r.buf, r.pos, e)', '      if (keep) key = utf8String(r.buf, r.pos, e)'],
-  ['decode: overlong three-byte UTF-8 accepted', 'src/pb.ts', 'if (c === 0xe0) lo = 0xa0', 'if (c === 0xe0) lo = 0x80'],
+    "  let value: AnyV = NONE\n  if (depth > LIMITS.maxDepth) {", "  let value: AnyV = NONE\n  if (m.over) {\n    r.pos = end\n    return NONE\n  }\n  if (depth > LIMITS.maxDepth) {"],
   ['decode: off by one, links past the 128th built (a span of 128 links loses one)', 'src/spans.ts', 'const keep = ++s.nLinks <= SPAN.maxLinks && !m.over', 'const keep = ++s.nLinks < SPAN.maxLinks && !m.over'],
-  ['decode: UTF-8 surrogates accepted', 'src/pb.ts', '      else if (c === 0xed) hi = 0x9f\n', ''],
   ['decode: JSON tokens off by one (a body of exactly the limit refused)', 'src/meter.ts', 'if (++n > max) throw', 'if (++n >= max) throw'],
   ['decode: JSON structure inside strings counted', 'src/meter.ts', '    if (c === 0x22) {\n      // Skip the string', '    if (false) {\n      // Skip the string'],
   ['decode: series labels past maxDecodedBytes accepted (metrics)', 'src/batch.ts',
@@ -216,10 +194,10 @@ const mutants = [
   ['atomic (D77): E1 no reserve phase', 'src/route.ts', '  if (batches > 1) {\n    const granted', '  if (batches > 1e9) {\n    const granted'],
   ['atomic (D77): E2 a refusal at reserve still appends', 'src/route.ts', '      return { results: refused as SlotResult[], batches, plan }\n', ''],
   ['atomic (D77): E3 other grants not released', 'src/route.ts', '          await env.SHARD.get(env.SHARD.idFromName(shardName(map, slots[i]!.slot))).release(tenant, r.token)', '          void r.token'],
-  ['atomic (D77): E4 429 after a stored part', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
+  ['atomic (D77): E4 a refusal after a stored part says that nothing was stored', 'src/route.ts', "    if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }\n", ''],
   ['atomic (D77): E5 grants not passed to the appends', 'src/route.ts', 'if (r?.status === \'ok\') tokens[i] = r.token', 'void r'],
   ['atomic (D77): E6 early refusal outlives the Retry-After', 'src/early.ts', '  if (now < e.until) return', '  if (now < e.until + 60_000) return'],
-  ['atomic (D77): E7 the probe holds room', 'src/route.ts', 'reserveSlot(env, map, tenant, slot, batches, false)', 'reserveSlot(env, map, tenant, slot, batches, true)'],
+  ['atomic (D77): E7 the probe holds room', 'src/route.ts', 'reserveSlot(env, map, tenant, slot, batches, false, share)', 'reserveSlot(env, map, tenant, slot, batches, true, share)'],
   ['atomic (D77): E8 every body of a suspect tenant refused early', 'src/early.ts', '  const e = bodies.get(key)\n  if (!e) return null', "  const e = bodies.get(key) ?? [...bodies.entries()].find(([k]) => k.startsWith(key.slice(0, key.lastIndexOf('\\u0000'))))?.[1] ?? [...bodies.values()][0]\n  if (!e) return null"],
   ['atomic (D77): E9 no refusal before decoding', 'src/early.ts', '  if (key === null) return null\n  const e', '  if (key === null || true) return null\n  const e'],
   ['atomic (D77): E10 the probe ignored: refused bodies always refused until forgotten', 'src/early.ts', '  if (full === 0) return null\n', "  if (full === 0) return { status: 'backpressure', retryAfterMs: 1000 }\n"],  // the review of D77 (design/reviews/d77-ingest-reservations.md, m-4: R1-R9 are its M1-M9), and the fixes' own (F1-F3)
@@ -231,15 +209,80 @@ const mutants = [
   ['review (D77): R6 an accepted body is not forgotten', 'src/early.ts', "} else if (key !== null && outcome.status === 'ok') {\n    forget(key)", '} else if (false) {\n    forget(key)'],
   ['review (D77): R7 every body hashed, no suspect gate', 'src/early.ts', '  if (t === undefined) return null\n  if (t <= Date.now()) {', '  if (false) {'],
   ['review (D77): R8 the probe\'s overload answer ignored', 'src/early.ts', "  if (overload > 0) return { status: 'overloaded'", "  if (false) return { status: 'overloaded'"],
-  ['review (D77): R9 an early refusal\'s Retry-After fixed at 1 s', 'src/early.ts', "if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now }", "if (now < e.until) return { status: 'backpressure', retryAfterMs: 1000 }"],
+  ['review (D77): R9 an early refusal\'s Retry-After fixed at 1 s', 'src/early.ts', "if (now < e.until) return { status: 'backpressure', retryAfterMs: e.until - now,", "if (now < e.until) return { status: 'backpressure', retryAfterMs: 1000,"],
   ['review (D77): F1 a slot that stopped early does not release its grant (M-2)', 'src/route.ts', 'if (token !== null && stub !== null && sent < batches.length) {', 'if (false) {'],
   ['review (D77): F2 the refused-body cache not bounded by bytes (m-5)', 'src/early.ts', 'bodyBytes + cost > MAX_BODY_BYTES)', 'false)'],
   ['review (D77): F3 a plan over a sixteenth of the bound is remembered (m-5)', 'src/early.ts', 'if (cost > MAX_BODY_BYTES / 16) return', 'if (false) return'],
+  // long metadata values, only where the deployment says so (D116; BATCH.md "Longer metadata values")
+  ['value (D116): a metadata value over 8,192 bytes is stored although no deployment asked for it', 'src/limits.ts', "raw === '') return METADATA_VALUE_BYTES.min", "raw === '') return METADATA_VALUE_BYTES.max"],
+  ['value (D116): OTLP logs ignore INGEST_LOG_VALUE_BYTES', 'src/index.ts', 'new LogCollector(limits, now, metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))', 'new LogCollector(limits, now)'],
+  ['value (D116): Loki push ignores INGEST_LOG_VALUE_BYTES', 'src/index.ts', 'new LogCollector(limits, Date.now(), metadataValueBytes(env.INGEST_LOG_VALUE_BYTES))', 'new LogCollector(limits, Date.now())'],
+  ['value (D116): a setting past the format is taken at its word', 'src/limits.ts', 'n > METADATA_VALUE_BYTES.max) throw', 'n > 1e9) throw'],
+  ['value (D116): a setting under 8,192 is taken: values every release stores are refused', 'src/limits.ts', 'if (n < METADATA_VALUE_BYTES.min || ', 'if (n < 1 || '],
+  ['value (D116): a stream label may be as long as a metadata value', 'src/logs.ts', 'if (badValue(v, LOG.maxValueBytes)) return LogReject.labelValue', 'if (badValue(v, METADATA_VALUE_BYTES.max)) return LogReject.labelValue'],
+  ['value (D116): the refusal names 8,192 bytes whatever the deployment allows', 'src/logs.ts', 'this.mdValueReason = metadataValueReason(maxMetadataValueBytes)', 'this.mdValueReason = LogReject.mdValue'],
+  ['value (D116): a record is written whole before its metadata is found too large', 'src/logs.ts', "      if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n    }\n", "    }\n    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n"],
+  // one item refused and not the request, for a value nested too deep or a byte that is not UTF-8 (D116)
+  ['deep (D116): a value nested too deep refuses the request (traces and logs, protobuf)', 'src/otel.ts', '    m.exceed()\n    r.pos = end\n    return value', "    throw badRequest('malformed OTLP: attribute value nested too deeply')"],
+  ['deep (D116): a value nested too deep refuses the request (traces and logs, JSON)', 'src/otel.ts', '    m.exceed()\n    return NONE', "    bad('attribute value nested too deeply')"],
+  ['deep (D116): a value nested too deep refuses the request (metrics, protobuf)', 'src/otlp.ts', '    meter.exceed()\n    r.pos = end\n    return value', "    throw badRequest('malformed OTLP: attribute value nested too deeply')"],
+  ['deep (D116): a value nested too deep refuses the request (metrics, JSON)', 'src/otlp.ts', '    meter.exceed()\n    return undefined', "    bad('attribute value nested too deeply')"],
+  ['deep (D116): a value nested too deep is stored without what it holds, and nobody told (traces and logs, protobuf)', 'src/otel.ts', '    m.exceed()\n    r.pos = end', '    r.pos = end'],
+  ['deep (D116): a value nested too deep is stored without what it holds, and nobody told (traces and logs, JSON)', 'src/otel.ts', '    m.exceed()\n    return NONE', '    return NONE'],
+  ['deep (D116): a value nested too deep is stored without what it holds, and nobody told (metrics, protobuf)', 'src/otlp.ts', '    meter.exceed()\n    r.pos = end', '    r.pos = end'],
+  ['deep (D116): a value nested too deep is stored without what it holds, and nobody told (metrics, JSON)', 'src/otlp.ts', '    meter.exceed()\n    return undefined', '    return undefined'],
+  ['deep (D116): off by one, 16 deep is refused (traces and logs, protobuf)', 'src/otel.ts', '  if (depth > LIMITS.maxDepth) {\n    m.exceed()\n    r.pos = end', '  if (depth >= LIMITS.maxDepth) {\n    m.exceed()\n    r.pos = end'],
+  ['deep (D116): off by one, 16 deep is refused (metrics, JSON)', 'src/otlp.ts', '  if (depth > LIMITS.maxDepth) {\n    meter.exceed()\n    return undefined', '  if (depth >= LIMITS.maxDepth) {\n    meter.exceed()\n    return undefined'],
+  ['utf8 (D116): a byte that is not UTF-8 refuses the request (metrics)', 'src/pb.ts', 'const utf8 = new TextDecoder()', "const utf8 = new TextDecoder('utf-8', { fatal: true })"],
+  ['utf8 (D116): a byte that is not UTF-8 refuses the request (traces and logs)', 'src/otel.ts', 'const lossy = new TextDecoder()', "const lossy = new TextDecoder('utf-8', { fatal: true })"],
+  // Loki push: what is mended, what is refused, and that nothing is acknowledged and dropped (D116)
+  ['push (D116): a metadata name that breaks the rule refuses its entry', 'src/logs.ts', "    if (n === '' || n.length > LOG.maxNameBytes) return LogReject.mdName", "    if (n !== name || n === '' || n.length > LOG.maxNameBytes) return LogReject.mdName"],
+  ['push (D116): a metadata name that breaks the rule is stored as it came', 'src/logs.ts', 'const n = NAME.test(name) ? name : labelName(name)', 'const n = name'],
+  ['push (D116): an empty metadata name is stored', 'src/logs.ts', "    if (n === '' || n.length > LOG.maxNameBytes) return LogReject.mdName", '    if (n.length > LOG.maxNameBytes) return LogReject.mdName'],
+  ['push (D116): the last of the metadata values that meet under a name is kept, not all', 'src/logs.ts', 'out[names - 1]![1] += `;${p[1]}`', 'out[names - 1]![1] = p[1]'],
+  ['push (D116): metadata values are measured before they are joined', 'src/logs.ts', "    out.push([n, v])\n  }\n  out.sort((a, b) => cmpUtf8(a[0], b[0]))\n  let names = 0", "    if (badValue(v, maxValueBytes)) return valueReason\n    out.push([n, v])\n  }\n  maxValueBytes = 1 << 30\n  out.sort((a, b) => cmpUtf8(a[0], b[0]))\n  let names = 0"],
+  ['push (D116): JSON without streams is acknowledged', 'src/logs.ts', '  if ((streams as unknown[]).length === 0) noStreams()\n', ''],
+  ['push (D116): protobuf without streams is acknowledged', 'src/logs.ts', '  if (streams === 0) noStreams()\n', ''],
+  ['push (D116): a stream without values is passed over in silence', 'src/logs.ts', '      c.reject(LogReject.noValues)\n', ''],
+  ['push (D116): a stream without values refuses the push', 'src/logs.ts', '      c.reject(LogReject.noValues)\n      continue', "      malformed('a stream has no values')"],
+  // what an OTLP record has beside its attributes (D116)
+  ['beside (D116): the scope name is dropped', 'src/logs.ts', "    ['scope_name', scope.name],\n", ''],
+  ['beside (D116): the scope version is dropped', 'src/logs.ts', "    ['scope_version', scope.version],\n", ''],
+  ['beside (D116): the event name is dropped', 'src/logs.ts', "    ['event_name', eventName],\n", ''],
+  ["beside (D116): the record's dropped count is dropped", 'src/logs.ts', "    ['dropped_attributes_count', count(droppedAttrs)],\n", ''],
+  ["beside (D116): the scope's dropped count is dropped", 'src/logs.ts', "    ['scope_dropped_attributes_count', count(scope.droppedAttrs)],\n", ''],
+  ['beside (D116): an event name is read from protobuf only', 'src/logs.ts', "        rec.eventName = text(x.eventName, 'eventName')\n", ''],
+  ['beside (D116): an event name is read from JSON only', 'src/logs.ts', '        x.eventName = pbString(r)\n        break', '        r.skip(2)\n        break'],
+  ['beside (D116): a record keeps the event name of the one before it', 'src/logs.ts', "  x.severityText = x.eventName = ''", "  x.severityText = ''"],
+  ['beside (D116): the scope wins over an attribute of its name', 'src/logs.ts', '    if (at >= 0 && md[at]![0] === e[0]) continue\n', '    if (at >= 0 && md[at]![0] === e[0]) md.splice(at, 1)\n'],
+  ['beside (D116): a 129th entry is added', 'src/logs.ts', '    if (md.length >= LOG.maxMetadata) return\n', ''],
+  ['beside (D116): a full row is refused for what stands beside its attributes', 'src/logs.ts', 'if (need > room || badValue(e[1], maxValueBytes)) continue', 'if (badValue(e[1], maxValueBytes)) continue'],
+  ['beside (D116): what does not fit ends the list, though the next entry would', 'src/logs.ts', 'if (need > room || badValue(e[1], maxValueBytes)) continue', 'if (need > room || badValue(e[1], maxValueBytes)) return'],
+  ['beside (D116): room is counted in characters, not bytes', 'src/logs.ts', 'const bytes = (s: string): number => utf8(s).length', 'const bytes = (s: string): number => s.length'],
+  ['beside (D116): the short way to see that a row has room takes a character for a byte', 'src/logs.ts', 'size(md, (s) => 3 * s.length) + size(extra, (s) => 3 * s.length)', 'size(md, (s) => s.length) + size(extra, (s) => s.length)'],
+  ['beside (D116): room is not used up by what was added', 'src/logs.ts', '    room -= need\n', ''],
+  ['beside (D116): a scope name with a NUL byte or too long is stored', 'src/logs.ts', 'if (need > room || badValue(e[1], maxValueBytes)) continue', 'if (need > room) continue'],
+  // where a pushed stream goes that names no sender (D116)
+  ['route (D116): Loki streams with neither job nor instance all go to one shard', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", '(false ? `stream=${id}` : '],
+  ['route (D116): a stream with an instance and no job is routed by itself', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", "(job === '' ? `stream=${id}` : "],
+  ['route (D116): a stream without a sender is routed by its place in the push', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", "(job === '' && instance === '' ? `stream=${this.streamBytes.length}` : "],
+  // Remote Write at the path of Mimir and Cortex (D116)
+  ['push (D116): /api/v1/push is not served', 'src/index.ts', "new Set(['/api/v1/write', '/api/v1/push'])", "new Set(['/api/v1/write'])"],
+  ['push (D116): /api/v1/push is taken for OTLP', 'src/index.ts', "path === '/v1/metrics' ? otlpMetrics(req, env)", "path !== '/api/v1/write' ? otlpMetrics(req, env)"],
+  // the status decides whether the data survives (D116; README "What senders do with each status")
+  ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
+  ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],
+  ['status (D116): an unforeseen error without Retry-After', 'src/index.ts', "'ingest failed; retry the whole request', { 'Retry-After': '1' })", "'ingest failed; retry the whole request', {})"],
+  ['status (D116): an unforeseen error is echoed to the sender', 'src/index.ts', "return render(503, 'ingest failed; retry the whole request'", "return render(503, `ingest failed; retry the whole request (${e})`"],
+  ['status (D116): INGEST_LIMITS that is not JSON answered 500', 'src/limits.ts', "throw new HttpError(503, 'INGEST_LIMITS is not valid JSON'", "throw new HttpError(500, 'INGEST_LIMITS is not valid JSON'"],
+  ['status (D116): an unforeseen error on /v1/metrics answered in plain text, not as a Status', 'src/index.ts', "    return failure(e, fail)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs", "    return failure(e, text)\n  }\n}\n\n// ─────────────────────── OTLP/HTTP traces and logs"],
 ]
 
-const only = check ? undefined : process.argv[2]
+const rest = process.argv.slice(2)
+const files = rest.includes('--') ? rest.splice(rest.indexOf('--')).slice(1) : []
+const only = check ? undefined : rest[0]
 let survived = 0
-for (const [name, file, from, to, tests = ''] of mutants) {
+for (const [name, file, from, to] of mutants) {
   if (only && !name.includes(only)) continue
   const original = readFileSync(file, 'utf8')
   if (!original.includes(from)) {
@@ -249,23 +292,24 @@ for (const [name, file, from, to, tests = ''] of mutants) {
   }
   if (check) continue
   writeFileSync(file, original.replace(from, to))
-  let failed = false
+  let verdict = 'SURVIVED '
   let detail = ''
-  // A module cache of the run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
   const cache = mkdtempSync(join(tmpdir(), 'viz-edge-mutant-'))
   try {
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${tests}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${files.join(' ')}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
   } catch (e) {
-    failed = true
     const out = String(e.stdout) + String(e.stderr)
-    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
+    const failed = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1])
+    // A run that died, or whose failed tests only ran out of time, says nothing about the mutant: run it again.
+    verdict = failed.length > (out.match(/^TestTimeoutError: /gm) ?? []).length ? 'KILLED   ' : 'NO RESULT'
+    detail = failed.slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(file, original)
     rmSync(cache, { recursive: true, force: true })
   }
-  if (!failed) survived++
-  console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+  if (verdict !== 'KILLED   ') survived++
+  console.log(`${verdict} ${name}${detail ? `  ← ${detail}` : ''}`)
 }
 if (check) console.log(survived === 0 ? `all ${mutants.length} patterns apply` : `${survived} pattern(s) do not apply`)
-else console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived or not applied`)
+else console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived, not applied or without a result`)
 process.exit(survived === 0 ? 0 : 1)

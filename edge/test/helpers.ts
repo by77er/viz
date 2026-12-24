@@ -390,6 +390,16 @@ export function postOtlp(key: string, body: Uint8Array<ArrayBuffer> | string, co
   return call('/v1/metrics', { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': contentType, ...extra.headers }, body, env: extra.env })
 }
 
+/** A refusal for a full buffer: 503, and its text promises that nothing of the request was stored (contracts/BATCH.md, "Which status"). */
+export const FULL = '503, buffer full, nothing stored'
+
+/** What a refusal told its sender: `FULL`, or the status and the text of any other answer. */
+export async function refusalOf(res: Response | Promise<Response>): Promise<string> {
+  const r = await res
+  const said = await r.clone().text()
+  return r.status === 503 && said.includes('ingest buffer is full; nothing was stored; retry the whole request') ? FULL : `${r.status} ${said}`
+}
+
 export interface StoredSample {
   labels: Record<string, string>
   id: bigint

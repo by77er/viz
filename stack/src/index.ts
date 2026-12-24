@@ -2,7 +2,7 @@
  * The write path in one script: senders → edge → Shard → flush → R2 Parquet → Ledger,
  * and everything that keeps it moving without being called:
  *
- *   default export   fetch      the edge Worker (`POST /api/v1/write`, `POST /v1/metrics`, `GET /healthz`)
+ *   default export   fetch      the edge Worker (every ingest path, and `GET /healthz`: edge/README.md, "Endpoints")
  *                    queue      the flush queue (a shard's seal → `flushTenant`), the
  *                               maintenance queue (compaction, retention, deletion), and
  *                               both dead-letter queues
@@ -10,8 +10,6 @@
  *                               and tenants whose maintenance is due
  *   Flush            the flush entrypoint (`flushTenant(tenant, shardName)` over RPC)
  *   RecordedSamples  the ruler's recording-rule samples over a service binding (contracts/ingest.ts)
- *   TenantStreams    a tenant's streams, registered before its senders write: control asks, over
- *                    a service binding, for a new tenant and before a changed pool map (D111)
  *   Shard, Ledger    the Durable Object classes
  *
  * Bound, not defined here: `PUBLISHER`, the cell's publisher (viz-publisher), which each
@@ -28,10 +26,8 @@ import { type DueResult, type MaintEnv, type MaintMessage, type MaintOptions, co
 
 export { Shard } from '../../shard/src/shard'
 export { Ledger } from '../../ledger/src/ledger'
-// The ruler's recorded samples, and control's call to register a tenant's streams ahead of its
-// senders, each over a service binding naming the entrypoint (contracts/ingest.ts).
+// The ruler's recorded samples, over a service binding naming this entrypoint (contracts/ingest.ts).
 export { RecordedSamples } from '../../edge/src/recorded'
-export { TenantStreams } from '../../edge/src/streams'
 export { Flush, engine, flushTenant } from '../../flush/src/index'
 export type { FlushOptions, FlushResult } from '../../flush/src/index'
 export * from './maintain'

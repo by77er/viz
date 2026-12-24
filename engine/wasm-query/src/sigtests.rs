@@ -235,6 +235,44 @@ fn log_rows_and_answers_are_charged_and_refused_past_the_budget() {
     assert!(log_query(&[log_batch(&fat)], "{job=\"b\"}", 1, 1 << 20, 100).is_ok());
 }
 
+/// The longest metadata value a row can hold, 65,535 bytes (contracts/BATCH.md, "Longer metadata
+/// values"), is read whole and filtered to its last byte, from a shard's tail and from a file alike.
+#[test]
+fn a_metadata_value_of_65535_bytes_is_read_from_tails_and_files() {
+    let labels = vec![("job".to_string(), "a".to_string())];
+    let streams = vec![LogStream { stream_id: otel::stream_id(&labels), labels }];
+    let long = |end: &str| {
+        let frame = "é at frame\n";
+        let mut s = "x".repeat((65_535 - end.len()) % frame.len());
+        while s.len() < 65_535 - end.len() {
+            s.push_str(frame);
+        }
+        s + end
+    };
+    let row = |i: i64, stack: String| LogRow { entry: 0, ts: T0 + i, observed_ts: 0, trace_id: [0; 16], span_id: [0; 8], flags: 0, severity_number: 0, line: format!("line {i}"), severity_text: String::new(), metadata: vec![("s".to_string(), stack)] };
+    let (a, b) = (long("-end-a"), long("-end-b"));
+    assert_eq!((a.len(), b.len()), (65_535, 65_535));
+    let batch = otel::encode_logs(&streams, &[row(1, a.clone()), row(2, b.clone()), row(3, "short".into())]).expect("log batch");
+    let files: Vec<Vec<u8>> = viz_storage::encode_logs(&[&batch]).expect("files").into_iter().map(|f| f.bytes).collect();
+    let tails = vec![batch];
+    for (what, files, tails) in [("tail", Vec::new(), tails), ("file", files, Vec::new())] {
+        let ask = |q: &str| {
+            let w = W::default().u64(1000).u64(64 << 20).u64(1000).u64(11_000).u32(100).u8(0).u8(0).i64(T0).i64(T0 + 60 * MIN).i64(60_000_000_000).item(q.as_bytes()).files(&files).files(&tails);
+            let out = run(logs::do_lq_query, w).unwrap_or_else(|e| panic!("{what}: {q}: {e}"));
+            serde_json::from_slice::<serde_json::Value>(&out[8..]).expect("JSON")
+        };
+        let stacks = |v: &serde_json::Value| -> Vec<String> {
+            let mut s: Vec<String> = v["result"].as_array().expect("result").iter().map(|r| r["stream"]["s"].as_str().expect("s").to_string()).collect();
+            s.sort();
+            s
+        };
+        let mut all = vec![a.clone(), b.clone(), "short".to_string()];
+        all.sort();
+        assert!(stacks(&ask(r#"{job="a"}"#)) == all, "{what}: every value comes back whole");
+        assert!(stacks(&ask(r#"{job="a"} | s=~`(?s).*-end-b`"#)) == vec![b.clone()], "{what}: a filter sees the last byte");
+    }
+}
+
 #[test]
 fn a_metric_query_whose_series_do_not_fit_the_budget_is_refused_by_it() {
     // 2,000 streams' worth of series over 11,000 steps cannot fit 8 MiB; under a large budget

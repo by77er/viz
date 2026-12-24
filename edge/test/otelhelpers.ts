@@ -256,10 +256,19 @@ export interface LogM {
   flags?: number
   traceId?: Uint8Array
   spanId?: Uint8Array
+  eventName?: string
+  dropped?: number
+}
+export interface LogScopeM {
+  name?: string
+  version?: string
+  attrs?: Attrs
+  dropped?: number
+  logs: LogM[]
 }
 export interface LogResourceM {
   attrs: Attrs
-  scopes: { attrs?: Attrs; logs: LogM[] }[]
+  scopes: LogScopeM[]
 }
 
 export function logsProto(rs: LogResourceM[]): Uint8Array<ArrayBuffer> {
@@ -269,8 +278,11 @@ export function logsProto(rs: LogResourceM[]): Uint8Array<ArrayBuffer> {
     for (const [k, v] of r.attrs) res.message(1, pbKV(k, v))
     const w = new PbWriter().message(1, res)
     for (const sc of r.scopes) {
-      const scope = new PbWriter().string(1, 'lib')
+      const scope = new PbWriter()
+      if (sc.name) scope.string(1, sc.name)
+      if (sc.version) scope.string(2, sc.version)
       for (const [k, v] of sc.attrs ?? []) scope.message(3, pbKV(k, v))
+      if (sc.dropped) scope.int(4, sc.dropped)
       const sl = new PbWriter().message(1, scope)
       for (const x of sc.logs) {
         const p = new PbWriter()
@@ -279,6 +291,7 @@ export function logsProto(rs: LogResourceM[]): Uint8Array<ArrayBuffer> {
         if (x.severityText) p.string(3, x.severityText)
         if (x.body) p.message(5, pbV(x.body))
         for (const [k, v] of x.attrs ?? []) p.message(6, pbKV(k, v))
+        if (x.dropped) p.int(7, x.dropped)
         if (x.flags) {
           p.tag(8, 5)
           appendRaw(p, le32(x.flags))
@@ -286,6 +299,7 @@ export function logsProto(rs: LogResourceM[]): Uint8Array<ArrayBuffer> {
         if (x.traceId) p.bytes(9, x.traceId)
         if (x.spanId) p.bytes(10, x.spanId)
         if (x.observed !== undefined) p.fixed64Bits(11, x.observed)
+        if (x.eventName) p.string(12, x.eventName)
         sl.message(2, p)
       }
       w.message(2, sl)
@@ -300,7 +314,7 @@ export function logsJson(rs: LogResourceM[]): string {
     resourceLogs: rs.map((r) => ({
       resource: { attributes: jsonKVs(r.attrs) },
       scopeLogs: r.scopes.map((sc) => ({
-        scope: { name: 'lib', attributes: jsonKVs(sc.attrs) },
+        scope: { name: sc.name, version: sc.version, attributes: jsonKVs(sc.attrs), droppedAttributesCount: sc.dropped },
         logRecords: sc.logs.map((x) => ({
           timeUnixNano: x.time?.toString(),
           observedTimeUnixNano: x.observed?.toString(),
@@ -311,6 +325,8 @@ export function logsJson(rs: LogResourceM[]): string {
           flags: x.flags,
           traceId: x.traceId ? hex(x.traceId) : undefined,
           spanId: x.spanId ? hex(x.spanId) : undefined,
+          eventName: x.eventName,
+          droppedAttributesCount: x.dropped,
         })),
       })),
     })),

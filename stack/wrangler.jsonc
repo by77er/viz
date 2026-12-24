@@ -55,15 +55,6 @@
     // Loki push; flush, the ledger and compaction handle their segments. A release that sets this is
     // refused unless viz-publisher, viz-query and viz-ingest serve at their rollback floors (D64,
     // D69). Roll back by removing it (and QUERY_SIGNALS in query/wrangler.jsonc): the data stays.
-    "INGEST_SIGNALS": "traces,logs",
-    // Registration before writes (D61, switched on by D111): a shard takes the first write of a new
-    // stream only once the tenant's ledger has logged its registration, so no query's plan can miss
-    // it. Until then it refuses, and edge answers 503 with `Retry-After`; control has a tenant's
-    // streams registered before its senders write (TenantStreams, src/index.ts), so that is seen only
-    // after a shard lost its storage, or on a slot an older tenant never used. Any other value, or
-    // none, is `lazy`: register at the first flush. Roll back by setting `lazy`: streams already
-    // registered stay so. deploy/workers.json `rollback_floors` names the releases that must not
-    // serve with it. Keep this line equal in wrangler.jsonc and wrangler.test.jsonc.
-    "SHARD_REGISTRATION": "logged"
+    "INGEST_SIGNALS": "traces,logs"
   }
 }

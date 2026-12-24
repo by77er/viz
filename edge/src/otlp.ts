@@ -1,7 +1,8 @@
 import { type Collector, Reject } from './batch'
 import { badRequest } from './errors'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
-import { PbReader, checkUtf8, utf8String } from './pb'
+import { LIMITS } from './otel'
+import { PbReader, utf8String } from './pb'
 
 /**
  * OTLP metrics → Prometheus-shaped samples, following the OpenTelemetry → Prometheus
@@ -462,7 +463,6 @@ function keyValue(r: PbReader, view: DataView, meter: Meter): Attr | null {
     if (tag === 0x0a) {
       const e = r.len()
       if (keep) key = utf8String(r.buf, r.pos, e)
-      else checkUtf8(r.buf, r.pos, e)
       r.pos = e
     } else if (tag === 0x12) value = anyValue(r, view, 0, keep ? meter : SKIM)
     else r.skip(tag & 7)
@@ -476,12 +476,17 @@ function keyValue(r: PbReader, view: DataView, meter: Meter): Attr | null {
 /**
  * An AnyValue as a JavaScript value (for `JSON.stringify`). Every array element and key-value
  * entry is counted against `meter` before it is built; once it is over, the rest is only
- * read, with the same checks (wire, nesting, UTF-8), and nothing is built.
+ * read, with the same checks of the wire, and nothing is built. A value nested deeper than
+ * `LIMITS.maxDepth` puts it over and is skipped by its length.
  */
 function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unknown {
-  if (depth > 16) throw badRequest('malformed OTLP: attribute value nested too deeply')
   const end = r.len()
   let value: unknown
+  if (depth > LIMITS.maxDepth) {
+    meter.exceed()
+    r.pos = end
+    return value
+  }
   while (r.pos < end) {
     const tag = r.uint32()
     const keep = !meter.over
@@ -489,7 +494,6 @@ function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unk
       case 0x0a: {
         const e = r.len()
         if (keep) value = utf8String(r.buf, r.pos, e)
-        else checkUtf8(r.buf, r.pos, e)
         r.pos = e
         break
       }
@@ -544,7 +548,6 @@ function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unk
               if (kt === 0x0a) {
                 const e = r.len()
                 if (ok) k = utf8String(r.buf, r.pos, e)
-                else checkUtf8(r.buf, r.pos, e)
                 r.pos = e
               } else if (kt === 0x12) v = anyValue(r, view, depth + 1, meter) ?? null
               else r.skip(kt & 7)
@@ -608,7 +611,7 @@ export function decodeOtlpJson(body: Uint8Array, c: Collector): void {
   checkJsonTokens(body, c.limits.maxJsonTokens)
   let root: unknown
   try {
-    root = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
+    root = JSON.parse(utf8String(body, 0, body.length))
   } catch {
     throw badRequest('malformed OTLP JSON: body does not parse')
   }
@@ -700,7 +703,10 @@ function jsonAttrs(v: unknown, meter: Meter = FREE): Attr[] {
 }
 
 function jsonAny(raw: unknown, depth: number, meter: Meter): unknown {
-  if (depth > 16) bad('attribute value nested too deeply')
+  if (depth > LIMITS.maxDepth) {
+    meter.exceed()
+    return undefined
+  }
   if (raw === undefined || raw === null) return undefined
   const v = object(raw, 'attribute value')
   if (v.stringValue !== undefined) return text(v.stringValue, 'stringValue')

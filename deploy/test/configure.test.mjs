@@ -375,33 +375,6 @@ test('stack/wrangler.test.jsonc differs from the config production is generated 
   assert.equal(prod.main, 'src/index.ts')
 })
 
-test('SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged` (D61, switched on by D111), and so does every local and test configuration that puts edge, shards and ledger together', () => {
-  assert.equal(gen('viz-ingest').config.vars.SHARD_REGISTRATION, 'logged')
-  assert.equal(gen('viz-ingest', 'trial').config.vars.SHARD_REGISTRATION, 'logged')
-  for (const file of ['stack/wrangler.test.jsonc', 'stack/test/gateway/wrangler.jsonc', 'query/test/wrangler.jsonc', 'app/real/wrangler.jsonc']) {
-    assert.equal(readJsonc(join(REPO_ROOT, file)).vars.SHARD_REGISTRATION, 'logged', file)
-  }
-  // A stage may still run the mode before, for a comparison.
-  assert.deepEqual(stageVars('{"viz-ingest":{"SHARD_REGISTRATION":"lazy"}}', 'trial'), { 'viz-ingest': { SHARD_REGISTRATION: 'lazy' } })
-})
-
-test('viz-control\'s STREAMS: viz-ingest\'s TenantStreams entrypoint with props naming control, a caller contracts/ingest.ts allows, and none of viz-ingest\'s Durable Object classes (D111)', () => {
-  for (const stage of [undefined, 'trial']) {
-    const { config, summary } = gen('viz-control', stage)
-    assert.deepEqual(config.services.find((s) => s.binding === 'STREAMS'), { binding: 'STREAMS', service: stagedName('viz-ingest', stage), entrypoint: 'TenantStreams', props: { caller: 'viz-control' } })
-    assert.deepEqual(summary.entrypoints, [{ binding: 'STREAMS', callee: 'viz-ingest', entrypoint: 'TenantStreams' }])
-    // The one thing viz-control binds of another Worker: this entrypoint, no class.
-    assert.deepEqual(summary.crossScript, [`STREAMS → ${stagedName('viz-ingest', stage)}#TenantStreams`])
-  }
-  const contract = readFileSync(join(REPO_ROOT, 'contracts', 'ingest.ts'), 'utf8')
-  assert.equal(/TENANT_STREAMS_ENTRYPOINT = '(\w+)'/.exec(contract)[1], 'TenantStreams')
-  assert.deepEqual(JSON.parse(/TENANT_STREAMS_CALLERS: readonly string\[\] = (\[[^\]]*\])/.exec(contract)[1].replace(/'/g, '"')), ['viz-control'])
-  // viz-ingest's main module exports it, through a stage's shim too, and deploys before viz-control: callee first.
-  for (const main of ['stack/src/index.ts', 'deploy/stage/ingest.ts']) assert.ok(exportedNames(join(REPO_ROOT, main)).has('TenantStreams'), main)
-  const order = plan.workers.map((w) => w.name)
-  assert.ok(order.indexOf('viz-ingest') < order.indexOf('viz-control'))
-})
-
 test('the ruler\'s SINK: viz-ingest\'s RecordedSamples entrypoint with props naming the ruler, a caller contracts/ingest.ts allows', () => {
   for (const stage of [undefined, 'trial']) {
     const { config, summary } = gen('viz-ruler', stage)
@@ -591,14 +564,14 @@ test('formats: a Worker that writes a version it does not read, or one format at
   }
 })
 
-test('floors: viz-query and viz-ingest are stamped at the floor of INGEST_SIGNALS on the evidence of their sources; a declaration the code does not bear out is refused', () => {
+test('floors: viz-query and viz-ingest are stamped at the floors of INGEST_SIGNALS and INGEST_LOG_VALUE_BYTES on the evidence of their sources; a declaration the code does not bear out is refused', () => {
   const rules = floorRules(plan, 'citest')
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
   for (const w of m.workers.filter((x) => x.deploy)) {
     const stamped = ['viz-query', 'viz-ingest'].includes(w.canonical)
-    const at = stamped ? ['signal-data'] : w.canonical === 'viz-control' ? ['oauth-public'] : []
+    const at = stamped ? ['signal-data', 'log-metadata-values'] : w.canonical === 'viz-control' ? ['oauth-public'] : []
     assert.deepEqual(w.floors, at, w.name)
-    assert.equal(readJsonc(join(REPO_ROOT, w.config)).vars[FLOORS_VAR], at.length ? JSON.stringify({ v: 1, at }) : undefined, w.name)
+    assert.equal(readJsonc(join(REPO_ROOT, w.config)).vars[FLOORS_VAR], at.length ? JSON.stringify({ v: 1, at: [...at].sort() }) : undefined, w.name)
   }
   // Evidence missing: an error at configure, never a stamp.
   const bad = floorRules({ ...plan, rollback_floors: [{ ...plan.rollback_floors[0], floors: { ...plan.rollback_floors[0].floors, 'viz-query': { evidence: ['query/src/shards.ts#noSuchExport'], why: 'x' } } }] }, 'citest')
@@ -612,6 +585,17 @@ test('floors: viz-query and viz-ingest are stamped at the floor of INGEST_SIGNAL
   // configure() itself runs that check, before writing anything.
   const wrongPlan = { ...plan, rollback_floors: [{ ...plan.rollback_floors[0], floors: { 'viz-publisher': { schema: 'publisher.Nope', at_least: 4, why: 'x' } } }] }
   assert.throws(() => configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true, plan: wrongPlan }), /names schema publisher\.Nope/)
+})
+
+test('floors: what viz-query and viz-ingest are declared to read of a log record\'s metadata value (log-metadata-values) is as long as edge can ever be set to write', () => {
+  const rule = plan.rollback_floors.find((r) => r.name === 'log-metadata-values')
+  assert.deepEqual([rule.writer, rule.var, Object.keys(rule.floors)], ['viz-ingest', 'INGEST_LOG_VALUE_BYTES', ['viz-query', 'viz-ingest']])
+  const evidence = Object.values(rule.floors).flatMap((f) => f.evidence.map((e) => parseSource(e, rule.name)))
+  const { values: [written, ...read] } = evaluateExports([{ module: 'edge/src/limits.ts', name: 'METADATA_VALUE_BYTES' }, ...evidence])
+  assert.equal(read.length, 2)
+  for (const n of read) assert.equal(n, written.max)
+  // Production does not write them yet: this release brings the readers (contracts/COMPATIBILITY.md §3.3).
+  assert.equal(gen('viz-ingest').config.vars.INGEST_LOG_VALUE_BYTES, undefined)
 })
 
 test('floors: the publisher\'s floor, schema 4, is the release that first reads the span and log tables (the frozen releases in publisher/test/)', () => {
@@ -631,19 +615,6 @@ test('floors: the publisher\'s floor, schema 4, is the release that first reads 
   assert.ok(at('publisher/src/schema.ts') >= 4)
   const { values: [now] } = evaluateExports([{ module: 'publisher/src/log.ts', name: 'PUBLISHED_TABLES' }])
   for (const t of ['spans', 'trace_index', 'logs']) assert.ok([...now].includes(t), t)
-})
-
-test('floors: viz-ingest\'s floor of registration-before-writes, shard schema 3, is one this release\'s shard has, by the migration it names', () => {
-  const rule = plan.rollback_floors.find((r) => r.name === 'registration-before-writes')
-  assert.deepEqual([rule.writer, rule.var, Object.keys(rule.floors)], ['viz-ingest', 'SHARD_REGISTRATION', ['viz-ingest']])
-  const { schema, at_least: atLeast } = rule.floors['viz-ingest']
-  assert.deepEqual([schema, atLeast], ['shard.Shard', 3])
-  const shard = readSchemas(schemaSources(plan.workers)).find((s) => s.component === 'shard.Shard')
-  assert.ok(shard.latest >= atLeast)
-  // Migration 2 stores a stream's registration; both it and 3 left the shard's build before the first
-  // release with them (375e9ba), whose edge is the first to answer the refusal 503.
-  assert.match(shard.migrations.find((m) => m.version === 2).name, /^stream\.registered/)
-  assert.match(shard.migrations.find((m) => m.version === 3).name, /^batch\.min_ts/)
 })
 
 // ───────────────────────────── rate limits in front of OAuth (D70; review of D70, M-2, m-8) ─────────────────────────────

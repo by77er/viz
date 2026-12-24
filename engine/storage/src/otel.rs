@@ -36,6 +36,9 @@ pub const MAX_LINE_BYTES: usize = 262_144;
 pub const MAX_SEVERITY_TEXT_BYTES: usize = 1024;
 pub const MAX_METADATA: usize = 128;
 pub const MAX_METADATA_BYTES: usize = 65_536;
+/// One metadata value may take its row's whole allowance, less the one byte its name has at least
+/// (8,192 bytes before 2026-12-24, D116). It is also what its length field, a `u16`, can say.
+pub const MAX_METADATA_VALUE_BYTES: usize = MAX_METADATA_BYTES - 1;
 
 /// Why a signal-2 or signal-3 batch was rejected. Offsets are from the start of the batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -613,7 +616,7 @@ fn parse_links<'a>(b: &'a [u8], row: u32) -> R<Vec<Link<&'a str>>> {
 }
 
 /// Check a label or metadata list: sorted, unique, the name rule, non-empty values, limits.
-fn check_pairs(pairs: &[(&str, &str)], max: usize, what: &dyn Fn() -> String) -> R<()> {
+fn check_pairs(pairs: &[(&str, &str)], max: usize, max_value: usize, what: &dyn Fn() -> String) -> R<()> {
     if pairs.len() > max {
         return invalid(format!("{}: {} entries, at most {max}", what(), pairs.len()));
     }
@@ -621,8 +624,8 @@ fn check_pairs(pairs: &[(&str, &str)], max: usize, what: &dyn Fn() -> String) ->
         if !valid_label_name(n) || n.len() > MAX_LABEL_NAME_BYTES {
             return invalid(format!("{}: name {n:?} breaks the label-name rule", what()));
         }
-        if v.is_empty() || v.len() > MAX_LABEL_VALUE_BYTES || v.as_bytes().contains(&0) {
-            return invalid(format!("{}: value of {n:?} empty, over 8,192 bytes or with a NUL byte", what()));
+        if v.is_empty() || v.len() > max_value || v.as_bytes().contains(&0) {
+            return invalid(format!("{}: value of {n:?} empty, over {max_value} bytes or with a NUL byte", what()));
         }
         if k > 0 && pairs[k - 1].0.as_bytes() >= n.as_bytes() {
             return invalid(format!("{}: names not sorted or not unique", what()));
@@ -656,7 +659,7 @@ pub fn decode_logs(bytes: &[u8]) -> R<LogBatch<'_>> {
             return invalid(format!("stream {e}: {n} labels, at most {MAX_STREAM_LABELS}"));
         }
         let labels = parse_pairs(&mut c, n, &what)?;
-        check_pairs(&labels, MAX_STREAM_LABELS, &what)?;
+        check_pairs(&labels, MAX_STREAM_LABELS, MAX_LABEL_VALUE_BYTES, &what)?;
         streams.push(LogStream { stream_id, labels });
     }
     let n = n_rows as usize;
@@ -702,7 +705,7 @@ pub fn decode_logs(bytes: &[u8]) -> R<LogBatch<'_>> {
         if mc.at != mb.len() {
             return invalid(format!("row {row}: metadata: trailing bytes"));
         }
-        check_pairs(&md, MAX_METADATA, &what)?;
+        check_pairs(&md, MAX_METADATA, MAX_METADATA_VALUE_BYTES, &what)?;
         let total: usize = md.iter().map(|(n, v)| n.len() + v.len()).sum();
         if total > MAX_METADATA_BYTES {
             return invalid(format!("row {row}: metadata of {total} bytes, at most {MAX_METADATA_BYTES}"));

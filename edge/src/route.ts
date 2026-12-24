@@ -12,11 +12,11 @@ import type { Limits } from './limits'
  * else is a retryable refusal of the whole request; batch fingerprints (SHA-256 of the
  * batch bytes) make the sender's full retry idempotent on the slots that had succeeded.
  *
- * A 429 stores nothing (D77; contracts/BATCH.md "What a refusal stored"): a request of more
- * than one batch first reserves room on every shard it routes to (`Shard.reserve`, all at
- * once) and appends, with the grants' tokens, only when every shard granted it; a refusal there
- * appends nothing and releases the other grants. Anything refused after a batch of the request
- * was stored is answered 503, never 429.
+ * A refusal for a full buffer or a rate stores nothing (D77; contracts/BATCH.md "What a refusal
+ * stored"): a request of more than one batch first reserves room on every shard it routes to
+ * (`Shard.reserve`, all at once) and appends, with the grants' tokens, only when every shard
+ * granted it; a refusal there appends nothing and releases the other grants. Anything refused
+ * after a batch of the request was stored is `unavailable`: a 503 that does not say so.
  */
 
 export interface RouteEnv {
@@ -93,15 +93,12 @@ export interface RateLimited {
 export type Outcome =
   | { status: 'ok'; rows: number; batches: number; limited?: Limited }
   /**
-   * A tenant or shard buffer is full, or the tenant is over its ingest byte rate (`rate`, D85): 429.
-   * Nothing of the request was stored (D77). `plan`: its batches, when known.
+   * A tenant or shard buffer is full: 503 (D116). Or the tenant is over its ingest byte rate
+   * (`rate`, D85): 429. Nothing of the request was stored (D77). `plan`: its batches, when known.
    */
   | { status: 'backpressure'; retryAfterMs: number; plan?: Plan; rate?: RateLimited }
-  /**
-   * A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender
-   * retries. `registering`: none has; a new stream's registration is under way (D61). The same answer in other words.
-   */
-  | { status: 'overloaded'; retryAfterMs: number; registering?: true }
+  /** A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender retries. */
+  | { status: 'overloaded'; retryAfterMs: number }
   /** 503; part of the request may be stored, a full retry stores each batch once. */
   | { status: 'unavailable'; reason: string; retryAfterMs?: number }
 
@@ -291,22 +288,6 @@ function parseMap(v: unknown): PoolMap | null | typeof NEWER_MAP {
   return { pool: m.pool, slots: m.slots, spread: m.spread, epoch: m.epoch }
 }
 
-/** A pool map this code routes with, from a value given or stored; null for any other, one of a newer version included. */
-export function mapOf(v: unknown): PoolMap | null {
-  const map = parseMap(v)
-  return map === NEWER_MAP ? null : map
-}
-
-/** The shared pool (`DEFAULT_POOL`), where a tenant without a map of its own is routed; null when it is unset or cannot be used. */
-export function defaultMap(env: Pick<RouteEnv, 'DEFAULT_POOL'>): PoolMap | null {
-  if (!env.DEFAULT_POOL) return null
-  try {
-    return mapOf(JSON.parse(env.DEFAULT_POOL))
-  } catch {
-    return null
-  }
-}
-
 /** The tenant's pool map: `pool:<tenant>` in KV, else the default shared pool. */
 export async function poolMap(env: RouteEnv, tenant: string, refresh = false): Promise<PoolMap> {
   const now = Date.now()
@@ -329,7 +310,14 @@ export async function poolMap(env: RouteEnv, tenant: string, refresh = false): P
     }
     map = parsed
     if (!map) throw new HttpError(503, 'shard pool map is invalid', { 'Retry-After': '30' })
-  } else map = defaultMap(env)
+  } else if (env.DEFAULT_POOL) {
+    try {
+      const parsed = parseMap(JSON.parse(env.DEFAULT_POOL))
+      map = parsed === NEWER_MAP ? null : parsed
+    } catch {
+      map = null
+    }
+  }
   if (!map) throw new HttpError(503, 'no shard pool is configured', { 'Retry-After': '30' })
   if (maps.size >= MAX_CACHE) maps.clear()
   maps.set(tenant, { map, expires: now + MAP_TTL_MS })
@@ -540,22 +528,20 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   }
   // Fail closed: only `ok` counts as stored; anything not handled above refuses the request.
   if (results.some((r) => r.status !== 'ok' && r.status !== 'backpressure')) return { status: 'unavailable', reason: 'shard refused the batch' }
-  // An overloaded shard, or a stream whose registration is not yet logged (D61), is a 5xx:
-  // Remote Write senders MUST retry 5xx and MAY drop 429. A full buffer stays 429.
+  // An overloaded shard, a stream whose registration is not yet logged (D61) and a full buffer are
+  // all 503: every sender retries that, and Prometheus drops what is answered 429 (D116).
   let overloadMs = 0
   let retryAfterMs = 0
   let rated = false
-  let busy = false
   for (const r of results) {
     if (r.status !== 'backpressure') continue
     const scope = (r as { scope: string }).scope
     if (scope === 'overload' || scope === 'registering') overloadMs = Math.max(overloadMs, r.retryAfterMs, 1)
     else retryAfterMs = Math.max(retryAfterMs, r.retryAfterMs, 1)
     if (scope === 'rate') rated = true
-    if (scope !== 'registering') busy = true
   }
-  if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs), ...(busy ? {} : { registering: true as const }) }
-  // A full buffer is a 429 only if nothing of the request was stored (D77): a shard that lost its
+  if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs) }
+  // `backpressure` promises that nothing of the request was stored (D77): a shard that lost its
   // grant, a shard of a release without `reserve`, or a later round can refuse after another stored.
   if (retryAfterMs > 0) {
     if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }

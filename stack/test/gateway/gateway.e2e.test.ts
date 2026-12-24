@@ -112,8 +112,8 @@ const PRW: PrwSeries[] = Array.from({ length: 6 }, (_, i) => ({
   labels: [['__name__', i % 2 ? 'up' : 'gw_requests_total'], ['job', 'gw-svc-a'], ['instance', `a-${i % 3}`], ['k', String(i)]],
   samples: Array.from({ length: 5 }, (_, j) => ({ ts: NOW - 300_000 + j * 60_000, value: i * 10 + j })),
 }))
-const remoteWrite = (key: string, off = false) =>
-  send(key, '/api/v1/write', snappyCompress(writeRequest(PRW)), 'application/x-protobuf', { 'Content-Encoding': 'snappy', 'X-Prometheus-Remote-Write-Version': '0.1.0' }, off)
+const remoteWrite = (key: string, off = false, path = '/api/v1/write', series = PRW) =>
+  send(key, path, snappyCompress(writeRequest(series)), 'application/x-protobuf', { 'Content-Encoding': 'snappy', 'X-Prometheus-Remote-Write-Version': '0.1.0' }, off)
 
 // Tempo's search, tags and metrics take Unix seconds; Loki reads an integer as nanoseconds.
 const START_S = String(Math.floor(NOW / 1000) - 3600)
@@ -204,6 +204,11 @@ describe('through the gateway, both flags on', () => {
     const lk = await send(t.key, '/loki/api/v1/push', LOKI, 'application/x-protobuf')
     expect([lk.status, lk.route]).toEqual([204, 'ingest'])
     expect((await remoteWrite(t.key)).status).toBe(204)
+    // The path a sender to Mimir or Cortex has: the same endpoint.
+    const pushed = await remoteWrite(t.key, false, '/api/v1/push', [{ labels: [['__name__', 'gw_pushed'], ['job', 'gw-svc-a']], samples: [{ ts: NOW - 60_000, value: 7 }] }])
+    expect([pushed.status, pushed.route]).toEqual([204, 'ingest'])
+    const found = await get(t.key, '/api/v1/query', [['query', 'gw_pushed'], ['time', String(Math.floor(NOW / 1000))]])
+    expect((JSON.parse(found.text) as { data: { result: { value: [number, string] }[] } }).data.result.map((r) => r.value[1])).toEqual(['7'])
 
     // Nothing flushed: every answer comes from the shards' tails.
     const before = new Map<string, Answer>()

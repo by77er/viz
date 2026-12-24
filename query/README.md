@@ -30,7 +30,7 @@ and Loki's HTTP APIs over the tenant's span and log tables and shards, behind
 | `src/config.ts` | Bindings, per-tenant limits (`limits:<tenant>` in KV) and their defaults; `QUERY_SIGNALS` |
 | `src/sigroutes.ts`, `src/sigparams.ts` | Tempo's and Loki's paths, parameters and defaults (traces and logs, behind `QUERY_SIGNALS`) |
 | `src/signals.ts` | Traces and logs: one ledger version of the span or log tables, file plans from the index fragments, files through the leaves, the signal's shard tails, the engine |
-| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, and the shard signal filter coded against (off until it lands) |
+| `src/shards.ts` | Which signal a shard holds (by name), the header check of every tail batch, the shard signal filter coded against (off until it lands), and `LOG_METADATA_VALUE_BYTES`, the longest metadata value of a log record that a tail read decodes (the evidence of a release floor, D116) |
 | `CLEANROOM.md` | The documentation the Tempo and Loki endpoints were written from |
 | `test/signals.test.ts`, `test/signals-load.ts` | Traces and logs: every endpoint against the engines' in-memory answers over three seeds, pruning on and off, tenancy, caps, signals in tails, the seam, the flag, one byte budget over a signal's shards; D81: bloom filters on and off, `trace_index` in waves (every search and metrics case a file a wave), the waves' trigger and refusals, `split`, trace by ID as protobuf read back by edge's decoder, trace by ID over units this release wrote (35 tests) |
 | `test/signals.e2e.test.ts` | Traces and logs end to end: the corpus's OTLP and Loki push requests through edge, the shards, the real flush and the ledger, then every case against the in-memory answers, with and without the shards' signal filter (2 tests) |
@@ -1400,9 +1400,7 @@ Deleting the first file again (mutant T1 below) reproduces the CI failure every 
 elsewhere", R2 item 2): `fence.test.ts` "registration before writes (D61)": spec F6(b) (shards in
 mode `logged`; flushed and logged after the plan, then the shards lose their storage: the exact
 answer, `Plan-Attempts` 2) and the F6 liveness trace (never flushed, storage lost: 200 without the
-rows in two attempts, then one), both against the real coordinator. Since D111 the whole suite runs its
-shards in mode `logged` by the Worker's variable, as production does (`test/wrangler.jsonc`), with each
-tenant's streams registered through viz-ingest's `TenantStreams` before it writes (`test/world.ts`).
+rows in two attempts, then one), both against the real coordinator.
 
 **Mutants (on a scratch tree, `node tools/mutants.mjs 74 75 76 77 78 79 80`)**: 7 of 7 killed,
 after two findings ("Mutation check", rows 74 to 80). With the review of D54 ported, 74 to 76
@@ -1778,7 +1776,7 @@ both tenants. Plus 10 label-endpoint calls per tenant.
 
 | Property | Test | Result |
 |---|---|---|
-| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed; tenant a's streams registered before it wrote, as control does it (D111), so its ledger names them at sequence 0; tenant b's written in the registration mode production ran before, so its ledger knows no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
+| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed, the ledgers knowing no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
 | The same from the Cache API only | `invariance.test.ts` | identical; every file a cache hit, 0 R2 GETs |
 | The same table with the lake in 15 flush units per shard (one per metric name, then slices of time; up to 60 files), read in rounds on a pool of 8 leaves, with pruning in force; and the first 15 queries with every file read in 700-byte ranges | `leaves.test.ts` | identical |
 | **Tenant isolation.** Two tenants sharing both shard objects (asserted), the bucket, the leaves and the cache. 14 calls covering every endpoint, each tenant, at the three moments: the other tenant's metric name, label name, label value and owner never appear, and the tenant's own do | `isolation.test.ts` | no leak. The series with identical labels returns `120` to one tenant and `1120` to the other at every moment |
@@ -1892,14 +1890,6 @@ previous run's last mutant); fixed, and the whole set rerun.
 | 18 | R2-M2: search results not charged as they are made | `r2_m2_tag_names_search_answers…` |
 | 19 | R2-M2: a search answer charged after it is written | `r2_m2_tag_names_search_answers…` |
 | 20 | R2-M2: the lines a log query keeps not charged | `r2_m2_tag_names_search_answers…` |
-
-**Registration before writes, seen through a query (D61, D111; 2026-12-24, mutants 118 and 119 of
-`tools/mutants.mjs`, scratch tree, the unmutated suite passing first):** **2 of 2 killed**, on a GitHub runner.
-
-| # | Mutant (in `shard/src/shard.ts`) | Killed by |
-|---|---|---|
-| 118 | spec F6(b): the shards take a new stream's first write before it is registered, whatever `SHARD_REGISTRATION` says | `test/fence.test.ts`: "spec F6(b): flushed and logged after the plan, then the shards lose their storage…" and "spec F6 liveness: registered and logged, never flushed…" |
-| 119 | spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one | the same two |
 
 *TypeScript*, mutants 111 to 117 of `tools/mutants.mjs` (`node tools/mutants.mjs 111 … 117`, scratch
 tree, 2026-11-26): **7 of 7 killed**, the unmutated suite passing first, the shared tree's files

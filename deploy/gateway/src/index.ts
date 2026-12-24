@@ -50,7 +50,7 @@
  *     other path) a 308 to the same path and query on the canonical host: one issuer only.
  * Any other host (a test, a stage) is served as the canonical host: production routes only its two
  * custom domains to this Worker (no workers.dev, no preview URLs), and the issuer is PUBLIC_URL
- * whatever the Host. Aliases configured but unreadable: an alias host gets 500, never a guess.
+ * whatever the Host. Aliases configured but unreadable: an alias host gets 503, never a guess.
  *
  * Transparency: the request object is passed on as it arrived (method, URL, headers, body
  * stream), and the backend's response is returned with its status, status text, headers and
@@ -190,8 +190,8 @@ export const HEALTH_PATHS: Record<Backend, string> = {
 export const ENTRYPOINTS = {
   ingest: [
     'POST /api/v1/write (Prometheus Remote Write 1.0)',
+    'POST /api/v1/push (the same, at the path that senders to Mimir and Cortex use)',
     'POST /v1/metrics (OTLP/HTTP metrics)',
-    'POST /api/v1/push',
     'POST /v1/traces, POST /v1/logs (OTLP/HTTP traces and logs; when the deployment enables them)',
     'POST /loki/api/v1/push (Loki push; when the deployment enables logs)',
   ],
@@ -512,7 +512,8 @@ export async function handle(req: Request, env: Env, now = Date.now()): Promise<
     // Misconfigured: the canonical host (and any host that is not an alias) is still served; a host that may be an alias is not guessed at.
     if (origin === null || url.host !== new URL(origin).host) {
       console.error('gateway: VIZ_HOST_ALIASES or PUBLIC_URL is not usable')
-      return json(500, { status: 'error', errorType: 'internal', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway')
+      // 503 and not 500: this answers data paths too, and OpenTelemetry senders drop what is answered 500 (D116).
+      return json(503, { status: 'error', errorType: 'unavailable', error: 'the gateway\'s host configuration is not usable; nothing was done' }, 'gateway', { 'Retry-After': '30' })
     }
   } else {
     const alias = aliases.find((a) => a.host === url.hostname)

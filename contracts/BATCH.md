@@ -131,16 +131,29 @@ labels come only from resource attributes (`service.namespace`/`service.name` an
 ## Responses when a request spans shards
 
 A request succeeds only if every batch is appended. If any append is refused or fails, the
-whole request gets a retryable status (429 with `Retry-After` for backpressure, 503
-otherwise) and the sender retries all of it. `partial_success` is used only for rows
-rejected by validation, which a retry would not fix.
+whole request gets a retryable status with `Retry-After` and the sender retries all of it.
+`partial_success` is used only for rows rejected by validation, which a retry would not fix.
 
-**What a refusal stored** (added 2026-11-28, D77). A **429 stores nothing** of the request:
-no batch of it was newly appended to any shard (a batch some earlier request had already
-stored may be there, under its fingerprint). A **503** may have stored part of it; the
-sender's full retry stores each batch once (fingerprints) and readers de-duplicate the rest
-(above), so a sender that retries loses nothing and duplicates nothing it can see. A sender
-that gives up after a 503 may leave part of its request stored; after a 429 it leaves none.
+**Which status** (every ingest path; changed 2026-12-24 by D116: a full buffer was 429 and an
+unexpected error 500):
+
+| Status | When |
+|---|---|
+| 503 | viz cannot take the request now, whatever the reason on its side: the tenant's or the shard's buffer is full, a shard has too much in flight (D37), a stream is being registered (D61), a shard or the key-value store cannot be reached, a stored record or pool map cannot be used, or something failed that nobody foresaw |
+| 429 | the tenant's own ingest rate for spans or logs is used up (D85), and nothing else |
+
+An ingest path never answers 500. The status decides whether the data survives: every sender
+retries 503 without being told to, Prometheus drops what is answered 429 unless its
+`queue_config` says otherwise, and OpenTelemetry SDKs and the Collector drop what is answered 500
+(`edge/README.md`, "What senders do with each status", measured with the released programs).
+
+**What a refusal stored** (added 2026-11-28, D77). A refusal that says **`nothing was stored`**
+stored nothing of the request: no batch of it was newly appended to any shard (a batch some
+earlier request had already stored may be there, under its fingerprint). Every 429 says so, and so
+does the 503 for a full buffer. Any other **503** may have stored part of it; the sender's full
+retry stores each batch once (fingerprints) and readers de-duplicate the rest (above), so a sender
+that retries loses nothing and duplicates nothing it can see. A sender that gives up after such a
+503 may leave part of its request stored.
 
 How `edge` keeps that promise: a request of more than one batch first asks every shard it
 routes to for room (`Shard.reserve`, one call per shard, all at once) and appends only once
@@ -157,7 +170,7 @@ other grants are released. **No grant outlives its request** (review M-2): an ap
 grant that is refused (anything but `ok`, a duplicate being an `ok`) or fails drops what is
 left of the grant at the shard, and `edge` releases the grant of every slot that stopped before
 its last batch. Anything refused after an append of the request stored a batch is answered 503,
-never 429. A request of one batch is appended directly: one append is all or nothing. The grant
+never with `nothing was stored`. A request of one batch is appended directly: one append is all or nothing. The grant
 is memory only: a shard that restarts between the two calls forgets it, and the append is then
 admitted as one without a token (and, if refused there, answered 503).
 
@@ -191,6 +204,14 @@ been built. They are `edge`'s; nothing downstream checks them.
   one of those is named for the values limit. An item under the limit is checked exactly as
   before. Likewise a span whose attribute list passes 256 KiB while it is encoded is refused
   as over 256 KiB without the keys after that point being checked.
+- **Nesting.** An attribute value or a log body nested more than **16** deep counts as over the
+  values limit, however few values it holds: its item is refused on its own, and what lies deeper is
+  skipped by its length, not read. (Changed 2026-12-24, D116: it refused the whole request with 400,
+  in all three signals, where every other limit costs the item that breaks it.)
+- **Bytes that are not UTF-8** in the strings of an OTLP request become U+FFFD, as the OTLP
+  specification recommends ("UTF-8 String Handling"), in every signal. (For metrics since 2026-12-24,
+  D116: until then one such byte refused the whole request with 400.) A Remote Write series with
+  such a label is refused on its own, as before.
 - **Decoded size per request.** At most `maxDecodedBytes` (16 MiB unless the deployment sets
   less or more) of decoded data: the series table for metrics, the entries (or streams) and
   rows for spans and logs. Over it the request is refused whole: 413, nothing appended. This
@@ -354,9 +375,26 @@ Labels are sorted by name in UTF-8 byte order, names unique, values non-empty; n
 | 7 | `severity_number` | u8[n] | 1 to 24; 0 when absent |
 | 8 | `line` | variable | UTF-8, at most 262,144 bytes (256 KiB); may be empty |
 | 9 | `severity_text` | variable | UTF-8, at most 1,024 bytes; empty when absent |
-| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 8,192 bytes and without NUL, names and values together at most 65,536 bytes |
+| 10 | `metadata` | variable | per row: `n u16` (at most 128), then `name_len u16, name, value_len u16, value` per entry, sorted by name in UTF-8 byte order, names unique and following the label-name rule, values non-empty, at most 65,535 bytes and without NUL, names and values together at most 65,536 bytes ("Longer metadata values" below) |
 
 With these limits a row and its stream entry always fit one batch.
+
+**Longer metadata values** (added 2026-12-24, D116). A metadata value's limit was a stream label's,
+8,192 bytes, and `edge` refused the whole record for one attribute over it: a stack trace, a query
+or a request body, and with it the line that said what had happened. The limit is now what the
+`u16` length can say, 65,535 bytes, so one value may take nearly all of the 65,536 a row's metadata
+has together. A stream label's stays at 8,192: it is repeated in every batch, in every index
+fragment that names the stream and in every query answer.
+
+The layout does not change, so nothing in the header says that a batch holds such a value, and a
+decoder of a release from before refuses the **whole batch** for it. In `flush` the segment would be
+tried again, then go to the dead letters, and hold back its stream; in `viz-query` every query that
+reads the shard's tail would fail. So the readers come first (`COMPATIBILITY.md` §3.3): this release
+reads such values and does not write them. `edge` stores a value of more than 8,192 bytes only when
+`INGEST_LOG_VALUE_BYTES` on viz-ingest says so (a whole number, 8,192 to 65,535; unset, 8,192), and
+the release tool refuses a release that sets it, or a rollback once one has, unless viz-query and
+viz-ingest read them (`log-metadata-values` in `deploy/workers.json`, D69). Files need no such step:
+no release's reader of `logs` files checks how long a value is.
 
 **Row key and duplicates** (`contracts/LOGS.md` §4): `(stream_id, ts, line, metadata)`.
 Rows equal on all four are one row; the later row wins for the other columns.
@@ -460,8 +498,16 @@ As for metrics, by sender: the routing key is `job=<job>\u0000instance=<instance
   are, any other value as its plain JSON text. For the string values every sender uses, this
   is the key the OTLP metrics path builds, so one sender's metrics, spans and logs take the
   same slot number in their pools.
-- **Loki push**: per stream, from its `job` and `instance` labels (missing = empty), as for
-  Remote Write.
+- **Loki push**: per stream, from its `job` and `instance` labels (one of them missing = empty), as
+  for Remote Write. A stream with **neither** label is routed by itself: its key is
+  `stream=<stream_id in decimal>` (since 2026-12-24, D116; before, every such stream of a tenant had
+  the same key, so all of them went to one of its shards and the others' room was never used).
+
+Nothing downstream may rely on where a stream is. Its slot changes when the pool map does, and the
+slots of pushed streams with neither label changed with the release that began to route them by
+themselves. Neither needs a step of its own: readers ask every shard the tenant may write to, rows are
+ordered by their columns and not by arrival, and a retry stored on both sides of such a change is one
+row by its row key.
 
 `edge` groups rows by slot and splits each slot's rows into batches of at most
 `MAX_BATCH_BYTES`, in arrival order.

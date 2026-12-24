@@ -160,6 +160,15 @@ MUTANTS = [
      "if t == [0; 16] || s == [0; 8] {", "if s == [0; 8] {", OTEL),
     ("otel: decode accepts unsorted attributes", "src/otel.rs",
      "if prev.key.as_bytes() >= key.as_bytes() {", "if prev.key.as_bytes() == key.as_bytes() {", OTEL),
+    # longer metadata values (D116)
+    ("otel: a metadata value refused past a label value's 8,192 bytes", "src/otel.rs",
+     "check_pairs(&md, MAX_METADATA, MAX_METADATA_VALUE_BYTES, &what)?;", "check_pairs(&md, MAX_METADATA, MAX_LABEL_VALUE_BYTES, &what)?;", OTEL),
+    ("otel: a label value accepted up to a metadata value's 65,535 bytes", "src/otel.rs",
+     "check_pairs(&labels, MAX_STREAM_LABELS, MAX_LABEL_VALUE_BYTES, &what)?;", "check_pairs(&labels, MAX_STREAM_LABELS, MAX_METADATA_VALUE_BYTES, &what)?;", OTEL),
+    ("otel: metadata values handed to the writer a whole row group at a time", "src/otelpq.rs",
+     "if end > at && bytes + row > max {", "if false {", OTEL),
+    ("otel: a piece of metadata values may end inside a row", "src/otelpq.rs",
+     "find(|&i| rep[i] == 0)", "find(|_| true)", OTEL),
     # compaction of spans and logs, and the token filter (2026-11-19)
     ("sigmerge: a span merged across hours (the merge takes two hours' rows)", "src/sigmerge.rs",
      "        if *hour.get_or_insert(h) != h {\n            return merr(\"spans inputs hold rows of more than one hour\");", "        if false {\n            return merr(\"spans inputs hold rows of more than one hour\");", SIGMERGE),

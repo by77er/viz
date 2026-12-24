@@ -106,6 +106,14 @@ const MUTANTS = [
   ['configure: a component or VIZ_STAGE_VARS may set OAUTH_PUBLIC', 'configure.mjs', '  if (gate && (Object.hasOwn(cfg.vars ?? {}, gate.publicVar)', '  if (false && (Object.hasOwn(cfg.vars ?? {}, gate.publicVar)'],
   ['m-8: placement is not refused on viz-control and viz-mcp', 'configure.mjs', '  if (worker.no_placement !== undefined && cfg.placement !== undefined) throw', '  if (false) throw'],
   ["m-8: workers.json no longer marks viz-mcp no_placement", 'workers.json', '      "no_placement": "viz-mcp\'s OAuth bearers', '      "placement_note": "viz-mcp\'s OAuth bearers'],
+  // The log-metadata-values floor (D116)
+  ['log-metadata-values (D116): viz-query is not held to it', 'workers.json', '        "viz-query": {\n          "evidence": ["query/src/shards.ts#LOG_METADATA_VALUE_BYTES"],\n          "why": "D116: the first viz-query whose engine decodes such a value. An older one fails every log query that reads the tail of a shard holding one, until the shard has been flushed"\n        },\n', ''],
+  ['log-metadata-values (D116): viz-ingest is not held to it', 'workers.json', ',\n        "viz-ingest": {\n          "evidence": ["flush/src/formats.ts#LOG_METADATA_VALUE_BYTES"],\n          "why": "D116: the first flush whose engine decodes such a value. An older one cannot encode the segment that holds one, and everything of that tenant\'s shard after it waits behind it: stuck, not lost"\n        }\n', '\n'],
+  ['log-metadata-values (D116): the rule watches another variable', 'workers.json', '      "var": "INGEST_LOG_VALUE_BYTES",', '      "var": "INGEST_LOG_VALUES",'],
+  ['log-metadata-values (D116): query says it reads less than edge can be set to write', '../query/src/shards.ts', 'LOG_METADATA_VALUE_BYTES = 65_535', 'LOG_METADATA_VALUE_BYTES = 32_768'],
+  ['log-metadata-values (D116): flush says it reads less than edge can be set to write', '../flush/src/formats.ts', 'LOG_METADATA_VALUE_BYTES = 65_535', 'LOG_METADATA_VALUE_BYTES = 32_768'],
+  ['log-metadata-values (D116): edge can be set to write more than anyone reads', '../edge/src/limits.ts', 'max: 65_535 }', 'max: 131_072 }'],
+  ['log-metadata-values (D116): the release with the readers writes such values too', '../stack/wrangler.jsonc', '    "INGEST_SIGNALS": "traces,logs"', '    "INGEST_SIGNALS": "traces,logs",\n    "INGEST_LOG_VALUE_BYTES": "65535"'],
   // The oauth-public floor (D69 point 6)
   ['oauth-public: a release over a viz-control serving below the floor is refused (serving_below_floor ignored)', 'lib/floors.mjs', " && !(w.now && rule.servingBelow === 'forward-only')", ''],
   ['oauth-public: such a release is not marked forward-only', 'lib/floors.mjs', '    forwardOnly.push(...floorForwardOnly(rule, s))\n', ''],
@@ -113,11 +121,6 @@ const MUTANTS = [
   ['oauth-public: workers.json no longer says forward-only (the 2026-11-19 production is refused)', 'workers.json', '      "serving_below_floor": "forward-only",\n', ''],
   ['oauth-public: the evidence of D70 round 3 (LISTED) dropped from the floor', 'workers.json', '            "control/src/deadlist.ts#recordDead",\n            "control/src/ratelimit.ts#LISTED"\n', '            "control/src/deadlist.ts#recordDead"\n'],
   ['deploy.sh: a release forward-only for a floor is rolled back automatically', 'deploy.sh', 'f.kind==="format"||f.kind==="floor"', 'f.kind==="format"'],
-  // The registration-before-writes floor and its switch (D111)
-  ['registration (D111): the floor lets every viz-ingest pass', 'workers.json', '          "schema": "shard.Shard",\n          "at_least": 3,', '          "schema": "shard.Shard",\n          "at_least": 1,'],
-  ['registration (D111): the rule watches another variable', 'workers.json', '      "var": "SHARD_REGISTRATION",', '      "var": "SHARD_REGISTRATIONS",'],
-  ['registration (D111): production runs its shards lazy', '../stack/wrangler.jsonc', '    "SHARD_REGISTRATION": "logged"', '    "SHARD_REGISTRATION": "lazy"'],
-  ["registration (D111): viz-control's binding does not say who calls", '../control/wrangler.jsonc', ', "props": { "caller": "viz-control" }', ''],
   ['release: a manifest configured --ids-optional is deployed', 'release.mjs', '(manifest.idsOptional === true ? [', '(false ? ['],
   // Rate Limiting namespace ids (resources.mjs)
   ['ids: an id a script that is not viz\'s binds is not excluded', 'resources.mjs', 'for (const s of scripts) if (!ourScripts.has(s)) takenBy.set(id, s)', 'for (const s of scripts) if (!ourScripts.has(s) && s.startsWith(\'viz-\')) takenBy.set(id, s)'],
