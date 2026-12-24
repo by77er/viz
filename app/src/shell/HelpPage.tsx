@@ -38,7 +38,8 @@ function ThisDemo({ recorded }: { recorded: Recording }) {
 
 export function HelpPage() {
   const { setPaletteOpen } = useCommandsControl()
-  // What a recording does not have (a key, a refresh, anything to act on) is not described on one.
+  // What a recording does not have (a key, a refresh, anything to act on) is not described on one. A paragraph with such a sentence
+  // is one string: in a text node of its own, a sentence moves the letters beside it by a fraction of a pixel everywhere else.
   const recorded = recording()
   useEffect(() => {
     document.title = 'Help · viz'
@@ -84,8 +85,8 @@ export function HelpPage() {
             Explore
           </h2>
           <p className="vz-text">
-            Explore runs a PromQL range query against this tenant's metrics. The query, the time range, the step, the unit and the form of the result are in the
-            address, so the address bar is always a link you can share.{recorded ? '' : ' The API key never is.'}
+            {"Explore runs a PromQL range query against this tenant's metrics. The query, the time range, the step, the unit and the form of the result are in the " +
+              `address, so the address bar is always a link you can share.${recorded ? '' : ' The API key never is.'}`}
           </p>
           <p className="vz-text">
             A result has four forms: the chart, a table of the latest value of each series, the chart's facts as sentences, and the API's answer as JSON. The eight
@@ -103,10 +104,10 @@ export function HelpPage() {
               Dashboards
             </h2>
             <p className="vz-text">
-              Dashboards lists this tenant's dashboards and shows one at a time, read-only: its panels over a time range, with its variables as controls. The range
-              and the variables' values are in the address. Each panel has a text form and a link that opens its query in Explore. A panel of a kind this app does
-              not draw yet (a heatmap, a text note) is shown as its text form, and says so.{' '}
-              {recorded ? 'Dashboards cannot be edited here.' : 'Dashboards cannot be edited here yet, and the key needs the dashboards:read scope.'}
+              {"Dashboards lists this tenant's dashboards and shows one at a time, read-only: its panels over a time range, with its variables as controls. The range " +
+                "and the variables' values are in the address. Each panel has a text form and a link that opens its query in Explore. A panel of a kind this app does " +
+                'not draw yet (a heatmap, a text note) is shown as its text form, and says so. ' +
+                (recorded ? 'Dashboards cannot be edited here.' : 'Dashboards cannot be edited here yet, and the key needs the dashboards:read scope.')}
             </p>
           </section>
         )}
@@ -116,12 +117,14 @@ export function HelpPage() {
               Monitors
             </h2>
             <p className="vz-text">
-              Monitors lists this tenant's monitors, the ones that need attention first, each with its state as a mark and words. One monitor shows its message,
-              runbook and threshold as written, its query drawn with the threshold over a range around now, its alerts, and its history of state changes,
-              notifications and what people did.{' '}
-              {recorded
-                ? 'Here they can only be read: nothing can be acknowledged, silenced, created or edited.'
-                : 'On call you can acknowledge its firing alerts (repeat notifications stop until they resolve; nothing is hidden) and silence them for 15 min, 1 h or 4 h; a silence can be undone for 60 s. Both need a key with the monitors:ack scope, and reading needs monitors:read. Monitors cannot be created or edited here yet.'}
+              {"Monitors lists this tenant's monitors, the ones that need attention first, each with its state as a mark and words. One monitor shows its message, " +
+                'runbook and threshold as written, its query drawn with the threshold over a range around now, its alerts, and its history of state changes, ' +
+                'notifications and what people did. ' +
+                (recorded
+                  ? 'Here they can only be read: nothing can be acknowledged, silenced, created or edited.'
+                  : 'On call you can acknowledge its firing alerts (repeat notifications stop until they resolve; nothing is hidden) and silence them for 15 min, 1 h ' +
+                    'or 4 h; a silence can be undone for 60 s. Both need a key with the monitors:ack scope, and reading needs monitors:read. Monitors cannot be ' +
+                    'created or edited here yet.')}
             </p>
           </section>
         )}
@@ -160,8 +163,8 @@ export function HelpPage() {
             </table>
           </div>
           <p className="vz-text">
-            The command palette lists the commands of the page it is opened on. Opened here it has the sections{recorded ? ' and the theme' : ', the theme and Sign out'};
-            on Explore it also has running the query, the forms of the result, the time ranges and Copy link
+            {`The command palette lists the commands of the page it is opened on. Opened here it has the sections${recorded ? ' and the theme' : ', the theme and Sign out'}; ` +
+              'on Explore it also has running the query, the forms of the result, the time ranges and Copy link'}
             {isReleased('dashboards') && (recorded ? ', on a dashboard its text form' : ', on a dashboard its refresh and its text form')}
             {isReleased('monitors') && !recorded && ', on a monitor acknowledge, silence for 1 h and read again'}. It is a shortcut for a keyboard: every command is also a control
             on its page.
