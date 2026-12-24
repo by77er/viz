@@ -29,6 +29,14 @@ place of `--stage` (which reads the URL from Cloudflare). `--sink <dir>` names t
 are skipped, and the summary says so. The run writes `results.json` (one row per test, with its id)
 and `junit.xml`.
 
+Some tests need more than a deployment and are skipped, with the reason, unless a variable says that
+they are meant:
+
+| Variable | What it allows |
+|---|---|
+| `VIZ_E2E_TENANT_LIMITS=1` | Tests that lower the whole tenant's limits for some minutes: run them alone, in a tenant nobody else uses |
+| `VIZ_E2E_SENDERS=<dir>` | Tests with real senders. The directory holds the programs `prometheus`, `otelcol`, `alloy` and `promtail`; a missing one skips its tests |
+
 `npm test` here tests the harness itself, without a deployment.
 
 ## Writing a suite
@@ -49,7 +57,8 @@ and `junit.xml`.
 - **A known defect is a `todo`:** write the test for the right behaviour and mark it
   `{ todo: 'ING-F3: what is wrong' }` with the finding's id. It is reported and does not fail the
   run. When the defect is fixed the run fails until the marker is removed.
-- **Skips say why:** `{ skip: 'needs --sink' }`. A missing result is never a pass.
+- **Skips say why:** `{ skip: 'needs --sink' }`. A missing result is never a pass. Put it on each test, never on a
+  `describe`: node reports a skipped `describe` as one line, and its tests are missing from the results.
 - Never print a key, a token or the account's workers.dev subdomain. The harness takes key-shaped
   text out of what it prints; do not build messages around it.
 
