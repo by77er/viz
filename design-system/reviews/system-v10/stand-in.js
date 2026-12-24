@@ -24,7 +24,7 @@
     durations: () => ({ ...F.traceDurations(), markers: [m.deploy] }),
     logs: () => ({ ...F.logs(), spans: [firing], markers: [m.deploy] }),
   }
-  const sparks = { requests: walk(41, 1290, 0.08, 1284), errors: errorsAll(), orders: F.latency().series[0].values, budget: Array.from({ length: 61 }, (_, i) => +(i < 38 ? 84.2 - i * 0.02 : 83.4 - (i - 38) * 1).toFixed(1)) }
+  const sparks = { requests: walk(41, 1290, 0.08, 1284), errors: errorsAll(), orders: F.latency().series[0].values, 'errors-calm': walk(61, 0.08, 0.5, 0.08, 2), 'orders-calm': walk(7, 330, 0.12, 318), 'budget-calm': Array.from({ length: 61 }, (_, i) => +(84.6 - i * 0.007).toFixed(2)), budget: Array.from({ length: 61 }, (_, i) => +(i < 38 ? 84.2 - i * 0.02 : 83.4 - (i - 38) * 1).toFixed(1)) }
   const el = (name, attrs, parent) => { const e = document.createElementNS(SVG, name); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); parent?.append(e); return e }
 
   function spark(svg) { const v = sparks[svg.dataset.spark], w = 136, h = 32, hi = Math.max(...v), lo = Math.min(...v), x = (i) => 1 + (i / (v.length - 1)) * (w - 6), y = (p) => 3 + (1 - (p - lo) / (hi - lo || 1)) * (h - 6)
@@ -49,7 +49,9 @@
 
   function draw() {
     document.querySelectorAll('.vz-spark[data-spark]').forEach(spark)
-    for (const c of document.querySelectorAll('.vz-chart[data-chart]:not([data-ready])')) { c.dataset.ready = ''; const spec = charts[c.dataset.chart]()
+    for (const c of document.querySelectorAll('.vz-chart[data-chart]:not([data-ready])')) {
+      if (!c.getClientRects().length) { if (!c.waits) { c.waits = true; addEventListener('resize', () => requestAnimationFrame(draw)) } continue } // not on this width of the page: drawn when it is shown
+      c.dataset.ready = ''; const spec = charts[c.dataset.chart]()
       if (c.dataset.shade === 'none') spec.spans = []
       if (c.dataset.scale) { const fit = () => { c.style.zoom = String(+c.dataset.scale * Math.min(innerWidth / 1920, innerHeight / 1080)) }; fit(); addEventListener('resize', fit) }
       const states = c.querySelector('.vz-states'); c.vz = window.vzChart(c, spec); const over = () => { if (c.dataset.watch != null) watch(c, spec) }
