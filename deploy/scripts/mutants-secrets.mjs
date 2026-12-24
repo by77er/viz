@@ -46,14 +46,14 @@ const MUTANTS = [
   ["m-11: the keyed version's VIZ_DEPLOY_RUN is not checked after the put (another run's upload is keyed and promoted)", 'lib/secrets.mjs', '    if (plainVar(made, RUN_VAR) !== run) {', '    if (false) {'],
   ["m-11: the newest version's VIZ_DEPLOY_RUN is not checked before the put", 'lib/secrets.mjs', '    if (plainVar(base, RUN_VAR) !== run) {', '    if (false) {'],
   ['m-11: uploads do not carry VIZ_DEPLOY_RUN', 'release.mjs', "'--tag', tag, '--message', message, ...runVar], { label: step.name })", "'--tag', tag, '--message', message], { label: step.name })"],
-  ["m-11: phase 2's wrangler deploy does not carry VIZ_DEPLOY_RUN", 'release.mjs', '...doMode(manifest), ...runVar], { label: step.name })', '...doMode(manifest)], { label: step.name })'],
+  ["m-11: phase 2's wrangler deploy does not carry VIZ_DEPLOY_RUN", 'release.mjs', '...doMode(manifest), ...runVar])\n', '...doMode(manifest)])\n'],
   // measured on Cloudflare, 2026-11-19, spike S9
   ['S9: a version just created is read once, not again until it shows', 'lib/secrets.mjs', '    if (ready(result) || left <= 0) return result', '    return result'],
   ['S9: a rollback across the key\'s creation is not refused', 'lib/secrets.mjs', '      if (carrier && !accept.has(spec.name)) {', '      if (false) {'],
   ['S9: --accept-secret-loss is ignored (the refused rollback cannot be done on purpose)', 'lib/secrets.mjs', '      if (carrier && !accept.has(spec.name)) {', '      if (carrier) {'],
   ['S9: a rollback across a rotation is not refused (Cloudflare answers 10220 after the callers were moved)', 'lib/secrets.mjs', '    if (put) {', '    if (false) {'],
   ['S9: the secret check of a rollback is never run', 'release.mjs', '    problems.push(...secretRollbackProblems({', '    problems.push(...(() => [])({'],
-  ['S9: a failed promotion restores viz-control across its own rotation', 'release.mjs', '      const back = promoted.filter((n) => !keyed.has(n))', '      const back = promoted'],
+  ['S9: a failed promotion restores viz-control across its own rotation', 'release.mjs', 'const back = promoted.filter((n) => !keyed.has(n) && !previous.absent.includes(n))', 'const back = promoted.filter((n) => !previous.absent.includes(n))'],
   ['a serving version that cannot be read is taken as not carrying the key', 'lib/secrets.mjs', '      if (!info) throw new Error(`${spec.worker}: serving version', '      if (!info) continue\n      if (!info) throw new Error(`${spec.worker}: serving version'],
   // Review of D69 (design/reviews/d69-deploy-safety.md)
   ['m-5: a refusal on the wrangler deploy path (phase 2) says nothing is promoted', 'release.mjs', "deployed: step.via === 'deploy', gate, log })", 'deployed: false, gate, log })'],
@@ -107,7 +107,7 @@ const run = () => {
 const base = run()
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(2)
+  process.exit(1)
 }
 const only = process.argv[2]
 // `re:<pattern>` chooses the mutants whose name matches a regular expression.

@@ -282,29 +282,13 @@ async function contextWithKey(browser, key, options = {}) {
   return ctx
 }
 
-/** The centre of a control once it has stood still for 200 ms: a person aims at it where it stays, not where it first appears. */
-const atRest = (page, selector) => page.evaluate(async (s) => {
-  const place = () => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }
-  let at = place(), since = performance.now()
-  for (const end = since + 3000; performance.now() < end && performance.now() - since < 200;) {
-    await new Promise((r) => requestAnimationFrame(r))
-    const now = place()
-    if (now.x !== at.x || now.y !== at.y) { at = now; since = performance.now() }
-  }
-  return at
-}, selector)
-
 /**
  * What a finger can reach, for every control in the viewport: found by asking the page which
  * element is at each point (as design-system/tools/shots.mjs measures it), so an area clipped
  * by a scrolling strip or covered by a neighbour is measured as it behaves. Returns the
  * controls under 44 px, those covered at their centre, and whether the pointer is coarse.
- *
- * `least`: 44 px less one step of the walk below, which is all it can tell apart. Firefox snaps the far edge of a small
- * button's area (a pseudo-element centred by a transform) to a whole pixel, so an area that lies between two pixels takes
- * taps over 43.5 to 44 px of it (measured with a search to a thousandth, at 24 offsets): half a pixel more is let pass there.
  */
-const hitAreas = (page) => page.evaluate((least) => {
+const hitAreas = (page) => page.evaluate(() => {
   const sel = 'a[href], button, input, select, textarea, summary, [role^="menuitem"], label.vz-check, [tabindex="0"]'
   const owner = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest(sel) }
   const name = (el) => (el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent || el.value || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 32)
@@ -330,11 +314,10 @@ const hitAreas = (page) => page.evaluate((least) => {
     while (right < cx + 60 && owner(right + q, cy) === el) right += q
     out.count++
     const w = right - left + q, h = bottom - top + q // true to one step of `q`: a control between two pixels measures a step less
-    const px = (v) => v.toFixed(v < least && v >= 43.5 ? 2 : 0) // never "44" of a side that is refused
-    if (h < least || w < least) out.small.push(`${name(el)} ${px(w)}x${px(h)}`)
+    if (h < 44 - q || w < 44 - q) out.small.push(`${name(el)} ${w.toFixed(0)}x${h.toFixed(0)}`)
   }
   return out
-}, ENGINE === 'firefox' ? 43.25 : 43.75)
+})
 
 /**
  * Makes the pointer coarse in Blink itself, with no touch emulation: the only way to read a
@@ -406,5 +389,5 @@ async function axe(page, label, check) {
 module.exports = {
   launch, readsClipboard, ENGINE, chromium, clock, dated: clock.dated, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
   makeChecker, startServers, setMockDelay, setMockFailure, overflow, axe, ping, waitFor,
-  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, atRest, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
+  REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
 }

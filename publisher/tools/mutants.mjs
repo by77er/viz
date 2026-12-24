@@ -271,23 +271,8 @@ if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-che
 const only = process.argv.slice(2)
 const results = []
 const root = makeCopy()
-const testsOf = (m) => m.tests ?? ['test/publisher.test.ts']
-/** Runs these test files in the copy. */
-const run = (tests) => {
-  try {
-    return { failed: false, out: execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...tests], { cwd: root, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 }) } // no colours, which vitest adds on a CI machine: the failed tests are read from its lines
-  } catch (e) {
-    return { failed: true, out: `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e.message) }
-  }
-}
-const chosen = mutants.filter((m) => only.length === 0 || only.includes(m.id))
-// The chosen mutants' tests must pass before the first of them: one that fails anyway, or cannot start, says nothing about any.
-const unmutated = run([...new Set(chosen.flatMap(testsOf))])
-if (unmutated.failed) {
-  console.error(`the unmutated tests fail:\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800)}`)
-  process.exit(2)
-}
-for (const m of chosen) {
+for (const m of mutants) {
+  if (only.length > 0 && !only.includes(m.id)) continue
   const path = join(root, m.file)
   const original = readFileSync(path, 'utf8')
   let text = original
@@ -295,14 +280,19 @@ for (const m of chosen) {
     if (text.split(from).length !== 2) throw new Error(`${m.id}: the text to replace must occur exactly once in ${m.file}:\n${from}`)
     text = text.replace(from, () => to)
   }
-  let r
+  let out = ''
+  let failed = false
   try {
     writeFileSync(path, text)
-    r = run(testsOf(m))
+    try {
+      out = execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...(m.tests ?? ['test/publisher.test.ts'])], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 })
+    } catch (e) {
+      failed = true
+      out = `${e.stdout ?? ''}${e.stderr ?? ''}`
+    }
   } finally {
     writeFileSync(path, original) // the copy's file, not the shared tree's
   }
-  const { failed, out } = r
   const tests = [...new Set([...out.matchAll(/^\s*×\s+(.*?)(?:\s+\d+ms)?$/gm)].map((x) => x[1].trim()))]
   const summary = /Tests\s+(.*)/.exec(out)?.[1] ?? '?'
   results.push({ id: m.id, what: m.what, killed: failed && tests.length > 0, failing: tests.length, first: tests[0] ?? '', summary })

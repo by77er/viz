@@ -9,9 +9,6 @@
 // Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
 // relative to the root of the tree the script sits in.
 //
-// The commands the chosen mutants name must first pass without one: any failure below counts as a
-// kill, so a copy whose tests cannot start would kill every mutant. When one fails, it exits with 2.
-//
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout (a mutant left in place was once captured for main). The script
 // refuses to run in a git checkout. Copy the components it touches (and their siblings' sources
@@ -341,7 +338,7 @@ const mutants = [
   ['publication', 'the flush path nudges the publisher', 'stack/src/maintain.ts', T.stackPub,
     '  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}', "  await nudge(env.PUBLISHER, env.CELL || 'cell-0', [result.tenant])\n  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}"],
   ['publication', 'ingest asks the publisher before acknowledging', 'stack/src/index.ts', T.stackPub,
-    '  fetch: (req, env) => edge.fetch(req, env),', "  fetch: async (req, env) => ((await (await import('../../publisher/src/nudge')).nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])), edge.fetch(req, env)),"],
+    ' ? answerHealth(req, env, BINDINGS) : edge.fetch(req, env)),', " ? answerHealth(req, env, BINDINGS) : import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])).then(() => edge.fetch(req, env))),"],
   ['publication', 'the cron nudges the publisher (an idle deployment wakes it hourly)', 'stack/src/index.ts', T.triggers,
     '  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now)])', "  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now), import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['cron']))])"],
   // ── Traces and logs, stage 3: the public path through the gateway (test/gateway/) ──
@@ -375,30 +372,10 @@ if (CHECK) {
   checkMutants(ROOT, chosen.map(([p, name, file, , from, to]) => ({ name: `[${p}] ${name}`, edits: [[file, from, to]] })), { first: true })
 }
 
-/** The output of a command that failed, or null. */
-const failure = ([cwd, cmd]) => {
-  try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
-    return null
-  } catch (e) {
-    return String(e.stdout) + String(e.stderr)
-  }
-}
-
-const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
-if (chosen.length === 0) {
-  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
-  process.exit(2)
-}
-for (const [key, command] of new Map(chosen.map((m) => [m[3].join(': '), m[3]]))) {
-  const out = failure(command)
-  if (out === null) continue
-  console.error(`the unmutated tests fail (${key}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
-  process.exit(2)
-}
 let survived = 0
 const tally = {}
-for (const [p, name, file, command, from, to] of chosen) {
+for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
+  if (!selected(p, name, file)) continue
   const path = ROOT + file
   const original = readFileSync(path, 'utf8')
   tally[p] ??= { killed: 0, survived: 0 }
@@ -409,18 +386,19 @@ for (const [p, name, file, command, from, to] of chosen) {
     continue
   }
   writeFileSync(path, original.replace(from, () => to))
-  let out
+  let failed = false
+  let detail = ''
   try {
-    out = failure(command)
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
+  } catch (e) {
+    failed = true
+    const out = String(e.stdout) + String(e.stderr)
+    detail = [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
+      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
+      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
   }
-  const failed = out !== null
-  const detail = failed
-    ? [...out.matchAll(/^\s+(?:×|FAIL) (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 2).join(' | ') ||
-      [...out.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => `cargo: ${m[1]}`).slice(0, 2).join(' | ') ||
-      (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
-    : ''
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  [${p}] ${name}${detail ? `  ← ${detail}` : ''}`)

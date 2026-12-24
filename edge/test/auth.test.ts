@@ -123,7 +123,7 @@ describe('plumbing', () => {
   it('healthz, 404, 405', async () => {
     const h = await call('/healthz')
     expect(h.status).toBe(200)
-    expect(await h.text()).toBe('ok\n')
+    expect(await h.json()).toMatchObject({ v: 1, ok: true, bindings: ['CONFIG', 'SHARD'], missing: [] })
     expect((await call('/healthz', { method: 'POST' })).status).toBe(405)
     expect((await call('/nope')).status).toBe(404)
     expect((await call('/api/v1/write')).status).toBe(405)

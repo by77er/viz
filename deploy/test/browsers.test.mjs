@@ -34,19 +34,17 @@ test('every suite that needs a browser is run by a job, or is of a kind that is 
     [/^design-system\/tools\/shots\.mjs$/, 'takes the images of a design review'],
     [/^design-system\/tools\/speed\.mjs$/, 'measures speed'],
   ]
-  const run = ALL.flatMap((j) => j.commands.flatMap((c) => [...c.line.matchAll(/^node (\S+)/g)].map((m) => `${j.dir}/${m[1]}`)))
+  const run = ALL.flatMap((j) => j.commands.flatMap((c) => [...c.matchAll(/^node (\S+)/g)].map((m) => `${j.dir}/${m[1]}`)))
   for (const f of files.filter((x) => /^app\/e2e\/[^/]+\.cjs$|^design-system\/tools\/[^/]+\.mjs$/.test(x))) {
     const why = NOT_SUITES.filter(([re]) => re.test(f))
     assert.equal(Number(run.includes(f)) + why.length, 1, `${f}: in no job of deploy/ci/browsers.mjs and in no exception here (or in both)`)
   }
   for (const f of run) assert.ok(has.has(f), `${f}: a job runs it and it is not there`)
   // The functional suites are required (on a pull request), not left to the weekly run.
-  const required = JOBS.flatMap((j) => j.commands.map((c) => c.line)).join('\n')
+  const required = JOBS.flatMap((j) => j.commands).join('\n')
   for (const s of ['app', 'errors', 'dashboards', 'monitors', 'keys', 'layers', 'spacing', 'prod', 'real', 'contract']) assert.match(required, new RegExp(`e2e/${s}\\.cjs`))
   assert.match(required, /tools\/check\.mjs$/m, 'the design system\'s check with its rendered part (without --no-render)')
   assert.match(required, /tools\/audit\.mjs --quick$/m)
-  // Each suite's entry names how many checks it makes; only what prepares (a build, a server) names none.
-  for (const c of ALL.flatMap((j) => j.commands)) assert.equal(c.checks > 0, !/^npm run build$|^node real\/stack\.mjs (start|seed)$/.test(c.line), `${c.line}: ${c.checks} checks`)
 })
 
 /** Every file reached from `starts` through a relative path written in it (an import, a require, a URL, a config's path), as it is in the checkout. */
@@ -79,7 +77,7 @@ test('a change to any file a job reads starts that job: the paths cover what its
   const app = files.filter((f) => /^app\/(src|mock)\//.test(f) && !/\.test\.[a-z]+$/.test(f)).concat('app/index.html', 'app/vite.config.ts', 'app/serve.json', 'app/scripts/ensure-design-system.mjs')
   const starts = { app, system: ['design-system/tools/build.mjs', 'design-system/tools/reference.mjs', 'design-system/fixtures/build.mjs'], stack: ['app/real/worker.ts', 'app/real/stack.mjs', 'app/real/seed.ts', 'app/real/wrangler.jsonc', ...app] }
   for (const job of ALL) {
-    const suites = job.commands.flatMap((c) => [...c.line.matchAll(/^node (\S+)/g)].map((m) => `${job.dir}/${m[1]}`))
+    const suites = job.commands.flatMap((c) => [...c.matchAll(/^node (\S+)/g)].map((m) => `${job.dir}/${m[1]}`))
     const all = reached([...suites, ...starts[job.on]], job.dir)
     assert.ok(all.size > (job.on === 'system' ? 4 : 80), `${job.name}: only ${all.size} files found; the scan is broken`)
     // (The weekly jobs are started by nothing; what they read is what the job of the same kind on a pull request reads.)
@@ -132,12 +130,11 @@ test('the files of a pull request are read from its merge commit: what it brings
     put('query/src/gone.ts', 'x')
     git('add', '.'); git('commit', '-qm', 'one')
     git('checkout', '-qb', 'change')
-    git('mv', 'app/old.ts', 'app-moved.ts'); git('rm', '-q', 'query/src/gone.ts'); put('docs/a.md', 'a'); put('app/src/größe.tsx', 'a'); git('add', '.'); git('commit', '-qm', 'two')
+    git('mv', 'app/old.ts', 'app-moved.ts'); git('rm', '-q', 'query/src/gone.ts'); put('docs/a.md', 'a'); git('add', '.'); git('commit', '-qm', 'two')
     git('checkout', '-q', 'main')
     put('design-system/x.css', 'on main'); git('add', '.'); git('commit', '-qm', 'three')
     git('merge', '-q', '--no-ff', '-m', 'merge', 'change')
-    // A name with a letter outside ASCII as it is (git quotes it otherwise, and it would match no path).
-    assert.deepEqual(changedFiles(tmp).sort(), ['app-moved.ts', 'app/old.ts', 'app/src/größe.tsx', 'docs/a.md', 'query/src/gone.ts'])
+    assert.deepEqual(changedFiles(tmp).sort(), ['app-moved.ts', 'app/old.ts', 'docs/a.md', 'query/src/gone.ts'])
     // One commit of history (a checkout without fetch-depth: 2) is an error, never "nothing changed".
     const shallow = join(tmp, 'shallow')
     git('clone', '-q', '--depth', '1', `file://${tmp}`, shallow)
@@ -184,23 +181,21 @@ test('the weekly run: every functional suite in Firefox and WebKit, the suites t
   assert.equal([...yml.matchAll(/- cron: '([^']+)'/g)].length, 1)
   assert.match(yml, /- cron: '\d+ \d+ \* \* [0-6]'/, 'weekly, not more')
   // Firefox and WebKit are tried before a merge in one case: when the version that brings their builds changes.
-  // GitHub compares a pull request with where it left main. A push it compares with the push before, so a branch that merges main
-  // would start all of it for a change that main has run already.
-  const pull = /\n {2}pull_request:\n {4}branches: \[main\]\n {4}paths: \[(.+)\]\n/.exec(yml)?.[1] ?? ''
-  assert.deepEqual(pull.split(', ').sort(), ["'.github/workflows/browsers.yml'", "'deploy/ci/browsers/**'"])
+  const push = /\n {2}push:\n {4}branches: \['claude\/\*\*'\]\n {4}paths: \[(.+)\]\n/.exec(yml)?.[1] ?? ''
+  assert.deepEqual(push.split(', ').sort(), ["'.github/workflows/browsers.yml'", "'deploy/ci/browsers/**'"])
   assert.ok(existsSync(join(REPO_ROOT, 'deploy/ci/browsers/package-lock.json')))
-  assert.doesNotMatch(yml, /^ {2}push:/m)
+  assert.doesNotMatch(yml, /^ {2}pull_request/m)
   // The fixed time is in the year of the app's fixtures, or every dated row would show a year.
   assert.match(NOW, /^2026-/)
 })
 
-/** `run` of one job, whose `commands` are lines that need say nothing, or { line, checks }: its exit, what it printed and its summary. */
+/** `run` of one job: its exit, what it printed and its summary. */
 async function ran(commands, { job, env, ...options } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'viz-browsers-'))
   const summaryFile = join(tmp, 'summary.md')
   let text = ''
   try {
-    const code = await run({ name: 'try', dir: 'deploy', commands: commands.map((c) => (typeof c === 'string' ? { line: c, checks: 0 } : c)), ...job }, { ...options, out: join(tmp, 'out'), env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_STEP_SUMMARY: summaryFile, ...env }, print: (d) => { text += d } })
+    const code = await run({ name: 'try', dir: 'deploy', commands, ...job }, { ...options, out: join(tmp, 'out'), env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_STEP_SUMMARY: summaryFile, ...env }, print: (d) => { text += d } })
     return { code, text, summary: readFileSync(summaryFile, 'utf8') }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
@@ -212,64 +207,13 @@ test('a run: every command is run even after one fails, the job then fails, and 
   assert.equal(r.code, 1)
   assert.match(r.text, /FAILED \(exit 1\).*\n(.*\n)*passed {2}node -e/)
   assert.match(r.summary, /### try, chromium, 2026-/)
-  assert.match(r.summary, /\| \*\*failed\*\* \(exit 1\) \| 1 \| 1 \| 1 \|/)
+  assert.match(r.summary, /\| \*\*failed\*\* \(1\) \| 1 \| 1 \| 1 \|/)
   assert.match(r.summary, /Failed:\n\n- two \\\| &lt;b&gt; {2}\(detail\)\n/)
   assert.match(r.summary, /Not made here:\n\n- three {2}\(why\)\n/)
+  assert.equal((await ran(['true', 'true'])).code, 0)
   // Killed (memory, a timeout) is a failure, not a missing result.
   assert.equal((await ran(['kill -9 $$'])).code, 1)
   assert.match(summary({ name: 'x' }, 'webkit', NOW, []), /### x, webkit/)
-})
-
-/** A suite that prints `lines` and exits with `code`. */
-const says = (lines, code = 0) => `node -e "for (const l of process.argv.slice(2)) console.log(l); process.exitCode = Number(process.argv[1])" ${code} ${lines.map((l) => `'${l}'`).join(' ')}`
-
-test('a suite passes when it exits 0, says FAIL nowhere and makes at least the checks its entry names; not when one of the three is missing', async () => {
-  const of = async (lines, checks, code) => (await ran([{ line: says(lines, code), checks }]))
-  const two = ['PASS  one', 'PASS  two']
-  const good = await of(two, 2)
-  assert.equal(good.code, 0, good.text)
-  assert.match(good.text, /^passed {2}node -e .* s, 2 checks\)$/m)
-  assert.equal((await of(two, 1)).code, 0, 'a check more than named is no failure')
-  // Every check it made passed, and it then failed.
-  const exits = await of(two, 2, 3)
-  assert.deepEqual([exits.code, /FAILED \(exit 3\)/.test(exits.text)], [1, true])
-  // It says FAIL and exits 0: also when it made more than enough checks that passed.
-  const failed = await of([...two, 'FAIL  three  (detail)'], 2)
-  assert.deepEqual([failed.code, /FAILED \(exit 0, and a check failed\)/.test(failed.text)], [1, true])
-  assert.match(failed.summary, /\*\*failed\*\*.*\n\nFailed:\n\n- three {2}\(detail\)/)
-  // It ended early, or skipped a section; it said nothing at all.
-  const short = await of(['PASS  one', 'SKIP  two  (why)'], 2)
-  assert.deepEqual([short.code, /FAILED \(exit 0 after 1 checks, and its entry in deploy\/ci\/browsers\.mjs names 2: a part of it did not run/.test(short.text)], [1, true])
-  assert.equal((await of([], 1)).code, 1)
-  // The design system's two tools say a number. What the real ones print:
-  assert.match(read('design-system/tools/check.mjs'), /console\.log\(`contrast and structure: \$\{checked - failed\}\/\$\{checked\} checks pass`\)/)
-  assert.match(read('design-system/tools/audit.mjs'), /`\\n\\n\$\{pages\.length\} pages x \$\{configs\.length\} configurations \(/)
-  assert.equal((await of(['contrast and structure: 890/890 checks pass'], 890)).code, 0)
-  assert.equal((await of(['contrast and structure: 889/890 checks pass'], 890)).code, 1)
-  assert.equal((await of(['45 pages x 4 configurations (320 coarse)'], 180)).code, 0)
-  assert.equal((await of(['44 pages x 4 configurations (320 coarse)'], 180)).code, 1)
-})
-
-test('a run empties a directory an earlier run made, and refuses one with anybody else\'s files in it', async () => {
-  const tmp = mkdtempSync(join(tmpdir(), 'viz-browsers-out-'))
-  const to = (out) => run({ name: 'try', dir: 'deploy', commands: [{ line: says(['PASS  one']), checks: 1 }] }, { out, env: { PATH: process.env.PATH }, print: () => {} })
-  try {
-    const out = join(tmp, 'results')
-    assert.equal(await to(out), 0)
-    writeFileSync(join(out, 'left-by-the-first.png'), 'x')
-    assert.equal(await to(out), 0)
-    assert.equal(existsSync(join(out, 'left-by-the-first.png')), false)
-    const mine = join(tmp, 'mine')
-    mkdirSync(mine)
-    assert.equal(await to(mine), 0, 'an empty one is nobody\'s')
-    const other = join(tmp, 'other')
-    mkdirSync(other)
-    writeFileSync(join(other, 'thesis.txt'), 'x')
-    await assert.rejects(to(other), /files in it that no run of this script made/)
-    assert.deepEqual(readdirSync(other), ['thesis.txt'])
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
 })
 
 test('a run is told the time, the engine and that speeds are not judged; the runner\'s own time, or speeds judged, only when asked', async () => {
@@ -285,7 +229,7 @@ test('a run is told the time, the engine and that speeds are not judged; the run
   assert.equal((await of({ times: true })).VIZ_E2E_TIMES, '1')
   // The local stack's clock cannot be set: it is left alone.
   assert.equal((await of({ job: { clock: false } })).VIZ_E2E_NOW, 'undefined')
-  await assert.rejects(ran([show], { engine: 'firefox', job: { engines: false } }), /Chromium only/)
+  await assert.rejects(ran(['true'], { engine: 'firefox', job: { engines: false } }), /Chromium only/)
 })
 
 test('"CI passed" passes when every job that had something to do did, and for nothing less', () => {

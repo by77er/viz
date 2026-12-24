@@ -48,8 +48,7 @@ const SECRET = 'VIZ_BOOTSTRAP'
 const WINDOW_MS = 10 * 60_000
 /**
  * How long a run waits for the location that answers it to take up the version with its secret. The
- * longest such lag seen is about 34 s (measured on Cloudflare: spikes/s25-ci-stage/README.md); the
- * bound is well above it.
+ * longest such lag measured is about 34 s (deploy/README.md, "Bootstrap"); the bound is well above it.
  */
 export const TAKE_UP_MS = 90_000
 const ASK_AGAIN_MS = 3_000
@@ -130,8 +129,7 @@ async function removeSecret(d, gateway, expiresAt, atOnce) {
     // Checked below either way.
     if (!removed) await d.deleteSecret(gateway, SECRET).catch(() => {})
     const left = (await d.listSecrets(gateway)).some((s) => s.name === SECRET)
-    // This run cannot tell its own secret from that of another run, which `delete it` would break.
-    if (left) return `the secret ${SECRET} is still set on ${gateway}. If another bootstrap of ${gateway} is running, it is that run's: leave it. If not, ${byHand(gateway, expiresAt)}`
+    if (left) return `the secret ${SECRET} is still set on ${gateway}: ${byHand(gateway, expiresAt)}`
     d.log(`bootstrap: secret ${SECRET} deleted from ${gateway}`)
     return null
   } catch (e) {
@@ -240,7 +238,6 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
   let provisioned = false
   let firstInFile = false
   let cutShort = false
-  let failure = null
   const problems = []
   try {
     d.log(`bootstrap: setting the one-time secret on ${gateway} (valid 10 minutes)`)
@@ -273,9 +270,8 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
       if (firstInFile) d.log(`bootstrap: the first key for ${tenant} (admin only) written to ${keyFile} (mode 0600); it is replaced by the owner key next`)
     }
   } catch (e) {
-    // Said below, once the secret is gone: with what exists, or with what could not be deleted.
-    if (stop.signal) problems.push(e.message)
-    else failure = e
+    if (!stop.signal) throw e
+    problems.push(e.message) // said below, with what exists
   } finally {
     // Whatever happened above, the one-time secret goes (N-2).
     cutShort = stop.signal !== null // a signal during the deletion cuts nothing short
@@ -283,7 +279,6 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
     if (secretProblem) problems.push(secretProblem)
     stop.end() // nothing left to take back: from here a signal ends the run as it ends any program
   }
-  if (failure) throw problems.length ? new Error([failure.message, ...problems].join(' Also: '), { cause: failure }) : failure
 
   if (!provisioned) {
     const refusedHere = noSecretHere(result) || otherSecretHere(result)
@@ -303,7 +298,7 @@ async function run(d, { tenant, stage, url, keyFile, keyOut, smokeOut }, stop) {
           why += ` In ${TAKE_UP_MS / 1000} s no answer accepted this run's one-time token (${counts}).`
           why += refused
             ? ` A 401 that lasts is a real mismatch: another bootstrap of ${gateway} replaced this run's secret (run one at a time), ${base} does not lead to ${gateway}, or something in between changes the Authorization header.`
-            : ` A 404 that lasts means that ${base} does not lead to ${gateway}, or that another bootstrap of ${gateway}, which ended first, deleted this run's secret (run one at a time).`
+            : ` Check that ${base} leads to ${gateway}.`
         }
       }
       if (asked > 0 && unknownStatus(result.status)) why += ' The request may have provisioned the tenant without its key reaching this machine; a rerun answers 409 if it did.'
