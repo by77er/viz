@@ -169,3 +169,11 @@ test('OPS-12 a write that is refused says so before anything is stored, and the 
   const counted = (await prom.query(key, `sum(count_over_time(e2e_ops_resent{run="${runId}"}[10m]))`)).result[0]?.value[1]
   assert.equal(counted, '50')
 })
+
+// ───────────────────────── why is it slow? ─────────────────────────
+
+test('OPS-39 the headers of an answer say how long its query computed, so that a heavy query can be told from a slow store', { todo: 'OPS-F13: X-Viz-Engine-Ms is 0 in every answer' }, async () => {
+  // 950,000 evaluations and no stored data: most of a second of computing, nothing to wait for.
+  const res = ok(await http('GET', '/api/v1/query', { key: await keys(), query: { query: 'quantile_over_time(0.9, (sin(vector(time())) + cos(vector(time())))[11d:1s])' } }), 200)
+  assert.ok(Number(res.headers.get('x-viz-engine-ms')) > 0, `x-viz-engine-ms: ${res.headers.get('x-viz-engine-ms')} for a query that took ${Math.round(res.ms)} ms`)
+})
