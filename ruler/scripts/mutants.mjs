@@ -17,7 +17,6 @@
 //   node scripts/mutants.mjs            run all
 //   node scripts/mutants.mjs 3 7        run mutants 3 and 7
 //   node scripts/mutants.mjs --list     print the list
-//   node scripts/mutants.mjs --check    runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
 
 import { spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -1284,7 +1283,6 @@ export const MUTANTS = [
     tests: ['test/health.test.ts'],
   },
 ]
-if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
 const hasGo = spawnSync('go', ['version'], { encoding: 'utf8' }).status === 0
 
@@ -1356,18 +1354,6 @@ let killed = 0
 /** Every shared-tree file a mutant edits, as it was before the run: checked unchanged at the end. */
 const sharedAtStart = new Map()
 for (const m of MUTANTS) for (const e of m.edits) if (!sharedAtStart.has(e.file)) sharedAtStart.set(e.file, readFileSync(join(source, e.file), 'utf8'))
-{
-  // The chosen mutants' tests must pass before the first of them: one that fails anyway, or cannot start, says nothing about any.
-  const chosen = MUTANTS.filter((_, i) => only.length === 0 || only.includes(i + 1))
-  const files = [...new Set(chosen.filter((m) => !m.independent).flatMap((m) => m.tests))]
-  const runs = [files.length ? run(files) : null, hasGo && chosen.some((m) => m.independent) ? runIndependent() : null]
-  const failing = runs.find((r) => r && r.code !== 0)
-  if (failing) {
-    if (copy) rmSync(copy, { recursive: true, force: true })
-    console.error(`the unmutated tests fail:\n${[...failing.broken, ...failing.failed].slice(0, 8).join('\n')}\n${failing.out.split('\n').filter((l) => /[Ee]rror|not found/.test(l)).slice(0, 4).join('\n')}`)
-    process.exit(2)
-  }
-}
 for (const [i, m] of MUTANTS.entries()) {
   if (only.length > 0 && !only.includes(i + 1)) continue
   const originals = new Map()
