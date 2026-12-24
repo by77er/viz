@@ -331,6 +331,41 @@ export type LokiLabels = string[]
 /** The `data` of `/loki/api/v1/series`: the label sets of the matching streams, sorted. */
 export type LokiSeries = Record<string, string>[]
 
+// ─────────────────────── the plan of a trace or log query (D110) ───────────────────────
+
+/**
+ * What viz-query's `/api/v1/plan` answers for a TraceQL or LogQL query (`lang=traceql` or
+ * `lang=logql`; without `lang` the query is PromQL and the answer is `query/src/coordinator.ts`
+ * `QueryPlan`): what the query returns, what it would read, and the refusal it would get before
+ * anything is fetched. It comes from the ledger's file list and the files' index fragments. No data
+ * file and no shard is read, so what is not flushed yet is not in the numbers.
+ */
+export interface SignalPlan {
+  lang: 'traceql' | 'logql'
+  /** `traces`: a TraceQL search. `lines`: a LogQL log query. `numbers`: a metrics query in either language. */
+  returns: 'traces' | 'lines' | 'numbers'
+  ledgerVersion: number
+  filesListed: number
+  filesSkipped: number
+  filesToRead: number
+  bytesToRead: number
+  /**
+   * Rows (spans or log lines) the query is sure to hold: those of the row groups wholly inside its
+   * range. `max_spans` and `max_log_rows` are checked against this number before anything is fetched.
+   */
+  rowsAtLeast: number
+  /** Rows of every row group to read: the query holds at most these and the unflushed ones. Null when `partial`. */
+  rowsAtMost: number | null
+  /**
+   * True for a query that needs whole traces (a search, and metrics that are not span-local). Which
+   * span files it reads depends on the traces it finds, so the numbers cover the trace index around
+   * the range and the spans that start in it: the query reads at least that.
+   */
+  partial: boolean
+  /** The refusal the query would get before anything is fetched, or null. */
+  refusal: { errorType: string; error: string } | null
+}
+
 // ─────────────────── the engine's span and log operations (ABI 6; 7, 8, 9 and 10 additive) ───────────────────
 
 /** How to read one file, from its index fragment: skip it, whole, or these `[offset, length]` byte ranges (footer and row groups). */
