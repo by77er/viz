@@ -13,14 +13,14 @@ const digest = (values: Record<string, Record<string, number>>): PanelDigest =>
 
 describe('the figures of a panel', () => {
   it('one unit for all of them, from the typical one, three significant digits', () => {
-    const f = formatFor('s', [0.0425, 0.0612, 30, null])
-    expect([0.0425, 0.0612, 30, null].map(f.value)).toEqual(['42.5 ms', '61.2 ms', '30,000 ms', 'no value'])
+    const f = formatFor('s', [0.0425, 0.0612, 3, null])
+    expect([0.0425, 0.0612, 3, null].map(f.value)).toEqual(['42.5 ms', '61.2 ms', '3,000 ms', 'no value'])
     expect(f.figure(0.0425)).toBe('42.5')
   })
   it('a panel\'s series are written as their chart writes them: its unit is from the latest values, not from a spike', () => {
-    const series = digest({ route_rate: { '/a': 0.0425, '/b': 0.0612, '/c': 0.05 } }).series.map((s) => ({ ...s, max: 30 }))
+    const series = digest({ route_rate: { '/a': 0.0425, '/b': 0.0612, '/c': 0.05 } }).series.map((s) => ({ ...s, max: 3 }))
     const f = seriesFormat('s', series)
-    expect([f.unit, f.value(0.0425), f.value(30)]).toEqual(['ms', '42.5 ms', '30,000 ms'])
+    expect([f.unit, f.value(0.0425), f.value(3)]).toEqual(['ms', '42.5 ms', '3,000 ms'])
   })
   it('a table\'s column holds free what a figure lacks after its point, so the points are in line', () => {
     const queries = table.queries

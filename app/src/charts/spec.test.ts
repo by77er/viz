@@ -84,9 +84,11 @@ describe('units: the app names them, the chart knows how they are read', () => {
 })
 
 describe('the figures beside a chart are the chart\'s own', () => {
-  it('a result\'s: one unit, from the typical last value and not the largest', () => {
-    const f = figuresOf(spec([[0.3, 0.0425], [0.01, 0.0612], [9, 30]], { unit: 's' }))
-    expect([f.unit, f.value(0.0425), f.value(0.0612), f.value(30)]).toEqual(['ms', '42.5', '61.2', '30,000'])
+  it('a result\'s: one unit, from the typical last value and not the largest, while the largest has at most four digits in it', () => {
+    const f = figuresOf(spec([[0.3, 0.0425], [0.01, 0.0612], [2, 3]], { unit: 's' }))
+    expect([f.unit, f.value(0.0425), f.value(0.0612), f.value(3)]).toEqual(['ms', '42.5', '61.2', '3,000'])
+    const spike = figuresOf(spec([[0.3, 0.0425], [0.01, 0.0612], [9, 30]], { unit: 's' }))
+    expect([spike.unit, spike.value(0.0425), spike.value(0.0612), spike.value(30)]).toEqual(['s', '0.043', '0.061', '30.0'])
   })
   it('the unit the page chose for several charts, when it did', () => {
     const s = spec([[300 * MiB]], { unit: 'B' })
@@ -97,8 +99,10 @@ describe('the figures beside a chart are the chart\'s own', () => {
     expect([f.unit, f.value(300 * MiB)]).toEqual(['GiB', '0.293'])
   })
   it('a value too small for the decimals says so, a value that is no number is written as it is, and a gap is empty', () => {
-    const f = figuresFor('cores', [3, 0.0004, 0, null, NaN, Infinity])
+    const f = figuresFor('cores', [3, 2, 0.0004, 0, null, NaN, Infinity])
     expect([3, 0.0004, 0, null, NaN, Infinity].map(f.value)).toEqual(['3.00', '< 0.001', '0', '', 'NaN', '+Inf'])
+    // A result whose typical value is that small has the decimals it needs.
+    expect(figuresFor('cores', [0.0004]).value(0.0004)).toBe('0.000400')
   })
   it('a figure alone in a sentence has no zeros at its end', () => {
     expect(figureWords('ratio', 0.02)).toBe('2%')
@@ -107,7 +111,7 @@ describe('the figures beside a chart are the chart\'s own', () => {
     expect(figureWords('B', 1.5 * GiB)).toBe('1.5 GiB')
     expect(figureWords('messages', 1234.5)).toBe('1,235 messages')
     expect(figureWords('', 100)).toBe('100')
-    expect(figureWords('s', Infinity)).toBe('+Inf s')
+    expect(figureWords('s', Infinity)).toBe('+Inf')
   })
   it('a number somebody wrote keeps every digit it has', () => {
     expect(writtenWords('ratio', 0.9995)).toBe('99.95%')

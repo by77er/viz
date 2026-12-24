@@ -15,5 +15,5 @@
  */
 import '../../../design-system/dist/viz-press.js'
 
-export { quantity, vzChart } from '../../../design-system/dist/viz-chart.mjs'
+export { vzChart } from '../../../design-system/dist/viz-chart.mjs'
 export type { Chart as SystemChart, ChartSeries, ChartSpec } from '../../../design-system/dist/viz-chart.mjs'

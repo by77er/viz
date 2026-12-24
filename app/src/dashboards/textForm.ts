@@ -7,8 +7,7 @@
  * Formatting is the chart's (`figuresOf` and `figuresFor` over the system's rules), so a figure
  * here reads as the chart and the table write it.
  */
-import { chartUnit, figuresFor, figuresOf, writtenWords, type Figures } from '../charts/spec'
-import { quantity } from '../charts/systemChart'
+import { chartUnit, figuresFor, figuresOf, quantity, writtenWords, type Figures } from '../charts/spec'
 import { seriesKey } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { stepWords } from '../lib/time'

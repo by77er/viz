@@ -10,6 +10,9 @@ import { figureFormat, quantity, scaleFacts, shareScales, type ChartSpec, type F
 import type { AlignedData } from '../lib/series'
 import type { UnitId } from '../lib/units'
 
+/** A figure with its unit after it, as the chart writes the two. */
+export { quantity }
+
 /** What the chart calls the units this app infers. It keeps any other name as it is and writes it after a figure. */
 const CHART_UNIT: Record<UnitId, string> = { seconds: 's', bytes: 'B', 'bytes/s': 'B/s', percentunit: 'ratio', percent: '%', rps: '/s', cores: 'cores', none: '' }
 export const chartUnit = (unit: string): string => CHART_UNIT[unit as UnitId] ?? unit
