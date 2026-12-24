@@ -7,7 +7,7 @@ import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
 import { type Attr, type Trace, type TraceSpan, ancestors, attr, criticalPath, durationNs, errorOrigins, mainRoot, outline, pathTime, traceOf } from '../traces'
-import { cell, clean, cleanLabels, labelsText, MAX, pairsText, quoted } from '../untrusted'
+import { cell, clean, cleanLabels, joined, labelsText, MAX, pairsText, quoted } from '../untrusted'
 import { cursorOf } from './common'
 import { LABEL_CHARS, levelAndService, rowsText } from './lines'
 import { ask, isLimit, signalError } from './upstream'
@@ -48,7 +48,7 @@ interface Call {
 
 // ---- spans as text ----
 
-const nameOf = (x: TraceSpan): string => `${cell(x.service, 80) || '(no service)'}: ${cell(x.name, 160) || '(no name)'}`
+const nameOf = (x: { service: string; name: string }): string => joined(cell(x.service, 80) || '(no service)', cell(x.name, 160) || '(no name)')
 const offsetOf = (t: Trace, at: bigint): string => `+${durationText(Number(at - t.start))}`
 
 /** Attributes that say what a span did, most telling first; the first of each group that is present. */
@@ -229,7 +229,7 @@ function summary(q: Call): ToolResult {
       const g = row
       items.push({
         key: `g${g.under ?? 'r'}:${items.length}`,
-        text: `${pad}(${countText(g.spans)} × ${cell(g.service, 80) || '(no service)'}: ${cell(g.name, 160) || '(no name)'} | ${g.spans > 1 ? `${durationText(g.total)} in all, longest ${durationText(g.longest)}` : durationText(g.longest)}${g.errors ? ` | ${plural(g.errors, 'ERROR', 'ERRORS')}` : ''})\n`,
+        text: `${pad}(${countText(g.spans)} × ${nameOf(g)} | ${g.spans > 1 ? `${durationText(g.total)} in all, longest ${durationText(g.longest)}` : durationText(g.longest)}${g.errors ? ` | ${plural(g.errors, 'ERROR', 'ERRORS')}` : ''})\n`,
         data: { row: 'group', depth: g.depth, under: underOf(g.under), service: clean(g.service, { max: MAX.label }) || null, name: clean(g.name, { max: MAX.label }), spans: g.spans, errors: g.errors, totalMs: g.total / 1e6, longestMs: g.longest / 1e6 },
       })
     } else {

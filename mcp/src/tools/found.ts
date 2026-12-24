@@ -4,7 +4,7 @@ import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, nsOf, plural, traceIdOf } from '../signals'
 import { type ToolResult, pagedResult } from '../tool'
 import { valueText } from '../traces'
-import { cell, clean, MAX, pairsText } from '../untrusted'
+import { cell, clean, joined, MAX, pairsText } from '../untrusted'
 import { type TimeRange, pinRange, spanText } from './common'
 
 /**
@@ -59,7 +59,7 @@ function rowOf(t: TempoTraceSummary, i: number): Row {
     item: {
       key: id ?? `t${i}`,
       text:
-        `${id ?? '(no valid id)'} | ${start === null ? '-' : isoNs(start)} | ${durationMs > 0 ? durationText(durationMs * 1e6) : '<1ms'} | ${cell(t.rootServiceName ?? '', 80) || '-'}: ${cell(t.rootTraceName ?? '', 120) || '-'} | ${spans} spans, ${plural(errors, 'error')}: ${services.join(', ')}${stats.length > SHOWN_SERVICES ? `, +${stats.length - SHOWN_SERVICES} services` : ''}\n` +
+        `${id ?? '(no valid id)'} | ${start === null ? '-' : isoNs(start)} | ${durationMs > 0 ? durationText(durationMs * 1e6) : '<1ms'} | ${joined(cell(t.rootServiceName ?? '', 80) || '-', cell(t.rootTraceName ?? '', 120) || '-')} | ${spans} spans, ${plural(errors, 'error')}: ${services.join(', ')}${stats.length > SHOWN_SERVICES ? `, +${stats.length - SHOWN_SERVICES} services` : ''}\n` +
         `  ${plural(matched, 'span')} matched${values.length ? ` [${values.join('; ')}]` : ''}: ${listed.map(spanLine).join('; ')}${matched > listed.length ? '; …' : ''}\n`,
       data: {
         traceId: id,

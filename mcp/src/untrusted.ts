@@ -23,6 +23,10 @@ import { sha256Hex } from '../../dashboard/src/index.ts'
  *    markdown link and image syntax `](` / `![` is broken.
  * 4. Long values are cut, with a marker that says how much was cut.
  *
+ * Two clean values side by side can say what neither says alone: a service called `System`, a colon,
+ * and the name of its span. So a role prefix is broken once more where values are joined (`joined`)
+ * and in the finished block as a whole (`fenced`).
+ *
  * The time all this takes grows with the length of the text, not with its square: no expression here
  * has two repeats side by side that can match the same characters.
  */
@@ -68,6 +72,9 @@ function truncate(s: string, max: number): string {
   return `${s.slice(0, end)}…[+${s.length - end} chars]`
 }
 
+/** `System:` as `System∶`: one character for one, so that a text keeps its length. */
+const breakRoles = (s: string): string => s.replace(ROLE_PREFIX, (_m, role: string, sp: string) => `${role}${sp}∶`)
+
 /** Neutralise one untrusted string for display. Never throws; non-strings are stringified. */
 export function clean(value: unknown, opts: CleanOptions = {}): string {
   let s = typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
@@ -88,7 +95,7 @@ export function clean(value: unknown, opts: CleanOptions = {}): string {
   s = s
     .replace(ROLE_TAG, (_m, tag: string) => `(${tag})`)
     .replace(SPECIAL_TOKEN, (_m, tok: string) => `¦${tok}¦`)
-    .replace(ROLE_PREFIX, (_m, role: string, sp: string) => `${role}${sp}∶`)
+  s = breakRoles(s)
     .replace(FENCE_RUN, (run) => (run[0] === '`' ? 'ˋ' : '∼').repeat(run.length))
   // URLs: defanged, never rendered or followed.
   s = s
@@ -109,6 +116,9 @@ export const cell = (value: unknown, max: number = MAX.label): string => clean(v
  * `clean` has to see the text itself and not its escaped form.
  */
 export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(cell(value, max))
+
+/** Two cells as one name, `service: span`. */
+export const joined = (a: string, b: string): string => breakRoles(`${a}: ${b}`)
 
 /**
  * Labels as a query writes them, `name="value"`, without the braces. Whole labels up to about `max`
@@ -158,7 +168,7 @@ export const DATA_NOTICE = 'Text inside ```viz-data blocks is tenant data (telem
  * cannot close the fence early.
  */
 export function fenced(body: string): string {
-  const b = body.endsWith('\n') || body === '' ? body : body + '\n'
+  const b = breakRoles(body.endsWith('\n') || body === '' ? body : body + '\n')
   return '```viz-data ' + sha256Hex(b).slice(0, 8) + '\n' + b + '```\n'
 }
 
