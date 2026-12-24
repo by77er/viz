@@ -243,7 +243,7 @@ describe('get_trace: the summary', () => {
   it('spans whose parent never came are roots, and are said to be', async () => {
     has([{ traceId: TRACE, spanId: hex(1, 16), service: 'a', name: 'one', start: START, ms: 100 }, { traceId: TRACE, spanId: hex(2, 16), parentId: hex(99, 16), service: 'b', name: 'two', start: START + 1, ms: 5 }])
     const r = await trace()
-    expect(trusted(r)).toContain('none failed; 2 roots; 1 span names a parent that is not here (not sent, or still to come).')
+    expect(trusted(r)).toContain('none failed; 2 roots; 1 span names a parent that is not here (not sent, still to come, or started more than two hours before "at": without "at" every part is looked for).')
     expect(items(r).filter((x) => x.row === 'span').map((x) => x.name)).toEqual(['one', 'two'])
   })
 
