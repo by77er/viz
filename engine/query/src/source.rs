@@ -20,6 +20,10 @@ use std::cell::{Cell, RefCell};
 use viz_promql::{MatchOp, Matcher, SelectorInfo, Series, SeriesSource};
 use viz_storage::ScanInput;
 
+/// What is counted, in the words of a refusal ([`QueryError::limit`]).
+pub(crate) const SERIES: &str = "series loaded";
+pub(crate) const STEP_POINTS: &str = "step points (series x steps) for one selector";
+
 /// What a query read. Returned with every result (DESIGN §6.5, cost visibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stats {
@@ -118,7 +122,7 @@ impl SeriesSource for StorageSource<'_> {
         let series = self.series.get().saturating_add(found.len() as u64);
         self.series.set(series);
         if series > self.limits.max_series {
-            return Err(self.fail(QueryError::limit(Limit::MaxSeries, self.limits.max_series, series, "series loaded")));
+            return Err(self.fail(QueryError::limit(Limit::MaxSeries, self.limits.max_series, series, SERIES)));
         }
         let n: u64 = found.iter().map(|s| s.ts.len() as u64).sum();
         let samples = self.samples.get().saturating_add(n);
@@ -128,12 +132,7 @@ impl SeriesSource for StorageSource<'_> {
         }
         let cells = (found.len() as u64).saturating_mul(self.steps_for(matchers, min_ts_ms, max_ts_ms));
         if cells > self.limits.max_step_points {
-            return Err(self.fail(QueryError::limit(
-                Limit::MaxStepPoints,
-                self.limits.max_step_points,
-                cells,
-                "step points (series x steps) for one selector",
-            )));
+            return Err(self.fail(QueryError::limit(Limit::MaxStepPoints, self.limits.max_step_points, cells, STEP_POINTS)));
         }
         // Same shape on both sides: the vectors move, no sample is copied or touched.
         Ok(found.into_iter().map(|s| Series { labels: s.labels, ts: s.ts, values: s.values }).collect())

@@ -163,6 +163,16 @@ const pp = engine.partPlan([frag], upAll, 0, 2 ** 20, 0)
 check('partPlan: the part holding small ids reads one row group and the footer', pp[0].rows === 100 && JSON.stringify(pp[0].read) === JSON.stringify([[4, 1000], [4004, 500]]), JSON.stringify(pp))
 const sp = engine.samplePlan([], [frag, '?'], upAll)
 check('samplePlan: with no series file, nothing is selected; unknown stays whole', sp.series === 0 && sp.files[0].read === 'skip' && sp.files[1].read === 'whole', JSON.stringify(sp))
+{
+  // ABI 13: the plan with what it is sure to load, and what the limits will say of the query before anything is read.
+  const cp = engine.countedPlan(input.seriesFiles, [frag], [{ matchers: [{ name: 'job', op: '=~', value: '.+' }], minTs: T, maxTs: T + 60_000 }])
+  check('countedPlan: the series of each read, and the samples it is sure of', cp.perRead.length === 1 && cp.series === cp.perRead[0] && Number.isInteger(cp.sure), JSON.stringify({ ...cp, carrier: undefined }))
+  const known = { series: [30], least: 0, most: 5000 }
+  const said = engine.foresee('up', T, T + 600_000, 15_000, known, { ...DEFAULT_LIMITS, maxSeries: 29 })
+  check('foresee: a limit the series pass is told in the words of the refusal', said.refusal?.errorType === 'execution' && /max_series/.test(said.refusal.error), JSON.stringify(said))
+  const maybe = engine.foresee('up', T, T + 600_000, 15_000, known, { ...DEFAULT_LIMITS, maxSamples: 100 })
+  check('foresee: a limit the samples may pass is a warning', maybe.refusal === null && maybe.warnings.some((w) => /max_samples/.test(w)), JSON.stringify(maybe))
+}
 const bad = errorOf(() => engine.labelNames({ seriesFiles: [sparseFile(100, [{ offset: 90, bytes: new Uint8Array(20) }])], sampleFiles: [], tailBatches: [] }, [], 0, T))
 check('a malformed sparse file is an internal error, with no trap', bad instanceof QueryError && bad.errorType === 'internal' && engine.instances() === 1, bad?.message)
 check('the label calls never open a sample file', engine.labelValues({ ...input, sampleFiles: [new TextEncoder().encode('PAR1 not parquet')] }, 'instance', ['up'], 0, T + 10 ** 9).join() === 'a')

@@ -85,7 +85,7 @@ password of Basic auth.
 | `/api/v1/metadata` | GET | always `{}`: no metric metadata is stored. Present because the app's client calls it |
 | `/api/v1/status/buildinfo` | GET | minimal: `version` is `0.1.0-viz`, the other fields empty |
 | `/api/v1/status/tsdb` | GET | Prometheus' cardinality statistics, over a window of the tenant's data (default the last day; `start`, `end` or `range`, viz extensions), `limit` items per list (default 10, at most 10,000). "Cardinality report" below |
-| `/api/v1/plan` | GET, POST | what a query would read and how it would run, without running it: the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, and the `refusal` the limits would give before fetching (or null). One ledger read; no shard, leaf or R2 object is touched, so the tail is not in it. Asked for by the MCP server's `validate_query` |
+| `/api/v1/plan` | GET, POST | what a query would read, how it would run and whether a limit refuses it, without running it ("What a plan says"): the parameters of `query_range` or of `query`; answers `execution` (`single`, `split`, `none`), `splitReason`, `leaves`, `ledgerVersion`, `filesListed`, `filesSkipped`, `filesToRead`, `bytesToRead`, `scanSamples`, `seriesEstimate`, `refusal` (or null), `warnings` and `limitsChecked`. One ledger read and the series files of the range; no samples, shard or leaf. Asked for by the MCP server's `validate_query` |
 | `/api/v1/status/cardinality` | GET | viz's report: `range` (default `1d`) before `end` (default now), `lookback` (default the range), `limit`: top metrics with the labels behind their cardinality, top label names and pairs, series created in the range |
 | `/healthz` | GET, HEAD | no key |
 
@@ -198,7 +198,8 @@ key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a
    row groups whose key range holds a selected series, the scan bound counts only those, and
    the series estimate is exact. The decision (one place, split, refused) is taken again with
    these numbers. One place then evaluates with the engine's **carrier** batch of the selected
-   series instead of the series files. `/api/v1/plan` does not resolve (one ledger read only).
+   series instead of the series files. `/api/v1/plan` resolves every query that these numbers do not
+   refuse already ("What a plan says").
 4. **The scan bound.** The same call returns, per file, the rows of the row groups the
    reads touch. Summed over the reads evaluation will make (one per selector), that is an
    upper bound on the lake samples the engine decodes, known before anything is fetched.
@@ -213,6 +214,27 @@ key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a
    text order, where `…-10-12-…` sorts before `…-2-9-…`, and a sample rewritten in a
    stream's 11th flush lost to its 2nd. That wrong answer, found by a test here, is what
    made the ledger assign precedence.)
+
+### What a plan says
+
+`/api/v1/plan` says what a query would read and whether a limit refuses it, without reading a sample or
+waking a shard.
+
+- The query is parsed and planned as it would be to run it: one that does not parse (`bad_data`) or uses
+  what the engine lacks (`unsupported`) is refused with the same status and words.
+- One ledger read gives the files. Unless their numbers already refuse the query, the series files of the
+  range are read (the row groups planned, at most `maxFetchBytes`) and the matchers resolved against them:
+  `seriesEstimate` is then the query's own series, summed over its selectors as `max_series` counts them,
+  not every series that shares a row group with them.
+- `refusal` is the error the query would get, in the same words, or null: from the bounds on files, bytes and
+  rows before anything is fetched, then `max_series` and `max_step_points` (known exactly), then
+  `max_samples` when even the least number of samples is over it (engine `foresee`; for a split query the
+  limits of all its leaves together).
+- `warnings` names the limits it may pass, where only evaluating it tells: samples between two bounds, the
+  points of the answer. When the series files are more than a plan reads, a warning says that the series
+  are an estimate and which limits were not compared.
+- `limitsChecked` lists the limits that were compared. Any other can still refuse the query, and it speaks for
+  the files only: rows not flushed yet come on top.
 
 ### Fetching through leaves
 

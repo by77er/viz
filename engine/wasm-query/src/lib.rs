@@ -60,7 +60,8 @@
 //! | `viz_q_card_part` | `i64 start, i64 end, u32 part, u32 parts, u64 max_series, u64 max_pairs, u32 n, str* (series files), u32 m, str* (tail batches)` | a cardinality summary (`viz_query::cardinality::Summary`) |
 //! | `viz_q_card_report` | `u64 max_series, u64 max_pairs, u32 limit, i64 start, i64 end, i64 lookback_start, u32 n, str* (summaries)` | `u32 n`, the `/status/tsdb` JSON (n bytes), then the `/status/cardinality` JSON |
 //! | `viz_q_file_plan` | `u64 gap, ranges, u32 n, str* (index fragments)` | JSON `[plan, …]`, one per fragment: how to read each file by name and time (`viz_query::file_plan`) |
-//! | `viz_q_sample_plan` | `u64 gap, u8 has_part, [key, u32 part, u32 parts], ranges (the reads), u32 n, str* (series files, whole or sparse), u32 m, str* (sample files' index fragments), u32 k, u32* (per sample file, the index of its series file; u32::MAX: unknown; k = 0: no pairs)` | `u32 n`, JSON `{"series":n,"files":[plan, …]}` (n bytes), then the carrier batch (`VZB1`; empty: none): the matchers resolved against the series files, how to read each sample file, and the selected series to evaluate with instead of the series files (`viz_query::sample_plan`) |
+//! | `viz_q_sample_plan` | `u64 gap, u8 has_part (2, ABI 13: none, and count `sure`), [key, u32 part, u32 parts], ranges (the reads), u32 n, str* (series files, whole or sparse), u32 m, str* (sample files' index fragments), u32 k, u32* (per sample file, the index of its series file; u32::MAX: unknown; k = 0: no pairs)` | `u32 n`, JSON `{"series":n,"perRead":[n, …],"sure":n\|null,"files":[plan, …]}` (n bytes; since ABI 13 `perRead`, and `sure`: the stored samples certainly loaded), then the carrier batch (`VZB1`; empty: none): the matchers resolved against the series files, how to read each sample file, and the selected series to evaluate with instead of the series files (`viz_query::sample_plan`) |
+//! | `viz_q_foresee` | `limits, i64 start, i64 end, i64 step, str query, u32 n, u64* (series per selector), u64 least, u64 most (samples)` | ABI 13. JSON `{"refusal":{"errorType","error"}\|null,"warnings":["…"]}`: what the limits will say of the query, from what a sample plan knows (`viz_query::foresee`) |
 //! | `viz_q_part_plan` | `u64 gap, u32 part, u32 parts, ranges, u32 n, str* (sample files' index fragments)` | JSON `[plan, …]`: one split part's row groups by its `series_id` range, from the fragments alone (`viz_query::part_plan`) |
 //! | `viz_q_meta_part` | `u8 kind (0 label names, 1 label values, 2 series), limits, i64 min_ts, i64 max_ts, u32 part, u32 parts, str label (values; empty otherwise), u32 n, str* (match[]), scan` | ABI 4: `u32 k`, then per `match[]` set for names and values (one for series) `u32 n, i64 series_id[n]`: the series listed in this part, then the JSON of `viz_q_label_names` / `_label_values` / `_series` over the series of part `part` of `parts` by `series_id` (`viz_query::MetaPart`) |
 //! | `viz_q_tq_plan` | `u8 kind (0 search, 1 metrics range, 2 metrics instant), i64 start_ns, i64 end_ns, i64 step_ns, str query` | ABI 6. JSON `{"complete":bool,"lo":"ns","hi":"ns"}` (search: the trace window; metrics: also `spanLocal`, and the request as Tempo's frontend aligns it, `start`, `end`, `step`): whether every span of a candidate trace must be read, and the span starts the query reads |
@@ -84,7 +85,7 @@
 //! | `viz_q_lq_file_plan` | `u64 gap, u32 n, (i64 start_ns, i64 end_ns, u32 n_matchers, matcher*)*, u32 m, str* (index fragments)` | JSON `[plan, …]`: row groups by time and stream list |
 //! | `viz_q_lq_query` | `u64 max_rows, u64 max_bytes, u64 max_series, u64 max_steps, u32 limit, u8 direction (0 backward, 1 forward), u8 kind (0 range, 1 instant), i64 start_ns, i64 end_ns, i64 step_ns, str query, files, tails` | `u64 rows decoded`, then Loki's `data` object |
 //! | `viz_q_lq_labels` | `u8 kind (0 names, 1 values, 2 series), str name, i64 start_ns, i64 end_ns, u64 max_bytes, u32 n, str* (stream selectors), u32 k, str* (fragments with stream lists), files (without), tails` | Loki's `data` array; `max_bytes` (ABI 8) bounds what it reads, keeps and answers |
-//! | `viz_q_abi_version` | (no request) | returns 10 |
+//! | `viz_q_abi_version` | (no request) | returns 13 |
 //!
 //! Every span and log operation reads files that are whole or sparse (a row group whose
 //! first column chunk is not held is skipped) and `VZB1` batches of signal 2 (spans) or 3
@@ -118,7 +119,7 @@ use std::collections::{BTreeSet, HashMap};
 use viz_query::split::{self, Gathered, Grid, LeafBudget, LeafOutput};
 use viz_query::{EvalOptions, FetchRange, FileRead, Limits, MatchOp, Matcher, Options, PartFilter, QueryError, ScanInput, SplitKey, SplitPlan, Stats};
 
-pub const ABI_VERSION: u32 = 12;
+pub const ABI_VERSION: u32 = 13;
 const OK: u32 = 0;
 const MALFORMED: u32 = 5;
 
@@ -583,8 +584,9 @@ fn do_part_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
 
 fn do_sample_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
     let gap = r.u64("gap")?;
-    let part = match r.u8("has_part")? {
-        0 => None,
+    let mode = r.u8("has_part")?;
+    let part = match mode {
+        0 | 2 => None,
         1 => Some((r.key()?, r.u32("part")?, r.u32("parts")?)),
         x => return Err(Fail::Malformed(format!("has_part is {x}"))),
     };
@@ -604,14 +606,31 @@ fn do_sample_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
         }
     }
     let filter = part.as_ref().map(|(key, part, parts)| PartFilter { key, part: *part, parts: *parts });
-    let p = viz_query::sample_plan(&series, &index_texts(&raw), &ranges, filter, (n_pairs > 0).then_some(&pairs[..]), gap)?;
-    let v = serde_json::json!({"series": p.series, "files": p.files.iter().map(plan_json).collect::<Vec<_>>()}).to_string();
+    let (indexes, pairs) = (index_texts(&raw), (n_pairs > 0).then_some(&pairs[..]));
+    let p = if mode == 2 { viz_query::counted_plan(&series, &indexes, &ranges, pairs, gap)? } else { viz_query::sample_plan(&series, &indexes, &ranges, filter, pairs, gap)? };
+    let v = serde_json::json!({"series": p.series, "perRead": p.per_read, "sure": p.sure, "files": p.files.iter().map(plan_json).collect::<Vec<_>>()}).to_string();
     let carrier = p.carrier.unwrap_or_default();
     let mut out = Vec::with_capacity(4 + v.len() + carrier.len());
     out.extend_from_slice(&(v.len() as u32).to_le_bytes());
     out.extend_from_slice(v.as_bytes());
     out.extend_from_slice(&carrier);
     Ok(out)
+}
+
+fn do_foresee(mut r: Req<'_>) -> Res<Vec<u8>> {
+    let opts = r.limits()?;
+    let (start, end, step) = (r.i64("start")?, r.i64("end")?, r.i64("step")?);
+    let q = r.str("query")?;
+    let n = r.u32("n_selectors")?;
+    let mut series = Vec::with_capacity((n as usize).min(r.b.len() / 8));
+    for _ in 0..n {
+        series.push(r.u64("series")?);
+    }
+    let samples = (r.u64("least")?, r.u64("most")?);
+    r.end()?;
+    let f = viz_query::foresee(q, start, end, step, &opts, &viz_query::Known { series: &series, samples })?;
+    let refusal = f.refusal.map(|e| serde_json::json!({"errorType": e.error_type.as_str(), "error": e.message}));
+    Ok(serde_json::json!({"refusal": refusal, "warnings": f.warnings}).to_string().into_bytes())
 }
 
 fn do_split_plan(mut r: Req<'_>) -> Res<Vec<u8>> {
@@ -813,6 +832,7 @@ export!(viz_q_card_part, do_card_part);
 export!(viz_q_card_report, do_card_report);
 export!(viz_q_file_plan, do_file_plan);
 export!(viz_q_sample_plan, do_sample_plan);
+export!(viz_q_foresee, do_foresee);
 export!(viz_q_part_plan, do_part_plan);
 export!(viz_q_meta_part, do_meta_part);
 // ABI 6: traces and logs (`traces.rs`, `logs.rs`).

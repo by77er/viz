@@ -119,6 +119,13 @@ pub struct ReadPlan {
     /// the distinct series whose labels match and that are in the read's time range in some
     /// series file (decided per file). Exact for the lake; the tail is not in it.
     pub series: u64,
+    /// The same per read, in the order of `reads`.
+    pub per_read: Vec<u64>,
+    /// Of the rows in `files`, those that are certainly samples the reads load, as they are
+    /// stored (one that is in two files counts twice): row groups that lie inside a read's times
+    /// and hold no series it does not select. With the sum of [`FilePlan::rows`] this bounds what
+    /// the reads load of the lake from both sides. Only from [`counted_plan`].
+    pub sure: Option<u64>,
     /// When every read selects by more than its metric's name (so every label set was
     /// parsed): a `VZB1` batch whose series table holds exactly the series some read
     /// selects, with one row each at a timestamp no read covers. Evaluating over the planned
@@ -162,6 +169,16 @@ fn decide(index: &FileIndex, groups: &[usize], rows: u64, gap: u64) -> FilePlan 
 }
 
 const ANY_SID: [(i64, i64); 1] = [(i64::MIN, i64::MAX)];
+
+/// Adds `sid` under `name`.
+fn note(m: &mut BTreeMap<Vec<u8>, Vec<i64>>, name: &[u8], sid: i64) {
+    match m.get_mut(name) {
+        Some(v) => v.push(sid),
+        None => {
+            m.insert(name.to_vec(), vec![sid]);
+        }
+    }
+}
 
 /// From the fragments alone: the row groups each file's reads may use by time and, where
 /// a read pins `__name__` with `=`, by name; the rows they decode (exactly [`scan_rows`])
@@ -216,6 +233,25 @@ pub fn sample_plan(
     pairs: Option<&[Option<usize>]>,
     gap: u64,
 ) -> Result<ReadPlan, QueryError> {
+    resolve(series_files, indexes, reads, part, pairs, gap, false)
+}
+
+/// [`sample_plan`] of the whole query with [`ReadPlan::sure`] and without a carrier: what
+/// [`crate::foresee`] judges, for a query that is only planned. Its own call, because `sure` needs
+/// the ids of the series that are not selected too.
+pub fn counted_plan(series_files: &[&[u8]], indexes: &[&str], reads: &[FetchRange], pairs: Option<&[Option<usize>]>, gap: u64) -> Result<ReadPlan, QueryError> {
+    resolve(series_files, indexes, reads, None, pairs, gap, true)
+}
+
+fn resolve(
+    series_files: &[&[u8]],
+    indexes: &[&str],
+    reads: &[FetchRange],
+    part: Option<PartFilter<'_>>,
+    pairs: Option<&[Option<usize>]>,
+    gap: u64,
+    count: bool,
+) -> Result<ReadPlan, QueryError> {
     struct Read {
         ms: Vec<CompiledMatcher>,
         name: Option<Vec<u8>>,
@@ -229,6 +265,8 @@ pub fn sample_plan(
         seen: HashSet<i64>,
         /// With `pairs`: the wanted sids per metric name of each series file.
         per_file: Vec<BTreeMap<Vec<u8>, Vec<i64>>>,
+        /// With `count`: the sids per metric name that are not wanted, per series file.
+        others: Vec<BTreeMap<Vec<u8>, Vec<i64>>>,
     }
     let paired = pairs.is_some();
     let mut rs: Vec<Read> = reads
@@ -238,7 +276,8 @@ pub fn sample_plan(
             let name = r.matchers.iter().find(|m| m.name == NAME_LABEL && m.op == MatchOp::Eq).map(|m| m.value.as_bytes().to_vec());
             let name_only = name.is_some() && r.matchers.iter().all(|m| m.name == NAME_LABEL && m.op == MatchOp::Eq);
             let per_file = if pairs.is_some() { vec![BTreeMap::new(); series_files.len()] } else { Vec::new() };
-            Ok(Read { ms, name, name_only, min_ts: r.min_ts, max_ts: r.max_ts, sids: BTreeMap::new(), seen: HashSet::new(), per_file })
+            let others = if count { vec![BTreeMap::new(); series_files.len()] } else { Vec::new() };
+            Ok(Read { ms, name, name_only, min_ts: r.min_ts, max_ts: r.max_ts, sids: BTreeMap::new(), seen: HashSet::new(), per_file, others })
         })
         .collect::<Result<_, QueryError>>()?;
     let part_needs_labels = part.is_some_and(|p| !p.key.without.is_empty());
@@ -275,8 +314,9 @@ pub fn sample_plan(
         let d = decided.borrow();
         sids.iter().any(|s| !d.contains_key(s))
     };
-    // The selected series' labels, for the carrier (only when every read parses labels).
-    let carry = part.is_none() && !rs.is_empty() && rs.iter().all(|r| !r.name_only);
+    // The selected series' labels, for the carrier (only when every read parses labels, and
+    // something will be evaluated with it).
+    let carry = !count && part.is_none() && !rs.is_empty() && rs.iter().all(|r| !r.name_only);
     let mut selected: Vec<SeriesDef> = Vec::new();
     for (fi, f) in series_files.iter().enumerate() {
         catalog::for_each_series_with(f, fi, &want_range, &want, &labels_for, &mut |row| {
@@ -327,23 +367,20 @@ pub fn sample_plan(
                         v.push(row.series_id);
                     }
                     if paired {
-                        let f = &mut r.per_file[fi];
-                        match f.get_mut(row.metric_name) {
-                            Some(v) => v.push(row.series_id),
-                            None => {
-                                f.insert(row.metric_name.to_vec(), vec![row.series_id]);
-                            }
-                        }
+                        note(&mut r.per_file[fi], row.metric_name, row.series_id);
                     }
                     if row.min_ts <= r.max_ts && row.max_ts >= r.min_ts {
                         r.seen.insert(row.series_id);
                     }
+                } else if count {
+                    note(&mut r.others[fi], row.metric_name, row.series_id);
                 }
             }
             Ok(())
         })?;
     }
-    let series = rs.iter().map(|r| r.seen.len() as u64).sum();
+    let per_read: Vec<u64> = rs.iter().map(|r| r.seen.len() as u64).collect();
+    let series = per_read.iter().sum();
     type Wanted = Vec<(Vec<u8>, Vec<(i64, i64)>)>;
     let intervals = |m: BTreeMap<Vec<u8>, Vec<i64>>| -> Wanted {
         m.into_iter()
@@ -357,12 +394,32 @@ pub fn sample_plan(
     // Per read: the wanted keys of all series files, and of each one.
     let wanted: Vec<Wanted> = rs.iter_mut().map(|r| intervals(std::mem::take(&mut r.sids))).collect();
     let wanted_file: Vec<Vec<Wanted>> = rs.iter_mut().map(|r| std::mem::take(&mut r.per_file).into_iter().map(intervals).collect()).collect();
+    let others: Vec<Vec<Wanted>> = rs.iter_mut().map(|r| std::mem::take(&mut r.others).into_iter().map(intervals).collect()).collect();
+    let sure = std::cell::Cell::new(0u64);
     let files = indexes
         .iter()
         .enumerate()
         .map(|(i, text)| {
             let Ok(index) = FileIndex::from_json(text) else { return FilePlan { read: FileRead::Whole, rows: None } };
             let pair = pairs.and_then(|p| p.get(i).copied().flatten()).filter(|fi| *fi < series_files.len());
+            for g in index.row_groups.iter().filter(|g| count && g.min_name == g.max_name) {
+                let name = g.min_name.as_bytes();
+                let whole = |k: &usize| {
+                    let r = &rs[*k];
+                    let held = |list: &Wanted| list.iter().any(|(n, iv)| n == name && g.may_hold(name, iv));
+                    let wants = match pair {
+                        Some(fi) => held(&wanted_file[*k][fi]),
+                        None => held(&wanted[*k]),
+                    };
+                    let other = match pair {
+                        Some(fi) => held(&others[*k][fi]),
+                        None => others[*k].iter().any(held),
+                    };
+                    r.min_ts <= g.min_ts && g.max_ts <= r.max_ts && wants && !other
+                };
+                let reads = (0..rs.len()).filter(whole).count() as u64;
+                sure.set(sure.get().saturating_add(g.rows.saturating_mul(reads)));
+            }
             let (groups, rows) = groups_of(&index, &|g| {
                 rs.iter()
                     .enumerate()
@@ -386,7 +443,7 @@ pub fn sample_plan(
         }
         _ => None,
     };
-    Ok(ReadPlan { files, series, carrier })
+    Ok(ReadPlan { files, series, per_read, sure: count.then_some(sure.get()), carrier })
 }
 
 /// The `series_id`s whose split key is in part `part` of `parts` when the key is the

@@ -11,45 +11,10 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { type TenantLimits, clearLimitsCache } from '../src/config'
 import { hooks, leafCount, seriesEstimate } from '../src/coordinator'
 import { cacheUrl, fileCache, leafEngine, leafHooks } from '../src/leaf'
+import { AGG } from './split.queries'
 import { QUERIES, type Query, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, ledgerOf, run, sealAll, workload, world } from './world'
 
 const rateSumBy = QUERIES.find((q) => q.id === 'rate-sum-by')!
-
-/** Aggregation-heavy queries over the workload's metrics, as range and instant queries. */
-export const AGG = [
-  'sum(rate(http_requests_total[5m]))',
-  'sum by (job, code) (increase(http_requests_total[2m]))',
-  'avg by (job) (memory_bytes)',
-  'avg without (instance) (rate(http_requests_total[1m]))',
-  'count by (job) (http_requests_total)',
-  'min by (job) (memory_bytes)',
-  'max(temperature)',
-  'group by (job) (up)',
-  'stddev without (instance) (memory_bytes)',
-  'stdvar(rate(http_requests_total[5m]))',
-  'topk(3, rate(http_requests_total[5m]))',
-  'bottomk by (job) (1, memory_bytes)',
-  'count_values("value", up)',
-  'count_values by (job) ("v", round(rate(http_requests_total[5m])))',
-  'sum(special)',
-  'min(special)',
-  'max(special)',
-  'avg(special)',
-  'stddev(special)',
-  'sum by (job) (rate(http_requests_total{code=~"5.."}[5m])) / sum by (job) (rate(http_requests_total[5m]))',
-  'histogram_quantile(0.5, sum by (le) (increase(http_request_duration_seconds_bucket[5m])))',
-  'quantile(0.5, sum by (instance) (rate(http_requests_total[5m])))',
-  'sum(sum by (job, instance) (rate(http_requests_total[5m])))',
-  'sum by (job) (label_replace(up, "instance", "all", "instance", ".*"))',
-  'sum by (host) (label_replace(memory_bytes, "host", "$1", "instance", "(.*):.*"))',
-  'count({__name__=~"up|memory_bytes"})',
-  'sum by (job) (up @ end())',
-  'sum(http_requests_total offset 5m)',
-  'sum(max_over_time(rate(http_requests_total[1m])[5m:30s]))',
-  'scalar(count(up)) * 2',
-  'sum(shared_metric)',
-  'topk(1, sum by (job) (temperature))',
-]
 
 const extra: Query[] = AGG.flatMap((query, i) => [
   { id: `agg-${i}`, kind: 'range' as const, query, start: rateSumBy.start, end: rateSumBy.end, step: rateSumBy.step },
@@ -226,14 +191,14 @@ describe('split execution', () => {
     expect([res.headers.get('X-Viz-Execution'), cost(res, 'Split-Leaves'), await res.text()]).toEqual(['split', 3, want])
   })
 
-  it('/api/v1/plan says what a query would read and how it would run, from the ledger alone', async () => {
+  it('/api/v1/plan says what a query would read and how it would run, from the ledger and the series files alone', async () => {
     const params = (q: Query): Record<string, string> =>
       q.kind === 'range' ? { query: q.query, start: String(q.start! / 1000), end: String(q.end! / 1000), step: String(q.step! / 1000) } : { query: q.query, time: String(q.time! / 1000) }
     const plan = async (q: Query, method: 'GET' | 'POST' = 'GET') => {
       const res = await api(w.a.key, '/api/v1/plan', params(q), { method })
       expect(res.status).toBe(200)
-      // Nothing but the ledger is read.
-      expect([cost(res, 'Shard-Calls'), cost(res, 'Leaf-Calls'), cost(res, 'R2-Gets'), cost(res, 'Cache-Hits'), cost(res, 'Samples-Loaded')]).toEqual([0, 0, 0, 0, 0])
+      // No shard and no sample is read (the limits it can tell: plan.test.ts).
+      expect([cost(res, 'Shard-Calls'), cost(res, 'Samples-Loaded')]).toEqual([0, 0])
       return (await res.json<{ status: string; data: Record<string, unknown> }>()).data
     }
     const instant = QUERIES.find((q) => q.kind === 'instant' && q.query.includes('http_requests_total'))!
@@ -251,8 +216,11 @@ describe('split execution', () => {
           filesToRead: cost(real, 'Files-Read'),
           bytesToRead: cost(real, 'Bytes-Read'),
           scanSamples: cost(real, 'Scan-Samples'),
-          seriesEstimate: cost(real, 'Series-Estimate'),
+          // The series it loads, as the series files list them (some are in the tail here too).
+          seriesEstimate: cost(real, 'Series-Loaded'),
           refusal: null,
+          warnings: [],
+          limitsChecked: ['max_scan_samples', 'max_files', 'max_fetch_bytes', 'max_series', 'max_step_points', 'max_samples'],
         })
       }
     }

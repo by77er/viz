@@ -150,7 +150,7 @@ fn data_free_scalar(e: &Expr) -> bool {
 
 /// What a series-local expression does to labels.
 #[derive(Default)]
-struct Local {
+pub(crate) struct Local {
     /// Labels it may set or remove (`label_replace`/`label_join` targets).
     set: BTreeSet<String>,
     /// It drops the metric name (and `__type__`, `__unit__`) somewhere.
@@ -171,7 +171,7 @@ fn selector_local(vs: &VectorSelector) -> Result<Local, String> {
 }
 
 /// Is `e` an instant vector whose value for each series depends only on that series?
-fn series_local(e: &Expr) -> Result<Local, String> {
+pub(crate) fn series_local(e: &Expr) -> Result<Local, String> {
     match e {
         Expr::Paren(p) => series_local(&p.expr),
         Expr::VectorSelector(vs) => selector_local(vs),

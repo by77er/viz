@@ -18,7 +18,7 @@ use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use viz_promql::{MatchOp, Matcher};
 use viz_query::split::{self, SplitPlan};
-use viz_query::{file_plan, part_plan, part_sids, plan, sample_plan, selectors, FilePlan, FileRead, Limits, Options, PartFilter, ScanInput, SplitKey};
+use viz_query::{counted_plan, file_plan, foresee, part_plan, part_sids, plan, sample_plan, selectors, FilePlan, FileRead, Known, Limit, Limits, Options, PartFilter, ScanInput, SplitKey};
 use viz_storage::{batch, encode_segment_with, sparse, FileIndex, WriteOptions};
 
 fn cut(file: &[u8], p: &FilePlan) -> Option<Vec<u8>> {
@@ -56,6 +56,24 @@ fn covers(have: &FilePlan, need: &FilePlan) -> bool {
 fn idx(v: &[String]) -> Vec<&str> {
     v.iter().map(|s| s.as_str()).collect()
 }
+
+/// Queries of the pool that answer at most one series for each one they load.
+const ONE_FOR_ONE: &[&str] = &[
+    "m",
+    r#"m{inst!~"0|1"}"#,
+    "m offset 30s",
+    "m @ start()",
+    "rate(n[1m])",
+    "quantile_over_time(0.7, m[1m])",
+    "m == 3",
+    "2 < bool m",
+    "-m",
+    "abs(m - 5)",
+    "clamp(m, 2, 6)",
+    "sort_desc(m)",
+    r#"label_join(m, "dst", "/", "job", "inst")"#,
+    "max_over_time(rate(n[1m])[3m:30s])",
+];
 
 fn run(i: &ScanInput<'_>, q: &str, start: i64, end: i64, step: i64) -> Result<(String, viz_query::Stats), String> {
     let opts = Options { limits: Limits::unlimited(), ..Options::default() };
@@ -164,6 +182,95 @@ proptest! {
                             // Only a series that carries a label of the key's `without` can be
                             // outside its part's id range.
                             prop_assert!(!key.without.is_empty(), "query {}: the id range missed a part's series with no `without` label", q);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the limits will say, told from the series files and the fragments (`foresee`): the
+    /// series are counted as the files list them, the samples between two bounds, and a query is
+    /// refused here exactly when evaluation refuses it, wherever the counts are the true ones.
+    #[test]
+    fn foresee_says_what_evaluation_says(
+        h in history_strategy(),
+        layout in layout_strategy(),
+        start in (T0 - 20_000)..(T0 + 400_000),
+        nsteps in 1i64..8,
+        step in prop_oneof![Just(15_000i64), 1_000i64..120_000],
+        paired in any::<bool>(),
+        less in 0u64..3,
+    ) {
+        let end = start + (nsteps - 1) * step;
+        let b = h.encoded();
+        // The lake alone: what is not flushed is not in a plan.
+        let layout = Layout { tail_from: b.len(), ..layout };
+        let s = store(&b, &layout);
+        let input = s.input();
+        let ident: Vec<Option<usize>> = (0..s.sample_files.len()).map(Some).collect();
+        let pairs = paired.then_some(&ident[..]);
+        for q in QUERIES.iter().chain(EXTRA) {
+            let Ok(sels) = selectors(q, start, end, step) else { continue };
+            let reads: Vec<viz_query::FetchRange> = sels.iter().map(|r| viz_query::FetchRange { matchers: r.matchers.clone(), min_ts: r.min_ts_ms, max_ts: r.max_ts_ms }).collect();
+            let p = counted_plan(&input.series_files, &idx(&s.sample_index), &reads, pairs, 0).unwrap();
+            let plain = sample_plan(&input.series_files, &idx(&s.sample_index), &reads, None, pairs, 0).unwrap();
+            prop_assert_eq!((&p.files, p.series, &p.per_read), (&plain.files, plain.series, &plain.per_read), "query {}: counting changes the plan", q);
+            prop_assert!(p.carrier.is_none() && plain.sure.is_none(), "query {}: a plan evaluates nothing", q);
+            // Per read: the series of the files whose times meet the read's.
+            for (r, n) in reads.iter().zip(&p.per_read) {
+                let ms: Vec<_> = r.matchers.iter().map(|m| m.compile().unwrap()).collect();
+                let want = per_file_reference(&b, &layout, r.min_ts, r.max_ts).into_iter().filter(|l| ms.iter().all(|m| m.matches(l))).count() as u64;
+                prop_assert_eq!(*n, want, "query {}: series of {:?}", q, r);
+            }
+            // The samples of the reads as the files hold them, each file by itself.
+            let mut stored = 0u64;
+            for (f, sf) in s.sample_files.iter().zip(&s.series_files) {
+                for r in &reads {
+                    let ms: Vec<viz_storage::Matcher> = r.matchers.iter().map(viz_query::to_storage_matcher).collect();
+                    let one = ScanInput { series_files: vec![sf], sample_files: vec![f], tail_batches: vec![] };
+                    stored += viz_storage::select(&one, &ms, r.min_ts, r.max_ts).unwrap().iter().map(|x| x.ts.len() as u64).sum::<u64>();
+                }
+            }
+            let (least, most) = (p.sure.unwrap(), p.files.iter().map(|f| f.rows.unwrap()).sum::<u64>());
+            prop_assert!(least <= stored && stored <= most, "query {}: {} <= {} <= {}", q, least, stored, most);
+
+            // Limits around what the query really loads.
+            let Ok((_, st)) = run(&input, q, start, end, step) else { continue };
+            let known = Known { series: &p.per_read, samples: (least, most) };
+            let cells = sels.iter().zip(&p.per_read).map(|(s, n)| s.steps as u64 * n).max().unwrap_or(0);
+            let free = Limits::unlimited();
+            for (limit, limits) in [
+                (Limit::MaxSeries, Limits { max_series: st.series.saturating_sub(less), ..free }),
+                (Limit::MaxStepPoints, Limits { max_step_points: cells.saturating_sub(less), ..free }),
+                (Limit::MaxSamples, Limits { max_samples: st.samples.saturating_sub(less), ..free }),
+                (Limit::MaxOutputPoints, Limits { max_output_points: st.output_points.saturating_sub(less), ..free }),
+            ] {
+                let opts = Options { limits, ..Options::default() };
+                let told = foresee(q, start, end, step, &opts, &known).unwrap();
+                let got = viz_query::query_range_with(&input, q, start, end, step, &opts).err();
+                prop_assert!(got.is_none() || got.as_ref().unwrap().limit.is_some_and(|l| l.0 == limit), "query {}: {:?}", q, got);
+                match limit {
+                    Limit::MaxSeries | Limit::MaxStepPoints => {
+                        // Exact where no series has a hole over the range (then the count is the true one).
+                        if p.series == st.series {
+                            prop_assert_eq!(&told.refusal, &got, "query {} under {:?}", q, limits);
+                        } else {
+                            prop_assert!(got.is_none() || told.refusal.is_some(), "query {} under {:?}: refused unforeseen", q, limits);
+                        }
+                    }
+                    Limit::MaxSamples => {
+                        if let Some(e) = &told.refusal {
+                            prop_assert!(stored > limits.max_samples, "query {}: {:?} where {} are stored", q, e, stored);
+                            prop_assert!(got.is_some() || stored > st.samples, "query {}: {:?}, and it was answered", q, e);
+                        }
+                        prop_assert!(got.is_none() || told.refusal.is_some() || told.warnings.iter().any(|w| w.contains("max_samples")), "query {}: refused without a word", q);
+                    }
+                    _ => {
+                        // An answer of the samples or of a series for each: its points are bounded.
+                        prop_assert!(told.refusal.is_none(), "query {}: {:?}", q, told);
+                        if got.is_some() && ONE_FOR_ONE.contains(q) {
+                            prop_assert!(told.warnings.iter().any(|w| w.contains("max_output_points")), "query {}: refused without a word", q);
                         }
                     }
                 }

@@ -84,7 +84,8 @@ const NOT_SPLIT: &[(&str, &str)] = &[
     ("1 + 1", "no selector"),
     ("sum(m)[1m:15s]", "range vector"),
     ("sum(m offset 1m) + rate(n[1m])", "outside"),
-    ("limitk(1, m)", "does not decompose"),
+    // Not a query this engine evaluates: refused where it is parsed (`viz_promql::parse`).
+    ("limitk(1, m)", "unsupported: limitk"),
 ];
 
 fn opts() -> Options {

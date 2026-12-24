@@ -21,7 +21,7 @@ import type { ScanInput } from '../../contracts/engine'
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
 import { poolMap } from '../../edge/src/route'
 import { checkSignal, signalOfShard, withSignal } from './shards'
-import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
+import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Foresight, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
 import { hash32, shardName, tenantSlots } from '../../shard/src/pool'
 import { type Env, LIMITS_BUDGET_BYTES, type TenantLimits, fileCacheTtl, leafPoolSize } from './config'
 import { type EvaluateAnswer, type EvaluateRequest, type EvaluateStats, type FileRef, MAX_BYTES_PER_CALL, MAX_READS_PER_CALL, type CardinalityRequest, type MetaAnswer, type MetaRequest, type ReadItem, type ReadResult, type TailRefusal } from './leaf'
@@ -148,7 +148,7 @@ export const newCost = (): Cost => ({
 /** The plan-only answer's fields that come from what was recorded so far. */
 const planOf = (c: Context): Omit<QueryPlan, 'execution' | 'splitReason'> => ({
   leaves: 0, ledgerVersion: c.cost.ledgerVersion, filesListed: c.cost.filesListed, filesSkipped: c.cost.filesSkipped, filesToRead: 0, bytesToRead: 0,
-  scanSamples: c.cost.scanSamples, seriesEstimate: c.cost.seriesEstimate, refusal: null,
+  scanSamples: c.cost.scanSamples, seriesEstimate: c.cost.seriesEstimate, refusal: null, warnings: [], limitsChecked: [],
 })
 
 /**
@@ -971,9 +971,29 @@ export interface QueryPlan {
   filesToRead: number
   bytesToRead: number
   scanSamples: number
+  /**
+   * Series the query loads, summed over its selectors as `max_series` counts them: from the
+   * series files, or, when they are more than one place reads (`warnings` says so), estimated
+   * from their row groups, which hold other metrics too.
+   */
   seriesEstimate: number
-  /** The refusal the query would get before anything is fetched, or null. */
+  /**
+   * The refusal the query would get from a limit of `limitsChecked`, or null. It speaks for the
+   * files: rows that are not flushed yet come on top, a sample stored twice is counted twice, and
+   * a series with samples before and after the range, and none in it, is counted.
+   */
   refusal: { errorType: string; error: string } | null
+  /** Limits the query may pass, a sentence each: only evaluating it tells. */
+  warnings: string[]
+  /** The limits that were compared with the query's numbers. Any other can still refuse it. */
+  limitsChecked: string[]
+}
+
+/** What a plan needs instead of an evaluation. */
+export interface Explain<T> {
+  /** What `limits` say of the query for these numbers (the engine's `foresee`). */
+  foresee: (known: { series: number[]; least: number; most: number }, limits: QueryLimits) => Foresight
+  done: (p: QueryPlan) => T
 }
 
 /**
@@ -981,8 +1001,9 @@ export interface QueryPlan {
  * version: the files the ranges can touch and every shard's rows above its watermark.
  * Calls `evaluate` with it and returns its result. `reads` are the reads evaluation will
  * make (one per selector, unmerged): they size the scan before anything is fetched.
- * With `explain`, stops after the ledger read and returns what the query would do
- * (no shard, leaf or R2 is touched).
+ * With `explain`, stops before the samples and the tail are read and returns what the query
+ * would do: from the ledger, and from the series files (which say how many series it loads)
+ * unless the ledger's numbers already refuse it or they do not fit one place.
  */
 /** A query that decomposes, with what the split path needs. */
 export interface SplitSpec<T> {
@@ -1009,9 +1030,9 @@ const sumPlanned = (ps: Planned[]): number => ps.reduce((a, p) => a + plannedByt
 /** Whether resolving matchers against series files can prune: some read selects by more than `__name__ =`. */
 export const resolvable = (reads: FetchRange[]): boolean => reads.some((r) => r.matchers.some((m) => !(m.name === '__name__' && m.op === '=')))
 
-export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRange[], evaluate: (input: ScanInput) => T, split?: SplitSpec<T>, explain?: (p: QueryPlan) => T): Promise<T> {
+export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRange[], evaluate: (input: ScanInput) => T, split?: SplitSpec<T>, explain?: Explain<T>): Promise<T> {
   // No selector (`1 + 1`, `time()`): nothing to read, and no reason to wake anything.
-  if (ranges.length === 0 && explain) return explain({ ...planOf(c), execution: 'none', splitReason: 'the query reads no data' })
+  if (ranges.length === 0 && explain) return explain.done({ ...planOf(c), execution: 'none', splitReason: 'the query reads no data' })
   if (ranges.length === 0) return timed(c, evaluate, { seriesFiles: [], sampleFiles: [], tailBatches: [] })
   const minTs = Math.min(...ranges.map((r) => r.minTs))
   const maxTs = Math.max(...ranges.map((r) => r.maxTs))
@@ -1180,7 +1201,20 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
       // of reads, so only when it can change the answer.
       // The selected series, to evaluate with instead of the series files (engine `samplePlan`).
       let carrier: Uint8Array | null = null
-      if (!explain && hooks.forceLeaves === undefined && overOnePlace(scan, seriesEst, lakeBytesAll, series.length + samples.length) && resolvable(reads) && sumPlanned(seriesPlans) <= c.limits.maxFetchBytes) {
+      // Where the query runs, and the refusal it gets from the numbers so far.
+      const verdict = () => {
+        const files = series.length + samples.length
+        const splitting =
+          split !== undefined &&
+          (hooks.forceLeaves !== undefined || scan > c.limits.splitAboveSamples || seriesEst > c.limits.splitAboveSeries || lakeBytesAll > c.limits.maxFetchBytes || files > c.limits.maxFiles)
+        return { splitting, refusal: refusalBeforeFetch(c, splitting, scan, files, lakeBytesAll) }
+      }
+      const seriesFit = sumPlanned(seriesPlans) <= c.limits.maxFetchBytes
+      const resolving = hooks.forceLeaves === undefined && overOnePlace(scan, seriesEst, lakeBytesAll, series.length + samples.length) && resolvable(reads) && seriesFit
+      // A plan counts the query's own series too, however the query itself would read them.
+      let counted: { series: number[]; least: number; most: number } | null = null
+      if (resolving || (explain && seriesFit && !verdict().refusal)) {
+        if (explain) release ??= reserveBytes(c, sumPlanned(seriesPlans))
         let got: Uint8Array[]
         try {
           got = await fetchFiles(c, seriesPlans, have)
@@ -1192,30 +1226,52 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
         const t0 = performance.now()
         // Each sample file is planned for the series of its own series file (the pair).
         const at = new Map(seriesPlans.map((p, i) => [pairKey(p.f.key), i]))
-        const rp = c.engine.samplePlan(got, samples.map((f) => f.index), reads, undefined, samples.map((f) => at.get(pairKey(f.key)) ?? null))
+        const indexes = samples.map((f) => f.index)
+        const pairs = samples.map((f) => at.get(pairKey(f.key)) ?? null)
+        const rp = explain ? c.engine.countedPlan(got, indexes, reads, pairs) : c.engine.samplePlan(got, indexes, reads, undefined, pairs)
         c.cost.engineMs += Math.round(performance.now() - t0)
-        scan = rp.files.reduce<number>((a, p, i) => a + (p.rows ?? samples[i]!.rows * reads.length), 0)
-        samplePlans = toPlanned(samples, rp.files)
-        samples = samples.filter((_, i) => rp.files[i]!.read !== 'skip')
-        seriesEst = rp.series
-        carrier = rp.carrier
-        // With the carrier, the series files are not needed again: let them go.
-        if (carrier) for (const p of seriesPlans) have.delete(planKey(p))
-        lakeBytesAll = sumPlanned(seriesPlans) + sumPlanned(samplePlans)
-        c.cost.scanSamples = scan
-        c.cost.seriesEstimate = seriesEst
-        c.cost.filesSkipped = listed.length - series.length - samples.length
-        c.cost.pruning = 'series'
+        const rows = rp.files.reduce<number>((a, p, i) => a + (p.rows ?? samples[i]!.rows * reads.length), 0)
+        if (explain) counted = { series: rp.perRead, least: rp.sure ?? 0, most: rows }
+        if (resolving) {
+          scan = rows
+          samplePlans = toPlanned(samples, rp.files)
+          samples = samples.filter((_, i) => rp.files[i]!.read !== 'skip')
+          seriesEst = rp.series
+          carrier = rp.carrier
+          // With the carrier, the series files are not needed again: let them go.
+          if (carrier) for (const p of seriesPlans) have.delete(planKey(p))
+          lakeBytesAll = sumPlanned(seriesPlans) + sumPlanned(samplePlans)
+          c.cost.scanSamples = scan
+          c.cost.seriesEstimate = seriesEst
+          c.cost.filesSkipped = listed.length - series.length - samples.length
+          c.cost.pruning = 'series'
+        }
       }
       const wanted = [...series, ...samples]
-      const splitting =
-        split !== undefined &&
-        (hooks.forceLeaves !== undefined || scan > c.limits.splitAboveSamples || seriesEst > c.limits.splitAboveSeries || lakeBytesAll > c.limits.maxFetchBytes || wanted.length > c.limits.maxFiles)
-      const refusal = refusalBeforeFetch(c, splitting, scan, wanted.length, lakeBytesAll)
+      const { splitting, refusal } = verdict()
       if (explain) {
         const leaves = splitting ? (hooks.forceLeaves ?? leafCount(c.limits, leafPoolSize(c.env), scan, seriesEst)) : 0
         const why = split === undefined ? c.cost.splitReason : splitting ? '' : 'the query fits in one place'
-        return explain({ ...planOf(c), execution: splitting ? 'split' : 'single', splitReason: why, leaves, filesToRead: wanted.length, bytesToRead: lakeBytesAll, refusal: refusal && { errorType: refusal.errorType, error: refusal.message } })
+        if (counted) {
+          // What the plan itself read, and the series as the files list them.
+          c.cost.filesRead = seriesPlans.length
+          c.cost.bytesRead = sumPlanned(seriesPlans)
+          c.cost.seriesEstimate = counted.series.reduce((a, n) => a + n, 0)
+        }
+        const plan: QueryPlan = {
+          ...planOf(c), execution: splitting ? 'split' : 'single', splitReason: why, leaves, filesToRead: wanted.length, bytesToRead: lakeBytesAll,
+          refusal: refusal && { errorType: refusal.errorType, error: refusal.message },
+          limitsChecked: splitting ? ['max_query_scan_samples', 'max_query_files', 'max_query_fetch_bytes'] : ['max_scan_samples', 'max_files', 'max_fetch_bytes'],
+        }
+        if (!refusal && counted) {
+          const said = explain.foresee(counted, splitting ? splitLimits(c, leaves) : c.limits)
+          plan.refusal = said.refusal
+          plan.warnings = said.warnings
+          plan.limitsChecked.push('max_series', 'max_step_points', 'max_samples')
+        } else if (!refusal) {
+          plan.warnings = [`the series files in range are ${sumPlanned(seriesPlans)} bytes, more than max_fetch_bytes (${c.limits.maxFetchBytes}): the series are estimated from their row groups, and max_series, max_step_points and max_samples were not checked`]
+        }
+        return explain.done(plan)
       }
       if (split && splitting) {
         // ── Split execution: leaves read and evaluate parts of the series. ──
@@ -1528,6 +1584,14 @@ export function readerGroups(series: FileEntry[], samples: FileEntry[]): { serie
   return groups
 }
 
+/** What a query split over `L` leaves may load and hold, all leaves together (each at most what one isolate may). */
+const splitLimits = (c: Context, L: number): QueryLimits => ({
+  ...c.limits,
+  maxSamples: Math.min(c.limits.maxQuerySamples, L * c.limits.maxSamples),
+  maxSeries: Math.min(c.limits.maxQuerySeries, L * c.limits.maxSeries),
+  maxStepPoints: L * c.limits.maxStepPoints,
+})
+
 /** `total` cut into `n` shares that add up to it. */
 const share = (total: number, n: number, j: number): number => Math.floor(total / n) + (j < total % n ? 1 : 0)
 
@@ -1549,8 +1613,8 @@ async function runSplit<T>(
   const pool = leafPoolSize(c.env)
   c.cost.splitLeaves = L
   // The query's budget, and each leaf's share of it (never more than one isolate may hold).
-  const qSamples = Math.min(c.limits.maxQuerySamples, L * c.limits.maxSamples)
-  const qSeries = Math.min(c.limits.maxQuerySeries, L * c.limits.maxSeries)
+  const limits = splitLimits(c, L)
+  const { maxSamples: qSamples, maxSeries: qSeries } = limits
   const groups = readerGroups(series, samples)
   if (hooks.sampleOrder) hooks.sampleOrder(groups.flatMap((g) => g.samples.map((f) => f.key)))
   const ttl = fileCacheTtl(c.env)
@@ -1672,7 +1736,6 @@ async function runSplit<T>(
   // there, or could not say: that part may have missed one of its own (its id is elsewhere). Not merged.
   if (seriesByPart && (foreign > 0 || unknown > 0) && !hooks.ignoreForeign) return { status: 'foreign', count: foreign, unknown }
   checkDeadline(c)
-  const limits: QueryLimits = { ...c.limits, maxSamples: qSamples, maxSeries: qSeries, maxStepPoints: L * c.limits.maxStepPoints }
   const t0 = performance.now()
   try {
     return { status: 'ok', out: c.engine.mergeJson(answers, spec.query, spec.grid, limits) }
