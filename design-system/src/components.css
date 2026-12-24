@@ -193,7 +193,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] tr { display: flex; flex-wrap: wrap; align-items: baseline; border-bottom: var(--hairline) solid var(--rule); }
   .vz-table[data-fold] tbody tr { padding-block: var(--space-1); }
   .vz-table[data-fold] thead tr { align-items: center; background: var(--sunken); }
-  .vz-table[data-fold] th, .vz-table[data-fold] td { display: block; position: static; z-index: auto; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
+  .vz-table[data-fold] th, .vz-table[data-fold] td { display: block; position: static; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
   .vz-table[data-fold] td { padding-block: var(--space-1); }
   .vz-table[data-fold] th:first-child, .vz-table[data-fold] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold] tbody tr { position: relative; }
@@ -221,7 +221,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] tr { display: flex; flex-wrap: wrap; align-items: baseline; border-bottom: var(--hairline) solid var(--rule); }
   .vz-table[data-fold="wide"] tbody tr { padding-block: var(--space-1); }
   .vz-table[data-fold="wide"] thead tr { align-items: center; background: var(--sunken); }
-  .vz-table[data-fold="wide"] th, .vz-table[data-fold="wide"] td { display: block; position: static; z-index: auto; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
+  .vz-table[data-fold="wide"] th, .vz-table[data-fold="wide"] td { display: block; position: static; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
   .vz-table[data-fold="wide"] td { padding-block: var(--space-1); }
   .vz-table[data-fold="wide"] th:first-child, .vz-table[data-fold="wide"] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold="wide"] tbody tr { position: relative; }

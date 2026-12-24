@@ -4,6 +4,7 @@
  *
  *   default export   edge (`POST /api/v1/write`, `/v1/metrics`, `/v1/traces`, `/v1/logs`, `/loki/api/v1/push`) + query (the rest)
  *   Flush            the flush entrypoint (`flushTenant(tenant, shardName)` over RPC)
+ *   TenantStreams    the entrypoint control registers a tenant's streams through (contracts/ingest.ts)
  *   Shard, Ledger    the write path's Durable Objects
  *   Leaf             the query leaves
  */
@@ -13,6 +14,7 @@ import query, { type Env } from '../src/index'
 export { Shard } from '../../shard/src/shard'
 export { Ledger } from '../../ledger/src/ledger'
 export { Flush } from '../../flush/src/index'
+export { TenantStreams } from '../../edge/src/streams'
 export { Leaf } from '../src/index'
 
 // Spans and logs (edge, behind INGEST_SIGNALS) too: test/signals.e2e.test.ts sends them through the write path.

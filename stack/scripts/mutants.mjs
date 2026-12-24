@@ -3,10 +3,10 @@
 //   node scripts/mutants.mjs [part] [substring of a mutant name]      (from stack/)
 //   MUTANT_FILES=compact/,janitor/ node scripts/mutants.mjs all          only mutants in those files
 //   node scripts/mutants.mjs --check [part] [substring]                 check mode: list every mutant
-//     whose pattern does not occur in its file (STALE) or occurs more than once (AMBIGUOUS: only the
+//     whose pattern does not occur in its file (NOT APPLIED) or occurs more than once (only the
 //     first is mutated); applies nothing, runs no test, writes nothing, so it may run in the
-//     checkout. Exits 1 if any pattern does not apply (deploy/ci/mutants-check.cjs).
-// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
+//     checkout. Exits 1 if any pattern does not apply.
+// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway, registration. Paths are
 // relative to the root of the tree the script sits in.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
@@ -14,7 +14,9 @@
 // refuses to run in a git checkout. Copy the components it touches (and their siblings' sources
 // and node_modules links) elsewhere and run this file from the copy.
 import { execSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -25,8 +27,7 @@ if (!CHECK && existsSync(`${ROOT}.git`)) {
   process.exit(2)
 }
 // At most two test workers (AGENTS.md, shared machine).
-// And no module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
-const W = '--maxWorkers=2 --no-fsModuleCache'
+const W = '--maxWorkers=2'
 const T = {
   shardTrigger: ['shard', `npx vitest run ${W} test/trigger.test.ts`],
   shardSeries: ['shard', `npx vitest run ${W} test/series.test.ts`],
@@ -50,9 +51,28 @@ const T = {
   janitorPub: ['janitor', `npx vitest run ${W} test/publication.test.ts`],
   stackPub: ['stack', `npx vitest run ${W} test/publisher.test.ts`],
   gatewayE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W}`],
+  registration: ['stack', `npx vitest run ${W} test/registration.test.ts`],
+  registrationE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W} test/gateway/registration.e2e.test.ts`],
 }
 
 const mutants = [
+  // ── Registration before writes, from sender to shard (D61, D111) ──
+  ['registration', 'a shard takes a new stream\'s first write unregistered', 'shard/src/shard.ts', T.registration,
+    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", 'return true'],
+  ['registration', 'a stream that holds rows waits for its registration too (a tenant of the mode before is refused)', 'shard/src/shard.ts', T.registration,
+    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", "return this.mode() === 'lazy' || s.registered"],
+  ['registration', 'edge answers a registering refusal 429', 'edge/src/route.ts', T.registration,
+    "if (scope === 'overload' || scope === 'registering')", "if (scope === 'overload')"],
+  ['registration', 'streams registered ahead for metrics only', 'edge/src/streams.ts', T.registration,
+    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ['registration', 'streams registered ahead for metrics only (from the bootstrap on)', 'edge/src/streams.ts', T.registrationE2E,
+    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ['registration', 'control does not ask for a new tenant', 'control/src/tenant.ts', T.registrationE2E,
+    'const registered = await askForStreams(this.streams, tenant, null)', 'const registered = true'],
+  ['registration', 'a tenant is not made when viz-ingest has no such entrypoint', 'control/src/streams.ts', T.registrationE2E,
+    '  } catch {\n    return false\n  } finally {', '  } finally {'],
+  ['registration', 'control does not ask before it publishes a changed map', 'control/src/tenant.ts', T.registrationE2E,
+    "if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {", 'if (false) {'],
   // ── Part 1: flush triggering ──
   ['trigger', 'a seal writes no notification', 'shard/src/shard.ts', T.shardTrigger,
     "    sql.exec(`INSERT INTO notify (tenant, due) VALUES (?, ?) ON CONFLICT (tenant) DO UPDATE SET due = excluded.due`, tenant, now)\n", ''],
@@ -191,9 +211,9 @@ const mutants = [
   ['deletion', 'retention keeps one day too few', 'janitor/src/janitor.ts', T.janitor,
     "  const cutoff = now - days * DAY_MS", "  const cutoff = now - (days - 1) * DAY_MS"],
   ['deletion', 'retention is due at every midnight (idle tenants wake daily)', 'stack/src/maintain.ts', T.triggers,
-    "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push(at)\n", "    const at = expiresAt(await oldestDay(METRIC_TABLES), expired.keepDays)\n    if (at !== null) due.push((Math.floor(now / DAY_MS) + 1) * DAY_MS)\n"],
+    "  if (days.length > 0 && expired.keepDays !== null) due.push(Date.parse(`${days[0]}T00:00:00Z`) + (expired.keepDays + 1) * DAY_MS)", "  if (days.length > 0) due.push((Math.floor(now / DAY_MS) + 1) * DAY_MS)"],
   ['deletion', 'retention is due a day before the oldest day expires', 'stack/src/maintain.ts', T.triggers,
-    "+ (keepDays + 1) * DAY_MS)", "+ keepDays * DAY_MS)"],
+    "(expired.keepDays + 1) * DAY_MS)", "expired.keepDays * DAY_MS)"],
   ['deletion', 'an unreadable retention record means one day', 'janitor/src/janitor.ts', T.janitor,
     "  return parseRetention(raw)", "  const p = parseRetention(raw)\n  return p.status === 'ok' ? p : { status: 'ok', policy: { metric_samples_days: 1 }, source: 'default' }"],
 
@@ -225,11 +245,11 @@ const mutants = [
   ['limit', 'edge sends the whole limit to every shard (no share)', 'edge/src/route.ts', T.edge,
     "Math.ceil(limit / tenantSlots(map, tenant).length)", "limit"],
   ['limit', 'an unreadable limits record means no limit', 'edge/src/route.ts', T.edge,
-    "  const out: IngestLimits = { activeSeries, rates }\n", "  if (unreadable) activeSeries = Infinity\n  const out: IngestLimits = { activeSeries, rates }\n"],
+    "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n", "    if (typeof n === 'number' && Number.isInteger(n) && n >= 0) limit = n\n    else limit = Infinity\n"],
   ['limit', 'OTLP partial_success does not count the refused points', 'edge/src/index.ts', T.edge,
     "exportResponse(json, c.rejectedTotal + (l?.rows ?? 0), message)", "exportResponse(json, c.rejectedTotal, message)"],
   ['limit', 'edge sends no series ids', 'edge/src/route.ts', T.edge,
-    "seriesIds: b.seriesIds, seriesLimit,", "seriesLimit,"],
+    "seriesIds: b.seriesIds, seriesLimit })", "seriesLimit })"],
 
   // ── Part 6: the review of the completed write path (design/reviews/write-path-completion.md),
   //    the protocol model's F13/F14/F15 (spec/README.md), and contracts/COMPATIBILITY.md ──
@@ -274,11 +294,11 @@ const mutants = [
   ['review', 'R-7: the window of shards never moves on', 'flush/src/sweep.ts', T.cron,
     "  const start = (Math.floor(now / HOUR_MS) * max) % shards.length", "  const start = 0"],
   ['review', 'R-11(b): maintenance after every run, changed or not', 'flush/src/consumer.ts', T.consumer,
-    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed)"],
+    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      await opts.onFlushed?.(result)"],
   ['review', 'R-11(b): a redelivery after a failed request does not ask again', 'flush/src/consumer.ts', T.consumer,
-    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.changed)"],
+    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.changed) await opts.onFlushed?.(result)"],
   ['review', 'R-11(b): a run that admitted something and then stopped does not ask', 'flush/src/consumer.ts', T.consumer,
-    "if (onFlushed && (result.changed || messages.some((m) => m.attempts > 1)))", "if (onFlushed && result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1)))"],
+    "      if (result.changed || messages.some((m) => m.attempts > 1)) await opts.onFlushed?.(result)", "      if (result.status === 'ok' && (result.changed || messages.some((m) => m.attempts > 1))) await opts.onFlushed?.(result)"],
   ['review', 'R-11(b): a flush never reports a change', 'flush/src/flush.ts', T.consumer,
     "  out.changed = out.segments.some(", "  out.changed = false && out.segments.some("],
   ['review', 'R-11(c): the marker write is not retried', 'stack/src/maintain.ts', T.cron,
@@ -338,7 +358,7 @@ const mutants = [
   ['publication', 'the flush path nudges the publisher', 'stack/src/maintain.ts', T.stackPub,
     '  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}', "  await nudge(env.PUBLISHER, env.CELL || 'cell-0', [result.tenant])\n  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}"],
   ['publication', 'ingest asks the publisher before acknowledging', 'stack/src/index.ts', T.stackPub,
-    ' ? answerHealth(req, env, BINDINGS) : edge.fetch(req, env)),', " ? answerHealth(req, env, BINDINGS) : import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])).then(() => edge.fetch(req, env))),"],
+    '  fetch: (req, env) => edge.fetch(req, env),', "  fetch: async (req, env) => ((await (await import('../../publisher/src/nudge')).nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])), edge.fetch(req, env)),"],
   ['publication', 'the cron nudges the publisher (an idle deployment wakes it hourly)', 'stack/src/index.ts', T.triggers,
     '  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now)])', "  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now), import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['cron']))])"],
   // ── Traces and logs, stage 3: the public path through the gateway (test/gateway/) ──
@@ -367,9 +387,23 @@ const selected = (p, name, file) =>
   (!part || part === 'all' || p === part) && (!only || name.includes(only)) && (!files || files.some((f) => file.startsWith(f)))
 
 if (CHECK) {
-  const { default: checkMutants } = await import('../../deploy/ci/mutants-check.cjs')
-  const chosen = mutants.filter(([p, name, file]) => selected(p, name, file))
-  checkMutants(ROOT, chosen.map(([p, name, file, , from, to]) => ({ name: `[${p}] ${name}`, edits: [[file, from, to]] })), { first: true })
+  let stale = 0
+  let checked = 0
+  for (const [p, name, file, , from, to] of mutants) {
+    if (!selected(p, name, file)) continue
+    checked++
+    const path = ROOT + file
+    const n = existsSync(path) ? readFileSync(path, 'utf8').split(from).length - 1 : -1
+    if (n <= 0 || from === to) {
+      stale++
+      const why = n < 0 ? `${file} does not exist` : n === 0 ? `pattern not found in ${file}` : 'the replacement equals the pattern'
+      console.log(`NOT APPLIED  [${p}] ${name} (${why})`)
+    } else if (n > 1) {
+      console.log(`AMBIGUOUS    [${p}] ${name} (${n} matches in ${file}; the first is mutated)`)
+    }
+  }
+  console.log(stale === 0 ? `${checked} mutant(s) checked: every pattern applies` : `${checked} mutant(s) checked: ${stale} pattern(s) do not apply`)
+  process.exit(stale === 0 ? 0 : 1)
 }
 
 let survived = 0
@@ -385,11 +419,13 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
     tally[p].survived++
     continue
   }
-  writeFileSync(path, original.replace(from, () => to))
+  writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
+  // A module cache of the run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
+  const cache = mkdtempSync(join(tmpdir(), 'viz-stack-mutant-'))
   try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1', VITEST_FS_MODULE_CACHE_PATH: cache } })
   } catch (e) {
     failed = true
     const out = String(e.stdout) + String(e.stderr)
@@ -398,6 +434,7 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
       (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
+    rmSync(cache, { recursive: true, force: true })
   }
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++

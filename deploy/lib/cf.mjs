@@ -4,27 +4,11 @@
 
 const BASE = 'https://api.cloudflare.com/client/v4'
 
-/**
- * The codes Cloudflare answers with when it does not take the token: 9106 and 9109 for one that has expired or was revoked,
- * 10000 for one without the permission as well, 6003, 6111 and 1000 for something that is no token at all.
- */
-const TOKEN_REFUSED = new Set([1000, 1001, 6003, 6111, 9103, 9106, 9107, 9109, 10000, 10001])
-
-/** What to do about it: the one trouble here that nothing in the repository can repair (deploy/RUNNING.md). */
-export const TOKEN_WORDS =
-  'Cloudflare did not take the token in CLOUDFLARE_API_TOKEN: it has expired, was revoked, or may not do this. What serves is untouched. ' +
-  'The deploy workflow has it from the secret CLOUDFLARE_API_TOKEN of the GitHub environment "production"; on a laptop it is the environment variable. ' +
-  'How to replace it: deploy/RUNNING.md, "The Cloudflare token does not work any more".'
-
 export class CfError extends Error {
   constructor(status, path, errors) {
-    const said = `Cloudflare API ${status} on ${path}: ${(errors ?? []).map((e) => `${e.code} ${e.message}`).join('; ') || 'no detail'}`
-    const token = status === 401 || (errors ?? []).some((e) => TOKEN_REFUSED.has(e.code))
-    super(token ? `${said}\n  ${TOKEN_WORDS}` : said)
+    super(`Cloudflare API ${status} on ${path}: ${(errors ?? []).map((e) => `${e.code} ${e.message}`).join('; ') || 'no detail'}`)
     this.status = status
     this.errors = errors ?? []
-    /** Cloudflare refused the credential, not the request. */
-    this.token = token
   }
 }
 
@@ -49,18 +33,14 @@ const timeoutMs = () => {
   return Number.isFinite(n) && n > 0 ? n : CF_TIMEOUT_MS
 }
 
-/**
- * One API call under /accounts/{id}. Retries 429, 5xx, unreachable and timed out a few times. Returns the parsed envelope.
- * `raw`: the Response itself, whatever its status. `text`: `body` is the text to send, not a value to write as JSON; a string
- * is its content type, instead of JSON's.
- */
-export async function cf(method, path, body, { raw = false, okStatuses = [], text = false } = {}) {
+/** One API call under /accounts/{id}. Retries 429, 5xx, unreachable and timed out a few times. Returns the parsed envelope. */
+export async function cf(method, path, body, { raw = false, okStatuses = [] } = {}) {
   const url = `${BASE}/accounts/${account()}${path}`
   for (let attempt = 0; ; attempt++) {
     const init = { method, headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, signal: AbortSignal.timeout(timeoutMs()) }
     if (body !== undefined) {
-      init.headers['Content-Type'] = typeof text === 'string' ? text : 'application/json'
-      init.body = text ? body : JSON.stringify(body)
+      init.headers['Content-Type'] = 'application/json'
+      init.body = JSON.stringify(body)
     }
     let res
     try {
@@ -77,12 +57,12 @@ export async function cf(method, path, body, { raw = false, okStatuses = [], tex
       continue
     }
     if (raw) return res
-    const answer = await res.text()
+    const text = await res.text()
     let json
     try {
-      json = JSON.parse(answer)
+      json = JSON.parse(text)
     } catch {
-      json = { success: res.ok, result: answer }
+      json = { success: res.ok, result: text }
     }
     if (okStatuses.includes(res.status)) return { ...json, status: res.status }
     if (!res.ok || json.success === false) throw new CfError(res.status, path, json.errors)
@@ -103,27 +83,6 @@ export async function cfList(path, perPage = 100) {
   }
   return out
 }
-
-// ---- R2 objects ----
-
-const objectPath = (bucket, key) => `/r2/buckets/${encodeURIComponent(bucket)}/objects/${encodeURIComponent(key)}`
-
-/** The text of one object, or null when there is no such object (or no such bucket). */
-export async function getObject(bucket, key) {
-  const path = objectPath(bucket, key)
-  const res = await cf('GET', path, undefined, { raw: true })
-  const text = await res.text()
-  if (res.status === 404) return null
-  if (res.ok) return text
-  let errors
-  try {
-    errors = JSON.parse(text).errors
-  } catch {}
-  throw new CfError(res.status, path, errors)
-}
-
-/** Writes one object of JSON text. */
-export const putObject = (bucket, key, text) => cf('PUT', objectPath(bucket, key), text, { text: true })
 
 // ---- Workers ----
 
