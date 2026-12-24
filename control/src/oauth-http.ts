@@ -143,6 +143,9 @@ const readBytes = readCapped
 
 const mediaType = (req: Request): string => (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
 
+/** The parameters the token and revocation endpoints know (RFC 6749, 7009, 7523, 7636, 8707): only these are named in an answer. */
+const FORM_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 'code_verifier', 'refresh_token', 'scope', 'resource', 'token', 'token_type_hint', 'client_secret', 'client_assertion', 'client_assertion_type'])
+
 /** An `application/x-www-form-urlencoded` body. A parameter sent twice is an error (OAuth 2.1 §3.1, §3.2). */
 async function readForm(req: Request): Promise<Record<string, string> | Response> {
   if (mediaType(req) !== 'application/x-www-form-urlencoded') return oauthError(400, 'invalid_request', 'The body must be application/x-www-form-urlencoded.')
@@ -151,7 +154,7 @@ async function readForm(req: Request): Promise<Record<string, string> | Response
   const params = new URLSearchParams(new TextDecoder().decode(bytes))
   const out: Record<string, string> = {}
   for (const [k, v] of params) {
-    if (k in out) return oauthError(400, 'invalid_request', `The parameter ${k.slice(0, 40)} was sent more than once.`)
+    if (Object.hasOwn(out, k)) return oauthError(400, 'invalid_request', `${FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'} was sent more than once.`)
     out[k] = v
   }
   return out
@@ -246,7 +249,8 @@ const pageTooMany = (r: Refusal): Response =>
  * so it shows the error and the link that would deliver it.
  */
 function toClient(redirectUri: string, state: string | null, issuer: string, error: string, description: string): Response {
-  const link = callback(redirectUri, { error, error_description: description, state, iss: issuer })
+  // The characters an `error_description` may have (OAuth 2.1 §4.1.2.1).
+  const link = callback(redirectUri, { error, error_description: description.replace(/[^\x20\x21\x23-\x5b\x5d-\x7e]/g, ''), state, iss: issuer })
   return page(400, `viz: the application asked for something this server does not grant.\n\n${error}: ${description}\n\nNothing was stored. To tell the application, open:\n\n  ${link}\n\nor close this page.\n`)
 }
 
@@ -264,14 +268,14 @@ async function authzClient(env: OAuthHttpEnv, cfg: OAuthConfig, clientId: string
     // The URL's own rules concern only the string the requester sent: said in full.
     const problem = clientIdUrlProblem(clientId, cfg.hosts)
     // Connecting again fails the same way: said so (design review of the consent page, round 2, R2-5).
-    if (problem) return cannotReturn(`The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but the client id ${problem}.`, 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher fixes its address.')
+    if (problem) return cannotReturn(`The application is identified by an address that viz does not accept: the client id ${problem}.`, 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher fixes its address.')
     const got = await clientDocument(env, clientId, cfg.hosts, { network })
     // Never redirected (the draft §6.1): the person is told, and nothing is stored. What the fetch
     // found is not said to the requester, who may be anyone (review A2: the page would report the status
     // of any https path to anyone); the operator's log gets the reason, never the URL.
     if (!got.ok) {
       console.error('control: client metadata document not usable', got.why)
-      return got.transient ? documentUnavailable(got.retryAfterS ?? 60) : cannotReturn(`The application is identified by ${clientId}, but that address does not serve a usable client metadata document.`)
+      return got.transient ? documentUnavailable(got.retryAfterS ?? 60) : cannotReturn('The address that identifies the application does not serve a usable client metadata document.')
     }
     return { name: got.name, uris: got.uris, document: clientId, fetched: got.fetched, stale: got.stale === true }
   }
@@ -309,7 +313,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
   if (challenge === null || !CODE_CHALLENGE.test(challenge)) return back('invalid_request', 'code_challenge is required: the base64url SHA-256 of a code_verifier (PKCE).')
   if (q.get('code_challenge_method') !== 'S256') return back('invalid_request', 'code_challenge_method must be S256; plain is not accepted.')
   const scope = parseScope(q.get('scope'))
-  if ('unknown' in scope) return back('invalid_scope', `Unknown scope(s): ${scope.unknown.join(' ')}. Offered: ${OAUTH_SCOPES.join(' ')}.`)
+  if ('unknown' in scope) return back('invalid_scope', `The application asked for a permission that viz does not offer${scope.unknown === null ? '' : ` (${scope.unknown})`}. Offered: ${OAUTH_SCOPES.join(' ')}.`)
   const resources = q.getAll('resource')
   if (resources.length > 1) return back('invalid_target', 'One resource only.')
   // One of the configured resources (D102), the public origin's when the client names none.
@@ -395,7 +399,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
  * listed dead, is never counted here (round 2, m-2).
  */
 async function refusedHere(req: Request, env: OAuthHttpEnv, answer: Response): Promise<Response> {
-  const limited = await limitSource(env, req)
+  const limited = await limitSource(env, req, 'refused')
   return limited ? tooMany(limited.why, limited.retryAfterS, 'Nothing was changed.') : answer
 }
 
@@ -478,6 +482,13 @@ async function revoke(req: Request, env: OAuthHttpEnv, later: Later): Promise<Re
   return json(200, null)
 }
 
+/**
+ * Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything
+ * is counted or read. The browser sets these headers and no page can change them (Fetch Metadata); a program can, and only has itself refused.
+ */
+const unseen = (req: Request): boolean =>
+  /^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
+
 export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: ExecutionContext): Promise<Response> {
   const path = new URL(req.url).pathname
   const cfg = oauthConfig(env)
@@ -491,8 +502,10 @@ export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: Executio
     // body is read, and only for the method each serves. (The token endpoint and revocation count a
     // request's network only when they refuse it by themselves: review M-1.)
     if (SOURCE_FIRST[path]?.includes(req.method)) {
-      const limited = await limitSource(env, req)
-      if (limited) return path === '/oauth/authorize' ? pageTooMany(limited) : tooMany(limited.why, limited.retryAfterS, 'Nothing was read or changed.')
+      const authorizes = path === '/oauth/authorize'
+      if (authorizes && unseen(req)) return page(403, 'viz: this address is opened in a window of its own. A page of another site cannot read it.\n')
+      const limited = await limitSource(env, req, authorizes ? 'authorize' : 'register')
+      if (limited) return authorizes ? pageTooMany(limited) : tooMany(limited.why, limited.retryAfterS, 'Nothing was read or changed.')
     }
     if (path === '/oauth/register') return await register(req, cfg)
     if (path === '/oauth/authorize') return await authorize(req, env, cfg)

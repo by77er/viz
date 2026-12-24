@@ -11,7 +11,7 @@
 // which the seed writes sample for sample, is read the same from the real API as from the mock;
 // and that the owner key bootstrap hands over (D83) signs in and manages keys in Settings.
 const lib = require('./lib.cjs')
-const { chromium, T0, T1, Q_RATE, Q_CPU, Q_MANY, Q_BAD, makeChecker } = lib
+const { T0, T1, Q_RATE, Q_CPU, Q_MANY, Q_BAD, makeChecker } = lib
 const { check, failed, results } = makeChecker()
 const PORT = Number(process.env.VIZ_REAL_APP_PORT || 18960)
 
@@ -35,13 +35,13 @@ async function main() {
   const stopMock = await lib.startMock(PORT + 2)
   const stopReal = await lib.startPreview(PORT, lib.REAL)
   const stopOnMock = await lib.startPreview(PORT + 1, `http://127.0.0.1:${PORT + 2}`)
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   const at = (origin, q, extra = '') => `${origin}/explore?q=${encodeURIComponent(q)}&from=${T0}&to=${T1}${extra}`
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(page, (e) => errors.push(e.message))
     const sent = []
     page.on('request', (r) => sent.push(r.url()))
 
@@ -66,7 +66,8 @@ async function main() {
     await page.waitForSelector('[data-testid=sign-out]')
     const who = (await page.textContent('[data-testid=settings-key] dl')).replace(/\s+/g, ' ')
     check('real API: Settings shows control\'s answer: tenant, key name with its public part, scopes; never the secret', who.includes('Tenantviz-app-e2e') && /Keyapp-read \(viz_[A-Za-z0-9]+_…\)/.test(who) && who.includes('Scopesread') && !who.includes(keys.read.split('_')[2]), who.replace(/viz_\w+/g, 'viz_…'))
-    check('real API: Settings shows the API\'s version', /viz/.test(await page.textContent('[data-testid=api-version]')))
+    await page.waitForFunction(() => /viz/.test(document.querySelector('[data-testid=api-version]').textContent), null, { timeout: 10000 }).catch(() => {}) // an answer of its own
+    check('real API: Settings shows the API\'s version', /viz/.test(await page.textContent('[data-testid=api-version]')), await page.textContent('[data-testid=api-version]'))
     check('real API: the key was in no address', !sent.some((u) => u.includes(keys.read.split('_')[2]) || u.includes(keys.write.split('_')[2])))
 
     // ---- the same data, read from the real API and from the mock
@@ -107,7 +108,7 @@ async function main() {
     check('real API: the key that reads metrics only is told, in control\'s words, that it cannot read dashboards', refusedText.includes('This needs one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply.') && refusedText.includes('has read.'), refusedText)
     const dashCtx = await lib.contextWithKey(browser, keys.dash)
     const onReal = await dashCtx.newPage()
-    onReal.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(onReal, (e) => errors.push(e.message))
     const mockCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const onMock = await mockCtx.newPage()
     const list = (p) => p.evaluate(() => [...document.querySelectorAll('[data-testid=dashboard-row]')].map((tr) => [...tr.querySelectorAll('td')].slice(0, 4).map((td) => td.textContent.replace(/\s+/g, ' ').trim()).join(' | ')))
@@ -129,7 +130,9 @@ async function main() {
         state: el.dataset.state,
         stats: [...el.querySelectorAll('[data-testid=stat-value], [data-testid=stat-context]')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()),
         table: [...el.querySelectorAll('[data-testid=panel-table] tr')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')),
-        legend: [...el.querySelectorAll('tbody tr[data-key]')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')),
+        // By name: the legend lists the series by colour, and a panel that is on screen before the panels above it have answered
+        // keeps the colours it began with (D80; dashboards.cjs checks that rule), so the order follows the answers' arrival.
+        legend: [...el.querySelectorAll('tbody tr[data-key]')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')).sort(),
         digest: el.querySelector('[data-testid=panel-not-drawn]')?.textContent ?? '',
         empty: !!el.querySelector('[data-testid=panel-empty]'),
         error: el.querySelector('[data-testid=panel-error]')?.textContent.replace(/\s+/g, ' ') ?? '',
@@ -155,7 +158,7 @@ async function main() {
     // ---- D83 (S16-1): the key bootstrap hands over signs in, and manages the tenant's keys in Settings
     const ownerCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const owner = await ownerCtx.newPage()
-    owner.on('pageerror', (e) => errors.push(e.message))
+    lib.onPageError(owner, (e) => errors.push(e.message))
     const ownerSent = []
     owner.on('request', (r) => ownerSent.push(r.url()))
     await owner.goto(`${real}/explore`)
