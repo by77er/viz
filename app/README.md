@@ -3204,10 +3204,12 @@ nothing there can stop a merge (`deploy/README.md`, "In a browser").
 
 **What a person notices of this change**, in any browser unless it says otherwise:
 
-- With a finger, "Actions…" in a row that a narrow screen has folded opens its menu again. Since the design system's layers
-  became tokens a tap on it opened the row instead (320 and 400 px).
-- A dashboard's panel whose query fails stays as tall as it was while it waited, and a figure waits as tall as the words
-  under it will stand. What is below them no longer moves when the answer comes.
+- A dashboard's chart whose query fails stays as tall as it was while it waited, and a figure waits as tall as the words
+  under it will stand, so what is below them no longer moves when the answer comes. (A figure or a table whose query fails
+  still changes its height: a figure from 342 to 323 px at 1440 px wide.)
+- Nobody has met the third repair in the app yet: with a finger, "Actions…" in a row that a narrow screen has folded opens its
+  menu again. Since the design system's layers became tokens a tap on it opened the row instead (320 to 768 px); no table
+  here has both a row's link and another control in one row.
 - In WebKit, Explore stays where it was scrolled to when the chart becomes a table, and when the first answer comes
   (`src/lib/HeldBody.tsx`). WebKit lays the page out in the middle of such a change, with the old form gone and the new one
   still without a height, and moved a page that was scrolled beyond that shorter end up: on a phone from 484 px to 212.
