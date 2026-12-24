@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OAUTH_SCOPES, redirectUriMatches } from '../../contracts/oauth'
 import { resetDocumentCache } from '../src/cimd'
 import { makeKey, newTenant } from './helpers'
-import { approve, authorize, codeOf, exchange, newClient, pkce } from './oauth'
+import { approve, authorize, codeOf, exchange, newClient, newRequest, pkce } from './oauth'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -66,9 +66,9 @@ describe('through the authorization server', () => {
     const { code } = codeOf(ap.body.redirect)
     // Another port at the token endpoint is another URI: refused, as any mismatch is.
     expect((await exchange(client, code, verifier, { redirect_uri: 'http://127.0.0.1:51235/callback' })).status).toBe(400)
-    const { handle: h2 } = await authorize(client, challenge, { redirect: at, scope: 'read' })
-    const ap2 = await approve(key, h2!)
-    expect((await exchange(client, codeOf(ap2.body.redirect).code, verifier, { redirect_uri: at })).status).toBe(200)
+    const second = await newRequest(client, { redirect: at, scope: 'read' })
+    const ap2 = await approve(key, second.handle!)
+    expect((await exchange(client, codeOf(ap2.body.redirect).code, second.verifier, { redirect_uri: at })).status).toBe(200)
   })
 
   it.each([

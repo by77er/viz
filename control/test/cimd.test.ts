@@ -16,7 +16,7 @@ import { decodeRequest, encodeRequest, oauthConfig } from '../src/oauth'
 import { resetLimiterState } from '../src/ratelimit'
 import { get, makeKey, newTenant, stubOf, windowRoom } from './helpers'
 import worker from '../src/index'
-import { ORIGIN, approve, authorize, authorizeUrl, codeOf, exchange, introspect, oauthFetch, pkce, refresh } from './oauth'
+import { ORIGIN, approve, authorize, authorizeUrl, codeOf, exchange, introspect, newRequest, oauthFetch, pkce, refresh } from './oauth'
 
 const KEY = oauthConfig(env).clientKey!
 const OWN = ['viz.bitcru.sh', 'vis.bitcru.sh']
@@ -630,7 +630,7 @@ describe('a client identified by its metadata document, end to end', () => {
     for (const l of lines.filter((x) => x.startsWith('              ') && /[a-z]/.test(x) && !/^ {14}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
     // At most about 125 characters a line, apart from addresses and the curl command (design review round 2, R2-4).
     for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('request: ') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
-    expect(lines).toContain('There is no sign-in page yet.')
+    expect(lines).toContain('Opened in a browser, this address shows a page to sign in and approve on.')
     const same = (await authorize(id, challenge, { redirect: `https://${docHost}/cb` })).res.text
     expect(same).toContain(`Anyone who can put files on ${docHost}`)
     expect(same).not.toMatch(/approval code goes to|program on the computer/)
@@ -789,7 +789,7 @@ describe('a client identified by its metadata document, end to end', () => {
     expect((await approve(person, handle!)).status).toBe(201)
     // Review A8 (K10): the same, once the client is bound in the tenant.
     await refuseAll('after the client is bound')
-    expect((await approve(person, (await authorize(id, challenge, { scope: 'read' })).handle!)).status).toBe(201)
+    expect((await approve(person, (await newRequest(id, { scope: 'read' })).handle!)).status).toBe(201)
   })
 
   it('an older snapshot does not roll a bound client back (review A3)', async () => {
@@ -801,7 +801,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const person = await personKey(admin)
     const { challenge } = await pkce()
     const req = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
-    const at = (iat: number, uris: string[], name: string, redirect = A, fetched = iat) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
+    const at = async (iat: number, uris: string[], name: string, redirect = A, fetched = iat) => encodeRequest({ ...req, code_challenge: (await pkce()).challenge, redirect_uri: redirect, client_doc: await signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }) })
     const t0 = Math.floor(Date.now() / 1000) - 600
     const older = await at(t0, [A, B], 'Old', B) // read first, approved last
     expect((await approve(person, await at(t0 + 300, [A], 'New'))).status).toBe(201)
@@ -824,7 +824,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const person = await personKey(admin)
     const { challenge } = await pkce()
     const req = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
-    const at = (iat: number, fetched: number, uris: string[], name: string, redirect = A) => signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }).then((d) => encodeRequest({ ...req, redirect_uri: redirect, client_doc: d }))
+    const at = async (iat: number, fetched: number, uris: string[], name: string, redirect = A) => encodeRequest({ ...req, code_challenge: (await pkce()).challenge, redirect_uri: redirect, client_doc: await signDocument(KEY, { v: 1, cid: id, name, uris, iat, fetched, stale: false }) })
     const row = async () => (await sql(tenant, 'SELECT name, redirect_uris, registered_at FROM oauth_clients WHERE tenant = ?', tenant))[0]
     const t0 = Math.floor(Date.now() / 1000) - 600
     // Signed later than fetched, so the stored time is the fetch time, not the signing time (round 3, C2: P11).
@@ -856,11 +856,11 @@ describe('a client identified by its metadata document, end to end', () => {
     // Another isolate reads the changed document a second later, and that is approved.
     const later = signDocument(KEY, { v: 1, cid: id, name: 'New', uris: [A], iat: fetchedAt + 1, fetched: fetchedAt + 1, stale: false })
     await new Promise((r) => setTimeout(r, 2_100))
-    expect((await approve(person, encodeRequest({ ...first, client_doc: await later }))).status).toBe(201)
+    expect((await approve(person, encodeRequest({ ...first, code_challenge: (await pkce()).challenge, client_doc: await later }))).status).toBe(201)
     const row = async () => (await sql(tenant, 'SELECT name, registered_at FROM oauth_clients WHERE tenant = ?', tenant))[0]
     expect(await row()).toEqual({ name: 'New', registered_at: (fetchedAt + 1) * 1000 })
     // This isolate still holds the first copy, fresh: its page signs the first fetch time, not now.
-    const again = decodeRequest((await authorize(id, challenge, { scope: 'read' })).handle)!
+    const again = decodeRequest((await newRequest(id, { scope: 'read' })).handle)!
     const snap = (await verifyDocument(KEY, again.client_doc))!
     expect(snap).toMatchObject({ name: 'Old', fetched: fetchedAt, stale: false })
     expect(snap.iat).toBeGreaterThanOrEqual(fetchedAt + 2)
@@ -877,7 +877,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const { challenge } = await pkce()
     expect((await approve(person, (await authorize(id, challenge, { scope: 'read' })).handle!)).status).toBe(201)
     doc = docFor(id, { client_name: 'New name', redirect_uris: ['https://app.example.com/cb'] })
-    const { handle } = await authorize(id, challenge, { scope: 'read', redirect: 'https://app.example.com/cb' })
+    const { handle } = await newRequest(id, { scope: 'read', redirect: 'https://app.example.com/cb' })
     const ap = await approve(person, handle!)
     expect(ap.status).toBe(201)
     expect(ap.body.grant.client).toMatchObject({ name: 'New name', redirectUris: ['https://app.example.com/cb'] })

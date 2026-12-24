@@ -188,17 +188,19 @@ export function grantView(t: Tenant, g: GrantRow, now: number): OAuthGrantView {
   }
 }
 
-/**
- * End a grant, inside the caller's transaction: its tokens and codes are deleted, its key
- * removed from SQLite and KV (revocation generation bumped), one audit entry. Idempotent.
- */
-export function revokeGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, reason: string): void {
-  if (g.revoked_at !== null) return
-  const before = grantView(t, g, now)
+/** What ending a grant does, inside the caller's transaction: its tokens and codes are deleted, its key removed from SQLite and KV (revocation generation bumped). The caller writes the audit entry. */
+function endGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, reason: string): void {
   t.run('UPDATE oauth_grants SET revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE tenant = ? AND id = ?', now, JSON.stringify(actor), reason, t.tenant, g.id)
   t.run('DELETE FROM oauth_tokens WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)
   t.run('DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)
   if (keyOf(t, g)) dropKey(t, g.key!, now)
+}
+
+/** End a grant (`endGrant`) with one audit entry. Idempotent. */
+export function revokeGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, reason: string): void {
+  if (g.revoked_at !== null) return
+  const before = grantView(t, g, now)
+  endGrant(t, g, actor, now, reason)
   t.audit(actor, now, reason === 'expired' ? 'oauth.grant.expire' : 'oauth.grant.revoke', 'oauth-grant', g.id, before, grantView(t, loadGrant(t, g.id)!, now))
 }
 
@@ -289,6 +291,19 @@ const approve: Op = (t, c) => {
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
   if (!redirectUriMatches(uris, req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
 
+  // One approval per request (D107), known by its challenge, which a client makes for one request
+  // (RFC 9700 §2.1.1). Its code was taken: the application has what it asked for, and another grant is
+  // one nobody asked for. Its code was not: the answer was lost, or two pages were open, and the new
+  // grant takes the first one's place. The first ends here, before the bounds below count it, and is
+  // recorded in this approval's audit entry (one per mutation); a refusal or a dry run undoes it with
+  // everything else.
+  const earlier = t.one<{ grant_id: string; used_at: number | null }>('SELECT grant_id, used_at FROM oauth_codes WHERE tenant = ? AND challenge = ? ORDER BY used_at IS NULL LIMIT 1', t.tenant, req.code_challenge)
+  if (earlier && earlier.used_at !== null) {
+    throw new Problem(409, 'already-approved', 'This request was approved already, and the application took its approval code. Nothing more was granted.', 'Go back to the application. If it is not connected, connect again from there: that makes a new request.', { grant: earlier.grant_id })
+  }
+  const replaced = earlier ? loadGrant(t, earlier.grant_id) : undefined
+  if (replaced) endGrant(t, replaced, c.actor, c.now, 'replaced')
+
   // Scopes: what was asked, narrowed by the person if they wish, and never more than their own key holds.
   let wanted: OAuthScope[] = req.scope
   if (b.scopes !== undefined) {
@@ -346,7 +361,11 @@ const approve: Op = (t, c) => {
     t.tenant, hashCredential(p.code!), p.grantId, req.code_challenge, req.redirect_uri, codeExpires, p.sealed,
   )
   const view = grantView(t, loadGrant(t, p.grantId)!, c.now)
-  t.audit(c.actor, c.now, 'oauth.grant.approve', 'oauth-grant', p.grantId, null, evicted ? { ...view, evictedClient: { id: evicted.id, name: evicted.name, redirectUris: JSON.parse(evicted.redirect_uris) as string[], lastUsedAt: iso(evicted.last_used_at) } } : view)
+  t.audit(c.actor, c.now, 'oauth.grant.approve', 'oauth-grant', p.grantId, null, {
+    ...view,
+    ...(evicted ? { evictedClient: { id: evicted.id, name: evicted.name, redirectUris: JSON.parse(evicted.redirect_uris) as string[], lastUsedAt: iso(evicted.last_used_at) } } : {}),
+    ...(replaced ? { replacedGrant: { id: replaced.id, scopes: JSON.parse(replaced.scopes) as OAuthScope[], createdAt: iso(replaced.created_at) } } : {}),
+  })
 
   // The answer says what the page said, in the same words: the approver may not be the person who
   // saw the page (design review of the consent page, C3).
@@ -367,6 +386,7 @@ const approve: Op = (t, c) => {
   } else {
     warnings.push(`The approval code goes to ${host}, which the application chose.`)
   }
+  if (replaced) warnings.push('This request was approved before and its approval code was not used. That approval has ended; this one takes its place.')
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
   const redirect = c.dryRun ? null : callback(req.redirect_uri, { code: p.code!, state: req.state, iss: cfg.issuer })

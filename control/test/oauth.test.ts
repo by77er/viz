@@ -13,7 +13,7 @@ import { signRegistration } from '../src/oauth'
 import { TENANT_SCHEMA } from '../src/schema'
 import { auditOf, call, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 import {
-  ORIGIN, REDIRECT, RESOURCE, type Res, approve, authorize, authorizeUrl, codeOf, connect, exchange, form, introspect, newClient, oauthFetch, pkce, refresh, register, revokeAtServer,
+  ORIGIN, REDIRECT, RESOURCE, type Res, approve, authorize, authorizeUrl, codeOf, connect, exchange, form, introspect, newClient, newRequest, oauthFetch, pkce, refresh, register, revokeAtServer,
 } from './oauth'
 import { dumpOf } from './storage'
 
@@ -247,9 +247,9 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     expect(none.body.code).toBe('nothing-to-grant')
     // A person may narrow, never widen.
     const dana = await personKey(t.admin)
-    const narrowed = await approve(dana, (await authorize(await newClient(), challenge, { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })
+    const narrowed = await approve(dana, (await newRequest(await newClient(), { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })
     expect(narrowed.body.grant.scopes).toEqual(['read'])
-    const widened = await approve(dana, (await authorize(await newClient(), challenge, { scope: 'read' })).handle!, { scopes: ['read', 'dashboards:apply'] })
+    const widened = await approve(dana, (await newRequest(await newClient(), { scope: 'read' })).handle!, { scopes: ['read', 'dashboards:apply'] })
     expect(widened.status).toBe(422)
     // An admin key never makes an admin grant, even if asked by a forged handle.
     const forged = btoa(JSON.stringify({ v: 1, client_id: client, redirect_uri: REDIRECT, scope: ['admin'], code_challenge: challenge, state: null, resource: RESOURCE })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -259,7 +259,6 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it('D101: at the client bound, the least recently used client that can bind again gives way first; one with a live grant stays; a registration whose grant ended recently goes only when nothing else can', async () => {
     const u = await newTenant('evict')
     const dana = await personKey(u.admin)
-    const { challenge } = await pkce()
     const now = Date.now()
     const DAY = 86_400_000
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
@@ -285,7 +284,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const ids = async () => (await sql(u.tenant, 'SELECT id FROM oauth_clients WHERE tenant = ? ORDER BY id', u.tenant)).map((r) => r.id as string)
     // Least recently used first: c_fill1 (used at 1001), then c_fill3 (1003), then c_fill4 (1004).
     for (const [i, gone] of ['c_fill1', 'c_fill3', 'c_fill4'].entries()) {
-      expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status, `approval ${i}`).toBe(201)
+      expect((await approve(dana, (await newRequest(await newClient())).handle!)).status, `approval ${i}`).toBe(201)
       const held = await ids()
       expect(held).toHaveLength(50)
       expect(held, `approval ${i}`).not.toContain(gone)
@@ -298,7 +297,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     // The three clients just approved hold live grants. No other client qualifies now, so the least
     // recently used with no live grant gives way all the same (round 2, B4): c_fill2, whose grant
     // ended a second ago, rather than every new application being refused for 7 days.
-    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    expect((await approve(dana, (await newRequest(await newClient())).handle!)).status).toBe(201)
     expect(await ids()).not.toContain('c_fill2')
     expect(await ids()).toContain('c_fill5')
     // A registration under 24 hours old with no live grant can bind again, so it gives way before any
@@ -307,7 +306,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     expect(young).toHaveLength(4)
     const [first] = (await sql(u.tenant, 'SELECT g.id FROM oauth_grants g WHERE g.tenant = ? AND g.client = ?', u.tenant, young[0]!)) as { id: string }[]
     expect((await post(dana, `/oauth/grants/${first!.id}/revoke`, {})).status).toBe(200)
-    expect((await approve(dana, (await authorize(await newClient(), challenge)).handle!)).status).toBe(201)
+    expect((await approve(dana, (await newRequest(await newClient())).handle!)).status).toBe(201)
     expect(await ids()).not.toContain(young[0])
     expect(await ids()).toContain('c_fill5')
   })
@@ -315,7 +314,6 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it("D101 after round 2 (B4): the second reviewer's case, 50 registrations three days old whose grants ended two days ago, gives way; only 50 live grants refuse", async () => {
     const u = await newTenant('evict24')
     const dana = await personKey(u.admin)
-    const { challenge } = await pkce()
     const now = Date.now()
     const DAY = 86_400_000
     const fill = (live: boolean) => runInDurableObject(stubOf(u.tenant), (_i, s) => {
@@ -327,12 +325,12 @@ describe('consent: a person approves, with a key that holds admin, and never gra
       }
     })
     await fill(false)
-    const ok = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    const ok = await approve(dana, (await newRequest(await newClient())).handle!)
     expect(ok.status).toBe(201)
     const evicted = (await auditOf(u.admin)).filter((a) => a.action === 'oauth.grant.approve' && a.after.evictedClient).map((a) => a.after.evictedClient.id)
     expect(evicted).toEqual(['c_r0'])
     await fill(true)
-    const over = await approve(dana, (await authorize(await newClient(), challenge)).handle!)
+    const over = await approve(dana, (await newRequest(await newClient())).handle!)
     expect(over.status).toBe(409)
     expect(over.body.code).toBe('too-many-clients')
   })
@@ -373,10 +371,9 @@ describe('consent: a person approves, with a key that holds admin, and never gra
   it('bounds per tenant: approvals an hour, clients, live grants', async () => {
     const t = await newTenant('bounds')
     const dana = await personKey(t.admin)
-    const { challenge } = await pkce()
     const client = await newClient()
-    for (let i = 0; i < 20; i++) expect((await approve(dana, (await authorize(client, challenge)).handle!)).status, `approval ${i}`).toBe(201)
-    const over = await approve(dana, (await authorize(client, challenge)).handle!)
+    for (let i = 0; i < 20; i++) expect((await approve(dana, (await newRequest(client)).handle!)).status, `approval ${i}`).toBe(201)
+    const over = await approve(dana, (await newRequest(client)).handle!)
     expect(over.status).toBe(429)
     expect(over.body.code).toBe('too-many-approvals')
     expect(over.headers.get('Retry-After')).toBe('600')
@@ -390,7 +387,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
         s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_live${i}`, `c_fill${i}`, RESOURCE, Date.now() + 86_400_000)
       }
     })
-    const tooManyClients = await approve(dana2, (await authorize(await newClient(), challenge)).handle!)
+    const tooManyClients = await approve(dana2, (await newRequest(await newClient())).handle!)
     expect(tooManyClients.status).toBe(409)
     expect(tooManyClients.body.code).toBe('too-many-clients')
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
@@ -398,7 +395,7 @@ describe('consent: a person approves, with a key that holds admin, and never gra
       s.storage.sql.exec("DELETE FROM oauth_clients WHERE tenant = ? AND id LIKE 'c_fill%'", u.tenant)
       for (let i = 0; i < 50; i++) s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, 'c_x', '[]', ?, NULL, 0, '{}', ?)", u.tenant, `g_fill${i}`, RESOURCE, Date.now() + 86_400_000)
     })
-    const tooManyGrants = await approve(dana2, (await authorize(await newClient(), challenge)).handle!)
+    const tooManyGrants = await approve(dana2, (await newRequest(await newClient())).handle!)
     expect(tooManyGrants.body.code).toBe('too-many-grants')
   })
 })

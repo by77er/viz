@@ -3948,7 +3948,7 @@
       "post": {
         "operationId": "POST_oauth_approve",
         "summary": "Approve an application's OAuth request (the consent step)",
-        "description": "The page at /oauth/authorize shows what an application (an MCP client) asks for and a \"request\" handle. A person approves it here, with a key of kind \"key\" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in \"scopes\") that the approving key itself holds; admin counts for the dashboards scopes. The answer's \"redirect\" is the application's callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.",
+        "description": "An application (an MCP client) opens /oauth/authorize in a browser, and a person approves there, on a page that sends this request for them. Without a browser: asked by any other client, /oauth/authorize answers plain text that says what the application asks for and a \"request\" handle to approve here. It takes a key of kind \"key\" holding admin (an agent key is refused with 403 approver-not-a-person). The grant holds the scopes asked for (or the subset in \"scopes\") that the approving key itself holds; admin counts for the dashboards scopes. The answer's \"redirect\" is the application's callback with the code, state and iss: open it in the browser that started the connection, within codeExpiresAt. dryRun: true shows exactly what would be granted and issues no code. A request is approved once: approving it again before the application used the code ends the first grant and makes another; after that it is 409 already-approved. Bounds per tenant: 50 clients, 50 live grants, 20 approvals an hour (429), and a key per grant counts against the key cap.",
         "security": [
           {
             "apiKey": [
@@ -5547,7 +5547,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "description": "person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, idle, approver-gone or expired."
+                "description": "person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, replaced, idle, approver-gone or expired."
               },
               {
                 "type": "null"

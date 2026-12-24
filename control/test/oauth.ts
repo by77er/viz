@@ -77,6 +77,12 @@ export async function authorize(clientId: string, challenge: string, o: Authoriz
   return { res, handle: m ? m[1]! : null }
 }
 
+/** A new request, as a client makes one: with a challenge of its own. A request has one approval (D107), so each approval in a test needs one. */
+export async function newRequest(clientId: string, o: AuthorizeOpts = {}): Promise<{ verifier: string; res: Res; handle: string | null }> {
+  const { verifier, challenge } = await pkce()
+  return { verifier, ...(await authorize(clientId, challenge, o)) }
+}
+
 export const approve = (key: string, handle: string, extra: Record<string, unknown> = {}) => post(key, '/oauth/approve', { request: handle, ...extra })
 
 export function codeOf(redirect: string): { code: string; state: string | null; iss: string | null } {
