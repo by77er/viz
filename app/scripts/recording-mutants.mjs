@@ -2,12 +2,12 @@
 // it. AGENTS.md "Tests must have teeth". Two kinds matter most: that a recording never reads as live, and that a live deployment
 // is not changed by any of this.
 //
-//   node scripts/recording-mutants.mjs <copy of app/> [name filter]
+//   node scripts/recording-mutants.mjs [name filter]
 //
-// It edits the copy in place, so give it one outside any git work tree, with dashboard/, design-system/ (its dist/ generated) and
-// ruler/openapi.json beside it; its node_modules may be a link to a directory of that name. The unmutated suite runs first and has
-// to pass: in a copy that lacks something, every mutant would seem caught. Each run gets a module cache of its own, so none is
-// served the previous mutant's code.
+// It edits the app it is part of in place, so run it from a copy outside any git work tree, with dashboard/, design-system/ (its
+// dist/ generated) and ruler/openapi.json beside it; its node_modules may be a link to a directory of that name. The unmutated
+// suite runs first and has to pass: in a copy that lacks something, every mutant would seem caught. Each run gets a module cache
+// of its own, so none is served the previous mutant's code.
 // Temporary files go under VIZ_SCRATCH, or the system's temp directory.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -62,11 +62,8 @@ const MUTANTS = [
   ['monitor text: "Not acknowledged" where nobody can', 'src/monitors/model.ts', ": readOnly ? '' : 'Not acknowledged.'}", ": 'Not acknowledged.'}"],
 ]
 
-if (!process.argv[2]) {
-  console.error('usage: recording-mutants.mjs <copy of app/> [name filter]')
-  process.exit(2)
-}
-const APP = resolve(process.argv[2])
+const APP = resolve(import.meta.dirname, '..')
+const filter = process.argv[2]
 try {
   execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: APP, stdio: 'pipe' })
   console.error('Refusing to mutate sources inside a git work tree. Copy app/ and what stands beside it first (see above).')
@@ -98,12 +95,12 @@ function failing() {
 
 const unmutated = failing()
 if (unmutated === null || unmutated.length) {
-  console.error(`The unmutated suite ${unmutated === null ? 'gave no result' : `fails: ${unmutated.join('; ')}`}. Nothing was mutated.`)
+  console.error(`the unmutated suite ${unmutated === null ? 'gave no result' : `fails: ${unmutated.join('; ')}`}; nothing was mutated`)
   process.exit(2)
 }
 console.log('the unmutated suite passes')
 
-const run = process.argv[3] ? MUTANTS.filter(([name]) => name.includes(process.argv[3])) : MUTANTS
+const run = filter ? MUTANTS.filter(([name]) => name.includes(filter)) : MUTANTS
 let killed = 0
 for (const [name, file, from, to] of run) {
   const path = join(APP, file)

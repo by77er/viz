@@ -9,48 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "demo generator", "install": "demo", "wasm": true, "run": "(cd demo && npx vitest run --maxWorkers=2 2>&1 | tail -12) && C=$(mktemp -d) && cp -a --parents demo/{src,test,scripts,frozen,*.ts,*.json,*.jsonc} contracts {dashboard,anomaly,edge,query,shard,ledger}/src \\\n     ruler/{src,contracts-proposal} engine/{wasm,wasm-query}/js app/serve.json app/src/lib design-system/project \"$C\" && \\\n     ln -s \"$PWD/demo/node_modules\" \"$C/demo/\" && cd \"$C/demo\" && node scripts/mutants.mjs | tee \"$OUT/mutants.log\"\n", "minutes": 40, "artifact": "demo-generator"}]
+        include: [{"name": "spacing mutants", "install": "app design-system", "wasm": false, "run": "npm i -g --no-audit --no-fund playwright@1.63.0 > \"$OUT/setup.log\" 2>&1 && playwright install chromium >> \"$OUT/setup.log\" 2>&1 && export NODE_PATH=\"$(npm root -g)\" TZ=UTC\ncd app && VIZ_MUTANT_DIR=\"$RUNNER_TEMP/m\" node e2e/mutants-spacing.cjs --only M0,M10,M22 > \"$OUT/spacing-mutants.log\" 2>&1; rc=$?; tail -12 \"$OUT/spacing-mutants.log\" | cut -c1-400; exit $rc\n", "minutes": 40, "artifact": "spacing-mutants"}, {"name": "app mutants live", "install": "app design-system", "wasm": false, "run": "(cd app && node scripts/ensure-design-system.mjs) && C=\"$(mktemp -d)\" && mkdir \"$RUNNER_TEMP/nm\" && mv app/node_modules \"$RUNNER_TEMP/nm/\" && cp -a app dashboard design-system \"$C/\" && cp -a --parents ruler/openapi.json \"$C/\" && ln -s \"$RUNNER_TEMP/nm/node_modules\" \"$C/app/node_modules\" && cd \"$C/app\"\nrc=0\nnode scripts/recording-mutants.mjs \"live:\" | tee -a \"$OUT/mutants.log\" || rc=1\nexit $rc\n", "minutes": 40, "artifact": "app-mutants-live"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
