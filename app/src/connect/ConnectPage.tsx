@@ -5,7 +5,7 @@ import { momentText, spanWords } from '../lib/timeInput'
 import { keyPrefix } from '../shell/session'
 import { approve, checkKey, load, type Loaded } from './api'
 import { KEY_REFUSED, PressGuard, REFUSED_TITLE, REFUSED_WHY, addressParts, allowed, atAddress, choices, hostParts, leftMs, quietFor, scopeRows, tick, type Approver, type Choice, type Earlier, type Reading, type Refusal } from './model'
-import { dropShown, keepShown, type TabKey } from './tab'
+import { dropShown, keepShown } from './tab'
 
 /**
  * The approval page (decision D107): an application asks to act on a viz tenant, and a person says yes or no.

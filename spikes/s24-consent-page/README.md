@@ -55,3 +55,13 @@ ruler's alarms stop at the expiry. Under US$0.01 modelled, **stated as under US$
 **Expiry and deletion.** 2026-12-24T12:00:00Z at the latest. Deleted with `node deploy/resources.mjs destroy --stage consent` as soon as the
 checks are done; then the account is listed for anything named `viz-consent-`, which must be nothing. The account's
 workers.dev subdomain is written nowhere here; the scripts print `<stage>` for it.
+
+**What happened** (2026-12-24, UTC). Deployed 03:25:54 to 03:27:37 from commit `f3ca54e9`; the smoke test of `deploy.sh` passed. `stage.cjs` was run once, at 03:47, and
+**did not finish: this is not a pass.** Its first 16 checks passed: the three forms of the address, the whole way at 1440 px (one press, code, state and issuer, the client connected with 16 tools, what was
+not ticked refused by the MCP Worker, the same request not approved twice), and at 400 px with touch the published description of Claude Code read at `claude.ai`, no serious axe violation, no
+sideways scroll, and Decline told to the application. The next page load, the same request of Claude Code opened a second time (`stage.cjs`, line 114), did not end within
+30 s. Why was not looked into; nobody knows yet whether it was viz, the site the description is read from or this machine's proxy. Not reached: approving it, the web page with its window, the earlier
+connection, the refused requests, the times.
+
+Destroyed at 04:50:48 to 04:50:58: `destroy` returned 0, and `node deploy/resources.mjs leftovers --stage consent` listed nothing at 04:51. The cost was not read from the analytics. The page has changed
+since that commit, so a new stage is needed before it is released.
