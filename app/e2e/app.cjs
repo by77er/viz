@@ -206,10 +206,10 @@ async function main() {
       }
       await ctx.close()
 
-      // Something in a page throws (here: the chart, which measures its words on a canvas and is refused one): the page says so; it is not left empty.
+      // Something in a page throws (here: the chart's script, replaced by one that fails): the page says so; it is not left empty.
       const broken = await newPage()
       pageErrors.length = 0
-      await broken.ctx.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => { throw new Error('the chart could not draw this') } })
+      await broken.ctx.addInitScript(() => { window.vzChart = () => { throw new Error('the chart could not draw this') } })
       await broken.page.goto(url(Q_RATE))
       await broken.page.waitForSelector('[data-testid=page-error]')
       const stopped = await broken.page.evaluate(() => ({ text: document.querySelector('[data-testid=page-error]').textContent.replace(/\s+/g, ' '), nav: !!document.querySelector('.vz-nav a[href="/help"]'), button: document.querySelector('[data-testid=page-error] button').textContent }))
@@ -660,14 +660,14 @@ async function main() {
       const hiddenBefore = await page.evaluate(() => { const b = document.querySelector('[data-testid=query-shown]'); return { vis: getComputedStyle(b).visibility, tab: b.tabIndex, top: document.querySelector('svg.vz-plot').getBoundingClientRect().top } })
       await page.click('[data-testid=chart] [data-zoom=in]')
       const zoomed = await page.evaluate(() => { const b = document.querySelector('[data-testid=query-shown]'); return { vis: getComputedStyle(b).visibility, range: document.querySelector('[data-range]').textContent, url: location.search, top: document.querySelector('svg.vz-plot').getBoundingClientRect().top } })
-      check('Zoom in halves the range within the result, keeping its end; the head follows; the address does not change', /^(18 Nov, )?11:00 to 12:30$/.test(zoomed.range) && !zoomed.url.includes('to=1795005000000&from') && zoomed.url.includes(`from=${T0}`), JSON.stringify(zoomed))
+      check('Zoom in halves the range within the result, keeping its end; the head follows; the address does not change', zoomed.range === '11:00 to 12:30' && !zoomed.url.includes('to=1795005000000&from') && zoomed.url.includes(`from=${T0}`), JSON.stringify(zoomed))
       check('"Query the chart\'s range" is offered only while the chart is zoomed, in a place kept for it, so nothing moves', hiddenBefore.vis === 'hidden' && hiddenBefore.tab === -1 && zoomed.vis === 'visible' && zoomed.top === hiddenBefore.top, JSON.stringify([hiddenBefore, zoomed.vis]))
       await page.click('[data-testid=query-shown]')
       await page.waitForFunction(() => new URLSearchParams(location.search).get('from') === String(Date.UTC(2026, 10, 18, 11, 0)))
-      await page.waitForFunction(() => /^(18 Nov, )?11:00 to 12:30$/.test(document.querySelector('[data-range]')?.textContent) && getComputedStyle(document.querySelector('[data-testid=query-shown]')).visibility === 'hidden')
+      await page.waitForFunction(() => document.querySelector('[data-range]')?.textContent === '11:00 to 12:30' && getComputedStyle(document.querySelector('[data-testid=query-shown]')).visibility === 'hidden')
       check('pressed, it asks the API for that range (the address has it, Back undoes it) and withdraws', new URLSearchParams(new URL(page.url()).search).get('to') === String(T1))
       await page.goBack()
-      await page.waitForFunction(() => /^(18 Nov, )?09:30 to 12:30$/.test(document.querySelector('[data-range]')?.textContent))
+      await page.waitForFunction(() => document.querySelector('[data-range]')?.textContent === '09:30 to 12:30')
       check('Back returns to the range before', true)
       await ctx.close()
     }
@@ -748,7 +748,7 @@ async function main() {
       const partial = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=warnings]').textContent.replace(/\s+/g, ' ').trim(), name: document.querySelector('[data-testid=chart] svg.vz-plot').getAttribute('aria-label'), lines: [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent) }))
       const sentence = `The API sent a warning with this result, so it may be incomplete: ${WARN}`
       check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes('18 Nov, 09:30 to 12:30'), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
-      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
+      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The API sent a warning: the result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
       await page.click('[data-testid=view-text]')
       await page.click('[data-testid=text-view] .vz-button')
       await page.waitForFunction(() => document.querySelector('[data-testid=text-view] .vz-button').textContent === 'Copied')

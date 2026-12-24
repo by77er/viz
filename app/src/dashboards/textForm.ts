@@ -7,7 +7,7 @@
  * Formatting is the chart's (`figureFormat` over the system's rules), so a figure here reads as
  * the chart and the table write it. Runs in the page (the rules are the chart script's).
  */
-import { chartUnit, figureFormat, scaleUnit } from '../charts/spec'
+import { chartRules, chartUnit, figureFormat } from '../charts'
 import { seriesKey } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { stepWords } from '../lib/time'
@@ -33,7 +33,7 @@ export function formatFor(unit: Unit, values: readonly (number | null | undefine
   if ((unit === undefined || unit === 'none' || unit === 'count') && vs.every((v) => Number.isInteger(v))) return { unit: '', value: (v) => (finite(v) ? WHOLE.format(v) : 'no value'), figure: (v) => WHOLE.format(v) }
   const lo = Math.min(0, ...vs)
   const hi = Math.max(0, ...vs)
-  const f = figureFormat(chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
+  const f = figureFormat(chartRules(), chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
   // `figure`: the number alone, for a place that sets the unit apart (a stat panel's figure).
   return { unit: f.unit, value: (v) => (finite(v) ? withUnit(f.value(v), f.unit) : 'no value'), figure: (v) => f.value(v) }
 }
@@ -41,7 +41,7 @@ export function formatFor(unit: Unit, values: readonly (number | null | undefine
 /** A value a person wrote (a threshold) in the unit a figure is read in, with no more digits than it has: "2%", "1 s", "8 GiB". */
 export function exactFigure(unit: Unit, v: number): string {
   const cu = chartUnitOf(unit, Math.abs(v))
-  const scaled = scaleUnit(cu.name, Math.abs(v) * cu.scale)
+  const scaled = chartRules().scaleUnit(cu.name, Math.abs(v) * cu.scale)
   const n = (v * cu.scale) / scaled.div
   return withUnit(`${EXACT.format(Number(n.toPrecision(3)))}${scaled.suffix}`, scaled.unit)
 }
@@ -98,7 +98,7 @@ export function tableOf(digest: PanelDigest, panel: ResolvedPanel): PanelTable |
         hi = Math.max(hi, v)
       }
     }
-    const format = figureFormat(chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
+    const format = figureFormat(chartRules(), chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
     const title = c.title ?? c.query
     return { query: c.query, title, head: format.unit ? `${title}, ${format.unit}` : title, unit: format.unit, value: format.value }
   })
@@ -127,7 +127,7 @@ export function bucketsOf(digest: PanelDigest, panel: ResolvedPanel, resolved: R
   const values = sorted.flatMap((s) => [s.last, s.min, s.max]).filter(finite)
   const lo = Math.min(0, ...values)
   const hi = Math.max(0, ...values)
-  const f = figureFormat(vu, lo, hi)
+  const f = figureFormat(chartRules(), vu, lo, hi)
   return {
     valueUnit: f.unit,
     rows: sorted.map((s) => ({ le: s.labels.le!, bound: s.labels.le === '+Inf' ? 'any' : exactFigure(unit, Number(s.labels.le)), last: s.last, min: s.min, max: s.max })),

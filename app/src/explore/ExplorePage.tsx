@@ -7,6 +7,7 @@ import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
 import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
 import { reservedStyle } from '../charts/Chart'
+import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
 import { nameSeries } from '../lib/naming'
@@ -14,7 +15,7 @@ import { countRender } from '../lib/renders'
 import { alignSeries, seriesStats } from '../lib/series'
 import { alignWindow, autoStep, bucketWidth, type QueryWindow } from '../lib/step'
 import { parseDuration, resolveTimeSpec, stepWords } from '../lib/time'
-import { momentText, rangeWords } from '../lib/timeInput'
+import { dayPrefix, LOCAL, momentText, rangeWords, zoneShiftMs } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { useBackendInfo } from '../shell/AppShell'
@@ -122,7 +123,7 @@ function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
     if (s.min != null && s.min < lo) lo = s.min
     if (s.max != null && s.max > hi) hi = s.max
   }
-  const format = figureFormat(chart.unit, lo, hi)
+  const format = figureFormat(chartRules(), chart.unit, lo, hi)
   const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, last: stats[i]!.last, lastAt: stats[i]!.lastAt, text: format.value(stats[i]!.last) }))
   // The columns: the labels that differ, most distinguishing first. A single series shows every label.
   let columns = naming.distinguishing
@@ -300,16 +301,20 @@ export function ExplorePage() {
   const isEmpty = !!result && result.matrix.series.length === 0
 
   // ---- the chart: the design system's, given the result as it takes one (charts/spec.ts).
-  // That the API sent a warning is said beside the result, in the chart's name and in its text form (design review M2).
-  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
+  // Its clock is UTC; the result's times are moved by the local offset at the window's end, so
+  // it reads local time, the zone the time range fields state.
+  const shiftMs = useMemo(() => (result ? zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])
   const chart = useMemo(
     () =>
       hasData && result && description
-        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: description.unit, query: result.request.q, partial, typed: true })
+        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: description.unit, query: result.request.q, shiftMs, typed: true })
         : null,
-    [hasData, aligned, result, description, partial],
+    [hasData, aligned, result, description, shiftMs],
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
+  // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
+  const day = result ? dayPrefix(result.window.start, result.window.end, Date.now()) : ''
+  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
   // The form of the result is local: it changes in this render and the URL follows.
@@ -596,7 +601,14 @@ export function ExplorePage() {
                 <span data-testid="result-range">
                   {shown.staleText ? '· ' : ''}
                   {/* The chart writes the range it shows here, and again when it is zoomed (Chart, draw). With no chart (no series matched) the page writes the range that was asked. */}
-                  {hasData ? <span data-range="" /> : rangeWords(result.window.start, result.window.end, now)}
+                  {hasData ? (
+                    <>
+                      {day ? `${day}, ` : ''}
+                      <span data-range="" />
+                    </>
+                  ) : (
+                    rangeWords(result.window.start, result.window.end, now)
+                  )}
                 </span>
                 <span data-testid="result-step">
                   · every <span className="vz-qty">{stepWords(result.window.step)}</span>
@@ -637,11 +649,15 @@ export function ExplorePage() {
             {chart && result && (
               <Chart
                 spec={chart.spec}
+                shiftMs={shiftMs}
+                stepWords={stepWords(result.window.step)}
                 view={CHART_VIEW}
                 textFormId={TEXT_FORM}
                 error={view === 'chart' ? chartError : null}
                 onShownRange={setShownRange}
                 parked={view !== 'chart' || !drawn}
+                day={day}
+                partial={partial}
               />
             )}
             {error && !(hasData && view === 'chart') ? (

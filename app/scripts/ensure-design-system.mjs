@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../design-system/', import.meta.url))
-const made = ['dist/viz.css', 'dist/viz-chart.mjs', 'dist/viz-chart.d.mts', 'dist/viz-press.js', 'dist/fonts/SchibstedGrotesk-Variable.woff2', 'dist/fonts/JetBrainsMono-Variable.woff2']
-const from = ['project/tokens.json', 'src/components.css', 'src/press.js', 'src/chart.js', 'src/chart.d.ts', 'tools/build.mjs', 'tools/css.mjs', 'tools/chart-script.mjs', ...readdirSync(root + 'project/fonts').map((f) => 'project/fonts/' + f)]
+const made = ['dist/viz.css', 'dist/viz-chart.js', 'dist/viz-press.js', 'dist/fonts/SchibstedGrotesk-Variable.woff2', 'dist/fonts/JetBrainsMono-Variable.woff2']
+const from = ['project/tokens.json', 'src/components.css', 'src/press.js', 'project/components/Chart/preview.html', 'tools/build.mjs', 'tools/css.mjs', ...readdirSync(root + 'project/fonts').map((f) => 'project/fonts/' + f)]
 const time = (f) => statSync(root + f).mtimeMs
 const missing = made.filter((f) => !existsSync(root + f))
 const newest = Math.max(...from.map(time))
