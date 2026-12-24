@@ -1094,6 +1094,23 @@ deploy's script tests 236 of 236; mutants 194–223 all killed (below).
 
 ### 17. Destinations
 
+**Where one may point** (`contracts/webhook.ts`, D112; control applies the same rule to the default
+destination). `https:` to a public host name: not an IP address in any spelling, not a name without a
+dot or under a reserved or private top-level name, and no user name or password in it. A config that
+breaks the rule is a 422 with the path of the entry and what to do. Redirects are not followed: a 3xx
+is a delivery that failed, for good, and the history says to save the address the receiver points to.
+
+An address stored before the rule takes nothing else with it. The config is compiled as it was
+accepted (`compileConfig`, `stored`), and the address keeps its place in the list:
+
+| Stored address | What becomes of it |
+|---|---|
+| over `http:`, with a user name or a password, or longer than 2,000 characters | still sent to, until its receiver is next saved |
+| an IP address, or a name that is not public | nothing can arrive there: each notification for it fails at once, with the reason in the monitor's history |
+
+Both are named wherever a receiver is shown (`integrations[].problem`: the notifier's config, a
+monitor's page), and so is an address set in control before the rule.
+
 **A notification that waits follows its destination.** An outbox row keeps the address it was
 decided for, and can wait there for minutes or hours while a receiver is down. Whatever changes
 the configuration (`setConfig`, or another destination in control) settles every waiting row in
@@ -1105,6 +1122,7 @@ the same transaction (`Notifier.settle`):
 - **It was removed** (the entry, the receiver, or the webhook in control): the row is given up on
   (`dead`), and the history of each monitor it was for says "the destination was removed before this
   could be delivered". `retryDeadLetter` answers `not_found` for it: there is nowhere to retry it to.
+  The same becomes of a row whose address nothing can arrive at, with that as its reason.
 
 So nothing is sent to an address the settings no longer hold, and a waiting row that is due is always
 work the alarm does: `rearm` never arms for a time that `drain` would pass over. What a request
@@ -1362,7 +1380,8 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `anomaly.test.ts` | 28 | part 8: alert content against the library run on its own; NaN and pruning; the series cap, state limits per series, rule and object, rows per tick; state across evictions, a replayed tick, a crash in the commit, a newer release's rows and detector names, another tenant's rows; edits, intervals, rule files, `/api/v1/rules`; the monitors API: defaults, errors and warnings, the detectors guide and its evidence kinds, authorisation, tenant isolation, documented schemas; the defaults across the 2026-11-19 change (D33): rules stored by the release before (`test/fixtures/anomaly/`) evaluate as stored (EWMA, the MAD) after the upgrade, saved again they keep their stored defaults, key and state, a renamed monitor stays EWMA, a new rule gets robust z, the 4,000-point configuration nameable, within the per-series limit as ring blocks (22 series) and refused under a lower one with what fits, `PREVIOUS_DEFAULTS` pinned to the fixture, the default window's longest-printing state under the per-series limit |
 | `anomalystore.test.ts` | 25 | part 8, `store.anomaly-state` v2, readers first: this release (the gate as shipped) writes v1, the next (the gate on) reads it and writes v2, and rolled back to this release v2 is read and rewritten as v1, alerts and state as a run that never changed; the suite's gate switch takes effect; Float64 through base64 bit for bit (−0 as 0, not Float32); the library's robust z and seasonal states (six configurations, gaps, missing values, points off the grid) written and read back equal what JSON gives back; the ruler's evaluation from v2 rows equals it from v1 rows at every tick of 700–2,200 (gaps, evictions, replays), two rows a steady tick; one series gone quiet keeps no other's old entries, within the estimates; the caps in effect follow the version written (18 now, 55 with v2; the 4,000-point window within the limit with v2) and the CPU and memory models price robust z by its JSON size either way (D51 unchanged, 4,000 points 921 µs); through the Ruler object, the anomaly fixtures and today's defaults over 1,700 random ticks with evictions and replays: the same alerts, annotations and state as an object writing v1; two rows a tick at 18 and at 100 series;  v3 rows refused, kept and moved; a move carrying v2 rows, continued off the grid (explicit pairs); rows renumbered by a release without v2 read and rewritten whole; **after the review of D60 (m-12), 5 more**: the head lists the blocks the rows hold and their entries in all, and intact rows read whole (240 points); a missing block row (first, middle, last) refused naming it; a partial block (one series' entry gone), an entry cut short, a block the head does not list, a head without the list, and a list naming absurdly many blocks, each refused; 400 incremental ticks with a global gap, a series pruned and returning, every write's rows read back without an error; through the Ruler object (gate on), a block row deleted or cut to one series after 130 ticks: `state_unreadable` with the reason, and the rows kept exactly as they were |
 | `health.test.ts` | 27 | part 16 (D95): the reported bug through HTTP (monitors list, each monitor, `/api/v1/rules`: the same after `evictDurableObject`, and the next tick agrees); rows written per tick (0 steady, 1 for a change of health, of the error text or of the no-data flag, 3 for an outage across a 450-rule group and 3 for its end); a restored time the later of the row's and the cursor's (both directions); exact durations and no-data with `heartbeatMs: 0`; errors cut to 500 characters alike in memory and storage; an alarm replayed before and after eviction writing nothing; a crash inside the commit (nothing stored, memory not ahead) and after it (stored, back without a re-run); storage at version 3 migrated with every rule `unknown` until the next tick, the old cursor replaced at that tick; rows under a cursor without `ruleHealth` (a roll forward) not trusted; a row of another version read as nothing and rewritten; an entry for a rule the group no longer has ignored; another tenant's row neither read nor touched; a rule added since the last tick `unknown`; a removed and re-added rule `unknown`; a deleted group's rows gone; a save keeping a recording rule's and a failing rule's health; a moved group keeping health, and an older bundle `unknown`; the review of D95: the reviewer's F1 (two groups, a roll forward, only the fast group due), F2 and F4 (a rule over its limit: 0 rows a tick), a group reordered under rows a writer did not move, orphan and past-the-end rows deleted at load, release and the dead-man's switch (off, and an interval change), a save under a gone group's name; round 2: the reviewer's mask probes (HTTP 429 → 400, 10.0.0.1 → 10.0.0.2: each a change, shown after a restart), `errorKey` on each of the ruler's own messages, another tenant's row surviving the roll-forward delete, a raised flag (`ruleHealth: 2`) read as a flag |
-| `destinations.test.ts` | 8 | part 17, a notification still waiting when the configuration changes: its receiver removed (given up on in the same transaction, the reason in the history, nothing more sent, not retried); its address replaced (sent to the new one at once, signed, same key, attempts afresh); one of two webhooks removed (the other keeps its own notification and gets no second one); a change while a request is out, which then fails, is accepted, or fails for good; rows an earlier release left behind (address replaced; destination gone); a stored config this release cannot use: kept, looked at every 15 minutes, sent once it can |
+| `destinations.test.ts` | 12 | part 17, a notification still waiting when the configuration changes: its receiver removed (given up on in the same transaction, the reason in the history, nothing more sent, not retried); its address replaced (sent to the new one at once, signed, same key, attempts afresh); one of two webhooks removed (the other keeps its own notification and gets no second one); a change while a request is out, which then fails, is accepted, or fails for good; rows an earlier release left behind (address replaced; destination gone); a stored config this release cannot use: kept, looked at every 15 minutes, sent once it can; a stored config with addresses the rule refuses: compiled, http and a password still sent to, an IP address failed at once with the reason and not retried, each named in the receiver, refused with its path when saved again; the same for control's destination; the five redirects: not followed, failed at the first, the reason without the address |
+| `webhook.test.ts` | 7 | part 17, the rule for addresses itself (`contracts/webhook.ts`): what may be saved; IP addresses in 22 spellings and 300 random mixes of octal, decimal and hexadecimal parts; reserved, private, single-label and malformed names; http, user names and passwords and length told apart from what cannot be reached; values that are no address; no answer quotes the address |
 
 The first seven files held the 123 tests that existed before this task; all still pass.
 Checked by per-file count (unchanged except `bench.test.ts`, which gained the two
@@ -2160,6 +2179,8 @@ at cents for tail-class rules and dollars for the rest.
   alert's value; the receiver `viz:default` is the destination set in the control plane.
 - **Regular expressions** are JavaScript's, anchored, at most 1,024 characters.
 - **Payloads:** `generatorURL` empty; at most 500 alerts per webhook body.
+- **Addresses:** https and a public host name only, and redirects are not followed (part 17).
+  Alertmanager takes any address and follows redirects (`follow_redirects`, true by default).
 
 ## Needed changes
 
@@ -2507,8 +2528,11 @@ declaration ADDED, CHANGED or EXTENDED, so the diff to apply is that file.
   harmless (replay guard, pure state machine).
 - **The undo token is a bearer secret** for 60 s, returned once; anyone holding it and an
   `ack` key of the same tenant can undo.
-- **Outbound requests go wherever the tenant's config says**; signing authenticates viz to
-  the receiver, not the receiver to viz; there is no allowlist.
+- **Outbound requests go to any public https host the tenant names** (part 17); signing
+  authenticates viz to the receiver, not the receiver to viz; there is no allowlist of hosts. A
+  public name can resolve to a private address, today or after it was saved, and a Worker cannot see
+  the address it connects to: that is left to the platform, whose `fetch` goes out over the public
+  internet (`global_fetch_strictly_public`). Not tested on Cloudflare.
 - **JavaScript regular expressions can backtrack** (length is limited, time is not).
 - **The dead-man's switch proves the path to the receiver, not the receiver's watchdog.**
 - **Crash tests compress time**: faults at named points, the alarm retried at once.

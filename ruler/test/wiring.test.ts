@@ -32,7 +32,7 @@ import { services, tenantWorld, T0, world, type HttpCall } from './harness'
 import { MIN, newTenant, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
 
 const SECRET = 'whsec-wiring-0123456789-SECRET'
-const HOOK = 'https://hooks.receiver.test/alerts/T0K3N-in-path?token=Q5ecret'
+const HOOK = 'https://hooks.receiver.example.com/alerts/T0K3N-in-path?token=Q5ecret'
 
 /** A tenant provisioned in control, with an admin identity to change its settings and keys. */
 async function provisioned(prefix: string) {
@@ -293,22 +293,22 @@ describe('notifications to the destination set in control', () => {
     expect(body.alerts).toHaveLength(1)
     expect(body.alerts[0]).toMatchObject({ status: 'firing', name: 'checkout errors', value: 9, endsAt: null, labels: { alertname: 'checkout errors', service: 'checkout' }, annotations: { summary: 'errors at 9' } })
     expect(await verifySignature(SECRET, got.signature ?? null, got.key!, got.raw!, got.at)).toBe(true)
-    for (const secret of [SECRET, 'T0K3N', 'Q5ecret', 'hooks.receiver.test']) expect(got.raw!, secret).not.toContain(secret)
+    for (const secret of [SECRET, 'T0K3N', 'Q5ecret', 'hooks.receiver.example.com']) expect(got.raw!, secret).not.toContain(secret)
   })
 
   it('the Alertmanager form through a tenant route that names viz:default, and a URL change in control is followed', async () => {
     const s = await withDestination('am', { webhookUrl: HOOK, webhookFormat: 'alertmanager' })
     const cfg = await call(s.monitors.auth, 'PUT', '/api/v1/monitors/notifier', { route: { receiver: 'viz:default', group_wait: '0s', group_interval: '1m' }, receivers: [] })
     expect(cfg.status, cfg.text).toBe(200)
-    expect((await call(s.monitors.auth, 'PUT', '/api/v1/monitors/notifier', { route: { receiver: 'viz:default' }, receivers: [{ name: 'viz:default', webhook_configs: [{ url: 'https://x.test' }] }] })).status).toBe(422)
+    expect((await call(s.monitors.auth, 'PUT', '/api/v1/monitors/notifier', { route: { receiver: 'viz:default' }, receivers: [{ name: 'viz:default', webhook_configs: [{ url: 'https://x.example.com' }] }] })).status).toBe(422)
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
     expect((s.w.received[0]!.body as any)).toMatchObject({ version: '4', status: 'firing', receiver: 'viz:default', alerts: [{ labels: { alertname: 'checkout errors' } }] })
     // control's URL changes; after the refresh interval the next notification goes there.
-    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: 'https://second.receiver.test/h', webhookFormat: 'alertmanager' } } })).status).toBe(200)
+    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: 'https://second.receiver.example.com/h', webhookFormat: 'alertmanager' } } })).status).toBe(200)
     world.now += CONTROL_REFRESH_MS
     s.w.evaluate = () => vec()
     for (let i = 0; i < 4 && s.w.received.length < 2; i++) await tick(s)
-    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], ['https://second.receiver.test/h', 'resolved']])
+    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], ['https://second.receiver.example.com/h', 'resolved']])
   })
 
   it('cleared in control while a delivery is being retried: it is given up on with the reason in the history, nothing more is sent, and the alarm rests', async () => {
@@ -338,7 +338,7 @@ describe('notifications to the destination set in control', () => {
     const s = await withDestination('moved', { webhookUrl: HOOK, webhookFormat: 'json', webhookSecret: SECRET })
     s.w.respond = (r) => (r.url === HOOK ? 500 : 200)
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
-    const next = 'https://second.receiver.test/h'
+    const next = 'https://second.receiver.example.com/h'
     expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: next, webhookFormat: 'json', webhookSecret: `${SECRET}-2` } } })).status).toBe(200)
     const n = s.w.received.length
     await runNotifierUntil(s.notifier, s.tenant, world.now + CONTROL_REFRESH_MS + 5 * MIN)
@@ -356,7 +356,7 @@ describe('notifications to the destination set in control', () => {
   it('a change in control that cannot be stored: the old destination stays, the alarm stays armed, and the change is taken up later', async () => {
     const s = await withDestination('unstored', { webhookUrl: HOOK, webhookFormat: 'json' })
     for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
-    const next = 'https://second.receiver.test/h'
+    const next = 'https://second.receiver.example.com/h'
     expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: next, webhookFormat: 'json' } } })).status).toBe(200)
     world.now = ok(await s.notifier.health(s.tenant)).alarmAtMs as number // the repeat
     s.w.faults.add('notifier:control-commit')
@@ -387,9 +387,9 @@ describe('notifications to the destination set in control', () => {
     expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: null })
     // A destination again, while the alert still fires: it is notified without waiting for anything else to change.
     s.w.respond = () => 200
-    await put('https://second.receiver.test/h')
+    await put('https://second.receiver.example.com/h')
     await runNotifierUntil(s.notifier, s.tenant, world.now + 5 * MIN)
-    expect(s.w.received.slice(sent).map((r) => [r.url, (r.body as any).status])).toEqual([['https://second.receiver.test/h', 'firing']])
+    expect(s.w.received.slice(sent).map((r) => [r.url, (r.body as any).status])).toEqual([['https://second.receiver.example.com/h', 'firing']])
   })
 
   it('at least once, never twice processed: 500, a dropped connection, then 200 send the same bytes under one key; no URL or secret is stored, shown or logged', async () => {
@@ -437,8 +437,8 @@ describe('notifications to the destination set in control', () => {
   })
 
   it('tenant isolation: each tenant\'s alerts reach only its own destination', async () => {
-    const a = await withDestination('dest-a', { webhookUrl: 'https://a.receiver.test/h', webhookFormat: 'json', webhookSecret: `${SECRET}-A` })
-    const b = await withDestination('dest-b', { webhookUrl: 'https://b.receiver.test/h', webhookFormat: 'json', webhookSecret: `${SECRET}-B` })
+    const a = await withDestination('dest-a', { webhookUrl: 'https://a.receiver.example.com/h', webhookFormat: 'json', webhookSecret: `${SECRET}-A` })
+    const b = await withDestination('dest-b', { webhookUrl: 'https://b.receiver.example.com/h', webhookFormat: 'json', webhookSecret: `${SECRET}-B` })
     a.w.evaluate = () => vec([{ service: 'checkout', who: 'A' }, 9])
     b.w.evaluate = () => vec([{ service: 'checkout', who: 'B' }, 9])
     for (let i = 0; i < 3 && (a.w.received.length === 0 || b.w.received.length === 0); i++) {
@@ -446,8 +446,8 @@ describe('notifications to the destination set in control', () => {
       await tick(b)
     }
     const urls = (s: Scene) => s.w.received.map((r) => [r.url, (r.body as any).alerts.map((x: any) => x.labels.who).join()])
-    expect(urls(a)).toEqual([['https://a.receiver.test/h', 'A']])
-    expect(urls(b)).toEqual([['https://b.receiver.test/h', 'B']])
+    expect(urls(a)).toEqual([['https://a.receiver.example.com/h', 'A']])
+    expect(urls(b)).toEqual([['https://b.receiver.example.com/h', 'B']])
     expect(await verifySignature(`${SECRET}-A`, a.w.received[0]!.signature ?? null, a.w.received[0]!.key!, a.w.received[0]!.raw!, a.w.received[0]!.at)).toBe(true)
     expect(await verifySignature(`${SECRET}-B`, b.w.received[0]!.signature ?? null, b.w.received[0]!.key!, b.w.received[0]!.raw!, b.w.received[0]!.at)).toBe(true)
   })

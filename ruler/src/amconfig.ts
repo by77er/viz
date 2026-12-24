@@ -3,6 +3,7 @@
  * routing tree, matchers, inhibition rules and silence matching. Pure; no storage.
  */
 import type { NotificationTarget, WebhookFormat } from '../../contracts/control'
+import { webhookUrlProblem, type WebhookUrlProblem } from '../../contracts/webhook'
 import { CONTROL_RECEIVER, RECEIVER_LABEL, type InhibitRuleInput, type NotifierConfigInput, type ReceiverSummary, type RouteInput, type SilenceInput, type SilenceMatcher, type ValidationError } from '../contracts-proposal/rules.v2'
 import { LABEL_NAME_RE, labelValue, parseDuration, type Labels } from './util'
 
@@ -34,6 +35,8 @@ export interface Integration {
   key: string
   kind: 'webhook' | 'slack'
   url: string
+  /** What the rule for addresses (contracts/webhook.ts) has against `url`: only in a config stored before the rule. */
+  problem: WebhookUrlProblem | null
   sendResolved: boolean
   maxAlerts: number
   channel: string | null
@@ -90,6 +93,11 @@ function matcherText(m: Matcher): string {
 
 class Ctx {
   errors: ValidationError[] = []
+  /**
+   * `stored`: the config was accepted by a release with fewer rules. What later rules refuse in it
+   * is not an error then, because that would take the whole config, and every notification, with it.
+   */
+  constructor(readonly stored = false) {}
   err(path: string, message: string, fix: string) {
     this.errors.push({ path, message, fix })
   }
@@ -213,28 +221,30 @@ function compileRoute(c: Ctx, input: unknown, path: string, parent: Route | null
   return route
 }
 
-function httpUrl(c: Ctx, v: unknown, path: string): string {
-  try {
-    const u = new URL(String(v))
-    if (typeof v === 'string' && (u.protocol === 'https:' || u.protocol === 'http:')) return v
-  } catch {
-    // fall through
-  }
-  c.err(path, 'must be an http(s) URL', 'Give the full URL of the receiving endpoint.')
-  return ''
+/** An address under the one rule for them (contracts/webhook.ts). A stored one the rule refuses keeps its place, with the problem. */
+function address(c: Ctx, v: unknown, path: string): { url: string; problem: WebhookUrlProblem | null } {
+  const problem = webhookUrlProblem(v)
+  if (problem && !c.stored) c.err(path, problem.message, problem.fix)
+  return { url: typeof v === 'string' ? v : '', problem }
+}
+
+/** Why nothing is sent to this destination, as the reason of a notification that failed; null when it is sent to. */
+export function unsendable(i: Integration): string | null {
+  return i.problem && i.problem.kind !== 'unsafe' ? `the address ${i.problem.message}; give this receiver another one` : null
 }
 
 /** The receiver standing for control's destination (contracts/rules.ts `CONTROL_RECEIVER`): one webhook, or none. */
 export function controlIntegrations(target: NotificationTarget | null): Integration[] {
   if (!target) return []
-  return [{ key: 'webhook[0]', kind: 'webhook', url: target.url, sendResolved: target.sendResolved, maxAlerts: 0, channel: null, secret: target.secret, format: target.format === 'json' ? 'json' : 'alertmanager' }]
+  return [{ key: 'webhook[0]', kind: 'webhook', url: target.url, problem: webhookUrlProblem(target.url), sendResolved: target.sendResolved, maxAlerts: 0, channel: null, secret: target.secret, format: target.format === 'json' ? 'json' : 'alertmanager' }]
 }
 
 /**
  * Compile the tenant's notifier config, with the destination set in control
  * (`control`, contracts/control.ts) added as the receiver `CONTROL_RECEIVER`. No own config:
  * the whole config is `route: { receiver: CONTROL_RECEIVER }` with Alertmanager's default
- * timers, or nothing at all when control has no destination either (`null`).
+ * timers, or nothing at all when control has no destination either (`null`). `own` is what is
+ * stored, so it is held to the rules it was saved under (`Ctx.stored`).
  */
 export function effectiveConfig(own: unknown | null, control: NotificationTarget | null): CompiledConfig | null {
   if (own === null || own === undefined) {
@@ -242,12 +252,12 @@ export function effectiveConfig(own: unknown | null, control: NotificationTarget
     const compiled = compileConfig({ route: { receiver: CONTROL_RECEIVER }, receivers: [] }, control)
     return compiled.ok ? compiled.config : null
   }
-  const compiled = compileConfig(own, control)
+  const compiled = compileConfig(own, control, true)
   return compiled.ok ? compiled.config : null
 }
 
-export function compileConfig(input: unknown, control: NotificationTarget | null = null): { ok: true; config: CompiledConfig } | { ok: false; errors: ValidationError[] } {
-  const c = new Ctx()
+export function compileConfig(input: unknown, control: NotificationTarget | null = null, stored = false): { ok: true; config: CompiledConfig } | { ok: false; errors: ValidationError[] } {
+  const c = new Ctx(stored)
   if (!isObject(input)) return { ok: false, errors: [{ path: '', message: 'config must be an object', fix: 'Send { "route": {...}, "receivers": [...] }.' }] }
   const doc = input as unknown as NotifierConfigInput & Record<string, unknown>
   for (const k of Object.keys(doc)) {
@@ -275,10 +285,10 @@ export function compileConfig(input: unknown, control: NotificationTarget | null
         if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.length > 512)) c.err(`${path}.secret`, 'secret must be a string of at most 512 characters', 'Give the shared secret the receiver verifies the signature with.')
         else if (typeof cfg.secret === 'string' && cfg.secret !== '' && cfg.secret.length < 16) c.err(`${path}.secret`, 'secret is shorter than 16 characters', 'Use a random secret of at least 16 characters.')
         if (cfg.format !== undefined && cfg.format !== 'alertmanager' && cfg.format !== 'json') c.err(`${path}.format`, 'format must be "alertmanager" or "json"', '"alertmanager" sends Alertmanager\'s webhook JSON (version 4); "json" sends viz.notification/v1.')
-        list.push({ key: `webhook[${j}]`, kind: 'webhook', url: httpUrl(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })
+        list.push({ key: `webhook[${j}]`, kind: 'webhook', ...address(c, cfg.url, `${path}.url`), sendResolved: cfg.send_resolved !== false, maxAlerts: typeof max === 'number' ? max : 0, channel: null, secret: typeof cfg.secret === 'string' && cfg.secret !== '' ? cfg.secret : null, format: cfg.format === 'json' ? 'json' : 'alertmanager' })
       })
       each(r.slack_configs, 'slack_configs', (cfg, path, j) => {
-        list.push({ key: `slack[${j}]`, kind: 'slack', url: httpUrl(c, cfg.api_url, `${path}.api_url`), sendResolved: cfg.send_resolved === true, maxAlerts: 0, channel: typeof cfg.channel === 'string' ? cfg.channel : null, secret: null, format: 'alertmanager' })
+        list.push({ key: `slack[${j}]`, kind: 'slack', ...address(c, cfg.api_url, `${path}.api_url`), sendResolved: cfg.send_resolved === true, maxAlerts: 0, channel: typeof cfg.channel === 'string' ? cfg.channel : null, secret: null, format: 'alertmanager' })
       })
       receivers.set(r.name, list)
     })
@@ -452,9 +462,15 @@ export function silencedBy(silences: Iterable<CompiledSilence>, labels: Labels, 
   return out
 }
 
+/** What is wrong with an address that could not be saved today, and whether it is still sent to. */
+function addressProblem(i: Integration): string | null {
+  if (!i.problem) return null
+  return `the address ${i.problem.message}. ${unsendable(i) ? 'Nothing can arrive there, so every notification for it fails' : 'It is still used, until this receiver is next saved'}`
+}
+
 /** Who a receiver is and how it notifies, with nothing secret in it. */
 export function receiverSummary(config: CompiledConfig, name: string): ReceiverSummary {
-  return { name, integrations: (config.receivers.get(name) ?? []).map((i) => ({ kind: i.kind, channel: i.channel, signed: i.secret !== null })) }
+  return { name, integrations: (config.receivers.get(name) ?? []).map((i) => ({ kind: i.kind, channel: i.channel, signed: i.secret !== null, problem: addressProblem(i) })) }
 }
 
 const REDACTED = '\u2026'

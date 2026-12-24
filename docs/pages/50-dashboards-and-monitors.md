@@ -69,6 +69,8 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 `PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only: `GET` shows every secret redacted.
 
+A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name or password in it. Redirects are not followed: a receiver that answers with one has not received the notification, and the monitor's history says so.
+
 ### Routes {#monitor-routes}
 
 {{block:ruler-routes}}

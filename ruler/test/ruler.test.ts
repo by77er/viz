@@ -9,7 +9,7 @@ import { alarmAt, alertsOf, MIN, newTenant, nextTick, notifierStub, ok, rulerStu
 const file = (rules: unknown[], extra: Record<string, unknown> = {}, name = 'g') => ({ groups: [{ name, interval: '1m', ...extra, rules }] })
 const amConfig = (extra: Record<string, unknown> = {}) => ({
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
-  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
   ...extra,
 })
 

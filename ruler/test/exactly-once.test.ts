@@ -39,7 +39,7 @@ async function env(tenant = newTenant('x'), opts: { groupWait?: string; rules?: 
   ok(await ruler.configure(tenant, { deadman: false, heartbeatMs: 30 * MIN }))
   ok(await notifier.setConfig(tenant, {
     route: { receiver: 'hook', group_by: ['alertname'], group_wait: opts.groupWait ?? '0s', group_interval: '1m', repeat_interval: '12h' },
-    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+    receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
     delivery: { max_attempts: 50, base_backoff: '1s', max_backoff: '8s', timeout: '5s' },
   }))
   ok(await ruler.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: opts.rules ?? [{ alert: 'Down', expr: 'up == 0' }] }] }))
@@ -317,7 +317,7 @@ describe('crashes and failures in the notifier', () => {
     const e = await env(tenant)
     ok(await e.notifier.setConfig(tenant, {
       route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '10m' },
-      receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+      receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
     }))
     let series = down('a')
     e.w.evaluate = () => series

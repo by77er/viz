@@ -308,7 +308,7 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     return r.config
   }
   const base = {
-    receivers: [{ name: 'default', webhook_configs: [{ url: 'https://hooks.example/default' }] }, { name: 'db', webhook_configs: [{ url: 'https://hooks.example/db' }] }, { name: 'audit', slack_configs: [{ api_url: 'https://hooks.example/slack' }] }],
+    receivers: [{ name: 'default', webhook_configs: [{ url: 'https://hooks.example.com/default' }] }, { name: 'db', webhook_configs: [{ url: 'https://hooks.example.com/db' }] }, { name: 'audit', slack_configs: [{ api_url: 'https://hooks.example.com/slack' }] }],
   }
 
   it('routes depth-first: first matching child wins, `continue` keeps going, no match falls back to the parent', () => {

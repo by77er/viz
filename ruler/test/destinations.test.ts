@@ -5,13 +5,15 @@
  * Properties held here:
  *   - a notification is only ever sent to an address the tenant's settings hold when it is sent;
  *   - one whose destination is gone is given up on, and the monitor's history says why;
+ *   - an address stored before the rule for them costs nobody else a notification, and is named;
+ *   - a redirect is not followed;
  *   - the alarm is never armed for a time already past by work it will not do.
  *
  * control's destination under the same changes is in `wiring.test.ts`, against control's real object.
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { AlertUpdateV2 as AlertUpdate } from '../contracts-proposal/rules.v2'
+import type { AlertUpdateV2 as AlertUpdate, ReceiverSummary } from '../contracts-proposal/rules.v2'
 import { DESTINATION_REMOVED, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
 import { fingerprint } from '../src/util'
@@ -34,6 +36,10 @@ const config = (webhooks: Record<string, unknown>[], extra: Record<string, unkno
   ...extra,
 })
 
+/** Each integration's `problem`, receiver by receiver, as a read shows them. (Part of the answer is `unknown`, which the stub's types make `never`.) */
+const problemsOf = async (stub: ReturnType<typeof notifierStub>, tenant: string) =>
+  ok((await stub.getConfig(tenant)) as { status: 'ok'; receivers: ReceiverSummary[] }).receivers.map((r) => [r.name, r.integrations.map((i) => i.problem)])
+
 const down = (at: number, monitor = 'm_1', labels: Record<string, string> = { alertname: 'Down' }): AlertUpdate => ({
   fingerprint: fingerprint(labels), labels, annotations: {}, status: 'firing', startsAt: at, endsAt: null, value: 1, at,
   generator: { group: 'g', rule: 'Down', monitor }, expiresAt: null,
@@ -46,8 +52,8 @@ async function waiting(cfg: unknown) {
   const w = tenantWorld(tenant)
   w.respond = () => 500
   ok(await stub.setConfig(tenant, cfg))
-  ok(await stub.ingest(tenant, `${tenant}/0`, [down(T0)]))
-  await runNotifierUntil(stub, tenant, T0)
+  ok(await stub.ingest(tenant, `${tenant}/0`, [down(world.now)]))
+  await runNotifierUntil(stub, tenant, world.now)
   const before = w.received.length
   expect(before).toBeGreaterThan(0)
   const outbox = async () => ok(await stub.outbox(tenant)).entries.map((e) => ({ status: e.status, attempts: e.attempts, url: e.url, integration: e.integration, lastError: e.lastError }))
@@ -146,7 +152,7 @@ describe('a notification still waiting when the configuration changes', () => {
       saved++
       return 200
     }
-    await u.until(T0 + 10 * MIN)
+    await u.until(world.now + 10 * MIN)
     expect([saved, u.sent().length]).toEqual([2, 1])
     expect(await u.outbox()).toEqual([])
     expect(await u.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
@@ -163,6 +169,81 @@ describe('a notification still waiting when the configuration changes', () => {
     expect(s.sent().map((r) => r.url)).toEqual([hook('old'), hook('new')])
     expect(await s.outbox()).toEqual([])
     expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: true, failed: null }])
+  })
+})
+
+describe('an address stored before the rule for them (contracts/webhook.ts)', () => {
+  /** A tenant whose storage holds what an earlier release accepted, written past `setConfig`. */
+  async function stored(key: 'config' | 'control_target', value: unknown) {
+    const tenant = newTenant('old')
+    const stub = notifierStub(tenant)
+    ok(await stub.health(tenant))
+    await runInDurableObject(stub, (_i, st) => void st.storage.sql.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, ?, ?)`, tenant, key, JSON.stringify(value)))
+    await evictDurableObject(stub)
+    ok(await stub.ingest(tenant, `${tenant}/0`, [down(T0)]))
+    await runNotifierUntil(stub, tenant, T0 + 10 * MIN)
+    const history = ok(await stub.notificationLog(tenant, 'm_1')).entries.filter((e) => e.kind === 'notified').map((e) => ({ integration: e.integration, delivered: e.deliveredAt !== null, failed: e.failed }))
+    return { tenant, stub, w: tenantWorld(tenant), history }
+  }
+  const OLD = config([{ url: 'http://plain.example.com/hook' }, { url: 'https://10.0.0.1/hook' }, { url: hook('fine') }, { url: 'https://user:pass@named.example.com/hook' }])
+
+  it('the config keeps working: what may be reached is sent to, what cannot be fails at once with the reason, and the receiver says what is wrong', async () => {
+    const s = await stored('config', OLD)
+    expect(s.w.received.map((r) => r.url)).toEqual(['http://plain.example.com/hook', hook('fine'), 'https://user:pass@named.example.com/hook'])
+    const why = 'the address must name a public host, not an IP address; give this receiver another one'
+    expect(s.history).toEqual([
+      { integration: 'webhook[0]', delivered: true, failed: null },
+      { integration: 'webhook[1]', delivered: false, failed: why },
+      { integration: 'webhook[2]', delivered: true, failed: null },
+      { integration: 'webhook[3]', delivered: true, failed: null },
+    ])
+    // Not tried again, by the alarm or by hand.
+    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1 })
+    expect(await s.stub.retryDeadLetter(s.tenant, ok(await s.stub.outbox(s.tenant)).entries[0]!.id)).toEqual({ status: 'not_found' })
+    expect(await problemsOf(s.stub, s.tenant)).toEqual([['ops', [
+      'the address must be https: over http, anyone on the way can read and change what is sent. It is still used, until this receiver is next saved',
+      'the address must name a public host, not an IP address. Nothing can arrive there, so every notification for it fails',
+      null,
+      'the address must not hold a user name or a password. It is still used, until this receiver is next saved',
+    ]], ['viz:default', []]])
+  })
+
+  it('saved again it is held to the rule: each address is refused with its path and what to do, and the stored config stays', async () => {
+    const s = await stored('config', OLD)
+    const r = await s.stub.setConfig(s.tenant, OLD)
+    expect(r).toMatchObject({ status: 'invalid' })
+    if (r.status !== 'invalid') return
+    expect(r.errors.map((e) => [e.path, e.message])).toEqual([
+      ['receivers[0].webhook_configs[0].url', 'must be https: over http, anyone on the way can read and change what is sent'],
+      ['receivers[0].webhook_configs[1].url', 'must name a public host, not an IP address'],
+      ['receivers[0].webhook_configs[3].url', 'must not hold a user name or a password'],
+    ])
+    for (const e of r.errors) expect(e.fix).not.toBe('')
+    ok(await s.stub.ingest(s.tenant, `${s.tenant}/0`, [down(world.now, 'm_1', { alertname: 'Later' })]))
+    const n = s.w.received.length
+    await runNotifierUntil(s.stub, s.tenant, world.now + 10 * MIN)
+    expect(s.w.received.slice(n).map((x) => x.url)).toContain(hook('fine'))
+  })
+
+  it('the destination set in control is held to it too', async () => {
+    const s = await stored('control_target', { version: 1, target: { url: 'https://localhost/hook', format: 'json', sendResolved: true, secret: null } })
+    expect(s.w.received).toEqual([])
+    expect(s.history).toEqual([{ integration: 'webhook[0]', delivered: false, failed: 'the address must name a public host: ".localhost" is reserved or private; give this receiver another one' }])
+    expect(await problemsOf(s.stub, s.tenant)).toEqual([['viz:default', [expect.stringContaining('Nothing can arrive there')]]])
+  })
+})
+
+describe('a receiver that redirects', () => {
+  it('is not followed, whatever the kind of redirect: the notification fails at once, and the history says what to do without quoting where it points', async () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const s = await waiting(config([{ url: hook('moved'), secret: SECRET }]))
+      s.w.respond = (r) => (r.url === hook('moved') ? { status, location: `https://elsewhere.example.com/T0K3N-${status}` } : 200)
+      await s.until(world.now + 10 * MIN)
+      expect(s.sent().map((r) => r.url), String(status)).toEqual([hook('moved')])
+      const why = `HTTP ${status}: the receiver points to another address, and viz does not follow; save the address it points to`
+      expect(await s.outbox()).toMatchObject([{ status: 'dead', attempts: 2, lastError: why }])
+      expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: why }])
+    }
   })
 })
 

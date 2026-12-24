@@ -14,7 +14,7 @@ import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil
 
 const amConfig = {
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
-  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+  receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }],
 }
 
 /** Fill a path template with something that reaches the handler. */
@@ -311,7 +311,7 @@ async function populate(marker: string) {
   w.range = (_q, from) => ({ resultType: 'matrix', result: [{ metric: { instance: `${marker}-host` }, values: [[from / 1000, '9']] }] })
   const ruler = rulerStub(tenant)
   ok(await ruler.configure(tenant, { deadman: false }))
-  expect((await call(key.auth, 'PUT', '/api/v1/monitors/notifier', { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: `https://receiver.test/${marker}`, secret: `${marker}-secret-0123456789` }] }] })).status).toBe(200)
+  expect((await call(key.auth, 'PUT', '/api/v1/monitors/notifier', { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: `https://receiver.example.com/${marker}`, secret: `${marker}-secret-0123456789` }] }] })).status).toBe(200)
   const created = await call(key.auth, 'POST', '/api/v1/monitors', { name: `${marker}-latency`, query: `${marker}_metric`, condition: { op: '>', threshold: 1, unit: 'ms' }, notify: 'hook', message: `${marker} is slow`, owner: `${marker}-team` })
   expect(created.status).toBe(201)
   expect((await call(key.auth, 'PUT', `/api/v1/monitors/groups/${marker}-group`, { interval: '1m', rules: [{ alert: `${marker}-alert`, expr: `${marker}_up == 0` }, { record: `${marker}:rec`, expr: `${marker}_x` }] })).status).toBe(200)
@@ -430,7 +430,7 @@ describe('tenant isolation on every route', () => {
       'PUT /api/v1/monitors/groups/{name}': { interval: '1m', rules: [{ alert: 'Replaced', expr: 'up == 0' }] },
       'DELETE /api/v1/monitors/groups/{name}': undefined,
       'POST /api/v1/monitors/rulefile': yaml,
-      'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/elsewhere' }] }] },
+      'PUT /api/v1/monitors/notifier': { ...amConfig, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/elsewhere' }] }] },
       'POST /api/v1/monitors/silences/undo': { undoToken: a.undoToken },
       'DELETE /api/v1/monitors/silences/{silenceId}': undefined,
       'PUT /api/v1/monitors/{id}': { name: 'dry-renamed', query: 'dry_metric', condition: { op: '<', threshold: 5 }, interval: '5m' },

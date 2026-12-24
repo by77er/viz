@@ -510,8 +510,12 @@ export interface NotifierAlertV2 extends NotifierAlert {
 
 export interface ReceiverSummary {
   name: string
-  /** How it notifies: one entry per integration. Never a URL or a secret. */
-  integrations: { kind: 'webhook' | 'slack'; channel: string | null; signed: boolean }[]
+  /**
+   * How it notifies: one entry per integration. Never a URL or a secret. `problem`: null, or what is
+   * wrong with an address that was saved before the rule for them (contracts/webhook.ts, D112), and
+   * whether it is still sent to.
+   */
+  integrations: { kind: 'webhook' | 'slack'; channel: string | null; signed: boolean; problem: string | null }[]
 }
 
 /** ADDED. Per alert, what the Monitor screens ask the notifier. */

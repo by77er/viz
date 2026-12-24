@@ -22,7 +22,8 @@ import { alertsOf, MIN, newTenant, notifierStub, ok, rulerStub, runNotifierUntil
 import v0 from './fixtures/storage/v0.json'
 import { type Dump, dumpOf, install, replaceWith, schemaRow, withoutVersion } from './storage'
 
-const V0 = v0 as unknown as { tenant: string; now: number; ruler: Dump; notifier: Dump; index: Dump }
+// Its receiver is at a name reserved for tests, to which viz sends nothing any more (README part 17): moved to a public one.
+const V0 = JSON.parse(JSON.stringify(v0).replaceAll('https://receiver.test/', 'https://receiver.example.com/')) as { tenant: string; now: number; ruler: Dump; notifier: Dump; index: Dump }
 const indexStub = (name: string) => env.RULER_INDEX.get(env.RULER_INDEX.idFromName(name))
 const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim()
 const plus = (spec: SchemaSpec, m: Omit<Migration, 'version'>): SchemaSpec => ({ ...spec, migrations: [...spec.migrations, { ...m, version: spec.migrations.length + 1 }] })
@@ -169,7 +170,7 @@ describe('versioned storage: newer storage', () => {
 
   it('Notifier: refused, and a current ruler handing alerts to it keeps them in its outbox (nothing acknowledged, nothing lost)', async () => {
     const { tenant, stub, notifier, w } = await setup({ heartbeatMs: 30 * MIN })
-    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }] }))
+    ok(await notifier.setConfig(tenant, { route: { receiver: 'hook', group_wait: '0s' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }] }))
     ok(await stub.saveGroups(tenant, { groups: [{ name: 'g', interval: '1m', rules: [{ alert: 'Down', expr: 'up == 0' }] }] }))
     const before = await runInDurableObject(notifier, (_i, s) => {
       openSchema(s.storage, breaking(NOTIFIER_SCHEMA))

@@ -6782,3 +6782,46 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D112. A webhook points to a public host over https, redirects are not followed, and an address stored before the rule keeps its place
+
+**Decision.** One function, `webhookUrlProblem` in `contracts/webhook.ts`, says where a webhook may
+point. The ruler applies it to every receiver of a notifier config, control to the default destination.
+
+1. **The rule.** `https:` only, to a public host name: not an IP address in any spelling, not a name
+   without a dot, not one under a top-level name that is reserved or private by convention. No user
+   name or password in the address, at most 2,000 characters. Any port. An address that breaks it is
+   refused when it is saved, with the field and what to do.
+2. **Redirects are not followed.** A 3xx is a delivery that failed for good, and the monitor's history
+   says to save the address the receiver points to.
+3. **An address stored before the rule** does not take the rest of the config with it. One over http,
+   with a user name or a password, or too long is still sent to, until its receiver is next saved. One
+   where nothing can arrive (an IP address, a name that is not public) is not tried: each
+   notification for it fails at once, with the reason in the monitor's history. Both are named
+   wherever a receiver is shown (`integrations[].problem`).
+
+**Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
+the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
+receiver's place so that nobody is told. An address that can never be reached is better refused in
+front of the person who types it than found out when an alert does not arrive. The rule would say
+nothing about the second hop if redirects were followed. Stored addresses are treated by what they do
+today: the ones that work go on working, because an alert channel that goes quiet at a deploy is
+noticed too late; the ones that cannot work failed before as well, without a reason anybody could act
+on.
+
+**Not covered.** A public name can resolve to a private address, today or after it was saved. A Worker
+does not see the address it connects to, so that is left to the platform: `fetch` goes out over the
+public internet, and the ruler keeps the flag `global_fetch_strictly_public`. An address that worked
+only through a redirect stops working with this release, and the history says why.
+
+**Alternatives.** (a) Look the name up first (DNS over HTTPS) and refuse private addresses: a request
+more for each delivery, and the answer can change before the connection is made, which a Worker cannot
+pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are a team's own service.
+(c) Follow redirects and apply the rule to each hop: the body and its signature would go to a host the
+tenant never named, and an address that moved is a setting to correct. (d) Refuse every stored address
+that breaks the rule from the deploy on: working alert channels would stop without anybody having
+changed anything. (e) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
+would be changing what the tenant wrote.
+
+**Would change if.** A Worker can see or pin the address it connects to (then private addresses are
+refused at delivery too); a tenant needs a receiver inside a private network (then a tunnel, as a
+feature of its own, not an exception to the rule).

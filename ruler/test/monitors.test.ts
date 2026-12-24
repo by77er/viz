@@ -15,13 +15,13 @@ import { expectWindows, MIN, newTenant, notifierStub, ok, rulerStub, runNotifier
 
 const HOUR = 60 * MIN
 const SECRET = 'whsec-0123456789abcdef-payments'
-const SLACK_URL = 'https://hooks.slack.test/services/T000/B000/veryprivatetoken'
+const SLACK_URL = 'https://hooks.slack.example.com/services/T000/B000/veryprivatetoken'
 
 const notifierConfig = (secret: string | undefined = SECRET) => ({
   route: { receiver: 'default', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
   receivers: [
-    { name: 'default', webhook_configs: [{ url: 'https://receiver.test/default' }] },
-    { name: 'payments-oncall', webhook_configs: [{ url: 'https://pager.test/hook?routing=abc123', ...(secret === undefined ? {} : { secret }) }], slack_configs: [{ api_url: SLACK_URL, channel: '#payments-alerts', send_resolved: true }] },
+    { name: 'default', webhook_configs: [{ url: 'https://receiver.example.com/default' }] },
+    { name: 'payments-oncall', webhook_configs: [{ url: 'https://pager.example.com/hook?routing=abc123', ...(secret === undefined ? {} : { secret }) }], slack_configs: [{ api_url: SLACK_URL, channel: '#payments-alerts', send_resolved: true }] },
   ],
 })
 
@@ -156,7 +156,7 @@ describe('the Monitors and Monitor screens', () => {
       acknowledged: null, silencedUntil: null, health: 'ok', historyRecorded: true,
     })
     // Who is notified and how, before anything fires. No URL, no secret.
-    expect(m.notifies).toEqual([{ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true }, { kind: 'slack', channel: '#payments-alerts', signed: false }] }])
+    expect(m.notifies).toEqual([{ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true, problem: null }, { kind: 'slack', channel: '#payments-alerts', signed: false, problem: null }] }])
     expect(m.alerts).toMatchObject([{ state: 'pending', activeAt: above, firingSince: null, firesAt: above + 5 * MIN, value: 531, handedOff: false, acknowledged: null }])
     expect((await s.list('?filter=attention')).monitors.length).toBe(1)
     expect((await s.list()).counts).toMatchObject({ pending: 1, firing: 0 })
@@ -170,7 +170,7 @@ describe('the Monitors and Monitor screens', () => {
     expect(m).toMatchObject({ state: 'firing', firingSince: fired, activeAt: above, value: 742 })
     const fp = m.alerts[0]!.fingerprint
     expect(m.alerts[0]).toMatchObject({ state: 'firing', firingSince: fired, activeAt: above, firesAt: null, handedOff: true, lastNotifiedAt: fired, nextRepeatAt: fired + 4 * HOUR, acknowledged: null })
-    expect(s.w.received.map((r) => r.url).sort()).toEqual(['https://hooks.slack.test/services/T000/B000/veryprivatetoken', 'https://pager.test/hook?routing=abc123'])
+    expect(s.w.received.map((r) => r.url).sort()).toEqual(['https://hooks.slack.example.com/services/T000/B000/veryprivatetoken', 'https://pager.example.com/hook?routing=abc123'])
     expect((s.w.received.find((r) => r.url.includes('pager'))!.body as { alerts: { annotations: Record<string, string> }[] }).alerts[0]!.annotations).toMatchObject({ summary: 'checkout p99 is 742 ms', runbook_url: checkout.runbookUrl })
 
     // Acknowledge: recorded with who and when; the alert stays listed and firing.
@@ -566,10 +566,10 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     const shown = (await call(s.key.auth, 'GET', '/api/v1/monitors/notifier')).json
     expect(shown.config.receivers[1]).toEqual({
       name: 'payments-oncall',
-      webhook_configs: [{ url: 'https://pager.test/hook?…', has_secret: true }],
-      slack_configs: [{ api_url: 'https://hooks.slack.test/…', channel: '#payments-alerts', send_resolved: true }],
+      webhook_configs: [{ url: 'https://pager.example.com/hook?…', has_secret: true }],
+      slack_configs: [{ api_url: 'https://hooks.slack.example.com/…', channel: '#payments-alerts', send_resolved: true }],
     })
-    expect(shown.receivers[1]).toEqual({ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true }, { kind: 'slack', channel: '#payments-alerts', signed: false }] })
+    expect(shown.receivers[1]).toEqual({ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true, problem: null }, { kind: 'slack', channel: '#payments-alerts', signed: false, problem: null }] })
 
     // What the API showed can be sent straight back: the stored secret and URLs are kept.
     expect((await call(s.key.auth, 'PUT', '/api/v1/monitors/notifier', shown.config)).status).toBe(200)
@@ -578,7 +578,7 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     const t = await s.tick()
     await s.until(t + 2 * MIN)
     const pager = s.w.received.find((r) => r.url.includes('pager'))!
-    expect(pager.url).toBe('https://pager.test/hook?routing=abc123')
+    expect(pager.url).toBe('https://pager.example.com/hook?routing=abc123')
     expect(await verifySignature(SECRET, pager.signature!, pager.key!, pager.raw!, pager.at)).toBe(true)
     expect(s.w.received.some((r) => r.url === SLACK_URL)).toBe(true)
 

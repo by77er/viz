@@ -35,6 +35,7 @@ import {
   receiverSummary,
   redactConfig,
   silencedBy,
+  unsendable,
   validateSilence,
   type CompiledConfig,
   type CompiledSilence,
@@ -212,6 +213,8 @@ export const UNUSABLE_CONFIG_RETRY_MS = 15 * 60_000
  */
 const ALARM_RETRY_BASE_MS = 1_000
 const ALARM_RETRY_MAX_MS = 60_000
+
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 
 /** What a monitor's history says of a notification whose destination was taken out of the settings while it waited. */
 export const DESTINATION_REMOVED = 'the destination was removed before this could be delivered'
@@ -677,29 +680,41 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     return here
   }
 
+  /** `destinationOf`, or why the notification goes nowhere: it has no destination, or one nothing can arrive at. */
+  private resolve(row: Waiting, before: CompiledConfig | null): { to: Integration } | { why: string } {
+    const to = this.destinationOf(row, before)
+    if (to === null) return { why: DESTINATION_REMOVED }
+    const why = unsendable(to)
+    return why === null ? { to } : { why }
+  }
+
   /**
    * Inside a transaction: waiting notifications follow their destinations. One whose address was
-   * replaced starts afresh there, because the new address has not failed yet. One with no
-   * destination left is given up on, with the reason on the monitors' history: nothing more is
-   * sent to an address the tenant took out of its settings. Returns the destination of each row.
+   * replaced starts afresh there, because the new address has not failed yet. One that goes
+   * nowhere is given up on, with the reason on the monitors' history: nothing more is sent to an
+   * address the tenant took out of its settings, and nothing is tried again and again at one that
+   * cannot be reached. Returns the destination of each row.
    */
   private settle(rows: Waiting[], before: CompiledConfig | null, now: number): (Integration | null)[] {
     if (this.unusable) return rows.map(() => null)
     const t = this.tenant
-    const gone: Waiting[] = []
+    const lost = new Map<string, Waiting[]>()
     const out = rows.map((row) => {
-      const to = this.destinationOf(row, before)
-      if (to === null) {
-        gone.push(row)
-        this.exec(`UPDATE outbox SET status = 'dead', last_error = ? WHERE tenant = ? AND id = ?`, DESTINATION_REMOVED, t, row.id)
-      } else if (to.url !== row.url) {
+      const r = this.resolve(row, before)
+      if ('why' in r) {
+        lost.set(r.why, [...(lost.get(r.why) ?? []), row])
+        this.exec(`UPDATE outbox SET status = 'dead', last_error = ? WHERE tenant = ? AND id = ?`, r.why, t, row.id)
+        return null
+      }
+      const { to } = r
+      if (to.url !== row.url) {
         this.exec(`UPDATE outbox SET url = ?, integration = ?, attempts = 0, next_attempt_at = ? WHERE tenant = ? AND id = ?`, to.url, to.key, now, t, row.id)
       } else if (to.key !== row.integration) {
         this.exec(`UPDATE outbox SET integration = ? WHERE tenant = ? AND id = ?`, to.key, t, row.id)
       }
       return to
     })
-    this.markLog(gone, { failed: DESTINATION_REMOVED })
+    for (const [failed, gone] of lost) this.markLog(gone, { failed })
     return out
   }
 
@@ -742,13 +757,15 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           method: 'POST',
           headers,
           body: row.body,
+          // The rule for addresses holds for the one that was saved, not for wherever that one points on to.
+          redirect: 'manual',
           signal: abort.signal,
         })
         ok = res.ok
         if (!ok) {
-          error = `HTTP ${res.status}`
-          // The receiver rejected the request itself; sending it again cannot help.
-          permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
+          error = `HTTP ${res.status}${REDIRECTS.has(res.status) ? ': the receiver points to another address, and viz does not follow; save the address it points to' : ''}`
+          // The receiver rejected the request itself, or is somewhere else: sending it again cannot help.
+          permanent = res.status < 500 && res.status !== 408 && res.status !== 429
         }
         await res.body?.cancel()
       } catch (e) {
@@ -1256,7 +1273,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const now = this.now()
     const row = this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND id = ? AND status = 'dead'`, this.tenant, id)[0]
     // A destination the tenant has taken out gets nothing more, whoever asks: there is nowhere to retry it to.
-    if (!row || (!this.unusable && this.destinationOf(row, null) === null)) return { status: 'not_found' as const }
+    if (!row || (!this.unusable && 'why' in this.resolve(row, null))) return { status: 'not_found' as const }
     this.ctx.storage.transactionSync(() => {
       this.exec(`UPDATE outbox SET status = 'pending', attempts = 0, next_attempt_at = ? WHERE tenant = ? AND id = ?`, now, this.tenant, id)
       this.settle([row], null, now)

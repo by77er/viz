@@ -1315,7 +1315,7 @@ export const MUTANTS = [
   },
   {
     name: 'destinations: a notification given up on leaves no reason in the history',
-    edits: one('src/notifier.ts', '    this.markLog(gone, { failed: DESTINATION_REMOVED })\n', ''),
+    edits: one('src/notifier.ts', '    for (const [failed, gone] of lost) this.markLog(gone, { failed })\n', ''),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -1330,7 +1330,7 @@ export const MUTANTS = [
   },
   {
     name: 'destinations: a notification without a destination can be retried',
-    edits: one('src/notifier.ts', "if (!row || (!this.unusable && this.destinationOf(row, null) === null)) return { status: 'not_found' as const }", "if (!row) return { status: 'not_found' as const }"),
+    edits: one('src/notifier.ts', "if (!row || (!this.unusable && 'why' in this.resolve(row, null))) return { status: 'not_found' as const }", "if (!row) return { status: 'not_found' as const }"),
     tests: ['test/destinations.test.ts'],
   },
   // ───────────── alarms that fail (README part 18) ─────────────
@@ -1374,6 +1374,92 @@ export const MUTANTS = [
     name: 'answers: the log line holds the path as it was sent, not the route',
     edits: one('src/http.ts', "def ? `${def.method} ${def.path}` : 'routing'", '`${req.method} ${url.pathname}`'),
     tests: ['test/http.test.ts'],
+  },
+  // ───────────── where a webhook may point (README part 17, D112) ─────────────
+  {
+    name: 'addresses: a saved config is not held to the rule',
+    edits: one('src/amconfig.ts', 'if (problem && !c.stored) c.err(path, problem.message, problem.fix)', 'void path'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored config is held to the rule when it is loaded (one old address takes every notification with it)',
+    edits: one('src/amconfig.ts', 'if (problem && !c.stored) c.err(path, problem.message, problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored one that nothing can arrive at is tried like any other',
+    edits: one('src/amconfig.ts', "return i.problem && i.problem.kind !== 'unsafe' ?", "return i.problem && i.key === '' ?"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a stored http one is no longer sent to',
+    edits: one('src/amconfig.ts', "return i.problem && i.problem.kind !== 'unsafe' ?", 'return i.problem ?'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: "addresses: control's destination is not held to the rule",
+    edits: one('src/amconfig.ts', 'url: target.url, problem: webhookUrlProblem(target.url),', 'url: target.url, problem: null,'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: what is wrong with a stored one is not shown',
+    edits: one('src/amconfig.ts', 'problem: addressProblem(i) }', 'problem: null }'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: redirects are followed',
+    edits: one('src/notifier.ts', "          redirect: 'manual',\n", ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'addresses: a redirect is tried again and again',
+    edits: one('src/notifier.ts', 'permanent = res.status < 500 && res.status !== 408', 'permanent = res.status >= 400 && res.status < 500 && res.status !== 408'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'the rule: an IPv4 address is a host name like another',
+    edits: one('../contracts/webhook.ts', "host.startsWith('[') || /^\\d+(\\.\\d+){3}$/.test(host)", "host.startsWith('[')"),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: an IPv6 address is a host name like another',
+    edits: one('../contracts/webhook.ts', "host.startsWith('[') || /^\\d+(\\.\\d+){3}$/.test(host)", '/^\\d+(\\.\\d+){3}$/.test(host)'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a final dot is part of the name (a valid address is refused)',
+    edits: one('../contracts/webhook.ts', "url.hostname.replace(/\\.$/, '')", 'url.hostname'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: reserved and private top-level names are accepted',
+    edits: one('../contracts/webhook.ts', 'if (PRIVATE_TLDS.has(tld)) return', 'if (tld === null) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a name without a dot is accepted',
+    edits: one('../contracts/webhook.ts', 'if (labels.length < 2) return', 'if (labels.length < 1) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a name that is no valid host name is accepted',
+    edits: one('../contracts/webhook.ts', 'if (host.length > 253 || !labels.every((l) => LABEL.test(l)) || /^\\d+$/.test(tld)) return', 'if (host.length > 1e9) return'),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: http is accepted',
+    edits: one('../contracts/webhook.ts', "if (url.protocol === 'http:') return problem(", "if (url.protocol === 'gopher:') return problem("),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: a password without a user name is accepted',
+    edits: one('../contracts/webhook.ts', "if (url.username !== '' || url.password !== '') return", "if (url.username !== '') return"),
+    tests: ['test/webhook.test.ts'],
+  },
+  {
+    name: 'the rule: the shortened form viz shows is taken for an address',
+    edits: one('../contracts/webhook.ts', 'if (value.includes(SHORTENED)) return', 'if (value === SHORTENED) return'),
+    tests: ['test/webhook.test.ts'],
   },
 ]
 

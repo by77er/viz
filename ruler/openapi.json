@@ -764,6 +764,7 @@
    "put": {
     "operationId": "putNotifierConfig",
     "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
+    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery. A notification still waiting follows its destination: it goes to the address that replaced the one it was for, and is given up on, with the reason in the monitor's history, when that was removed.",
     "tags": [
      "notifier"
     ],
@@ -2192,6 +2193,13 @@
         },
         "signed": {
          "type": "boolean"
+        },
+        "problem": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "description": "What is wrong with an address that was saved before the rule for them (https, a public host name), and whether it is still sent to; else null"
         }
        }
       }

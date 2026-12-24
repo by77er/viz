@@ -22,9 +22,9 @@ const upd = (labels: Record<string, string>, status: 'firing' | 'resolved', at: 
 const baseConfig = (route: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '30s', group_interval: '5m', repeat_interval: '4h', ...route },
   receivers: [
-    { name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] },
-    { name: 'db', webhook_configs: [{ url: 'https://receiver.test/db' }] },
-    { name: 'chat', slack_configs: [{ api_url: 'https://receiver.test/slack', channel: '#alerts' }] },
+    { name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] },
+    { name: 'db', webhook_configs: [{ url: 'https://receiver.example.com/db' }] },
+    { name: 'chat', slack_configs: [{ api_url: 'https://receiver.example.com/slack', channel: '#alerts' }] },
   ],
   ...extra,
 })
@@ -44,7 +44,7 @@ async function start(config: unknown = baseConfig()) {
   }
   const run = (until: number) => runNotifierUntil(stub, tenant, until)
   /** [seconds since T0, status, firing instances, resolved instances] per webhook request. */
-  const log = (url = 'https://receiver.test/hook') =>
+  const log = (url = 'https://receiver.example.com/hook') =>
     w.received.filter((r) => r.url === url).map((r) => {
       const p = r.body as WebhookPayload
       const names = (st: string) => p.alerts.filter((a) => a.status === st).map((a) => a.labels.instance ?? a.labels.alertname).sort().join('+')
@@ -169,7 +169,7 @@ describe('resolved notifications', () => {
     await t.send(T0 + 2 * MIN, upd(A('a'), 'resolved', T0 + 2 * MIN))
     await t.send(T0 + 7 * MIN, upd(A('b'), 'resolved', T0 + 7 * MIN))
     await t.run(T0 + HOUR)
-    expect(t.w.received.map((r) => [r.url, (r.at - T0) / SEC, (r.body as { text: string }).text])).toEqual([['https://receiver.test/slack', 30, '[FIRING:2] Down']])
+    expect(t.w.received.map((r) => [r.url, (r.at - T0) / SEC, (r.body as { text: string }).text])).toEqual([['https://receiver.example.com/slack', 30, '[FIRING:2] Down']])
     expect(t.w.received[0]!.body).toMatchObject({ channel: '#alerts', username: 'viz', attachments: [{ color: 'danger', text: '• Down on a\n• Down on b' }] })
     expect(ok(await t.stub.health(t.tenant))).toMatchObject({ groups: 0, outboxDepth: 0 })
   })
@@ -199,7 +199,7 @@ describe('routing', () => {
     await t.run(T0 + MIN)
     expect(t.w.received.map((r) => r.url.split('/').pop()).sort()).toEqual(['db', 'hook', 'slack'])
     expect(t.log()).toEqual([[30, 'firing', 'b', '']])
-    expect(t.log('https://receiver.test/db')).toEqual([[30, 'firing', 'a', '']])
+    expect(t.log('https://receiver.example.com/db')).toEqual([[30, 'firing', 'a', '']])
   })
 
   it('a new config re-routes alerts that are firing', async () => {
@@ -210,7 +210,7 @@ describe('routing', () => {
     world.now = T0 + 2 * MIN
     ok(await t.stub.setConfig(t.tenant, routed))
     await t.run(T0 + 10 * MIN)
-    expect(t.log('https://receiver.test/db')).toEqual([[120, 'firing', 'a', '']]) // already firing longer than group_wait
+    expect(t.log('https://receiver.example.com/db')).toEqual([[120, 'firing', 'a', '']]) // already firing longer than group_wait
     expect(t.log().length).toBe(1)
   })
 })
@@ -305,7 +305,7 @@ describe('the outbox: retries, backoff, dead letters', () => {
     let h = ok(await t.stub.health(t.tenant))
     expect(h).toMatchObject({ outboxDepth: 1, oldestUndeliveredAgeMs: 0, deadLetters: 0 })
     const entry = ok(await t.stub.outbox(t.tenant)).entries[0]!
-    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: 'https://receiver.test/hook' })
+    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: 'https://receiver.example.com/hook' })
     await t.run(T0 + 10 * MIN)
     expect(t.w.received.length).toBe(3)
     expect(new Set(t.w.received.map((r) => r.key))).toEqual(new Set([entry.idempotencyKey]))
