@@ -515,8 +515,7 @@ class Parser {
 
   private call(t: Tok): Node {
     const name = t.text
-    const sig = FUNCTIONS[name]
-    if (!sig) this.fail(t, `unknown function with name ${quoted(name)}`, t.end - t.pos, { kind: 'function', name })
+    if (!Object.hasOwn(FUNCTIONS, name)) this.fail(t, `unknown function with name ${quoted(name)}`, t.end - t.pos, { kind: 'function', name })
     this.expect('(', 'function call')
     const args: Node[] = []
     while (!this.isOp(')')) {

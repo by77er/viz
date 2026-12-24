@@ -87,7 +87,7 @@ export const validateQuery: ToolDef = {
       type = null
       const said = planned.error.replace(/^invalid parameter "query": /, '')
       const unknown = stopped?.unknown?.name
-      const near = unknown === undefined ? [] : RENAMED[unknown] ? [RENAMED[unknown]!] : didYouMean(unknown, Object.keys(FUNCTIONS), 3)
+      const near = unknown === undefined ? [] : Object.hasOwn(RENAMED, unknown) ? [RENAMED[unknown]!] : didYouMean(unknown, Object.keys(FUNCTIONS), 3)
       findings.push({
         severity: 'error',
         code: planned.errorType === 'unsupported' ? 'unsupported' : 'syntax',

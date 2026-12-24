@@ -46,15 +46,16 @@ export type Level = (typeof LEVELS)[number]
 /** Labels that hold a level, the first one present wins. `severity_text` and `severity_number` are what OTLP logs have. */
 export const LEVEL_LABELS = ['severity_text', 'level', 'detected_level', 'severity', 'lvl', 'log_level', 'loglevel'] as const
 
-const WORDS: Record<string, Level> = {
+// A map, because the words looked up are anybody's, and every plain object has a `constructor`.
+const WORDS = new Map(Object.entries<Level>({
   fatal: 'fatal', critical: 'fatal', crit: 'fatal', emergency: 'fatal', emerg: 'fatal', alert: 'fatal', panic: 'fatal',
   error: 'error', err: 'error', severe: 'error', e: 'error',
   warning: 'warn', warn: 'warn', w: 'warn',
   information: 'info', informational: 'info', info: 'info', notice: 'info', i: 'info',
   debug: 'debug', dbug: 'debug', fine: 'debug', d: 'debug',
   trace: 'trace', verbose: 'trace', finer: 'trace', finest: 'trace', t: 'trace',
-}
-const wordLevel = (v: string): Level | null => WORDS[v.trim().toLowerCase().replace(/[1-4]$/, '')] ?? null
+}))
+const wordLevel = (v: string): Level | null => WORDS.get(v.trim().toLowerCase().replace(/[1-4]$/, '')) ?? null
 
 const RISING = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const
 
@@ -107,6 +108,9 @@ const PLACE_LABELS = ['k8s_deployment_name', 'namespace', 'k8s_namespace_name', 
 /** All of them, best first. */
 export const SOURCE_LABELS: readonly string[] = [...SERVICE_LABELS, ...PLACE_LABELS]
 
+/** The value a stream has for a label that somebody else named; '' when it has none. */
+export const labelOf = (m: Record<string, string>, k: string): string => (Object.hasOwn(m, k) ? m[k]! : '')
+
 /** A name that can stand in a stream selector. */
 export const isLabelName = (k: string): boolean => /^[A-Za-z_][A-Za-z0-9_]{0,200}$/.test(k)
 
@@ -127,7 +131,7 @@ export function nameStreams(streams: Record<string, string>[], max: number): Str
   const by: string[] = []
   let left = streams
   const take = (label: string): void => {
-    const rest = left.filter((m) => !m[label])
+    const rest = left.filter((m) => !labelOf(m, label))
     if (rest.length < left.length) by.push(label)
     left = rest
   }

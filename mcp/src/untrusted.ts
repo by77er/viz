@@ -140,17 +140,12 @@ export function cleanDeep(value: unknown, max: number = MAX.text, depth = 0): un
   if (value === null || typeof value !== 'object') return value
   if (depth > 32) return '…[too deep]'
   if (Array.isArray(value)) return value.map((v) => cleanDeep(v, max, depth + 1))
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(value)) out[clean(k, { max: MAX.name })] = cleanDeep(v, max, depth + 1)
-  return out
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [clean(k, { max: MAX.name }), cleanDeep(v, max, depth + 1)]))
 }
 
 /** Clean a label set, keys and values. */
-export function cleanLabels(labels: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(labels)) out[clean(k, { max: MAX.name })] = clean(v, { max: MAX.label })
-  return out
-}
+export const cleanLabels = (labels: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(labels).map(([k, v]) => [clean(k, { max: MAX.name }), clean(v, { max: MAX.label })]))
 
 // ---- the data block ----
 

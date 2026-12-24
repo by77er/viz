@@ -1,6 +1,6 @@
 import type { TempoTagScopes } from '../../../contracts/engine'
 import type { QueryOptions, Result } from '../clients'
-import { LEVELS, type Level, LEVEL_LABELS, SOURCE_LABELS, isLabelName, levelOf, nameStreams, namedBy } from '../logs'
+import { LEVELS, type Level, LEVEL_LABELS, SOURCE_LABELS, isLabelName, labelOf, levelOf, nameStreams, namedBy } from '../logs'
 import { type CursorState, type Item, budgetOf } from '../page'
 import { type Session, mapBounded } from '../session'
 import { costText, countText, durationText, plural } from '../signals'
@@ -223,12 +223,12 @@ export async function discoverLogs(tool: string, s: Session, args: Record<string
   }
   const left: Record<string, string>[] = []
   for (const m of streams) {
-    const label = by.find((l) => m[l])
+    const label = by.find((l) => labelOf(m, l))
     if (!label) {
       left.push(m)
       continue
     }
-    const x = sourceOf(label, m[label]!)
+    const x = sourceOf(label, labelOf(m, label))
     x.streams++
     for (const [k, v] of Object.entries(m)) {
       const set = x.labels.get(k)
@@ -245,7 +245,7 @@ export async function discoverLogs(tool: string, s: Session, args: Record<string
       return
     }
     for (const x of res.data.result) {
-      const value = x.metric[by[i]!]
+      const value = labelOf(x.metric, by[i]!)
       if (!value) continue
       const src = sourceOf(by[i]!, value)
       const lines = Number(x.value[1]) || 0

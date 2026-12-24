@@ -152,6 +152,16 @@ describe('the digest', () => {
     for (const n of ['0', '25', '3.5', '']) expect(levelOf({ severity_number: n }), n).toBe('other')
   })
 
+  it('a level that is called like something every object has is none, and is shown', async () => {
+    const words = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']
+    for (const v of words) expect([levelOf({ level: v }), levelOf({}, `level=${v}`)], v).toEqual(['other', 'other'])
+    has([...Array.from({ length: 30 }, (_, i) => line(START + i * 1000, `started ${i}`, { level: words[i % words.length]! })), ...Array.from({ length: 5 }, (_, i) => line(START + i * 1000 + 1, `failed ${i}`, { level: 'error' }))])
+    const r = await query()
+    expect(Object.fromEntries(Object.entries(r.structured.counts.levels as Record<string, number[]>).map(([l, n]) => [l, n.reduce((a, b) => a + b, 0)]))).toEqual({ error: 5, other: 30 })
+    expect(r.text).not.toContain('undefined')
+    expect((await query({ format: 'lines' })).text).toContain('level="constructor"')
+  })
+
   it('puts the errors of a client that writes numbers first', async () => {
     const pino = (at: number, level: number, msg: string) => line(at, JSON.stringify({ level, time: at, msg }), {}, { app: 'api' })
     has([...Array.from({ length: 40 }, (_, i) => pino(START + i * 1000, 20, `cache lookup ${i}`)), ...Array.from({ length: 40 }, (_, i) => pino(START + i * 1000 + 1, 30, `served ${i}`)), ...Array.from({ length: 6 }, (_, i) => pino(START + i * 1000 + 2, 50, `payment failed for order ${i}`))])

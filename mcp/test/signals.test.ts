@@ -423,6 +423,11 @@ describe('search_telemetry', () => {
       expect(without).toBeLessThan(30)
     })
 
+    it('labels that are called like something every object has are labels like others', async () => {
+      const r = await over([[{ constructor: 'shop' }, 3], [{ toString: 'x', zone: 'a' }, 4], [{ zone: 'a' }, 5]] as unknown as [Record<string, string>, number][])
+      expect(rows(r).sort()).toEqual([['constructor', 'shop', 1, 3], ['zone', 'a', 2, 9]])
+    })
+
     it('lines that cannot be counted are not shown as none', async () => {
       const r = await over([[{ service_name: 'web' }, 7], [{ app: 'shop' }, 5]], { prom: { signalErrors: { '{app=~".+", service_name=""}': [422, 'query exceeded limit max_log_rows: at least 90000 rows in range, the limit is 30000'] } } })
       expect(rows(r).sort()).toEqual([['app', 'shop', 1, null], ['service_name', 'web', 1, 7]])

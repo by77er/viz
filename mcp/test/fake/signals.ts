@@ -123,6 +123,8 @@ function summaryOf(list: FakeSpan[], matched: FakeSpan[], spss: number): TempoTr
 
 const unquote = (s: string): string => (s[0] === '`' ? s.slice(1, -1) : (JSON.parse(s) as string))
 type Row = FakeLine & { labels: Record<string, string> }
+/** A label's value, '' without it; `constructor` is a label like others. */
+const own = (o: Record<string, string>, k: string): string => (Object.hasOwn(o, k) ? o[k]! : '')
 
 const matches = (op: string, have: string, want: string): boolean => (op === '=' ? have === want : op === '!=' ? have !== want : new RegExp(`^(?:${want.replace(/^\(\?i\)/, '')})$`, want.startsWith('(?i)') ? 'i' : '').test(have) === (op === '=~'))
 
@@ -134,7 +136,7 @@ function select(expr: string, lines: FakeLine[]): Row[] | [error: string] {
   if (!m) return ['parse error at line 1, col 1: syntax error: unexpected IDENTIFIER']
   if (!MATCHERS.test(m[1]!)) return [`parse error at line 1, col ${expr.indexOf('{') + 2}: syntax error: unexpected IDENTIFIER, expecting STRING`]
   let rows: Row[] = lines.map((l) => ({ ...l, labels: { ...l.stream, ...l.meta } }))
-  for (const x of m[1]!.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/g)) rows = rows.filter((r) => matches(x[2]!, r.stream[x[1]!] ?? '', unquote(x[3]!)))
+  for (const x of m[1]!.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/g)) rows = rows.filter((r) => matches(x[2]!, own(r.stream, x[1]!), unquote(x[3]!)))
   let rest = expr.slice(m[0].length)
   while (rest.trim()) {
     const f = /^\s*(\|=|!=|\|~|!~|\|>|!>)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/.exec(rest)
@@ -147,7 +149,7 @@ function select(expr: string, lines: FakeLine[]): Row[] | [error: string] {
     }
     const l = /^\s*\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|`[^`]*`)/.exec(rest)
     if (l) {
-      rows = rows.filter((r) => matches(l[2]!, r.labels[l[1]!] ?? '', unquote(l[3]!)))
+      rows = rows.filter((r) => matches(l[2]!, own(r.labels, l[1]!), unquote(l[3]!)))
       rest = rest.slice(l[0].length)
       continue
     }
@@ -172,7 +174,7 @@ export function patternMatches(pattern: string, line: string): boolean {
 
 const STATS = (n: number): LokiData['stats'] => ({ summary: { bytesProcessedPerSecond: 0, linesProcessedPerSecond: 0, totalBytesProcessed: 0, totalLinesProcessed: n, execTime: 0, queueTime: 0, totalEntriesReturned: n }, querier: { store: { chunk: { postFilterLines: n } } }, ingester: {} })
 
-const group = (labels: Record<string, string>, by: string[]): Record<string, string> => Object.fromEntries(by.filter((k) => labels[k]).map((k) => [k, labels[k]!]))
+const group = (labels: Record<string, string>, by: string[]): Record<string, string> => Object.fromEntries(by.filter((k) => own(labels, k)).map((k) => [k, own(labels, k)]))
 
 /** `sum by (…) (count_over_time(<log query> [N ms|s|m|h]))` at the given times (nanoseconds). */
 function counts(expr: string, lines: FakeLine[], times: bigint[]): { metric: Record<string, string>; values: [number, string][] }[] | [error: string] {

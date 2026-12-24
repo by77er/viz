@@ -39,6 +39,7 @@ describe('the PromQL parser', () => {
   const INVALID: [string, string, number][] = [
     ['sum(rate(x[5m])', 'unexpected end of input', 16],
     ['rat(x[5m])', 'unknown function with name "rat"', 1],
+    ['constructor(x)', 'unknown function with name "constructor"', 1],
     ['rate(x)', 'expected type range vector in call to function "rate", got instant vector', 6],
     ['x[5m][5m]', 'unexpected', 6],
     ['1 > 2', 'comparisons between scalars must use BOOL modifier', 1],
