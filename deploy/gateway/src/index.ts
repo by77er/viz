@@ -52,9 +52,15 @@
  * custom domains to this Worker (no workers.dev, no preview URLs), and the issuer is PUBLIC_URL
  * whatever the Host. Aliases configured but unreadable: an alias host gets 500, never a guess.
  *
+ * Schemes: every https answer on the canonical host says Strict-Transport-Security (HSTS below). A
+ * request over plain http is not served (`onPlainHttp`): 403 for the API, for anything that
+ * changes something and for anything with a credential, and a 308 to https for a page. A loopback
+ * host is exempt: local development and app/real run this Worker there. In production the zone
+ * redirects http to https before this Worker is asked.
+ *
  * Transparency: the request object is passed on as it arrived (method, URL, headers, body
  * stream), and the backend's response is returned with its status, status text, headers and
- * body stream; the only change is the added `x-viz-route` header. Nothing is buffered.
+ * body stream; the only changes are the added `x-viz-route` header and, on the canonical host, HSTS. Nothing is buffered.
  */
 
 import { readCapped } from '../../../contracts/body'
@@ -471,6 +477,41 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
   return json(308, { status: 'moved', error: `${url.host} has moved to ${new URL(origin).host}; use ${location}`, location }, 'redirect', { Location: location })
 }
 
+// ---- schemes ----
+
+/**
+ * What every https answer of the canonical host says: use https for this host from now on. One day,
+ * to begin with: a browser that has seen it cannot be told otherwise before it ends. It is to be
+ * raised (a year is usual) once it has been in production without trouble. Neither
+ * `includeSubDomains` nor `preload`: other hosts of the zone are not viz's to decide about.
+ */
+const HSTS = 'max-age=86400'
+
+/** Whether this address is the canonical host over https. Not an alias (it is to go away), and not a workers.dev name (a stage's). */
+function saysHsts(url: URL, origin: string | null): boolean {
+  return url.protocol === 'https:' && origin !== null && url.origin === origin && !url.hostname.endsWith('.workers.dev')
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * A request over plain http, or null when it may be served (https, or a loopback host). 403 and not
+ * a redirect for whatever a program sends: a sender that is redirected goes on sending its key
+ * in the clear and nobody notices. 403 and not 426, which must name a protocol to change to on
+ * the same connection (RFC 9110 §15.5.22).
+ */
+function onPlainHttp(req: Request, url: URL, host: string): Response | null {
+  if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null
+  const address = `https://${host}${url.pathname}`
+  const credential = req.headers.has('Authorization') || req.headers.has('Cookie')
+  if (credential || underApiRoot(url.pathname) || (req.method !== 'GET' && req.method !== 'HEAD')) {
+    const error = `viz is served over https only; use ${address}. Nothing was done.${credential ? ' The credential in this request crossed the network unencrypted: replace it.' : ''}`
+    return json(403, { status: 'error', errorType: 'https_required', error }, 'gateway')
+  }
+  const location = `${address}${url.search}`
+  return json(308, { status: 'moved', error: `viz is served over https only; use ${address}`, location }, 'redirect', { Location: location })
+}
+
 // ---- the web app ----
 
 /**
@@ -543,8 +584,18 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
 
 export async function handle(req: Request, env: Env, now = Date.now()): Promise<Response> {
   const url = new URL(req.url)
-  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
   const origin = canonicalOrigin(env)
+  const res = await answer(req, env, now, url, origin)
+  if (saysHsts(url, origin)) res.headers.set('Strict-Transport-Security', HSTS)
+  return res
+}
+
+async function answer(req: Request, env: Env, now: number, url: URL, origin: string | null): Promise<Response> {
+  const aliases = hostAliases(env.VIZ_HOST_ALIASES)
+  // An alias host's https address is the canonical one: only that is there to stay.
+  const aliased = origin !== null && (aliases ?? []).some((a) => a.host === url.hostname)
+  const refused = onPlainHttp(req, url, aliased ? new URL(origin!).host : url.host)
+  if (refused) return refused
   if (aliases === null || (aliases.length > 0 && origin === null)) {
     // Misconfigured: the canonical host (and any host that is not an alias) is still served; a host that may be an alias is not guessed at.
     if (origin === null || url.host !== new URL(origin).host) {

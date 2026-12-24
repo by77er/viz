@@ -148,6 +148,24 @@ with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
 
+### Schemes (D131)
+
+viz is served over https. In production the zone redirects plain http before the gateway is asked (seen on 2026-12-24 for
+`/`, `/docs` and `/healthz`; that setting is the zone's, not this repository's). Where nothing does so, on a stage's
+workers.dev name for example, the gateway answers plain http itself, on every host but a loopback one:
+
+| Over plain http | Answer |
+|---|---|
+| A path of the API (`gateway/src/api-roots.json`), a method other than GET and HEAD, or a request with `Authorization` or `Cookie` | 403, `errorType` `https_required`, with the https address; no backend is asked. With a credential, the message says to replace it |
+| Any other GET or HEAD (a page) | 308 to the same address over https, `no-store` |
+| `localhost`, `127.0.0.1`, `[::1]` | served as over https: `wrangler dev` and `app/real` run the gateway there. A development machine reached by another name or address needs https |
+
+An alias host names the canonical host's address in both. Every https answer of the gateway on the canonical host carries
+`Strict-Transport-Security: max-age=86400`: one day to begin with, to be raised once it has been in production without
+trouble. Not on an alias host, not on a workers.dev name, and without `includeSubDomains` and `preload` (the zone holds sites
+that are not viz's). The static files that Cloudflare serves before the Worker runs (`/assets/…`) do not carry it; the
+document that names them does.
+
 ## Hostnames (D75)
 
 `viz.bitcru.sh` is the address. `vis.bitcru.sh`, the address until D75, stays attached to

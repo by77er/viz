@@ -50,6 +50,15 @@ const MUTANTS = [
   ['Tempo\'s /api/echo is not routed (a Grafana data source\'s check gets 404)', "  '/api/echo',\n", ''],
   ['/api/echo matched as a prefix (/api/echo/x, /api/echox reach query)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/api/echo') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
   ['every /loki/ path goes to query (/loki/api/v1/tail, index, rules reach it)', "  if (SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS", "  if (path.startsWith('/loki/') || SIGNAL_QUERY_PATHS.has(path) || SIGNAL_QUERY_PATTERNS"],
+  // D131: schemes, and what /healthz costs
+  ['D131: HSTS on an alias host too', "url.origin === origin && !url.hostname.endsWith('.workers.dev')", "!url.hostname.endsWith('.workers.dev')"],
+  ['D131: HSTS on a workers.dev name', "url.origin === origin && !url.hostname.endsWith('.workers.dev')", 'url.origin === origin'],
+  ['D131: no HSTS', '  if (saysHsts(url, origin)) res', '  if (false) res'],
+  ['D131: HSTS for the whole zone', "const HSTS = 'max-age=86400'", "const HSTS = 'max-age=86400; includeSubDomains'"],
+  ['D131: plain http is served', '  if (refused) return refused\n', ''],
+  ['D131: a loopback host is refused like any other', "if (url.protocol !== 'http:' || LOOPBACK.has(url.hostname)) return null", "if (url.protocol !== 'http:') return null"],
+  ['D131: the API is redirected over plain http, not refused', 'if (credential || underApiRoot(url.pathname) || (req', 'if (credential || (req'],
+  ['D131: a page asked with a credential is redirected over plain http', 'if (credential || underApiRoot(url.pathname) || (req', 'if (underApiRoot(url.pathname) || (req'],
   ['health: every call asks the backends', '  if (!fresh()) {', '  if (true) {'],
   ['health: callers that come while one asks all ask', '  while (!fresh() && kept.asking', '  while (false && kept.asking'],
   // D75: hosts
@@ -59,8 +68,8 @@ const MUTANTS = [
   ['D102: the authorization server served on vis', 'return path === MCP_PATH || MCP_OAUTH_PATHS.has(path)', 'return path === MCP_PATH || MCP_OAUTH_PATHS.has(path) || CONTROL_OAUTH_PATHS.has(path)'],
   ['D75: OAuth (and its metadata) served on vis', "  return r === 'ingest' || r === 'query' || RULER_PATHS.has(path)", "  return r === 'ingest' || r === 'query' || RULER_PATHS.has(path) || CONTROL_OAUTH_PATHS.has(path) || MCP_OAUTH_PATHS.has(path)"],
   ['D75: the redirect drops the query string', 'const location = `${origin}${url.pathname}${url.search}`', 'const location = `${origin}${url.pathname}`'],
-  ['D75: 302 instead of 308 (POST may become GET)', 'return json(308, {', 'return json(302, {'],
-  ['D75: 301 instead of 308 (POST may become GET)', 'return json(308, {', 'return json(301, {'],
+  ['D75: 302 instead of 308 (POST may become GET)', "return json(308, { status: 'moved', error: `${url.host} has moved", "return json(302, { status: 'moved', error: `${url.host} has moved"],
+  ['D75: 301 instead of 308 (POST may become GET)', "return json(308, { status: 'moved', error: `${url.host} has moved", "return json(301, { status: 'moved', error: `${url.host} has moved"],
   ['D75: no Deprecation header on vis', "    res.headers.set('Deprecation', `@${alias.deprecated}`)\n", ''],
   ['D75: Link names the old host', "res.headers.append('Link', `<${origin}${url.pathname}>", "res.headers.append('Link', `<${url.origin}${url.pathname}>"],
   ['D75: Link replaces a backend\'s own Link', "res.headers.append('Link'", "res.headers.set('Link'"],
@@ -69,7 +78,7 @@ const MUTANTS = [
   // D75 with D74: the app is served on the canonical host only
   ['D75×D74: the app\'s documents are served on the alias', 'if (alias && origin !== null && url.host !== new URL(origin).host) return onAlias(req, env, url, alias, origin)', 'if (alias && origin !== null && url.host !== new URL(origin).host && appDocument(req, env, url.pathname) === null) return onAlias(req, env, url, alias, origin)'],
   ['D75×D74: a document on a host that may be an alias is served when the aliases are unreadable', '    if (origin === null || url.host !== new URL(origin).host) {', '    if ((origin === null || url.host !== new URL(origin).host) && appDocument(req, env, url.pathname) === null) {'],
-  ['D75×D74: the app is routed before the hosts (documents and a missing asset never redirected)', '  const url = new URL(req.url)\n  const aliases = hostAliases(env.VIZ_HOST_ALIASES)', "  const url = new URL(req.url)\n  if (routeOf(url.pathname) === null) return appDocument(req, env, url.pathname) ?? notFound()\n  const aliases = hostAliases(env.VIZ_HOST_ALIASES)"],
+  ['D75×D74: the app is routed before the hosts (documents and a missing asset never redirected)', '  const aliases = hostAliases(env.VIZ_HOST_ALIASES)', "  if (routeOf(url.pathname) === null) return appDocument(req, env, url.pathname) ?? notFound()\n  const aliases = hostAliases(env.VIZ_HOST_ALIASES)"],
   // The web app (D74): the documents, and what every other path gets
   ['app: an unknown path is answered with the document (a single-page fallback: an unknown API path, a missing asset get HTML)', '    if (doc === null) return notFound()', "    if (doc === null) return appOf(env) && req.method === 'GET' ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound()"],
   ['app: only an unknown path under /api/ keeps the JSON 404; any other unknown path gets the document', '    if (doc === null) return notFound()', "    if (doc === null) return appOf(env) && req.method === 'GET' && !path.startsWith('/api') ? new Response(appOf(env)!.document, { headers: appOf(env)!.headers }) : notFound()"],
