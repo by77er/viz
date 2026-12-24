@@ -1,0 +1,55 @@
+# The web app's suites as no pull request runs them: in Firefox and WebKit, at times that break a test which takes today for
+# granted (the runner's own, a minute into a year, across a midnight), and the design system's audit at every width.
+#
+# Once a week on main, and by hand on any branch (Actions, "Browsers", "Run workflow"; or
+# `gh api -X POST repos/<owner>/<repo>/actions/workflows/browsers.yml/dispatches -f ref=<branch> -f 'inputs[engine]=webkit'`).
+# It blocks nothing: a failure here is a finding to look at, not a check of a pull request. ci.yml runs the required ones.
+# Cost: nothing on this public repository's standard runners; about 28 jobs of a few minutes each.
+name: Browsers
+
+on:
+  schedule:
+    # Mondays, at a minute of no importance (the start of an hour is when GitHub's queue is longest).
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'All of it, or one engine (chromium: the other times, and the long audit)'
+        type: choice
+        options: [all, firefox, webkit, chromium]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browsers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    name: Which suites, in which browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.w.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - id: w
+        env:
+          ENGINE: ${{ inputs.engine || 'all' }}
+        run: node deploy/ci/browsers.mjs weekly "$ENGINE" | tee -a "$GITHUB_OUTPUT"
+
+  suites:
+    name: Suites
+    needs: list
+    uses: ./.github/workflows/browser-suites.yml
+    permissions:
+      contents: read
+    with:
+      jobs: ${{ needs.list.outputs.jobs }}

@@ -1,0 +1,77 @@
+# Suites that need a browser, one job for each entry of `jobs`, in parallel. ci.yml calls this with what a pull request's files
+# need, browsers.yml with the weekly runs, so a suite is run the same way in both. What the suites are, what each needs and how
+# one is run by hand: deploy/ci/browsers.mjs. Why, and which run when: deploy/README.md, "CI", and design/DECISIONS.md D109.
+#
+# A job here runs npm packages, a downloaded browser and the change itself, so it is given nothing to lose: no secret, no
+# environment, no token on disk, and installs run no install scripts. Playwright is pinned by deploy/ci/browsers/package-lock.json,
+# and the browser it installs is the build that version names.
+name: Browser suites
+
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        description: 'The jobs, as JSON (deploy/ci/browsers.mjs writes it)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.jobs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ${{ matrix.lockfiles }}
+      - name: WASM engines (from the wasm job)
+        if: matrix.wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-engines
+          path: engine
+      - name: npm ci (Playwright, and what the suite runs on; no install scripts)
+        env:
+          JOB: ${{ matrix.job }}
+        run: |
+          dirs=$(node deploy/ci/browsers.mjs packages "$JOB")
+          for d in deploy/ci/browsers $dirs; do (cd "$d" && npm ci --ignore-scripts --no-audit --no-fund); done
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ matrix.engine }}-${{ hashFiles('deploy/ci/browsers/package-lock.json') }}
+      - name: Install the browser
+        env:
+          ENGINE: ${{ matrix.engine }}
+        # The runner image has the libraries Chromium needs; the other two bring theirs from Ubuntu's archive.
+        run: |
+          if [ "$ENGINE" = chromium ]; then node deploy/ci/browsers.mjs install chromium
+          else node deploy/ci/browsers.mjs install "$ENGINE" --with-deps; fi
+      - name: Run
+        timeout-minutes: 25
+        env:
+          JOB: ${{ matrix.job }}
+          ENGINE: ${{ matrix.engine }}
+          NOW: ${{ matrix.now }}
+        run: node deploy/ci/browsers.mjs run "$JOB" --engine "$ENGINE" --now "$NOW" --out "$RUNNER_TEMP/browsers"
+      - name: Logs, and images of the pages open at each failed check
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/browsers
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14

@@ -30,7 +30,7 @@ The ground truth for how viz looks and behaves. Design changes are reviewed agai
 ## Using it
 
 ```
-npm install       # the two parsers check.mjs uses (css-tree, parse5), as dev dependencies; Playwright comes from the machine
+npm install       # the two parsers check.mjs uses (css-tree, parse5), as dev dependencies; Playwright comes from NODE_PATH (the machine's, or deploy/ci/browsers')
 npm run build     # dist/: tokens.css, viz.css, viz-chart.js, viz-press.js, fonts, reference.html, preview/*.html, fixture/
 npm run check     # tokens, structure, rendered audit, literal lint on the component CSS
 node tools/check.mjs --no-render project/components reviews/system-v9/compositions   # lint previews and compositions

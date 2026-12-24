@@ -6782,3 +6782,41 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
+## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+
+**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
+- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
+  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
+  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
+- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
+  took are printed there and not judged: a shared runner's speed is not the reference machine's.
+- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
+  Chromium at the times of day that have broken tests, and the design system's audit at every width.
+- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
+  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
+- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
+  to do ran and passed (`deploy/ci/passed.mjs`).
+- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
+  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
+  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
+  not make.
+
+**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
+`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
+at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
+be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+
+**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
+at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
+pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
+the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
+WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
+end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
+second spends money and holds them when nobody looks.
+
+**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
+until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
+protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
+to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
+production deploy, not only by hand).

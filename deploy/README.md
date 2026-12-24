@@ -27,10 +27,15 @@ changes no component: everything it needs from one is under "Needed changes".
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
 | `trial/` | Trial 2: `sink/index.ts`, a webhook receiver Worker for a stage, and `trial2.mjs`, which drives a stage end to end (monitors, alerting, MCP) and reports. Trial 3: `probe/index.ts`, a stand-in for the ruler's `SINK` binding |
 | `ci/matrix.mjs` | Which components CI checks in this checkout |
+| `ci/browsers.mjs`, `ci/browsers/` | The suites that need a browser: the jobs, what each runs and reads, which a pull request's files start, and running one by hand; and the lockfile that pins Playwright for them ("In a browser", D109) |
+| `ci/passed.mjs` | The verdict of the check "CI passed": every job that had something to do ran and passed |
+| `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository |
 | `ci/app-build.mjs` | CI, in `app/` after the export build (`app.mjs handover --release ci-export`): the build read by `app/serve.json`'s rules as the deploy reads it |
 | `scripts/mutants-app.mjs` | Mutation check of the web app's path from sources to a release (`lib/app.mjs`, `app.mjs`, its use in `configure.mjs`, `release.mjs`, `smoke.mjs`, `deploy.sh`, the CI matrix, the deploy workflow's job boundary; run on a copy of the whole tracked tree; `--check` lists mutants that no longer apply and changes nothing). The Worker's part is in `gateway/scripts/mutants.mjs` |
 | `test/app.test.mjs`, `test/app-http.test.mjs`, `test/app-serve.test.mjs`, `gateway/test/app.test.ts`, `test/fixtures/app-build/` | The web app: the build pipeline, the handover and the release gate against the fake account; how a kept file is fetched and what the smoke test asks and compares, against a small server that misbehaves in one chosen way (the real `fetch`); the gateway with the staged build in local workerd (`wrangler dev --local`), requests sent raw; the Worker's part under vitest. All read `app/serve.json` itself. The fixture is a seven-file build laid out as the app's |
 | `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs` and of phase 2's retry of a version Cloudflare does not find yet (run on a copy; a mutant may name the test files that hold it) |
+| `scripts/mutants-ci.mjs` | Mutation check of the browser jobs' choice and running, "CI passed", `e2e.sh`, and the rules the workflow files keep (run on a copy) |
+| `scripts/mutants-bootstrap.mjs` | Mutation check of `bootstrap.mjs`, `lib/owner.mjs` and `lib/keyfile.mjs`: the hand-over of the keys, the wait, a run stopped by a signal (run on a copy) |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
 | `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
@@ -44,7 +49,8 @@ changes no component: everything it needs from one is under "Needed changes".
 ```
 push to main
   └─ .github/workflows/deploy.yml   (concurrency group deploy-production; one run at a time)
-       ├─ checks: ci.yml, the same jobs a pull request runs; builds both WASM engines once. No secret
+       ├─ checks: ci.yml, the jobs a pull request runs but for the browser suites, which ran for the
+       │    pull request (D109); builds both WASM engines once. No secret
        ├─ app-build (no secret, no environment): app.mjs handover = the web app built in an export
        │    of this commit's sources outside the checkout (npm ci and `npm run build` there), read by
        │    app/serve.json's rules, uploaded as artifact app-build-<sha>: dist/ and build.json
@@ -1689,12 +1695,13 @@ are unchanged.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests to `main`, pushes to `claude/**`, and is
-called by the deploy. Jobs: `discover` (runs `deploy/ci/matrix.mjs` on the checkout),
+`.github/workflows/ci.yml` runs on pull requests to `main`, on pushes to `claude/**`, by hand, and is
+called by the deploy. Jobs: `discover` (runs `deploy/ci/matrix.mjs` and `deploy/ci/browsers.mjs` on the checkout),
 `wasm` (both engines built once with `CARGO_BUILD_JOBS=2`, cached, uploaded as artifact
 `wasm-engines`), `rust` (`cargo test -j 2` per crate: engine/storage, promql, query,
 traceql, wasm, wasm-query), and `typescript` (per component: `npm ci`, `npx tsc --noEmit`,
-`npm test`; the WASM artifact for flush, compact, janitor, stack, query, engine/wasm).
+`npm test`; the WASM artifact for flush, compact, janitor, stack, query, engine/wasm), `browsers`
+and `local-stack` ("In a browser", below), and `passed` ("CI passed", below).
 Components not in the checkout are skipped with a notice: on `main` until this change's pull
 request that is `app/` and `design-system/` (and `app/` also needs `design-system/`).
 
@@ -1704,8 +1711,8 @@ run, and would have failed: `npx tsc` in `design-system/`, which has no TypeScri
 
 | Job | Runs | Does not run in CI |
 |---|---|---|
-| `app` | `npm ci` in `app/` and in `design-system/`; `node scripts/ensure-design-system.mjs` (generates `design-system/dist/`, which the sources import and git ignores); `npx tsc --noEmit`; `npm test` (vitest, 2 workers); `npm run check:tokens` (the token check on `src` and `index.html`, without the rendered audit); `node ../deploy/app.mjs handover --release ci-export --out "$RUNNER_TEMP/viz-app-export"` (the build as the deploy's `app-build` job makes it: an export of `app/` and `app.needs` outside the checkout, its own `npm ci`, `npm run build`; no secret; `ci-export` is not a commit, so the source gate does not apply. Until 2026-12-05 the job ran `npm run build` in the checkout, where `app/` could import a sibling the export lacks, and a merge that did so failed the deploy instead. `scripts/mutants-app.mjs` holds the mutant "the app is built in the checkout, not from the export the deploy builds", killed by `test/matrix.test.mjs` with the two other CI app mutants, 3 of 3, 2026-12-05); `node ../deploy/ci/app-build.mjs "$RUNNER_TEMP/viz-app-export/dist"` (the build read by `app/serve.json`'s rules, as the deploy reads it: a file serve.json does not cover fails the pull request, not the deploy) | everything that needs a browser: `npm run e2e` (`e2e/app.cjs`, `errors.cjs`, `prod.cjs`, the check of the app under the content security policy), `e2e:real`, `contract`, `measure`; Playwright is in no lockfile |
-| `design-system` | `npm ci`; `npm test` (`node --test`: the checks' mutation corpus, except the mutants only a browser can catch, which it skips unless `VIZ_SLOW=1`); `node tools/check.mjs --no-render` (contrast, structure, literal values). No `tsc`: it is plain Node (`tsc: false` in the matrix) | the rendered audit (step 3 of `check.mjs`), `tools/audit.mjs`, the slow mutants, the images (`tools/shots.mjs`), the speed measurements (`tools/speed.mjs`), the reference build |
+| `app` | `npm ci` in `app/` and in `design-system/`; `node scripts/ensure-design-system.mjs` (generates `design-system/dist/`, which the sources import and git ignores); `npx tsc --noEmit`; `npm test` (vitest, 2 workers); `npm run check:tokens` (the token check on `src` and `index.html`, without the rendered audit); `node ../deploy/app.mjs handover --release ci-export --out "$RUNNER_TEMP/viz-app-export"` (the build as the deploy's `app-build` job makes it: an export of `app/` and `app.needs` outside the checkout, its own `npm ci`, `npm run build`; no secret; `ci-export` is not a commit, so the source gate does not apply. Until 2026-12-05 the job ran `npm run build` in the checkout, where `app/` could import a sibling the export lacks, and a merge that did so failed the deploy instead. `scripts/mutants-app.mjs` holds the mutant "the app is built in the checkout, not from the export the deploy builds", killed by `test/matrix.test.mjs` with the two other CI app mutants, 3 of 3, 2026-12-05); `node ../deploy/ci/app-build.mjs "$RUNNER_TEMP/viz-app-export/dist"` (the build read by `app/serve.json`'s rules, as the deploy reads it: a file serve.json does not cover fails the pull request, not the deploy) | what needs a browser is not in this job but in jobs of its own ("In a browser", below); the speed measurements (`e2e/measure-*.cjs`) and the images run nowhere in CI |
+| `design-system` | `npm ci`; `npm test` (`node --test`: the checks' mutation corpus, except the mutants only a browser can catch, which it skips unless `VIZ_SLOW=1`); `node tools/check.mjs --no-render` (contrast, structure, literal values). No `tsc`: it is plain Node (`tsc: false` in the matrix) | the rendered audit (step 3 of `check.mjs`) and `tools/audit.mjs`, which have a job of their own ("In a browser", below); the slow mutants, the images (`tools/shots.mjs`) and the speed measurements (`tools/speed.mjs`) run nowhere in CI |
 | `deploy` | as before, and now: the gateway's app tests under vitest, `test/app.test.mjs`, `test/app-http.test.mjs` (a server on 127.0.0.1, the real `fetch`), and `test/app-serve.test.mjs`, which starts `wrangler dev --local` (workerd from `deploy/node_modules`; no account, no network) on port 18960 | a deploy to Cloudflare |
 
 The deploy workflow builds the app for the release in a job of its own, `app-build`
@@ -1729,7 +1736,51 @@ also dropped the exclusion of `query/test/http.test.ts`: it no longer imports `a
 Actions are pinned to full commit SHAs (checkout v7.0.1, setup-node v7.1.0, cache v6.1.0,
 upload-artifact v7.0.2, download-artifact v8.0.2; SHAs read from the tags through the Go
 module proxy and cross-checked against GitHub's tag pages). Rust comes from the runner's
-`rustup` (toolchain 1.97.0), so no third-party action is involved.
+`rustup` (toolchain 1.97.0), so no third-party action is involved. `test/workflow.test.mjs` holds every
+workflow file to these rules, whatever its name: read-only permissions, actions pinned to a full SHA with
+its version beside it, no token left on disk by a checkout, no secret in a job's environment or beside a
+package's code, and no `${{ }}` inside a script. A new workflow file must be added to its list.
+
+### In a browser (D109)
+
+`ci/browsers.mjs` holds the suites that need a browser: which jobs there are, what each runs and what each
+reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parallel.
+
+| When | What | Can it stop a merge |
+|---|---|---|
+| A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
+| Mondays on `main`, or by hand on any branch (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
+| By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
+
+- **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
+  `main` it was merged into, and starts a job when one of them is under a path the job reads (or is the
+  workflow or the job list). `test/browsers.test.mjs` follows the imports of every suite, of the app and of
+  the mock, and fails when a file one of them reads is outside its job's paths. It also fails when a script in
+  `app/e2e/` or `design-system/tools/` is in no job and not named there as left out, with why. A push to a
+  `claude/**` branch does not start these jobs (its pull request does), nor does a deploy (the pull request did).
+- **Playwright is pinned** in `ci/browsers/package-lock.json` (1.63.0; a development tool, never shipped) and
+  installed like every other package: `npm ci --ignore-scripts`. It then downloads the browser builds that
+  version names (Chromium 153, Firefox 155, WebKit 26.6) from its own server over HTTPS. **It checks no hash of
+  them, and neither does anything here.** So a job that runs one is given nothing to lose: no secret, no
+  environment, a token that can only read this public repository and is not left on the disk.
+- **The time of day is fixed**, at 2026-12-16T10:24Z, for the suite, the mock and every page, so that a pull
+  request that fails did so by its change and not by the hour; the weekly runs are what looks at other times.
+  `local stack` runs on the runner's clock, because the Workers runtime's cannot be set.
+- **No speed is judged on a runner.** Its speed is not the reference machine's and changes from run to run. The
+  suites' upper limits on how long something took are printed and not judged (`VIZ_E2E_TIMES=0`); each waits for
+  what it expects instead, with a generous limit. The budgets are measured by hand, before and after.
+- **When one fails**, the job's summary names the failed checks, and its artifact (kept 14 days) has the log of
+  each command and an image of every page that was open at each failed check.
+- **By hand**, from the repository's root:
+  `npm ci --ignore-scripts --prefix deploy/ci/browsers && node deploy/ci/browsers.mjs install` once, then
+  `node deploy/ci/browsers.mjs run monitors` (`list` names the jobs; `--engine firefox`, `--now 2027-01-01T00:03:00Z`,
+  `--times` to judge the times too).
+
+**"CI passed" is the one check to require of a pull request.** Which jobs run depends on what a pull request
+changes, and a required check that never starts blocks a merge for ever. So one last job, `passed`
+(`ci/passed.mjs`), runs whatever happened before it and fails when any other job failed, was cancelled, or was
+skipped although `discover` had given it something to do. To make it binding, the owner adds it to the branch
+protection of `main` (Settings, Branches); the repository cannot check that setting.
 
 ## How it was verified
 
@@ -3071,6 +3122,15 @@ production").
 
 ## Not implemented
 
+- **CI in a browser (D109), not done:**
+  - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until
+    then a pull request can be merged with it red, as with every other job here.
+  - **Speed is measured nowhere in CI**, nor are the design-review images made or the mutants run that need a
+    browser: by hand, before the pull request, as before.
+  - **Playwright's browser builds are not checked against a hash** ("In a browser").
+  - **No branded browser and no old version**: Chromium, Firefox and WebKit as Playwright builds them. WebKit on
+    Linux is not Safari on a Mac or an iPhone; a touch screen is emulated.
+
 - **The web app (D74), not done:**
   - **Not yet run on Cloudflare when this was written.** What is read, observed and not verified is
     tabled in "The web app"; the stage that D74's rule requires before the first production release
@@ -3079,11 +3139,10 @@ production").
     location still on the old version for a new file and get the 404: that needs two deployments
     per release, or a store shared by versions (D74 (f)). The gateway only makes that 404 never
     kept, and the app must offer the reload ("Needed changes in app/", none of them made).
-  - **No browser in any check here.** `app/e2e/prod.cjs`, the app's own check of the build under
-    the content security policy in a real browser, serves `dist/` itself; it was not run against
-    the gateway, and CI runs no browser suite at all. Whether the app works under the policy **as
-    the gateway sends it** rests on the headers being byte-equal to serve.json's (tested), not on
-    a browser run.
+  - **No browser against the gateway.** `app/e2e/prod.cjs`, the app's own check of the build under
+    the content security policy in a real browser (in CI since D109), serves `dist/` itself. Whether
+    the app works under the policy **as the gateway sends it** rests on the headers being byte-equal
+    to serve.json's (tested), not on a browser run.
   - **A rollback does not judge the app.** It says which build comes back; it does not refuse a
     gateway rollback that removes the app, and does not compare what an older app reads of
     `localStorage` or of the API with what is there ("Needed changes in app/" 4 and 5).
@@ -3194,6 +3253,16 @@ production").
   `VIZ_FRESH_READ_MS` to 60 s (`.github/workflows/deploy.yml`, D106), which also lengthens the secret
   re-reads there; stages keep 10 s. 60 s is chosen above the one measured lag, not a measured bound: at
   worst it adds about a minute per Worker to a failing deploy.
+
+- **CI runs browser builds whose hash nobody checks (D109).** Playwright downloads them over HTTPS from its own
+  server and verifies no hash. The jobs that run them have no secret and a token that can only read this public
+  repository, so a changed build could give a false result there, and nothing more.
+
+- **A failing weekly browser run may go unnoticed (D109).** It opens no issue. GitHub mails whoever last changed the
+  schedule, and switches a schedule off after 60 days without activity in the repository (both from GitHub's
+  documentation, not tried). Look at "Browsers" under Actions before a release that changes the app.
+
+- **"CI passed" stops nothing until the owner requires it** in the branch protection of `main` ("In a browser").
 
 - **A tenant whose admin keys nobody holds has no way back (D83, D84).** Bootstrap refuses a tenant
   that has keys, and no other route makes a key without one. control keeps an enabled admin key
