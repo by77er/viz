@@ -149,7 +149,8 @@ Your client opens a page of viz in the browser. It shows which application is as
 
 1. Read who is asking and where the answer goes. **Approve only a connection you started yourself, in the application you mean to connect.** Anyone can make a link to this page and send it to you, and the application's name is only what it calls itself.
 2. Sign in with a person's API key that has the `admin` scope. In a tab that is signed in to viz the page uses that key. It then names the tenant and the key the application would act on. A key you type goes only to viz, in a request header, and is not stored.
-3. Untick what the application does not need, and press Approve. The browser goes back to the application, which finishes the connection by itself.
+3. Untick what the application does not need. If your key approved this application before, the page says when, and offers to end that earlier connection: tick the box if this one replaces it, and leave it if another device still uses it.
+4. Press Approve. The browser goes back to the application, which finishes the connection by itself.
 
 Decline tells the application that you said no. If you did not start the connection, close the page instead: nothing has been stored, and nobody is told.
 
@@ -157,20 +158,22 @@ The grant holds the scopes the client asked for that the approving key itself ho
 
 A request is approved once. Approved again before the application took its approval code, the first grant ends and the new one takes its place; after that the answer is `already-approved`, and you connect again from the application.
 
+An application that connects again gets a new grant. Its earlier one goes on, with its tokens, until you end it on the page, somebody revokes it, or its 90 days are over. viz knows an application by its client id: one that registers itself anew for every sign-in looks like a new application, and its earlier connection is not offered.
+
 **If the agent runs on another computer** (over SSH, in a container), the browser goes back to an address on `localhost` that only that computer answers, and shows an error. The approval worked: copy the whole address and give it to the agent that asks for it. It holds the approval code, which is a credential for 10 minutes: give it to nobody else.
 
 ### Approving from a terminal {#approve-api}
 
-Asked by anything but a browser, `/oauth/authorize` answers the same facts as plain text, with a request handle. (The page links to that text when the browser runs no scripts.) A person who holds an API key with the `admin` scope approves the handle through the API, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
+Asked by anything but a browser, `/oauth/authorize` answers the same facts as plain text, with the command that approves the request. (The page links to that text when the browser runs no scripts.) A person who holds an API key with the `admin` scope sends it, and then opens the link the answer gives, in the browser that started the connection, within 10 minutes:
 
 ```sh title=Approve_a_connection check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/oauth/approve \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"request": "<the handle from the page>"}'
+  -d '{"request": "<the value in the text>"}'
 ```
 
-Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored, and `"scopes"` to approve fewer. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first.
+Add `"dryRun": true` first to see the grant exactly as it would be, with nothing stored, and `"scopes"` to approve fewer. The answer's `redirect` is the client's own callback with the code; `warnings` say what to check first; `earlier` lists the application's other connections that your key approved. To end some of them with this approval, give their `grant` ids in `"ends"`.
 
 ### Tokens {#tokens}
 
