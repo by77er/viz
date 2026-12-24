@@ -11,14 +11,15 @@
  *
  *   node --import tsx real/seed.ts [--base http://127.0.0.1:8851] [--keys real/.wrangler/keys.json]
  *
- * It also creates the mock's dashboards (mock/dashboards.ts) in the control plane, with the admin key.
+ * It also creates the mock's dashboards (mock/dashboards.ts) in the control plane: with the admin key, and with an agent's
+ * key where the mock says an agent wrote the dashboard.
  *
  * The keys are read from the keys file (real/stack.mjs writes it) and never printed.
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { SCRAPE_INTERVAL as SCRAPE, syntheticStorage } from '../mock/data'
-import { SEED_DASHBOARDS } from '../mock/dashboards'
+import { agentOf, SEED_DASHBOARDS } from '../mock/dashboards'
 import { remoteWriteBody, remoteWriteHeaders, type WriteSeries } from './remoteWrite'
 
 const arg = (name: string, fallback: string) => {
@@ -65,25 +66,55 @@ async function main() {
   await seedDashboards(keys)
 }
 
+type Answer = { status: number; json: { code?: string; detail?: string; lint?: unknown[]; key?: { id: string }; secret?: string } | null }
+
+async function control(method: string, route: string, key: string, body: unknown): Promise<Answer> {
+  const res = await fetch(`${BASE}/api/v1/control${route}`, {
+    method,
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return { status: res.status, json: (await res.json().catch(() => null)) as Answer['json'] }
+}
+async function mustControl(method: string, route: string, key: string, body: unknown): Promise<Answer> {
+  const r = await control(method, route, key, body)
+  if (r.status >= 300) throw new Error(`${method} ${route}: HTTP ${r.status} ${r.json?.code ?? ''} ${r.json?.detail ?? ''}`)
+  return r
+}
+
 /**
  * The mock's dashboards (mock/dashboards.ts), created in the real control plane through its own
  * API (`POST /api/v1/control/dashboards`, which validates each spec with the dashboard model),
- * so the same read requests can be sent to both and the answers compared (e2e/contract.cjs).
+ * so the same read requests can be sent to both and the answers compared (e2e/contract.cjs,
+ * e2e/real.cjs). The one an agent wrote in the mock is created by an agent here too, because the
+ * app marks what an agent wrote; an agent may create a dashboard only while the tenant's settings
+ * say so, and that setting and the agent's key are put back when the dashboards are there.
  * A dashboard that is already there (the seed was run before) is left as it is.
  */
 async function seedDashboards(keys: { admin?: string }) {
-  if (!keys.admin) throw new Error('the keys file has no admin key: start the stack again (node real/stack.mjs stop; node real/stack.mjs start)')
+  const admin = keys.admin
+  if (!admin) throw new Error('the keys file has no admin key: start the stack again (node real/stack.mjs stop; node real/stack.mjs start)')
   let created = 0
+  const create = async (d: (typeof SEED_DASHBOARDS)[number], key: string) => {
+    const { status, json } = await control('POST', '/dashboards', key, { spec: d.spec, message: d.message, ...(d.owner !== null ? { owner: d.owner } : {}) })
+    if (status === 201) created++
+    else if (!(status === 409 && json?.code === 'dashboard-exists')) throw new Error(`create dashboard ${d.spec.metadata.id}: HTTP ${status} ${json?.code ?? ''} ${json?.detail ?? ''}`)
+    if (status === 201 && json?.lint?.length) console.log(`  ${d.spec.metadata.id}: ${json.lint.length} lint warning(s)`)
+  }
   for (const d of SEED_DASHBOARDS) {
-    const res = await fetch(`${BASE}/api/v1/control/dashboards`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${keys.admin}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ spec: d.spec, message: d.message, ...(d.owner !== null ? { owner: d.owner } : {}) }),
-    })
-    const body = (await res.json().catch(() => null)) as { code?: string; detail?: string; lint?: unknown[] } | null
-    if (res.status === 201) created++
-    else if (!(res.status === 409 && body?.code === 'dashboard-exists')) throw new Error(`create dashboard ${d.spec.metadata.id}: HTTP ${res.status} ${body?.code ?? ''} ${body?.detail ?? ''}`)
-    if (res.status === 201 && body?.lint?.length) console.log(`  ${d.spec.metadata.id}: ${body.lint.length} lint warning(s)`)
+    const agent = agentOf(d.spec.metadata.id)
+    if (!agent) {
+      await create(d, admin)
+      continue
+    }
+    await mustControl('PUT', '/settings/general', admin, { value: { agentsMayApply: true } })
+    const made = await mustControl('POST', '/keys', admin, { name: agent, scopes: ['dashboards:apply'], kind: 'agent' })
+    try {
+      await create(d, made.json!.secret!)
+    } finally {
+      await mustControl('DELETE', `/keys/${made.json!.key!.id}`, admin, { confirmName: agent })
+      await mustControl('PUT', '/settings/general', admin, { value: {} })
+    }
   }
   console.log(`seed: ${created} dashboards created, ${SEED_DASHBOARDS.length - created} already there`)
 }

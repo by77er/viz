@@ -129,7 +129,9 @@ async function main() {
         state: el.dataset.state,
         stats: [...el.querySelectorAll('[data-testid=stat-value], [data-testid=stat-context]')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()),
         table: [...el.querySelectorAll('[data-testid=panel-table] tr')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')),
-        legend: [...el.querySelectorAll('tbody tr[data-key]')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')),
+        // By name: the legend lists the series by colour, and a panel that is on screen before the panels above it have answered
+        // keeps the colours it began with (D80; dashboards.cjs checks that rule), so the order follows the answers' arrival.
+        legend: [...el.querySelectorAll('tbody tr[data-key]')].map((tr) => [...tr.cells].map((c) => c.textContent.trim()).join(' | ')).sort(),
         digest: el.querySelector('[data-testid=panel-not-drawn]')?.textContent ?? '',
         empty: !!el.querySelector('[data-testid=panel-empty]'),
         error: el.querySelector('[data-testid=panel-error]')?.textContent.replace(/\s+/g, ' ') ?? '',
