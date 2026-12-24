@@ -986,8 +986,8 @@ reader treat a null and an empty `events` or `links` alike.
 `tools/mutants.mjs` copies the component (with `contracts/` and the ledger sources it imports,
 `node_modules` linked) to `$MUTANT_DIR` outside the shared tree, applies one mutant at a time
 to the copy, runs the suites it names with at most 2 workers, and restores the copy's file.
-The shared tree is only read (AGENTS.md). `--check` only checks that every mutant's text occurs
-exactly once in the source (until 2026-12-24 that was `DRY=1`, which the older entries below name).
+The shared tree is only read (AGENTS.md). `DRY=1` only checks that every mutant's text occurs
+exactly once in the source.
 
 **Run on 2026-11-26 after the adversarial review (`design/reviews/publisher-steps.md`): 38 mutants, 38
 killed, 0 survived** (`node tools/mutants.mjs` on a fresh copy under the session's scratch directory).
