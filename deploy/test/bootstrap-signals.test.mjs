@@ -145,12 +145,12 @@ test('a secret that cannot be deleted is said in the last line, with the command
   const w = await run({ refuseDelete: true, at: (what, w) => what === 'POST /api/v1/bootstrap' && void setTimeout(() => w.send('SIGTERM'), 100) })
   assert.deepEqual([w.signal, w.secretSet], ['SIGTERM', true])
   const last = w.log.trimEnd().split('\n').at(-1)
-  assert.match(last, new RegExp(`Also: the secret VIZ_BOOTSTRAP is still set on ${GATEWAY}: delete it with "npx wrangler secret delete VIZ_BOOTSTRAP --name ${GATEWAY}"; the gateway refuses its token from \\d\\d:\\d\\d:\\d\\d UTC on in any case$`))
+  assert.match(last, new RegExp(`Also: the secret VIZ_BOOTSTRAP is still set on ${GATEWAY}\\. If another bootstrap of ${GATEWAY} is running, it is that run's: leave it\\. If not, delete it with "npx wrangler secret delete VIZ_BOOTSTRAP --name ${GATEWAY}"; the gateway refuses its token from \\d\\d:\\d\\d:\\d\\d UTC on in any case$`))
   assert.doesNotMatch(w.log, /secret VIZ_BOOTSTRAP deleted from/)
   // The same when the first key had been made: both are said.
   const kept = await run({ boot: 201, refuseDelete: true, at: (what, w) => what === 'POST /api/v1/bootstrap' && sendAndWait(w, 'SIGINT') })
   assert.deepEqual([kept.signal, kept.secretSet], ['SIGINT', true])
-  assert.match(kept.log.trimEnd().split('\n').at(-1), new RegExp(`^bootstrap: stopped by SIGINT after the first key for t1 was made\\. Keep it .* Also: the secret VIZ_BOOTSTRAP is still set on ${GATEWAY}: delete it with`))
+  assert.match(kept.log.trimEnd().split('\n').at(-1), new RegExp(`^bootstrap: stopped by SIGINT after the first key for t1 was made\\. Keep it .* Also: the secret VIZ_BOOTSTRAP is still set on ${GATEWAY}\\. If another bootstrap of ${GATEWAY} is running, it is that run's: leave it\\. If not, delete it with`))
 })
 
 test('one press can arrive twice, and so can a closed terminal\'s SIGHUP: the secret is still deleted', async () => {

@@ -199,6 +199,15 @@ test('a 401 that lasts is a real mismatch: the run ends at the bound, removes it
   assert.deepEqual(w.printed, [])
 })
 
+test('a 404 that lasts says both things it can mean: another address, or a second bootstrap that ended first and deleted this run\'s secret', async () => {
+  const w = fakeWorld({ boot: [404] })
+  const t = clock()
+  let error
+  await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...t }), (e) => ((error = e.message), true))
+  assert.match(error, /^bootstrap failed: 404 .* In 90 s no answer accepted this run's one-time token \(404 \d+ times\)\. A 404 that lasts means that https:\/\/viz\.example does not lead to viz-gw, or that another bootstrap of viz-gw, which ended first, deleted this run's secret \(run one at a time\)\. Nothing was created: run it again\.$/)
+  assert.ok(t.elapsed() >= 90_000 && t.elapsed() <= 96_000)
+})
+
 test('the one-time token is in no log line and no error, waiting or giving up', async () => {
   for (const boot of [[401, 201], [401], [404]]) {
     const w = fakeWorld({ boot })
@@ -434,11 +443,19 @@ test('a smoke-key write that fails prints the smoke key and says why', async () 
   rmSync(d, { recursive: true })
 })
 
-test('the secret is removed even when handing over the first key throws', async () => {
-  const w = fakeWorld()
-  const deps = { ...w.deps, print: () => { throw new Error('stdout closed') } }
-  await assert.rejects(bootstrap({ tenant: 't1' }, deps), /stdout closed/)
-  assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
+test('the secret is removed even when setting it fails or handing over the first key throws; when it cannot be, the error says that too', async () => {
+  const closed = { print: () => { throw new Error('stdout closed') } }
+  // wrangler reports a failure although the secret was set.
+  const putFails = (w) => ({ wrangler: async (args) => { await w.deps.wrangler(args); if (args[1] === 'put') throw new Error('wrangler secret put exited 1') } })
+  for (const [secretLeft, said] of [[false, ''], [true, ' Also: the secret VIZ_BOOTSTRAP is still set on viz-gw. If another bootstrap of viz-gw is running, it is that run\'s: leave it. If not, delete it with ']]) {
+    for (const [why, deps] of [['stdout closed', () => closed], ['wrangler secret put exited 1', putFails]]) {
+      const w = fakeWorld({ secretLeft })
+      let error
+      await assert.rejects(bootstrap({ tenant: 't1' }, { ...w.deps, ...deps(w) }), (e) => ((error = e.message), true))
+      assert.ok(secretLeft ? error.startsWith(`${why}${said}`) : error === why, error)
+      assert.ok(w.events.some((e) => e.what === 'wrangler secret delete'))
+    }
+  }
 })
 
 test('a run that provisions nothing leaves no empty key file behind', async () => {

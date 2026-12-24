@@ -34,7 +34,10 @@ const MUTANTS = [
   ['a lost delete answer said to be a refusal', 'lib/owner.mjs', '    if (!removedFirst && unknownOutcome(removed.status))', '    if (false)'],
   ['the tenant from whoami not compared (n-1)', 'lib/owner.mjs', '&& me.json.tenant !== tenant)', '&& false)'],
   ['the first key not handed over until the owner key exists', 'bootstrap.mjs', '    if (provisioned) {\n      if (!keyOut)', '    if (false) {\n      if (!keyOut)'],
-  ['the secret not removed when the hand-over throws (no finally; d83-keys-r2 N-2)', 'bootstrap.mjs', '  } finally {\n    // Whatever happened above, the one-time secret goes (N-2).\n', '  }\n  {\n'],
+  ['the secret not removed when the hand-over throws (no finally; d83-keys-r2 N-2)', 'bootstrap.mjs', '    else failure = e\n  } finally {\n', '    else throw e\n  }\n  {\n'],
+  ['what failed hides that the secret is still set', 'bootstrap.mjs', "  if (failure) throw problems.length ? new Error([failure.message, ...problems].join(' Also: '), { cause: failure }) : failure\n", '  if (failure) throw failure\n'],
+  ['a secret that is still set is said to be this run\'s, whoever set it', 'bootstrap.mjs', "is still set on ${gateway}. If another bootstrap of ${gateway} is running, it is that run's: leave it. If not, ${byHand", 'is still set on ${gateway}: ${byHand'],
+  ['a 404 that lasts is said to mean another address only', 'bootstrap.mjs', ", or that another bootstrap of ${gateway}, which ended first, deleted this run's secret (run one at a time)", ''],
   ['a secret left set is not reported', 'bootstrap.mjs', '  if (problems.length) throw new Error(`the keys above were handed over', '  if (false) throw new Error(`the keys above were handed over'],
   ['a 409 after an unanswered attempt says "created nothing"', 'bootstrap.mjs', '      why = unanswered\n', '      why = false\n'],
   ['the sign-in sentence without confirmed scopes (m-5)', 'bootstrap.mjs', "owner.scopes?.includes(SIGN_IN_SCOPE) ? ' It signs in", "[SIGN_IN_SCOPE].includes(SIGN_IN_SCOPE) ? ' It signs in"],
@@ -94,7 +97,7 @@ const MUTANTS = [
   ['it listens on after a run that ended early', 'bootstrap.mjs', '    for (const f of files) d.keyFiles.close(f.fd, f.path)\n    stop.end()\n', '    for (const f of files) d.keyFiles.close(f.fd, f.path)\n', ['test/bootstrap.test.mjs']],
   ['a signal before the secret is set does not stop the run there', 'bootstrap.mjs', '  if (stop.signal) throw new Stopped(stop.signal, `stopped by ${stop.signal}. Nothing was done.`)\n', '', ['test/bootstrap.test.mjs']],
   ['a signal during the deletion hides how the asking ended', 'bootstrap.mjs', '      if (cutShort && (', '      if (stop.signal && (', ['test/bootstrap.test.mjs']],
-  ['a put that failed is not said after a signal', 'bootstrap.mjs', '    problems.push(e.message) // said below, with what exists\n', '', ['test/bootstrap.test.mjs']],
+  ['a put that failed is not said after a signal', 'bootstrap.mjs', '    if (stop.signal) problems.push(e.message)\n    else failure = e\n', '    if (!stop.signal) failure = e\n', ['test/bootstrap.test.mjs']],
   ['a request that got no answer before the signal: "nothing was created"', 'bootstrap.mjs', '      if (asked > 0 && unknownStatus(result.status)) why +=', '      if (false) why +=', ['test/bootstrap.test.mjs']],
 ]
 
