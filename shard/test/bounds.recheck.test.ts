@@ -497,7 +497,7 @@ describe('configuration values (re-check of D72, r2-m-3)', () => {
     expect(await show(s, tenant, inc, HOUR0)).toEqual(WHOLE)
     // 0 where it has a meaning: accepted, and what it means.
     const zeros = Object.fromEntries(fields.filter((k) => k !== 'registration' && !positive.has(k)).map((k) => [k, 0]))
-    expect(Object.keys(zeros)).toHaveLength(16)
+    expect(Object.keys(zeros)).toHaveLength(17)
     expect(await s.configure(zeros)).toEqual({ ...DEFAULT_CONFIG, ...zeros })
     // tailScanMaxBytes 0 examines nothing per call: an `ok` with no batch that says there is more
     // (query's tests use it for a shard whose pages do not advance), never one that ends the read.
