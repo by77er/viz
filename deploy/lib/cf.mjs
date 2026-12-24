@@ -33,14 +33,17 @@ const timeoutMs = () => {
   return Number.isFinite(n) && n > 0 ? n : CF_TIMEOUT_MS
 }
 
-/** One API call under /accounts/{id}. Retries 429, 5xx, unreachable and timed out a few times. Returns the parsed envelope. */
-export async function cf(method, path, body, { raw = false, okStatuses = [] } = {}) {
+/**
+ * One API call under /accounts/{id}. Retries 429, 5xx, unreachable and timed out a few times. Returns the parsed envelope.
+ * `raw`: the Response itself, whatever its status. `text`: `body` is the text to send, not a value to write as JSON.
+ */
+export async function cf(method, path, body, { raw = false, okStatuses = [], text = false } = {}) {
   const url = `${BASE}/accounts/${account()}${path}`
   for (let attempt = 0; ; attempt++) {
     const init = { method, headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, signal: AbortSignal.timeout(timeoutMs()) }
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json'
-      init.body = JSON.stringify(body)
+      init.body = text ? body : JSON.stringify(body)
     }
     let res
     try {
@@ -83,6 +86,27 @@ export async function cfList(path, perPage = 100) {
   }
   return out
 }
+
+// ---- R2 objects ----
+
+const objectPath = (bucket, key) => `/r2/buckets/${encodeURIComponent(bucket)}/objects/${encodeURIComponent(key)}`
+
+/** The text of one object, or null when there is no such object (or no such bucket). */
+export async function getObject(bucket, key) {
+  const path = objectPath(bucket, key)
+  const res = await cf('GET', path, undefined, { raw: true })
+  const text = await res.text()
+  if (res.status === 404) return null
+  if (res.ok) return text
+  let errors
+  try {
+    errors = JSON.parse(text).errors
+  } catch {}
+  throw new CfError(res.status, path, errors)
+}
+
+/** Writes one object of JSON text. */
+export const putObject = (bucket, key, text) => cf('PUT', objectPath(bucket, key), text, { text: true })
 
 // ---- Workers ----
 
