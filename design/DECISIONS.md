@@ -970,8 +970,9 @@ transaction at the end of the current event (or at 4 MB); each caller is answere
 after that transaction, with its own sequence number; a failed transaction answers every
 member with the error and stores nothing. `edge` answers an overload refusal with **503**
 and the shard's `Retry-After`, and refuses a tenant's next request before decoding it while
-every shard it may write to is inside that wait. A full buffer (tenant or shard cap) stays
-429.
+every shard it may write to is inside that wait. A full buffer (tenant or shard cap) is **503**
+too since D116, which replaces "a full buffer stays 429" here: that is the one refusal a sender
+meets when flush has stopped, the hour in which it must keep its data.
 
 **Alternatives.** (a) As built: one transaction per append, and the runtime's own overload
 errors at saturation. (b) Early refusal answered 429. (c) A group window of a few
@@ -979,9 +980,10 @@ milliseconds instead of the end of the event. (d) Larger in-flight limits (256) 
 
 **Why.** (a) saturated at 230–340 requests per second per shard with the 99th percentile
 near 1 s under overload, and its 503s came from the runtime after the request had queued.
-(b) Remote Write senders must retry 5xx and may retry 429; Prometheus does not retry 429
-by default, so an overload answered 429 can be dropped by the sender (training knowledge,
-the Remote Write 1.0 specification; not checked here). (c) and (d) were tried only in local
+(b) Remote Write senders must retry 5xx and may retry 429, and the commonest one does not:
+measured 2026-12-24 with the released programs (`edge/README.md`, "What senders do with each
+status"), Prometheus 3.17.0 with its default `queue_config` drops a batch answered 429 at the first
+answer, and every sender tried sends one answered 503 again. (c) and (d) were tried only in local
 workerd, where the clients and the shard share one thread (`shard/bench/results/tuning.log`):
 at 64 clients a 2 ms window raised throughput by a quarter and the 99th percentile from 243
 to 409 ms; at 160 clients a limit of 256 refused nothing and gave the most throughput (821/s,
@@ -4731,6 +4733,12 @@ is decided there).
 
 ## D77. A 429 stores nothing: a request of more than one batch reserves room on every shard it routes to before it appends; a body refused with 429 is refused before it is decoded while its shards would still refuse it
 
+**Changed by D116** (2026-12-24). A full buffer is answered 503, not 429; only a tenant's own rate is
+a 429. What this decision promises holds for the words and not for the status: an answer that says
+`nothing was stored` stored nothing, and a refusal after a stored part does not say so. Where the
+text below says 429 for a full buffer, read that. Refusing a known body before decoding it (point 3)
+is unchanged.
+
 **Decision.** (Added 2026-11-28, from S10's two findings: `spikes/s10-signals-trial/README.md`,
 "A request refused at the end can be partly stored" and "A 429 costs edge a full decode", measured
 on Cloudflare.)
@@ -6782,3 +6790,72 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D116. A sender keeps its data: 503 whenever viz cannot take it, 429 only for the tenant's rate, and what viz cannot hold costs one item, not the request
+
+**Decision.** An end-to-end review with released senders found data dropped without a word to the
+person who sent it. What decides is what senders do with an answer, so that was measured first
+(`edge/README.md`, "What senders do with each status").
+
+1. **Status.** Every ingest path answers **503** with `Retry-After` whenever viz cannot take the
+   request now: a full buffer (it was 429, D37 and D77), too much in flight, a stream being
+   registered, a shard or the key-value store out of reach, a setting or record that cannot be used,
+   and an error nobody foresaw (it was 500). **429** is left for the tenant's own ingest rate (D85).
+   The gateway answers a data path 503 too when its host aliases are not usable (it was 500). The
+   page's Prometheus file sets `retry_on_http_429` as well.
+2. **Long attribute values.** One value of a log record's structured metadata may take 65,535 bytes,
+   nearly all of the 64 KiB a record's metadata has together. The limit was 8,192, and a record with
+   a longer attribute was refused whole. The batch layout does not change, but a release from before
+   refuses a whole batch that holds such a value, so this takes **two releases**: this one reads
+   them, the next sets `INGEST_LOG_VALUE_BYTES` and stores them, and the release tool holds the order
+   (`log-metadata-values`, D69). A stream label's limit stays at 8,192.
+3. **`/api/v1/push` is Remote Write**, as `/api/v1/write` is. It is the path Mimir and Cortex
+   document, so it is in the files of people who come from there; it answered 404, which Prometheus
+   drops.
+4. **What viz cannot read costs the item it is in.** Bytes that are not UTF-8 in an OTLP request are
+   stored as U+FFFD, in metrics as in traces and logs; a value nested more than 16 deep refuses its
+   own point, span or record; the names of pushed structured metadata are made legal and joined as
+   OTLP attributes are; and a push that holds nothing viz reads as a stream is refused (400), not
+   acknowledged. What a log record has beside its attributes (event name, the scope's name and
+   version, counts of dropped attributes) is stored as structured metadata; it was dropped.
+5. **A pushed stream with neither `job` nor `instance`** is routed by its `stream_id`. All of a
+   tenant's such streams went to one of its shards, so the other's buffer and share of the rate
+   were never used.
+
+**Why.** (1) Measured here on 2026-12-24 with the released programs at their defaults: Prometheus
+3.17.0 drops a batch answered 429 at once; the OpenTelemetry Collector 0.167.0, Alloy's OTLP exporter
+and the Python and Node SDKs drop one answered 500; all of them, Promtail and Alloy's other writers
+send one answered 502, 503 or 504 again. A full buffer is what a sender meets when flush has stopped,
+so a 429 there threw away the data of exactly the hours in which somebody would want it. (2) The
+OpenTelemetry conventions put an exception's stack trace into one attribute, so the refused records
+were the errors. A row is no larger than before (its 64 KiB together stay), and the pages of the
+column are now bounded, which they were not (`contracts/LOGS.md` §4). (4) A sender drops a request
+answered 400, all of it: one bad byte cost a whole batch of metrics. U+FFFD is what the OTLP
+specification recommends. The names given to what was dropped are the ones Loki gives them, so queries written for
+Loki find them.
+
+**What it costs.** An OTLP log row grows by its scope's name and version, 40 to 80 bytes for common
+libraries (modelled), which count towards the rate and the storage. Metadata is part of a row's key:
+a log request answered by the old release and sent again to the new one is stored twice if it gains
+such an entry. A push with several streams of point 5 is a batch on each shard it touches, as a push
+with several jobs always was.
+
+**Alternatives.** For 1: (a) keep 429 and tell people to set `retry_on_http_429`: it protects those
+who read that line, not those who already send. (b) 503 on Remote Write only, 429 elsewhere: the
+other senders retry both, so a second rule buys nothing. (c) 503 for the rate as well: the one
+refusal that is the tenant's doing would look like an outage of viz in every sender's log, and
+Prometheus, the sender that drops it, sends no spans or logs, the only signals with a rate. (d) 500
+for a defect, so that a request that always fails is dropped at once: it is retried for the
+Collector's 5 minutes or the SDK's 10 seconds instead, which is the price of not losing the others.
+For 2: (e) one release: a rollback would leave segments that flush can only send to the dead letters
+(`COMPATIBILITY.md` §7). (f) Cut the value at 8,192 with a mark: the end of a stack trace names the
+cause, and nobody is told. (g) Pieces under numbered names: every query and reader would have to know
+of them. For 4: (h) refuse an item with bad bytes: traces and logs already mend them, and the rest of
+the item is what somebody wants. (i) `otel_scope_name`, as metrics have it: right for Prometheus, not
+where Loki's names are asked for. (j) the scope's own name over an attribute called `scope_name`, as
+Loki has it: a sender that sets it today would see its value change. For 5: (k) spread every stream
+by its hash: `job` and `instance` keep one sender's streams in one batch, and each further shard a
+push touches is billed again.
+
+**Would change if.** A sender in common use turned out to drop 503, or to treat it worse than 429
+(then the table decides again); a request that always fails is seen to block a sender for long; or
+values above 64 KiB turn out to be common, which needs a new batch layout, not a limit.

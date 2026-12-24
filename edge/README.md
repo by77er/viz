@@ -16,7 +16,7 @@ Durable Object.
 | `src/prw.ts` | Remote Write 1.0 decoder |
 | `src/otlp.ts` | OTLP metrics decoders (protobuf, JSON), OpenTelemetry → Prometheus mapping, response bodies |
 | `src/route.ts` | Pool maps, routing, room reserved on every shard before a multi-batch request appends (D77), concurrent appends, epoch refetch |
-| `src/early.ts` | Refusing a body this isolate saw refused with 429 before it is decoded, while its shards would still refuse it (D77) |
+| `src/early.ts` | Refusing a body this isolate saw refused (a full buffer, or the tenant's rate) before it is decoded, while its shards would still refuse it (D77) |
 | `src/pb.ts`, `src/snappy.ts` | Protobuf wire reader and snappy block decompressor; no dependencies |
 | `src/limits.ts` | Limits and the accept window, with defaults |
 | `src/recorded.ts` | `RecordedSamples`: the entrypoint the ruler writes recording-rule samples to over a service binding (contracts/ingest.ts) |
@@ -24,6 +24,7 @@ Durable Object.
 | `src/spans.ts` | OTLP/HTTP traces (protobuf, JSON) → validated spans → `VZB1` signal 2 batches |
 | `src/logs.ts` | OTLP/HTTP logs (protobuf, JSON) and Loki push (protobuf, JSON) → validated log records → `VZB1` signal 3 batches; the OTLP-to-labels mapping |
 | `scripts/otel-corpus.mjs` | The cross-language corpus: random requests encoded with protobufjs, decoded by this code into batches, with the expected rows (`engine/storage/readback`) |
+| `scripts/senders/` | Released senders, run against a server that behaves badly on purpose: Prometheus, the Collector, Alloy, Promtail, and the Python and Node SDKs in the small programs beside the scripts. `statuses.mjs`: what each does with each status (`sdk.py`, `sdk.cjs`; "What senders do with each status"). `trial.mjs`: whether each keeps its data on the way to a real viz, set up as the "Send data" page prints it (`app.py`, `app.cjs`; "Keeping a sender's data") |
 | `bench/otel.mjs` | Decode CPU per request for traces, logs and Loki push |
 
 There are no runtime dependencies. `snappyjs` and `protobufjs` are dev dependencies, used
@@ -33,7 +34,7 @@ only to cross-check the hand-written codecs.
 
 | | |
 |---|---|
-| `POST /api/v1/write` | Remote Write 1.0: snappy block-compressed `prometheus.WriteRequest` |
+| `POST /api/v1/write`, `POST /api/v1/push` | Remote Write 1.0: snappy block-compressed `prometheus.WriteRequest`. Two addresses of one endpoint: Prometheus's own, and the one that senders to Mimir and Cortex have in their configuration (since 2026-12-24, D116) |
 | `POST /v1/metrics` | OTLP/HTTP metrics, `application/x-protobuf` or `application/json`, optionally `Content-Encoding: gzip` |
 | `POST /v1/traces` | OTLP/HTTP traces, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `traces` (else 404) |
 | `POST /v1/logs` | OTLP/HTTP logs, as `/v1/metrics`; only when `INGEST_SIGNALS` contains `logs` |
@@ -48,9 +49,15 @@ And one RPC entrypoint, reachable only through a service binding (never over HTT
 
 Bindings: `SHARD` (Durable Object namespace), `CONFIG` (KV), `DEFAULT_POOL` (JSON `PoolMap`
 for tenants without their own), optionally `INGEST_LIMITS` (JSON overriding any field
-of `Limits`), and optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`; unset in
-every deployment: stage 2 drains those shards and stage 3 routes their paths through the
-gateway, but the flag goes on only as "Needed changes" 2 says).
+of `Limits`), optionally `INGEST_SIGNALS` (`traces`, `logs` or `traces,logs`: the signals besides
+metrics that are served; `stack/wrangler.jsonc` sets both since D91), and optionally
+`INGEST_LOG_VALUE_BYTES`: the longest structured metadata value of a log record to store, a whole
+number from 8,192 to 65,535. Unset it is 8,192, because a release from before D116 cannot read a
+longer one from a shard (`contracts/BATCH.md`, "Longer metadata values"); the release tool refuses
+to set it, or to roll back once it was set, while a reader of that kind is about
+(`log-metadata-values` in `deploy/workers.json`). A value outside the range answers 503 to every
+request for logs, and touches nothing else. **Set in no deployment yet**: one release has to serve
+with the readers first.
 
 KV layout:
 
@@ -124,7 +131,7 @@ are counted in `partial_success`, with the reasons in `error_message`.
   on a data point or on the resource, becomes `exported_job` / `exported_instance`, so it
   cannot change which shard a sender's rows go to.
 - **Whole-request retry.** Unchanged and re-verified: any refused or failed append gives
-  429 or 503 for the whole request; `partial_success` and Remote Write's 400 are only for
+  a retryable status for the whole request; `partial_success` and Remote Write's 400 are only for
   rows a retry would not fix: rejected by validation, or new series over the active-series
   limit.
 
@@ -141,24 +148,69 @@ shared pool.
 |---|---|---|
 | Everything appended | 204, `X-Prometheus-Remote-Write-Samples-Written` | 200, empty `ExportMetricsServiceResponse` in the request's encoding |
 | Some rows invalid, the rest appended | 400 with counts and reasons, plus the written-count header | 200 with `partial_success` |
-| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 429, `Retry-After` in seconds, for the whole request | same |
-| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After` (senders must retry 5xx); in the second case before the body is read or decoded | same |
+| Any slot's buffer is full (`backpressure`, scope `tenant` or `shard`) | 503 with the shard's `Retry-After`, for the whole request (429 until D116) | same |
+| The tenant is over its ingest rate for spans or logs (`backpressure`, scope `rate`) | does not happen: metrics have no such rate | 429 with `Retry-After`, for the whole request |
+| Any slot is overloaded (`backpressure`, scope `overload`), or every slot of the tenant refused so within its `Retry-After` | 503 with the shard's `Retry-After`; in the second case before the body is read or decoded | same |
 | New series over the active-series limit | 400 naming the limit (below); the rest is written | 200 with `partial_success` |
 | A shard status this code does not know, a newer key record, pool map or limits record | 503 with `Retry-After`; never counted as stored, never authenticated on a guess | same |
 | `stale_epoch` | map refetched once and the request re-routed; otherwise 503 with `Retry-After` | same |
 | Shard error, no pool, or a pool map naming a pool outside `POOL_NAME` (D38) or a pool ending in `/traces` or `/logs` (contracts/BATCH.md, "Streams per signal") | 503 with `Retry-After` | same |
+| Anything that fails unforeseen (the key-value store does not answer, a defect) | 503 with `Retry-After: 1` (500 until D116); the reason is in the logs, not in the answer | same |
 | Malformed body | 400 with a short reason | 400, body is a `Status` in the request's encoding |
 | Too large | 413 | 413 |
 
 A 2xx is sent only after every append has returned `ok`.
+
+## What senders do with each status (D116, 2026-12-24)
+
+Whether data survives a refusal is the sender's doing, and senders differ. **Measured here** with the
+released programs at their default settings, each against a local server that gave the first request of
+a destination the status in the column and took every later one (`scripts/senders/statuses.mjs`;
+`Retry-After: 5` where the status allows one). "again" means that the same body came again, "dropped"
+that it never did in the 60 s of the run.
+
+| Sender | 400, 401, 404, 413 | 429 | 500 | 502, 503, 504 | connection cut | goes on for (its documentation) |
+|---|---|---|---|---|---|---|
+| Prometheus 3.17.0, `remote_write` | dropped | **dropped** | again | again | again | about 2 hours, until its write-ahead log lets go of the samples |
+| OpenTelemetry Collector 0.167.0, `otlp_http` | dropped | again | **dropped** | again | again | 5 minutes a batch (`max_elapsed_time`) |
+| Alloy 1.23.0, `prometheus.remote_write` | dropped | again | again | again | again | up to 8 hours, until its write-ahead log lets go (`max_keepalive_time`) |
+| Alloy 1.23.0, `otelcol.exporter.otlphttp` | dropped | again | **dropped** | again | again | 5 minutes a batch, as the Collector |
+| Alloy 1.23.0, `loki.write` | dropped | again | again | again | again | 10 retries, 0.5 s doubling to 5 minutes apart |
+| Promtail 3.6.24 | dropped | again | again | again | again | 10 retries, the same |
+| Python SDK 1.46.2 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+| Node SDK 0.303.0 (OTLP over HTTP) | dropped | again | **dropped** | again | again | 10 s in all (measured too) |
+
+- `Retry-After` was waited out by all but the two that speak Loki's push, which came again after 0.5 to
+  1 s whatever it said. An SDK told to wait longer than what is left of its 10 s drops the data at once:
+  answered 503 with `Retry-After: 5` for ever it sent a batch twice and gave up, with `Retry-After: 30`
+  once.
+- So **503 is the one refusal that every sender tries again**, and 429 and 500 each lose somebody's
+  data. An ingest path answers 429 only for the tenant's rate, and never 500.
+
+**What viz answers a sender, and what can be lost.** Every answer of the ingest paths that is not a
+success, from here and from the gateway in front (`deploy/gateway`):
+
+| Answer | When | Can data be lost? |
+|---|---|---|
+| 503, `Retry-After` 1 to 2 s | a full buffer, an overloaded shard, a stream being registered, a shard or the key-value store out of reach, an unforeseen error | only when it goes on for longer than the sender keeps trying (the table above): 10 s for an SDK that sends by itself, 5 minutes for a Collector, 2 hours for Prometheus |
+| 503, `Retry-After: 30` | a record written by a newer release, a pool map, a limits record or a setting of the deployment that cannot be used, the gateway's host aliases unusable | the same; an SDK drops at once |
+| 502, `Retry-After: 1` | from the gateway: the ingest Worker threw or did not answer | the same |
+| 429, `Retry-After` up to 15 minutes | the tenant is over its ingest rate for spans or logs (D85); nothing of the request was stored | yes, by design, for what the sender cannot hold: a Collector drops a batch whose wait is longer than what is left of its 5 minutes. Prometheus never sees it: metrics have no such rate |
+| 400 (Remote Write, Loki push); 200 with `partial_success` (OTLP) | some items refused, the others stored | the refused items: no sender sends them again, and the answer says how many and why. Python's SDK does not look at `partial_success`; Node's logs it, once the application has switched the SDK's own logging on |
+| 400, 404, 413, 415 for the whole request | a body that cannot be read or is too large, a path or a signal that this deployment does not serve | the request: no sender sends it again, or sends it in smaller parts |
+| 401, 403 | no key, or one that may not write | the request, until the key is right |
+
+Not measured: how each sender behaves after more than 60 s, which is from its documentation (read
+2026-12-24); senders other than these; any of this on Cloudflare, where an answer can also come from
+the platform in front of the Worker.
 
 ## Traces and logs (stage 1, behind `INGEST_SIGNALS`)
 
 What `/v1/traces`, `/v1/logs` and `/loki/api/v1/push` do when enabled. Contracts:
 `contracts/BATCH.md` (signals 2 and 3, routing, "Streams per signal"), `contracts/TRACES.md`,
 `contracts/LOGS.md` §1; decisions D57 (batches and per-signal shards) and D58 (OTLP stream
-labels). Not enabled anywhere: since stage 2 flush drains these shards and the ledger lists
-their files, but the publisher must read those tables first ("Needed changes" 2).
+labels). On in production since #21 (`stack/wrangler.jsonc`, D91); a deployment that does not set
+`INGEST_SIGNALS` answers these paths 404.
 
 - **Tenant** only from the credential, as for metrics (`authenticate`). A resource attribute,
   a stream label or structured metadata named `tenant`, Loki's `X-Scope-OrgID`, other headers
@@ -167,8 +219,9 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
   `key_strindex` and `string_value_strindex`, which are for profiles, ignored) and OTLP/JSON
   readers (lowerCamelCase, hex ids case-insensitive, 64-bit integers as strings or numbers,
   enums as integers and also as names). Strings are decoded leniently: invalid UTF-8 becomes
-  U+FFFD, as the OTLP specification recommends ("UTF-8 String Handling"). Doubles keep their
-  8 wire bytes. `gzip` for OTLP and Loki JSON; Loki protobuf is a snappy block body.
+  U+FFFD, as the OTLP specification recommends ("UTF-8 String Handling"); OTLP metrics do the same
+  since D116, where one such byte had refused the whole request. Doubles keep their 8 wire bytes.
+  `gzip` for OTLP and Loki JSON; Loki protobuf is a snappy block body.
 - **Canonical form** (what flush copies): attributes typed and sorted by key in UTF-8 order,
   the last of a repeated key kept; arrays, key-value lists, bytes and empty values as
   canonical OTLP JSON; event and link attributes as canonical OTLP JSON lists; `resource_fp`
@@ -181,10 +234,17 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
 - **OTLP logs.** Stream labels from the default resource attributes of D58 (`service_name =
   "unknown_service"` when absent), metadata from everything else (flattened, named, joined),
   timestamp `time_unix_nano` else `observed_time_unix_nano`, line = string body or plain
-  JSON. Routed per resource, as spans, to `{pool}/logs`.
+  JSON. Routed per resource, as spans, to `{pool}/logs`. What a record has beside its attributes
+  becomes metadata too since D116: `scope_name`, `scope_version`, `event_name`,
+  `dropped_attributes_count`, `scope_dropped_attributes_count`, in that order, each only if no
+  attribute has its name and the row has room for it, so none of them can cost a record.
 - **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
   trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
-  the JSON third element. Routed by the stream's `job` and `instance` labels.
+  the JSON third element, its names made legal as attribute keys are (`trace.id` is stored as
+  `trace_id`; values that meet under a name are joined with `;`). A push without any stream is 400,
+  and a JSON stream without `values` is refused and counted: both were acknowledged until D116, and
+  stored nothing. Routed by the stream's `job` and `instance` labels, or by the stream itself when it
+  has neither.
 - **Batches** of at most `MAX_BATCH_BYTES` per slot in arrival order, fingerprinted with
   SHA-256, appended with the same `appendAll` as metrics (whole-request retry, backpressure,
   overload, `stale_epoch`, `too_large` re-split), without `seriesIds` (not metered).
@@ -223,10 +283,10 @@ decode is 400 (OTLP: a `google.rpc.Status` in the request's encoding); too large
 |---|---|
 | span | `trace_id` not 16 bytes or all zero; `span_id` not 8 bytes or all zero; `parent_span_id` not 0 or 8 bytes; kind not 0–5; status code not 0–2; start or end past 2^63−1 ns; start outside the accept window (24 h back, 5 min ahead); name, trace_state, status message, event name or link trace_state over 8,192 bytes; more than 128 attributes in a list, an empty key, a key over 1,024 bytes, a value over 65,536 bytes; more than 128 events or links; a link id of the wrong length or all zero; an event time past 2^63−1; the span over 256 KiB |
 | all spans of a resource and scope | a resource or scope attribute list breaking the attribute rules; scope name or version over 8,192 bytes; the entry over 256 KiB |
-| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name breaking `[A-Za-z_][A-Za-z0-9_]*` or over 1,024 bytes, a value over 8,192 bytes or with NUL, a repeated name (Loki), more than 128 entries or 64 KiB; an attribute with an empty key |
-| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse |
-| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit |
-| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit |
+| log record | no timestamp; timestamp past 2^63−1 or outside the accept window (24 h back, 5 min ahead); severity number over 24; `trace_id` not 0 or 16 bytes, `span_id` not 0 or 8; line over 256 KiB; severity text over 1,024 bytes; a metadata name that is empty or over 1,024 bytes, a value over 8,192 bytes (or `INGEST_LOG_VALUE_BYTES`) or with NUL, more than 128 entries or 64 KiB, those of the resource and the scope counted in; an attribute with an empty key |
+| all records of a stream (or OTLP resource and scope) | a label name breaking the rule or repeated, a value over 8,192 bytes or with NUL, more than 32 labels, no labels; Loki labels that do not parse; a JSON stream without `values` (counts as one entry) |
+| span, record or Loki entry (decode limits, D71) | more than 65,536 key-value entries and array elements as received (a span with its events and links; a record's body and attributes; an entry's metadata): refused once its ids, kind, status, timestamps and event and link counts pass, without the attribute checks; not built past the limit. The same for a value nested more than 16 deep (until D116 that refused the whole request, in every signal) |
+| all spans, records or entries of it (decode limits) | a resource with one scope (spans), a log resource, a log scope or a Loki label set over the same limit, or with a value nested more than 16 deep |
 | the request (413) | more than `maxSpans` / `maxLogRecords` (200,000 each), the body limits of metrics, more than `maxDecodedBytes` decoded or `maxJsonTokens` in a JSON body |
 
 New limits (`INGEST_LIMITS` may set them): `maxSpans`, `maxLogRecords`, `spanAcceptBackMs`,
@@ -274,7 +334,7 @@ not "no limit". The share is the limit divided evenly over the tenant's slots, r
 
 When a shard answers `series_limit` it has stored nothing of that batch and names the new
 series that do not fit. `edge` marks those series, rebuilds its batches without them and
-appends again (at most three rounds, then the request is answered 429 for a retry). So a
+appends again (at most three rounds, then the request is answered 503 for a retry). So a
 tenant at its limit keeps writing the series it has; only new series are dropped. Batches
 that come out byte-identical are recognised by their fingerprint; the rest are stored
 again and de-duplicated on read, as with any retry. The sender is told:
@@ -378,6 +438,11 @@ Not measured: anything on Cloudflare (the isolate's memory as Workers reports it
 requests); ArrayBuffers in workerd (no API; the harness prints Node's).
 
 ## A 429 stores nothing; a known refusal is not decoded again (D77, 2026-11-28)
+
+(Since D116, 2026-12-24, a full buffer is answered 503 `ingest buffer is full; nothing was stored;
+retry the whole request`. Where this section and its measurements below say 429 for a full buffer,
+read that; 429 is left for the tenant's rate. The rule is the same: an answer that says nothing was
+stored is true, and a refusal after a stored part does not say so.)
 
 Two defects S10 measured on Cloudflare (`spikes/s10-signals-trial/README.md`, "Ingest"): a request
 refused at the end could be partly stored (one of a tenant's two span shards appended, the other
@@ -559,7 +624,7 @@ Conflict risk with the unmerged branches: none in `edge/`.
   them behind `QUERY_SIGNALS` (D62), the gateway routes both (stage 3), and the publisher reads
   them without publishing them (D64; "Needed changes" 2).
 - For traces and logs: OTLP `schema_url`, the span `type` field (OTLP 1.12, development), event
-  and link dropped-attribute counts, link flags, log `event_name`, resource `entity_refs`;
+  and link dropped-attribute counts, link flags, resource `entity_refs`;
   Loki's service-name discovery (a Loki stream without `service_name` keeps none); Loki's
   `parsed` field; metering active log streams; truncating over-long values instead of
   refusing the item; a per-tenant choice of OTLP stream labels.
@@ -632,7 +697,7 @@ What the tests establish:
   only their own rows. Five tenant-looking headers, a query string and labels naming
   another tenant do not move a write.
 - **Backpressure and idempotency.** With `tenantMaxBytes: 16` on one of two slots the
-  request gets 429 and `Retry-After: 1` while the healthy slot commits its batch. After
+  request gets 503 (429 until D116) and `Retry-After: 1`, and neither slot keeps a batch (until D77 the healthy one did). After
   the cap is lifted, the identical request gets 204 and each slot holds exactly one batch;
   a further duplicate changes nothing (`nextSeq` stays 2).
 - **Acknowledgement order.** With a stand-in shard namespace whose appends resolve on
@@ -751,6 +816,95 @@ apply (the earlier 43 were not re-run here).
 | new series over the limit resolve | new series over the tenant's active-series limit are refused (series_limit) |
 | values parsed with `Number()` (hex, empty accepted) | writes nothing at all (hex, empty); parses exactly Prometheus' text form |
 
+### Keeping a sender's data (D116, 2026-12-24)
+
+```
+npx tsc --noEmit                                          # clean
+npx vitest run --maxWorkers=2 --testTimeout 30000         # 190 passed of 190 (17 files)
+node scripts/mutants.mjs '(D116)'                         # on a copy outside the checkout: 47 of 56 run so far, all killed
+node bench/differential.mjs origin/main --seeds 1,2,3     # not run yet on this change
+node scripts/senders/statuses.mjs PROGRAMS WORK 60        # "What senders do with each status"
+node scripts/senders/trial.mjs ORIGIN KEYFILE PROGRAMS WORK 60
+```
+
+Measured here, on a machine shared with other work (load 13 to 24). That is what the longer test timeout is
+for: at the default 5 s three tests of `test/admission.test.ts` ran out of time in one of the runs, and in no
+other.
+
+**The tests**, by what they hold (each fails on `main`'s sources):
+
+- *A refusal keeps the data.* `test/failures.test.ts` (new) sends one good request to every path in every
+  encoding while the key-value store throws, and while `INGEST_LIMITS` is no JSON: 503 with `Retry-After`, in
+  the form the path's senders read, with nothing of the error in it; a mistake of the sender is still a 4xx.
+  The tests of a full buffer (`flow`, `atomic`, `admission`) now expect 503.
+- *A long value.* `test/logs.test.ts`, "one long metadata value": refused past 8,192 bytes while nothing is
+  set, stored whole up to 65,535 when `INGEST_LOG_VALUE_BYTES` says so (OTLP and Loki, protobuf and JSON),
+  with the limits beside it unchanged; a setting out of range refuses the logs and nothing else.
+- *What cannot be read costs its item.* `test/decode.test.ts`, `test/decode-metrics.test.ts`: a value nested
+  17 deep in a point, span, record, resource or scope refuses what it belongs to, in protobuf and JSON, 16 deep
+  is stored, and the rest of the request is stored; a byte that is not UTF-8 becomes U+FFFD wherever a string can
+  stand.
+- *A log record's other fields* (scope, event name, dropped counts) are stored as metadata, an attribute of the
+  same name wins, and they never cost a record: with 128 entries, or 64 KiB less a few bytes, what fits is added.
+- *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values` refused
+  alone, and streams with neither `job` nor `instance` spread over the tenant's shards.
+
+**Not run yet on this change** (2026-12-24, 04:50 UTC): `bench/differential.mjs` against `main`; `trial.mjs` to its
+end, with real senders and a buffer that is full now and then (for a small one, set `tenantMaxBytes` in
+`shard/src/shard.ts` to `6 << 20` in a copy); 9 of the mutants: "beside: a full row is refused for what stands beside its attributes"; "beside: what does not fit ends the list, though the next entry would"; "beside: room is counted in characters, not bytes"; "beside: the short way to see that a row has room takes a character for a byte"; "beside: room is not used up by what was added"; "beside: a scope name with a NUL byte or too long is stored"; "route: Loki streams with neither job nor instance all go to one shard"; "route: a stream with an instance and no job is routed by itself"; "route: a stream without a sender is routed by its place in the push".
+
+**Mutants** (each run on a copy whose unmutated tests had passed):
+
+| Mutant | Killed by, among others |
+|---|---|
+| status: a full buffer answered 429, which Prometheus drops | 503 with Retry-After for the whole request when one slot is full, nothing of it stored (D77, D116); a full retry stores nothing twice |
+| status: an unforeseen error answered 500, which OpenTelemetry senders drop | the key-value store does not answer: 503, and nothing of the error is echoed |
+| status: an unforeseen error without Retry-After | the key-value store does not answer: 503, and nothing of the error is echoed |
+| status: an unforeseen error is echoed to the sender | the key-value store does not answer: 503, and nothing of the error is echoed |
+| status: INGEST_LIMITS that is not JSON answered 500 | INGEST_LIMITS that is not JSON (a mistake in the deployment): 503 |
+| status: an unforeseen error on /v1/metrics answered in plain text, not as a Status | the key-value store does not answer: 503, and nothing of the error is echoed |
+| beside: the scope name is dropped | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: the scope version is dropped | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: the event name is dropped | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: the record's dropped count is dropped | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: the scope's dropped count is dropped | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: an event name is read from protobuf only | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: an event name is read from JSON only | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: a record keeps the event name of the one before it | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: the scope wins over an attribute of its name | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| beside: a 129th entry is added | never costs a record: what does not fit in the row's limits is left out |
+| deep: a value nested too deep refuses the request (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep refuses the request (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (traces and logs, JSON) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, protobuf) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: a value nested too deep is stored without what it holds, and nobody told (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (traces and logs, protobuf) | a value nested more than 16 deep refuses its span or record, or all of its resource, and the rest is stored |
+| deep: off by one, 16 deep is refused (metrics, JSON) | a value nested more than 16 deep refuses its point, or every point of its resource, and the rest is stored |
+| push: a metadata name that breaks the rule refuses its entry | Loki push: protobuf with snappy and JSON (also gzip) store exactly the entries; 204 |
+| push: a metadata name that breaks the rule is stored as it came | Loki push: protobuf with snappy and JSON (also gzip) store exactly the entries; 204 |
+| push: an empty metadata name is stored | Loki push: invalid entries and streams are refused with 400, the rest written |
+| push: the last of the metadata values that meet under a name is kept, not all | Loki push: structured metadata names are made legal as attribute keys are, and only what cannot be is refused |
+| push: metadata values are measured before they are joined | OTLP logs round-trip random requests (property), protobuf, JSON and gzip |
+| push: JSON without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: protobuf without streams is acknowledged | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values is passed over in silence | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: a stream without values refuses the push | Loki push: a push that holds nothing viz reads is refused, not acknowledged |
+| push: /api/v1/push is not served | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+| push: /api/v1/push is taken for OTLP | /api/v1/push, where a sender to Mimir or Cortex points, stores and answers as /api/v1/write does |
+| utf8: a byte that is not UTF-8 refuses the request (metrics) | bytes that are not UTF-8 are stored as U+FFFD, in a metric's name and in the key and value of an attribute, as in traces and logs |
+| utf8: a byte that is not UTF-8 refuses the request (traces and logs) | bytes that are not UTF-8 are stored as U+FFFD, and cost nothing else |
+| value: a metadata value over 8,192 bytes is stored although no deployment asked for it | refuses each invalid OTLP record on its own, counted in partial_success |
+| value: OTLP logs ignore INGEST_LOG_VALUE_BYTES | never costs a record: what does not fit in the row's limits is left out |
+| value: Loki push ignores INGEST_LOG_VALUE_BYTES | is stored whole up to 65,535 bytes when the deployment says so; the limits beside it stay |
+| value: a setting past the format is taken at its word | a setting that is no whole number from 8,192 to 65,535 refuses the logs (503), and only them |
+| value: a setting under 8,192 is taken: values every release stores are refused | a setting that is no whole number from 8,192 to 65,535 refuses the logs (503), and only them |
+| value: a stream label may be as long as a metadata value | refuses each invalid OTLP record on its own, counted in partial_success |
+| value: the refusal names 8,192 bytes whatever the deployment allows | is stored whole up to 65,535 bytes when the deployment says so; the limits beside it stay |
+| value: a record is written whole before its metadata is found too large | logs: a record is refused when its metadata passes 64 KiB, before the rest of it is written |
+
 ### A 429 stores nothing (D77, 2026-11-28)
 
 Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: **146 passed**
@@ -799,7 +953,7 @@ decoding.
 | E1 no reserve phase | OTLP traces: one shard full…; one shard, several batches… |
 | E2 a refusal at reserve still appends | the same tests |
 | E3 other grants not released | the shard that granted room gets it back… |
-| E4 429 after a stored part | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
+| E4 a refusal after a stored part says that nothing was stored (it was "429 after a stored part" until D116) | a grant lost between the two calls…: 503, never 429; a shard without `reserve`… |
 | E5 grants not passed to the appends | inside the Retry-After…; after it, with room… (no grant left) |
 | E6 early refusal outlives the Retry-After | the same test |
 | E7 the probe holds room | the same test |
@@ -827,7 +981,7 @@ killed**, and the fixes' own three killed:
 | R2 the probe ignores a changed pool or epoch | R2: a remembered body is decoded again when the tenant's map moved… |
 | R3 the body key without path, content type and encoding | R3: the same bytes under another content encoding are not the remembered body |
 | R4 a duplicate counts as stored | R4: a duplicate is not counted as stored… (429) |
-| R5 series rounds exhausted: 429 even after a stored part | R5: the series rounds give up after a part was stored: 503, never 429 |
+| R5 series rounds exhausted: 429 even after a stored part (since D116: 503 that says nothing was stored) | R5: the series rounds give up after a part was stored: 503, never 429 |
 | R6 an accepted body is not forgotten | R6: an accepted body is forgotten…; m-5 "…an accepted body is forgotten" |
 | R7 every body hashed, no suspect gate | Remote Write: a refused body sent again…; `flow` OTLP gets 429… |
 | R8 the probe's `overload` answer ignored | R8: a probe answered `overload` is a 503 at once, not a decode |
@@ -936,13 +1090,13 @@ apart so it carries over to a tree with metrics only), bodies written by hand in
   more is refused; a span of exactly 128 events and 128 links is stored with every one; a resource
   and its scope are counted together; exactly `maxDecodedBytes` is accepted and a byte less is 413
   (metrics, spans, logs); exactly `maxJsonTokens` is accepted and one less is 413 (each endpoint).
-- **The rest is still read**: past the limit a body nested 18 deep, a truncated field or invalid
-  UTF-8 (metrics) is still 400; JSON still checks every value's type.
+- **The rest is still read**: past the limit a truncated field is still 400; JSON still checks every
+  value's type. (Changed by D116: a value nested more than 16 deep and, for metrics, bytes that are not
+  UTF-8 were 400 for the whole request too. Now the first costs its own item and the second nothing;
+  "Keeping a sender's data" below.)
 - **Through the Worker**: each endpoint answers with its status (OTLP `partial_success`, Loki 400)
   and stores the rest; a resource copied into more series or entries than `maxDecodedBytes` is
   413 and nothing is stored.
-- `validUtf8` agrees with a fatal `TextDecoder` on 20,000 random byte strings biased to the edges
-  of multi-byte forms (more than 5,000 of them invalid, as the test checks).
 
 **Unchanged answers.** `node bench/differential.mjs origin/main`: **605 of 605 metrics requests
 identical** to `main`'s decoders (batches byte for byte, series ids, counts, refusal reasons):
@@ -990,9 +1144,7 @@ Remote Write 204; 12). The other subsets do not touch the decoders.
 | off by one: events past the 128th built (a span of 128 events loses one) | stores a span of exactly 128 events and 128 links, every one … (**survived** the first run; the test was added for it) |
 | off by one: links past the 128th built | the same |
 | a value past the limit not read (a malformed body accepted) | still reads the rest of an item it has stopped building: a malformed body is 400 |
-| invalid UTF-8 in a key not built goes unchecked (metrics) | still reads the rest of a point it has stopped building: a malformed body is 400 |
-| overlong three-byte UTF-8 accepted | `validUtf8` agrees with a fatal TextDecoder … (its first pattern deleted a line and broke the syntax, a kill that proved nothing; re-anchored to change the bound) |
-| UTF-8 surrogates accepted | still reads the rest of a point …; `validUtf8` agrees … |
+| three on refusing invalid UTF-8 in strings that are not built (metrics) | killed then; gone with that check (D116) |
 | JSON tokens off by one (a body of exactly the limit refused) | JSON bodies: more than maxJsonTokens … is 413 before parsing, as many is accepted |
 | JSON structure inside strings counted | the same |
 | series labels past maxDecodedBytes accepted (metrics) | metrics: a resource copied into more series bytes than maxDecodedBytes is refused whole (413), nothing stored |
@@ -1013,7 +1165,7 @@ before.
 
 
 **The metrics part, for `main`** (where `/v1/metrics` is live). It is self-contained:
-`src/meter.ts` (new), `src/pb.ts` (`validUtf8`, `checkUtf8` appended), `src/otlp.ts` (the decoder:
+`src/meter.ts` (new), `src/pb.ts` (`validUtf8`, `checkUtf8` appended; removed again by D116), `src/otlp.ts` (the decoder:
 two passes per level, meters, the point's `Map`, JSON tokens), `src/batch.ts` (the `Collector`:
 the series table's limit, its growth capped, `decoded`), `src/limits.ts` (`maxDecodedBytes`,
 `maxJsonTokens`, `maxDecompressedBytes` 8 MiB), and in `src/index.ts` only the `EMPTY` constant and
@@ -1194,7 +1346,9 @@ typed, and every request's resource is hashed over its canonical JSON.
   0.36 to 0.47 s in Node, the most CPU per byte found.
 - **Traces and logs are refused, not truncated**, when an attribute or field is over its limit;
   senders with very long attribute values (SQL statements over 64 KiB) lose those spans and are
-  told why.
+  told why. For a log record's attributes the limit is 8,192 bytes until the deployment sets
+  `INGEST_LOG_VALUE_BYTES` (D116), so a record with a longer stack trace is still refused where it is
+  not set.
 - **Retries of logs and spans are safe only by row key**, as for metrics; a retry that falls on
   the other side of the accept window is partly refused the second time.
 - **Series ids use a hand-written 64-bit multiply.** The contract's BigInt form exists as
@@ -1227,7 +1381,7 @@ The original list:
    point attribute named `job` or `instance` changes the route of that point.
 5. **`DESIGN.md` §4.2 step 3** suggests OTLP `partial_success` when one shard of several
    fails. `partial_success` tells the client not to retry, which would lose the rows. The
-   edge answers 429 or 503 for the whole request instead.
+   edge answers 503 for the whole request instead (429 when it is the tenant's rate).
 6. **Fingerprint scope.** The fingerprint covers the batch bytes, so it depends on how the
    edge splits a request (map, limits, accept window). See the first two risks above; a
    fingerprint handed over on map changes, as §4.1 describes, is needed for the second.

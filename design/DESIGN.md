@@ -180,8 +180,8 @@ The read path therefore never evaluates "per shard"; it groups rows by key range
 every shard's contribution (§6.2).
 
 Spans and log records route by the same sender key (for OTLP, the resource's service name,
-namespace and instance id; for Loki push, the stream's `job` and `instance`), to shards of
-their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
+namespace and instance id; for Loki push, the stream's `job` and `instance`, and a stream that has
+neither by itself, D116), to shards of their own: the pools `{pool}/traces` and `{pool}/logs`, so a shard stream holds one signal
 (`contracts/BATCH.md`, D57). Built end to end on the write side behind `INGEST_SIGNALS` (off by
 default, on in production from #21, D91; stage 2, 2026-11-19): edge appends there, those shards seal, register (D61) and are
 flushed and recorded like any other, and their files are listed by the ledger (§4.3, §5.1).
@@ -225,23 +225,27 @@ until then. No key is ever accepted by two shards.
 2. The shard appends the batch to its WAL. Batches arriving within a commit window share
    one transaction. The response is sent only after that transaction is durable.
 3. A request that spans shards succeeds only if every shard commits. Otherwise the sender
-   gets a retryable status for the whole request (429 or 503) and retries all of it. A 429
-   stores nothing of the request (D77): a request of more than one batch first reserves room
-   on every shard it routes to, all at once, and appends only when every shard granted it (a
-   grant holds the bytes against the tenant's and the shard's room until they are appended under
-   its token, released, refused, or 5 s pass since its last use, and counts against the in-flight
-   limits as one append of its largest batch; memory only); a refusal after any batch of the
-   request was stored is a 503.
+   gets a retryable status for the whole request and retries all of it: **503** whenever viz cannot
+   take it now, whatever the reason, and **429** only when the tenant's own ingest rate is used up
+   (D85). The split follows what senders do with each status (D116, measured with the released
+   programs): Prometheus drops what is answered 429 unless its configuration says otherwise, and
+   OpenTelemetry's exporters drop what is answered 500, so no ingest path answers 500 either.
+   A refusal met before anything was appended stores nothing (D77): a request of more than one
+   batch first reserves room on every shard it routes to, all at once, and appends only when every
+   shard granted it (a grant holds the bytes against the tenant's and the shard's room until they
+   are appended under its token, released, refused, or 5 s pass since its last use, and counts
+   against the in-flight limits as one append of its largest batch; memory only). The answer says
+   "nothing was stored" only when that is so.
    `partial_success` is used only for rows rejected by validation, which a retry would not
    fix. Retries are safe in two layers: a batch fingerprint stops a shard storing an
    identical batch twice, and every reader and writer de-duplicates on the row key, so a
    retry that was split differently and stored again is invisible in results and removed
    at flush (`contracts/BATCH.md`).
 4. At its bounds the shard refuses with `Retry-After` and never acknowledges and drops: a
-   full buffer (the tenant's or the shard's) is 429; too much in flight is refused before
-   anything is read or written and answered 503, which every sender retries, and `edge`
-   then refuses that tenant's requests before decoding them until the wait has passed
-   (D37). A body `edge` refused with 429 is remembered by its hash in that isolate; sent again,
+   full buffer (the tenant's or the shard's) is answered 503 (D116); too much in flight is
+   refused before anything is read or written, 503 too, and `edge` then refuses that tenant's
+   requests before decoding them until the wait has passed (D37). A body `edge` refused for a full
+   buffer or a rate is remembered by its hash in that isolate; sent again,
    it is refused before it is decoded while its `Retry-After` lasts, and after that if the
    shards, asked without holding anything, would still refuse exactly its batches (D77). A new stream whose registration is not yet logged (§4.3) is refused the same
    way, at once and holding nothing, and answered 503 (D61).
