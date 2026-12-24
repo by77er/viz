@@ -12,7 +12,9 @@
     { "binding": "QUERY", "service": "viz-query" },
     { "binding": "CONTROL", "service": "viz-control" },
     { "binding": "RULER", "service": "viz-ruler" },
-    { "binding": "MCP", "service": "viz-mcp" }
+    { "binding": "MCP", "service": "viz-mcp" },
+    // For GET /healthz only: no request is routed to the publisher (src/health.ts).
+    { "binding": "PUBLISHER", "service": "viz-publisher" }
   ],
   // control's Tenant object, for POST /api/v1/bootstrap only (Tenant.provision).
   "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "Tenant", "script_name": "viz-control" }] }

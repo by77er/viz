@@ -14,7 +14,9 @@
 //                              lacks the secret is allowed, and so is a new one (a rotation's promotion):
 //                              measured on Cloudflare, 2026-11-19, spike S9
 //   deploy                     a new version (config vars and `--var K:V`; secrets inherited), deployed at once; creates the Worker
-//   deploy --dry-run, triggers deploy: nothing
+//   triggers deploy            the config's crons (none named: they stay as they are) and queue consumers (added, never removed);
+//                              `deploy` does the same (read in wrangler 4.164.0's triggersDeploy)
+//   deploy --dry-run           nothing
 // Knobs in the state: `failOn` (an argv prefix that fails, echoing its stdin as a careless tool
 // would), `inherit: "none"` (uploads inherit no secret), `afterUpload: "foreign"` (another
 // version appears right after an upload), `racePut: true` (another run of the same release uploads
@@ -33,6 +35,9 @@
 // that Cloudflare code (100146: "The requested Worker version could not be found"), the deployment
 // changed first when `applied` (a deploy that took effect although wrangler reported a failure).
 // Every version keeps its `--message` (the API's `workers/message`), and its config's `ratelimits` (D70).
+// A first deployment (seen on Cloudflare, S10 and 2026-12-24): `newWorkerErrors: { <worker>: [code, …] }` makes the next `wrangler
+// deploy` commands of that Worker fail, one code each, after they made the Worker and deployed the version, as wrangler does
+// when Cloudflare does not know the Worker yet (10007).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
 const statePath = process.env.VIZ_FAKE_WRANGLER_STATE
@@ -102,6 +107,22 @@ const cliVars = () => {
   return out
 }
 
+/** What a config binds, as Cloudflare lists it with a version (vars, secrets and rate limits are kept apart). */
+const boundBy = (cfg) => [
+  ...(cfg.kv_namespaces ?? []).map((b) => ({ type: 'kv_namespace', name: b.binding, namespace_id: b.id })),
+  ...(cfg.r2_buckets ?? []).map((b) => ({ type: 'r2_bucket', name: b.binding, bucket_name: b.bucket_name })),
+  ...(cfg.queues?.producers ?? []).map((b) => ({ type: 'queue', name: b.binding, queue_name: b.queue })),
+  ...(cfg.services ?? []).map((b) => ({ type: 'service', name: b.binding, service: b.service, ...(b.entrypoint ? { entrypoint: b.entrypoint } : {}) })),
+  ...(cfg.durable_objects?.bindings ?? []).map((b) => ({ type: 'durable_object_namespace', name: b.name, class_name: b.class_name })),
+]
+const applyTriggers = (cfg) => {
+  if (cfg.triggers?.crons) state.workers[cfg.name].crons = cfg.triggers.crons
+  for (const c of cfg.queues?.consumers ?? []) {
+    const who = ((state.queues ??= {})[c.queue] ??= [])
+    if (!who.includes(cfg.name)) who.push(cfg.name)
+  }
+}
+
 const line = args.join(' ')
 if (state.failOn && line.startsWith(state.failOn)) {
   state.rejectedStdin = stdin
@@ -113,7 +134,7 @@ if (a === 'versions' && b === 'upload') {
   const cfg = readConfig(opt('config'))
   const w = state.workers[cfg.name]
   if (!w) fail(`This Worker does not exist on your account. [code: 10007]`)
-  const v = lagged({ id: newId(), number: (w.versions.at(-1)?.number ?? 0) + 1, tag: opt('tag') ?? null, message: opt('message') ?? null, vars: { ...(cfg.vars ?? {}), ...cliVars() }, secrets: inherited(w), ...(cfg.ratelimits ? { ratelimits: cfg.ratelimits } : {}) })
+  const v = lagged({ id: newId(), number: (w.versions.at(-1)?.number ?? 0) + 1, tag: opt('tag') ?? null, message: opt('message') ?? null, vars: { ...(cfg.vars ?? {}), ...cliVars() }, secrets: inherited(w), bound: boundBy(cfg), ...(cfg.ratelimits ? { ratelimits: cfg.ratelimits } : {}) })
   // `uploadSecretLag`: the upload is shown without the first secret it inherited for its first n reads.
   if (state.uploadSecretLag && Object.keys(v.secrets).length) Object.assign(v, { secretLag: state.uploadSecretLag, lagSecret: Object.keys(v.secrets)[0] })
   w.versions.push(v)
@@ -163,17 +184,22 @@ if (a === 'versions' && b === 'upload') {
   w.deployment = [{ version_id: id, percentage: Number.parseFloat(pct) }]
   done(`Deployed ${name} version ${id} at ${pct}`)
 } else if (a === 'triggers' && b === 'deploy') {
+  const cfg = readConfig(opt('config'))
+  if (state.workers[cfg.name]) applyTriggers(cfg)
   done('Deployed triggers')
 } else if (a === 'deploy' && args.includes('--dry-run')) {
   done('--dry-run: exiting now.')
 } else if (a === 'deploy') {
   const cfg = readConfig(opt('config'))
   const w = (state.workers[cfg.name] ??= { migrationTag: null, versions: [], deployment: [] })
-  const v = lagged({ id: newId(), number: (w.versions.at(-1)?.number ?? 0) + 1, tag: opt('tag') ?? null, message: opt('message') ?? null, vars: { ...(cfg.vars ?? {}), ...cliVars() }, secrets: inherited(w), ...(cfg.ratelimits ? { ratelimits: cfg.ratelimits } : {}) })
+  const v = lagged({ id: newId(), number: (w.versions.at(-1)?.number ?? 0) + 1, tag: opt('tag') ?? null, message: opt('message') ?? null, vars: { ...(cfg.vars ?? {}), ...cliVars() }, secrets: inherited(w), bound: boundBy(cfg), ...(cfg.ratelimits ? { ratelimits: cfg.ratelimits } : {}) })
   w.versions.push(v)
   w.active = [...new Set([...(w.active ?? []), ...w.deployment.map((d) => d.version_id), v.id])]
   w.deployment = [{ version_id: v.id, percentage: 100 }]
   w.migrationTag = cfg.migrations?.at(-1)?.tag ?? w.migrationTag
+  const code = state.newWorkerErrors?.[cfg.name]?.shift()
+  if (code) fail(`✘ [ERROR] A request to the Cloudflare API (/accounts/x/workers/workers/${cfg.name}) failed.\n  ${code === 10007 ? 'This Worker does not exist on your account.' : 'fake wrangler: another Cloudflare error.'} [code: ${code}]`)
+  applyTriggers(cfg)
   output({ type: 'deploy', version_id: v.id })
   done(`Current Version ID: ${v.id}`)
 } else fail(`fake wrangler: unknown command ${line}`)

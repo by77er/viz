@@ -18,6 +18,8 @@ import { after, beforeEach, test } from 'node:test'
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-test-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
+// The pages of these builds draw nothing; whether a build's does is test/drawn.test.mjs's (and one test's here, which says so).
+process.env.VIZ_CHROME = 'none'
 const A = await import('../lib/app.mjs')
 const { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJson, readJsonc } = await import('../lib/common.mjs')
 const { APP_FIXTURE, WITHOUT_APP, appBuilt, callsLike, captured, cmd, installFakeAccount, serving } = await import('./fake-account.mjs')
@@ -689,6 +691,48 @@ test('M-1: a build handed over by a job without secrets is taken as data and onl
   const no = await captured(() => handover({ stage: 'apptest', release: 's-2', out: precious, plan: t.plan, repoRoot: t.root, env: {} }))
   assert.match(no.error?.message ?? '', /is not empty and holds no build\.json: refusing to replace/)
   assert.equal(readFileSync(join(precious, 'notes.txt'), 'utf8'), 'x')
+})
+
+test('what the start page draws: a build that draws nothing is not handed over, staged or taken; that nobody looked is said; and either travels with the build', async () => {
+  const t = toyRepo()
+  const base = scratch('drawn')
+  const look = (answer) => {
+    const asked = []
+    return { asked, look: async (o) => (asked.push([o.serve.documents[0], existsSync(join(o.dist, 'index.html'))]), answer) }
+  }
+  const EMPTY = { ok: false, by: 'Chrome 1', said: 'nothing: the page is empty' }
+  const DRAWN = { ok: true, by: 'Chrome 1', said: 'Sign in' }
+  const args = { stage: 'apptest', release: 'd-1', plan: t.plan, repoRoot: t.root }
+  const refused = [
+    [(l) => handover({ ...args, out: join(base, 'no'), env: {}, look: l.look }), () => existsSync(join(base, 'no'))],
+    [(l) => build({ ...args, carry: false, look: l.look }), () => A.readStamp(join(GENERATED_DIR, 'stage-apptest')) !== null],
+    [(l) => build({ ...args, carry: false, dist: APP_FIXTURE, look: l.look }), () => A.readStamp(join(GENERATED_DIR, 'stage-apptest')) !== null],
+  ]
+  for (const [make, left] of refused) {
+    const l = look(EMPTY)
+    const r = await captured(() => make(l))
+    assert.match(r.error?.message ?? '', /the web app's start page draws nothing: the page is empty \(opened three times in Chrome 1, .*This build is not released$/)
+    assert.deepEqual([l.asked, left()], [[['/', true]], false])
+  }
+  const good = await captured(() => handover({ ...args, out: join(base, 'good'), env: {}, look: look(DRAWN).look }))
+  assert.match(good.log, /\n {2}its start page draws "Sign in" \(Chrome 1\)/)
+  // Taking it over runs no page: what the job without secrets saw is what the stamp and the smoke test say.
+  const never = look(EMPTY)
+  const staged = await captured(() => build({ ...args, carry: false, from: join(base, 'good'), look: never.look }))
+  assert.deepEqual([staged.error, never.asked, staged.result?.draws, A.appSummary(staged.result).draws], [undefined, [], DRAWN, DRAWN], staged.log)
+  // Nobody looked (no Chrome): said in the log, and to GitHub as a warning; the build goes on.
+  const unseen = await withEnv({ GITHUB_ACTIONS: 'true' }, () => captured(() => handover({ ...args, out: join(base, 'unseen'), env: {}, look: look({ ok: null, by: null, said: 'this machine has no Chrome' }).look })))
+  assert.equal(unseen.error, undefined, unseen.log)
+  assert.match(unseen.log, /WARNING: nobody looked at what its start page draws: this machine has no Chrome[^]*::warning title=Web app not opened::nobody looked/)
+  const from = await captured(() => build({ ...args, carry: false, from: join(base, 'unseen') }))
+  assert.match(from.log, /WARNING: nobody looked at what its start page draws: this machine has no Chrome/)
+  // A description that says so itself, however it came to be, and one from before anybody looked.
+  const rewrite = (f) => writeFileSync(join(base, 'good', 'build.json'), JSON.stringify(f(JSON.parse(readFileSync(join(base, 'good', 'build.json'), 'utf8')))))
+  rewrite((d) => ({ ...d, draws: EMPTY }))
+  assert.match((await captured(() => build({ ...args, carry: false, from: join(base, 'good') }))).error?.message ?? '', /is refused:\n {2}- its start page draws nothing: the page is empty/)
+  rewrite(({ draws: _, ...d }) => d)
+  const older = await captured(() => build({ ...args, carry: false, from: join(base, 'good') }))
+  assert.deepEqual([older.error, older.result?.draws], [undefined, null], older.log)
 })
 
 test('m-1: production with a release that is a commit fails closed when git cannot read the checkout: nothing is built, handed over or accepted', async () => {

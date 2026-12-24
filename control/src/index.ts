@@ -1,4 +1,6 @@
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { Problem } from './errors'
+import { BINDINGS } from './bindings'
 import { type Identity, type IdentityEnv, identify } from './identity'
 import { OAUTH_PATHS, readCapped, serveOAuth } from './oauth-http'
 import { deadListStatus } from './deadlist'
@@ -100,30 +102,22 @@ const tenantNotAccepted = (where: string): Problem =>
   new Problem(400, 'tenant-not-accepted', `A tenant was named in the ${where}. This API never takes a tenant from a request.`, 'Remove it. The tenant is always the one your credential belongs to (see GET /api/v1/control/whoami).')
 
 /**
- * `GET /healthz`: outside the API and without a credential, as viz-ingest and viz-query
- * serve it, for the gateway's `/healthz` to call through its service binding (the gateway
- * answers the public `/healthz` itself and never forwards it, so this is not public).
- * 200 when this Worker runs with its two bindings; 503 naming a missing one. It calls
- * no Tenant object and no KV: without a credential there is no tenant to ask, and a probe
- * object would be storage of its own to migrate on every release.
- *
- * The body's first line is `ok`; the lines after it say whether OAuth can issue anything
- * (`OAUTH_CLIENT_KEY` set or absent; never its value) and, for each rate limiter in front of OAuth
+ * What `GET /healthz` says beside this Worker's release and bindings (contracts/health.ts), one line each (`says`): whether
+ * OAuth can issue anything (`OAUTH_CLIENT_KEY` set or absent; never its value) and, for each rate limiter in front of OAuth
  * (D70), whether it is `bound`, `absent`, or `skipped` (bound, and failed in this isolate in the
  * last few seconds: src/ratelimit.ts), and the same of the list of dead credentials
- * (`OAUTH_DEAD_LIST`, src/deadlist.ts: `skipped` after a failed KV read). An absent limiter does not make this 503: the checks fail
+ * (`OAUTH_DEAD_LIST`, src/deadlist.ts: `skipped` after a failed KV read). An absent limiter does not make the answer 503: the checks fail
  * open by design, and whether a deployment may run without them is the deploy's gate to keep
- * (control/README.md, "Needed changes elsewhere"). The gateway reads only the status.
+ * (control/README.md, "Needed changes elsewhere"). The gateway asks `/healthz` over its service binding, never forwards the
+ * path, and leaves these lines out of its public answer.
+ *
+ * `/healthz` is outside the API and needs no credential. It calls no Tenant object and no KV: without a credential there is
+ * no tenant to ask, and a probe object would be storage of its own to migrate on every release.
  */
-function health(req: Request, env: Env): Response {
-  const text = (status: number, body: string, extra: Record<string, string> = {}) =>
-    new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...extra } })
-  if (req.method !== 'GET' && req.method !== 'HEAD') return text(405, 'method not allowed\n', { Allow: 'GET, HEAD' })
-  const missing = (['TENANT', 'CONFIG'] as const).filter((b) => !env[b])
-  if (missing.length) return text(503, `misconfigured: no ${missing.join(' or ')} binding\n`)
+function healthLines(env: Env): string[] {
   const limits = limiterStatus(env)
   const oauthKey = typeof env.OAUTH_CLIENT_KEY === 'string' && env.OAUTH_CLIENT_KEY.length >= 32 ? 'set' : 'absent'
-  return text(200, ['ok', `OAUTH_CLIENT_KEY: ${oauthKey}`, ...LIMITERS.map((n) => `${n}: ${limits[n]}`), `OAUTH_DEAD_LIST: ${deadListStatus(env)}`, ''].join('\n'))
+  return [`OAUTH_CLIENT_KEY: ${oauthKey}`, ...LIMITERS.map((n) => `${n}: ${limits[n]}`), `OAUTH_DEAD_LIST: ${deadListStatus(env)}`]
 }
 
 export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
@@ -162,7 +156,7 @@ export function createWorker(hooks: Hooks = {}): ExportedHandler<Env> {
   return {
     async fetch(req, env, ctx): Promise<Response> {
       const pathname = new URL(req.url).pathname
-      if (pathname === '/healthz') return health(req, env)
+      if (pathname === HEALTH_PATH) return answerHealth(req, env, BINDINGS, () => healthLines(env))
       if (OAUTH_PATHS.has(pathname)) return serveOAuth(req, env, ctx)
       const cors = corsHeaders(req, env)
       if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
