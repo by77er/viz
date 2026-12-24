@@ -54,6 +54,12 @@ function counting(base: StackEnv) {
   return { calls, env: { ...base, SHARD: ns(base.SHARD, 'shard'), LEDGER: ns(base.LEDGER, 'ledger'), PUBLISHER: publisher, FLUSH_QUEUE: queue('flushMessages'), MAINT_QUEUE: queue('maintMessages') } as StackEnv }
 }
 
+/**
+ * A run that sweeps whenever a sweep is needed, and merges nothing: a merge writes objects after the sweep looked, so another sweep is
+ * needed (order.test.ts), and whether files of today are merged depends on the minute of the hour.
+ */
+const SWEEP_ONLY = { orphanEveryMs: 0, orphanGraceMs: 0, maxCompactSteps: 0 }
+
 /** A ledger that answers everything but `plan`. */
 const failingPlans = (stub: DurableObjectStub<never>) =>
   new Proxy(stub, { get: (s, p) => (p === 'then' ? undefined : p === 'plan' ? async () => { throw new Error('injected: no plan') } : (...a: unknown[]) => (s as unknown as Record<string | symbol, (...x: unknown[]) => unknown>)[p]!(...a)) })
@@ -244,7 +250,7 @@ describe('an idle deployment', () => {
 
   it('the orphan sweep runs only while objects may have been written since the last one that found nothing to wait for', async () => {
     const [, b] = sim.tenants
-    const opts = { orphanEveryMs: 0, orphanGraceMs: 0 }
+    const opts = SWEEP_ONLY
     // A flush wrote objects: its message says so, and the run sweeps.
     expect(await ingest(sim, b!, r, 4, 2, 0)).toBe(204)
     for (const s of sim.shards) await shard(s).seal(b!.name)
@@ -258,12 +264,14 @@ describe('an idle deployment', () => {
     // Nothing written since: the next run does not list the prefix.
     expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
 
-    // A run that cannot plan its merges may have left objects of the merges before: it marks the sweep as needed.
+    // A run that fails may have left objects of its merges: it marks the sweep as needed, whether it cannot plan the next merge or fails after the last.
     const LEDGER = new Proxy(sim.env.LEDGER, { get: (n, p) => (p === 'get' ? (id: DurableObjectId) => failingPlans(n.get(id) as never) : (Reflect.get(n, p) as (...a: unknown[]) => unknown).bind(n)) })
-    await expect(maintainTenant({ ...sim.env, LEDGER } as StackEnv, engine, b!.name, opts)).rejects.toThrow('injected: no plan')
-    expect((await markerOf(b!))!.sweep).toBe(true)
-    expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
-    expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
+    for (const maxCompactSteps of [1, 0]) {
+      await expect(maintainTenant({ ...sim.env, LEDGER } as StackEnv, engine, b!.name, { ...opts, maxCompactSteps })).rejects.toThrow('injected: no plan')
+      expect((await markerOf(b!))!.sweep, `${maxCompactSteps}`).toBe(true)
+      expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).not.toBeNull()
+      expect((await maintainTenant(sim.env, engine, b!.name, opts)).orphans).toBeNull()
+    }
 
     // So does a merge that failed.
     const crashing = { ...engine, mergeFiles: () => { throw new Error('injected: merge crashed') } }
@@ -290,7 +298,7 @@ describe('an idle deployment', () => {
 
   it('noteFlushed still asks for a run when the marker cannot be written, and that run still sweeps', async () => {
     const [a] = sim.tenants
-    const opts = { orphanEveryMs: 0, orphanGraceMs: 0 }
+    const opts = SWEEP_ONLY
     // A run with nothing written since the last sweep: the marker says no sweep is needed.
     await maintainTenant(sim.env, engine, a!.name, opts)
     expect((await maintainTenant(sim.env, engine, a!.name, opts)).orphans).toBeNull()

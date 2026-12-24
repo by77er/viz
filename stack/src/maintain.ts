@@ -372,20 +372,24 @@ async function noteLeftovers(env: MaintEnv, tenant: string): Promise<void> {
   if (marker?.sweep === false) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
 }
 
-/**
- * The second half of a run: the merges, and then the marker that says when to look again, from what
- * both halves found. The marker is written last, so a run that does not get there stays due.
- */
+/** The second half of a run: the merges, and then the marker. One that fails, in the merges or after them, notes that they may have left something. */
 export async function finishTenant(env: MaintEnv, engine: Engine, tenant: string, tidied: Tidied, opts: MaintOptions = {}): Promise<MaintReport> {
-  const deleteGraceMs = opts.deleteGraceMs ?? DEFAULT_DELETE_GRACE_MS
-  const { marker, expired, purged, orphans, orphansAt, staleRetention } = tidied
-  let compaction: CompactRun
   try {
-    compaction = await mergeTenant(env, engine, tenant, opts)
+    return await mergeAndMark(env, engine, tenant, tidied, opts)
   } catch (e) {
     await noteLeftovers(env, tenant)
     throw e
   }
+}
+
+/**
+ * The merges, and then the marker that says when to look again, from what both halves of the run
+ * found. The marker is written last, so a run that does not get there stays due.
+ */
+async function mergeAndMark(env: MaintEnv, engine: Engine, tenant: string, tidied: Tidied, opts: MaintOptions): Promise<MaintReport> {
+  const deleteGraceMs = opts.deleteGraceMs ?? DEFAULT_DELETE_GRACE_MS
+  const { marker, expired, purged, orphans, orphansAt, staleRetention } = tidied
+  const compaction = await mergeTenant(env, engine, tenant, opts)
   // A merge, a conflict or a refused swap wrote objects after the sweep looked.
   const wrote = compaction.steps.some((s) => s.status !== 'idle' && s.status !== 'budget')
   const sweep = tidied.sweep || wrote

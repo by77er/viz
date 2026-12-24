@@ -417,6 +417,8 @@ const mutants = [
     'const nudged = compaction.merged > 0 ? await tellPublisher(env, tenant, opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS) : tidied.nudged', 'const nudged = tidied.nudged'],
   ['failures', 'a run that merged is not due when what it replaced may be deleted', 'stack/src/maintain.ts', T.order,
     'if (onLedger > 0 || compaction.merged > 0 || ', 'if (onLedger > 0 || '],
+  ['failures', 'what the merges of a run wrote is not swept after', 'stack/src/maintain.ts', T.order,
+    '  const sweep = tidied.sweep || wrote', '  const sweep = tidied.sweep'],
   ['failures', 'the merges wait for a first half that failed', 'stack/src/maintain.ts', T.order,
     '        if (!stale) await mergeTenant(env, engine, tenant, merging).finally(() => noteLeftovers(env, tenant))\n', ''],
   ['failures', 'a run that will not write the marker does not say that merges may have left objects', 'stack/src/maintain.ts', T.order,

@@ -149,4 +149,16 @@ describe('the merges of a maintenance batch come last', () => {
     expect(idle.compaction.merged).toBe(0)
     expect(told()).toBe(3)
   })
+
+  it('what the merges of a run wrote is looked at by one more orphan sweep, which came before them in the run', async () => {
+    const [a] = await tenants(1)
+    const run = () => maintainTenant(sim.env, engine, a!.t.name, { ...OPTS, orphanEveryMs: 0 })
+    const merged = await run()
+    expect([merged.compaction.merged > 0, merged.orphans !== null]).toEqual([true, true])
+    expect(await markerOf(a!.t)).toMatchObject({ sweep: true })
+    const next = await run()
+    expect([next.compaction.merged > 0, next.orphans !== null]).toEqual([false, true])
+    expect(await markerOf(a!.t)).toMatchObject({ sweep: false })
+    expect((await run()).orphans).toBeNull()
+  })
 })

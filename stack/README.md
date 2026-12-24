@@ -29,7 +29,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
-| `test/order.test.ts` | 4 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge (D113) |
+| `test/order.test.ts` | 5 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge; what a run that merged leaves for the next (D113) |
 | `test/failed.test.ts` | 4 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written (D113) |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
 | `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
@@ -203,8 +203,8 @@ nudge), and only then `finishTenant` for each (the merges, and the marker that s
   then its error is thrown, so the message is retried for the rest. The exception is a run that was
   refused for the retention record it read (`StaleRetentionError`, D89): it merges nothing, because it
   might merge what is about to expire.
-- **A second half that fails** leaves `sweep: true` in the marker, because merges may have left outputs
-  that only the orphan sweep removes.
+- **A run that merged, and a second half that fails**, leave `sweep: true` in the marker, because merges may
+  have left outputs that only the orphan sweep removes, and the sweep came before them.
 
 `test/order.test.ts` shows it with a merge that throws and with one that never returns, which is what a
 stopped invocation looks like to everything that would have come after it.
