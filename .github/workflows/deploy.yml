@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       acknowledge_migrations:
-        description: 'Durable Object migrations this deploy may apply, e.g. "viz-ingest@v2 viz-query@v2" (same as a "Migration: viz-ingest@v2" commit trailer)'
+        description: 'What this deploy may do that cannot simply be undone: Durable Object migrations it applies, "viz-ingest@v2", and what it takes away from a Worker, "viz-ingest/OLD_QUEUE" (the same as the commit trailers "Migration: viz-ingest@v2" and "Drops: viz-ingest/OLD_QUEUE")'
         type: string
         default: ''
       rollback_to:
@@ -156,7 +156,8 @@ jobs:
           path: ${{ runner.temp }}/app-build
       - name: npm ci (deploy tooling and the deployed components; no secrets, no install scripts)
         run: deploy/deploy.sh --install-only
-      - name: Migration acknowledgements
+      # Of migrations, and of what the release takes away from a Worker.
+      - name: Acknowledgements
         id: acks
         env:
           # This step reads what serves now from Cloudflare's API.
@@ -171,7 +172,7 @@ jobs:
           else
             range=(-1 "$GITHUB_SHA")
           fi
-          trailers=$(git log --format='%(trailers:key=Migration,valueonly,separator=%x20)' "${range[@]}" | tr '\n' ' ')
+          trailers=$(git log --format='%(trailers:key=Migration,key=Drops,valueonly,separator=%x20)' "${range[@]}" | tr '\n' ' ')
           echo "Serving now: ${serving:-nothing}. Acknowledged: ${INPUT_ACKS} ${trailers}"
           echo "acks=${INPUT_ACKS} ${trailers}" >> "$GITHUB_OUTPUT"
       - name: deploy/deploy.sh

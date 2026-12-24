@@ -210,7 +210,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     }
   }
   assert.deepEqual(holders, {
-    deploy: ['Migration acknowledgements', 'deploy/deploy.sh'],
+    deploy: ['Acknowledgements', 'deploy/deploy.sh'],
     // The record is found with the workflow's own token (actions: read); the two Cloudflare steps follow it.
     rollback: ['Find the release record of ${{ inputs.rollback_to }}', 'Roll back (callers first; refused across a Durable Object migration)', 'Smoke test'],
   })
@@ -230,7 +230,7 @@ test('M-1: the web app is built in a job that is given no secret and no environm
     assert.ok(i >= 0, `the deploy job has no step ${re}`)
     return i
   }
-  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Migration acknowledgements/), idx(/^deploy\/deploy\.sh$/)]
+  const [download, install, acks, run] = [idx(/^The web app's build \(made by app-build/), idx(/^npm ci \(deploy tooling and the deployed components; no secrets, no install scripts\)/), idx(/^Acknowledgements$/), idx(/^deploy\/deploy\.sh$/)]
   assert.deepEqual([download, install, acks, run], [...[download, install, acks, run]].sort((x, y) => x - y), 'download, install, then the steps that hold the token')
   assert.match(dSteps[download], /name: app-build-\$\{\{ github\.sha \}\}\n(\s+#.*\n)*\s+path: \$\{\{ runner\.temp \}\}\/app-build/)
   assert.doesNotMatch(dSteps[download], /run-id|repository:|github-token/, 'the artifact of this run, and no other')

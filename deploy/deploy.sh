@@ -9,7 +9,8 @@
 # Environment:
 #   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   required (not for --install-only)
 #   VIZ_RELEASE_SHA        the release id (CI: the git SHA; default GITHUB_SHA)
-#   VIZ_ACK_MIGRATIONS     acknowledged Durable Object migrations, e.g. "viz-ingest@v2"
+#   VIZ_ACK_MIGRATIONS     what the release may do, by name: Durable Object migrations it applies, "viz-ingest@v2", and what it
+#                          takes away from a Worker that serves, "viz-ingest/OLD_QUEUE" (deploy/README.md)
 #   SMOKE_KEY              optional: an API key with the scopes write, read and monitors:read, for the smoke
 #                          test's data check. Without it the smoke test makes a key of its own, which lives
 #                          as long as the check does (design/DECISIONS.md D120)

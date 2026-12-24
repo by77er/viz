@@ -68,9 +68,13 @@ export function installFakeAccount(tmp) {
       const text = state.r2?.[bucket]?.[key]
       if (method === 'GET') return text === undefined ? notFound() : new Response(text, { status: 200 })
     }
+    // The account's queues and who consumes them (lib/losses.mjs): `state.queues`, `{ <queue>: [<worker>, …] }`.
+    if (u.hostname === 'api.cloudflare.com' && method === 'GET' && path === '/queues') return ok(Object.keys(state.queues ?? {}).map((q) => ({ queue_id: `id-${q}`, queue_name: q })))
+    const q = /^\/queues\/id-([^/]+)\/consumers$/.exec(path)
+    if (u.hostname === 'api.cloudflare.com' && method === 'GET' && q) return ok((state.queues?.[q[1]] ?? []).map((script, i) => ({ type: 'worker', consumer_id: `c${i}`, queue_name: q[1], script })))
     // The account's Workers Custom Domains (D75; lib/domains.mjs): `state.domains`, `[{ hostname, service }]`.
     if (u.hostname === 'api.cloudflare.com' && method === 'GET' && path === '/workers/domains') return ok(state.domains ?? [])
-    const m = /^\/workers\/scripts(?:\/([^/]+)(?:\/(deployments|versions|secrets)(?:\/([^/]+))?)?)?$/.exec(path)
+    const m = /^\/workers\/scripts(?:\/([^/]+)(?:\/(deployments|versions|secrets|schedules)(?:\/([^/]+))?)?)?$/.exec(path)
     if (u.hostname !== 'api.cloudflare.com' || method !== 'GET' || !m) return new Response(JSON.stringify({ success: false, errors: [{ code: 0, message: `fake API: no ${method} ${path}` }] }), { status: 400 })
     const [, name, sub, id] = m
     if (!name) return ok(Object.entries(state.workers).map(([n, w]) => ({ id: n, migration_tag: w.migrationTag ?? undefined })))
@@ -85,8 +89,10 @@ export function installFakeAccount(tmp) {
       // A var whose value is not a string is a JSON var, as Cloudflare shows it.
       resources: { bindings: [...Object.entries(v.vars).map(([n, x]) => (typeof x === 'string' ? { type: 'plain_text', name: n, text: x } : { type: 'json', name: n, json: x })), ...Object.keys(v.secrets).filter((n) => n !== hide).map((n) => ({ type: 'secret_text', name: n })),
         // Rate Limiting bindings as the version API lists them (training knowledge of the shape: type ratelimit, namespace_id, simple).
-        ...(v.ratelimits ?? []).map((r) => ({ type: 'ratelimit', name: r.name, namespace_id: r.namespace_id, simple: r.simple }))] },
+        ...(v.ratelimits ?? []).map((r) => ({ type: 'ratelimit', name: r.name, namespace_id: r.namespace_id, simple: r.simple })),
+        ...(v.bound ?? [])] },
     })
+    if (sub === 'schedules') return ok({ schedules: (w.crons ?? []).map((cron) => ({ cron, created_on: '2026-11-19T00:00:00Z' })) })
     if (sub === 'deployments') return ok({ deployments: [{ id: 'd1', created_on: '2026-11-19T00:00:00Z', versions: w.deployment }] })
     if (sub === 'versions' && id) {
       const v = version(id)

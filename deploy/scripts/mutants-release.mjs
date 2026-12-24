@@ -4,7 +4,7 @@
 // switch raises (D69), what configure.mjs records, and the fixes of the review of D69 (M-1, M-2,
 // m-2, m-3, m-8), D70's gate in configure.mjs, the oauth-public floor, the Rate Limiting ids of
 // resources.mjs, phase 2's retry of a version or a Worker Cloudflare does not find yet (100146, 10007),
-// and what a deploy goes back to (lib/good.mjs, D120)
+// what a deploy goes back to (lib/good.mjs, D120), and what a release takes away (lib/losses.mjs)
 // (AGENTS.md, "Tests must have teeth"). Each mutant is one text replacement; `node --test` on the
 // release, release-checks, configure, review-d69, workflow, oauth-gate, resources and
 // upgrade-production tests (or the files a mutant names) must fail with it.
@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { DEPLOY_DIR } from '../lib/common.mjs'
 
 const GOOD = ['test/good.test.mjs']
+const LOST = ['test/losses.test.mjs']
 const MUTANTS = [
   ['forward-only: a migration above what the serving release knows is not marked', 'release.mjs', '      if (sc.compat <= knows) continue', '      if (true) continue'],
   ['forward-only: a serving version that declares nothing is taken to know the new version', 'release.mjs', '      const knows = declared ? declared.latest : 1', '      const knows = declared ? declared.latest : sc.latest'],
@@ -199,6 +200,28 @@ const MUTANTS = [
   ['first deployment: every error is retried as 10007', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      if (step.exists) throw e', GOOD],
   ['first deployment: 10007 is retried for a Worker that was there before (it is gone, not new)', 'release.mjs', '      if (step.exists || !workerNotFoundYet(e)) throw e', '      if (!workerNotFoundYet(e)) throw e', GOOD],
   ['first deployment: 10007 past the budget is taken as deployed', 'release.mjs', '  if (last.error) {\n    last.error.message', '  if (false) {\n    last.error.message', GOOD],
+  // What a release takes away from the Workers it replaces (lib/losses.mjs), and the acknowledgements of it.
+  ['losses: a binding that is gone is not said', 'lib/losses.mjs', "      if (!is) lose(b, was.type", "      if (false) lose(b, was.type", LOST],
+  ['losses: a binding that points elsewhere is not said', 'lib/losses.mjs', 'else if (is.to !== null && was.to !== null && is.to !== was.to)', 'else if (false)', LOST],
+  ['losses: a name that is another kind of binding now is not said', 'lib/losses.mjs', 'else if (is.type !== null && was.type !== is.type)', 'else if (false)', LOST],
+  ['losses: a binding of a kind without a rule is taken for gone', 'lib/losses.mjs', "      if (typeof x.binding === 'string') out[x.binding] ??= { type: null, to: null }\n", '', LOST],
+  ['losses: a cron that is gone is not said', 'lib/losses.mjs', "    if (gone.length) lose('cron',", "    if (false) lose('cron',", LOST],
+  ['losses: a cron Cloudflare would keep is said to be taken away by the deploy', 'lib/losses.mjs', '${crons === undefined ? ', '${false ? ', LOST],
+  ['losses: a queue consumer that is gone is not said', 'lib/losses.mjs', 'if (!(config.queues?.consumers ?? []).some((c) => c.queue === q)) lose(', 'if (false) lose(', LOST],
+  ['losses: what the deploy stamps on every version counts as a setting', 'lib/losses.mjs', '(VAR.has(b.type) && STAMP.test(b.name))', 'false', LOST],
+  ['losses: a secret counts as a binding of the configuration', 'lib/losses.mjs', '/^secret/.test(b.type)', 'false', LOST],
+  ['losses: a stage asked to go without the web app is refused for its files', 'lib/losses.mjs', "      if (was.type === 'assets' && manifest.withoutApp === true) continue\n", '', LOST],
+  ['losses: the queues of another deployment of viz are asked about', 'lib/losses.mjs', 'x.queue_name.startsWith(stage ? `viz-${stage}-` : \'viz-\')', "x.queue_name.startsWith('viz-')", LOST],
+  ['losses: a stage\'s queue is acknowledged by its own name only', 'lib/losses.mjs', 'manifest.stage ? String(name).replace(`viz-${manifest.stage}-`, \'viz-\') : String(name)', 'String(name)', LOST],
+  ['losses: an acknowledgement for one Worker counts for another', 'release.mjs', 'if (m[2] === \'/\' || !m[3].includes(\':\')) out.add(`${m[1]}${m[2]}${m[3]}`)', 'for (const w of [m[1], \'viz-ingest\']) out.add(`${w}${m[2]}${m[3]}`)', LOST],
+  ['losses: the plan lists them and does not refuse', 'release.mjs', 'const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ', 'const problems = [...idsOptionalProblems(manifest), ...plan.problems, ', LOST],
+  ['losses: the deploy goes on without an acknowledgement', 'release.mjs', 'const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ', 'const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ', LOST],
+  ['losses: what was acknowledged is taken away without a word', 'release.mjs', '  for (const l of taken) if (l.acked) log(', '  for (const l of []) if (l.acked) log(', LOST],
+  ['losses: during a gradual deployment only the first version counts', 'release.mjs', 'Object.assign({}, ...infos.map(bindingsOfVersion))', 'bindingsOfVersion(infos[0])', LOST],
+  ['losses: a version Cloudflare does not show passes for one that binds nothing', 'release.mjs', '  for (const n of there) if (live[n].bindings === null) log(', '  for (const n of []) if (live[n].bindings === null) log(', LOST],
+  ['a stage that does not exist yet needs its migrations acknowledged', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ') problems.push(', ['test/release.test.mjs']],
+  ['a stage\'s Worker that has storage migrates without an acknowledgement', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ' && !manifest.stage) problems.push(', ['test/release.test.mjs']],
+  ['a new production Worker migrates without an acknowledgement', 'release.mjs', ' && !(manifest.stage && !now.exists)) problems.push(', ' && now.exists) problems.push(', ['test/release.test.mjs']],
   ['a failure that running the command again cures asks for a commit instead', 'release.mjs', '    const again = workerNotFoundYet(e) || versionNotFoundYet(e)\n', '    const again = false\n', GOOD],
 ]
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Mutation check for what a deploy asks of the viz it has just deployed (design/DECISIONS.md D120; AGENTS.md, "Tests must have
 // teeth"): the checks of the data and the parts (lib/checks.mjs), the key they are made with (lib/smoke-key.mjs), which
-// releases and which key smoke.mjs expects, what it says when nobody checked, and the API client under it (lib/cf.mjs). Each
+// releases and which key smoke.mjs expects, what it says when nobody checked, the API client under it (lib/cf.mjs), and whether
+// the web app draws anything (lib/drawn.mjs, asked by app.mjs before a build is released). Each
 // mutant is one text replacement; the test files it names must fail with it. The file is restored after every mutant, also on
 // failure. (The smoke test's checks of the web app, the hosts and the docs are mutated by mutants-app.mjs.)
 //
@@ -10,7 +11,8 @@
 //   node scripts/mutants-smoke.mjs --check  (anywhere, also in the work tree: changes nothing; lists the mutants whose text is
 //                                            not in their file exactly once)
 //
-// The copy needs deploy/ with node_modules linked, and contracts/. The tests bring their own viz and their own Cloudflare.
+// The copy needs deploy/ with node_modules linked, contracts/ and app/serve.json (for app.test.mjs, also app/, design-system/ and
+// dashboard/). The tests bring their own viz and their own Cloudflare; drawn.test.mjs uses the machine's Chrome, if it has one.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -22,7 +24,30 @@ const S = 'smoke.mjs'
 const CHECKS = ['test/checks.test.mjs']
 const SMOKE = ['test/smoke.test.mjs']
 const API = ['test/cf.test.mjs']
+const D = 'lib/drawn.mjs'
+const DRAWN = ['test/drawn.test.mjs']
+const APP = ['test/app.test.mjs']
 const MUTANTS = [
+  // ── a web app that draws nothing is released ──
+  ['drawn: an empty page is drawn', D, "return { ok: false, said: text ?", "return { ok: !text, said: text ?", DRAWN],
+  ['drawn: the page that says it stopped working is drawn', D, 'if (heading && ', 'if (words(main) && ', DRAWN],
+  ['drawn: a heading alone is drawn', D, 'if (heading && /<(input|button)\\b/.test(main))', 'if (heading)', DRAWN],
+  ['drawn: a field anywhere on the page counts', D, '/<(input|button)\\b/.test(main)', '/<(input|button)\\b/.test(root)', DRAWN],
+  ['drawn: the page is served without its content security policy', D, "return send('index.html', serve.headers.document)", "return send('index.html', { 'Content-Type': 'text/html' })", DRAWN],
+  ['drawn: the API lets anybody in', D, "refuse(path.startsWith('/api/') ? 401 : 404)", 'refuse(404)', DRAWN],
+  ['drawn: any path is the page', D, "    refuse(path.startsWith('/api/') ? 401 : 404)\n", "    if (!path.startsWith('/api/')) return send('index.html', serve.headers.document)\n    refuse(401)\n", DRAWN],
+  ['drawn: the browser gets this process\'s environment', D, "env: { PATH: process.env.PATH,", 'env: { ...process.env, PATH: process.env.PATH,', DRAWN],
+  ['drawn: Chrome\'s sandbox is off for everybody', D, "process.getuid?.() === 0 ? ['--no-sandbox', ...args] : args", "['--no-sandbox', ...args]", DRAWN],
+  ['drawn: a page is judged by the first try', D, 'for (let i = 0; i < attempts; i++) {', 'for (let i = 0; i < 1; i++) {', DRAWN],
+  ['drawn: a browser that dies is a page that draws nothing', D, 'last = r.error || r.late || !r.out ? { ok: null,', 'last = r.error || r.late || !r.out ? { ok: false,', DRAWN],
+  ['drawn: a browser that hangs is waited for', D, 'const timer = setTimeout(() => ((late = true), stop()), timeoutMs)', 'const timer = setTimeout(() => ((late = true), stop()), 20 * timeoutMs)', DRAWN],
+  ['drawn: what the browser started outlives it', D, 'process.kill(-child.pid, ', 'process.kill(child.pid, ', DRAWN],
+  ['drawn: the browser\'s profile is left behind', D, '    rmSync(home, {', '    if (false) rmSync(home, {', DRAWN],
+  ['drawn: a build that draws nothing is released', 'app.mjs', '  if (d.ok === false) throw new Error(', '  if (false) throw new Error(', APP],
+  ['drawn: a description that says its page draws nothing is taken', 'lib/app.mjs', '  if (d.draws?.ok === false) problems.push(', '  if (false) problems.push(', APP],
+  ['drawn: taking a handed-over build runs its page', 'app.mjs', '    if (from === null) draws = await', '    if (true) draws = await', APP],
+  ['drawn: that nobody looked is no warning', 'app.mjs', '  if (!d.ok && process.env.GITHUB_ACTIONS) log(', '  if (false) log(', APP],
+  ['drawn: the smoke test does not say that nobody looked', S, "log(`smoke: ${app.draws?.ok ? '' : 'WARNING: '}${drawnWords(app.draws)}`)", "if (app.draws?.ok) log(`smoke: ${drawnWords(app.draws)}`)", ['test/app-http.test.mjs']],
   // ── a viz that keeps, stores or answers nothing passes ──
   ['metrics: samples that do not come back are not missed', C, 'return right === want.size && got.size === want.size ? true :', 'return true ? true :', CHECKS],
   ['metrics: samples nobody wrote are not noticed', C, 'return right === want.size && got.size === want.size ? true :', 'return right === want.size ? true :', CHECKS],

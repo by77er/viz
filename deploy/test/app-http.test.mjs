@@ -175,7 +175,8 @@ test('smoke checkApp: redirects are not followed, a document path with a trailin
 test('smoke: a failed app check does not hide the data check; both are run and reported, and the hint says what a gateway-only rollback costs (m-8)', async () => {
   const dir = join(GENERATED_DIR, `stage-${STAGE}`)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ target: `stage-${STAGE}`, stage: STAGE, release: 'http-1', order: [`viz-${STAGE}-gateway`], workers: [{ name: `viz-${STAGE}-gateway`, canonical: 'viz-gateway', public: true, deploy: true, app: APP }] }))
+  const serving = (app) => writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ target: `stage-${STAGE}`, stage: STAGE, release: 'http-1', order: [`viz-${STAGE}-gateway`], workers: [{ name: `viz-${STAGE}-gateway`, canonical: 'viz-gateway', public: true, deploy: true, app }] }))
+  serving(APP)
   const quiet = async (fn) => {
     const saved = console.error
     const lines = []
@@ -225,6 +226,12 @@ test('smoke: a failed app check does not hide the data check; both are run and r
     await against(undefined, async (s) => {
       const out = await run(s, passes)
       assert.deepEqual([out.r.ok, out.r.web.ok, out.r.data.ok], [true, true, true])
+      // Whether the page draws was looked at when the build was made; this one's description does not say.
+      assert.match(out.log, /smoke: WARNING: nobody looked at what its start page draws: the build does not say/)
+      serving({ ...APP, draws: { ok: true, by: 'Chrome 1', said: 'Sign in' } })
+      const drawn = await run(s, passes)
+      assert.match(drawn.log, /\nsmoke: its start page draws "Sign in" \(Chrome 1\)/)
+      assert.deepEqual([out.r.web.draws, writeSmokeRecord(STAGE, drawn.r).record.web.draws.said], [null, 'Sign in'])
       // What it found is kept for the record of a stage (no key, no body).
       const { file, record } = writeSmokeRecord(STAGE, out.r, { release: 'http-1', base: s.url, at: '2026-11-28T09:05:00.000Z' })
       assert.deepEqual([record.ok, record.release, record.web.ok, record.web.checked, record.data, record.target], [true, 'http-1', true, out.r.web.checked, { ok: true, samples: 9, key: 'given', checks: CHECKS }, `stage-${STAGE}`])

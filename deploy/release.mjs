@@ -23,6 +23,8 @@
 //   (deployFresh; measured on Cloudflare, 2026-12-10).
 // - A release that applies a migration needs an acknowledgement naming it
 //   (`Migration: viz-ingest@v2`); without one nothing is uploaded or promoted (exit 3).
+// - A release that takes something away from a Worker that serves, a binding, a setting, a cron or a queue
+//   consumer, needs one too (`Drops: viz-ingest/OLD_QUEUE`; lib/losses.mjs), and the plan lists each.
 // - If phase 2 fails part-way and no migration has been applied, what was promoted is put
 //   back to the previous versions; with a migration applied, nothing is rolled back.
 // - Rollback restores recorded version ids in reverse order, and refuses if any Worker's
@@ -89,6 +91,7 @@ import { customDomainProblems, domainsNow } from './lib/domains.mjs'
 import { floorDeployProblems, floorRollbackProblems, floorRules, floorsOfVersion } from './lib/floors.mjs'
 import { formatsMap, formatsOfVersion, readersOf, recordReaders } from './lib/formats.mjs'
 import { goodWords, passedAt, previousCandidates, readGood, servingWords, writeGood } from './lib/good.mjs'
+import { attachedNow, bindingsOfVersion, losses } from './lib/losses.mjs'
 import { schemasOfVersion } from './lib/schemas.mjs'
 import { GENERATED_SECRETS, ROTATE_ENV, RUN_VAR, SecretRefused, ensureSecrets, freshBudget, keyGateProblems, readFresh, untilFresh, parseRotate, planSecrets, rotateProblems, secretFacts, secretRollbackProblems, secretsNow, secretsOfManifest } from './lib/secrets.mjs'
 import { versionIdFrom, wrangler } from './lib/wrangler.mjs'
@@ -112,10 +115,13 @@ export function loadManifest(stage) {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 
-/** `viz-ingest@v2` entries in any text (a dispatch input, commit trailers). Names are production names. */
+/**
+ * What a person says is meant, in any text (a dispatch input, commit trailers): `viz-ingest@v2` for a Durable Object migration,
+ * `viz-ingest/OLD_QUEUE` for something a release takes away (lib/losses.mjs). Names are production names.
+ */
 export function parseAcks(text) {
   const out = new Set()
-  for (const m of String(text ?? '').matchAll(/(?:^|[\s,;:])(viz-[a-z0-9-]+)@([A-Za-z0-9._-]+)/g)) out.add(`${m[1]}@${m[2]}`)
+  for (const m of String(text ?? '').matchAll(/(?:^|[\s,;:])(viz-[a-z0-9-]+)([@/])([A-Za-z0-9._:-]+)/g)) if (m[2] === '/' || !m[3].includes(':')) out.add(`${m[1]}${m[2]}${m[3]}`)
   return out
 }
 
@@ -288,8 +294,12 @@ export function withRecordedFormats(record, stage) {
   return { ...record, formats: Object.fromEntries(Object.entries(rec).map(([w, f]) => [stagedName(w, stage ?? undefined), f])), formatsComplete: true, formatsFrom: `deploy/records/${record.release}.formats.json` }
 }
 
+/** How a person says that something is meant (`parseAcks`): on a stage in front of the command, for production in a commit. */
+const howToAck = (stage, trailer, ack) => (stage ? `VIZ_ACK_MIGRATIONS="${ack}" in front of the command (with everything else it is to acknowledge, separated by spaces)` : `a commit trailer or dispatch input "${trailer}: ${ack}"`)
+
 /**
- * What a deploy of this manifest would do, Worker by Worker, against what the account runs now.
+ * What a deploy of this manifest would do, Worker by Worker, against what the account runs now. The first migration of a
+ * stage's Worker that does not exist yet needs no acknowledgement: it has no storage to convert and no version to go back to.
  * Pure given its inputs (the tests call it with fixtures).
  */
 export function planRelease(manifest, live, acks) {
@@ -306,7 +316,7 @@ export function planRelease(manifest, live, acks) {
       migration = { from: now.migrationTag, to: w.migrationTag }
     }
     const ack = migration ? `${w.canonical}@${migration.to}` : null
-    if (migration && !acks.has(ack)) problems.push(`${name}: this release applies Durable Object migration ${migration.from ?? '(none)'} → ${migration.to}. Acknowledge it with a commit trailer or dispatch input "Migration: ${ack}".`)
+    if (migration && !acks.has(ack) && !(manifest.stage && !now.exists)) problems.push(`${name}: this release applies Durable Object migration ${migration.from ?? '(none)'} → ${migration.to}. Acknowledge it with ${howToAck(manifest.stage, 'Migration', ack)}.`)
     steps.push({ name, canonical: w.canonical, config: w.config, exists: now.exists, via: !now.exists || migration ? 'deploy' : 'versions', migration, ack })
   }
   return { steps, problems, migrations: steps.filter((s) => s.migration) }
@@ -330,8 +340,9 @@ const stateOfVersion = (v, name, stage) => ({
 const NO_ONE_VERSION = { release: null, run: null, schemas: null, formats: null, floors: null, app: null }
 
 /**
- * Live state of each Worker: exists, migration tag in force, the versions serving now, and what the serving version says of
- * itself (`stateOfVersion`; all null when more than one version serves).
+ * Live state of each Worker: exists, migration tag in force, the versions serving now, what the serving version says of
+ * itself (`stateOfVersion`; all null when more than one version serves), and what those versions are bound to (`bindings`,
+ * lib/losses.mjs; null when Cloudflare did not show one of them).
  */
 export async function liveState(names, stage) {
   const scripts = await listScripts()
@@ -339,12 +350,14 @@ export async function liveState(names, stage) {
   for (const name of names) {
     const s = scripts.find((x) => x.id === name)
     if (!s) {
-      out[name] = { exists: false, migrationTag: null, versions: [], ...NO_ONE_VERSION }
+      out[name] = { exists: false, migrationTag: null, versions: [], ...NO_ONE_VERSION, bindings: {} }
       continue
     }
     const dep = await currentDeployment(name)
     const versions = dep?.versions ?? []
-    out[name] = { exists: true, migrationTag: s.migration_tag ?? null, versions, ...(versions.length === 1 ? stateOfVersion(await versionInfo(name, versions[0].version_id), name, stage) : NO_ONE_VERSION) }
+    const infos = []
+    for (const v of versions) infos.push(await versionInfo(name, v.version_id))
+    out[name] = { exists: true, migrationTag: s.migration_tag ?? null, versions, ...(infos.length === 1 ? stateOfVersion(infos[0], name, stage) : NO_ONE_VERSION), bindings: infos.some((v) => bindingsOfVersion(v) === null) ? null : Object.assign({}, ...infos.map(bindingsOfVersion)) }
   }
   return out
 }
@@ -782,6 +795,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   const { previous, was } = await settlePrevious({ manifest, stage, before, plan: workersPlan })
   const previousFile = writeRecord(stage, 'previous.json', previous)
   const plan = planRelease(manifest, before, parseAcks(ackText))
+  const taken = await takenAway(manifest, before, stage, parseAcks(ackText))
   const floors = await floorDeployProblems(rules, manifest, before, FLOOR_API, varsOfGenerated)
   const forwardOnly = forwardOnlyOver(manifest, before, was, floors)
   const specs = secretsOfManifest(manifest)
@@ -791,10 +805,10 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   const gate = keyGateProblems(manifest, configOfGenerated)
   const domains = customDomainProblems(manifest, configOfGenerated, await domainsNow(manifest, listCustomDomains))
   log(`run ${run}`)
-  printPlan(manifest, plan, planned, before)
+  printPlan(manifest, plan, planned, before, taken)
   for (const f of forwardOnly) log(`  FORWARD-ONLY: ${f.why}`)
   sayWhereBack(previous, plan, forwardOnly)
-  const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]
+  const refusals = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(gate, planned), ...domains]
   // The web app (D74): the build staged for this release, judged again here, whatever configure.mjs judged.
   refusals.push(...appProblems(manifest, loadWorkersPlan()))
   // The first production release with the app: a stage went before it, or the owner says why not (review of D74, M-2).
@@ -804,7 +818,7 @@ export async function deploy({ stage, ackText = '', rotateText = '', appStageOve
   if (refusals.length) {
     log('\nrelease: REFUSED before uploading or promoting anything:')
     for (const p of refusals) log(`  - ${p}`)
-    log('  See deploy/README.md, "Durable Object migrations", "Rollback floors", "Worker secrets the deploy generates", "Rate limits in front of OAuth", "Hostnames" and "The web app".')
+    log('  See deploy/README.md, "Durable Object migrations", "What a release takes away", "Rollback floors", "Worker secrets the deploy generates", "Rate limits in front of OAuth", "Hostnames" and "The web app".')
     return { exit: EXIT_REFUSED, plan }
   }
   const secretActions = []
@@ -1175,12 +1189,23 @@ export async function passed({ stage, api = CLOUDFLARE }) {
   return { exit: (await keepGood(loadWorkersPlan(), stage, record, good, api)) ? 0 : 1 }
 }
 
-function printPlan(manifest, plan, secrets = [], live = {}) {
+/** What this release takes from the Workers that serve (lib/losses.mjs), asked of Cloudflare now. */
+async function takenAway(manifest, live, stage, acks) {
+  const there = manifest.order.filter((n) => live[n]?.exists)
+  for (const n of there) if (live[n].bindings === null) log(`  ${n}: Cloudflare did not show the version that serves, so what this release takes from it is not known`)
+  return losses(manifest, live, await attachedNow(there, stage), configOfGenerated, acks)
+}
+
+/** The refusals: every loss nobody has said is meant. */
+const lossProblems = (taken, stage) => taken.filter((l) => !l.acked).map((l) => `${l.why}. If that is meant, acknowledge it with ${howToAck(stage, 'Drops', l.ack)}.`)
+
+function printPlan(manifest, plan, secrets = [], live = {}, taken = []) {
   log(`release ${manifest.release} → ${manifest.target}`)
   for (const s of plan.steps) {
     log(`  ${s.name.padEnd(22)} ${s.via === 'versions' ? 'upload, then promote' : 'wrangler deploy     '} ${s.migration ? `MIGRATION ${s.migration.from ?? '(none)'} → ${s.migration.to}` : s.exists ? '' : '(new Worker)'}`)
   }
   for (const s of secrets) log(`  ${s.line}`)
+  for (const l of taken) if (l.acked) log(`  TAKEN AWAY, as acknowledged (${l.ack}): ${l.why}`)
   for (const a of appOfManifest(manifest)) {
     const was = live[a.worker]?.app ?? null
     log(`  web app on ${a.worker}: ${a.withoutApp ? 'NONE (a stage configured --without-app)' : a.notBuilt ? 'NOT BUILT' : `build ${a.build.slice(0, 12)}, ${a.files} files${a.kept.length ? ` and ${a.kept.length} kept from earlier builds` : ''}${a.via === 'prebuilt' ? ' (PREBUILT: not tied to the sources)' : a.via === 'handover' ? ' (handed over by a job without secrets, verified against the sources)' : ''}${a.install === 'linked' ? ' (dependencies LINKED from the checkout, not installed from the lockfiles)' : ''}`}; serving now: ${was === null ? 'no app' : was === a.build ? 'the same build (the same bytes, served by the same rules)' : `build ${was.slice(0, 12)}`}`)
@@ -1198,21 +1223,22 @@ export async function planOnly({ stage, ackText = '', rotateText = '', appStageO
   const live = await liveState(liveNames(manifest, rules), stage)
   const { previous, was } = await settlePrevious({ manifest, stage, before: live, plan: loadWorkersPlan() })
   const plan = planRelease(manifest, live, parseAcks(ackText))
+  const taken = await takenAway(manifest, live, stage, parseAcks(ackText))
   const specs = secretsOfManifest(manifest)
   const rotate = parseRotate(rotateText)
   const secrets = planSecrets(await secretsNow(specs, live, SECRET_API), rotate, plan.steps)
   const floors = await floorDeployProblems(rules, manifest, live, FLOOR_API, varsOfGenerated)
   const forwardOnly = forwardOnlyOver(manifest, live, was, floors)
   const domains = customDomainProblems(manifest, configOfGenerated, await domainsNow(manifest, listCustomDomains))
-  const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(keyGateProblems(manifest, configOfGenerated), secrets), ...domains, ...appProblems(manifest, loadWorkersPlan())]
+  const problems = [...idsOptionalProblems(manifest), ...plan.problems, ...lossProblems(taken, stage), ...floors.problems, ...rotateProblems(rotate, specs), ...keyGateRefusals(keyGateProblems(manifest, configOfGenerated), secrets), ...domains, ...appProblems(manifest, loadWorkersPlan())]
   const appStage = appStageProblems(manifest, live, loadWorkersPlan(), { override: appStageOverride, evidenceFile: appStageEvidence })
   problems.push(...appStage.problems)
-  printPlan(manifest, plan, secrets, live)
+  printPlan(manifest, plan, secrets, live, taken)
   for (const n of appStage.notes) log(`  ${n}`)
   for (const f of forwardOnly) log(`  FORWARD-ONLY: ${f.why}`)
   sayWhereBack(previous, plan, forwardOnly)
   for (const p of problems) log(`  - ${p}`)
-  return { exit: problems.length ? EXIT_REFUSED : 0, plan, secrets: secrets.map(({ worker, name, action }) => ({ worker, name, action })), forwardOnly, problems }
+  return { exit: problems.length ? EXIT_REFUSED : 0, plan, secrets: secrets.map(({ worker, name, action }) => ({ worker, name, action })), forwardOnly, losses: taken.map(({ worker, ack, acked }) => ({ worker, ack, acked })), problems }
 }
 
 /** The release record as a table, to stderr and to the GitHub job summary. */
@@ -1254,7 +1280,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (cmd === 'deploy') process.exit((await deploy({ stage: args.stage, ackText, rotateText, appStageOverride })).exit)
     else if (cmd === 'plan') {
       const r = await planOnly({ stage: args.stage, ackText, rotateText, appStageOverride })
-      console.log(JSON.stringify({ migrations: r.plan.migrations.map((s) => ({ worker: s.name, ...s.migration, ack: s.ack })), secrets: r.secrets, refused: r.exit !== 0 }))
+      console.log(JSON.stringify({ migrations: r.plan.migrations.map((s) => ({ worker: s.name, ...s.migration, ack: s.ack })), secrets: r.secrets, losses: r.losses, refused: r.exit !== 0 }))
       process.exit(r.exit)
     } else if (cmd === 'rollback') {
       if (!args.record) throw new Error('rollback needs --record <release.json>')
@@ -1265,7 +1291,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const manifest = loadManifest(args.stage)
       const live = await liveState(manifest.order, args.stage)
       const good = await readGood(loadWorkersPlan(), args.stage)
-      console.log(JSON.stringify(live, null, 2))
+      console.log(JSON.stringify(live, (k, v) => (k === 'bindings' ? undefined : v), 2))
       const { says, passed: known } = previousCandidates({ order: manifest.order, front: frontOf(manifest), live, good })
       log(`serving: ${servingWords(live, manifest.order)}`)
       for (const s of says) log(`  ${s}`)

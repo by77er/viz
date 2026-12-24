@@ -32,7 +32,8 @@
 //    and the bytes the release staged (SHA-256; review of D74, m-7); a missing hashed asset and an
 //    unknown API path as the JSON 404 (never the document, never stored); nothing but GET and HEAD
 //    served. This is where what was only read in Cloudflare's documentation or seen in local
-//    workerd is checked on Cloudflare, at every deploy.
+//    workerd is checked on Cloudflare, at every deploy. Whether the page draws anything takes a browser: that was looked at
+//    when the build was made (lib/drawn.mjs), and what it drew, or that nobody looked, is printed here.
 // 5. The public docs and the agents' way in (D98), without a key: /docs as a page with its Link header, its Markdown twin,
 //    / asked for Markdown, /llms.txt naming the MCP endpoint, /openapi.json as OpenAPI 3.1, and an unauthenticated POST to
 //    /mcp answered 401 with a challenge that names the protected-resource metadata and the scopes. Not with --no-docs.
@@ -51,6 +52,7 @@ import { underApiRoot, underSiteRoot } from './lib/app.mjs'
 import { workersSubdomain } from './lib/cf.mjs'
 import { checkData } from './lib/checks.mjs'
 import { DEPLOY_DIR, GENERATED_DIR, checkStage, log, parseArgs, readJson, readJsonc, targetName } from './lib/common.mjs'
+import { drawnWords } from './lib/drawn.mjs'
 import { makeSmokeKey } from './lib/smoke-key.mjs'
 import { loadManifest } from './release.mjs'
 
@@ -103,7 +105,7 @@ export async function waitHealthy(base, timeoutMs, expectRelease, backends = exp
     } catch (e) {
       last = e.cause?.code ?? e.message
     }
-    if (Date.now() > deadline) return { ok: false, attempts: i + 1, last }
+    if (Date.now() >= deadline) return { ok: false, attempts: i + 1, last }
     await sleep(3000)
   }
 }
@@ -485,6 +487,8 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
       log(`smoke: FAILED at the web app (build ${app.build.slice(0, 12)}), ${web.problems.length} problem(s) after ${appTimeoutMs / 1000} s:`)
       for (const p of web.problems.slice(0, 20)) log(`  - ${p}`)
     } else log(`smoke: the web app (build ${app.build.slice(0, 12)}) is served as app/serve.json says: ${web.checked} requests, every file with the bytes the release staged`)
+    // Only a browser can tell a page that draws from one that throws first. The build was opened in one before it was staged, and is served byte for byte.
+    log(`smoke: ${app.draws?.ok ? '' : 'WARNING: '}${drawnWords(app.draws)}`)
   }
   // The docs (D98), retried like the app: another location may still run the previous gateway.
   let docs = 'skipped'
@@ -520,7 +524,7 @@ export async function smoke({ stage, url, healthTimeoutMs = 180_000, expectRelea
     log('  If the release cannot be rolled back as a whole (forward-only), viz-gateway alone can go back: release.mjs rollback --record <previous.json> --only viz-gateway, or the workflow\'s rollback_only.')
     log('  What that costs: the gateway of the previous release comes back WHOLE, not only without this page. Every route the gateway gained since that version answers 404 again (after the first release over the 2026-11-19 production: no web app at all, and routes such as /api/echo), while the backends stay on the new release. Read deploy/README.md, "Rolling viz-gateway back alone", before choosing between that and a fix forward.')
   }
-  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web, docs, data, ...(data === 'skipped' ? { dataWhy: step2.why } : {}) }
+  return { ok: hostsOk && webOk && docsOk && dataOk, health: h, hosts, web: web === 'skipped' ? web : { ...web, draws: app.draws ?? null }, docs, data, ...(data === 'skipped' ? { dataWhy: step2.why } : {}) }
 }
 
 /** Which checks of the data were made, in words for a deploy's summary. */
@@ -534,7 +538,7 @@ export function dataWords(result) {
 export function writeSmokeRecord(stage, result, { release = null, base = null, at = new Date().toISOString() } = {}) {
   const dir = join(GENERATED_DIR, targetName(stage))
   mkdirSync(dir, { recursive: true })
-  const web = result.web && result.web !== 'skipped' ? { ok: result.web.ok, checked: result.web.checked, problems: result.web.problems.slice(0, 20) } : 'skipped'
+  const web = result.web && result.web !== 'skipped' ? { ok: result.web.ok, checked: result.web.checked, problems: result.web.problems.slice(0, 20), draws: result.web.draws ?? null } : 'skipped'
   const data = result.data && result.data !== 'skipped' ? { ok: result.data.ok, samples: result.data.samples ?? null, key: result.data.key ?? null, checks: (result.data.checks ?? []).map(({ name, ok, said, ms }) => ({ name, ok, said, ms })) } : (result.data ?? null)
   const hosts = result.hosts && result.hosts !== 'skipped' ? { ok: result.hosts.ok, problems: result.hosts.problems.slice(0, 20) } : 'skipped'
   const docs = result.docs && result.docs !== 'skipped' ? { ok: result.docs.ok, checked: result.docs.checked, problems: result.docs.problems.slice(0, 20) } : 'skipped'

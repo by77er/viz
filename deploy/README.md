@@ -67,8 +67,8 @@ push to main
                latter outside the checkout
             2. deploy.sh --install-only    npm ci --ignore-scripts (deploy/, stack/, control/,
                                             query/, ruler/, mcp/), in a step without secrets
-            3. acknowledgements: dispatch input + "Migration:" trailers of every commit since
-               the release serving now (read from the version tag on Cloudflare)   [token]
+            3. acknowledgements: dispatch input + "Migration:" and "Drops:" trailers of every commit
+               since the release serving now (read from the version tag on Cloudflare)   [token]
             4. deploy/deploy.sh                                                     [token]
                  app.mjs build --from       the handed-over build, taken as data: verified against
                                             this checkout (the sources' hash, serve.json, every
@@ -83,7 +83,8 @@ push to main
                                             build that is missing, stale or altered (D74), and a
                                             LIMIT_CEILINGS its readers cannot use (D85: parsed by
                                             contracts/limits.mjs, as control and edge parse it)
-                 release.mjs deploy         plan → refuse unacknowledged migrations, again a web
+                 release.mjs deploy         plan → refuse unacknowledged migrations and losses
+                                            ("What a release takes away"), again a web
                                             app build that is not this release's, and the first
                                             release with the web app when no stage is recorded to
                                             have gone before it (exit 3)
@@ -751,7 +752,7 @@ the token is therefore not `buildEnv`, but where it runs:
 |---|---|---|
 | The workflow, job `app-build` | the app's and the design system's `npm ci` (with install scripts, as `npm ci` runs them by default; whether the app would build without them was not tried, and here it does not matter) and `npm run build` | **no secret**: the job names none, has no `environment` (the Cloudflare secrets are the `production` environment's, "One-time setup"), and its checkout leaves no token on disk (`persist-credentials: false`). The workflow's own token for that job is read-only on contents. It can produce any build: see "what is trusted" below |
 | The workflow, job `deploy`, the step `deploy.sh --install-only` | `npm ci --ignore-scripts` in `deploy/` and the deployed components: no package's script runs; files are unpacked | no secret in the step's environment, and none in the job's (`env` is set per step). But the unpacked files stay: **a locked dependency could carry a file that a later, token-holding step loads** (`wrangler` and what it imports run with the token, by design; so do esbuild and workerd, which wrangler starts) |
-| The workflow, job `deploy`, the steps `Migration acknowledgements` and `deploy/deploy.sh` | viz's own scripts and `wrangler` | the token and the account id; `SMOKE_KEY` in the second. These steps run no `npm` and no code of `app/` or `design-system/`: the build arrives as an artifact, outside the checkout, and is read, hashed and copied |
+| The workflow, job `deploy`, the steps `Acknowledgements` and `deploy/deploy.sh` | viz's own scripts and `wrangler` | the token and the account id; `SMOKE_KEY` in the second. These steps run no `npm` and no code of `app/` or `design-system/`: the build arrives as an artifact, outside the checkout, and is read, hashed and copied |
 | The workflow, job `rollback` | `npm ci --ignore-scripts` in `deploy/` (no secret); then `release.mjs rollback` and `smoke.mjs` (the token, with which the second makes itself a key; no package's code runs in it) | as for `deploy` |
 | `deploy.sh` on a person's machine (a stage, or production by hand) | the installs and `app.mjs handover`, each started with every credential removed from its environment by name (`CLOUDFLARE_*`, `CF_API*`, `WRANGLER_*`, `SMOKE_KEY`, and any name with TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY) | **weaker**: the same user, the same machine, and `deploy.sh` and the shell above it hold the token in their environment. The scrub keeps a credential out of the build's own environment and logs; it does not stop code that goes looking. That is the trust a local deploy places in the locked dependencies; production should come from the workflow |
 
@@ -1111,6 +1112,29 @@ class. Start it by hand: Actions → Deploy → Run workflow on `main`, with
 viz-ruler@v2`** (or put the five trailers on the merge commit). Measured in Trial 3: without them
 the release is refused, exit 3, before anything is uploaded, and the refusal lists exactly
 these five (Trial 2 measured the four before viz-publisher was deployed).
+
+## What a release takes away
+
+A binding that a configuration no longer names is no error to wrangler or to Cloudflare: the version without it is
+uploaded and promoted, and the code finds out at the first request that needs it. A cron or a queue consumer is worse
+hidden: wrangler changes neither where a configuration does not mention it (read in wrangler 4.164.0, `triggersDeploy`
+and `updateQueueConsumers`), so everything goes on working here, and only a viz deployed from nothing would lack it.
+
+So `release.mjs plan` and `deploy` compare each Worker's generated configuration with what serves now (`lib/losses.mjs`):
+the bindings and settings of the serving version, from Cloudflare's version API, and the Worker's crons and queue
+consumers. Whatever serves now and is not named by the release, or points somewhere else (another bucket, queue,
+KV namespace, Worker or class), is listed and refused, exit 3, before anything is uploaded, until it is
+acknowledged by name:
+
+- a commit trailer `Drops: viz-ingest/OLD_QUEUE`, `Drops: viz-ingest/cron` or `Drops: viz-ingest/queue:viz-flush`, read
+  from the same commits as `Migration:`, or
+- the same words in the `acknowledge_migrations` input, or in `VIZ_ACK_MIGRATIONS` for a stage. Production names, also for
+  a stage.
+
+What it leaves to other checks: custom domains ("Hostnames"), secrets ("Worker secrets the deploy generates"), and a
+Worker that a release stops deploying altogether (it stays, and goes on serving). A setting whose value changes is no
+loss, nor is a `VIZ_…` stamp, which the deploy writes itself. A cron or a consumer that was acknowledged is still there after
+the deploy: the message says how to take it away, and it is asked about again until that is done.
 
 ## Release record
 
