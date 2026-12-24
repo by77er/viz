@@ -69,6 +69,19 @@ export const OAUTH_VERSION = 1
 export const OAUTH_SCOPES = ['read', 'dashboards:read', 'dashboards:write', 'dashboards:apply', 'monitors:read'] as const
 export type OAuthScope = (typeof OAUTH_SCOPES)[number]
 
+/**
+ * What each scope lets an application do, in the words a person approves: the text form of
+ * `/oauth/authorize` and the approval page (D107) say the same. True for what the agent surface serves
+ * today, which is all a grant reaches: `read` runs PromQL there, and no tool returns traces or logs.
+ */
+export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
+  read: 'query and search your telemetry (metrics)',
+  'dashboards:read': 'read dashboards and their history',
+  'dashboards:write': 'propose dashboard changes and new dashboards, for a person to apply',
+  'dashboards:apply': 'change dashboards directly, only if the tenant lets agents apply',
+  'monitors:read': 'read monitors and their alerts',
+}
+
 /** What a client gets when it names no scope, and what the resource advertises as enough to start: read only. */
 export const OAUTH_DEFAULT_SCOPES = ['read', 'dashboards:read', 'monitors:read'] as const satisfies readonly OAuthScope[]
 
@@ -85,7 +98,11 @@ export const GRANT_KEY_PREFIX = 'oauth:'
 export const ADMIN_IMPLIES = ['dashboards:read', 'dashboards:write', 'dashboards:apply'] as const
 
 export const OAUTH_LIFETIMES = {
-  /** Authorization code. A person copies the redirect by hand while there is no consent page, hence the upper end of OAuth 2.1's advice. */
+  /**
+   * Authorization code, at the upper end of OAuth 2.1's advice. The approval page (D107) delivers it at once, but a
+   * person whose agent runs on another computer than their browser copies the address by hand, and so does one who
+   * approves through the control API.
+   */
   codeSeconds: 600,
   accessSeconds: 3_600,
   /** A refresh token unused this long expires, and the grant with it. */
@@ -434,7 +451,7 @@ export interface OAuthGrantView {
   key: { id: string; name: string } | null
   revokedAt: string | null
   revokedBy: OAuthActor | null
-  /** person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, idle, approver-gone, expired. */
+  /** person, client, code-reuse, refresh-reuse, wrong-client, not-exchanged, replaced, idle, approver-gone, expired. */
   revokeReason: string | null
   /**
    * Refresh tokens issued for the grant in the last 24 hours, the code exchange's included: counted
@@ -448,11 +465,121 @@ export interface OAuthGrantView {
   refreshesLastDay: number
 }
 
+// ---- the approval page (D107) ----
+
+/**
+ * The app's document that shows an authorization request to a person and takes their answer.
+ *
+ * `GET /oauth/authorize` has three forms, chosen by `Accept` (`HEAD` answers their headers):
+ *
+ *   text/html            for a browser: a small page that opens `OAUTH_APPROVAL_PATH` with the same query. It
+ *                        checks nothing. A browser that runs no script reads on it what this is about and a
+ *                        link to the text form.
+ *   OAUTH_REQUEST_TYPE   for the approval page: `OAuthRequestView`, or an `OAuthRequestProblem`. The page
+ *                        shows these and nothing it reads from its own address, which anyone can write.
+ *   anything else        the plain text a person or an agent reads in a terminal, with the request to
+ *                        approve through the control API. The default: a wildcard, `application/json` and no `Accept`
+ *                        at all are answered as before D107.
+ *
+ * No form redirects by HTTP, and none sends anything to the application by itself.
+ */
+export const OAUTH_APPROVAL_PATH = '/connect'
+
+/** The media type of `OAuthRequestView`. Its own, so that no client asks for it by accident. */
+export const OAUTH_REQUEST_TYPE = 'application/vnd.viz.oauth-request+json'
+
+/**
+ * `viz_text=1` in the query of `/oauth/authorize` asks for the plain text whatever `Accept` says. The
+ * server's own, for a link: it is no part of the request, and like every parameter the server does not
+ * know it changes nothing in it (OAuth 2.1 §3.1).
+ */
+export const OAUTH_TEXT_PARAM = 'viz_text'
+
+/** An authorization request as control checked it, for the approval page. Every field is for display except `request` and `decline`. */
+export interface OAuthRequestView {
+  v: 1
+  /** What `POST /api/v1/control/oauth/approve` takes back, unchanged. Never put in an address. */
+  request: string
+  client: {
+    /** The name the application gives itself. Nobody checked it: at most `clientNameLength` characters, control, invisible and bidirectional ones removed; not escaped. */
+    name: string
+    /**
+     * Where the application's metadata document was read (D99): the client id URL and its host, the one thing control
+     * verified. Null for an application that registered itself, about which nothing is verified. `stale`: the address
+     * could not be read again just now, and this is the copy read at `readAt`.
+     */
+    publishedOn: { host: string; uri: string; readAt: string; stale: boolean } | null
+  }
+  /** Where the answer goes, approved or declined. */
+  returnsTo: {
+    /** With the port, when there is one. */
+    host: string
+    uri: string
+    /** A program on the device whose browser opens it; any program listening on that port can receive the code. */
+    loopback: boolean
+    /** An https host other than the one that published the description. Always false when nothing was published. */
+    otherHost: boolean
+  }
+  /** Asked for, in the order of the request. An approval may grant fewer and never more. */
+  scopes: OAuthScope[]
+  /** The one address a token of this request works at. */
+  resource: string
+  /** Control's clock at this answer. Ages and the time left are counted from it, never from the browser's clock. */
+  checkedAt: string
+  /** When control stops accepting an approval of `request` (a document must have been read within `snapshotSeconds`), or null when `request` itself carries no such time. */
+  approveBefore: string | null
+  /** The address that tells the application a person declined (`error=access_denied`, with `state` and `iss`). Opened only by a press. */
+  decline: string
+}
+
+export type OAuthRequestRefusal =
+  /** client_id, redirect_uri or state is there more than once. */
+  | 'parameter-repeated'
+  /** This deployment has no `OAUTH_CLIENT_KEY`. */
+  | 'oauth-unavailable'
+  /** The client id is a URL that breaks `CLIENT_ID_URL_RULES`: connecting again fails the same way. */
+  | 'client-id-refused'
+  /** The address was read and serves no usable metadata document. */
+  | 'client-document-unusable'
+  /** The address could not be read for a moment (503, `Retry-After`). */
+  | 'client-document-unavailable'
+  /** No registration this server signed. */
+  | 'client-unknown'
+  | 'redirect-uri-unregistered'
+  /** The application asked for something that is not offered; it may be told (`tell`). */
+  | 'request-refused'
+  /** Over a rate limit (429, `Retry-After`). */
+  | 'too-many-requests'
+
+/** A request that cannot be approved: a problem (RFC 9457, `application/problem+json`) with the status and the words of the text form. */
+export interface OAuthRequestProblem {
+  type: string
+  title: string
+  status: number
+  code: OAuthRequestRefusal
+  /** Why, in sentences. */
+  detail: string
+  /** What to do next, in sentences. */
+  fix: string
+  /**
+   * Where the application waits for the error, and the address that delivers it (OAuth 2.1 §4.1.2.1), only when the
+   * redirect URI is one it registered. Opened only by a press; null in every other case.
+   */
+  tell: { host: string; uri: string; link: string } | null
+}
+
 /**
  * The answer to `POST /api/v1/control/oauth/approve` (201), the consent preview when `dryRun` is true
- * (then `redirect` is null and nothing is stored). The page at `/oauth/authorize` sends the approver
- * here, and the approver may not be the person who saw the page, so the answer carries what the page
+ * (then `redirect` is null and nothing is stored). The approver may be a person who saw the text form
+ * of `/oauth/authorize`, or one who did not see it at all, so the answer carries what the page
  * says (design review of the consent page, C3).
+ *
+ * One approval per request (D107). A request is known by its `code_challenge`, which a client makes anew for
+ * each (OAuth 2.1 §4.1.1). Approved again while the code of the first approval is unused, the
+ * first grant ends (`revokeReason` `replaced`) and a new code is issued, so an answer that was lost can
+ * be asked for again. Once the code was used: 409 `already-approved`, a dry run included. Control remembers as long as it
+ * keeps the code, at least `codeSeconds`; a later approval makes a grant whose code nobody waits for, which ends
+ * after `codeSeconds` (`not-exchanged`).
  */
 export interface OAuthApproveAnswer {
   outcome: 'approved'
