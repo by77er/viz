@@ -11,8 +11,8 @@
 // Each check is named for what a person would see. The safety properties (README, "Mutants of
 // the dashboards change") are marked [key], [six], [superseded], [isolated], [kind].
 const lib = require('./lib.cjs')
-const { chromium, APP, MOCK, T0, T1, makeChecker, axe, hitAreas, overflow, tokenRgb } = lib
-const { check, failed, results } = makeChecker()
+const { APP, MOCK, T0, T1, makeChecker, axe, hitAreas, overflow, tokenRgb, dated } = lib
+const { check, skip, failed, results } = makeChecker()
 const only = (process.env.VIZ_ONLY || '').split(',').filter(Boolean)
 const want = (name) => only.length === 0 || only.includes(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -77,12 +77,12 @@ async function main() {
   const stops = [await lib.startServers()]
   stops.push(await lib.startMock(KEYED_MOCK_PORT, ['--require-token', READ, '--readless-token', WRITE, '--dashboards-token', DASH]))
   stops.push(await lib.startPreview(KEYED_APP_PORT, KEYED_MOCK))
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   const newPage = async (options = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', ...options })
     const page = await ctx.newPage()
     const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    lib.onPageError(page, (e) => errors.push(String(e)))
     return { ctx, page, errors }
   }
   const phone = { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true }
@@ -103,8 +103,8 @@ async function main() {
       await page.waitForSelector('[data-testid=dashboard-row]')
       check('the command palette\'s "Go to Dashboards" opens the list at /dashboards', new URL(page.url()).pathname === '/dashboards' && new URL(page.url()).search === '', page.url())
       const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid=dashboard-row]')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim())))
-      check('the list shows every dashboard by name, with its intent, tags, owner and who changed it last and when', rows.length === 4 && rows.map((r) => r[0]).join('|') === 'Checkout path|Pod capacity|Service: rate, errors, duration|Services overview' && rows[1][1].startsWith('Capacity review.') && rows[1][2] === 'capacity, platform' && rows[1][3] === 'platform' && rows[1][4] === '2 Nov 08:01 by Lee', JSON.stringify(rows.map((r) => [r[0], r[2], r[3], r[4]])))
-      check('a dashboard nobody owns says so, and a change by an agent says it was an agent', rows[0][3] === 'nobody' && rows[2][4] === '18 Nov 13:20 by incident-agent (agent)', `${rows[0][3]} / ${rows[2][4]}`)
+      check('the list shows every dashboard by name, with its intent, tags, owner and who changed it last and when', rows.length === 4 && rows.map((r) => r[0]).join('|') === 'Checkout path|Pod capacity|Service: rate, errors, duration|Services overview' && rows[1][1].startsWith('Capacity review.') && rows[1][2] === 'capacity, platform' && rows[1][3] === 'platform' && rows[1][4] === dated('2 Nov 08:01 by Lee'), JSON.stringify(rows.map((r) => [r[0], r[2], r[3], r[4]])))
+      check('a dashboard nobody owns says so, and a change by an agent says it was an agent', rows[0][3] === 'nobody' && rows[2][4] === dated('18 Nov 13:20 by incident-agent (agent)'), `${rows[0][3]} / ${rows[2][4]}`)
       const intents = await page.evaluate((muted) => [...document.querySelectorAll('[data-testid=row-intent]')].map((td) => { const a = td.querySelector('.vz-agent'); return { text: td.textContent.replace(/\s+/g, ' ').trim(), rule: a ? getComputedStyle(a).borderLeftColor === muted && parseFloat(getComputedStyle(a).borderLeftWidth) >= 2 : false } }), tokenRgb('ink-muted', 'light'))
       check('[agent] the intent an agent wrote is marked in its cell where it is read: the agent\'s rule, "Agent:", "Not verified"; a person\'s is not', intents[2].rule && intents[2].text.startsWith('Agent: One service at a time.') && intents[2].text.endsWith('Not verified.') && [0, 1, 3].every((i) => !intents[i].rule && !intents[i].text.startsWith('Agent')), JSON.stringify(intents))
       check('the head says how many dashboards and the caption in what order (the count once: second spacing review, N4), and the rows are in that order', (await text(page, '[data-testid=list-caption]')) === 'By name.' && /^4 dashboards\.\s*Read (just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=dashboards-sub]')), `${await text(page, '[data-testid=list-caption]')} | ${await text(page, '[data-testid=dashboards-sub]')}`)
@@ -280,9 +280,10 @@ async function main() {
         window.__jump = null
         // Until the jump's frame has been read, the page's idle callbacks are held: an idle period between the jump and its frame
         // would otherwise draw the chart (drawSoon's idle path) and hide whether the frame's scroll steps do (round-4 mutant d1).
-        const ric = window.requestIdleCallback.bind(window)
+        // WebKit has no idle callbacks: the page uses a timer there, which is not held.
+        const ric = window.requestIdleCallback?.bind(window)
         const held = []
-        window.requestIdleCallback = (cb, o) => {
+        if (ric) window.requestIdleCallback = (cb, o) => {
           if (window.__jump == null) { held.push(cb); return 0 }
           return ric(cb, o)
         }
@@ -337,16 +338,19 @@ async function main() {
           }
         }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-state'] })
       })
+      // The first charts begin at the bottom edge of a window 900 px high (882 px; 900 px when the year is written, which takes a line more).
+      await page.setViewportSize({ width: 1440, height: 1100 })
       await page.reload()
       await settled(page, 12)
       const answered = await page.evaluate(() => window.__answered.map((a) => ({ ...a, after: Math.round(document.querySelector(`[data-testid=panel][data-panel=${a.id}]`).getBoundingClientRect().height) })))
-      check('[speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at 1440 x 900 that is every chart of this dashboard', answered.length === 6 && answered.filter((a) => a.on).length >= 1 && answered.every((a) => !a.near || a.drawn) && answered.filter((a) => !a.on && a.near).length >= 1, JSON.stringify(answered))
+      await page.setViewportSize({ width: 1440, height: 900 })
+      check('[speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at 1440 x 1100 that is every chart of this dashboard', answered.length === 6 && answered.filter((a) => a.on).length >= 1 && answered.every((a) => !a.near || a.drawn) && answered.filter((a) => !a.on && a.near).length >= 1, JSON.stringify(answered))
       const ps = await panels(page)
       const head = await page.evaluate(() => ({ title: document.querySelector('[data-testid=dashboard-title]').textContent, intent: document.querySelector('[data-testid=dashboard-intent]').textContent, facts: document.querySelector('[data-testid=dashboard-facts]').textContent.replace(/\s+/g, ' ').trim(), doc: document.title, sections: [...document.querySelectorAll('.vz-section-title')].map((h) => h.textContent), read: document.querySelector('[data-testid=time-read]').textContent }))
-      check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith('Revision 1, changed 24 Nov 16:12 by Dana.') && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))
+      check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith(dated('Revision 1, changed 24 Nov 16:12 by Dana.')) && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))
       check('[agent] a dashboard a person changed last carries no agent marking', !(await page.$('[data-testid=agent-by]')) && !(await page.$('.vz-agent')), String(await page.$$eval('.vz-agent', (els) => els.length)))
       check('it says how many panels it has and how many have answered: a measured count', head.facts.endsWith('12 panels, all answered.'), head.facts)
-      check('its time range is in the same fields Explore has, read back the same way', head.read === 'Read as 18 Nov, 09:30 to 12:30, 3 h, UTC.' && !!(await page.$('[data-testid=range-controls] [data-testid=preset-6h]')), head.read)
+      check('its time range is in the same fields Explore has, read back the same way', head.read === dated('Read as 18 Nov, 09:30 to 12:30, 3 h, UTC.') && !!(await page.$('[data-testid=range-controls] [data-testid=preset-6h]')), head.read)
       check('the panels are laid out as the spec says: its rows as headed sections, in its reading order', head.sections.join('|') === 'Health|Traffic|Latency and routes|Pods|Detail' && ps.map((p) => p.id).join(',') === 'requests,error_ratio,latency,pods,rate_by_service,errors_by_service,latency_by_service,rate_by_route,cpu,memory,routes,capacity', ps.map((p) => p.id).join(','))
       const health = ps.slice(0, 4)
       check('at 1440 px a row of four stats is four columns, and a row of two charts is two', new Set(health.map((p) => p.top)).size === 1 && health.every((p) => Math.abs(p.width - health[0].width) <= 1) && ps[4].top === ps[5].top && ps[4].width > health[0].width * 1.9, JSON.stringify(ps.slice(0, 6).map((p) => [p.top, p.width])))
@@ -378,7 +382,7 @@ async function main() {
 
       // stats
       const stats = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=stat]')].map((p) => [p.dataset.panel, { value: p.querySelector('[data-testid=stat-value]').textContent, context: p.querySelector('[data-testid=stat-context]').textContent.replace(/\s+/g, ' ').trim(), state: p.querySelector('[data-testid=stat-state]')?.dataset.state ?? null }])))
-      check('a stat is one figure with its unit, and a context line that starts with what the figure covers', /^\d+(\.\d+)?req\/s$/.test(stats.requests.value) && /^\d\.\d+%$/.test(stats.error_ratio.value) && stats.pods.value === '12' && stats.requests.context.startsWith('Last value of 18 Nov, 09:30 to 12:30.'), JSON.stringify(stats))
+      check('a stat is one figure with its unit, and a context line that starts with what the figure covers', /^\d+(\.\d+)?req\/s$/.test(stats.requests.value) && /^\d\.\d+%$/.test(stats.error_ratio.value) && stats.pods.value === '12' && stats.requests.context.startsWith(dated('Last value of 18 Nov, 09:30 to 12:30.')), JSON.stringify(stats))
       const limits = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel][data-kind=stat]')].map((p) => [p.dataset.panel, p.querySelector('[data-testid=stat-thresholds]')?.textContent ?? null])))
       check('[d1] a stat\'s state names what it is measured against: its thresholds, from the spec, in its unit', limits.error_ratio === 'Thresholds: above 2% (warning) and above 5% (critical).' && limits.latency === 'Thresholds: above 1 s (warning).' && limits.pods === 'Thresholds: below 12 (warning).', JSON.stringify(limits))
       check('a stat with thresholds says its state as a status mark and words; the figure itself is not coloured', stats.error_ratio.state === 'ok' && stats.error_ratio.context.endsWith('Within its thresholds') && (await page.evaluate((ink) => [...document.querySelectorAll('[data-testid=stat-value]')].every((el) => getComputedStyle(el).color === ink), tokenRgb('ink', 'light'))), JSON.stringify(stats.error_ratio))
@@ -400,7 +404,7 @@ async function main() {
       await page.click('[data-testid=panel][data-panel=rate_by_service] [data-testid=panel-text] summary')
       await page.waitForSelector('[data-testid=panel][data-panel=rate_by_service] [data-testid=panel-sentences]')
       const sentences = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-panel=rate_by_service] [data-testid=panel-sentences] li')].map((li) => li.textContent))
-      check('[text] every panel has its text form: sentences in the panel\'s unit and the page\'s time format, one per series, no Markdown', sentences[0] === 'Requests by service. A chart, 4 series in req/s, 18 Nov, 09:30 to 12:30, every 30 s.' && sentences.includes('Throughput per service. Compare the shape with the same hour yesterday.') && sentences.filter((l) => /^(catalog|checkout|orders|search|auth): last [\d.,]+ req\/s, lowest [\d.,]+ req\/s, highest [\d.,]+ req\/s/.test(l)).length === 4 && !sentences.some((l) => /[|#*]|\[[A-Z]/.test(l)) && (await page.$$('[data-testid=panel-text]')).length === 12, JSON.stringify(sentences))
+      check('[text] every panel has its text form: sentences in the panel\'s unit and the page\'s time format, one per series, no Markdown', sentences[0] === dated('Requests by service. A chart, 4 series in req/s, 18 Nov, 09:30 to 12:30, every 30 s.') && sentences.includes('Throughput per service. Compare the shape with the same hour yesterday.') && sentences.filter((l) => /^(catalog|checkout|orders|search|auth): last [\d.,]+ req\/s, lowest [\d.,]+ req\/s, highest [\d.,]+ req\/s/.test(l)).length === 4 && !sentences.some((l) => /[|#*]|\[[A-Z]/.test(l)) && (await page.$$('[data-testid=panel-text]')).length === 12, JSON.stringify(sentences))
       await page.click('[data-testid=panel][data-panel=rate_by_route] [data-testid=panel-text] summary')
       await page.waitForSelector('[data-testid=panel][data-panel=rate_by_route] [data-testid=panel-sentences]')
       const routeLines = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-panel=rate_by_route] [data-testid=panel-sentences] li')].length)
@@ -408,7 +412,7 @@ async function main() {
       await page.click('[data-testid=form-text]')
       await page.waitForSelector('[data-testid=dashboard-text-panel]')
       const whole = await page.evaluate(() => ({ text: document.querySelector('[data-testid=dashboard-text]').textContent, panels: [...document.querySelectorAll('[data-testid=dashboard-text-panel] h2')].map((h) => h.textContent), pre: document.querySelectorAll('[data-testid=dashboard-text] pre').length }))
-      check('[text] the whole dashboard\'s text form is every panel\'s text form in page order, with the page\'s dates and revision words; the model\'s digest is only copied, and says so', whole.panels.length === 12 && whole.panels[0] === 'Requests' && whole.text.includes('18 Nov, 09:30 to 12:30') && /Revision 1, changed \d+ Nov \d\d:\d\d by Dana\./.test(whole.text) && whole.text.includes(await page.evaluate(() => document.querySelector('[data-testid=dashboard-facts] time')?.textContent ?? 'no head time')) && !/\d{4}-\d\d-\d\dT|rev [0-9a-f]{12}|more series not shown|##|\[[A-Z]+\]/.test(whole.text) && whole.pre === 0 && whole.text.includes('Copy the digest for an agent'), whole.text.slice(0, 300))
+      check('[text] the whole dashboard\'s text form is every panel\'s text form in page order, with the page\'s dates and revision words; the model\'s digest is only copied, and says so', whole.panels.length === 12 && whole.panels[0] === 'Requests' && whole.text.includes(dated('18 Nov, 09:30 to 12:30')) && whole.text.includes(dated('Revision 1, changed 24 Nov 16:12 by Dana.')) && whole.text.includes(await page.evaluate(() => document.querySelector('[data-testid=dashboard-facts] time')?.textContent ?? 'no head time')) && !/\d{4}-\d\d-\d\dT|rev [0-9a-f]{12}|more series not shown|##|\[[A-Z]+\]/.test(whole.text) && whole.pre === 0 && whole.text.includes('Copy the digest for an agent'), whole.text.slice(0, 300))
       await page.click('[data-testid=form-panels]')
       await page.waitForSelector('[data-testid=panel]')
 
@@ -419,7 +423,7 @@ async function main() {
       check('every panel that has a query has the link; a panel with two queries has one per query, named', (await panels(page)).every((p) => p.links.length === (p.kind === 'table' ? 2 : 1)) && (await page.evaluate(() => [...document.querySelectorAll('[data-panel=routes] [data-testid=open-in-explore]')].map((a) => a.textContent).join('|'))) === 'Open Requests in Explore|Open Errors in Explore')
       await page.click('[data-testid=panel][data-panel=errors_by_service] [data-testid=open-in-explore]')
       await page.waitForSelector('[data-testid=chart] svg.vz-plot .vz-line', { state: 'attached' })
-      check('the link opens Explore on that query and range, and the chart draws', new URL(page.url()).pathname === '/explore' && (await text(page, '[data-testid=result-query]')) === 'sum by (service) (rate(http_requests_total{status="500"}[5m]))' && (await text(page, '[data-testid=time-read]')) === 'Read as 18 Nov, 09:30 to 12:30, 3 h, UTC.', await text(page, '[data-testid=time-read]'))
+      check('the link opens Explore on that query and range, and the chart draws', new URL(page.url()).pathname === '/explore' && (await text(page, '[data-testid=result-query]')) === 'sum by (service) (rate(http_requests_total{status="500"}[5m]))' && (await text(page, '[data-testid=time-read]')) === dated('Read as 18 Nov, 09:30 to 12:30, 3 h, UTC.'), await text(page, '[data-testid=time-read]'))
       await page.goBack()
       await settled(page, 12)
       check('Back returns to the dashboard', (await text(page, '[data-testid=dashboard-title]')) === 'Services overview')
@@ -459,6 +463,8 @@ async function main() {
       const ps = Object.fromEntries((await panels(page)).map((p) => [p.id, p]))
       const facts = await text(page, '[data-testid=load-summary]')
       check('[isolated] one panel\'s query is refused: that panel shows the API\'s message, its error type and status, and what it means', ps.sample.state === 'failed' && ps.sample.error.includes('This panel\'s query could not run') && ps.sample.error.includes('limitk') && ps.sample.error.includes('The API answered unsupported with HTTP 422.') && ps.sample.error.includes('viz does not run this part of PromQL yet'), ps.sample.error)
+      const kept = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-state=failed] .vz-details.is-reserved')].map((el) => getComputedStyle(el).visibility))
+      check('[isolated] the place kept for "Text form" beside a failed panel is not seen', kept.length > 0 && kept.every((v) => v === 'hidden'), JSON.stringify(kept))
       check('[isolated] the other five panels are answered and drawn, and the page says five answered and one not', ['cpu', 'durations', 'memory', 'notes', 'restarts'].every((id) => ps[id].state === 'answered' && ps[id].error === '') && ps.cpu.lines >= 8 && ps.memory.stats === 1 && facts === '6 panels, 5 answered and 1 not.' && (await text(page, '[data-testid=dashboard-title]')) === 'Pod capacity', facts)
       check('[isolated] a refusal that asking again would not change offers no "Run this panel again"; the panel keeps its link to Explore', !(await page.$('[data-panel=sample] [data-testid=panel-retry]')) && ps.sample.links.length === 1)
       check('[kind] a heatmap is not drawn as anything else: no plot, no figure, no table; it says it is a heatmap this app does not draw, and shows the model\'s text for it', ps.durations.kind === 'heatmap' && ps.durations.plots === 0 && ps.durations.stats === 0 && ps.durations.tables === 0 && ps.durations.notDrawn.includes('This panel is a heatmap, a kind this app does not draw yet.'), ps.durations.notDrawn.slice(0, 220))
@@ -466,14 +472,14 @@ async function main() {
       check('[text] a heatmap\'s data is the system\'s table: each bucket\'s bound with its unit, its last, lowest and highest with the unit in the head; no Markdown, no capitals, no outlier notes', heat.heads.join('|') === 'At most|Last, /s|Lowest, /s|Highest, /s' && heat.rows.length >= 8 && /^\d+ ms$/.test(heat.rows[0][0]) && heat.rows.at(-1)[0] === 'any' && !/\||##|\[[A-Z]+\]|outlier|z=/.test(heat.text) && heat.mono === 0, JSON.stringify(heat.rows.slice(0, 3)) + heat.heads.join('|'))
       const note = await page.evaluate(() => { const p = document.querySelector('[data-panel=notes] [data-testid=panel-note]'); return { text: p?.textContent ?? '', strong: [...(p?.querySelectorAll('b') ?? [])].map((b) => b.textContent), pre: document.querySelectorAll('[data-panel=notes] pre').length } })
       check('[text] a text note is its Markdown as text: the strong words in weight, no asterisks or hashes, not in a code well', ps.notes.kind === 'text' && ps.notes.plots === 0 && note.text.includes('CPU is in cores, memory in bytes.') && note.strong.join('|') === '1.2 cores' && !/[*#]/.test(note.text) && note.pre === 0 && ps.notes.links.length === 0, JSON.stringify(note))
-      check('a query that matches nothing is an empty state, not an error: what was asked, over which range, and what to check', ps.restarts.state === 'answered' && ps.restarts.empty.startsWith('No series matched') && ps.restarts.empty === 'No series matchedNothing matched this panel\'s query from 18 Nov, 09:30 to 12:30.' && ps.restarts.plots === 0 && !(await page.$('[data-panel=restarts] .vz-mark')), ps.restarts.empty)
+      check('a query that matches nothing is an empty state, not an error: what was asked, over which range, and what to check', ps.restarts.state === 'answered' && ps.restarts.empty.startsWith('No series matched') && ps.restarts.empty === dated('No series matchedNothing matched this panel\'s query from 18 Nov, 09:30 to 12:30.') && ps.restarts.plots === 0 && !(await page.$('[data-panel=restarts] .vz-mark')), ps.restarts.empty)
       await page.click('[data-testid=panel][data-panel=restarts] [data-testid=panel-text] summary')
       await page.waitForSelector('[data-testid=panel][data-panel=restarts] [data-testid=panel-sentences]')
       const saidEmpty = await page.evaluate(() => [...document.querySelectorAll('[data-testid=panel][data-panel=restarts] [data-testid=panel-sentences] li')].map((l) => l.textContent))
       await page.click('[data-testid=form-text]')
       await page.waitForSelector('[data-testid=dashboard-text-panel]')
       const saidAll = await page.evaluate(() => document.querySelector('[data-testid=dashboard-text]').textContent)
-      check('[n-d3] an empty panel\'s text form says what the panel says ("from … to"); [n-d2] the dashboard\'s text counts a heatmap\'s buckets, not "series in s"', saidEmpty.includes('No series matched. Nothing matched this panel\'s query from 18 Nov, 09:30 to 12:30.') && /Request duration distribution\.? ?A heatmap, \d+ buckets, 18 Nov, 09:30 to 12:30, every /.test(saidAll) && !/series in s\b/.test(saidAll), JSON.stringify([saidEmpty.slice(-1), saidAll.match(/Request duration distribution[^.]*\.[^.]*\./)?.[0]]))
+      check('[n-d3] an empty panel\'s text form says what the panel says ("from … to"); [n-d2] the dashboard\'s text counts a heatmap\'s buckets, not "series in s"', saidEmpty.includes(dated('No series matched. Nothing matched this panel\'s query from 18 Nov, 09:30 to 12:30.')) && dated(/Request duration distribution\.? ?A heatmap, \d+ buckets, 18 Nov, 09:30 to 12:30, every /).test(saidAll) && !/series in s\b/.test(saidAll), JSON.stringify([saidEmpty.slice(-1), saidAll.match(/Request duration distribution[^.]*\.[^.]*\./)?.[0]]))
       await page.click('[data-testid=form-panels]')
       await page.waitForSelector('[data-testid=panel]')
       check('an explicit grid is laid out in its reading order, each panel as wide as its share', Object.keys(ps).join(',') === 'cpu,durations,memory,sample,notes,restarts' && ps.cpu.top === ps.durations.top && ps.memory.top === ps.sample.top && ps.sample.top === ps.notes.top && ps.sample.width > ps.memory.width * 1.9, JSON.stringify(Object.values(ps).map((p) => [p.id, p.top, p.width])))
@@ -594,12 +600,14 @@ async function main() {
         await sleep(450)
         const mid = await panels(page)
         const midProgress = await text(page, '[data-testid=panel-progress]')
-        check('[d3] while a new range waits, every panel keeps its previous answer, says which range it shows ("Showing 18 Nov, 09:30 to 12:30, the previous range"), and after 400 ms a line says what is waited for', mid.every((p) => p.state === 'waiting' && p.stale && p.meta === 'Showing 18 Nov, 09:30 to 12:30, the previous range') && mid.filter((p) => p.kind === 'timeseries').every((p) => p.lines >= 4) && /^Waiting for (the query|2 queries)\.\s?\d\.\d s$/.test(midProgress), `${mid[0].meta} / ${midProgress}`)
+        check('[d3] while a new range waits, every panel keeps its previous answer, says which range it shows ("Showing 18 Nov, 09:30 to 12:30, the previous range"), and after 400 ms a line says what is waited for', mid.every((p) => p.state === 'waiting' && p.stale && p.meta === dated('Showing 18 Nov, 09:30 to 12:30, the previous range')) && mid.filter((p) => p.kind === 'timeseries').every((p) => p.lines >= 4) && /^Waiting for (the query|2 queries)\.\s?\d\.\d s$/.test(midProgress), `${mid[0].meta} / ${midProgress}`)
         const firstRange = queries(w.sent).length
         await page.click('[data-testid=preset-15m]')
-        await sleep(100)
-        const abortedFirst = queries(w.aborted).filter((r) => { const b = new URLSearchParams(r.body); return Number(b.get('end')) - Number(b.get('start')) > 3600 })
-        check('[superseded] changing the range again cancels the requests of the range before: those in flight are aborted, those waiting are never sent', firstRange === 6 && abortedFirst.length === 6 && abortedFirst.every((r) => /ABORTED/.test(r.why)), `sent for the first range ${firstRange}, aborted ${abortedFirst.length}`)
+        // The browser reports an aborted request after the press that aborted it: all six, or what there is after 2 s.
+        const ofTheRangeBefore = () => queries(w.aborted).filter((r) => { const b = new URLSearchParams(r.body); return Number(b.get('end')) - Number(b.get('start')) > 3600 })
+        for (let i = 0; i < 40 && ofTheRangeBefore().length < 6; i++) await sleep(50)
+        const abortedFirst = ofTheRangeBefore()
+        check('[superseded] changing the range again cancels the requests of the range before: those in flight are aborted, those waiting are never sent', firstRange === 6 && abortedFirst.length === 6 && abortedFirst.every((r) => /abort|cancel/i.test(r.why)), `sent for the first range ${firstRange}, aborted ${abortedFirst.length}`)
         await settled(page, 12)
         await page.waitForFunction(() => !document.querySelector('[data-testid=panel-stale]'))
         await sleep(1200)
@@ -758,12 +766,15 @@ async function main() {
       const cases = [
         ['services_overview, its last panel', dash('services_overview'), ['[data-testid=panel]', -1], (p) => settled(p, 12)],
         ['services_overview, a panel in the middle', dash('services_overview'), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
+        // A range over two days, or in another year, takes more words: on a phone each figure's line under it is then two lines tall.
+        ['services_overview over two days, a panel in the middle', dash('services_overview').replace(RANGE, `&from=${T1 - 86400e3}&to=${T1}`), ['[data-testid=panel]', 6], (p) => settled(p, 12)],
         ['pod_capacity, its last panel', dash('pod_capacity'), ['[data-testid=panel]', -1], (p) => settled(p, 6)],
         ['the list, its last row', `${APP}/dashboards`, ['[data-testid=dashboard-row]', -1], (p) => p.waitForSelector('[data-testid=dashboard-row]')],
       ]
       for (const L of [{ w: 1500, name: '1500 px, fine pointer' }, { w: 400, name: '400 px, fine pointer' }, { w: 400, coarse: true, name: '400 px, coarse pointer (coarse in Blink, no touch emulation)' }]) {
         // The phone's pointer is made coarse in the browser itself, never by touch emulation, which does not survive a reload (lib.cjs, COARSE_IN_BLINK).
-        const b = L.coarse ? await chromium.launch({ args: [lib.COARSE_IN_BLINK] }) : browser
+        if (L.coarse && lib.ENGINE !== 'chromium') { skip(`a reload lands where the page was scrolled to (${L.name})`, 'only Chromium has the switch'); continue }
+        const b = L.coarse ? await lib.launch({ args: [lib.COARSE_IN_BLINK] }) : browser
         const ctx = await b.newContext({ viewport: { width: L.w, height: 700 }, ...(L.coarse ? { isMobile: true } : {}) })
         try {
           const rows = (await lib.reloadLandings(ctx, cases)).filter((r) => r.y0 >= 100) // a page that fits the window has nowhere to be scrolled to (the list at 1500 px)

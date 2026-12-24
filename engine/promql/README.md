@@ -248,8 +248,9 @@ parsing.
 
 ### 4. Test strength
 
-`python3 tools/mutate.py` applies one semantic change at a time, runs the three suites, and
-restores the file. "Caught by" lists the suites that failed.
+`python3 tools/mutate.py` copies the crate to a scratch directory (`MUTATE_DIR`), applies one
+semantic change at a time there, runs the three suites, and restores the copy's file; `--check`
+only checks that every change still applies to the source. "Caught by" lists the suites that failed.
 
 | # | mutation | upstream corpus | tests/api.rs | tests/props.rs |
 |---:|---|---|---|---|

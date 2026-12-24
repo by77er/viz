@@ -10,6 +10,7 @@ import { reservedStyle } from '../charts/Chart'
 import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
+import { HeldBody } from '../lib/HeldBody'
 import { nameSeries } from '../lib/naming'
 import { countRender } from '../lib/renders'
 import { alignSeries, seriesStats } from '../lib/series'
@@ -644,7 +645,7 @@ export function ExplorePage() {
           )}
           {shown && partial && <Warnings words={partial} />}
 
-          <div className="vz-panel-body region" data-view={view}>
+          <HeldBody form={`${view} ${drawn} ${!result && !error}`} view={view}>
             {progress}
             {chart && result && (
               <Chart
@@ -688,7 +689,7 @@ export function ExplorePage() {
             {/* The chart writes its text form into this element whenever it draws, so it is always here. */}
             <TextView id={TEXT_FORM} hidden={!(drawn && hasData && view === 'text')} />
             {drawn && hasData && result && view === 'json' && <JsonView data={result.matrix} elapsedMs={result.elapsedMs} />}
-          </div>
+          </HeldBody>
         </section>
       )}
     </div>
