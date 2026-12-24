@@ -134,9 +134,9 @@ MUTANTS = [
      "            if name.starts_with(|c: char| c.is_ascii_digit()) {\n                return Err(Error::Unsupported(String::new()));\n"
      "            }\n            if self.unholdable.is_none() {\n                if name.starts_with"),
     # The instant answer, nil and root spans (tests/api.rs).
-    ("an instant answer written as samples", "src/json.rs", "        if req.instant {", "        if false && req.instant {"),
-    ("an instant series without a number written", "src/json.rs",
-     "!req.instant || s.values.first().is_some_and(|v| !v.is_nan())", "!req.instant || !s.values.is_empty()"),
+    ("an instant answer written as samples", "src/json.rs", "(true, Some(v)) = (req.instant, s.values.first())", "(true, Some(v)) = (false, s.values.first())"),
+    ("a series without a number answered", "src/metrics.rs",
+     "        if s.values.iter().any(|v| !v.is_nan()) {\n            kept.push(s);", "        if true {\n            kept.push(s);"),
     ("`= nil` of what is never missing accepted", "src/parser.rs",
      "                        if *op == BinOp::Eq {\n                            // Every span", "                        if false {\n                            // Every span"),
     ("`!= nil` of what is never missing refused", "src/parser.rs",
