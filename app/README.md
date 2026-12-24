@@ -77,9 +77,10 @@ its chart from it:
 - `src/main.tsx` imports `design-system/dist/viz.css` (tokens, components, the two
   self-hosted fonts; Vite copies the WOFF2 files into the build and `vite.config.ts` adds the
   preload link for the sans file). `index.html` puts `class="vz"` on the root.
-- **The chart is the system's own** (`design-system/dist/viz-chart.js`, the reference chart
-  built from the Chart component's preview), not a chart of the app's. `src/charts/` hands it
-  a result and listens to it; it draws nothing. So the Chart rules hold by construction: the
+- **The chart is the system's own** (`design-system/dist/viz-chart.mjs`, the module its build
+  makes of `design-system/src/chart.js`, with its types), not a chart of the app's. `src/charts/`
+  hands it a result in the device's time zone, tells it of an error and hears from it the range a
+  person zoomed to; it draws nothing and changes nothing the chart wrote. So the Chart rules hold by construction: the
   colour map ("what a person sees wins"), one Other band and one legend row past eight
   series, "Colour the eight largest" offered only when it would change a colour (D73), direct
   labels in a gutter, the readout in the foot, zoom by button, the legend as a table of
@@ -96,8 +97,8 @@ its chart from it:
   the design system's files under someone else's work. `npm run design-system` generates it
   unconditionally.
 
-What the app adds around the system's chart, and why, is in "Needed changes in the design
-system". Every such addition is in `src/charts/Chart.tsx` and `src/charts/fixups.ts`.
+What an application needs of the system and does not have yet is in "Needed changes in the design
+system".
 
 ## Run
 
@@ -209,9 +210,9 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `src/api/matrix.ts` | The range-query body read into Float64Arrays as it arrives (`JSON.parse` is the fallback) |
 | `src/api/matrixWorker.ts` | The same in a dedicated worker; built and tested, not used by the app |
 | `src/api/errors.ts` | What a failure means for the person: its kind, the advice, whether and when to ask again |
-| `src/charts/systemChart.ts` | The design system's chart and press script, imported and typed; one chart per element |
-| `src/charts/spec.ts` | A result as the chart takes it (null gaps, a unit it knows, the zone's clock), and the chart's number format for the table |
-| `src/charts/Chart.tsx`, `fixups.ts` | The React element around the chart: a new result, an error, the range it shows; the words of the chart's that a query result needs otherwise |
+| `src/charts/systemChart.ts` | The design system's chart, its types, and its press script, imported |
+| `src/charts/spec.ts` | A result as the chart takes it (its own arrays, in a unit the chart knows), and the chart's words for figures that are read without it |
+| `src/charts/Chart.tsx` | The React element around the chart: a new result, an error, the range a person zoomed to, and the chart taken away with the element |
 | `src/editor/` | CodeMirror PromQL editor (a lazy-loaded chunk) |
 | `src/explore/` | Explore: the page, the time range and step fields, the table, the text and JSON forms, the waiting logic |
 | `src/dashboards/` | Dashboards, read-only: the list, one dashboard, its panels; `model.ts` (between the `viz.dashboard/v1` model in `../dashboard/src` and the views), `scheduler.ts` (what is sent, cancelled and delivered), `store.ts` (each panel's state), `textForm.ts` (the structured digest as sentences and tables), `Note.tsx` (a text note's Markdown as text), `colours.ts` (one colour per series identity across a dashboard) |
@@ -1261,11 +1262,11 @@ Minors:
 |---|---|---|
 | d1 | Fixed: a stat's thresholds are a line under its figures, from the spec, in its unit: "Thresholds: above 2% (warning) and above 5% (critical)." (a threshold's own `label` when the spec gives one) | `[d1]` |
 | d2 | **Follow-up.** The figures of a row of stats sit at different heights when explanations differ in length. The fix is a row-wide alignment (a subgrid, or the explanation under the figure); it changes the Panel's anatomy, so it is the system's (Panel) | none |
-| d3 | Fixed: "Showing 18 Nov, 09:30 to 12:30, the previous range"; the reserved meta holds the same words at their length, so the head does not move | `[d3]` |
+| d3 | Fixed: "Showing 18 Nov 09:30 to 12:30, the previous range"; the reserved meta holds the same words at their length, so the head does not move | `[d3]` |
 | d4 | **Follow-up, the system's:** `vz-details > summary` sets `display: inline-flex`, which hides the disclosure marker. App CSS must not restyle a component | none |
 | d5 | Fixed: the app's sentence no longer repeats "Nothing was changed" after the API's (dashboards list, monitors list and monitor error) | `[d5]`, `the list cannot be read…` |
 | d6 | Fixed: the first run is a sentence | `[d6]` |
-| d7 | Fixed: one sentence, "Nothing matched this panel's query from 18 Nov, 09:30 to 12:30."; what nothing means is the panel's own explanation above it | `a query that matches nothing…` |
+| d7 | Fixed: one sentence, "Nothing matched this panel's query from 18 Nov 09:30 to 12:30."; what nothing means is the panel's own explanation above it | `a query that matches nothing…` |
 | d8 | Fixed: "Show 4 more" / "Show the first 8" under a table the spec cuts; the caption counts what is shown; 44 px with a finger | `[d8]`, the 400 and 1500 px touch checks |
 | d9 | Fixed: no placeholder | `[d9]` |
 | o1 | Fixed: "> 2% for 5 min" (list, text form); on the page "> 2%" beside "For 5 min" | the list and page checks |
@@ -1290,13 +1291,11 @@ Minors:
 
 | # | What | Why | Meanwhile |
 |---|---|---|---|
-| C1 | **An input for a view's starting map** (a stored map, as the Chart README describes for a dashboard panel): `vzChart(root, spec, { map })` or a `data-map`. Today the app writes the chart's own storage key (`vz-series8:<view>`, the shape of `vzChartRules.newMap()`) before the first draw | The app must not depend on the chart's storage format | `colours.ts` writes it; `colours.test.ts` checks the result against the chart's own `assignSeries` |
 | C2 | The rule for D-M2 in Chart, "Series colour", if the owner takes the proposal | | the app's decision above |
 | C3 | d2: a row of panels whose figures and plots share a baseline (Panel) | | not done |
 | C4 | d4: `vz-details > summary` shows its disclosure marker | | not done |
 | C5 | o4: Notice's mark on the first line's x-height; its actions' place | | not done |
 | C6 | A pattern for "an agent wrote this page" on a page that is not a claim (the head's provenance line); this change uses Claim's `vz-claim-by` inside `vz-agent` | the reviewer's "note for a second reader" | as described |
-| C7 | **The chart's `numberFormat` makes a new `Intl.NumberFormat` for each call** (cached per decimals within the call only); the document's first one cost about 50 to 60 ms at 4x CPU in the profile, inside the first chart's draw. A module-wide cache in the chart, or a warm-up of its own, would take it out of every application's first paint | M-B1 and D-B2 profiles | `src/main.tsx` makes the document's first number format when the page is first idle |
 | C8 | **Drawing off screen later** (D-B2) is the app's: the chart has no "draw when near" of its own, and `content-visibility` defers its paint, not its build | | `PanelView.tsx`, `DeferredChart` |
 
 ### Speed (third review): D-B2 and M-B1
@@ -1342,7 +1341,7 @@ another builder). What it showed:
    the requests late (first runs: `rangeSend` 64 to 127 ms, stopped). Both were changed before the
    reported session.
 3. The first number format is made when the page is first idle (`src/main.tsx`), not by the first
-   chart; and the app's own number formats are made once (`textForm.ts`).
+   chart. The chart keeps the formats it has made, and the app writes its figures with the chart's.
 4. A press on a monitor in the list shows its page from the list's row in the press's own task
    (`MonitorsPage`'s `opening`), the same element the address then names, and the router's change
    of address runs in a task after that frame; the chart's section is memoised and its spec
@@ -1751,10 +1750,6 @@ Not run: Safari, Firefox, a real phone, 200% zoom, a screen reader by ear.
   of the window.** A jump further than that before the page has been idle (the End key, a link to
   a panel) can show the reserved place for a frame before its chart: not measured. On the
   measured runs every chart was drawn within about a second of its answer.
-- **The dashboard's colour map is handed over through the chart's own storage** (`vz-series8:`,
-  C1): a change of that format in the chart would silently drop the dashboard's colours back to
-  per panel (the e2e `[colour]` check and `colours.test.ts`, which runs the chart's own rules,
-  would fail).
 - **The slots go to identities in the order panels are drawn in the tab**, so two tabs can give one
   service different colours (each tab is consistent across its panels); a stored map is the
   system's answer.
@@ -1769,10 +1764,10 @@ Not run: Safari, Firefox, a real phone, 200% zoom, a screen reader by ear.
 - Seen in the remade images and not changed (found after the suites were run on the final tree):
   in a text form, a sentence an agent wrote has both the list's bullet and the agent's rule
   (`09-dashboard-variables`); and in a panel a quarter of the page wide, the head's meta now
-  takes a second line, because the place it keeps for "Showing 18 Nov, 09:30 to 12:30, the
+  takes a second line, because the place it keeps for "Showing 18 Nov 09:30 to 12:30, the
   previous range" (d3) is longer than the old words. Both are the same in every panel of a row,
   so nothing moves; both are for the next round.
-- Left for others: d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); a
+- Left for others: d2, d4, o4 (the system's Panel, `vz-details`, Notice); a
   mock that evaluates its rules (o8's second half); agent claims that a person can confirm (the app
   writes nothing).
 
@@ -1794,7 +1789,7 @@ section claims it. Its state is under "Known issues and risks".
 | **B2** "Show 50 more of 200" took a tap on 34.5 px of its 44 | The row of controls stood straight under the table (`vz-table-wrap`, a positioned box that scrolls): the upper 9.5 px of the small button's hit area lay over the table's last row, which took the tap | What follows the table (the shared labels, the button) is a `vz-stack` with it: `space-4` clear of the last row, with either pointer. No new component, no app CSS | `src/explore/ResultTable.tsx` |
 | **B3** a reload landed at the top | Two causes. (1) The browser restores a scroll position while the document loads, and at `load` this page is one window tall: the app draws after its script has run and the API has said whose key the tab holds. (2) The router scrolls the window to the top when its first page has rendered (`@tanstack/router-core`, `scroll-restoration.js`: `scroll.n` starts true and the `onRendered` handler is installed whether or not `scrollRestoration` is set); `resetScroll: false` on the app's own navigations does not reach the first render. `content-visibility` and the reserved heights were not a cause: the reserved layout is to the pixel, which is what makes the fix land exactly | `src/lib/scrollKeeper.ts`: the position is written to the tab's `sessionStorage` at `pagehide` and when the page is hidden; after a reload (or a return through the history to the same address) it is put back in the first frame in which the page is tall enough to hold it (a `ResizeObserver`, which runs after layout and before paint), and held for 1 s against the router's reset. The person's first input (wheel, touch, pointer, key) ends it at once. A link opened afresh starts at the top | `src/lib/scrollKeeper.ts`, `src/main.tsx` |
 | **M1** the palette opened only with Ctrl/Cmd K, and "Copy a link to this view" had no control | The command was registered with no control on the page; Help did not say which commands the palette has where | Explore's page head has **Copy link** (the system's small button, in the head's actions; it says "Copied" or "Could not copy" as the two Copy buttons do), which copies the address with the form now shown. The palette's command presses that button. Help says the palette lists the commands of the page it is opened on and that every command is also a control. The palette stays a keyboard shortcut: no "Commands" button was added to Explore, because with Copy link every command it lists is a control on the page (checked by listing them, below) | `src/explore/ExplorePage.tsx`, `CopyButton.tsx`, `src/shell/HelpPage.tsx` |
-| **M2** the text form and the chart's name left out the day and a warning | The chart writes a range inside one day as clock times and knows nothing of the API's warnings; the head added both, the name and the text form did not | The day the head states is put before the range in the chart's accessible name and in the text form's first line (also when zoomed, and under "The latest query failed"); when the API sent a warning the name ends "The API sent a warning: the result may be incomplete." and the text form has the head's own sentence as its second line. The copied text carries both | `src/charts/fixups.ts`, `src/charts/Chart.tsx`, `src/explore/ExplorePage.tsx` |
+| **M2** the text form and the chart's name left out the day and a warning | The chart writes a range inside one day as clock times and knows nothing of the API's warnings; the head added both, the name and the text form did not | The day the head states is put before the range in the chart's accessible name and in the text form's first line (also when zoomed, and under "The latest query failed"); when the API sent a warning the name ends "The result may be incomplete." and the text form has the head's own sentence as its second line. The copied text carries both | `src/explore/ExplorePage.tsx`; the words are the chart's own since D118 |
 | **M3** five designed states were not in the images | They were checked and not pictured | `e2e/v9-shots.cjs` pictures them: `partial-answer`, `waiting-10s-alternative`, `stopped-at-60s`, `busy-asking-again`, `api-unreachable`, and `sign-in-api-unreachable`; and `touch-table-200-show-more` (B2's control, measured and outlined) | `e2e/v9-shots.cjs` |
 | m1 the empty result's head read "18 Nov, · every 15 s" | The range in the head is written by the chart, and an empty result has none | The page writes the range where no chart does (`rangeWords`: the chart's form, and both days when they differ) | `src/lib/timeInput.ts`, `ExplorePage.tsx` |
 | m2 the Step field's placeholder "30 s" beside "now 15 s" | An example that read as the value | No placeholder; the help line says the step in use | `src/explore/TimeRangeField.tsx` |
@@ -1802,16 +1797,6 @@ section claims it. Its state is under "Known issues and risks".
 | m4 "Copy a link" said nothing; the palette's placeholder named a command some pages lack | The command copied without a word and swallowed a refusal | The command presses the page's Copy link button, which takes the focus and says what happened; the field has no placeholder | `ExplorePage.tsx`, `CommandPalette.tsx` |
 | m10 a checkbox labelled with a statement | | "Show the key" | `src/shell/SignIn.tsx` |
 | m12 an unreachable API raised no banner and nothing asked again | The banner hung on the build-information probe alone, asked once in five minutes | A query that gets no answer asks the probe again at once: if that fails too the banner is shown and the probe is asked every 10 s (as before); when it answers after having failed, the query that failed for want of it is asked again by itself. A query that fails alone while the probe answers is not repeated | `ExplorePage.tsx` |
-
-**`src/charts/` (for the chart-speed patch).** Against commit `7469d5a`, `git diff -U0`:
-`fixups.ts`: 6 comment lines added after line 16; `withDay`, `PARTIAL_NAME` and `withPartial`
-added after `fixText` (9 lines after line 23). `Chart.tsx`: line 3 (the import); 4 lines added
-after line 32 (the props `day` and `partial`); line 65 (the destructuring); 2 lines added after
-line 69 (`live.current.day`, `.partial`, and `live`'s initial value); lines 87 to 89 (the
-accessible name: the two unit-less lines became four that also add the day and the warning);
-lines 114 to 117 (`fixForm`: the line that names the result, then the warning's line).
-`spec.test.ts`: the import and one `describe` at the end. Nothing else in `src/charts/` was
-touched; `systemChart.ts`, `spec.ts` and `index.ts` are as they were.
 
 ### How each fix is held
 
@@ -1854,7 +1839,7 @@ finger on each dashboard (3 checks). Unit: `src/lib/scrollKeeper.test.ts`, and c
   link copies the address with the form shown and says "Copied"; the palette's command leaves
   the focus on that button, which says "Copied". Its hit area is measured with every other
   control's in section `touch`.
-- **M2**: the head, the name and the text form's first line all say "18 Nov, 09:30 to 12:30";
+- **M2**: the head, the name and the text form's first line all say "18 Nov 09:30 to 12:30";
   zoomed in, the day stays before the new range, once; with a warning from the mock
   (`/__mock/warn`) the banner's sentence is the text form's second line, once, the name ends
   with the warning, the copied text has both, and the next whole answer removes them.
@@ -1975,7 +1960,6 @@ position and shift checks, not by a time budget), the banner of m12.
 |---|---|---|
 | **B1** | A result with many series is painted late | The chart speed change is applied (`../design-system/reviews/chart-speed/`); waived at 37 to 200 series with conditions, not in effect ("Known issues and risks") |
 | B2, second part | The legend's "Min" sort head is 43 px wide at 1500 px with a coarse pointer | The design system's chart. Now also counted by `e2e/dashboards.cjs` at 1500 px |
-| m5 | The table gives values under 1 as "< 1" (it takes the chart's number format) | A decision for the system's Number rules: the table's own precision |
 | m6 | After a failure, Table, Text and JSON show the message alone; the Unit select follows the failed query there | More than a few lines: the previous table kept under the message, one rule for the select |
 | m7 | At 320 px the legend drops the label that tells rows apart; the kept place of "Query the chart's range" leaves an empty band; the tenant's name breaks | The legend is the design system's chart. The kept place: dropping it below `breakpoint-narrow` trades the band for a row that appears and moves the page when the chart is zoomed; not decided here |
 | m8 | Other cannot be closed until every member is listed | The design system's chart |
@@ -2041,9 +2025,8 @@ shown from the list's answer, if this tab has one, before the monitor's own arri
   now, the last 3 h unless the address has `from` and `to`, with Explore's controls
   (`RangeControls`, `TimeRangeField`), drawn by the design system's chart through
   `src/charts/` with the **threshold as a labelled dashed line** ("> 0.02 threshold"), markers
-  "Above 09:00" and "Fired 09:07" and the firing span: the chart supports these
-  (`ChartSpec.threshold`, `spans`, `markers`, now typed in `src/charts/systemChart.ts`); the app
-  had not used them. The query as text, the chart's text form, "Open in Explore" (the query and
+  "Above 09:00" and "Fired 09:07" and the firing span (`ChartSpec.threshold`, `spans`, `markers`).
+  The query as text, the chart's text form, "Open in Explore" (the query and
   the range). A query the API refuses is the API's words in the chart's place; no series is an
   empty state that says so.
 - **Alerts**: labels, state with since (and "silenced until"), value, acknowledged by whom and
@@ -2302,7 +2285,6 @@ Nothing under `design-system/` was edited (except the review images) and no rule
 | N2 | **A disabled action that explains itself**: `aria-disabled` is styled; nothing says where its reason goes | `aria-describedby` to a `vz-help` line under the actions row |
 | N3 | **"End silence"** is the system's opposite of Silence; the API's undo is a different act (as if never made) within 60 s | "Undo" while the window is open; ending early is not offered |
 | N4 | **A state line for "no data, firing"**: the five shapes have none for no data; the unknown dash means "nobody looked" | The critical square when its alert is firing (the API notifies), the warn diamond while pending, and the words "No data" |
-| N5 | **A threshold on a chart from an application** (dashboards' D8): the chart's spec takes `threshold`, `spans` and `markers` (its preview's), undocumented for an application | Passed as the preview does; typed in `src/charts/systemChart.ts` |
 | N6 | **Where a page's actions' failure notice goes when the actions are in the page head** | `vz-notice-group` around the head's actions |
 
 ### Decisions in the monitors change
@@ -2372,7 +2354,7 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
     query (a fixed legend such as "p95", else the query id).
   - `stat`: `vz-stat` per series (four at most, the rest counted and in the text form): the
     model's reduced value in the chart's number format, and a context line that starts with
-    what the figure covers ("Last value of 18 Nov, 09:30 to 12:30.") and, with thresholds, the
+    what the figure covers ("Last value of 18 Nov 09:30 to 12:30.") and, with thresholds, the
     state as a status mark and words; the figure stays `ink`.
   - `table`: one row per label set, one column per query (the model's reduced values), the
     unit once in each column head, sorted and cut as the spec says, the caption saying both
@@ -2387,7 +2369,7 @@ dashboard and read, panel by panel, whether it is healthy over a time range*.
     resolved query and the dashboard's range.
   - What a panel says about its data (queries, step, age, range, figures, text) comes from
     the answer that is drawn, which carries its own resolution and window. While a new range
-    or value waits, the previous answer stays, the head says "Showing 18 Nov, 09:30 to 12:30, the
+    or value waits, the previous answer stays, the head says "Showing 18 Nov 09:30 to 12:30, the
     previous range" (d3; before, "Showing the previous range"
     (in a place that both wordings share, so nothing moves), and after 400 ms a line says
     "Waiting for the query." with the seconds, and from 2 s offers Cancel for that panel.
@@ -2692,7 +2674,7 @@ Entered in `design/DECISIONS.md` as part of D80.
   body-size text, which the editor inherits.
 - Time range: two typed fields, From and To, in the system's forms ("18 Nov 09:16", "09:16"
   for today, "now", "now - 6 h"; also ISO dates), with a help line that echoes what was read,
-  its length and the zone, once ("Read as 18 Nov, 09:30 to 12:30, 3 h, UTC+1."). A field that
+  its length and the zone, once ("Read as 18 Nov 09:30 to 12:30, 3 h, UTC+1."). A field that
   cannot be read keeps the range, is marked, and says what it takes. No browser date picker.
   Times are in the device's zone. The step is typed as a duration in any form ("30 s",
   "1 min", "5m") and echoed in the system's; empty is automatic, and the help line says what
@@ -2712,7 +2694,7 @@ Entered in `design/DECISIONS.md` as part of D80.
 - **The panel describes the data on screen** (`src/lib/describe.ts`): its title is "Query
   result" with the result's query (heard by a screen reader, and used by the chart for its
   accessible name and its text form), a line under the head shows that query, and the meta
-  states the range that is drawn, its step and its age ("18 Nov, 09:30 to 12:30 · every 15 s ·
+  states the range that is drawn, its step and its age ("18 Nov 09:30 to 12:30 · every 15 s ·
   updated 12 s ago"; "just now" under 5 s). While the result is not the answer to the current
   request (a query waits, was cancelled, stopped at 60 s or failed, or the range changed) the
   meta starts with "Showing the previous query" (or "time range"). The head and the query
@@ -2723,8 +2705,9 @@ Entered in `design/DECISIONS.md` as part of D80.
   time and lets up to three members be picked out in ink; "Colour the eight largest" is
   offered only when one of the eight largest is not coloured (D73). Direct labels in a gutter
   at the right, each joined to its own line, or none (and none below 640 px). The unit once
-  on the axis and once in the legend's head; ticks and figures bare, in one precision; bytes
-  in one binary unit with binary-round ticks. Gaps drawn as gaps. The readout is one line
+  on the axis and once in the legend's head; ticks and figures bare, figures with three
+  significant digits and their decimal points in line; the unit is the one the typical value
+  reads in (D118b). Gaps drawn as gaps. The readout is one line
   under the plot (time, the nearest series, the highest), by pointer, touch drag or arrow
   keys; a legend row is a toggle for every pointer, and the legend is one tab stop with arrow
   keys. Zoom in and Zoom out, a drag across the plot, plus and minus zoom **within the
@@ -3107,17 +3090,13 @@ on this tree:
 
 ## Needed changes in the design system
 
-`design-system/` was not edited. The app uses the closest existing thing in each case; every
-workaround is in `src/charts/Chart.tsx`, `src/charts/fixups.ts` or `src/app.css` and is
-listed here so that it can be deleted when the system covers it.
+The app uses the closest existing thing in each case; every workaround is listed here so that it can
+be deleted when the system covers it. The numbers are the ones other sections name; 1 to 5 and 14 are
+gone from the list, because the chart has a zone, words for its step and day, room for no unit, names
+for its rows, callbacks, an error's element and an end of its own (D118).
 
 | # | What an application needs | What the app does meanwhile |
 |---|---|---|
-| 1 | **A time zone for the reference chart.** `viz-chart.js` formats every time in UTC (`getUTCHours`): the axis, the readout, the legend's "At 13:02", the head's range, the text form. An application shows the reader's zone, or must say UTC everywhere | `spec.ts` adds the zone's offset at the window's end to every time it hands the chart, so the chart's UTC clock reads local time, and takes it off what it reads back. A window that spans a clock change is off by the change before it (twice a year, an hour) |
-| 2 | **The text form assumes steps of whole minutes and an aggregate**: "every 0.25 min, max". A range query's step is often 15 s, and it has no aggregate over the step | The app gives the chart a placeholder aggregate and rewrites that phrase of the first line to "one value every 15 s" (`fixText`) |
-| 3 | **A result with no unit**: the chart writes "Last, " (and "At 13:02, "), an accessible name "title, , range" and the same in the text form | The comma that introduces the missing unit is removed (`fixHead`, `fixName`, `fixText`) |
-| 4 | **A legend row's accessible name does not hold the words it shows** (it is the full label set, `route="/product", service="catalog"`, while the row shows "/product · catalog"): WCAG 2.5.3, and axe-core's `label-content-name-mismatch` (serious) on every chart with more than one distinguishing label. Other's row is two elements with no space between: its text reads "Other28 series" | The name is made "words shown: full label set" (`fixRowName`), Other's "Other 28 series, as one band", and a space is put between Other's two elements |
-| 5 | **No way to hear what the chart did or tell it what to do**: the range it shows after a zoom, its error's button, a new result's reservation | The app listens for `click`, `pointerup` and `keydown` on the chart after the chart's own handlers and reads `state.t0`/`t1`; it puts its own error message into the chart's `.vz-empty` (found by a MutationObserver, because the chart makes a new one on every draw) |
 | 6 | **No rule for more samples than pixel columns.** The chart draws every sample. The app's automatic step asks for at most one per column, but a typed step can ask for 11,000 a series | Nothing: they are drawn, slowly ("Speed", the typed step of 1 s: 10,801 samples a series). The app before reduced each column to its minimum and maximum, which the Chart rules do not describe |
 | 7 | **`.vz-panel-body:has(> .vz-chart) > .vz-progress`** starts the waiting line right of the axis only when the chart is the body's own child; a chart inside any wrapper loses it, and so does a body that holds a table while the chart is parked | One rule in `app.css` does the same by the form shown (`.vz-panel-body[data-view="chart"]`) |
 | 8 | **A parked chart**: an application that keeps the chart drawn while another form is shown (the text form is written by the chart; coming back is a style change) has no class for it; `hidden` stops the chart drawing | `.is-parked` in `app.css` (absolute, no height, not seen), with `inert` |
@@ -3126,7 +3105,6 @@ listed here so that it can be deleted when the system covers it.
 | 11 | **A shared link carrying the colour map** (Chart, "Series colour", 2) needs a way to read the map from the chart and give it one | Not done: the same link opened in a fresh tab colours by size afresh |
 | 12 | **Segmented: arrow keys within the group** (the first review's m7, its second half). The legend is one tab stop in v9; a segmented control is still one stop per segment | Nothing: each segment is a tab stop, as in the system's own pages |
 | 13 | **A sign-in pattern.** The system has Secret (a key shown once) and FirstRun, and no screen that asks for a credential | The form is composed from FirstRun (`vz-start`: what is missing, one sentence), Field, a `vz-check` and Notice |
-| 14 | **A chart cannot be removed**: `vzChart(root)` adds listeners to the root, a ResizeObserver and a `document.fonts` listener with no way to take them off | One chart per element for the element's life (`drawChart`); a new result is `setData` |
 | 15 | **The chart's cost on a result of Explore's size.** The fixture's charts have 61 samples a series; Explore's automatic step asks for one per pixel column (721 at 1440 px). After the last byte the chart's model (a copy of every series, its figures, the Other band over every folded series) and its SVG and legend are most of the script the app runs, and the browser then parses, styles, lays out and paints them: response to paint is slower than with the app's canvas chart was ("Speed") | The app prepares its table's rows in idle time after the result is painted, and passes over the values for the unit only for bytes per second. Nothing in the chart |
 
 ## Decisions
@@ -3323,8 +3301,7 @@ forms and any month. No other check reads today's date.
 Unit tests added: `src/lib/timeInput.test.ts` (times and durations as typed and read, in six
 zones, with two properties: what a field shows is read back as the same instant; a relative
 time is read back as itself), `src/charts/spec.test.ts` (a result as the chart takes it; the
-table's figures by the design system's own rules, loaded from the file the app bundles; the
-words the app rewrites), `src/shell/session.test.ts` (who gets in; what a typed key comes to;
+table's figures by the design system's own rules), `src/shell/session.test.ts` (who gets in; what a typed key comes to;
 `whoami` through the client against the mock), `src/shell/serve.test.ts` (the gateway's list
 against the router; the policy), `src/explore/ResultTable.test.ts` (the order the caption
 states). Removed with the code they tested: `assign.test.ts`, `digest.test.ts`,
@@ -3876,19 +3853,6 @@ The shell's script is 146.0 kB compressed (the limit is 200 kB): 10.6 kB less th
   table at 200 series (127 ms). Not measured: more than 200 series (F2), the dashboards view (F3). The
   figures in the next point are from before the change.
 - **Speed.** **A result's first paint is over the 100 ms limit with many series** (from the last byte: 119 ms at 36 series and 244 ms at 200 on the final build, desktop; 96 and 177 ms before), which is the cost of the design system's SVG chart on a result of this size (need 15). **The phone layout of the final build was not measured at all**, and there is no complete before-and-after run of the final build: the last two source changes (the scroll position kept, the table prepared in idle time) were measured only by the desktop tuning run at 36 and 200 series, on a busy machine. Thin margins were not taken again ("Speed").
-- **The chart is the design system's script, and the app depends on what it writes.** The
-  fix-ups in `src/charts/` find things by the chart's own class names and words (`thead
-  [data-col="last"] .vz-sort`, ", every … min, instant.", `.vz-empty`, `.vz-series-rest`). A
-  change to the chart's markup or wording can undo one silently; each has an end-to-end check
-  (no unit, the text form's step, the row names through axe, the error over the plot), and a
-  mutant that removes it. The chart cannot be removed from an element once made (need 14): each time Explore is left and
-  opened again in one tab, the chart that was left stays in memory with its last result (a
-  few megabytes for 200 series) until the tab is closed or reloaded.
-- **Time zone.** The chart's clock is moved by one offset per result (the zone's at the
-  window's end). A window that spans a clock change shows the times before the change an
-  hour off on the chart, its head and its text form; the time range fields, which do their
-  own arithmetic, stay right. Checked in one zone other than UTC (New York), not across a
-  clock change.
 - **The key.** `sessionStorage` can be read by any script on the origin; the policy allows
   scripts from the origin only and the build has no inline script, which is what stands
   between a key and an injected script. A tab that holds a key starts signed in: after a key
@@ -4552,7 +4516,7 @@ to four times quicker than round 3. Which measure decides is the re-reviewer's; 
 |---|---|---|---|
 | **D-B3** (blocker) a panel answered while off screen is an empty box when a jump brings it into view during the load | Profiled first (below). Three parts, nothing a person sees changes by any of them: (1) **a chart within ten screens of the window is drawn in the task its answer arrives** (where its panel is is read in that answer's render, not taken from an observer, which a jump in the same task has not reached); a chart further away waits in its reserved place and is drawn when it comes within ten screens (an IntersectionObserver with that margin, a task of its own, nearest first), when the page is idle, or in the frame that brings it into view (the page's scroll event, in that frame's rendering steps); (2) **a chart drawn more than a screen off screen is laid out in its answer's task** (`layOutNow`: reading the size of what is inside it makes the browser lay out the subtree it skips for `content-visibility: auto`, once; it stays skipped for restyles and paint), so the frame a jump causes has only to paint what it brings into view (that frame: 45 to 65 ms at 4x before, about 22 after, traced); (3) **an answer that arrives after a jump and before the jump's frame does not draw a chart that frame will not show** (`drawNow`: the page's scroll position differs from the one its last frame showed, and the chart is not in view at the new one): it is drawn in the task after that frame. A chart the frame will show is drawn into it as before | `src/dashboards/drawSoon.ts` (`NEAR`, `nearNow`, `drawNow`, `scrollOwed`, `layOutNow`, `drawSoon`), `src/dashboards/PanelView.tsx` (`DeferredChart`, `ChartBody`) | `dashboards.cjs` `[D-B3]` (a chart beyond ten screens, answered and waiting, is drawn in the frame a jump brings it into view) and both `[speed]` checks (beyond ten screens: not drawn in its answer's task, drawn later at its reserved height; within ten screens: drawn in its answer's task, every chart of "Services overview" at 1440 x 900); `drawSoon.test.ts` (4 tests: near is ten screens; `layOutNow` reads inside a chart more than a screen away and nothing of one near; `drawNow` while a scroll is owed) |
 | **M-B2** (blocker) the silence menu runs past the window | `SilenceMenu` measures itself before the frame that shows it and again when the window changes (a zoom): right edges aligned (`data-align="end"`) when there is no room to the right, above (`data-flip`) when there is no room below and there is above (Menu, "Where it opens"). The sheet (coarse pointer, under 640 px) is unchanged | `src/monitors/MonitorPage.tsx` (`SilenceMenu`) | `monitors.cjs` `[menu]` at 640, 1024 and 1500 px and 200% zoom (750 CSS px at scale 2): no sideways scroll with the menu open, its right edge inside the window |
-| **M-B1** (blocker) the chart's paint after its answer, desktop | Profiled first (below): the chart is the document's first, so the system's chart code runs cold in the task the answer arrives (45 to 56 ms of the 75 to 86 between the answer and the frame). (1) **Once the monitors list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task** (`charts/warm.ts`: `visibility: hidden`, fixed over the window, inert, `aria-hidden`; its colour map removed from the tab's storage; once per document), so the monitor's chart is the chart code's second run. (2) From the paused work, kept: react-query notifies at the end of the task that resolved the answer (`notifyManager.setScheduler(queueMicrotask)`), not in a `setTimeout` task after it, which could fall after a frame; one `Intl.NumberFormat` per locale and options for the document (`lib/numberFormats.ts`) | `src/charts/warm.ts` (new), `src/monitors/MonitorsListPage.tsx`, `src/main.tsx`, `src/lib/numberFormats.ts` (+ test), `src/lib/shareNumberFormats.ts` | `monitors.cjs` `[warm]` (nothing left behind: no chart, no stored colour map, no focus); `numberFormats.test.ts`; the speed rows (no check can hold a speed). Identity below |
+| **M-B1** (blocker) the chart's paint after its answer, desktop | Profiled first (below): the chart is the document's first, so the system's chart code runs cold in the task the answer arrives (45 to 56 ms of the 75 to 86 between the answer and the frame). (1) **Once the monitors list has drawn and the page is idle, one chart is drawn out of sight and removed in the same task** (`charts/warm.ts`: `visibility: hidden`, fixed over the window, inert, `aria-hidden`; its colour map removed from the tab's storage; once per document), so the monitor's chart is the chart code's second run. (2) From the paused work, kept: react-query notifies at the end of the task that resolved the answer (`notifyManager.setScheduler(queueMicrotask)`), not in a `setTimeout` task after it, which could fall after a frame | `src/charts/warm.ts` (new), `src/monitors/MonitorsListPage.tsx`, `src/main.tsx` | `monitors.cjs` `[warm]` (nothing left behind: no chart, no stored colour map, no focus); the speed rows (no check can hold a speed). Identity below |
 | **D-M3** (major) a panel's largest series can start in Other | The lead's rule (an amendment to D80, text below): **a panel's eight largest series, by the chart's own rank, are coloured; a series keeps its dashboard-wide colour when that colour is free in the panel, else the next free one; nothing larger than a coloured series is in Other.** So the chart's note "N in Other are now larger than a coloured series" no longer arises on a first load; its words are the chart's and are not changed | `src/dashboards/colours.ts` (`seed`) | `colours.test.ts` (against the chart's own `assignSeries`: 2 new tests, 1 rewritten); `dashboards.cjs` `[D-M3]` (no panel's note says a series in Other is larger, Memory by pod included) |
 
 Minors:
@@ -4828,7 +4792,7 @@ No source file changed between these runs (`src/` as at `f95d06e`); the changes 
   reading bodies off the main thread (`api/matrixWorker.ts` exists and nothing uses it). Not tried,
   as the lead asked: only if both sessions show it over and a reviewer says it counts.
 - **Left from this review:** n-d2 (units in the heatmap's bounds, "/s"), n-d4, n-o2, n-o3, n-o6
-  (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); C1, C7 (the chart); o8's
+  (the chart's); d2, d4, o4 (the system's Panel, `vz-details`, Notice); o8's
   second half (a mock that evaluates its rules). `design/DESIGN.md` and `design/DECISIONS.md` are
   not edited here (this task edits `app/` and the two review directories only): the D80 amendment
   is above, for the owner to enter.
@@ -4963,8 +4927,8 @@ module cache of its own per run.
 - **`jumpAnsweredAfterPress`** (no budget): the jumped-to chart's answer reaches the page 140 ms
   (desktop) and 32 ms (phone) later than the anchor's, paired, in T1, and 84 and 29 ms in T2 (round 4: +64 to +109): the
   main thread draws the charts answered before it. Reported.
-- Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half, C1,
-  C7; the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
+- Left from earlier rounds: n-d2 (half), n-d4, n-o2, n-o3, n-o6, d2, d4, o4, o8's second half;
+  the open owner decisions (a paint-time end point in `tools/speed.mjs`; whether "after it
   arrives" means the browser's `responseEnd`).
 
 ## Pull request #15 review: the message row (2026-12-05)

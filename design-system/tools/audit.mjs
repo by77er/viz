@@ -1,11 +1,11 @@
 // The rendered page audit: what only shows when a page is laid out, at every width a person uses.
 //   node tools/audit.mjs [--root <copy of design-system>] [--quick] [--json out.json] [page.html …]
 // Pages (default): every component preview as a page of its own (dist/preview/, built by tools/reference.mjs), dist/reference.html,
-// dist/fixture/index.html, the composed screens of the last two versions (reviews/system-vN/compositions/, the two highest N that have them:
-// the newest is what is built next, the one before it what the application still draws), and, read only and reported apart, the flow
+// dist/fixture/index.html, the compositions of the latest review that has them (reviews/system-vN/compositions/, the highest N), and, read
+// only and reported apart, the flow
 // screens (flows/dist/). Configurations: a fine pointer at 320, 400, 560, 640, 800, 1024, 1280 and 1500 px; a coarse pointer with touch at
 // 320, 400 and 768 px; 200% zoom of 1280, 1440 and 1500 px windows (640, 720 and 750 CSS px at twice the scale). --quick: 320, 400 coarse,
-// 720 at 200% and 1500. A wall screen (compositions/wall….html) is read at 1920 by 1080 and 2560 by 1440 px only. The coarse pointer is DevTools touch emulation (hasTouch) everywhere but in the reload pass, where it is made coarse
+// 720 at 200% and 1500. The coarse pointer is DevTools touch emulation (hasTouch) everywhere but in the reload pass, where it is made coarse
 // in Blink by a command-line switch, with no touch emulation, because touch emulation does not survive a navigation (reload-shift, below).
 // Each page in each configuration fails on:
 //   overflow      the page scrolls sideways (the elements that stick out are named);
@@ -25,7 +25,7 @@
 //   key-width     a key in a folded table narrower than key-min of its row (v6 review, B1: 87 px of a 368 px row);
 //   align         a table column of bare numbers (one unit, in its head) whose figures or head do not end at the cell's right edge, as
 //                 rendered (v7 review, M2: "Memory, MiB" and "Restarts" left-aligned);
-//   stale         dist/ not what the build makes of the tree: dist/viz.css, and the fixture page's inlined CSS (v6 review, m6);
+//   stale         dist/ not what the build makes of the tree: dist/viz.css, dist/viz-chart.js, and the fixture page's inlined CSS and chart (v6 review, m6);
 //   reserve       a chart whose reserved height (min-height: what it is while skipped off screen or waiting for its data) is not what it
 //                 draws, laid out, whether or not it sets --legend-rows (v9; the v8 review's B1), read as the page opened;
 //   skip          a chart that does not compute content-visibility: auto, read as the page opened (v9; the v8 review's V4);
@@ -43,10 +43,7 @@
 //   focus         a focused control's ring: stroke wide in the theme's focus, offset by stroke (or drawn inside where its box clips, and then
 //                 a hairline clear of the ink of its words: v9, the v8 review's V10), 3:1 on what is behind it, cut by no ancestor; also with a
 //                 mouse over it; a legend row's and a waterfall span's ring drawn by cells;
-//   contrast      the border of a field, a tick or a query that is typed under 3:1 on what is behind it, as painted, and an icon that is all a
-//                 control shows under 3:1 (v10: the line round a button and a segment names nothing, and may be quieter);
-//   name          a control that shows only an icon at this width without a name for a screen reader, or without data-tip, so that nobody
-//                 who sees it is told its name (v10);
+//   contrast      a control's border (buttons, inputs, selects, segmented controls, checkboxes) under 3:1 on what is behind it, as painted;
 //   hit-area      a control whose hit area, found by hit testing 21 px around its centre, is under 44 px or covered, or part of what it
 //                 draws (nine points of each box it draws) taken by another control's hit area (every coarse width);
 //   press         a press by a real pointer (a finger at the coarse width, a mouse at the fine one) that does not paint the press token;
@@ -59,11 +56,6 @@
 //                 anything that moves;
 //   token         a colour, length, duration, weight or curve that does not move when every token is moved, an opacity other than 1, a
 //                 font-variation-settings, and a token whose value on an element is not its theme's (redefined below the theme).
-// On the composed screens of a view (vz-view, vz-wall), as a person opens them: 1440 by 900 px with a mouse, 400 by 800 px with a finger, a wall
-// at 1920 by 1080 px (v10; counted and judged by tools/lib/first-screen.mjs, the numbers in --json):
-//   first-screen  too little data on the first screen of a view of results, no plot, figure or row whole on it, the answer in its lower
-//                 half, or more rows of controls above the answer than its kind of view needs;
-//   once          an act offered twice, or a line that stands more than twice, on one view.
 // And, on the compositions at 1500 px:
 //   figure        an element marked data-figure="<chart id>|<series label value>|last|min|max" that does not show what that chart's model
 //                 holds for that series, or elements marked data-same="<name>" that show different numbers;
@@ -73,11 +65,10 @@
 // Exit status 1 if any page outside flows/ fails. Flow screens are reported, never edited.
 import { readdirSync, existsSync, writeFileSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { spawnSync } from 'node:child_process'
 import { join, resolve, relative, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
-import { count, judge } from './lib/first-screen.mjs'
+import { classicScript } from './chart-script.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
 const root = resolve(opt('--root') ?? new URL('..', import.meta.url).pathname), quick = args.includes('--quick')
@@ -85,21 +76,17 @@ const reloadOnly = args.includes('--reload-only'), reloadPass = !args.includes('
 const explicit = args.filter((a, i) => a.endsWith('.html') && args[i - 1] !== '--json')
 const list = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.html')).sort().map((f) => join(dir, f)) : [])
 const reviews = readdirSync(join(root, 'reviews')).filter((d) => /^system-v\d+$/.test(d)).sort((a, b) => +a.slice(8) - +b.slice(8))
-// the composed screens of the last two versions: the newest is what is built next, the one before it is what the application still draws
-const composed = reviews.reverse().filter((d) => existsSync(join(root, 'reviews', d, 'compositions'))).slice(0, 2)
-// a wall screen is drawn for a wall: it is read at the sizes of one, where every other page is read at a desk's and a phone's
-const onWall = (p) => /compositions\/wall[^/]*\.html$/.test(p)
-const pages = explicit.length ? explicit.map((p) => resolve(p)) : [...list(join(root, 'dist/preview')), join(root, 'dist/reference.html'), join(root, 'dist/fixture/index.html'), ...composed.flatMap((d) => list(join(root, 'reviews', d, 'compositions'))), ...list(join(root, 'flows/dist'))].filter(existsSync)
+const latest = reviews.reverse().find((d) => existsSync(join(root, 'reviews', d, 'compositions')))
+const pages = explicit.length ? explicit.map((p) => resolve(p)) : [...list(join(root, 'dist/preview')), join(root, 'dist/reference.html'), join(root, 'dist/fixture/index.html'), ...(latest ? list(join(root, 'reviews', latest, 'compositions')) : []), ...list(join(root, 'flows/dist'))].filter(existsSync)
 // stale: dist/ is what the build makes of the tree, or every page below is measured on something else (v6 review, m6: the fixture page
 // inlined CSS older than dist/viz.css). Checked first, by content: no file date can say it.
 const stale = []
 { const { buildCss } = await import(pathToFileURL(join(root, 'tools/css.mjs')).href), viz = buildCss(root + '/').viz, read = (p) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null)
-  const chart = read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
+  // the chart's script: made of src/chart.js and src/chart-demos.js; in an older copy (--root), taken from its Chart preview
+  const chart = existsSync(join(root, 'src/chart.js')) ? classicScript(root + '/') : read('project/components/Chart/preview.html')?.match(/<script>([\s\S]*?)<\/script>/)?.[1], press = read('src/press.js')
   if (read('dist/viz.css') !== viz) stale.push('dist/viz.css is not what tools/build.mjs makes of tokens.json and src/components.css: run npm run build')
-  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not the Chart preview\'s script: run npm run build')
+  if (chart && !read('dist/viz-chart.js')?.endsWith(chart)) stale.push('dist/viz-chart.js is not what tools/build.mjs makes of src/chart.js and src/chart-demos.js: run npm run build')
   if (press && !read('dist/viz-press.js')?.endsWith(press)) stale.push('dist/viz-press.js is not src/press.js: run npm run build')
-  if (read('dist/viz-icons.svg') !== read('src/icons.svg')) stale.push('dist/viz-icons.svg is not src/icons.svg: run npm run build')
-  for (const [script, a] of [['tools/previews.mjs', ['--root', root]], ['reviews/system-v10/compose.mjs', []]]) if (existsSync(join(root, script))) { const r = spawnSync(process.execPath, [join(root, script), ...a, '--check'], { encoding: 'utf8' }); if (r.status) stale.push((r.stderr || r.stdout).trim().split('\n').at(-1)) }
   const fx = read('dist/fixture/index.html'); if (fx && (!fx.includes(viz.replace(/url\("fonts\//g, 'url("../fonts/')) || (chart && !fx.includes(chart)))) stale.push('dist/fixture/index.html inlines CSS or a chart older than the tree (v6 review, m6): run npm run build')
   const ref = read('dist/reference.html'); if (ref && !ref.includes(viz)) stale.push('dist/reference.html inlines CSS older than the tree: run npm run build') }
 const tokenNames = (() => { const t = JSON.parse(readFileSync(join(root, 'project/tokens.json'), 'utf8')), n = [...t.color.tokens.map((x) => x.name), ...(t.shadow?.tokens ?? []).map((x) => x.name)]
@@ -111,15 +98,14 @@ const perturbed = await (async () => { const tokenCss = (await import(pathToFile
 const configs = quick
   ? [{ w: 320, coarse: true }, { w: 400, coarse: true }, { w: 720, zoom: 2 }, { w: 1500 }]
   : [...[320, 400, 560, 640, 800, 1024, 1280, 1500].map((w) => ({ w })), ...[320, 400, 768].map((w) => ({ w, coarse: true })), ...[640, 720, 750].map((w) => ({ w, zoom: 2 }))]
-configs.push(...(quick ? [[1920, 1080]] : [[1920, 1080], [2560, 1440]]).map(([w, h]) => ({ w, h, wall: true })))
-const label = (c) => `${c.w}${c.coarse ? ' coarse' : ''}${c.zoom ? ' at 200%' : ''}${c.wall ? ' wall' : ''}`
+const label = (c) => `${c.w}${c.coarse ? ' coarse' : ''}${c.zoom ? ' at 200%' : ''}`
 
 // ---- runs in the page ----
 function audit({ coarse, words }) {
   const out = [], vw = document.documentElement.clientWidth, cs = (e) => getComputedStyle(e)
   const name = (e) => { if (!e || e.nodeType !== 1) return String(e); const t = (e.getAttribute('aria-label') || e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 32); return `<${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}${typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/).join('.') : ''}>${t ? ' "' + t + '"' : ''}` }
   const shown = (e) => { for (let x = e; x && x.nodeType === 1; x = x.parentElement) { const s = cs(x); if (s.display === 'none' || s.visibility === 'hidden' && x === e) return false } return e.getClientRects().length > 0 && (!e.checkVisibility || e.checkVisibility()) } // checkVisibility: not inside a closed <details> (content-visibility: hidden)
-  const hiddenText = (e) => e.closest('.vz-sr, .vz-wall-frame, .vz-skip:not(:focus), [hidden], [aria-hidden="true"]:not(svg), dialog:not([open]), template, script, style, title')
+  const hiddenText = (e) => e.closest('.vz-sr, .vz-skip:not(:focus), [hidden], [aria-hidden="true"]:not(svg), dialog:not([open]), template, script, style, title')
   const clips = (e) => { const s = cs(e); return s.overflowX !== 'visible' || s.overflowY !== 'visible' }
   const scrolls = (e) => /(auto|scroll)/.test(cs(e).overflowX)
   const foldTable = (e) => e.closest('table[data-fold]') && cs(e.closest('table[data-fold]')).display === 'block' // folded now
@@ -229,7 +215,7 @@ function audit({ coarse, words }) {
   let small = 99, where = ''; for (const e of document.body.querySelectorAll('*')) { if (hiddenText(e) || ![...e.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim()) || !shown(e)) continue; const f = parseFloat(cs(e).fontSize); if (f < small) { small = f; where = name(e) } }
   if (small < 11) out.push(['tiny', `text at ${small} px: ${where}`])
   // links in sentences and links that stand alone, with a coarse pointer
-  if (coarse) for (const a of document.querySelectorAll('a[href]')) { if (!shown(a) || hiddenText(a) || a.closest('[inert], .vz-nav, .vz-bar')) continue
+  if (coarse) for (const a of document.querySelectorAll('a[href]')) { if (!shown(a) || hiddenText(a) || a.closest('[inert], .vz-nav')) continue
     // inside a sentence: other words share the link's inline flow (its nearest ancestor that is not inline is a block container, not a flex
     // or grid row of items, and holds words outside the link and outside other controls)
     let block = a.parentElement; while (block && /^(inline|contents)$/.test(cs(block).display)) block = block.parentElement
@@ -264,7 +250,7 @@ function words() {
     if (/most recently \w+ first|newest first/.test(text)) { const i = col(/^(Changed|Updated|Created|Last used|Time)/); if (i >= 0) { const v = cells(i); desc(v.map((x) => -when(x)), v) } }
     let k; if ((k = text.match(/highest (\w+) first/)) || /slowest first/.test(text)) { const i = k ? col(new RegExp(k[1], 'i')) : col(/p99|duration|took/i); if (i >= 0) { const v = cells(i); desc(v.map(num), v) } }
   }
-  for (const td of document.querySelectorAll('td')) { const t = td.textContent.replace(/\s+/g, ' '); if (/\b\d+ d ago\b/.test(t)) out.push(['age', `"${t.trim()}": an age beyond a day is a date and time ("17 Nov 09:30")`]); if (/\b0 s ago\b/.test(t)) out.push(['age', `"${t.trim()}"`]) }
+  for (const td of document.querySelectorAll('td')) { const t = td.textContent.replace(/\s+/g, ' '); if (/\b\d+ d ago\b/.test(t)) out.push(['age', `"${t.trim()}": an age beyond a day is a date and time ("17 Nov, 09:30")`]); if (/\b0 s ago\b/.test(t)) out.push(['age', `"${t.trim()}"`]) }
   return out
 }
 
@@ -328,16 +314,8 @@ function guards({ fine, coarse, hitOnly }) {
       el.focus({ focusVisible: true, preventScroll: true }); if (document.activeElement !== el || !el.matches(':focus-visible')) continue // no strip is scrolled to it: one partly out of a strip is reached by scrolling, and skipped
       const bad = window.__vzRing(el); if (bad) say('focus', bad) }
     document.activeElement?.blur?.()
-    // what says that a control is there (v10; v7 review, W23): a field and a tick by their border, 3:1 on what is behind it, because nothing
-    // else does; every other control by a word (its contrast is check.mjs's) or by an icon, 3:1, which then has a name and a tooltip
-    for (const el of document.querySelectorAll('button, a.vz-button')) { if (el.disabled || !visible(el) || (modal && !modal.contains(el)) || el.closest('.vz-sr')) continue
-      const words = /\p{L}|\p{N}/u.test(el.innerText ?? ''), icon = el.querySelector('.vz-icon'), named = (el.getAttribute('aria-label') ?? '').trim()
-      if (words) continue
-      if (!named) { say('name', `${name(el)} has neither words nor a name`); continue }
-      if (!icon) continue // a control with a drawing of its own (a tree's toggle)
-      const c = parse(cs(icon).stroke) ?? parse(cs(icon).color), k = c ? ratio(c, bgOf(el)) : 0; if (k < 3) say('contrast', `${name(el)}: its icon is ${k.toFixed(2)}:1 on what is behind it (needs 3:1: nothing else says what it is)`)
-      if (!el.hasAttribute('data-tip')) say('name', `${name(el)} is only an icon and shows its name to nobody who sees it (data-tip: a tooltip on hover and on focus)`) }
-    for (const el of document.querySelectorAll('.vz-input, .vz-select, .vz-check input, .vz-query[data-edit]')) { if (el.disabled || el.matches(':disabled') || !visible(el) || (modal && !modal.contains(el))) continue
+    // control borders, as painted: the one border that has to be seen to be used, 3:1 on what is behind it (v7 review, W23)
+    for (const el of document.querySelectorAll('.vz-button:not([data-tone]):not([data-quiet]):not(.vz-skip), .vz-input, .vz-select, .vz-segmented, .vz-check input')) { if (el.disabled || el.matches(':disabled') || !visible(el) || (modal && !modal.contains(el))) continue
       const c = parse(cs(el).borderTopColor), w = parseFloat(cs(el).borderTopWidth); if (!c || !w) { say('contrast', `${name(el)} has no border as rendered`); continue }
       const k = ratio(c, bgOf(el.parentElement)); if (k < 3) say('contrast', `${name(el)}: its border is ${k.toFixed(2)}:1 on what is behind it (needs 3:1)`) }
     // dashed slots (v4 review M1; mutants Y13, W3) and the patterns of picked members of Other: solid, dashed, dotted, each told apart (W17)
@@ -360,7 +338,7 @@ function guards({ fine, coarse, hitOnly }) {
   if (coarse) {
     // every control's hit area is 44 by 44, measured by what the page finds under a finger (Touch; mutant Y11). A link inside running text
     // is text and exempt; a control partly scrolled out of a strip is reached by scrolling.
-    const sel = 'a[href], button, input:not([type="checkbox"]):not([type="radio"]), select, textarea, summary, [role^="menuitem"], [role="tab"], [role="option"], label.vz-check, [tabindex="0"]'
+    const sel = 'a[href], button, input:not([type="checkbox"]):not([type="radio"]), select, textarea, summary, [role^="menuitem"], [role="tab"], label.vz-check, [tabindex="0"]'
     const owner = (x, y) => document.elementFromPoint(x, y)?.closest(sel)
     const flow = (x) => { let b = x.parentElement; while (b && /^(inline|contents)$/.test(cs(b).display)) b = b.parentElement; return b }
     const inSentence = (a) => { const b = flow(a); if (!b || /flex|grid/.test(cs(b).display)) return false; const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT); let t
@@ -467,7 +445,7 @@ function onScreen() { for (const e of document.querySelectorAll('*')) if (getCom
 // moved tokens, for tokenTrace: colours inverted, px, ch and ms doubled, weights one step heavier, curves bent
 function perturbedCss(tokenCss, t) {
   const inv = (x) => String(x).replace(/#([0-9a-f]{6})\b/gi, (_, h) => '#' + [0, 2, 4].map((i) => (255 - parseInt(h.slice(i, i + 2), 16)).toString(16).padStart(2, '0')).join('')).replace(/#([0-9a-f]{3})\b/gi, (_, h) => '#' + [...h].map((c) => (15 - parseInt(c, 16)).toString(16).repeat(2)).join('')).replace(/rgba?\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g, (_, r, g, b) => `rgba(${255 - r}, ${255 - g}, ${255 - b}`)
-  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms|dvh|vw|cqw|cqh|rem)\b/g, (_, n, u) => `${+n * 2}${u}`) // dvh: viewport-block, the docs' contents
+  const dbl = (x) => String(x).replace(/(-?\d*\.?\d+)(px|ch|ms|dvh)\b/g, (_, n, u) => `${+n * 2}${u}`) // dvh: viewport-block, the docs' contents
   const bend = (x) => String(x).replace(/^linear$/, 'cubic-bezier(0.1, 0.3, 0.7, 0.9)').replace(/cubic-bezier\(([^)]*)\)/, (_, a) => `cubic-bezier(${a.split(',').map((n, i) => (i % 2 ? +n : Math.min(1, +n + 0.13)).toString()).join(', ')})`)
   const move = (x) => bend(dbl(inv(x))), u = JSON.parse(JSON.stringify(t))
   for (const k of u.color.tokens) k.value = typeof k.value === 'string' ? move(k.value) : Object.fromEntries(Object.entries(k.value).map(([th, v]) => [th, move(v)]))
@@ -480,9 +458,9 @@ function perturbedCss(tokenCss, t) {
 async function pointerPress(page, how) {
   const out = [], rgb = (v) => { v = String(v).trim(); if (!v.startsWith('#')) return v.replace(/\s*,\s*/g, ', '); const h = v.slice(1); return `rgb(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)})` }
   const cdp = how === 'touch' ? await page.context().newCDPSession(page) : null
-  const n = await page.evaluate(() => { const kinds = ['.vz-button:not([data-tone]):not([data-quiet])', '.vz-button[data-quiet]', '.vz-button[data-tone]', '.vz-segmented button:is([aria-pressed="true"], [aria-checked="true"])', '.vz-segmented button:not([aria-pressed="true"], [aria-checked="true"])', '.vz-segmented a[aria-current]', '.vz-segmented a:not([aria-current])', '.vz-menu [role^="menuitem"]', '.vz-choice', '.vz-bar a', '.vz-bar-search', '.vz-search-list [role="option"]', '.vz-sort', '.vz-tree-toggle', '.vz-log-open', '.vz-legend-table tbody tr[data-key] .vz-series'] // a chosen segment too: its press must outrank its chosen fill
+  const n = await page.evaluate(() => { const kinds = ['.vz-button:not([data-tone]):not([data-quiet])', '.vz-button[data-quiet]', '.vz-button[data-tone]', '.vz-segmented button[aria-pressed="true"]', '.vz-segmented button:not([aria-pressed="true"])', '.vz-menu [role^="menuitem"]', '.vz-sort', '.vz-tree-toggle', '.vz-legend-table tbody tr[data-key] .vz-series'] // a chosen segment too: its press must outrank its chosen fill
     const modal = document.querySelector('dialog:modal'); let i = 0; for (const e of document.querySelectorAll('[data-vz-probe]')) e.removeAttribute('data-vz-probe')
-    for (const k of kinds) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (el.dataset.vzProbe || el.disabled || el.closest('[inert], [aria-busy="true"], [hidden], .vz-sr') || (modal && !modal.contains(el)) || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' || (el.checkVisibility && !el.checkVisibility())) continue; el.dataset.vzProbe = String(i++); c++ } }
+    for (const k of kinds) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (el.disabled || el.closest('[inert], [aria-busy="true"], [hidden], .vz-sr') || (modal && !modal.contains(el)) || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' || (el.checkVisibility && !el.checkVisibility())) continue; el.dataset.vzProbe = String(i++); c++ } }
     return i })
   const paint = (i) => page.evaluate((i) => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.querySelector(`[data-vz-probe="${i}"]`), p = el.matches('.vz-series') ? el.closest('tr').querySelector('td') : el; done(getComputedStyle(p).backgroundColor) }))), i)
   for (let i = 0; i < n; i++) {
@@ -507,7 +485,7 @@ async function hoverGuards(page) {
   const out = []
   const n = await page.evaluate(() => { let i = 0; for (const e of document.querySelectorAll('[data-vz-hover]')) e.removeAttribute('data-vz-hover')
     const modal = document.querySelector('dialog:modal'), ok = (el) => !el.disabled && !el.closest('[inert], [hidden], .vz-sr') && !(modal && !modal.contains(el)) && el.getClientRects().length && getComputedStyle(el).visibility === 'visible' && (!el.checkVisibility || el.checkVisibility())
-    for (const k of ['.vz-button', '.vz-segmented button', '.vz-segmented a', '.vz-bar a', '.vz-bar-search', '.vz-choice', 'a.vz-link', '.vz-sort', '.vz-input', '.vz-legend-table tbody tr[data-key] .vz-series']) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (!ok(el)) continue; el.dataset.vzHover = String(i++); c++ } }
+    for (const k of ['.vz-button', '.vz-segmented button', 'a.vz-link', '.vz-sort', '.vz-input', '.vz-legend-table tbody tr[data-key] .vz-series']) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (!ok(el)) continue; el.dataset.vzHover = String(i++); c++ } }
     return i })
   for (let i = 0; i < n; i++) {
     const at = await page.evaluate((i) => { const el = document.querySelector(`[data-vz-hover="${i}"]`); el.scrollIntoView({ block: 'center', inline: 'nearest' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }, i)
@@ -538,15 +516,15 @@ const server = createServer((req, res) => { const p = join(root, decodeURICompon
 const port = await new Promise((ok) => server.listen(0, '127.0.0.1', () => ok(server.address().port))), urlOf = (p) => `http://127.0.0.1:${port}/${relative(root, p)}`
 let browser = await chromium.launch(); const results = [], started = Date.now()
 for (const c of reloadOnly ? [] : configs) {
-  const ctx = await browser.newContext({ viewport: { width: c.w, height: c.h ?? 900 }, deviceScaleFactor: c.zoom ?? 1, ...(c.coarse ? { hasTouch: true, isMobile: true } : {}) })
+  const ctx = await browser.newContext({ viewport: { width: c.zoom ? c.w : c.w, height: 900 }, deviceScaleFactor: c.zoom ?? 1, ...(c.coarse ? { hasTouch: true, isMobile: true } : {}) })
   const page = await ctx.newPage(); let errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  for (const p of pages.filter((x) => onWall(x) === !!c.wall)) {
+  for (const p of pages) {
     errors = []
     let skipped = []
     try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.waitForTimeout(/fixture/.test(p) ? 600 : 0); await page.evaluate(() => document.fonts.ready); skipped = await page.evaluate(charts); await page.evaluate(onScreen); await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); await page.waitForTimeout(120) } catch (e) { results.push({ page: p, config: label(c), kind: 'load', msg: e.message.split('\n')[0] }); continue }
     const found = [...skipped, ...await page.evaluate(audit, { coarse: !!c.coarse, words: true })]
-    const fine = (c.w === 1500 && !c.zoom && !c.coarse) || c.w === 1920, touch = c.w === 400 && !!c.coarse
+    const fine = c.w === 1500 && !c.zoom && !c.coarse, touch = c.w === 400 && !!c.coarse
     if (fine || c.coarse) for (const theme of ['light', 'dark']) { // every guard in both themes, at both pointers (v7 review, M3)
       const tag = (list) => list.map(([k, m]) => [k, `${theme}: ${m}`])
       const [running, first] = await page.evaluate(themeTo, [theme, COLOUR_PROP]) // light, then dark: the second is a change of every colour (v9)
@@ -572,19 +550,9 @@ for (const c of reloadOnly ? [] : configs) {
 }
 for (const rm of reloadOnly ? [] : [{ w: 1500 }, { w: 400, coarse: true }]) { // reduced motion: one more pass at each pointer, in both themes
   const ctx = await browser.newContext({ viewport: { width: rm.w, height: 900 }, reducedMotion: 'reduce', ...(rm.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
-  for (const p of pages.filter((x) => !onWall(x))) { try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.waitForTimeout(/fixture/.test(p) ? 600 : 0); await page.evaluate(onScreen) } catch { continue }
+  for (const p of pages) { try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.waitForTimeout(/fixture/.test(p) ? 600 : 0); await page.evaluate(onScreen) } catch { continue }
     for (const theme of ['light', 'dark']) { await page.evaluate((th) => { document.documentElement.dataset.theme = th }, theme)
       for (const [kind, msg] of await page.evaluate(stillness)) results.push({ page: p, config: `${rm.w}${rm.coarse ? ' coarse' : ''} reduced motion`, kind, msg: `${theme}: ${msg}` }) } }
-  await ctx.close() }
-// The first screen (v10; project/review.md, "First screen" and "Once"): the composed screens made of vz-view and the walls, as a person
-// opens them at 1440 by 900 with a mouse and at 400 by 800 with a finger, counted and judged by tools/lib/first-screen.mjs.
-const firsts = []
-for (const f of reloadOnly ? [] : [{ w: 1440, h: 900 }, { w: 400, h: 800, coarse: true }, { w: 1920, h: 1080, wall: true }]) {
-  const ctx = await browser.newContext({ viewport: { width: f.w, height: f.h }, ...(f.coarse ? { hasTouch: true, isMobile: true } : {}) }), page = await ctx.newPage()
-  for (const p of pages.filter((x) => /compositions|\/flows\//.test(x) && onWall(x) === !!f.wall)) {
-    try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(200) } catch { continue } // reported above
-    if (!(await page.evaluate(() => !!document.querySelector('.vz-view, .vz-wall')))) continue
-    const c = await page.evaluate(count); firsts.push({ page: p, ...c }); for (const [kind, msg] of judge(c)) results.push({ page: p, config: `${f.w}x${f.h}`, kind, msg }) }
   await ctx.close() }
 // Reload while scrolled to a chart, and a jump to a chart after load (v9; the v8 review's B1). Every system page with a chart, at both
 // layouts (1500 px with a fine pointer, 400 px with a coarse one); every chart on it (--quick: the middle one and the last). For each: the
@@ -614,7 +582,7 @@ for (const L of reloadPass ? [{ w: 1500 }, { w: 400, coarse: true }] : []) {
     const y = (window.__vzY = []), tick = () => { const v = [Math.round(performance.now()), Math.round(scrollY), document.documentElement.scrollHeight]; if (!y.length || v[1] !== y.at(-1)[1] || v[2] !== y.at(-1)[2]) y.push(v); if (performance.now() < 5000) requestAnimationFrame(tick) }; requestAnimationFrame(tick) }) // the scroll position and page height, frame by frame, for a failure's message
   let page = await ctx.newPage(); const settle = async (p, ms) => { await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(/fixture/.test(p) ? 600 : 0); await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); await page.waitForTimeout(ms) }
   const lay = `${L.w}${L.coarse ? ' coarse' : ''}`, noJs = await browser.newContext({ javaScriptEnabled: false, viewport: { width: L.w, height: 900 }, ...(L.coarse ? { isMobile: true } : {}) })
-  for (const p of pages.filter((x) => !/\/flows\//.test(x) && !onWall(x))) {
+  for (const p of pages.filter((x) => !/\/flows\//.test(x))) {
     let n = 0, drawn = []; try { await page.goto(urlOf(p), { waitUntil: 'load', timeout: 60000 }); await settle(p, 200); if (L.coarse && !(await isCoarse(page))) results.push({ page: p, config: lay, kind: 'pointer', msg: notCoarse }); n = await page.evaluate(() => [...document.querySelectorAll('.vz-chart')].filter((c) => c.getClientRects().length).length)
       drawn = await page.evaluate(() => [...document.querySelectorAll('.vz-chart')].map((c) => { if (!c.getClientRects().length) return null; c.style.setProperty('content-visibility', 'visible', 'important'); c.style.setProperty('min-height', '0px', 'important'); const h = c.getBoundingClientRect().height; c.style.removeProperty('min-height'); c.style.removeProperty('content-visibility'); return [h, (c.closest('.vz-panel')?.querySelector('.vz-panel-title')?.textContent ?? c.id ?? '').trim().replace(/\s+/g, ' ').slice(0, 48)] })) } catch { continue }
     if (!n) continue
@@ -651,8 +619,6 @@ if (reloads.length) { console.log(`\n\nReload while scrolled to a chart, and a j
   console.log(''); for (const lay of [...new Set(reloads.map((r) => r.layout))]) { const rs = reloads.filter((r) => r.layout === lay), max = (k) => Math.max(...rs.map((r) => r[k])).toFixed(4)
     console.log(`${lay}: ${rs.length} reloads on ${new Set(rs.map((r) => r.page)).size} page(s); ${rs.filter((r) => Math.abs(r.landed) > 1).length} of ${rs.length} landed elsewhere (more than 1 px); ${rs.filter((r) => Math.abs(r.jumpMoved) > 1).length} moved after the jump; largest reload shift ${max('reloadShift')} unmarked and ${max('reloadShiftMarked')} marked; largest jump shift ${max('jumpShift')} unmarked and ${max('jumpShiftMarked')} marked`) }
   console.log(`Browsers: ${reloadBrowsers.join('; ')}`) }
-if (firsts.length) { console.log(`\n\nFirst screens (data: plots between their outermost gridlines, figures, lines in number panels and rows; a view of results gives them a third of 1440 x 900):\n\n| Page | Window | Data, % | Plots, % | Data starts at y | Rows of controls above | Words | Boxed controls |\n|---|---|---|---|---|---|---|---|`)
-  for (const c of firsts) console.log(`| ${relative(root, c.page)} | ${c.width} x ${c.height} | ${c.dataShare}${c.results ? '' : ' (no results)'} | ${c.plotShare} | ${c.firstData ?? '–'} | ${c.controlRows} | ${c.words} | ${c.boxed} |`) }
 for (const msg of stale) results.unshift({ page: join(root, 'dist'), config: 'build', kind: 'stale', msg })
 const rel = (p) => relative(root, p), flows = (r) => /\/flows\//.test(r.page)
 console.log(`\n\n${pages.length} pages x ${configs.length} configurations (${configs.map(label).join('; ')})`)

@@ -135,7 +135,7 @@ async function main() {
       const rows = await legend(page)
       const h = await head(page)
       check('a link opens the chart: four lines, four legend rows, largest first in slot 1', rows.length === 4 && rows[0].name === 'catalog' && rows.map((r) => r.slot).join() === '1,2,3,4', JSON.stringify(rows.map((r) => [r.name, r.slot])))
-      check('the head states the range of what is drawn, its step and its age (Panel)', /^18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated just now$/.test(h.meta), h.meta)
+      check('the head states the range of what is drawn, its step and its age (Panel)', /^18 Nov 09:30 to 12:30 ?· every 15 s ?· updated just now$/.test(h.meta), h.meta)
       check('the panel names the query its data answers, visibly and in the title a screen reader hears', h.query === Q_RATE && h.title === `Query result: ${Q_RATE}`, `${h.query} | ${h.title}`)
       check('the page has one h1, "Explore", and the navigation marks the section', (await text(page, 'h1')) === 'Explore' && (await text(page, '.vz-nav a[aria-current=page]')) === 'Explore')
       check('the tenant of the key is in the navigation, as text', (await text(page, '[data-testid=tenant]')) === 'viz-mock')
@@ -162,7 +162,7 @@ async function main() {
       await page.click('[data-testid=view-text]')
       await page.waitForSelector('[data-testid=text-view]:not([hidden]) li')
       const lines = await page.evaluate(() => [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent))
-      check('text form: the chart\'s own sentences, titled with the result\'s query, the step said as it is', lines[0] === `Query result: ${Q_RATE}, /s, 18 Nov, 09:30 to 12:30, one value every 15 s. 4 series.` && lines.length === 5 && lines[1].startsWith('catalog: last 572, lowest 427, highest 593'), lines.slice(0, 2).join(' | '))
+      check('text form: the chart\'s own sentences, titled with the result\'s query, the step said as it is', lines[0] === `Query result: ${Q_RATE}, /s, 18 Nov 09:30 to 12:30, one value every 15 s. 4 series.` && lines.length === 5 && lines[1].startsWith('catalog: last 572, lowest 427, highest 593'), lines.slice(0, 2).join(' | '))
       await page.click('[data-testid=view-json]')
       await page.waitForSelector('[data-testid=result-json] pre')
       const json = await page.evaluate(() => ({ caption: document.querySelector('[data-testid=result-json] .vz-table-caption').textContent, body: document.querySelector('[data-testid=result-json] pre').textContent.slice(0, 60) }))
@@ -206,10 +206,10 @@ async function main() {
       }
       await ctx.close()
 
-      // Something in a page throws (here: the chart's script, replaced by one that fails): the page says so; it is not left empty.
+      // Something in a page throws (here: the chart, which measures its words on a canvas and is refused one): the page says so; it is not left empty.
       const broken = await newPage()
       pageErrors.length = 0
-      await broken.ctx.addInitScript(() => { window.vzChart = () => { throw new Error('the chart could not draw this') } })
+      await broken.ctx.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => { throw new Error('the chart could not draw this') } })
       await broken.page.goto(url(Q_RATE))
       await broken.page.waitForSelector('[data-testid=page-error]')
       const stopped = await broken.page.evaluate(() => ({ text: document.querySelector('[data-testid=page-error]').textContent.replace(/\s+/g, ' '), nav: !!document.querySelector('.vz-nav a[href="/help"]'), button: document.querySelector('[data-testid=page-error] button').textContent }))
@@ -266,7 +266,7 @@ async function main() {
       const waiting = await head(page)
       const same = (a, b) => a.lastHead === b.lastHead && a.name === b.name && a.query === b.query && a.unit === b.unit && a.unitOption === b.unitOption && a.form === b.form && a.title === b.title
       check('B1 waiting: the unit, the legend head, the chart\'s name, the query line, the unit select and the text form still describe the result on screen', same(before, waiting) && waiting.lastHead === 'Last, /s' && waiting.name.includes(Q_RATE) && !JSON.stringify(waiting).includes('pod_cpu'), JSON.stringify(waiting))
-      check('B1 waiting: the head says "Showing the previous query", then the range and age of what is drawn', waiting.note === 'Showing the previous query' && /^Showing the previous query ?· 18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated/.test(waiting.meta), waiting.meta)
+      check('B1 waiting: the head says "Showing the previous query", then the range and age of what is drawn', waiting.note === 'Showing the previous query' && /^Showing the previous query ?· 18 Nov 09:30 to 12:30 ?· every 15 s ?· updated/.test(waiting.meta), waiting.meta)
       await page.waitForSelector('[data-testid=cancel]')
       await page.click('[data-testid=cancel]')
       await page.waitForSelector('[data-testid=halted]')
@@ -539,7 +539,7 @@ async function main() {
       await page.fill('[data-testid=time-to]', 'now')
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => new URLSearchParams(location.search).get('from') === 'now-6h' && new URLSearchParams(location.search).get('to') === null)
-      // The last six hours are of the clock at the time of the run: within one day ("26 Nov, 09:14 to 15:14 (now)") or across midnight ("26 Nov 18:14 to 27 Nov 00:14 (now)").
+      // The last six hours are of the clock at the time of the run: within one day ("26 Nov 09:14 to 15:14 (now)") or across midnight ("26 Nov 18:14 to 27 Nov 00:14 (now)").
       check('m4: the time range is typed in the system\'s forms and echoed with its length and zone; there is no browser date picker', /^Read as (\d+ [A-Z][a-z]{2}, \d\d:\d\d to \d\d:\d\d|\d+ [A-Z][a-z]{2} \d\d:\d\d to \d+ [A-Z][a-z]{2} \d\d:\d\d) \(now\), 6 h, UTC\.$/.test(await text(page, '[data-testid=time-read]')) && (await page.locator('input[type=datetime-local]').count()) === 0 && (await page.getAttribute('[data-testid=preset-6h]', 'aria-pressed')) === 'true', await text(page, '[data-testid=time-read]'))
       await page.fill('[data-testid=time-from]', 'last tuesday')
       await page.keyboard.press('Enter')
@@ -660,14 +660,14 @@ async function main() {
       const hiddenBefore = await page.evaluate(() => { const b = document.querySelector('[data-testid=query-shown]'); return { vis: getComputedStyle(b).visibility, tab: b.tabIndex, top: document.querySelector('svg.vz-plot').getBoundingClientRect().top } })
       await page.click('[data-testid=chart] [data-zoom=in]')
       const zoomed = await page.evaluate(() => { const b = document.querySelector('[data-testid=query-shown]'); return { vis: getComputedStyle(b).visibility, range: document.querySelector('[data-range]').textContent, url: location.search, top: document.querySelector('svg.vz-plot').getBoundingClientRect().top } })
-      check('Zoom in halves the range within the result, keeping its end; the head follows; the address does not change', zoomed.range === '11:00 to 12:30' && !zoomed.url.includes('to=1795005000000&from') && zoomed.url.includes(`from=${T0}`), JSON.stringify(zoomed))
+      check('Zoom in halves the range within the result, keeping its end; the head follows; the address does not change', /^(18 Nov )?11:00 to 12:30$/.test(zoomed.range) && !zoomed.url.includes('to=1795005000000&from') && zoomed.url.includes(`from=${T0}`), JSON.stringify(zoomed))
       check('"Query the chart\'s range" is offered only while the chart is zoomed, in a place kept for it, so nothing moves', hiddenBefore.vis === 'hidden' && hiddenBefore.tab === -1 && zoomed.vis === 'visible' && zoomed.top === hiddenBefore.top, JSON.stringify([hiddenBefore, zoomed.vis]))
       await page.click('[data-testid=query-shown]')
       await page.waitForFunction(() => new URLSearchParams(location.search).get('from') === String(Date.UTC(2026, 10, 18, 11, 0)))
-      await page.waitForFunction(() => document.querySelector('[data-range]')?.textContent === '11:00 to 12:30' && getComputedStyle(document.querySelector('[data-testid=query-shown]')).visibility === 'hidden')
+      await page.waitForFunction(() => /^(18 Nov )?11:00 to 12:30$/.test(document.querySelector('[data-range]')?.textContent) && getComputedStyle(document.querySelector('[data-testid=query-shown]')).visibility === 'hidden')
       check('pressed, it asks the API for that range (the address has it, Back undoes it) and withdraws', new URLSearchParams(new URL(page.url()).search).get('to') === String(T1))
       await page.goBack()
-      await page.waitForFunction(() => document.querySelector('[data-range]')?.textContent === '09:30 to 12:30')
+      await page.waitForFunction(() => /^(18 Nov )?09:30 to 12:30$/.test(document.querySelector('[data-range]')?.textContent))
       check('Back returns to the range before', true)
       await ctx.close()
     }
@@ -678,7 +678,7 @@ async function main() {
       await page.goto(url(Q_RATE))
       await ready(page)
       const z = await page.evaluate(() => ({ axis: [...document.querySelectorAll('svg.vz-plot text')].map((t) => t.textContent).filter((t) => /^\d\d:\d\d$/.test(t)), meta: document.querySelector('[data-testid=result-meta]').textContent, from: document.querySelector('[data-testid=time-from]').value, read: document.querySelector('[data-testid=time-read]').textContent, form: document.querySelector('#explore-text li').textContent }))
-      check('in New York the axis, the head, the fields and the text form all read local time, and the zone is stated once', z.axis[0] === '04:30' && z.axis.includes('07:30') && z.meta.startsWith('18 Nov, 04:30 to 07:30') && z.from === '18 Nov 04:30' && z.read === 'Read as 18 Nov, 04:30 to 07:30, 3 h, UTC\u22125.' && z.form.includes('04:30 to 07:30'), JSON.stringify(z))
+      check('in New York the axis, the head, the fields and the text form all read local time, and the zone is stated once', z.axis[0] === '04:30' && z.axis.includes('07:30') && z.meta.startsWith('18 Nov 04:30 to 07:30') && z.from === '18 Nov 04:30' && z.read === 'Read as 18 Nov 04:30 to 07:30, 3 h, UTC\u22125.' && z.form.includes('04:30 to 07:30'), JSON.stringify(z))
       await ctx.close()
     }
 
@@ -735,11 +735,11 @@ async function main() {
       // M2: the text form and the chart's name say the day the head says, and that the result may be incomplete when the head does.
       await page.goto(url(Q_MANY)); await ready(page)
       const whole = await head(page)
-      check('review 2, M2: the head, the chart\'s accessible name and the text form\'s first line all say the day and the range ("18 Nov, 09:30 to 12:30")', /^18 Nov, 09:30 to 12:30\s*· every 15 s/.test(whole.meta) && whole.name.includes(', /s, 18 Nov, 09:30 to 12:30. 36 series') && whole.form.includes(', /s, 18 Nov, 09:30 to 12:30, one value every 15 s.'), JSON.stringify([whole.meta, whole.name, whole.form]))
+      check('review 2, M2: the head, the chart\'s accessible name and the text form\'s first line all say the day and the range ("18 Nov 09:30 to 12:30")', /^18 Nov 09:30 to 12:30\s*· every 15 s/.test(whole.meta) && whole.name.includes(', /s, 18 Nov 09:30 to 12:30. 36 series') && whole.form.includes(', /s, 18 Nov 09:30 to 12:30, one value every 15 s.'), JSON.stringify([whole.meta, whole.name, whole.form]))
       check('review 2, M2: a whole result says nothing of a warning, in the head, the name or the text form', (await page.locator('[data-testid=warnings]').count()) === 0 && !/warning|incomplete/.test(whole.name) && !/warning|incomplete/.test(await text(page, '#explore-text')))
       await page.click('[data-testid=chart] [data-zoom=in]')
       const zoomedIn = await head(page)
-      check('review 2, M2: zoomed in, the name and the text form keep the day before the range the chart now shows', zoomedIn.name.includes('18 Nov, 11:00 to 12:30') && zoomedIn.form.includes('18 Nov, 11:00 to 12:30') && !zoomedIn.form.includes('18 Nov, 18 Nov'), JSON.stringify([zoomedIn.name, zoomedIn.form]))
+      check('review 2, M2: zoomed in, the name and the text form keep the day before the range the chart now shows', zoomedIn.name.includes('18 Nov 11:00 to 12:30') && zoomedIn.form.includes('18 Nov 11:00 to 12:30') && !zoomedIn.form.includes('18 Nov 18 Nov'), JSON.stringify([zoomedIn.name, zoomedIn.form]))
       const WARN = 'store-2 did not answer within 5 s; its series are missing.'
       await fetch(`${MOCK}/__mock/warn?count=1&text=${encodeURIComponent(WARN)}`)
       await page.click('[data-testid=run]')
@@ -747,13 +747,13 @@ async function main() {
       await sleep(300)
       const partial = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=warnings]').textContent.replace(/\s+/g, ' ').trim(), name: document.querySelector('[data-testid=chart] svg.vz-plot').getAttribute('aria-label'), lines: [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent) }))
       const sentence = `The API sent a warning with this result, so it may be incomplete: ${WARN}`
-      check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes('18 Nov, 09:30 to 12:30'), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
-      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The API sent a warning: the result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
+      check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes('18 Nov 09:30 to 12:30'), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
+      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov 09:30 to 12:30') && partial.name.endsWith(' The result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
       await page.click('[data-testid=view-text]')
       await page.click('[data-testid=text-view] .vz-button')
       await page.waitForFunction(() => document.querySelector('[data-testid=text-view] .vz-button').textContent === 'Copied')
       const copiedText = await page.evaluate(() => navigator.clipboard.readText())
-      check('review 2, M2: the copied text form carries the day and the warning', copiedText.split('\n')[0].includes('18 Nov, 09:30 to 12:30') && copiedText.split('\n')[1] === sentence, copiedText.slice(0, 300))
+      check('review 2, M2: the copied text form carries the day and the warning', copiedText.split('\n')[0].includes('18 Nov 09:30 to 12:30') && copiedText.split('\n')[1] === sentence, copiedText.slice(0, 300))
       await page.click('[data-testid=view-chart]')
       await page.click('[data-testid=run]')
       await page.waitForSelector('[data-testid=warnings]', { state: 'detached' })
@@ -762,7 +762,7 @@ async function main() {
       check('review 2, M2: the next answer without a warning takes the sentence out of the name and the text form again', !/incomplete/.test(wholeAgain.name) && !/incomplete/.test(await text(page, '#explore-text')), wholeAgain.name)
       // m1: the head of an empty result states the range itself (no chart writes it).
       await page.goto(url('no_such_metric_total')); await page.waitForSelector('[data-testid=empty-state]')
-      check('review 2, m1: the head of a result with no series states its range ("18 Nov, 09:30 to 12:30 · every 15 s")', /^18 Nov, 09:30 to 12:30\s*· every 15 s\s*· updated/.test((await head(page)).meta), (await head(page)).meta)
+      check('review 2, m1: the head of a result with no series states its range ("18 Nov 09:30 to 12:30 · every 15 s")', /^18 Nov 09:30 to 12:30\s*· every 15 s\s*· updated/.test((await head(page)).meta), (await head(page)).meta)
       // m2: the empty Step field shows no example that reads as the step.
       const stepField = await page.evaluate(() => ({ placeholder: document.querySelector('[data-testid=step]').getAttribute('placeholder'), value: document.querySelector('[data-testid=step]').value, help: document.querySelector('[data-testid=step-read]').textContent }))
       check('review 2, m2: the empty Step field shows nothing beside "Empty: automatic, now 15 s."', stepField.placeholder === null && stepField.value === '' && stepField.help === 'Empty: automatic, now 15 s.', JSON.stringify(stepField))

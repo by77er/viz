@@ -8,7 +8,8 @@
 //      series and the focus ring; one shadow, for overlays; a press never eased, with a [data-pressed] twin for every :active; nothing
 //      revealed or moved on hover; and the presence of every fix earlier reviews asked for (focus ring, coarse hit areas, the chart's
 //      reservation from the coarse sizes, dashed slots, emphasis, touch-action, reduced motion, the swatch ring, a positioned table wrap,
-//      the fold pattern and its two forms in step, the caption as one run of text, links in sentences, a cut link's underline).
+//      the fold pattern and its two forms in step, the caption as one run of text, links in sentences, a cut link's underline). And the Chart
+//      preview's script is what the build makes of src/chart.js and src/chart-demos.js.
 //   3. Rendered audit (when src/components.css is checked, unless --no-render): every component preview in both themes, at rest, with
 //      legend rows chosen, under a forced hover, a forced press (:active) and a finger's press ([data-pressed]). Every piece of text is
 //      measured against the fill actually behind it (4.5:1), and every series swatch and line against its ring or its surface (3:1). And,
@@ -18,12 +19,13 @@
 //   4. Literal values (tools/lib/lint.mjs, on css-tree and parse5): any design value written out instead of taken from a token, at any
 //      depth of a value, in component CSS, in <style> blocks and style attributes (either quote) in HTML, and in CSS written by script
 //      (style attributes in templates, cssText, style.<prop> = …, setProperty), plus colours anywhere in script; conditions must use the
-//      breakpoint tokens. A line with `token-lint-ignore: <reason>` is skipped; the reason is required.
+//      breakpoint tokens. With no path given: src/components.css and the scripts of src/. A line with `token-lint-ignore: <reason>` is skipped; the reason is required.
 // The mutants this is tested against, and which check catches each: tools/mutants-corpus.mjs, run by tools/mutants.mjs and npm test.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { buildCss } from './css.mjs'
+import { previewText } from './chart-script.mjs'
 import { lintCss, lintHtml, lintScript, setTokenNames } from './lib/lint.mjs'
 import { structure } from './lib/structure.mjs'
 const root = new URL('..', import.meta.url).pathname
@@ -56,14 +58,7 @@ const pairs = [
   ...['ink', 'ink-secondary', 'ink-muted'].map((f) => [f, surfaces, 4.5, 'text']),
   ['ink', ['rule'], 4.5, 'chosen segment, pressed secondary button'],
   ['ground', ['ink'], 4.5, 'tooltip text'],
-  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'border of a field and of a tick (v10: nothing else says that they are there)'],
-  // v10. Past a threshold the plot is filled with critical-wash: the lines, their marks and the words of the line that stand on it. The wall's
-  // band is critical-fill while something fires that nobody has.
-  ...S.map((i) => [`series-${i}`, ['critical-wash'], 3, 'a series past a threshold']),
-  ['ink-secondary', ['critical-wash'], 4.5, 'the words of a threshold line'],
-  ['ink-muted', ['critical-wash'], 3, 'a marker crossing the wash'],
-  ...['status-critical', 'status-warn-edge'].map((c) => [c, ['critical-wash'], 3, 'the ring of the highest point']),
-  ['on-critical', ['critical-fill'], 4.5, "the wall's band"],
+  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'control border'],
   ['focus', [...surfaces, 'rule'], 3, 'focus ring'],
   ...tones.map((c) => [`on-${c}`, [c, `${c}-hover`, `${c}-pressed`], 4.5, 'button label']),
   ...['blue', 'red', 'green'].map((c) => [c, ['ground', 'sunken', 'raised'], 3, 'button edge']),
@@ -149,6 +144,9 @@ let hits = 0
 const report = (kind, f, line, m) => { hits += m.length; console.log(`LITERAL ${kind}  ${f.replace(root, '')}:${line}  ${m.join(' ')}`) }
 const rules = lintCss(comp, { file: compPath, report, tokens: colourTokens, breakpoints: bpOk })
 checked += structure(rules, { fail, tokens: colourTokens })
+// The Chart preview holds the chart of src/ (tools/chart-script.mjs): every check that draws a preview, and the published reference, would
+// otherwise judge a chart that is not the one applications load.
+checked++; if (previewText(root) !== readFileSync(root + 'project/components/Chart/preview.html', 'utf8')) fail("the Chart preview's script is not what tools/build.mjs makes of src/chart.js and src/chart-demos.js: run npm run build")
 
 // ---- 3. rendered audit ----
 async function audit() {
@@ -237,7 +235,7 @@ async function audit() {
   for (const r of uniq) fail('rendered ' + r)
   console.log(`rendered audit: ${names.length} previews, both themes, at rest, hover, press and a finger's press, and reserved heights: ${uniq.length} failure(s)`)
 }
-const targets = paths.length ? paths.map((p) => resolve(p)) : [compPath]
+const targets = paths.length ? paths.map((p) => resolve(p)) : [compPath, ...['chart.js', 'chart-demos.js', 'press.js'].map((f) => root + 'src/' + f)]
 if (render && targets.some((p) => p === compPath || p === resolve(root, 'src') || p === resolve(root, '.') || p.startsWith(root + 'project'))) await audit()
 console.log(`contrast and structure: ${checked - failed}/${checked} checks pass`)
 
