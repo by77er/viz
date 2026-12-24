@@ -181,7 +181,8 @@ const badArg = (path: string, message: string, fix = 'Fix the argument and call 
 function rangeFor(s: Session, args: Record<string, unknown>, pinned: Record<string, unknown> | undefined, kind: Kind, intervalMs: number): Range {
   if (pinned && [pinned.f, pinned.t, pinned.st].every((x) => typeof x === 'number')) {
     const p = { fromMs: pinned.f as number, toMs: pinned.t as number, stepMs: pinned.st as number, raisedFromMs: typeof pinned.r === 'number' ? pinned.r : null }
-    if (p.fromMs < 0 || p.toMs > s.now || p.toMs <= p.fromMs || !(p.stepMs > 0)) throw badCursor()
+    const whole = [p.fromMs, p.toMs, p.stepMs, p.raisedFromMs ?? 0].every(Number.isSafeInteger)
+    if (!whole || p.fromMs < 0 || p.toMs > s.now || p.toMs <= p.fromMs || p.stepMs < 1 || Math.floor((p.toMs - p.fromMs) / p.stepMs) + 1 > MAX_BACKTEST_STEPS) throw badCursor()
     return p
   }
   let start: number
