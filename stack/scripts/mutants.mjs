@@ -338,7 +338,7 @@ const mutants = [
   ['publication', 'the flush path nudges the publisher', 'stack/src/maintain.ts', T.stackPub,
     '  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}', "  await nudge(env.PUBLISHER, env.CELL || 'cell-0', [result.tenant])\n  await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })\n}"],
   ['publication', 'ingest asks the publisher before acknowledging', 'stack/src/index.ts', T.stackPub,
-    '  fetch: (req, env) => edge.fetch(req, env),', "  fetch: async (req, env) => ((await (await import('../../publisher/src/nudge')).nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])), edge.fetch(req, env)),"],
+    ' ? answerHealth(req, env, BINDINGS) : edge.fetch(req, env)),', " ? answerHealth(req, env, BINDINGS) : import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['ingest'])).then(() => edge.fetch(req, env))),"],
   ['publication', 'the cron nudges the publisher (an idle deployment wakes it hourly)', 'stack/src/index.ts', T.triggers,
     '  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now)])', "  const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now), import('../../publisher/src/nudge').then((x) => x.nudge(env.PUBLISHER, env.CELL || 'cell-0', ['cron']))])"],
   // ── Traces and logs, stage 3: the public path through the gateway (test/gateway/) ──

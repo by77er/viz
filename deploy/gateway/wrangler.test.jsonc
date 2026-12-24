@@ -1,5 +1,5 @@
 {
-  // Tests only (vitest.config.ts). The real control Tenant object is bound locally; the three
+  // Tests only (vitest.config.ts). The real control Tenant object is bound locally; the
   // backends are fake entrypoints of this same Worker (test/worker.ts).
   "name": "viz-gateway-test",
   "main": "test/worker.ts",
@@ -12,7 +12,8 @@
     { "binding": "QUERY", "service": "viz-gateway-test", "entrypoint": "FakeQuery" },
     { "binding": "CONTROL", "service": "viz-gateway-test", "entrypoint": "FakeControl" },
     { "binding": "RULER", "service": "viz-gateway-test", "entrypoint": "FakeRuler" },
-    { "binding": "MCP", "service": "viz-gateway-test", "entrypoint": "FakeMcp" }
+    { "binding": "MCP", "service": "viz-gateway-test", "entrypoint": "FakeMcp" },
+    { "binding": "PUBLISHER", "service": "viz-gateway-test", "entrypoint": "FakePublisher" }
   ],
   "vars": {
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",

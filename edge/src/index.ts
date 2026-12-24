@@ -1,7 +1,9 @@
+import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { authenticate, clearAuthCache } from './auth'
 import { bodyKey, clearEarly, noteOutcome, refuseKnown } from './early'
 import { Collector } from './batch'
 import { HttpError, badRequest, tooLarge } from './errors'
+import { BINDINGS } from './bindings'
 import { type Limits, limitsFrom } from './limits'
 import { LogCollector, decodeLogsJson, decodeLogsProto, decodeLokiJson, decodeLokiProto } from './logs'
 import { exportResponse as signalResponse } from './otel'
@@ -314,9 +316,7 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const path = new URL(req.url).pathname
     try {
-      if (path === '/healthz') {
-        return req.method === 'GET' || req.method === 'HEAD' ? text(200, 'ok\n') : text(405, 'method not allowed', { Allow: 'GET' })
-      }
+      if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
       if (path === '/api/v1/write' || path === '/v1/metrics') {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
         const limits = limitsFrom(env.INGEST_LIMITS)

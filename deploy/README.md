@@ -23,6 +23,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `bootstrap.mjs` | A tenant's owner key (D83: signs in to the web app and manages keys), through a one-time token |
 | `load.mjs` | Steady write and read load with a cutover report (used by the trial) |
 | `gateway/` | `viz-gateway`, the Worker on `viz.bitcru.sh` and `vis.bitcru.sh` (D75), and its tests |
+| `gateway/src/health.ts` | The public `GET /healthz`: every Worker behind the gateway asked for its health (`contracts/health.ts`), what it found kept for a few seconds per isolate ("Health") |
 | `gateway/src/site.ts`, `gateway/test/site.test.ts` | The public docs and discovery files (D98): `docs/site.json` served by path with its headers, the Markdown answer to `Accept: text/markdown`, the origin of a stage; held to `contracts/site.json` (see "The public docs") |
 | `stage/` | The one shim a staged deployment needs (queue names, see "Needed changes" 1) |
 | `trial/` | Trial 2: `sink/index.ts`, a webhook receiver Worker for a stage, and `trial2.mjs`, which drives a stage end to end (monitors, alerting, MCP) and reports. Trial 3: `probe/index.ts`, a stand-in for the ruler's `SINK` binding |
@@ -41,6 +42,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
 | `test/upgrade-production.test.mjs`, `test/fixtures/production-fb77292.json` | The first release this tool makes over production as deployed on 2026-11-19 from fb77292 ("The first release over the 2026-11-19 production"), run on the release before the signals switch; the switch release over it refused by the floors, and after a release at the floors, allowed ("The signals switch (D91)"); the fixture holds the vars fb77292's own configure.mjs generates for production |
 | `test/oauth-gate.test.mjs`, `test/resources.test.mjs` | D70's gate on the key and the oauth-public floor, end to end; the rate-limit id allocation |
+| `test/health.test.mjs` | What each Worker looks for when asked for its health, held to the bindings its config names; the health contract's functions |
 | `records/<sha>.formats.json`, `scripts/record-formats.mjs` | The format versions a release from before format records writes and reads, made from its own sources (`git archive`) by this tree's `lib/formats.mjs`; release.mjs uses one wherever a record or version of that release declares none. Today: fb77292 (review of D69, round 2, M2-1) |
 | `resources.json` | KV namespace ids by title (not secret; rewritten by `resources.mjs`) |
 | `generated/` | Build output: configs, manifests, release records. Git-ignored |
@@ -143,7 +145,7 @@ app although no stage is recorded to have gone before it, "A stage before produc
 | `/mcp` (exactly), `/api/v1/agent`, `/api/v1/agent/*` | viz-mcp | MCP over Streamable HTTP, and the same tools as JSON. `/mcp/` and `/mcp/x` are 404 at the gateway |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` (exactly) | viz-mcp | OAuth protected resource metadata of `/mcp` (RFC 9728, D44) |
 | `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (exactly) | viz-control | The OAuth authorization server for MCP clients (D44; methods in `control/README.md`). `/oauth/register` answers 503 and is not advertised while viz-control has no `OAUTH_CLIENT_KEY`, which the deploy generates ("Worker secrets the deploy generates"), and only on a viz-control with its six Rate Limiting bindings ("Rate limits in front of OAuth"). `configure.mjs` sets `PUBLIC_URL` for viz-control (the issuer), viz-mcp (the resource's origin) and the gateway, and `APP_URL` for viz-mcp, from the deployment's one origin (production: `https://` + `workers.json` `domain`; a stage: its gateway's workers.dev URL), overriding a component that disagrees (with a warning in production), so they cannot differ. Served on viz only: on vis these paths are a 308 ("Hostnames") |
-| `GET /healthz` | the gateway | asks each backend's own `GET /healthz` through its service binding (ingest, query, control, ruler, mcp; none is public, since the gateway answers `/healthz` itself); 200 `healthy` or 503 naming the backend. The ruler's and mcp's say 503 when a binding they need is missing |
+| `GET /healthz` | the gateway | asks every Worker behind it through its service binding; 200 `healthy`, or 503 when one does not answer or lacks a binding it cannot work without; names each such Worker, and one that serves another release ("Health") |
 | `POST /api/v1/bootstrap` | the gateway | exists only while the one-time secret is set ("Bootstrap") |
 | `GET`, `HEAD` a `documents` path of `app/serve.json`, exactly (2026-11-28: `/`, `/explore`, `/dashboards`, `/monitors`, `/help`, `/settings`) | the gateway | the web app's document, from the gateway's `VIZ_APP` variable, with the document headers of `app/serve.json` (the Content-Security-Policy, `Cache-Control: no-cache`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`), an `ETag`, and `x-viz-route: app`; 304 to a revalidation that names the tag. Any other method: the 404 below ("The web app") |
 | `GET`, `HEAD` `/assets/<file>`, `/favicon.svg`, where the file is in this version's build | Cloudflare, **not the Worker** | viz-gateway's static assets, by exact path: `Cache-Control: public, max-age=31536000, immutable` and `nosniff` for a hashed asset, a day for the icon, the content type `app/serve.json` names for the extension. No `x-viz-route`. Another method: 405 from Cloudflare, no body |
@@ -154,6 +156,24 @@ The gateway is transparent: the incoming `Request` is handed to the backend as i
 with its status, status text and every header, body streamed, plus `x-viz-route:
 ingest|query|control|ruler|mcp|health|bootstrap|gateway|redirect`. A backend that throws becomes a retryable
 502 with `Retry-After: 1`.
+
+### Health
+
+`GET /healthz` needs no key. The gateway asks viz-ingest, viz-query, viz-control, viz-ruler, viz-mcp and viz-publisher
+for `/healthz` through its service bindings (none of theirs is public) and answers in JSON (`contracts/health.ts`):
+
+| Field | What it says |
+|---|---|
+| `status` | `healthy` (HTTP 200), or `unhealthy` (HTTP 503): a Worker does not answer within 5 s, or lacks a binding it cannot work without. A reader takes any other word by the HTTP status |
+| `release` | The release of the gateway that answered |
+| `backends.<name>` | `ok`, `status`, `ms`; what the Worker says of itself: its `release`, `missing` (bindings it cannot work without), `absent` (bindings it runs without). Null where it does not say, as a release from before this did not |
+| `notes` | One sentence for each Worker that does not answer, lacks a binding or serves another release than the gateway. Another release alone is no fault: it is so during every deploy, and after a rollback of some Workers |
+| `checkedMsAgo` | How old the answer is: an isolate keeps what it found for 5 s and asks once however many callers wait, so that a stranger who asks in a loop does not make seven requests of each |
+
+It names Workers by role, bindings by the names the source has, and a release by its commit; no bucket, queue, namespace, address or
+setting. What a Worker keeps for whoever may read its own answer (viz-control's rate limits and its OAuth key: set or absent)
+is not passed on. **It says that the Workers answer and have what they need, not that data flows**: a queue that delivers
+nothing, or a cron that never fires, leaves it `healthy`. That is what the smoke test is for.
 
 ## Hostnames (D75)
 

@@ -258,7 +258,7 @@ describe('labels, label values and series', () => {
 describe('other endpoints, methods and CORS', () => {
   it('healthz needs no key; buildinfo and metadata have the documented shapes', async () => {
     const h = await api(null, '/healthz')
-    expect([h.status, await h.text()]).toEqual([200, 'ok\n'])
+    expect([h.status, await h.json()]).toEqual([200, { v: 1, ok: true, release: null, bindings: ['CONFIG', 'SHARD', 'LEDGER', 'LEAF', 'BUCKET'], missing: [], absent: [] }])
     const b = await api(w.a.key, '/api/v1/status/buildinfo')
     const info = await b.json<{ status: string; data: Record<string, string> }>()
     expect(info.status).toBe('success')

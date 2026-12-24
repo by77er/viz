@@ -1,7 +1,9 @@
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import control from '../../../control/src/index'
-import { type Env, ENTRYPOINTS, HEALTH_PATHS, handle, routeOf } from '../src/index'
+import { type BackendHealth, type DeploymentHealth, workerHealth } from '../../../contracts/health'
+import { KEPT_MS, notesOn } from '../src/health'
+import { type Env, ENTRYPOINTS, handle, routeOf } from '../src/index'
 
 const BASE = 'https://viz.bitcru.sh'
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init))
@@ -230,33 +232,118 @@ describe('transparency', () => {
 })
 
 describe('health', () => {
-  it('is healthy when every backend answers its health route', async () => {
+  const ALL = ['control', 'ingest', 'mcp', 'publisher', 'query', 'ruler']
+  const ask = async (e: object) => {
+    const res = await handle(new Request(`${BASE}/healthz`), e as Env)
+    return { status: res.status, body: (await res.json()) as DeploymentHealth }
+  }
+  /** A backend that answers what `answer` gives, and counts how often it is asked. */
+  const backend = (answer: () => Response | Promise<Response>) => {
+    const b = { asked: 0, fetch: async () => (b.asked++, answer()) }
+    return b as unknown as Fetcher & { asked: number }
+  }
+  const says = (release: string, missing: string[] = [], absent: string[] = []) => () => Response.json({ v: 1, ok: missing.length === 0, release, bindings: [], missing, absent }, { status: missing.length ? 503 : 200 })
+
+  it('is healthy when every Worker behind it answers, the publisher included, and says which release each serves', async () => {
     const res = await call('/healthz')
     expect(res.status).toBe(200)
     expect(res.headers.get('x-viz-route')).toBe('health')
-    const body = (await res.json()) as { status: string; release: string; backends: Record<string, { ok: boolean; status: number }> }
-    expect(body.status).toBe('healthy')
-    expect(body.release).toBe('test')
-    expect(Object.keys(body.backends).sort()).toEqual(['control', 'ingest', 'mcp', 'query', 'ruler'])
-    for (const b of Object.values(body.backends)) expect(b).toMatchObject({ ok: true, status: 200 })
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    const body = (await res.json()) as DeploymentHealth
+    expect(body).toMatchObject({ v: 1, status: 'healthy', release: 'test', notes: [] })
+    expect(Object.keys(body.backends).sort()).toEqual(ALL)
+    for (const b of Object.values(body.backends)) expect(b).toMatchObject({ ok: true, status: 200, release: 'test', missing: [], absent: [] })
+  })
+
+  it('names a Worker that serves another release, and one that does not say: still 200, as during every deploy', async () => {
+    const older = 'a'.repeat(40)
+    const { status, body } = await ask({ ...env, QUERY: backend(says(older)), MCP: backend(() => new Response('ok\n')), RULER: backend(() => Response.json({ v: 2, release: 'test' })) })
+    expect([status, body.status]).toEqual([200, 'healthy'])
+    expect(body.backends.query).toMatchObject({ ok: true, release: older })
+    expect(body.backends.mcp).toMatchObject({ ok: true, status: 200, release: null, missing: null, absent: null })
+    expect(body.notes).toEqual([`query serves release ${'a'.repeat(12)}, and the gateway test`, 'ruler does not say which release it serves', 'mcp does not say which release it serves'])
+    // A gateway that knows no release of its own (a local run) compares none.
+    expect((await ask({ ...env, VIZ_RELEASE: undefined, QUERY: backend(says(older)) })).body.notes).toEqual([])
+  })
+
+  it('names a Worker that lacks a binding (503) or runs without one (200), and a binding the gateway itself lacks', async () => {
+    const lacks = await ask({ ...env, INGEST: backend(says('test', ['FLUSH_QUEUE', 'BUCKET'])) })
+    expect([lacks.status, lacks.body.status, lacks.body.notes]).toEqual([503, 'unhealthy', ['ingest lacks FLUSH_QUEUE, BUCKET']])
+    expect(lacks.body.backends.ingest).toMatchObject({ ok: false, status: 503, missing: ['FLUSH_QUEUE', 'BUCKET'] })
+    const without = await ask({ ...env, INGEST: backend(says('test', [], ['PUBLISHER'])) })
+    expect([without.status, without.body.notes]).toEqual([200, ['ingest runs without PUBLISHER']])
+    const unbound = await ask({ ...env, MCP: undefined, TENANT: undefined })
+    expect([unbound.status, unbound.body.notes]).toEqual([503, ['the gateway lacks its binding to mcp', 'the gateway runs without TENANT (only bootstrap needs it)']])
+    expect(unbound.body.backends.mcp).toMatchObject({ ok: false, status: null, error: 'not bound' })
+  })
+
+  it('tells a stranger no more than roles, binding names and releases: what else a Worker says of itself stays inside', async () => {
+    const { body } = await ask({ ...env, CONTROL: backend(() => Response.json({ ...workerHealth({ VIZ_RELEASE: 'test' }, { needs: [] }), says: ['OAUTH_RL_TENANT: absent'], bucket: 'viz-lake' })) })
+    expect(Object.keys(body).sort()).toEqual(['backends', 'checkedMsAgo', 'notes', 'release', 'status', 'v'])
+    expect(Object.keys(body.backends.control!).sort()).toEqual(['absent', 'missing', 'ms', 'ok', 'release', 'status'])
+    expect(JSON.stringify(body)).not.toMatch(/OAUTH|viz-lake/)
+  })
+
+  it('keeps what it found for a few seconds, and asks once however many callers come together', async () => {
+    let open = () => {}
+    const gate = new Promise<void>((r) => (open = r))
+    const query = backend(async () => (await gate, says('test')()))
+    const e = { ...env, QUERY: query }
+    const together = Array.from({ length: 20 }, () => ask(e))
+    await new Promise((r) => setTimeout(r, 60))
+    expect(query.asked).toBe(1)
+    open()
+    const all = await Promise.all(together)
+    expect(all.every((r) => r.status === 200 && r.body.backends.query!.ok)).toBe(true)
+    const later = await ask(e)
+    expect(query.asked).toBe(1)
+    expect(later.body.checkedMsAgo).toBeLessThan(KEPT_MS)
+    // Not for long: past the few seconds it asks again.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + KEPT_MS + 1 })
+    try {
+      expect((await ask(e)).body.checkedMsAgo).toBe(0)
+      expect(query.asked).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+    // Another version's bindings (another env) are never answered with this one's.
+    expect((await ask({ ...env, QUERY: backend(says('test', ['BUCKET'])) })).status).toBe(503)
+  })
+
+  it('a caller whose check was cut off does not hold the next ones up for good', async () => {
+    // The first check never ends (its caller went away, and with it its requests).
+    const e = { ...env, QUERY: backend(() => new Promise<Response>(() => {})) as Fetcher }
+    void ask(e).catch(() => {})
+    await new Promise((r) => setTimeout(r, 30))
+    e.QUERY = backend(says('test'))
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6_500 })
+    try {
+      expect((await ask(e)).status).toBe(200)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the notes, one sentence each', () => {
+    const b = (x: Partial<BackendHealth>): BackendHealth => ({ ok: true, status: 200, ms: 1, release: 'r', missing: [], absent: [], ...x })
+    expect(notesOn('r', { a: b({}), b: b({ ok: false, status: 500, release: null, missing: null, absent: null }), c: b({ ok: false, status: null, error: 'timeout' }) })).toEqual(['b answered 500', 'b does not say which release it serves', 'c did not answer (timeout)'])
   })
 
   it('is unhealthy (503) and names the backend when one fails or throws', async () => {
     const down = { fetch: async () => new Response('down', { status: 500 }) } as unknown as Fetcher
     const throws = { fetch: async () => { throw new Error('gone') } } as unknown as Fetcher
-    for (const [name, bad] of [['ingest', down], ['control', throws], ['ruler', down], ['mcp', throws]] as const) {
+    for (const [name, bad] of [['ingest', down], ['control', throws], ['ruler', down], ['mcp', throws], ['publisher', down]] as const) {
       const e = { ...env, [name.toUpperCase()]: bad } as unknown as Env
       const res = await handle(new Request(`${BASE}/healthz`), e)
       expect(res.status).toBe(503)
       const body = (await res.json()) as { status: string; backends: Record<string, { ok: boolean }> }
       expect(body.status).toBe('unhealthy')
       expect(body.backends[name]!.ok).toBe(false)
-      for (const other of ['ingest', 'query', 'control', 'ruler', 'mcp'].filter((n) => n !== name)) expect(body.backends[other]!.ok).toBe(true)
+      for (const other of ALL.filter((n) => n !== name)) expect(body.backends[other]!.ok).toBe(true)
     }
   })
 
   it('asks each backend its own /healthz; control\'s is control\'s real route, which fails when a binding of its is missing', async () => {
-    expect(HEALTH_PATHS).toEqual({ ingest: '/healthz', query: '/healthz', control: '/healthz', ruler: '/healthz', mcp: '/healthz' })
     const asked: string[] = []
     const recording = { fetch: (req: Request) => (asked.push(new URL(req.url).pathname), env.CONTROL.fetch(req)) } as unknown as Fetcher
     const res = await handle(new Request(`${BASE}/healthz`), { ...env, CONTROL: recording } as unknown as Env)
@@ -264,8 +351,7 @@ describe('health', () => {
     expect(asked).toEqual(['/healthz'])
     // control's own route answers (control/src/index.ts, run here on this Worker's bindings), without a credential
     const direct = await env.CONTROL.fetch(new Request('https://gateway.internal/healthz'))
-    // Its first line is `ok`; since D70 the lines after it say whether OAuth can issue (control/src/index.ts `health`).
-    expect([direct.status, (await direct.text()).split('\n')[0]]).toEqual([200, 'ok'])
+    expect([direct.status, ((await direct.json()) as { ok: boolean }).ok]).toEqual([200, true])
     // and it is not the OpenAPI document any more: the old probe would have needed none of control's bindings
     const misconfigured = await control.fetch!(new Request('https://gateway.internal/healthz') as never, { ...env, TENANT: undefined } as never, {} as ExecutionContext)
     expect(misconfigured.status).toBe(503)

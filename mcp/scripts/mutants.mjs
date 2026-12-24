@@ -144,7 +144,7 @@ const MUTANTS = [
   },
   {
     name: '`/healthz` says ok whatever is bound',
-    changes: [['src/index.ts', "const missing = (['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH'] as const).filter((b) => !env[b])", 'const missing: string[] = []']],
+    changes: [['src/bindings.ts', "needs: ['CONFIG', 'QUERY', 'CONTROL', 'RULER', 'OAUTH']", 'needs: []']],
   },
   // 27–33: OAuth at the resource (D44, contracts/oauth.ts)
   {
