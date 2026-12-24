@@ -372,8 +372,7 @@ export interface LedgerAdminRpc {
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────────
- * PROPOSED ADDITION (storage path, 2026-11-18): tombstones, for physical deletion.
- * Implemented in ledger/ and used by janitor/. Not yet reviewed (design/REVIEW.md).
+ * Tombstones, for physical deletion (added 2026-11-18). Implemented in ledger/, used by janitor/.
  *
  * When `replace` or `expire` removes a key, the ledger records a tombstone in the same
  * transaction: the key, its table, the ledger VERSION of the change that removed it, and

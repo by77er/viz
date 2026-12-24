@@ -439,10 +439,10 @@ export interface AppendRequest {
   reservation?: string
   /**
    * This shard's share of the tenant's ingest byte rate for the shard's signal (added 2026-12-05,
-   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second, averaged over the shard's
-   * rate window. A positive safe integer; absent: not limited. A batch that would take the bytes the
-   * tenant stored here in the window past `bytesPerSecond` x the window is refused, `backpressure`
-   * with scope `rate`, nothing stored. A release before D85 ignores the field.
+   * D85; contracts/BATCH.md "Ingest byte rate"): payload bytes a second. A positive safe integer;
+   * absent: not limited. What the tenant stores here raises a level that drains at this rate, and a
+   * batch is refused, `backpressure` with scope `rate`, nothing stored, while that level is at or above
+   * the shard's rate window; below it a batch of any size is taken. A release before D85 ignores the field.
    */
   bytesPerSecond?: number
 }
@@ -502,7 +502,7 @@ export type AppendResult =
    * only in registration mode `logged`, which a deployment turns on only once every edge that
    * may run maps it (shard/README.md, "Rollout").
    * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
-   * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
+   * (`bytesPerSecond`); `retryAfterMs` is when its level will have drained below the window. The
    * only refusal edge answers 429: the tenant has used up a limit of its own (D116; the others are
    * 503). A caller before D85 never sends `bytesPerSecond`, so never receives it (and would treat it
    * as `tenant`).
@@ -774,7 +774,7 @@ export class Shard extends DurableObject<ShardEnv> {
   private counters = { appends: 0, committed: 0, groups: 0, maxGroup: 0, refusedOverload: 0, refusedRegistering: 0, registerCalls: 0, reserved: 0, refusedReserve: 0, reservationsExpired: 0, reclaimedBytes: 0, refusedRate: 0 }
   /** Grants of `reserve` by token (D77; memory only, a hint about room, never a source of truth). */
   private grants = new Map<string, Grant>()
-  /** Per tenant, the bytes it stored in the rate window (D85): a cache of `batch` rows, cleared by `load`. */
+  /** Per tenant, its ingest level (D85): a cache of `batch` rows, cleared by `load`. */
   private rates = new Map<string, RateLevel>()
   private grantedBytes = 0
   /** Sum of the live grants' `load`; each live grant also counts as one append in flight (`grants.size`). */
@@ -830,7 +830,7 @@ export class Shard extends DurableObject<ShardEnv> {
     this.streams.clear()
     this.totalBytes = 0
     this.fingerprintsFrom.clear()
-    // Rebuilt from the batch rows when next asked (`rateWindow`).
+    // Rebuilt from the batch rows when next asked (`rateLevel`).
     this.rates.clear()
     for (const r of sql.exec(`SELECT * FROM stream`).toArray()) {
       const tenant = r.tenant as string
