@@ -277,10 +277,12 @@ latest, compat }`, and per format the versions it reads and writes.
   raises it to itself. Rules that say "once A is the floor" mean: the release tool will no
   longer roll back past A.
 - **A floor raised by a switch.** A switch that makes a writer start writing data that older
-  readers cannot handle (a var such as `INGEST_SIGNALS`; no format version records it) raises,
-  per Worker rather than for the whole release, the floor of each reader the rule names to the
-  first release of that Worker that handles the data. It holds while a version of the writer
-  with the switch on is among the versions the platform keeps (the 100 newest), and no release or
+  readers cannot handle (a var such as `INGEST_SIGNALS`; no format version records it), or start
+  giving an answer that older callers misread (`SHARD_REGISTRATION`: an edge from before D61
+  answers a shard's `registering` refusal 429, not 503), raises, per Worker rather than for the
+  whole release, the floor of each reader the rule names to the first release of that Worker that
+  handles it. It holds while a version of the writer with the switch on is among the versions the
+  platform keeps (the 100 newest), and no release or
   rollback may then put one of those readers below its floor. Every release with the switch on is
   refused unless each of them is at its floor in that release and as it serves, one the release
   does not deploy included; the release record names the rule and what it saw (D69;

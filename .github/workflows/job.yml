@@ -9,15 +9,48 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  wasm:
+    name: WASM engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine/wasm/target
+            engine/wasm-query/target
+          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Build
+        run: |
+          engine/wasm/build.sh
+          engine/wasm-query/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-engines
+          path: |
+            engine/wasm/js/viz_engine.wasm
+            engine/wasm-query/js/viz_query.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   run:
     name: ${{ matrix.name }}
-
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "histograms token mutant against the heap check", "install": "shard edge", "wasm": false, "run": "set -eu\nM=\"$RUNNER_TEMP/copy\"; mkdir -p \"$M\"\ntar cf - --exclude=node_modules --exclude=.git . | tar xf - -C \"$M\"\nfor d in shard edge; do ln -s \"$PWD/$d/node_modules\" \"$M/$d/node_modules\"; done\ncd \"$M/edge\"\necho \"== without the mutant: has to pass\"\nnode bench/memory.mjs --node --check \"traces json\" | tee \"$OUT/without.txt\"\ngrep -q \"every case within its heap budget\" \"$OUT/without.txt\"\necho \"== with it: has to fail\"\ncat > \"$RUNNER_TEMP/apply.mjs\" <<'JS'\nimport { readFileSync, writeFileSync } from 'node:fs'\nconst text = readFileSync('scripts/mutants.mjs', 'utf8')\nconst at = text.indexOf(\"['decode: JSON tokens counted after parsing\")\nconst entry = new Function(`return ${text.slice(at, text.indexOf('],\\n', at) + 1)}`)()\nconst [name, file, from, to] = entry\nconst source = readFileSync(file, 'utf8')\nif (source.split(from).length !== 2) throw new Error('the pattern does not apply once')\nwriteFileSync(file, source.replace(from, () => to))\nconsole.log(`applied: ${name}`)\nJS\nnode \"$RUNNER_TEMP/apply.mjs\"\nif node bench/memory.mjs --node --check \"traces json\" > \"$OUT/with.txt\" 2>&1; then cat \"$OUT/with.txt\"; echo \"SURVIVED the heap check\"; exit 1; fi\ncat \"$OUT/with.txt\"\ngrep -E \"budget\" \"$OUT/with.txt\"\necho \"KILLED by the heap check\"\n", "minutes": 40, "artifact": "histograms-token-mutant-against-the-heap-check"}]
+        include: [{"name": "cost of a new tenant", "install": "stack bench", "wasm": true, "run": "set -e; cd stack; for i in 1 2 3; do npx vitest run -c vitest.gateway.config.ts --reporter=verbose --silent=false test/gateway/cost.e2e.test.ts; done", "minutes": 20, "artifact": "cost-of-a-new-tenant"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
