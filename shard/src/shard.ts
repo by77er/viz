@@ -104,15 +104,8 @@ export interface ShardConfig {
    * (`logged` or `lazy`), when set, overrides this (shard/README.md, "Rollout").
    */
   registration: 'lazy' | 'logged'
-  /** `Retry-After` of a `registering` refusal: what is left of `registerExpectedMs`, at least this, plus up to as much again of jitter. */
+  /** `Retry-After` of a `registering` refusal: this, plus up to as much again of jitter. */
   registerRetryAfterMs: number
-  /**
-   * How long a registration usually takes on Cloudflare, from a stream's first refusal until the shard
-   * knows that it is logged: about 1 s in a ledger that exists, up to 2 s in one that is made for it
-   * (measured, spikes/s27-registration/). The first refusals say so, so that a sender that does as it is
-   * told is refused once; one told "1 s" came back too early.
-   */
-  registerExpectedMs: number
   /** A registration the ledger has not answered as logged is asked again after this, doubling up to `registerBackoffMaxMs`. */
   registerBackoffMs: number
   registerBackoffMaxMs: number
@@ -159,7 +152,6 @@ export const DEFAULT_CONFIG: ShardConfig = {
   tailScanMaxBatches: TAIL_SCAN_MAX_BATCHES,
   registration: 'lazy',
   registerRetryAfterMs: 500,
-  registerExpectedMs: 1_500,
   registerBackoffMs: 250,
   registerBackoffMaxMs: 30_000,
   registerTimeoutMs: 5_000,
@@ -206,7 +198,6 @@ const CONFIG_RULES: { [K in keyof ShardConfig]: 'positive' | 'nonNegative' | 're
   tailScanMaxBatches: 'positive',
   registration: 'registration',
   registerRetryAfterMs: 'nonNegative',
-  registerExpectedMs: 'nonNegative',
   registerBackoffMs: 'nonNegative',
   registerBackoffMaxMs: 'nonNegative',
   registerTimeoutMs: 'positive',
@@ -469,7 +460,7 @@ export type AppendResult =
    * `registering` (added 2026-11-19, D61): the stream is new (first use, or the shard lost its
    * storage) and the tenant's ledger has not yet answered its registration as logged. The
    * registration runs in the background; nothing was stored or counted, and nothing waited for
-   * the ledger. Expected for one to two seconds per new stream. Like `overload` it is the system
+   * the ledger. Expected for about a second per new stream. Like `overload` it is the system
    * catching up, not the tenant over a limit: edge answers it 503 with `Retry-After`, never
    * 429 (Remote Write senders must retry 5xx and may drop 429: review M-2). A shard sends it
    * only in registration mode `logged`, which a deployment turns on only once every edge that
@@ -699,14 +690,6 @@ export function newIncarnation(nowMs: number, random: number): number {
   return nowMs * 1024 + Math.floor(random * 1024)
 }
 
-/**
- * A stream that has never stored a batch: registered ahead of its senders (D111), or refused so far.
- * It has no payload, segment or notification, so the loops over all streams skip it: a shard of a
- * shared pool holds one for every tenant it serves, also for those that never send that signal
- * (bench/manystreams.bench.test.ts).
- */
-const holdsNothing = (s: Stream): boolean => s.nextSeq === 1
-
 export class Shard extends DurableObject<ShardEnv> {
   private cfg: ShardConfig = DEFAULT_CONFIG
   private streams = new Map<string, Stream>()
@@ -915,11 +898,10 @@ export class Shard extends DurableObject<ShardEnv> {
     return this.mode() === 'lazy' || s.registered || s.nextSeq > 1
   }
 
-  private registeringRefusal(tenant: string): AppendResult {
+  private registeringRefusal(): AppendResult {
     this.counters.refusedRegistering++
-    const { registerRetryAfterMs: ms, registerExpectedMs: usual } = this.cfg
-    const gone = Math.max(0, Date.now() - (this.regs.get(tenant)?.since ?? Infinity))
-    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(ms, usual - gone) + Math.floor(Math.random() * ms) }
+    const ms = this.cfg.registerRetryAfterMs
+    return { status: 'backpressure', scope: 'registering', retryAfterMs: ms + Math.floor(Math.random() * ms) }
   }
 
   /**
@@ -1236,7 +1218,7 @@ export class Shard extends DurableObject<ShardEnv> {
         this.kick(req.tenant)
         if (!this.accepts(s)) {
           this.counters.refusedReserve++
-          return this.registeringRefusal(req.tenant) as ReserveResult
+          return this.registeringRefusal() as ReserveResult
         }
       }
     }
@@ -1356,7 +1338,7 @@ export class Shard extends DurableObject<ShardEnv> {
       const s = known ?? this.createStream(req.tenant, req.epoch)
       if (!s.registered) {
         this.kick(req.tenant)
-        if (!this.accepts(s)) return this.registeringRefusal(req.tenant)
+        if (!this.accepts(s)) return this.registeringRefusal()
       }
     }
     // Room for this tenant (`roomPlan`), unless `reserve` already held it for this batch. What a
@@ -1449,7 +1431,7 @@ export class Shard extends DurableObject<ShardEnv> {
           // accepts joins); `lazy` creates it here, with its first batch, as before D61.
           const s = this.streams.get(req.tenant) ?? (this.mode() === 'lazy' ? this.createStream(req.tenant, req.epoch) : null)
           if (!s || !this.accepts(s)) {
-            out.push(this.registeringRefusal(req.tenant))
+            out.push(this.registeringRefusal())
             continue
           }
           if (req.epoch > s.epoch) {
@@ -1591,8 +1573,7 @@ export class Shard extends DurableObject<ShardEnv> {
   }
 
   private anyPending(): boolean {
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment WHERE tenant = ? AND recorded_at IS NULL LIMIT 1`, tenant).toArray().length > 0) return true
     }
     return false
@@ -1613,8 +1594,7 @@ export class Shard extends DurableObject<ShardEnv> {
     const sql = this.ctx.storage.sql
     const out: PendingTenant[] = []
     const cutoff = Date.now() - olderThanMs
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       const r = sql.exec(`SELECT COUNT(*) AS n, MIN(sealed_at) AS oldest FROM segment WHERE tenant = ? AND recorded_at IS NULL`, tenant).one()
       if ((r.n as number) > 0 && (r.oldest as number) <= cutoff) out.push({ tenant, segments: r.n as number, oldestSealedAt: r.oldest as number })
     }
@@ -2038,12 +2018,11 @@ export class Shard extends DurableObject<ShardEnv> {
     }
     const sql = this.ctx.storage.sql
     // A notification still in the outbox, or a pending marker that could not be written.
-    for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
+    for (const tenant of this.streams.keys()) {
       const unsent = sql.exec(`SELECT MIN(due) AS at FROM notify WHERE tenant = ?`, tenant).one().at as number | null
       if (unsent !== null) due = Math.min(due, unsent)
       const rec = sql
-        .exec(`SELECT MIN(recorded_at) AS at FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND seq_hi > ?`, tenant, s.discardedThrough)
+        .exec(`SELECT MIN(recorded_at) AS at FROM segment WHERE tenant = ? AND recorded_at IS NOT NULL AND seq_hi > ?`, tenant, this.streams.get(tenant)!.discardedThrough)
         .one().at as number | null
       if (rec !== null) due = Math.min(due, rec + this.cfg.retainRecordedMs)
     }
@@ -2098,7 +2077,6 @@ export class Shard extends DurableObject<ShardEnv> {
       e.dirtySince = null
     }
     for (const [tenant, s] of this.streams) {
-      if (holdsNothing(s)) continue
       // 1. Seal streams whose oldest unsealed batch has waited long enough.
       if (s.oldestUnsealedAt !== null && s.oldestUnsealedAt + this.cfg.sealAgeMs <= now) this.sealStream(tenant, s)
       // 2. Discard payloads of segments recorded longer ago than the retention window.
