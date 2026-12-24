@@ -359,10 +359,14 @@ export interface SignalPlan {
   /**
    * True for a query that needs whole traces (a search, and metrics that are not span-local). Which
    * span files it reads depends on the traces it finds, so the numbers cover the trace index around
-   * the range and the spans that start in it: the query reads at least that.
+   * the range and the span files of the range; what its traces have outside the range comes on top.
    */
   partial: boolean
-  /** The refusal the query would get before anything is fetched, or null. */
+  /**
+   * The refusal these numbers alone are sure to bring the query, or null. A query with none here can
+   * still be refused for what is not known before it reads: the unflushed rows, the bytes its rows
+   * take decoded and, when `partial`, its traces' spans outside the range.
+   */
   refusal: { errorType: string; error: string } | null
 }
 
