@@ -12,7 +12,7 @@ import { parquetReadObjects } from '../../bench/node_modules/hyparquet/src/index
 import { type LedgerTable, type LiveFile, TABLES } from '../../contracts/ledger'
 import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { T0, append, flushSettled, ledgerStub, sha256Hex, shardStub, someSamples } from '../../flush/test/helpers'
-import { type CompactEnv, type CompactRun, FailedMerges, MAX_FAILED, type MergeKind, RETRY_AFTER_MS, compactStep, compactTenant, contentHash, engine, nextInputs } from '../src/index'
+import { type CompactEnv, type CompactRun, FailedMerges, type JobSummary, MAX_FAILED, type MergeKind, RETRY_AFTER_MS, compactStep, compactTenant, contentHash, engine, filesOf, kindOf, nextInputs } from '../src/index'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -239,6 +239,26 @@ describe('a merge that fails costs only itself', () => {
     const e = { ...env, LEDGER: answering((r) => (r.remove[0]!.includes('/spans/') ? { status: 'conflict', missing: [], blocking: ['x'] } : null)) }
     const run = await compactTenant(e, engine, t.name, { now: QUIET })
     expect(told(run)).toEqual(['spans:conflict', 'spans:error(conflict)', 'trace_index:merged', 'idle'])
+  })
+
+  it('one noted before it starts leaves no note when it ends, merged or refused: its files are for the next run', async () => {
+    const t = tenant('noted')
+    await t.flush('logs', 4)
+    let refuse = true
+    const e = { ...env, LEDGER: answering((r) => (refuse && r.remove[0]!.includes('/logs/') ? { status: 'conflict', missing: [], blocking: ['x'] } : null)) }
+    const failed = new FailedMerges()
+    const noted: number[] = []
+    // As a maintenance run does it; one step, so that nothing looks at the table again after the merge.
+    const starting = async (job: JobSummary) => {
+      failed.add(kindOf(job), filesOf(job), 'started', QUIET)
+      noted.push(failed.all.length)
+    }
+    for (const outcome of ['logs:conflict', 'logs:merged']) {
+      expect(told(await compactTenant(e, engine, t.name, { now: QUIET, failed, starting, maxSteps: 1 }))).toEqual([outcome])
+      expect(failed.all, outcome).toEqual([])
+      refuse = false
+    }
+    expect(noted).toEqual([1, 1])
   })
 
   it('is not paid for again while its files wait, however much is flushed after it', async () => {

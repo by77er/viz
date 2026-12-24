@@ -139,12 +139,13 @@ describe('the merges of a maintenance batch come last', () => {
     const [a] = await tenants(1)
     const w = watched(sim.env)
     const told = () => w.did.filter((d) => d === `tell ${a!.t.name}`).length
-    const opts = { ...OPTS, deleteGraceMs: 600_000 }
-    const merged = await maintainTenant(w.env, engine, a!.t.name, opts)
+    const merged = await maintainTenant(w.env, engine, a!.t.name, OPTS)
     expect(merged.compaction.merged).toBeGreaterThan(0)
     expect(told()).toBe(2)
-    expect(merged.nextDueAt! - Date.now()).toBeLessThanOrEqual(600_000)
-    const idle = await maintainTenant(w.env, engine, a!.t.name, opts)
+    // Everything that waited before the merges is deleted, so only what they replaced is left to come back for: a minute, the least grace.
+    expect(merged.purged.waiting).toBe(0)
+    expect(merged.nextDueAt! - Date.now()).toBeLessThanOrEqual(60_000)
+    const idle = await maintainTenant(w.env, engine, a!.t.name, OPTS)
     expect(idle.compaction.merged).toBe(0)
     expect(told()).toBe(3)
   })

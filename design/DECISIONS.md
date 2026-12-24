@@ -6882,8 +6882,8 @@ entry records what keeps them going when a part of them fails.
 8. **A merge that may take long is noted before it starts**: one priced at 4 s or more, and every merge of a
    batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
    removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
-   its files rest as after any failure (point 2), and once the note is five minutes old one line says that
-   the merge was cut off. Two KV writes (US$0.00001) for each such merge.
+   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
+   `cut_off`. Two KV writes (US$0.00001) for each such merge.
 
 **Alternatives.**
 
