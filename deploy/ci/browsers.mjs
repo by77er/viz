@@ -66,7 +66,7 @@ export const JOBS = [
   { name: 'layers', ...APP, commands: [suite('node e2e/layers.cjs', 212)] },
   { name: 'errors, prod, spacing', ...APP, commands: [suite('node e2e/errors.cjs', 14), suite('node e2e/prod.cjs', 24), suite('node e2e/spacing.cjs', 479)], clocks: true },
   { name: 'design system', ...SYSTEM, commands: [step('npm run build'), suite('node tools/check.mjs', 890), suite('node tools/audit.mjs --quick', 180)], engines: false },
-  { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: [step('node real/stack.mjs start'), step('node real/stack.mjs seed'), suite('node e2e/contract.cjs', 105), suite('node e2e/real.cjs', 29)], after: ['node real/stack.mjs stop'], engines: false, clock: false },
+  { name: 'local stack', ...STACK, install: ['app', 'design-system', 'query'], build: true, commands: [step('node real/stack.mjs start'), step('node real/stack.mjs seed'), suite('node e2e/contract.cjs', 157), suite('node e2e/real.cjs', 31)], after: ['node real/stack.mjs stop'], engines: false, clock: false },
 ]
 /** Only by hand or weekly: too long for a pull request. */
 export const LONG = [{ name: 'design system, every width', ...SYSTEM, commands: [step('npm run build'), suite('node tools/audit.mjs', 630)], engines: false }]
