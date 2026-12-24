@@ -2373,6 +2373,9 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
+(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
+map, registered ahead of senders: the m-4 of "Would change if" below.)
+
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -6782,42 +6785,73 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
 
-## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+**Decision.** Three parts, one release.
+1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
+   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
+   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
+2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
+   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
+   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
+   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
+   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
+   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
+   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
+3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
+   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
+   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
+   samples unless told to retry.
 
-**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
-- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
-  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
-  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
-- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
-  took are printed there and not judged: a shared runner's speed is not the reference machine's.
-- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
-  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a branch
-  that changes Playwright's version, since that brings new builds of all three browsers.
-- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
-  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
-- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
-  to do ran and passed (`deploy/ci/passed.mjs`).
-- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
-  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
-  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
-  not make.
+**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
+after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
+a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
+down or an older release. A stream that holds rows is never refused, whatever state its registration is in. A
+recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
+longer than the tick's retries (two to three seconds), that tick's sample is missing.
 
-**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
-`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
-at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
-be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+**Alternatives.**
+- *The switch alone.* Every stream of every new tenant refuses its first write once.
+- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
+  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
+  that cannot log behind slow writes. The refusal is what senders already repeat.
+- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
+  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
+  be a change of two Workers.
+- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
+  answer with an older one for a minute after it is. So the map is an argument.
+- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
+  for a sender is less than an operator who cannot move a tenant while a ledger is down.
+- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
+- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
+- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
+  stream instead of on those it writes to in the first seconds.
 
-**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
-at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
-pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
-the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
-WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
-end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
-second spends money and holds them when nobody looks.
+**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
+flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
+refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
+no release on `main` above shard schema 1 answers it otherwise.
 
-**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
-until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
-protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
-to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
-production deploy, not only by hand).
+**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
+shards it may never write to. After every group commit a shard asked SQLite two or three questions about
+*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
+1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
+`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
+same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
+risks").
+
+**What it costs.** Counted in workerd on the real control, edge, shard and ledger code
+(`stack/test/gateway/cost.e2e.test.ts`): a new tenant's six streams write 127 rows more at its creation (36 in
+the shards, 91 in its ledger, alarms included) and 2 objects to R2. A tenant that writes to all six pays for the
+same registrations at its first flushes without this; one that never uses a signal pays for streams it does not
+need. The figures from Cloudflare, before and after, are in `spikes/s27-registration/README.md`.
+
+**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
+tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
+pool's shards exist already.
+
+**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
+tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
+held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
+pools of their own write from another continent than they are managed from (then a location hint in the
+map); stream retirement is built (D61, m-3), which must also undo a registration nobody used.

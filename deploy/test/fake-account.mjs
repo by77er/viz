@@ -8,26 +8,29 @@ import { dirname, join, relative } from 'node:path'
 import { APP_FILES_VAR, APP_VAR, appSummary, appWorker, assetsConfig, hashSources, listSources, stagedDir, stampBuild } from '../lib/app.mjs'
 import { DEPLOY_DIR, GENERATED_DIR, REPO_ROOT, readJsonc, targetName } from '../lib/common.mjs'
 
-/** The switches D91 sets in the component configs: viz-ingest's INGEST_SIGNALS and viz-query's QUERY_SIGNALS. */
-export const SIGNAL_SWITCHES = Object.freeze({ 'viz-ingest': 'INGEST_SIGNALS', 'viz-query': 'QUERY_SIGNALS' })
+/**
+ * The switches the component configs set today that the releases before them did not: D91's signals
+ * (viz-ingest's INGEST_SIGNALS, viz-query's QUERY_SIGNALS) and D111's registration before writes
+ * (viz-ingest's SHARD_REGISTRATION).
+ */
+export const SWITCHES = Object.freeze({ 'viz-ingest': ['INGEST_SIGNALS', 'SHARD_REGISTRATION'], 'viz-query': ['QUERY_SIGNALS'] })
 
 /**
- * Makes a configured release the release before D91's switch: removes INGEST_SIGNALS and QUERY_SIGNALS
+ * Makes a configured release the release before D91's switch: removes the switches of `SWITCHES`
  * from the generated configs of `manifest` (what configure.mjs returned), which leaves the release this
- * checkout made before the switch (main at #19, 45f25dd). For the tests that model the first release
- * over the 2026-11-19 production (fb77292): that release carried no switch, and the switch over fb77292
+ * checkout made before them (main at #19, 45f25dd). For the tests that model the first release
+ * over the 2026-11-19 production (fb77292): that release carried no switch, and either one over fb77292
  * is refused by the rollback floors (test/upgrade-production.test.mjs checks it with the real configs).
  * Returns the names of the Workers whose config carried a switch.
  */
 export function releaseBeforeSwitch(manifest) {
   const changed = []
   for (const w of manifest.workers) {
-    const name = SIGNAL_SWITCHES[w.canonical ?? w.name]
-    if (!name) continue
     const file = join(REPO_ROOT, w.config)
     const cfg = readJsonc(file)
-    if (!cfg.vars || !Object.hasOwn(cfg.vars, name)) continue
-    delete cfg.vars[name]
+    const set = (SWITCHES[w.canonical ?? w.name] ?? []).filter((name) => Object.hasOwn(cfg.vars ?? {}, name))
+    if (!set.length) continue
+    for (const name of set) delete cfg.vars[name]
     writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n')
     changed.push(w.canonical ?? w.name)
   }
