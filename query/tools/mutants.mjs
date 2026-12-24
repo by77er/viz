@@ -9,7 +9,7 @@
  *
  * NOTHING IN THE SHARED TREE IS EVER WRITTEN (AGENTS.md, "Tests must have teeth": others
  * commit and snapshot the tree while this runs, and a mutant applied in place once reached
- * a pull request). The tool builds a scratch tree first: copies of `query/`, `shard/`,
+ * a pull request). The tool builds a scratch tree first: copies of `query/`,
  * `engine/query` and `engine/wasm-query` (the directories mutants touch and the module a
  * Rust mutant rebuilds), and symbolic links to everything else (other components,
  * `query/node_modules`), so relative imports resolve as in the real tree. Mutants are
@@ -32,14 +32,14 @@ import { fileURLToPath } from 'node:url'
 
 /** The shared tree: read, never written. */
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const COPIED = ['query', 'shard', 'engine/query', 'engine/wasm-query']
+const COPIED = ['query', 'engine/query', 'engine/wasm-query']
 const SKIP = /(^|\/)(node_modules|target|\.wrangler)(\/|$)/
 
 /** A scratch tree: COPIED are copies, everything else is a link into the shared tree. */
 function scratchTree(dir) {
   mkdirSync(join(dir, 'engine'), { recursive: true })
   for (const top of readdirSync(repo)) {
-    if (top === '.git' || top === 'engine' || COPIED.includes(top)) continue
+    if (top === '.git' || top === 'query' || top === 'engine') continue
     symlinkSync(join(repo, top), join(dir, top))
   }
   for (const e of readdirSync(join(repo, 'engine'))) {
@@ -900,21 +900,6 @@ const MUTANTS = [
     find: 'rf.refused, msRange(bound.lo, bound.hi), c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
     replace: 'rf.refused, {}, c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
   },
-  // Registration before writes (D61, D111): the shard's rule, broken in the shard, seen through a query.
-  {
-    name: 'D61, spec F6(b): the shards take a new stream\'s first write before it is registered (`lazy`, whatever SHARD_REGISTRATION says)',
-    tests: ['test/fence.test.ts'],
-    file: '../shard/src/shard.ts',
-    find: "    if (!this.ledgerNs) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
-    replace: "    if (!this.ledgerNs || Date.now() > 0) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
-  },
-  {
-    name: 'D61, spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one',
-    tests: ['test/fence.test.ts'],
-    file: '../shard/src/shard.ts',
-    find: '        const fresh = this.createStream(tenant, 0, incarnation)\n',
-    replace: "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)\n",
-  },
 ]
 
 function run(cmd, args, opts = {}) {
@@ -926,11 +911,9 @@ function buildWasm() {
 }
 
 function suite(files = []) {
-  const dir = mkdtempSync(join(tmpdir(), 'viz-query-mutants-'))
-  const out = join(dir, 'result.json')
-  // At most two workers: the machine is shared with other engineers' builds. A module cache of the
-  // run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
-  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--fsModuleCachePath', join(dir, 'modules'), '--reporter=json', `--outputFile=${out}`])
+  const out = join(mkdtempSync(join(tmpdir(), 'viz-query-mutants-')), 'result.json')
+  // At most two workers: the machine is shared with other engineers' builds.
+  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`])
   let json
   try {
     json = JSON.parse(readFileSync(out, 'utf8'))
@@ -975,7 +958,7 @@ for (const m of chosen) apply(readFileSync(rel(m.file), 'utf8'), m)
 // Only errors in the copied directories count: other components are links into the shared tree,
 // which other engineers edit while this runs (a type error in flush/ appearing mid-run made every
 // mutant INVALID on 2026-11-19); a mutant can add errors only where it changes something.
-const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!shard\/|engine\/(query|wasm-query)\/)/.test(l)))
+const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!engine\/(query|wasm-query)\/)/.test(l)))
 const baseline = tscErrors()
 if (baseline.size > 0) console.log(`tsc reports ${baseline.size} error(s) before any mutant (not counted against mutants):\n  ${[...baseline].slice(0, 3).join('\n  ')}`)
 

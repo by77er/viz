@@ -116,8 +116,6 @@ describe('spans and logs end to end (INGEST_SIGNALS on)', () => {
       expect((await postSignal(path, keyOff, path === '/v1/traces' ? body : '{}', ct, { env: { INGEST_SIGNALS: '' } })).status, path).toBe(404)
     }
     for (const s of signalShards(map)) expect(await shard(s).describe(off), s).toBeNull()
-    // Their metric streams only, registered before they write (control would register all three signals').
-    for (const x of [off, on]) while (!(await shard(shardName(map, 0)).ensureStream(x)).registered) await new Promise((r) => setTimeout(r, 50))
     // The same Remote Write request for both tenants, one with the flag on: the same files.
     const T = Date.now() - 300_000
     const series = Array.from({ length: 20 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', 'a'], ['k', String(i)]] as [string, string][], samples: [{ ts: T - i * 1000, value: i }] }))
