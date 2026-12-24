@@ -5,6 +5,8 @@ import {
   type IntrospectionResult,
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
+  OAUTH_SCOPES,
+  OAUTH_SCOPE_INCLUDES,
   type OAuthApproveAnswer,
   type OAuthEarlierConnection,
   type OAuthGrantView,
@@ -28,7 +30,9 @@ import {
   type AuthzRequest,
   approverScopes,
   callback,
+  covers,
   decodeRequest,
+  displayName,
   hashCredential,
   isLoopback,
   mintCredential,
@@ -42,6 +46,7 @@ import {
   sealAad,
   unseal,
   verifyClientId,
+  wordsShown,
 } from './oauth'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
 import { decodeCursor, encodeCursor, fields, isRecord, iso, pageLimit, randomId } from './util'
@@ -90,6 +95,8 @@ export interface GrantRow {
   revoked_at: number | null
   revoked_by: string | null
   revoke_reason: string | null
+  /** The wording of the scopes it was approved under (contracts/oauth.ts, OAUTH_WORDS_VERSION). */
+  words_version: number
 }
 
 interface CodeRow {
@@ -114,11 +121,13 @@ interface TokenRow {
 }
 
 const CLIENT_COLS = 'id, client_id, name, redirect_uris, registered_at, bound_at, bound_by, last_used_at'
-const GRANT_COLS = 'id, client, scopes, resource, key, created_at, created_by, expires_at, last_used_at, revoked_at, revoked_by, revoke_reason'
+const GRANT_COLS = 'id, client, scopes, resource, key, created_at, created_by, expires_at, last_used_at, revoked_at, revoked_by, revoke_reason, words_version'
 const TOKEN_COLS = 'hash, kind, grant_id, scopes, issued_at, expires_at, rotated_at, sealed'
 
 const loadGrant = (t: Tenant, id: string): GrantRow | undefined => t.one<GrantRow>(`SELECT ${GRANT_COLS} FROM oauth_grants WHERE tenant = ? AND id = ?`, t.tenant, id)
-const loadClient = (t: Tenant, id: string): ClientRow | undefined => t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id)
+/** A stored client, its name cleaned as it is read: an earlier release may have stored it. */
+const readable = (c: ClientRow | undefined): ClientRow | undefined => c && { ...c, name: displayName(c.name) }
+const loadClient = (t: Tenant, id: string): ClientRow | undefined => readable(t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id))
 const keyOf = (t: Tenant, g: GrantRow) =>
   g.key === null ? undefined : t.one<{ id: string; name: string; key_id: string; disabled: number; expires_at: number | null }>('SELECT id, name, key_id, disabled, expires_at FROM keys WHERE tenant = ? AND id = ?', t.tenant, g.key)
 
@@ -189,11 +198,16 @@ export function grantView(t: Tenant, g: GrantRow, now: number): OAuthGrantView {
   }
 }
 
-/** What ending a grant does, inside the caller's transaction: its tokens and codes are deleted, its key removed from SQLite and KV (revocation generation bumped). The caller writes the audit entry. */
+/**
+ * What ending a grant does, inside the caller's transaction: its tokens and its unused code are deleted, its key removed from SQLite and KV
+ * (revocation generation bumped). The caller writes the audit entry. A used code stays until it would have expired, without
+ * what it sealed: it is the record that its request was approved, so ending the grant does not make the request good again (D107).
+ */
 function endGrant(t: Tenant, g: GrantRow, actor: Actor, now: number, reason: string): void {
   t.run('UPDATE oauth_grants SET revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE tenant = ? AND id = ?', now, JSON.stringify(actor), reason, t.tenant, g.id)
   t.run('DELETE FROM oauth_tokens WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)
-  t.run('DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)
+  t.run('DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ? AND used_at IS NULL', t.tenant, g.id)
+  t.run("UPDATE oauth_codes SET sealed = '' WHERE tenant = ? AND grant_id = ?", t.tenant, g.id)
   if (keyOf(t, g)) dropKey(t, g.key!, now)
 }
 
@@ -265,6 +279,9 @@ function namedToEnd(t: Tenant, client: ClientRow | null | undefined, shown: read
   })
 }
 
+/** Asked for and not in what is `granted`, by itself or by a wider scope. */
+const notGiven = (asked: readonly OAuthScope[], granted: readonly OAuthScope[]): OAuthScope[] => asked.filter((s) => !covers(granted, s))
+
 const connection = (g: GrantRow): OAuthEarlierConnection => ({ grant: g.id, approvedAt: iso(g.created_at)!, lastUsedAt: iso(g.last_used_at) })
 
 const approve: Op = (t, c) => {
@@ -282,10 +299,15 @@ const approve: Op = (t, c) => {
   const resource = servedResource(cfg, req.resource)
   if (resource === null) throw invalid('The request is for a resource this server does not issue tokens for.', `Tokens are issued for ${cfg.resources.join(', ')} only. Ask the application to connect to one of those addresses.`, { field: 'request' })
 
+  // Asked for and not held by the key, and what the request's application has already: said also when a limit refuses the approval, so
+  // that the person can make room with `ends` (contracts/oauth.ts, OAuthApproveAnswer).
+  const mine = approverScopes(c.id.scopes)
+  const atLimit = (known: GrantRow[]) => ({ earlier: known.map(connection), withheld: notGiven(req.scope, req.scope.filter((s) => mine.has(s))) })
+
   // The client: bound in this tenant already, or a signed registration young enough to bind now. A
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
   // document may have changed since it was bound, and the approval follows what it says now.
-  let client = t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
+  let client = readable(t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id))
   let evicted: ClientRow | null = null
   const reg = p.registration
   const byDocument = isClientIdUrl(req.client_id)
@@ -306,7 +328,7 @@ const approve: Op = (t, c) => {
     // new client id each time) then cost one row each only while they hold a grant. Refused only when
     // every bound client holds a live grant (round 2 of the review, B4).
     if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_clients WHERE tenant = ?', t.tenant)!.n >= OAUTH_LIMITS.clientsPerTenant && !(evicted = inertClient(t, c.now))) {
-      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant.`, 'Revoke grants of applications no longer used (POST /api/v1/control/oauth/grants/{id}/revoke): an application with no live grant gives way to a new one.')
+      throw new Problem(409, 'too-many-clients', `This tenant already has ${OAUTH_LIMITS.clientsPerTenant} OAuth clients, each with a live grant.`, 'Revoke grants of applications no longer used (POST /api/v1/control/oauth/grants/{id}/revoke): an application with no live grant gives way to a new one.', atLimit([]))
     }
   }
   // A registration is immutable, so a bound one keeps its URIs; a document's are what it says now,
@@ -318,13 +340,17 @@ const approve: Op = (t, c) => {
   // Exact match against what the client registered (OAuth 2.1 §4.1.1, MCP "Open Redirection").
   if (!redirectUriMatches(uris, req.redirect_uri)) throw invalid('The redirect URI is not one the application registered.', 'Ask the application to connect again.', { field: 'request' })
 
-  // One approval per request (D107), known by its challenge, which a client makes for one request
-  // (RFC 9700 §2.1.1). Its code was taken: the application has what it asked for, and another grant is
+  // One approval per request (D107), known by its application and its challenge, which a client makes for one
+  // request (RFC 9700 §2.1.1). Its code was taken: the application has what it asked for, and another grant is
   // one nobody asked for. Its code was not: the answer was lost, or two pages were open, and the new
   // grant takes the first one's place. The first ends here, before the bounds below count it, and is
   // recorded in this approval's audit entry (one per mutation); a refusal or a dry run undoes it with
-  // everything else.
-  const earlier = t.one<{ grant_id: string; used_at: number | null }>('SELECT grant_id, used_at FROM oauth_codes WHERE tenant = ? AND challenge = ? ORDER BY used_at IS NULL LIMIT 1', t.tenant, req.code_challenge)
+  // everything else. An application no longer bound (D101) is not known to be another one: its request counts as this one's.
+  const earlier = t.one<{ grant_id: string; used_at: number | null }>(
+    `SELECT o.grant_id, o.used_at FROM oauth_codes o JOIN oauth_grants g ON g.tenant = o.tenant AND g.id = o.grant_id LEFT JOIN oauth_clients c ON c.tenant = g.tenant AND c.id = g.client
+      WHERE o.tenant = ? AND o.challenge = ? AND (c.client_id = ? OR c.id IS NULL) ORDER BY o.used_at IS NULL LIMIT 1`,
+    t.tenant, req.code_challenge, req.client_id,
+  )
   if (earlier && earlier.used_at !== null) {
     throw new Problem(409, 'already-approved', 'This request was approved already, and the application took its approval code. Nothing more was granted.', 'Go back to the application. If it is not connected, connect again from there: that makes a new request.', { grant: earlier.grant_id })
   }
@@ -341,14 +367,16 @@ const approve: Op = (t, c) => {
   // Scopes: what was asked, narrowed by the person if they wish, and never more than their own key holds.
   let wanted: OAuthScope[] = req.scope
   if (b.scopes !== undefined) {
-    if (!Array.isArray(b.scopes) || b.scopes.length === 0 || !b.scopes.every((s) => typeof s === 'string' && (req.scope as string[]).includes(s))) {
-      throw invalid('"scopes" must be a non-empty list chosen from the scopes the application asked for.', `It asked for: ${req.scope.join(', ')}.`, { field: 'scopes' })
+    // Fewer than asked for: one left out, or in the place of one a narrower one that it includes. Never more.
+    const within = OAUTH_SCOPES.filter((s) => covers(req.scope, s))
+    if (!Array.isArray(b.scopes) || b.scopes.length === 0 || !b.scopes.every((s) => (within as unknown[]).includes(s))) {
+      throw invalid('"scopes" must be a non-empty list chosen from the scopes the application asked for, and those they include.', `Choose from: ${within.join(', ')}.`, { field: 'scopes' })
     }
-    wanted = req.scope.filter((s) => (b.scopes as string[]).includes(s))
+    wanted = within.filter((s) => (b.scopes as unknown[]).includes(s))
   }
-  const mine = approverScopes(c.id.scopes)
   const granted = wanted.filter((s) => mine.has(s))
-  const withheld = req.scope.filter((s) => !granted.includes(s))
+  const withheld = notGiven(req.scope, granted)
+  const included = OAUTH_SCOPES.filter((s) => !granted.includes(s) && covers(granted, s))
   if (granted.length === 0) {
     throw new Problem(403, 'nothing-to-grant', 'Your key holds none of the scopes this would grant; an application never gets more than the person who approves it.', `Approve with a key that also holds ${wanted.join(', ')}, or grant fewer scopes.`, { requested: req.scope })
   }
@@ -356,13 +384,13 @@ const approve: Op = (t, c) => {
   // Bounds per tenant.
   const recent = t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_grants WHERE tenant = ? AND created_at > ?', t.tenant, c.now - HOUR_MS)!.n
   if (recent >= OAUTH_LIMITS.approvalsPerHour) {
-    throw new Problem(429, 'too-many-approvals', `This tenant approved ${OAUTH_LIMITS.approvalsPerHour} OAuth clients in the last hour, the most it may.`, 'Wait, then approve again.', {}, { 'Retry-After': '600' })
+    throw new Problem(429, 'too-many-approvals', `This tenant approved ${OAUTH_LIMITS.approvalsPerHour} OAuth clients in the last hour, the most it may.`, 'Wait, then approve again.', atLimit(left), { 'Retry-After': '600' })
   }
   if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_grants WHERE tenant = ? AND revoked_at IS NULL AND expires_at > ?', t.tenant, c.now)!.n >= OAUTH_LIMITS.liveGrantsPerTenant) {
-    throw new Problem(409, 'too-many-grants', `This tenant already has ${OAUTH_LIMITS.liveGrantsPerTenant} live OAuth grants.`, 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.')
+    throw new Problem(409, 'too-many-grants', `This tenant already has ${OAUTH_LIMITS.liveGrantsPerTenant} live OAuth grants.`, 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', atLimit(left))
   }
   if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM keys WHERE tenant = ?', t.tenant)!.n >= t.caps.maxKeys) {
-    throw new Problem(409, 'too-many-keys', `This tenant already has ${t.caps.maxKeys} keys; each grant needs one.`, 'Delete keys or revoke grants that are no longer used.')
+    throw new Problem(409, 'too-many-keys', `This tenant already has ${t.caps.maxKeys} keys; each grant needs one.`, 'Delete keys or revoke grants that are no longer used.', atLimit(left))
   }
 
   if (!client) {
@@ -386,8 +414,8 @@ const approve: Op = (t, c) => {
   const expiresAt = c.now + OAUTH_LIFETIMES.grantDays * DAY_MS
   const key = newKey(t, c.actor, c.now, { name: `${GRANT_KEY_PREFIX}${p.grantId}`, scopes: granted, kind: 'agent', expiresAt }, p.key)
   t.run(
-    'INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    t.tenant, p.grantId, client.id, JSON.stringify(granted), resource, key.view.id as string, c.now, JSON.stringify(c.actor), expiresAt,
+    'INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at, words_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    t.tenant, p.grantId, client.id, JSON.stringify(granted), resource, key.view.id as string, c.now, JSON.stringify(c.actor), expiresAt, wordsShown(req),
   )
   const codeExpires = c.now + OAUTH_LIFETIMES.codeSeconds * 1000
   t.run(
@@ -408,20 +436,24 @@ const approve: Op = (t, c) => {
   const docHost = byDocument ? new URL(req.client_id).hostname : null
   // `readAt`: when the description the page showed was read (design review round 2, R2-1).
   const publishedOn = byDocument ? { host: docHost!, uri: req.client_id, readAt: iso(reg!.fetched * 1000)! } : null
+  // The sentences of the page, for somebody who approves without having seen it. None holds text the application chose but a host: its name is in
+  // `grant.client`, its addresses in `publishedOn` and `returnsTo`.
   // Anyone can make an authorization link and ask a person to approve it (review of D44, m-5): said first, for every redirect.
-  const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]
-  warnings.push(`The application's name ("${client.name}") is the name it gives itself. viz has not checked it.`)
-  if (publishedOn) warnings.push(`The description was read at ${publishedOn.uri}. That shows only where it is published. Anyone who can put files on ${publishedOn.host} could have written it.`)
+  const warnings = ['Approve only if you started this yourself, just now. Anyone can make an authorization link and send it to you.']
+  warnings.push("The application's name is the one it gives itself. viz has not checked it.")
+  if (docHost !== null) warnings.push(`viz read the application's description on ${docHost}. Anyone who can put files there could have written it.`)
+  else warnings.push('viz does not know who made the application. Any program can give itself this name.')
   // The page showed an older copy: so does the answer, with its age now (design review round 2, R2-1).
   if (publishedOn && reg!.stale) warnings.push(staleCopySentences(reg!.fetched * 1000, c.now).join(' '))
   if (isLoopback(req.redirect_uri)) {
-    warnings.push(`The approval code goes to a program on the computer that opens the "redirect" link (${host})${docHost !== null ? `, not ${docHost}` : ''}. Any program listening on that port can receive the approval code.`)
+    warnings.push(`The approval code goes to a program on the computer that opens the "redirect" link (${host})${docHost !== null ? `, not ${docHost}` : ''}. Any program listening on that port can receive it.`)
   } else if (docHost !== null && new URL(req.redirect_uri).hostname !== docHost) {
-    warnings.push(`The approval code goes to ${new URL(req.redirect_uri).hostname}, not to ${docHost}, which published the description.`)
+    warnings.push(`The approval code goes to ${new URL(req.redirect_uri).hostname}, not to ${docHost}, which published the description. Go on only if you know it.`)
   } else {
-    warnings.push(`The approval code goes to ${host}, which the application chose.`)
+    warnings.push(`The approval code goes to ${host}, which the application chose. Go on only if you know it.`)
   }
   if (replaced) warnings.push('This request was approved before and its approval code was not used. That approval has ended; this one takes its place.')
+  if (included.length) warnings.push(`${granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s))).join(' and ')} includes ${included.join(' and ')}: the application can do that too.`)
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   if (ended.length) warnings.push(`Earlier connections of this application that end with this approval: ${ended.length}.`)
   if (left.length) warnings.push(`Earlier connections of this application that your key approved and that stay: ${left.length}. To end them with this approval, name them in "ends" ("earlier" lists them).`)
@@ -684,6 +716,7 @@ export async function introspect(t: Tenant, token: string, resource: string, now
     kind: 'agent',
     name: k.name,
     scopes,
+    wordsVersion: g.words_version,
     mayApply: mayApply(t, { id: { tenant: t.tenant, subject: `key:${k.id}`, kind: 'agent', scopes } } as Ctx),
     expiresAt: row.expires_at,
     credential: `viz_${k.key_id}_${secret}`,

@@ -98,7 +98,7 @@ describe('the authorization request: exact redirect URIs, PKCE S256 only, and ne
     expect(res.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'")
     expect(res.headers.get('Location')).toBeNull()
     expect(res.text).toContain('Returns to:   127.0.0.1:33418')
-    expect(res.text).toContain('              That is a program on the computer that opens the "redirect" link (below).\n              Any program listening on that port can receive the approval code.')
+    expect(res.text).toContain('              That is a program on that computer.\n              Any program listening on that port can receive the approval code.')
     expect(res.text).toMatch(/read\s+read your metrics/)
     expect(res.text).toMatch(/dashboards:write\s+suggest new dashboards and changes, for a person to apply/)
     expect(res.text).toContain(`Resource:     ${RESOURCE}`)
@@ -245,6 +245,23 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     const none = await approve(t.admin, handle!)
     expect(none.status).toBe(403)
     expect(none.body.code).toBe('nothing-to-grant')
+    // What a granted scope includes is granted with it, so it is not said to be withheld, and the answer says it (OAUTH_SCOPE_INCLUDES).
+    const wide = async (scope: string, scopes?: string[]) => (await approve(await personKey(t.admin), (await newRequest(await newClient(), { scope })).handle!, { dryRun: true, ...(scopes ? { scopes } : {}) })).body
+    const suggests = await wide('dashboards:read dashboards:write', ['dashboards:write'])
+    expect([suggests.grant.scopes, suggests.withheld]).toEqual([['dashboards:write'], []])
+    expect(suggests.warnings).toContain('dashboards:write includes dashboards:read: the application can do that too.')
+    const changes = await wide('read dashboards:apply')
+    expect([changes.grant.scopes, changes.withheld]).toEqual([['read', 'dashboards:apply'], []])
+    expect(changes.warnings).toContain('dashboards:apply includes dashboards:read and dashboards:write: the application can do that too.')
+    const both = await wide('dashboards:read dashboards:write')
+    expect(both.warnings.join(' ')).not.toContain('includes')
+    const left = await wide('dashboards:read dashboards:write dashboards:apply', ['dashboards:read'])
+    expect(left.withheld).toEqual(['dashboards:write', 'dashboards:apply'])
+    expect(left.warnings).toContain('Not granted, because your key does not hold them or you left them out: dashboards:write, dashboards:apply.')
+    // Narrower than what was asked for: a scope left out, or one that it includes in its place. Never another, and never a wider one.
+    const less = await wide('dashboards:apply', ['dashboards:read'])
+    expect([less.grant.scopes, less.withheld]).toEqual([['dashboards:read'], ['dashboards:apply']])
+    for (const more of [['dashboards:apply'], ['dashboards:write', 'dashboards:apply'], ['read'], ['admin'], 'read', []]) expect(await wide('dashboards:write', more as string[]), JSON.stringify(more)).toMatchObject({ status: 422, field: 'scopes' })
     // A person may narrow, never widen.
     const dana = await personKey(t.admin)
     const narrowed = await approve(dana, (await newRequest(await newClient(), { scope: 'read dashboards:read' })).handle!, { scopes: ['read'] })
@@ -389,7 +406,8 @@ describe('consent: a person approves, with a key that holds admin, and never gra
     })
     const tooManyClients = await approve(dana2, (await newRequest(await newClient())).handle!)
     expect(tooManyClients.status).toBe(409)
-    expect(tooManyClients.body.code).toBe('too-many-clients')
+    // An application this tenant does not know has no earlier connections; the refusal says so in the same members as the other bounds.
+    expect(tooManyClients.body).toMatchObject({ code: 'too-many-clients', earlier: [], withheld: [] })
     await runInDurableObject(stubOf(u.tenant), (_i, s) => {
       s.storage.sql.exec("DELETE FROM oauth_grants WHERE tenant = ? AND id LIKE 'g_live%'", u.tenant)
       s.storage.sql.exec("DELETE FROM oauth_clients WHERE tenant = ? AND id LIKE 'c_fill%'", u.tenant)
@@ -745,11 +763,11 @@ describe('no credential at rest, in a log line or in an error body', () => {
     note(await form('/oauth/token', { grant_type: 'refresh_token', client_id: d.clientId, refresh_token: d.refresh, client_secret: d.access }))
     note(await form('/oauth/revoke', { token: d.access }))
     note(await oauthFetch(authorizeUrl(c.clientId, c.verifier, { redirect: `https://x.example/${c.access}` })))
-    // and grants whose code rows are still stored: one exchanged once (kept, spent, until it expires), one never exchanged
+    // and grants whose code rows are still stored: one exchanged once (kept, spent, until it expires), one never exchanged, and the two above, whose grants ended
     const once = await connect(dana)
     keep(once.code, once.access, once.refresh, once.verifier)
     await connectCode(dana)
-    expect((await sql(t.tenant, 'SELECT hash FROM oauth_codes WHERE tenant = ?', t.tenant)).length).toBe(2)
+    expect((await sql(t.tenant, 'SELECT hash FROM oauth_codes WHERE tenant = ?', t.tenant)).length).toBe(4)
     // probe: a line logged inside the Tenant object reaches the spy, so the check below sees the object's logs too
     await runInDurableObject(stubOf(t.tenant), () => console.error('probe from the object'))
     expect(logged.some((l) => l.includes('probe from the object'))).toBe(true)
@@ -781,7 +799,7 @@ describe('versioned storage', () => {
       const opened = openSchema(s.storage, { ...TENANT_SCHEMA, migrations: TENANT_SCHEMA.migrations.slice(0, 2) })
       return { opened, before, after: dumpOf(s) }
     })
-    expect(res.opened).toMatchObject({ status: 'ok', version: 3, compat: 1, known: 2, migrated: [] })
+    expect(res.opened).toMatchObject({ status: 'ok', version: TENANT_SCHEMA.migrations.length, compat: 1, known: 2, migrated: [] })
     expect(res.after).toEqual(res.before)
   })
 })

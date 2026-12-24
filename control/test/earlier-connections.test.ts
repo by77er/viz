@@ -6,7 +6,8 @@
 import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { OAUTH_LIMITS, OAUTH_SCOPES } from '../../contracts/oauth'
-import { get, makeKey, newTenant, stubOf } from './helpers'
+import { DEFAULT_CAPS } from '../src/caps'
+import { get, makeKey, newTenant, post, stubOf } from './helpers'
 import { RESOURCE, approve, codeOf, connect, exchange, introspect, newClient, newRequest, refresh, revokeAtServer } from './oauth'
 
 const personKey = async (admin: string) => (await makeKey(admin, ['admin', ...OAUTH_SCOPES])).key
@@ -93,15 +94,53 @@ describe('an application that signs in again', () => {
     expect((await get(admin, `/oauth/grants/${one.grant.id}`)).body.grant.revokeReason).toBe('client')
   })
 
-  it('a tenant with no room for another grant can approve by ending one', async () => {
+  it('a tenant with no room says so with what the application has already and what the key lacks, and can approve by ending one', async () => {
     const { tenant, admin } = await newTenant('earlier')
-    const dana = await personKey(admin)
+    const dana = (await makeKey(admin, ['admin', 'read'])).key
     const one = await connect(dana)
+    const exec = (q: string, ...b: SqlStorageValue[]) => runInDurableObject(stubOf(tenant), (_i, s) => void s.storage.sql.exec(q, ...b))
+    const fill = (id: string, client: string, at: number) =>
+      exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, ?, '[]', ?, NULL, ?, '{}', ?)", tenant, id, client, RESOURCE, at, Date.now() + 86_400_000)
+    const refused = async (code: string, status: number) => {
+      for (const extra of [{}, { dryRun: true }]) {
+        const { handle } = await newRequest(one.clientId, { scope: 'read dashboards:read monitors:read' })
+        const r = await approve(dana, handle!, extra)
+        expect([r.status, r.body.code], code).toEqual([status, code])
+        expect(ids(r.body.earlier), code).toEqual([one.grant.id])
+        // `admin` stands for the dashboards scopes; a key that does not hold monitors:read cannot grant it.
+        expect(r.body.withheld, code).toEqual(['monitors:read'])
+      }
+      return (await newRequest(one.clientId, { scope: 'read' })).handle!
+    }
+
+    for (let i = 1; i < OAUTH_LIMITS.liveGrantsPerTenant; i++) await fill(`g_fill${i}`, 'c_x', 0)
+    let handle = await refused('too-many-grants', 409)
+    const ap = await approve(dana, handle, { ends: [one.grant.id] })
+    expect(ap.status).toBe(201)
+    expect(await introspect(tenant, one.access)).toMatchObject({ status: 'inactive' })
+    await exec("DELETE FROM oauth_grants WHERE tenant = ? AND id LIKE 'g_fill%'", tenant)
+    // That approval's code is not taken, so it is no connection yet.
+    await post(admin, `/oauth/grants/${ap.body.grant.id}/revoke`)
+
+    // The same for the tenant's keys: each grant needs one, and a connection that ends gives its own back.
+    one.grant = (await connect(dana, { client: one.clientId })).grant
     await runInDurableObject(stubOf(tenant), (_i, s) => {
-      for (let i = 1; i < OAUTH_LIMITS.liveGrantsPerTenant; i++) s.storage.sql.exec("INSERT INTO oauth_grants (tenant, id, client, scopes, resource, key, created_at, created_by, expires_at) VALUES (?, ?, 'c_x', '[]', ?, NULL, 0, '{}', ?)", tenant, `g_fill${i}`, RESOURCE, Date.now() + 86_400_000)
+      const { n } = s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM keys WHERE tenant = ?', tenant).one()
+      for (let i = n; i < DEFAULT_CAPS.maxKeys; i++) s.storage.sql.exec("INSERT INTO keys (tenant, id, name, kind, scopes, key_id, created_at, created_by) VALUES (?, ?, ?, 'key', '[]', ?, 0, '{}')", tenant, `k_fill${i}`, `fill ${i}`, `fill${i}`)
     })
-    const { handle } = await newRequest(one.clientId)
-    expect((await approve(dana, handle!)).body.code).toBe('too-many-grants')
-    expect((await approve(dana, handle!, { ends: [one.grant.id] })).status).toBe(201)
+    handle = await refused('too-many-keys', 409)
+    const third = await approve(dana, handle, { ends: [one.grant.id] })
+    expect(third.status).toBe(201)
+    await exec("DELETE FROM keys WHERE tenant = ? AND id LIKE 'k_fill%'", tenant)
+    await post(admin, `/oauth/grants/${third.body.grant.id}/revoke`)
+
+    // And for its approvals in an hour, where ending one makes no room.
+    const again = await connect(dana, { client: one.clientId })
+    one.grant = again.grant
+    await exec('UPDATE oauth_grants SET created_at = 0 WHERE tenant = ? AND id <> ?', tenant, again.grant.id)
+    for (let i = 1; i < OAUTH_LIMITS.approvalsPerHour; i++) await fill(`g_hour${i}`, 'c_x', Date.now())
+    await exec("UPDATE oauth_grants SET revoked_at = 1 WHERE tenant = ? AND id LIKE 'g_hour%'", tenant)
+    handle = await refused('too-many-approvals', 429)
+    expect((await approve(dana, handle, { ends: [again.grant.id] })).body.code).toBe('too-many-approvals')
   })
 })

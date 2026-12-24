@@ -174,8 +174,8 @@ const mutants = [
   ['review m-1: an approver key\'s expiry is no alarm deadline', [['src/ops-oauth.ts', '    if (expires !== null) out.push(expires)\n', '']]],
   ['review m-2: a body without Content-Length is read whole before its size is checked', [['src/oauth-http.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    parts.push(value)', '    parts.push(value)'], ['src/oauth-http.ts', '  const out = new Uint8Array(size)\n', '  if (size > max) return null\n  const out = new Uint8Array(size)\n']]],
   ['review m-3: a redirect URI may carry non-ASCII (bidirectional, invisible) characters', [['src/oauth.ts', "  if (/[^\\x20-\\x7e]/.test(u)) return 'must be ASCII", "  if (false) return 'must be ASCII"]]],
-  ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', '  const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]', '  const warnings = isLoopback(req.redirect_uri) ? [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`] : []']]],
-  ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    'Approve only a connection you started yourself, in the application you mean to connect.',\n    'Anyone can make a link to this page and send it to you.',\n", "    ...(v.returnsTo.loopback ? ['Approve only a connection you started yourself, in the application you mean to connect.', 'Anyone can make a link to this page and send it to you.'] : []),\n"]]],
+  ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', "  const warnings = ['Approve only if you started this yourself, just now. Anyone can make an authorization link and send it to you.']", "  const warnings = isLoopback(req.redirect_uri) ? ['Approve only if you started this yourself, just now. Anyone can make an authorization link and send it to you.'] : []"]]],
+  ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    RULE,\n    v.returnsTo.loopback ?", "    ...(v.returnsTo.loopback ? [RULE] : []),\n    v.returnsTo.loopback ?"]]],
   // ---- rate limits in front of OAuth (D70): src/ratelimit.ts, src/oauth-http.ts, src/introspection.ts, the per-grant refresh limit in src/ops-oauth.ts ----
   // ---- D70 (as rewritten after its review, design/reviews/d70-rate-limits.md, from here to the per-grant ones); the review's further ones are at the end ----
   ["rate limit (D70): registration and the authorization page do not ask the source limit", [["src/oauth-http.ts", "    if (SOURCE_FIRST[path]?.includes(req.method)) {\n", "    if (false) {\n"]]],
@@ -304,7 +304,7 @@ const mutants = [
   ['D107: a page or its facts may be kept', [['src/oauth-http.ts', "  ...NO_STORE,\n  Vary: 'Accept',\n", "  Vary: 'Accept',\n"]]],
   ['D107: another site may read the facts', [['src/oauth-http.ts', "  Vary: 'Accept',\n", "  Vary: 'Accept',\n  'Access-Control-Allow-Origin': '*',\n"]]],
   ['D107: a client that names no HTML is given the door', [['src/oauth-http.ts', "  return (q['text/html'] ?? 0) > 0 && q['text/html']! >= (q['text/plain'] ?? 0) ? 'html' : 'text'", "  return (q['text/html'] ?? q['*/*'] ?? 0) > 0 ? 'html' : 'text'"]]],
-  ['D107: opening the door spends the network\'s allowance', [['src/oauth-http.ts', "      if (form === 'html') return door(", "      if (form === 'html' && ((await limitSource(env, req)) || true)) return door("]]],
+  ['D107: opening the door spends the network\'s allowance', [['src/oauth-http.ts', "      if (form === 'html') return door(", "      if (form === 'html' && ((await limitSource(env, req, 'authorize')) || true)) return door("]]],
   ['D107: the facts are not counted against the network', [['src/oauth-http.ts', "      if (form === 'html') return door(", "      if (form === 'json') return await authorize(req, env, cfg, form)\n      if (form === 'html') return door("]]],
   ['D107: a refused address is offered as the way back', [['src/oauth-http.ts', "    return cannotReturn('redirect-uri-unregistered', ", "    if (redirectUri) return toClient(redirectUri, null, cfg.issuer, 'invalid_request', 'redirect_uri is not registered.')\n    return cannotReturn('redirect-uri-unregistered', "]]],
   ['D107: a decline without the application\'s state', [['src/oauth-http.ts', "error_description: 'The person declined the connection.', state, iss: cfg.issuer })", "error_description: 'The person declined the connection.', state: null, iss: cfg.issuer })"]]],
@@ -322,6 +322,54 @@ const mutants = [
   ['D107: earlier connections: ended only after the bounds are counted', [['src/ops-oauth.ts', "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n", ''], ['src/ops-oauth.ts', "  if (!client) {\n    // The client that gives way at the bound", "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n  if (!client) {\n    // The client that gives way at the bound"]]],
   ['D107: earlier connections: said to have ended, and live', [['src/ops-oauth.ts', "  for (const g of ended) endGrant(t, g, c.actor, c.now, 'person')\n", '']]],
   ['D107: earlier connections: the ended ones are not in the audit entry', [['src/ops-oauth.ts', '    ...(ended.length ? { endedGrants:', '    ...(false && ended.length ? { endedGrants:']]],
+  // The name an application gives itself, without the characters that show as nothing (contracts/text.ts).
+  ['D107: names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
+  ['D107: names: what shows as nothing stays in a name', [['src/oauth.ts', "    .replace(INVISIBLE, ' ')\n", '']]],
+  ['D107: names: a name of blanks is a name', [['src/oauth.ts', "one || 'unnamed application'", 'one']]],
+  ['D107: names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
+  ['D107: names: one in an earlier copy of a description is shown as it was signed', [['src/cimd.ts', 'name: displayName(d.name)', 'name: d.name']]],
+  ['D107: names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', 'c && { ...c, name: displayName(c.name) }', 'c']]],
+  ['D107: names: half a character stays in a name', [['../contracts/text.ts', String.raw`\p{Cc}\p{Cs}`, String.raw`\p{Cc}`]]],
+  ['D107: names: a name is cut inside a letter', [['src/oauth.ts', "  for (const { segment, index } of LETTERS.segment(one)) {\n    taken += [...segment].length\n    if (taken > OAUTH_LIMITS.clientNameLength) return `${one.slice(0, index).trimEnd()}…`\n  }\n", "  if ([...one].length > OAUTH_LIMITS.clientNameLength) return `${[...one].slice(0, OAUTH_LIMITS.clientNameLength).join('')}…`\n"]]],
+  ['D107: names: any number of marks stand on one letter', [['src/oauth.ts', "    .replace(TOO_MANY_MARKS, '$1')\n", '']]],
+  ['D107: names: a mark before the first letter is drawn over what is before the name', [['src/oauth.ts', String.raw`    .replace(/^[\s\p{M}]+/u, '')`, "    .replace(/^\\s+/u, '')"]]],
+  // What a request says is not said again by viz (test/authorize-forms.test.ts, "what a request says is not said again by viz").
+  ['D107: repeats: whatever is asked for as a scope is named', [['src/oauth.ts', 'unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null', 'unknown[0] ?? null']]],
+  ['D107: repeats: a parameter sent twice is named, whatever it is called', [['src/oauth-http.ts', "${FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'}", 'The parameter ${k}']]],
+  ['D107: repeats: an address that is refused as a client id is said', [['src/oauth-http.ts', 'The application is identified by an address that viz does not accept: the client id ${problem}.', 'The application is identified by ${clientId}, but the client id ${problem}.']]],
+  ['D107: repeats: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
+  // Who asks, and what it is counted as (the same file, "who asks, and what it is counted as").
+  ['D107: counts: every use spends one count', [['src/ratelimit.ts', '`${use}.${sentBy(req)}|${key}`', '`${sentBy(req)}|${key}`']]],
+  ['D107: counts: whoever sends spends one count', [['src/ratelimit.ts', '`${use}.${sentBy(req)}|${key}`', '`${use}|${key}`']]],
+  ['D107: counts: what another site\'s page asks for unseen is counted and answered', [['src/oauth-http.ts', "      if (authorizes && unseen(req)) return page(403", "      if (false && authorizes && unseen(req)) return page(403"]]],
+  ['D107: counts: a frame of another site\'s page counts as a window', [['src/oauth-http.ts', "req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document'", "req.headers.get('Sec-Fetch-Mode') === 'navigate'"]]],
+  ['D107: counts: a page of a sibling host is taken for nobody\'s', [['src/ratelimit.ts', "site === 'cross-site' || site === 'same-site' ? 'other'", "site === 'cross-site' ? 'other'"]]],
+  ['D107: a failure of the page is answered as the token endpoint\'s', [['src/oauth-http.ts', "    if (path === '/oauth/authorize') return page(500,", "    if (path === '/oauth/nothing') return page(500,"]]],
+  // One approval per request, known by application and challenge (test/approve-once.test.ts).
+  ['D107: once: a request is good again when its grant has ended', [['src/ops-oauth.ts', "DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ? AND used_at IS NULL'", "DELETE FROM oauth_codes WHERE tenant = ? AND grant_id = ?'"]]],
+  ['D107: once: what a used code sealed is kept after its grant', [['src/ops-oauth.ts', "  t.run(\"UPDATE oauth_codes SET sealed = '' WHERE tenant = ? AND grant_id = ?\", t.tenant, g.id)\n", '']]],
+  ['D107: once: another application\'s request with the same challenge is the same request', [['src/ops-oauth.ts', '(c.client_id = ? OR c.id IS NULL)', '(c.client_id = ? OR TRUE)']]],
+  ['D107: once: an application that is no longer bound is another one', [['src/ops-oauth.ts', '(c.client_id = ? OR c.id IS NULL)', '(c.client_id = ?)']]],
+  // A refusal at a limit says what would make room (test/earlier-connections.test.ts).
+  ['D107: limits: a full tenant does not say what the application has', [['src/ops-oauth.ts', "'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', atLimit(left))", "'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.')"]]],
+  ['D107: limits: a tenant with no room for a key does not say what the application has', [['src/ops-oauth.ts', "'Delete keys or revoke grants that are no longer used.', atLimit(left))", "'Delete keys or revoke grants that are no longer used.')"]]],
+  ['D107: limits: a tenant past its approvals an hour does not say what the application has', [['src/ops-oauth.ts', "'Wait, then approve again.', atLimit(left), {", "'Wait, then approve again.', {}, {"]]],
+  ['D107: limits: a tenant with no room for a client answers in another shape', [['src/ops-oauth.ts', 'an application with no live grant gives way to a new one.\', atLimit([]))', 'an application with no live grant gives way to a new one.\')']]],
+  ['D107: limits: what the key does not hold is not said at a limit', [['src/ops-oauth.ts', 'withheld: notGiven(req.scope, req.scope.filter((s) => mine.has(s))) })', 'withheld: [] })']]],
+  // What a scope includes (test/oauth.test.ts).
+  ['D107: includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', '  const withheld = notGiven(req.scope, granted)\n', '  const withheld = req.scope.filter((s) => !granted.includes(s))\n']]],
+  ['D107: includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) warnings.push(', '  if (false) warnings.push(']]],
+  ['D107: includes: the text does not say what a scope includes', [['src/oauth-http.ts', "${OAUTH_SCOPE_INCLUDES[s].length > 0 ? `", "${false ? `"]]],
+  ['D107: includes: a wider scope than was asked for can be chosen', [['src/ops-oauth.ts', 'const within = OAUTH_SCOPES.filter((s) => covers(req.scope, s))', 'const within = OAUTH_SCOPES.filter((s) => covers(req.scope, s) || req.scope.some((r) => OAUTH_SCOPE_INCLUDES[s].includes(r)))']]],
+  ['D107: the text is silent about who made an application that registered itself', [['src/oauth-http.ts', "      : ['Made by:      viz does not know. Any program can give itself this name.']),", '      : []),']]],
+  // (test/words-version.test.ts, where a later release answers, whose words are the third wording)
+  ['D107: words: every grant is recorded under the current wording', [['src/oauth.ts', 'Math.min(r.words ?? 1, OAUTH_WORDS_VERSION)', 'OAUTH_WORDS_VERSION']]],
+  ['D107: words: a wording that this release does not know is recorded', [['src/oauth.ts', 'Math.min(r.words ?? 1, OAUTH_WORDS_VERSION)', '(r.words ?? 1)']]],
+  ['D107: words: a request that says no version is taken for a current one', [['src/oauth.ts', 'Math.min(r.words ?? 1, OAUTH_WORDS_VERSION)', 'Math.min(r.words ?? OAUTH_WORDS_VERSION, OAUTH_WORDS_VERSION)']]],
+  ['D107: words: a request does not say in which words it was shown', [['src/oauth-http.ts', ', resource, words: OAUTH_WORDS_VERSION }', ', resource }']]],
+  ['D107: words: anything is taken for a version', [['src/oauth.ts', '    if (r.words !== undefined && !(Number.isSafeInteger(r.words) && r.words >= 1)) return null\n', '']]],
+  ['D107: words: the agent surface is told the current wording, not the grant\'s', [['src/ops-oauth.ts', 'wordsVersion: g.words_version,', 'wordsVersion: wordsShown({ words: 999 }),']]],
+  ['D107: words: a grant from before the version was written is taken for a current one', [['src/schema.ts', 'words_version INTEGER NOT NULL DEFAULT 1', 'words_version INTEGER NOT NULL DEFAULT 3']]],
 ]
 
 const only = process.argv[2]

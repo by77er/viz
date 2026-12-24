@@ -6,7 +6,9 @@ import {
   OAUTH_LIMITS,
   OAUTH_REQUEST_TYPE,
   OAUTH_SCOPES,
+  OAUTH_SCOPE_INCLUDES,
   OAUTH_SCOPE_WORDS,
+  OAUTH_WORDS_VERSION,
   OAUTH_TEXT_PARAM,
   type OAuthRequestProblem,
   type OAuthRequestRefusal,
@@ -21,7 +23,7 @@ import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } 
 import { Problem } from './errors'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
 import { type DeadListEnv, listedDead, recordDead } from './deadlist'
-import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource } from './ratelimit'
+import { LISTED, type RateLimitEnv, type Refusal, documentNetwork, limitCredential, limitSource, sentBy } from './ratelimit'
 import type { Tenant } from './tenant'
 import { randomId } from './util'
 
@@ -165,6 +167,9 @@ const readBytes = readCapped
 
 const mediaType = (req: Request): string => (req.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
 
+/** The parameters the token and revocation endpoints know (RFC 6749, 7009, 7523, 7636, 8707): only these are named in an answer. */
+const FORM_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 'code_verifier', 'refresh_token', 'scope', 'resource', 'token', 'token_type_hint', 'client_secret', 'client_assertion', 'client_assertion_type'])
+
 /** An `application/x-www-form-urlencoded` body. A parameter sent twice is an error (OAuth 2.1 §3.1, §3.2). */
 async function readForm(req: Request): Promise<Record<string, string> | Response> {
   if (mediaType(req) !== 'application/x-www-form-urlencoded') return oauthError(400, 'invalid_request', 'The body must be application/x-www-form-urlencoded.')
@@ -173,7 +178,7 @@ async function readForm(req: Request): Promise<Record<string, string> | Response
   const params = new URLSearchParams(new TextDecoder().decode(bytes))
   const out: Record<string, string> = {}
   for (const [k, v] of params) {
-    if (k in out) return oauthError(400, 'invalid_request', `The parameter ${k.slice(0, 40)} was sent more than once.`)
+    if (Object.hasOwn(out, k)) return oauthError(400, 'invalid_request', `${FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'} was sent more than once.`)
     out[k] = v
   }
   return out
@@ -268,6 +273,9 @@ export function authorizeForm(accept: string | null, query: URLSearchParams): Au
   return (q['text/html'] ?? 0) > 0 && q['text/html']! >= (q['text/plain'] ?? 0) ? 'html' : 'text'
 }
 
+/** What decides, said first in every form of the page: whoever made the link may not be the person who opens it (review of D44, m-5). */
+const RULE = 'Approve only if you started this yourself, just now. Anyone can send you a link to this page.'
+
 /** The one script of the HTML form: hide what is written for a browser without script, and open the approval page in this page's place in the history. */
 export const DOOR_SCRIPT = `document.documentElement.hidden=true;location.replace('${OAUTH_APPROVAL_PATH}'+location.search)`
 /** Its SHA-256, in base64: the only script the page's policy allows. Written out, because a hash made at run time is asynchronous; a test compares the two. */
@@ -293,8 +301,8 @@ function door(url: URL, head: boolean): Response {
 </head>
 <body>
 <main>
-<h1>An application asks to act on your viz tenant</h1>
-<p>Approve only a connection you started yourself, in the application you mean to connect. Anyone can make a link to this page and send it to you.</p>
+<h1>An application asks to use your viz</h1>
+<p>${RULE}</p>
 <p>The page to approve on needs JavaScript, which this browser does not run here. Nothing has been approved, and nothing has been stored.</p>
 <p><a href="/oauth/authorize?${q.toString().replace(/&/g, '&amp;')}">Read the request as plain text</a>: who asks, for what, where the answer goes, and how to approve it with a command.</p>
 <p>To refuse, close this page.</p>
@@ -336,9 +344,9 @@ const pageTooMany = (r: Refusal): Refused => ({
   code: 'too-many-requests',
   headline: 'too many requests.',
   why: r.why,
-  next: `Nothing was stored. Reload this page after ${r.retryAfterS} seconds.`,
+  next: `Nothing was stored. Open this address again in ${r.retryAfterS} seconds.`,
   tell: null,
-  text: `viz: too many requests.\n\ntoo_many_requests: ${r.why}\n\nNothing was stored. Reload this page after ${r.retryAfterS} seconds.\n`,
+  text: `viz: too many requests.\n\ntoo_many_requests: ${r.why}\n\nNothing was stored. Open this address again in ${r.retryAfterS} seconds.\n`,
   headers: { 'Retry-After': String(r.retryAfterS) },
 })
 
@@ -348,7 +356,8 @@ const pageTooMany = (r: Refusal): Refused => ({
  * so it shows the error and the link that would deliver it.
  */
 function toClient(redirectUri: string, state: string | null, issuer: string, error: string, description: string): Refused {
-  const link = callback(redirectUri, { error, error_description: description, state, iss: issuer })
+  // The characters an `error_description` may have (OAuth 2.1 §4.1.2.1).
+  const link = callback(redirectUri, { error, error_description: description.replace(/[^\x20\x21\x23-\x5b\x5d-\x7e]/g, ''), state, iss: issuer })
   return {
     status: 400,
     code: 'request-refused',
@@ -366,9 +375,9 @@ const documentUnavailable = (retryAfterS: number): Refused => ({
   code: 'client-document-unavailable',
   headline: "the application's description could not be read just now.",
   why: "The application publishes its description at an address of its own, and that address did not answer.",
-  next: 'Nothing was stored. Go back to the application and connect again in a minute.',
+  next: 'Nothing was stored. Open this address again in a minute.',
   tell: null,
-  text: "viz: the application's description could not be read just now.\n\nNothing was stored. Go back to the application and connect again in a minute.\n",
+  text: "viz: the application's description could not be read just now.\n\nNothing was stored. Open this address again in a minute.\n",
   headers: { 'Retry-After': String(retryAfterS) },
 })
 
@@ -385,17 +394,17 @@ async function authzClient(env: OAuthHttpEnv, cfg: OAuthConfig, clientId: string
   if (clientId !== null && isClientIdUrl(clientId)) {
     // The snapshot the approval relies on is signed with the registration key: without it, nothing.
     if (!cfg.clientKey) return cannotReturn('oauth-unavailable', 'This server cannot accept applications identified by a URL: OAuth is not configured on this deployment.')
-    // The URL's own rules concern only the string the requester sent: said in full.
+    // The URL's own rules concern only the string the requester sent: which of them it breaks is said, the string is not.
     const problem = clientIdUrlProblem(clientId, cfg.hosts)
     // Connecting again fails the same way: said so (design review of the consent page, round 2, R2-5).
-    if (problem) return cannotReturn('client-id-refused', `The application is identified by ${clientId.length <= CLIENT_METADATA.maxUrlLength && /^[\x21-\x7e]+$/.test(clientId) ? clientId : 'a URL'}, but the client id ${problem}.`, 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher fixes its address.')
+    if (problem) return cannotReturn('client-id-refused', `The application is identified by an address that viz does not accept: the client id ${problem}.`, 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher fixes its address.')
     const got = await clientDocument(env, clientId, cfg.hosts, { network })
     // Never redirected (the draft §6.1): the person is told, and nothing is stored. What the fetch
     // found is not said to the requester, who may be anyone (review A2: the page would report the status
     // of any https path to anyone); the operator's log gets the reason, never the URL.
     if (!got.ok) {
       console.error('control: client metadata document not usable', got.why)
-      return got.transient ? documentUnavailable(got.retryAfterS ?? 60) : cannotReturn('client-document-unusable', `The application is identified by ${clientId}, but that address does not serve a usable client metadata document.`)
+      return got.transient ? documentUnavailable(got.retryAfterS ?? 60) : cannotReturn('client-document-unusable', 'The address that identifies the application does not serve a usable client metadata document.', 'Nothing was stored. Connecting again will fail the same way until the application\'s publisher repairs what that address serves.')
     }
     return { name: got.name, uris: got.uris, document: clientId, fetched: got.fetched, stale: got.stale === true }
   }
@@ -432,14 +441,14 @@ async function checkRequest(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig, q
   if (challenge === null || !CODE_CHALLENGE.test(challenge)) return back('invalid_request', 'code_challenge is required: the base64url SHA-256 of a code_verifier (PKCE).')
   if (q.get('code_challenge_method') !== 'S256') return back('invalid_request', 'code_challenge_method must be S256; plain is not accepted.')
   const scope = parseScope(q.get('scope'))
-  if ('unknown' in scope) return back('invalid_scope', `Unknown scope(s): ${scope.unknown.join(' ')}. Offered: ${OAUTH_SCOPES.join(' ')}.`)
+  if ('unknown' in scope) return back('invalid_scope', `The application asked for a permission that viz does not offer${scope.unknown === null ? '' : ` (${scope.unknown})`}. Offered: ${OAUTH_SCOPES.join(' ')}.`)
   const resources = q.getAll('resource')
   if (resources.length > 1) return back('invalid_target', 'One resource only.')
   // One of the configured resources (D102), the public origin's when the client names none.
   const resource = resources.length === 1 ? (canonicalResource(resources[0]!) === null ? null : servedResource(cfg, resources[0]!)) : cfg.resource
   if (resource === null) return back('invalid_target', `This server issues tokens only for ${cfg.resources.join(', ')}.`)
 
-  const request: AuthzRequest = { v: 1, client_id: clientId!, redirect_uri: redirectUri, scope: scope.ok, code_challenge: challenge, state, resource }
+  const request: AuthzRequest = { v: 1, client_id: clientId!, redirect_uri: redirectUri, scope: scope.ok, code_challenge: challenge, state, resource, words: OAUTH_WORDS_VERSION }
   // D99: what the document said, signed, for the approval to check without fetching it again; with
   // when the content was fetched, which may be earlier than now for a cached copy (round 2, B3).
   const signedAt = Math.floor(Date.now() / 1000)
@@ -459,6 +468,7 @@ async function checkRequest(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig, q
     // that published the description.
     returnsTo: { host: new URL(redirectUri).host, uri: redirectUri, loopback, otherHost: !loopback && docHost !== null && new URL(redirectUri).hostname !== docHost },
     scopes: scope.ok,
+    words: OAUTH_SCOPE_WORDS,
     resource,
     checkedAt: new Date(signedAt * 1000).toISOString(),
     approveBefore: reg.document !== null ? new Date((signedAt + CLIENT_METADATA.snapshotSeconds) * 1000).toISOString() : null,
@@ -476,11 +486,11 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
   const pad = Math.max(...v.scopes.map((s) => s.length))
   const doc = v.client.publishedOn
   return [
-    'viz: an application asks to act on your tenant',
+    'viz: an application asks to use your viz',
     '',
-    // Anyone can make this link and send it to a person (review of D44, m-5): the rule comes first.
-    'Approve only a connection you started yourself, in the application you mean to connect.',
-    'Anyone can make a link to this page and send it to you.',
+    // Anyone can make this link and send it to a person (review of D44, m-5): the rule comes first, and who gets the answer with it.
+    RULE,
+    v.returnsTo.loopback ? 'Your answer goes to a program on the computer that opens the "redirect" link (below).' : `Your answer goes to ${v.returnsTo.host}: go on only if you know it.`,
     '',
     `Application:  ${v.client.name}`,
     '              The name the application gives itself. viz has not checked it.',
@@ -488,23 +498,22 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
       ? [
           `Published on: ${doc.host}`,
           `              ${doc.uri}`,
-          '              viz read the application\'s description there. That shows only where it is published.',
-          `              Anyone who can put files on ${doc.host} could have written it.`,
+          "              viz read the application's description there. Anyone who can put files there could have written it.",
           // A copy past its freshness, served because this URL could not be read again (round 2, B2),
           // with its age and why that matters (design review round 2, R2-3).
           ...(doc.stale ? staleCopySentences(Date.parse(doc.readAt), Date.parse(v.checkedAt)).map((l) => `              ${l}`) : []),
         ]
-      : []),
+      : ['Made by:      viz does not know. Any program can give itself this name.']),
     `Returns to:   ${v.returnsTo.host}`,
     `              ${v.returnsTo.uri}`,
     // Where the approval code goes, in plain sentences (design review C2, C4).
     ...(v.returnsTo.loopback
-      ? [`              That is a program on the computer that opens the "redirect" link (below)${doc !== null ? `, not ${doc.host}` : ''}.`, '              Any program listening on that port can receive the approval code.']
+      ? [`              That is a program on that computer${doc !== null ? `, not ${doc.host}` : ''}.`, '              Any program listening on that port can receive the approval code.']
       : v.returnsTo.otherHost
         ? [`              The approval code goes to ${new URL(v.returnsTo.uri).hostname}, not to ${doc!.host}, which published the description.`]
         : ['              Whoever runs that site receives the approval code.']),
     'Asks for:',
-    ...v.scopes.map((s) => `              ${s.padEnd(pad)}  ${OAUTH_SCOPE_WORDS[s]}`),
+    ...v.scopes.map((s) => `              ${s.padEnd(pad)}  ${v.words[s]}${OAUTH_SCOPE_INCLUDES[s].length > 0 ? ` (includes ${OAUTH_SCOPE_INCLUDES[s].join(' and ')})` : ''}`),
     `Resource:     ${v.resource}`,
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days.`,
     '              An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.',
@@ -525,6 +534,9 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
     'The answer holds a link named redirect, which hands the application its approval code.',
     `Open it within ${OAUTH_LIFETIMES.codeSeconds / 60} minutes in the browser that started the connection.`,
     'To refuse, do nothing: nothing has been stored.',
+    '',
+    // For programs, which find the request here whatever the words above say (contracts/oauth.ts, OAUTH_APPROVAL_PATH).
+    `request: ${v.request}`,
     '',
   ].join('\n')
 }
@@ -548,7 +560,7 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig, form
  * listed dead, is never counted here (round 2, m-2).
  */
 async function refusedHere(req: Request, env: OAuthHttpEnv, answer: Response): Promise<Response> {
-  const limited = await limitSource(env, req)
+  const limited = await limitSource(env, req, 'refused')
   return limited ? tooMany(limited.why, limited.retryAfterS, 'Nothing was changed.') : answer
 }
 
@@ -631,6 +643,9 @@ async function revoke(req: Request, env: OAuthHttpEnv, later: Later): Promise<Re
   return json(200, null)
 }
 
+/** Asked for by another site's page and not as a window a person sees: a request, a picture, a frame. Nobody approves there, so it is answered before anything is counted or read (D107). */
+const unseen = (req: Request): boolean => sentBy(req) === 'other' && !(req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document')
+
 export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: ExecutionContext): Promise<Response> {
   const path = new URL(req.url).pathname
   const cfg = oauthConfig(env)
@@ -645,11 +660,13 @@ export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: Executio
     // request's network only when they refuse it by themselves: review M-1.)
     const form = path === '/oauth/authorize' ? authorizeForm(req.headers.get('Accept'), new URL(req.url).searchParams) : 'text'
     if (SOURCE_FIRST[path]?.includes(req.method)) {
+      const authorizes = path === '/oauth/authorize'
       // The HTML form is the same page for every request, reads nothing and asks nobody: not counted. The
       // approval page it opens asks for the JSON form, which is, so a person over the limit is told on that page.
       if (form === 'html') return door(new URL(req.url), req.method === 'HEAD')
-      const limited = await limitSource(env, req)
-      if (limited) return path === '/oauth/authorize' ? refusal(pageTooMany(limited), form, req.method === 'HEAD') : tooMany(limited.why, limited.retryAfterS, 'Nothing was read or changed.')
+      if (authorizes && unseen(req)) return page(403, req.method === 'HEAD' ? '' : 'viz: this address is opened in a window of its own. A page of another site cannot read it.\n')
+      const limited = await limitSource(env, req, authorizes ? 'authorize' : 'register')
+      if (limited) return authorizes ? refusal(pageTooMany(limited), form, req.method === 'HEAD') : tooMany(limited.why, limited.retryAfterS, 'Nothing was read or changed.')
     }
     if (path === '/oauth/register') return await register(req, cfg)
     if (path === '/oauth/authorize') return await authorize(req, env, cfg, form)
@@ -659,6 +676,8 @@ export async function serveOAuth(req: Request, env: OAuthHttpEnv, ctx?: Executio
   } catch (e) {
     // Never the message: it could carry a parameter of this request.
     console.error('control: oauth endpoint failed', path, e instanceof Error ? e.name : 'error')
+    // The page's failure is a page: the headers of every other form of it, and not the token endpoint's, which let another site read them.
+    if (path === '/oauth/authorize') return page(500, req.method === 'HEAD' ? '' : 'viz: something went wrong here. Nothing was stored. Open this address again in a minute.\n')
     return oauthError(500, 'server_error', 'Something went wrong on our side. Nothing was issued.')
   }
 }

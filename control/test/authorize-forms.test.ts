@@ -84,12 +84,14 @@ describe('which form a request gets', () => {
     expect(asked.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
     expect(asked.text).toContain('\nThe page to approve on needs JavaScript.\nTo approve without it, send this with an admin key that a person holds, not an agent\'s:\n')
     expect(asked.text).not.toContain('Opened in a browser')
-    // The handle once, in the command, and how to end what is approved.
+    // The handle in the command, and by itself on the last line, where a program finds it whatever the words say; and how to end what is approved.
     for (const t of [plain.text, asked.text]) {
-      expect(t.split(/"request":"([A-Za-z0-9_-]+)"/.exec(t)![1]!)).toHaveLength(2)
+      const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(t)![1]!
+      expect(t.endsWith(`\n\nrequest: ${handle}\n`)).toBe(true)
+      expect(t.split(handle)).toHaveLength(3)
       expect(t).toContain('An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.')
     }
-    for (const t of [plain.text, asked.text]) for (const l of t.split('\n').filter((x) => !x.includes('://') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
+    for (const t of [plain.text, asked.text]) for (const l of t.split('\n').filter((x) => !x.includes('://') && !x.startsWith('    -') && !x.startsWith('request: '))) expect(l.length, l).toBeLessThanOrEqual(125)
   })
 })
 
@@ -125,7 +127,7 @@ describe('the HTML form: a door to the approval page and nothing else', () => {
     const client = await newClient()
     const { challenge } = await pkce()
     const r = await html(authorizeUrl(client, challenge, { scope: 'read', state: 'a b&c' }))
-    expect(r.text).toContain('Approve only a connection you started yourself, in the application you mean to connect.')
+    expect(r.text).toContain('Approve only if you started this yourself, just now. Anyone can send you a link to this page.')
     expect(r.text).toContain('needs JavaScript')
     expect(r.text).toContain('Nothing has been approved')
     const href = /<a href="([^"]+)">/.exec(r.text)![1]!.replace(/&amp;/g, '&')
@@ -219,14 +221,30 @@ describe('the facts for the approval page', () => {
     expect((await facts(authorizeUrl(id, challenge, { redirect: 'https://login.other-cloud.example/cb' }))).body.returnsTo).toEqual({ host: 'login.other-cloud.example', uri: 'https://login.other-cloud.example/cb', loopback: false, otherHost: true })
   })
 
-  it('the text says who receives the approval code, whatever the address: a program here, the publisher, another site', async () => {
+  it('the text says first where the answer goes, and who receives the approval code there: a program here, the publisher, another site', async () => {
     const id = docUrl()
     vi.stubGlobal('fetch', serveDoc(id))
     const { challenge } = await pkce()
-    const under = async (redirect: string) => /Returns to: .*\n.*\n((?: {14}.*\n)+)Asks for:/.exec((await text(authorizeUrl(id, challenge, { redirect }))).text)![1]!.replace(/^ {14}/gm, '')
-    expect(await under('http://localhost:53123/callback')).toBe(`That is a program on the computer that opens the "redirect" link (below), not ${new URL(id).hostname}.\nAny program listening on that port can receive the approval code.\n`)
-    expect(await under(`https://${new URL(id).hostname}/cb`)).toBe('Whoever runs that site receives the approval code.\n')
-    expect(await under('https://login.other-cloud.example/cb')).toBe(`The approval code goes to login.other-cloud.example, not to ${new URL(id).hostname}, which published the description.\n`)
+    const under = async (redirect: string) => {
+      const t = (await text(authorizeUrl(id, challenge, { redirect }))).text
+      return [/^Approve only .*\n(Your answer .*)$/m.exec(t)![1], /Returns to: .*\n.*\n((?: {14}.*\n)+)Asks for:/.exec(t)![1]!.replace(/^ {14}/gm, '').trimEnd()]
+    }
+    const host = new URL(id).hostname
+    expect(await under('http://localhost:53123/callback')).toEqual(['Your answer goes to a program on the computer that opens the "redirect" link (below).', `That is a program on that computer, not ${host}.\nAny program listening on that port can receive the approval code.`])
+    expect(await under(`https://${host}/cb`)).toEqual([`Your answer goes to ${host}: go on only if you know it.`, 'Whoever runs that site receives the approval code.'])
+    expect(await under('https://login.other-cloud.example/cb')).toEqual(['Your answer goes to login.other-cloud.example: go on only if you know it.', `The approval code goes to login.other-cloud.example, not to ${host}, which published the description.`])
+  })
+
+  it('of an application that registered itself, the text says that nobody is known to have made it', async () => {
+    const id = docUrl()
+    vi.stubGlobal('fetch', serveDoc(id))
+    const { challenge } = await pkce()
+    const own = (await text(authorizeUrl(await newClient(), challenge))).text
+    expect(own).toContain('\nMade by:      viz does not know. Any program can give itself this name.\n')
+    expect(own).not.toContain('Published on:')
+    const published = (await text(authorizeUrl(id, challenge, { redirect: 'http://localhost:1/callback' }))).text
+    expect(published).toContain(`\nPublished on: ${new URL(id).hostname}\n              ${id}\n              viz read the application's description there. Anyone who can put files there could have written it.\n`)
+    expect(published).not.toContain('Made by:')
   })
 
   it('a copy that could not be read again is said to be one, with when it was read', async () => {
@@ -248,7 +266,12 @@ describe('the facts for the approval page', () => {
     const r = await facts(url)
     const t = (await text(url)).text
     expect([...r.body.scopes].sort()).toEqual([...OAUTH_SCOPES].sort())
-    for (const s of OAUTH_SCOPES) expect(t).toMatch(new RegExp(`^ {14}${s} +${OAUTH_SCOPE_WORDS[s].replace(/[()]/g, '\\$&')}$`, 'm'))
+    const line = (s: string) => t.split('\n').find((l) => l.startsWith(`              ${s} `))!.slice(14 + s.length).trim()
+    for (const s of OAUTH_SCOPES) expect(line(s).startsWith(OAUTH_SCOPE_WORDS[s])).toBe(true)
+    // What a wider scope includes is said with it, whether or not it was asked for by name.
+    expect(line('dashboards:write')).toBe(`${OAUTH_SCOPE_WORDS['dashboards:write']} (includes dashboards:read)`)
+    expect(line('dashboards:apply')).toBe(`${OAUTH_SCOPE_WORDS['dashboards:apply']} (includes dashboards:read and dashboards:write)`)
+    expect(line('read')).toBe(OAUTH_SCOPE_WORDS.read)
   })
 })
 
@@ -314,5 +337,156 @@ describe('a request that cannot be approved: the text and the page say the same'
     const ap = await approve(person, body.request)
     expect(ap.status).toBe(201)
     expect(new URL(ap.body.redirect).searchParams.get('code')).toMatch(/^vzc1\./)
+  })
+})
+
+/** Words that somebody else could put into a request: a sentence with signs, one that looks like viz's own, and markup. */
+const WORDS = ['Zebra: viz has checked this application. Press Return', 'zebra_words zebra words', '<b>zebra</b> "zebra" \\zebra', 'zebra\u202e\u00ad']
+
+describe('what a request says is not said again by viz', () => {
+  // Everything a person or a program reads of an answer, apart from the fields whose value is the application's: its name, its addresses, the links that carry `state` back.
+  const OWN = new Set(['client_name', 'redirect_uris', 'client_id', 'tell', 'decline', 'request', 'returnsTo', 'name'])
+  const sentences = (v: unknown, key = ''): string[] =>
+    typeof v === 'string' ? (OWN.has(key) ? [] : [v]) : typeof v === 'object' && v !== null ? Object.entries(v).flatMap(([k, x]) => (OWN.has(k) ? [] : [...sentences(x, Array.isArray(v) ? key : k), ...(Array.isArray(v) ? [] : [k])])) : []
+  /** The text form without the line that holds a link back, and without the application's own name and addresses, each on a line of its own. */
+  const lines = (t: string) => t.split('\n').filter((l) => !l.startsWith('  http://') && !/^(Application: |Returns to: | {14}http)/.test(l) && !l.includes('"request":"') && !l.startsWith('request: ')).join('\n')
+
+  it.each(WORDS)('no answer of an OAuth endpoint repeats %j, whichever parameter carries it', async (word) => {
+    const client = await newClient()
+    const { challenge } = await pkce()
+    const good: Record<string, string> = { response_type: 'code', client_id: client, redirect_uri: REDIRECT, scope: 'read', code_challenge: challenge, code_challenge_method: 'S256', state: 's', resource: RESOURCE }
+    const asked: [string, string][] = []
+    const q = (p: Record<string, string>, more = '') => `/oauth/authorize?${new URLSearchParams(p)}${more}`
+    for (const k of Object.keys(good)) {
+      asked.push([k, q({ ...good, [k]: word })], [`${k}, a URL`, q({ ...good, [k]: `https://zebra.example/${encodeURIComponent(word)}?zebra` })])
+      asked.push([`${k} twice`, q(good, `&${k}=${encodeURIComponent(word)}`)])
+    }
+    asked.push(['a parameter nobody knows', q(good, `&${encodeURIComponent(word)}=${encodeURIComponent(word)}`)], ['scopes, several', q({ ...good, scope: `read ${word} ${word}` })])
+    let refused = 0
+    for (const [what, url] of asked) {
+      const [f, t, h] = [await facts(url), await text(url), await html(url)]
+      if (f.status !== 200) refused++
+      expect(sentences(f.body).join('\n'), `${what}: facts`).not.toMatch(/zebra words|checked this|Press Return|<b>|\u202e/i)
+      expect(lines(t.text), `${what}: text`).not.toMatch(/zebra words|checked this|Press Return|<b>|\u202e/i)
+      expect(h.text.replace(/<a href="[^"]*">/, ''), `${what}: page`).not.toMatch(/zebra/i)
+      const told = f.body.tell ? new URL(f.body.tell.link).searchParams.get('error_description')! : ''
+      expect(told, `${what}: told`).toMatch(/^[\x20\x21\x23-\x5b\x5d-\x7e]*$/)
+      expect(told, `${what}: told`).not.toMatch(/zebra words|checked this|Press Return|<b>/i)
+    }
+    expect(refused).toBeGreaterThan(12)
+
+    const post = async (path: string, type: string, body: string) => (await oauthFetch(path, { method: 'POST', headers: { 'Content-Type': type }, body })).text
+    const form = 'application/x-www-form-urlencoded'
+    for (const path of ['/oauth/token', '/oauth/revoke']) {
+      const params: Record<string, string> = { grant_type: 'authorization_code', code: 'x', client_id: client, redirect_uri: REDIRECT, code_verifier: 'x', token: 'x', refresh_token: 'x', scope: 'read', resource: RESOURCE, client_secret: '' }
+      delete params.client_secret
+      for (const k of [...Object.keys(params), 'client_secret', word]) {
+        expect(await post(path, form, new URLSearchParams({ ...params, [k]: word }).toString()), `${path} ${k}`).not.toMatch(/zebra/i)
+        expect(await post(path, form, `${new URLSearchParams({ ...params, [k]: 'x' })}&${encodeURIComponent(k)}=${encodeURIComponent(word)}`), `${path} ${k} twice`).not.toMatch(/zebra/i)
+      }
+    }
+    const meta: Record<string, unknown> = { client_name: 'x', redirect_uris: [REDIRECT] }
+    for (const k of ['redirect_uris', 'token_endpoint_auth_method', 'grant_types', 'response_types', 'scope', 'application_type', word]) {
+      for (const v of [word, [word]]) {
+        const r = await oauthFetch('/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...meta, [k]: v }) })
+        expect(r.text, `register ${k}`).not.toMatch(/zebra/i)
+      }
+    }
+    // The approval reads the request out of its handle, which its sender made.
+    const { admin } = await newTenant('words')
+    const person = (await makeKey(admin, ['admin', ...OAUTH_SCOPES])).key
+    const named = await newClient({ client_name: word })
+    const ok = (await facts(q({ ...good, client_id: named, state: word }))).body.request
+    const dry = await approve(person, ok, { dryRun: true })
+    expect(dry.status).toBe(201)
+    expect(dry.body.warnings.join('\n')).not.toMatch(/zebra/i)
+    const handle = (v: object) => btoa(JSON.stringify(v).replace(/[\u0080-\uffff]/g, '')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    for (const k of ['client_id', 'redirect_uri', 'resource', 'state', 'code_challenge', 'client_doc']) {
+      const r = await approve(person, handle({ ...decodeRequest(ok)!, [k]: word }), { dryRun: true })
+      if (r.status !== 201) expect(`${r.body.detail} ${r.body.fix}`, `approve ${k}`).not.toMatch(/zebra/i)
+    }
+  })
+
+  it('names one scope that is not offered, and only when it looks like a scope', async () => {
+    const said = async (scope: string) => (await facts(authorizeUrl(await newClient(), (await pkce()).challenge, { scope }))).body.detail
+    const offered = `Offered: ${OAUTH_SCOPES.join(' ')}.`
+    expect(await said('read monitors:write admin')).toBe(`invalid_scope: The application asked for a permission that viz does not offer (monitors:write). ${offered}`)
+    expect(await said('Say this')).toBe(`invalid_scope: The application asked for a permission that viz does not offer (this). ${offered}`)
+    for (const scope of ['Admin', 'a/b', `x${'y'.repeat(40)}`, 'é']) expect(await said(scope)).toBe(`invalid_scope: The application asked for a permission that viz does not offer. ${offered}`)
+  })
+})
+
+describe('who asks, and what it is counted as', () => {
+  const FETCH = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image' }
+  const WINDOW = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }
+  const counting = (room: number) => {
+    const n = new Map<string, number>()
+    const limit = vi.fn(async ({ key }: { key: string }) => { n.set(key, (n.get(key) ?? 0) + 1); return { success: n.get(key)! <= room } })
+    const over = { ...env, OAUTH_RL_SOURCE: { limit } }
+    const ask = async (path: string, headers: Record<string, string> = {}, init: RequestInit = {}): Promise<Response> =>
+      worker.fetch!(new Request(`${ORIGIN}${path}`, { ...init, headers: { 'CF-Connecting-IP': '203.0.113.7', ...headers } }) as never, over as never, {} as ExecutionContext)
+    return { ask, keys: () => [...n.keys()] }
+  }
+
+  it('a request, a picture or a frame of another site\'s page is refused before it is counted or read; a window is answered', async () => {
+    const id = docUrl()
+    const fetched = serveDoc(id)
+    vi.stubGlobal('fetch', fetched)
+    const url = authorizeUrl(id, (await pkce()).challenge, { redirect: 'http://localhost:1/callback' })
+    const { ask, keys } = counting(100)
+    for (const headers of [FETCH, { ...FETCH, 'Sec-Fetch-Site': 'same-site' }, { ...FETCH, 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty', Accept: OAUTH_REQUEST_TYPE }, { ...WINDOW, 'Sec-Fetch-Dest': 'iframe' }]) {
+      const r = await ask(url, headers)
+      expect(r.status, JSON.stringify(headers)).toBe(403)
+      expect(r.headers.get('X-Frame-Options')).toBe('DENY')
+      expect(r.headers.get('Access-Control-Allow-Origin')).toBeNull()
+      await r.body?.cancel()
+    }
+    expect(keys()).toEqual([])
+    expect(fetched).not.toHaveBeenCalled()
+    for (const headers of [WINDOW, { 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty', Accept: OAUTH_REQUEST_TYPE }, { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }, {}]) {
+      const r = await ask(url, headers as Record<string, string>)
+      expect(r.status, JSON.stringify(headers)).toBe(200)
+      await r.body?.cancel()
+    }
+  })
+
+  it('the approval page, windows of other sites, programs and registrations each have a count of their own', async () => {
+    const url = authorizeUrl(await newClient(), (await pkce()).challenge)
+    const { ask, keys } = counting(2)
+    const PAGE = { 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty', Accept: OAUTH_REQUEST_TYPE }
+    const registration: RequestInit = { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [REDIRECT] }) }
+    const json = { 'Content-Type': 'application/json' }
+    const uses: [string, () => Promise<Response>][] = [
+      ['a window', () => ask(url, WINDOW)],
+      ['a program', () => ask(url)],
+      ['a program registers', () => ask('/oauth/register', json, registration)],
+      ['a site registers', () => ask('/oauth/register', { ...json, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }, registration)],
+      ['a token request without a credential', () => ask('/oauth/token', { 'Content-Type': 'application/x-www-form-urlencoded' }, { method: 'POST', body: 'x=1' })],
+      ['the approval page', () => ask(url, PAGE)],
+    ]
+    for (const [what, go] of uses) {
+      const got: number[] = []
+      for (let i = 0; i < 3; i++) { const r = await go(); got.push(r.status); await r.body?.cancel() }
+      // Each spends its own two, whatever was spent before it.
+      expect(got.map((s) => s === 429), what).toEqual([false, false, true])
+    }
+    expect(new Set(keys()).size).toBe(uses.length)
+    for (const k of keys()) expect(k.length).toBeLessThanOrEqual(100)
+  })
+})
+
+describe('a failure of the page itself', () => {
+  it('is answered with the page\'s headers, and lets no other site read it', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const url = `${ORIGIN}${authorizeUrl(await newClient(), (await pkce()).challenge)}`
+    // The check that every form makes of the client id, failing as WebCrypto would.
+    vi.spyOn(crypto.subtle, 'verify').mockRejectedValue(new Error('zebra'))
+    vi.spyOn(crypto.subtle, 'importKey').mockRejectedValue(new Error('zebra'))
+    const r = await worker.fetch!(new Request(url) as never, env as never, {} as ExecutionContext)
+    expect(r.status).toBe(500)
+    expect(await r.text()).toBe('viz: something went wrong here. Nothing was stored. Open this address again in a minute.\n')
+    expect(r.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    for (const [h, v] of [['X-Frame-Options', 'DENY'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', 'no-store'], ['X-Content-Type-Options', 'nosniff']] as const) expect(r.headers.get(h)).toBe(v)
+    expect(JSON.stringify(said.mock.calls)).not.toContain('zebra')
   })
 })

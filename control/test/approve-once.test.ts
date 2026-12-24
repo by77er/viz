@@ -1,14 +1,15 @@
 /**
- * One approval per request (decision D107, contracts/oauth.ts at `OAuthApproveAnswer`): a request is known by its PKCE
+ * One approval per request (decision D107, contracts/oauth.ts at `OAuthApproveAnswer`): a request is known by its application and its PKCE
  * challenge. Approved again while its code is unused, the second grant takes the first one's place; once the
- * code was used, it is refused. A page pressed twice, open twice or retried after a lost answer never leaves
+ * code was used, it is refused, also when its grant has ended since. A page pressed twice, open twice or retried after a lost answer never leaves
  * two grants that act.
  */
 import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
-import { OAUTH_SCOPES } from '../../contracts/oauth'
-import { get, makeKey, newTenant, stubOf } from './helpers'
-import { approve, authorize, codeOf, exchange, introspect, newClient, pkce } from './oauth'
+import { OAUTH_LIFETIMES, OAUTH_SCOPES } from '../../contracts/oauth'
+import { decodeRequest } from '../src/oauth'
+import { get, makeKey, newTenant, post, stubOf } from './helpers'
+import { approve, authorize, codeOf, exchange, introspect, newClient, pkce, revokeAtServer } from './oauth'
 
 const personKey = async (admin: string, scopes: readonly string[] = ['admin', ...OAUTH_SCOPES]) => (await makeKey(admin, [...scopes])).key
 const sql = (tenant: string, q: string, ...b: SqlStorageValue[]) => runInDurableObject(stubOf(tenant), (_i, s) => s.storage.sql.exec(q, ...b).toArray())
@@ -19,6 +20,8 @@ async function request(scope = 'read dashboards:read') {
   const { handle } = await authorize(client, challenge, { scope })
   return { client, verifier, handle: handle! }
 }
+
+const decodeRequestOf = (handle: string) => ({ challenge: decodeRequest(handle)!.code_challenge })
 
 describe('one approval per request', () => {
   it('approved twice before the code is used: the second takes the first one\'s place, and only the second works', async () => {
@@ -61,6 +64,64 @@ describe('one approval per request', () => {
     }
     expect(await introspect(tenant, tok.body.access_token)).toMatchObject({ status: 'active' })
     expect((await get(admin, '/oauth/grants')).body.items).toHaveLength(1)
+  })
+
+  it('ending the grant does not make its request good again: an admin, the application, or a code presented twice', async () => {
+    const { tenant, admin } = await newTenant('once')
+    const person = await personKey(admin)
+    const ways: [string, (g: { id: string; client: string; refresh: string; code: string; verifier: string }) => Promise<unknown>][] = [
+      ['an admin', ({ id }) => post(admin, `/oauth/grants/${id}/revoke`)],
+      ['the application', ({ client, refresh }) => revokeAtServer(client, refresh)],
+      ['its code presented twice', ({ client, code, verifier }) => exchange(client, code, verifier)],
+    ]
+    for (const [what, end] of ways) {
+      const { client, verifier, handle } = await request()
+      const ap = await approve(person, handle)
+      const code = codeOf(ap.body.redirect).code
+      const tok = await exchange(client, code, verifier)
+      expect(tok.status).toBe(200)
+      await end({ id: ap.body.grant.id, client, refresh: tok.body.refresh_token, code, verifier })
+      expect((await get(admin, `/oauth/grants/${ap.body.grant.id}`)).body.grant.status, what).toBe('revoked')
+      for (const extra of [{}, { dryRun: true }]) expect((await approve(person, handle, extra)).body, what).toMatchObject({ status: 409, code: 'already-approved', grant: ap.body.grant.id })
+    }
+    expect((await get(admin, '/oauth/grants')).body.items).toEqual([])
+    // What is kept of each is the record of the approval, not what its code opened.
+    const kept = await sql(tenant, 'SELECT used_at, sealed, expires_at FROM oauth_codes WHERE tenant = ?', tenant)
+    expect(kept).toHaveLength(ways.length)
+    for (const c of kept) {
+      expect(c.sealed).toBe('')
+      expect(c.used_at).not.toBeNull()
+      expect((c.expires_at as number) - Date.now()).toBeLessThanOrEqual(OAUTH_LIFETIMES.codeSeconds * 1000)
+    }
+  })
+
+  it('is one application\'s: a request of another one with the same challenge is another request, and neither ends the other', async () => {
+    const { admin } = await newTenant('once')
+    const person = await personKey(admin)
+    const { client, verifier, handle } = await request('read')
+    const { challenge } = decodeRequestOf(handle)
+    const other = (await authorize(await newClient(), challenge, { scope: 'read' })).handle!
+    const one = await approve(person, handle)
+    const two = await approve(person, other)
+    expect([one.status, two.status]).toEqual([201, 201])
+    expect(two.body.warnings.join(' ')).not.toContain('takes its place')
+    expect((await get(admin, '/oauth/grants')).body.items.map((g: { id: string }) => g.id).sort()).toEqual([one.body.grant.id, two.body.grant.id].sort())
+    expect((await exchange(client, codeOf(one.body.redirect).code, verifier)).status).toBe(200)
+    // Used by the first, it is still the second one's to approve again.
+    const again = await approve(person, other)
+    expect([again.status, again.body.grant.id === two.body.grant.id]).toEqual([201, false])
+    expect((await approve(person, handle)).body).toMatchObject({ code: 'already-approved', grant: one.body.grant.id })
+  })
+
+  it('an application that is no longer known here is not taken for another one', async () => {
+    const { tenant, admin } = await newTenant('once')
+    const person = await personKey(admin)
+    const { client, verifier, handle } = await request('read')
+    const ap = await approve(person, handle)
+    expect((await exchange(client, codeOf(ap.body.redirect).code, verifier)).status).toBe(200)
+    await post(admin, `/oauth/grants/${ap.body.grant.id}/revoke`)
+    await sql(tenant, 'DELETE FROM oauth_clients WHERE tenant = ?', tenant)
+    expect((await approve(person, handle)).body.code).toBe('already-approved')
   })
 
   it('a dry run and a refused approval leave the first approval as it was', async () => {

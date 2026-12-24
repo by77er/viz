@@ -108,6 +108,15 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens (tenant, grant_id, kind);
 `
 
+/**
+ * Version 4: each OAuth grant records the wording of the scopes a person approved it under (contracts/oauth.ts
+ * `OAUTH_WORDS_VERSION`, decision D107). Every grant from before was approved under wording 1.
+ *
+ * Additive (`readableFrom: 1`, COMPATIBILITY.md §2.3): an older release never reads the column, and the
+ * grants it makes get the default, which is the wording it shows.
+ */
+const V4 = 'ALTER TABLE oauth_grants ADD COLUMN words_version INTEGER NOT NULL DEFAULT 1'
+
 export const TENANT_SCHEMA: SchemaSpec = {
   component: 'control.Tenant',
   migrations: [
@@ -121,6 +130,14 @@ export const TENANT_SCHEMA: SchemaSpec = {
       },
     },
     { version: 3, name: 'oauth: clients, grants, codes and tokens for agents', readableFrom: 1, up: (sql) => void sql.exec(V3) },
+    {
+      version: 4,
+      name: 'oauth_grants.words_version: the wording a grant was approved under',
+      readableFrom: 1,
+      up: (sql) => {
+        if (!columnsOf(sql, 'oauth_grants').has('words_version')) sql.exec(V4)
+      },
+    },
   ],
 }
 
@@ -155,9 +172,10 @@ export const FORMATS = {
   /** A client id from registration: `vzk1.<base64url JSON registration>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */
   'id.oauth-client': 1,
   /**
-   * The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource, client_doc? }`.
+   * The authorization request handle a person approves: base64url of `{ v: 1, client_id, redirect_uri, scope, code_challenge, state, resource, client_doc?, words? }`.
    * `client_doc` (D99) is optional and additive: a release from before it ignores the field, and then
-   * refuses a client id URL as an unknown client rather than approving it unread.
+   * refuses a client id URL as an unknown client rather than approving it unread. `words` (D107), the wording the
+   * person was shown, is optional and additive too: absent, it is 1, and a release from before it records none.
    */
   'oauth.request': 1,
   /** The snapshot of a client metadata document the authorization page read (D99): `vzd1.<base64url JSON ClientDocument>.<base64url HMAC-SHA-256>` (contracts/oauth.ts). */

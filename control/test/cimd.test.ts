@@ -621,18 +621,19 @@ describe('a client identified by its metadata document, end to end', () => {
     const loop = (await authorize(id, challenge, { redirect: 'http://localhost:53123/callback' })).res.text
     const lines = loop.split('\n')
     // The decision rule first, under the title.
-    expect(lines.slice(0, 4)).toEqual(['viz: an application asks to act on your tenant', '', 'Approve only a connection you started yourself, in the application you mean to connect.', 'Anyone can make a link to this page and send it to you.'])
+    expect(lines.slice(0, 4)).toEqual(['viz: an application asks to use your viz', '', 'Approve only if you started this yourself, just now. Anyone can send you a link to this page.', 'Your answer goes to a program on the computer that opens the "redirect" link (below).'])
     expect(loop).toContain(`Published on: ${docHost}\n              ${id}\n`)
-    expect(loop).toContain(`              Anyone who can put files on ${docHost} could have written it.`)
-    expect(loop).toContain(`              That is a program on the computer that opens the "redirect" link (below), not ${docHost}.\n              Any program listening on that port can receive the approval code.`)
+    expect(loop).toContain('Anyone who can put files there could have written it.')
+    expect(loop).toContain(`              That is a program on that computer, not ${docHost}.\n              Any program listening on that port can receive the approval code.`)
     // No capitalised labels, no claim of verification, and a line breaks only after a sentence.
     expect(loop).not.toMatch(/WARNING|NOTE|verified/)
     for (const l of lines.filter((x) => x.startsWith('              ') && /[a-z]/.test(x) && !/^ {14}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
     // At most about 125 characters a line, apart from addresses and the curl command (design review round 2, R2-4).
-    for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('    -'))) expect(l.length, l).toBeLessThanOrEqual(125)
+    for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('    -') && !x.startsWith('request: '))) expect(l.length, l).toBeLessThanOrEqual(125)
     expect(lines).toContain('Opened in a browser, this address shows a page to sign in and approve on.')
     const same = (await authorize(id, challenge, { redirect: `https://${docHost}/cb` })).res.text
-    expect(same).toContain(`Anyone who can put files on ${docHost}`)
+    expect(same).toContain('Anyone who can put files there')
+    expect(same).toContain(`Your answer goes to ${docHost}: go on only if you know it.`)
     expect(same).not.toMatch(/approval code goes to|program on the computer/)
     const other = (await authorize(id, challenge, { redirect: 'https://login.other-cloud.example/cb' })).res.text
     expect(other).toContain(`              The approval code goes to login.other-cloud.example, not to ${docHost}, which published the description.\n`)
@@ -650,11 +651,11 @@ describe('a client identified by its metadata document, end to end', () => {
     expect(loop.publishedOn).toEqual({ host: docHost, uri: id, readAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) })
     expect(loop.warnings.join(' ')).not.toContain('could not read the address again')
     expect(loop.redirect).toBeNull()
-    expect(loop.warnings[0]).toMatch(/^Approve only a connection you started yourself/)
-    expect(loop.warnings).toContain(`The description was read at ${id}. That shows only where it is published. Anyone who can put files on ${docHost} could have written it.`)
-    expect(loop.warnings).toContain(`The approval code goes to a program on the computer that opens the "redirect" link (localhost:53123), not ${docHost}. Any program listening on that port can receive the approval code.`)
+    expect(loop.warnings[0]).toMatch(/^Approve only if you started this yourself, just now\./)
+    expect(loop.warnings).toContain(`viz read the application's description on ${docHost}. Anyone who can put files there could have written it.`)
+    expect(loop.warnings).toContain(`The approval code goes to a program on the computer that opens the "redirect" link (localhost:53123), not ${docHost}. Any program listening on that port can receive it.`)
     const other = await dry('https://login.other-cloud.example/cb')
-    expect(other.warnings).toContain(`The approval code goes to login.other-cloud.example, not to ${docHost}, which published the description.`)
+    expect(other.warnings).toContain(`The approval code goes to login.other-cloud.example, not to ${docHost}, which published the description. Go on only if you know it.`)
     // The stale state (design review round 2, R2-1): the page and the answer both say it is an older
     // copy, with its age and time, and the answer says when it was read.
     const id2 = fresh()
@@ -672,7 +673,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const answer = (await approve(person, handle!, { dryRun: true })).body
     expect(answer.publishedOn).toEqual({ host: new URL(id2).hostname, uri: id2, readAt: new Date(snap.fetched * 1000).toISOString() })
     expect(answer.warnings).toContain(`${said![1]} ${said![3]}`)
-    expect(answer.warnings.indexOf(`${said![1]} ${said![3]}`)).toBe(answer.warnings.findIndex((w: string) => w.startsWith('The description was read at')) + 1)
+    expect(answer.warnings.indexOf(`${said![1]} ${said![3]}`)).toBe(answer.warnings.findIndex((w: string) => w.startsWith("viz read the application's description on")) + 1)
   })
 
   it('a stale copy is shown as one (round 2, B2)', async () => {
