@@ -5696,8 +5696,8 @@ uncapped tenant at $400–800 a month (100 GB of logs a day; modelled, not measu
    arithmetic the cache uses when it stores them; a check reads the level without changing it. So
    the cached and the rebuilt level are equal for the same rows (second re-check B-1: the rebuild
    replayed rows sent without a rate, and a tenant given its first rate after 2 MB of traffic was
-   refused for 32 minutes). The alarm keeps a row `fingerprintTtlMs` (15 minutes) after its payload
-   is given up, so a debt older than that (one request larger than 15 minutes of the rate) is
+   refused for 32 minutes). The alarm keeps a row for at least `fingerprintTtlMs` (15 minutes) whatever
+   becomes of its payload, so a debt older than that (one request larger than 15 minutes of the rate) is
    forgotten after an eviction, and rows written before version 4 are not counted: the rebuild is
    low, never high. Housekeeping is unchanged. A rate edge cannot use (not a positive integer) refuses
    that signal's writes with 503, never "no limit". (contracts/BATCH.md "Ingest byte rate".)

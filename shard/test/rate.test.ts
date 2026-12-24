@@ -262,6 +262,7 @@ describe('ingest byte rate (D85)', () => {
     expect(await append(s, 'a', 'f1', 1300, 20)).toMatchObject({ status: 'ok' })
     // As if flushed, recorded and its payload given up: the row keeps `at` and `bytes`.
     await runInDurableObject(s, (_i, state) => {
+      state.storage.sql.exec(`UPDATE stream SET sealed_through = 1, recorded_through = 1, discarded_through = 1 WHERE tenant = 'a'`)
       state.storage.sql.exec(`UPDATE batch SET payload = NULL WHERE tenant = 'a'`)
     })
     // The alarm reads the wall clock, which has not passed the row's `at` by `fingerprintTtlMs`.

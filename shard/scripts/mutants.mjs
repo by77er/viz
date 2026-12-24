@@ -41,6 +41,7 @@ const T = {
   reserve: `npx vitest run ${W} test/reserve.test.ts`,
   rate: `npx vitest run ${W} test/rate.test.ts`,
   rateCompat: `npx vitest run ${W} test/rate.test.ts test/compat.test.ts`,
+  forget: `npx vitest run ${W} test/forget.test.ts`,
   all: `npx vitest run ${W}`,
 }
 const TT = 'src/tail.ts'
@@ -56,7 +57,8 @@ const REPLAY = '      for (let i = rows.length - 1; i >= 0; i--) this.charge(b, 
 const RATE_RETRY = "    return { status: 'backpressure', scope: 'rate', retryAfterMs: Math.max(1, Math.ceil(used - window) + 1) }"
 const COMMIT_CHARGE = "      if (r.status !== 'ok' || r.duplicate || p.req.bytesPerSecond === undefined) return\n      const b = this.rates.get(p.req.tenant)\n      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)"
 const APPEND_RATE = "      const rate = this.rateRefusal(req.tenant, req.bytesPerSecond, now)\n      if (rate) return rate\n      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if ('refusal' in plan) return plan.refusal\n      through = plan.through"
-const FP_EXPIRY = '      if ((this.fingerprintsFrom.get(tenant) ?? Infinity) + this.cfg.fingerprintTtlMs <= now) {\n        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)'
+const FORGET_DUE = '      if (oldest !== undefined && oldest + this.cfg.fingerprintTtlMs <= now) this.forget(tenant, s, now)'
+const FORGET_DROP = '    sql.exec(`DELETE FROM batch WHERE tenant = ? AND seq < ?`, tenant, kept ? (kept.seq as number) : s.discardedThrough + 1)'
 // [name, file, from, to, tests]
 const mutants = [
   // ── early refusal ──
@@ -74,7 +76,7 @@ const mutants = [
   ['R-6: the marker is believed present while it is deleted', F, '      this.setMarked(false)\n      await this.env.CONFIG.delete(key)', '      await this.env.CONFIG.delete(key)', T.trigger],
   ['R-10: a tail read of a stream the shard does not hold answers an empty ok', F, '      if (incarnation !== 0) {\n        if (!this.ledgerNs)', '      if (false) {\n        if (!this.ledgerNs)', T.shard],
   ['R-11(a): every metered append marks the window dirty', F, '      if (metered.w.add(req.seriesIds, req.seriesLimit ?? 0)) metered.dirtySince ??= now', '      metered.w.add(req.seriesIds, req.seriesLimit ?? 0)\n      metered.dirtySince ??= now', T.group],
-  ['R-12: fingerprint expiry names no tenant', F, '        sql.exec(`DELETE FROM batch WHERE tenant = ? AND payload IS NULL AND at + ? <= ?`, tenant, this.cfg.fingerprintTtlMs, now)', '        sql.exec(`DELETE FROM batch WHERE payload IS NULL AND at + ? <= ?`, this.cfg.fingerprintTtlMs, now)', T.all],
+  ['R-12: fingerprint expiry names no tenant', F, FORGET_DROP, FORGET_DROP.replace('WHERE tenant = ?', 'WHERE (? IS NOT NULL)'), T.forget],
   // ── spec F12: a segment read is bound to what was listed ──
   ['F12: readSegment ignores the incarnation', F, '    if (incarnation !== undefined && s?.incarnation !== incarnation) return null\n', '', T.review],
   ['F12: readSegment ignores the range', F, '    if (!seg || (seqHi !== undefined && seg.seq_hi !== seqHi)) return null', '    if (!seg) return null', T.review],
@@ -208,7 +210,18 @@ const mutants = [
   ['D85 S3: the replay reads every tenant\'s rows', F, 'FROM batch WHERE tenant = ? AND rate IS NOT NULL ORDER BY seq DESC', 'FROM batch WHERE (? IS NOT NULL) AND rate IS NOT NULL ORDER BY seq DESC', T.rate],
   ['D85 S4b: stored bytes counted in every tenant\'s level', F, '      const b = this.rates.get(p.req.tenant)\n      if (b) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)', '      for (const b of this.rates.values()) this.charge(b, p.now, p.bytes, p.req.bytesPerSecond)', T.rate],
   ['D85 S7: the level not rebuilt from the rows', F, REPLAY + '\n', '', T.rate],
-  ['D85 S8: the alarm drops payload-gone rows at once', F, FP_EXPIRY, FP_EXPIRY.replaceAll('this.cfg.fingerprintTtlMs', '0'), T.rate],
+  ['D85 S8: the alarm drops payload-gone rows at once', F, FORGET_DUE, '      if (oldest !== undefined) this.forget(tenant, s, Infinity)', T.rate],
+  // ── forgetting the rows kept for retries ──
+  ['forget: every tenant has an alarm of its own', F, FORGET_DUE, FORGET_DUE.replace('oldest + this.cfg.fingerprintTtlMs', 'this.forgetAt(oldest)'), T.forget],
+  ['forget: the alarm is set for the oldest row, not for its group', F, 'due = Math.min(due, this.forgetAt(at))', 'due = Math.min(due, at + this.cfg.fingerprintTtlMs)', T.forget],
+  ['forget: the look for the first row to keep reads them all', F, 'AND at + ? > ? ORDER BY seq LIMIT 1`', 'AND at + ? > ? ORDER BY at LIMIT 1`', T.forget],
+  ['forget: drops past the discard mark', F, FORGET_DROP, FORGET_DROP.replace('s.discardedThrough + 1', 'Number.MAX_SAFE_INTEGER'), T.forget],
+  ['forget: the first row to keep goes too', F, FORGET_DROP, FORGET_DROP.replace('seq < ?', 'seq <= ?'), T.forget],
+  ['forget: the next deadline is not moved', F, '    if (kept) this.fingerprintsFrom.set(tenant, kept.at as number)\n    else this.fingerprintsFrom.delete(tenant)', '    if (!kept) this.fingerprintsFrom.delete(tenant)', T.forget],
+  ['forget: a discard reads the rows kept from earlier ones', F, '    const lo = s.discardedThrough', '    const lo = 0', T.forget],
+  ['forget: rows go whose payload is still there', F, 'tenant, s.discardedThrough, this.cfg.fingerprintTtlMs, now)', 'tenant, s.recordedThrough, this.cfg.fingerprintTtlMs, now)', T.forget],
+  ['forget: a later discard puts off the rows of an earlier one', F, 'this.fingerprintsFrom.set(tenant, Math.min(this.fingerprintsFrom.get(tenant) ?? Infinity, freed.at as number))', 'this.fingerprintsFrom.set(tenant, freed.at as number)', T.forget],
+  ['forget: a discard moves its mark even when the payloads stay', F, '    this.ctx.storage.transactionSync(() => {\n      sql.exec(`UPDATE stream SET discarded_through', '    ;((f: () => void) => f())(() => {\n      sql.exec(`UPDATE stream SET discarded_through', T.forget],
   ['D85 S12: a rate of 0 accepted', F, '&& Number.isSafeInteger(n) && n >= 1', '&& Number.isSafeInteger(n) && n >= 0', T.rate],
   ['D85 S13: a rate refusal not retryable (invalid)', F, RATE_RETRY, "    return { status: 'invalid', reason: 'over the rate' } as never", T.rate],
   ['D85 C7: configure does not check that a grant lives less than the window', F, '    if (pair !== null) throw new Error(`shard: configure: ${pair}; nothing was changed`)', '    void pair', T.rate],

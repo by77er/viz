@@ -437,6 +437,56 @@ logs"), so its outcome no longer depends on the runner's speed.
 | D3 a live grant is not load (D77) | "the room a reclaim frees for a grant is the grant's…" (the `overload` refusal) |
 | D4 the reclaim runs before the load check | 7 tests, among them "the room a reclaim frees for a grant is the grant's…" (a refusal for load gave up b's payloads) |
 
+## Forgetting the rows kept for retries
+
+A batch's row stays after its payload is in files and given up, so that a client that repeats a
+request is told `duplicate` and nothing is stored twice. It is kept for at least `fingerprintTtlMs`
+(15 minutes) after the batch came. Two things keep the cost of forgetting these rows in proportion
+to the rows, not to all the requests a tenant sent in those 15 minutes:
+
+- **Only the rows that go are read.** The rows without a payload are the stream's first ones, through
+  `discardedThrough`, in the order they came. The alarm looks for the first that is not due, in that
+  order, and deletes what is before it. A discard likewise starts at the last discard. There is no
+  index on `at`: it would be a row written for every batch.
+- **A minute's worth goes at a time.** The alarm for these rows is set for a fifteenth of
+  `fingerprintTtlMs` after the oldest is due (`FORGET_GROUPS`), so requests that came one after another
+  share an alarm. Whenever the alarm runs, for whatever reason, it drops what is due of every tenant, so
+  tenants share alarms too. A row is therefore kept 15 to 16 minutes.
+
+A discard writes the mark, clears the payloads and deletes the segments in one transaction: the next one
+starts above the mark and would not find a payload that was left below it.
+
+After a clock step back a row can carry an older time than the one before it. It then stays until that
+one goes: kept a little longer, never dropped early.
+
+Measured here (`test/forget.test.ts`, workerd, SQLite's own count of rows read): the alarm that drops ten
+rows reads the same number of rows with 50 and with 3,000 others kept, and so does a discard of five
+batches. Before this change (2026-12-24) both read every row the tenant had, and there was an alarm for
+almost every request. The independent review counted the alarms of a shard whose tenants each send every
+15 s, over 30 minutes, here, with a clock of its own: 1,201 before and 88 now for 10 tenants, 7,201 and 388
+for 60 (301 and 1,801 while each tenant had alarms of its own, which is what it found and what the first
+mutant below puts back). It also ran 48 random histories of appends, repeats, flushes, evictions, epochs,
+changed settings and clock steps, half of them taking turns with the release before, against the first
+version of this change: no row went before its time, and every repeat of a kept row was answered `duplicate`.
+
+Mutants (`node scripts/mutants.mjs forget:`, 2026-12-24, on a copy whose unmutated `test/forget.test.ts`
+passed first). All ten are caught, and so are the two older ones on these statements (R-12 by
+`test/forget.test.ts`, S8 of D85 by `test/rate.test.ts`). The three that say so come from the review, which
+found that no test noticed them:
+
+| Mutant | Caught by, in `test/forget.test.ts` |
+|---|---|
+| every tenant has an alarm of its own | "drops what is due of every tenant when the alarm runs…" |
+| the alarm is set for the oldest row, not for its group | "keeps every row 15 minutes, drops a minute's worth at once…", "sets no alarm for a row that is due until its group is…" |
+| the look for the first row to keep reads them all | "reads the rows it drops and a few more, however many the tenant sent since" |
+| drops past the discard mark | "drops only the rows of the tenant they are due for…", "keeps a batch whose files came only now…" |
+| the first row to keep goes too | "reads the rows it drops and a few more…", "keeps every row 15 minutes…" |
+| the next deadline is not moved | "keeps every row 15 minutes…" |
+| a discard reads the rows kept from earlier ones | "a discard reads the batches it gives up, not the rows kept from earlier ones" |
+| rows go whose payload is still there (review) | "keeps a batch whose files came only now, however long ago it arrived, until its payload is given up" |
+| a later discard puts off the rows of an earlier one (review) | "a later discard does not put off the rows of an earlier one" |
+| a discard moves its mark even when the payloads stay (review) | "a discard that fails half-way leaves everything as it was, and the next one does it all" |
+
 ## Rollout (D61)
 
 Shard, ledger, flush, janitor and edge are one Worker, viz-ingest (`deploy/workers.json`), so
@@ -574,8 +624,8 @@ level are equal for the same rows, which a test checks to the bit. `load` drops 
 after a rolled-back commit). Batches without `bytesPerSecond` are neither checked nor counted, in
 the cache or the rebuild, so traffic before a limit is set or while it is lifted is not owed when it
 is set (P1, P2), and the level is kept rather than deleted (re-check m-8). The alarm's housekeeping
-is unchanged: a row keeps `at`, `bytes` and `rate` for `fingerprintTtlMs` (15 minutes) after its
-payload is given up. No new table or row write. The rebuild's early stop bounds a row's level at its
+is unchanged: a row keeps `at`, `bytes` and `rate` for at least `fingerprintTtlMs` (15 minutes) after
+it was stored, whatever becomes of its payload. No new table or row write. The rebuild's early stop bounds a row's level at its
 own rate; grants made at a lower rate (another edge isolate's view of the limit) that commit just
 before the row can leave more, and the stop drops that only once the true level is below the window:
 at most one window low (third re-check m-13, stated in BATCH.md rather than read further). That
