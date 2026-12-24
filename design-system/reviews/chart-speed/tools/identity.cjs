@@ -155,12 +155,15 @@ async function systemCase(browser, B, file, theme, width, record, images) {
 /** The app's pages with charts of their own: each dashboard and each monitor of the mock, over the fixed window. */
 async function pageCases(browser, B, theme, width, record, images) {
   const get = async (p) => (await fetch(`http://127.0.0.1:${MOCK_PORT}${p}`)).json()
-  const list = (x) => (Array.isArray(x) ? x : Object.values(x).find(Array.isArray) ?? list(x.data ?? {}))
-  const pages = [...list(await get('/api/v1/dashboards')).map((d) => `dashboards?id=${d.id}`), ...list(await get('/api/v1/monitors?filter=all')).map((m) => `monitors?id=${m.id}`)]
+  const pages = [...(await get('/api/v1/control/dashboards')).items.map((d) => `dashboards?id=${d.id}`), ...(await get('/api/v1/monitors?filter=all')).monitors.map((m) => `monitors?id=${m.id}`)]
   for (const p of pages) {
     const ctx = await browser.newContext({ ...LAYOUTS[width], colorScheme: theme }), page = await ctx.newPage(), id = (state) => `page ${p}, ${theme}, ${width} px, ${state}`
     await page.addInitScript((t) => { try { localStorage.setItem('viz.theme', t) } catch {} }, theme)
     await page.goto(`http://127.0.0.1:${B.port}/${p}&from=${T0}&to=${T1}`)
+    await page.waitForSelector('[data-testid=panel], [data-testid=monitor-title]')
+    // a panel far below is asked for when the page is scrolled towards it
+    for (let y = 0; y < (await page.evaluate(() => document.documentElement.scrollHeight)); y += 700) { await page.evaluate((v) => scrollTo(0, v), y); await page.waitForTimeout(60) }
+    await page.evaluate(() => scrollTo(0, 0))
     await page.waitForFunction(() => !document.querySelector('[data-testid=panel][data-state=waiting], [data-testid=panel][data-state=idle], [data-testid=panel-deferred], [data-testid=progress]') && document.querySelector('[data-testid=panel], [data-testid=monitor-title]'), null, { timeout: 60000 })
     await page.addStyleTag({ content: STILL }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(1200)
     if (await page.locator('svg.vz-plot').count()) {
