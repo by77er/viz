@@ -93,7 +93,10 @@ test('bodies go through the code that would receive them', () => {
       for (const s of body.scopes) assert.ok(facts.control.scopes.includes(s), `${c.file}: no scope ${s}`)
       checked++
     }
-    for (const f of r.form) if (f.startsWith('query=') && !/loki/.test(r.path)) parsePromQL(f.slice(6))
+    // /api/v1/plan takes the other two languages as well, when lang names one.
+    const lang = r.form.find((f) => f.startsWith('lang='))?.slice(5) ?? (/loki/.test(r.path) ? 'logql' : 'promql')
+    assert.ok(['promql', 'traceql', 'logql'].includes(lang), `${c.file}: no language ${lang}`)
+    for (const f of r.form) if (f.startsWith('query=') && lang === 'promql') parsePromQL(f.slice(6))
   }
   assert.ok(checked >= 6, `only ${checked} bodies checked`)
 })

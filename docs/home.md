@@ -1,7 +1,8 @@
 ## Connect an agent
 
 - MCP server: `https://viz.bitcru.sh/mcp`. Streamable HTTP, stateless (no sessions), protocol revisions {{v:live.versions}}.
-- Sign-in: OAuth 2.1 with PKCE and dynamic client registration, discovered from the 401 on `/mcp` (`/.well-known/oauth-protected-resource/mcp`). Or `Authorization: Bearer <API key>`.
+- What an agent can do there: query metrics (PromQL), traces (TraceQL) and logs (LogQL), read one trace, read dashboards and monitors, and propose dashboard changes.
+- Sign-in: OAuth 2.1 with PKCE, with a Client ID Metadata Document or dynamic client registration, discovered from the 401 on `/mcp` (`/.well-known/oauth-protected-resource/mcp`). Or `Authorization: Bearer <API key>`.
 - Setup for Claude Code, Claude, ChatGPT (OAuth only), VS Code, Cursor and Codex: [/docs/mcp.md](/docs/mcp.md). Tools with schemas: [/docs/mcp/tools.md](/docs/mcp/tools.md), and as JSON at [/docs/mcp/tools.json](/docs/mcp/tools.json).
 - The same tools as plain JSON over HTTP: `/api/v1/agent`.
 

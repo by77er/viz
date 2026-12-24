@@ -47,6 +47,17 @@ curl -sS https://viz.bitcru.sh/api/v1/plan \
   --data-urlencode 'step=300'
 ```
 
+`lang=traceql` or `lang=logql` plans a trace or log query instead (`query` holds its text). The answer says whether the query returns traces, log lines or numbers (`returns`), the files and bytes it would read, how many rows it is sure to hold (`rowsAtLeast`) and at most would hold (`rowsAtMost`), and the refusal its limits would give. A search reads whole traces, so its numbers are marked `partial`: spans of its traces outside the range come on top.
+
+```sh title=Plan_a_log_query check=curl
+curl -sS https://viz.bitcru.sh/api/v1/plan \
+  -H "Authorization: Bearer $VIZ_KEY" \
+  --data-urlencode 'lang=logql' \
+  --data-urlencode 'query={service_name="checkout"} |= "timeout"' \
+  --data-urlencode "start=$(( $(date +%s) - 3600 ))" \
+  --data-urlencode "end=$(date +%s)"
+```
+
 ### What a query cost {#cost}
 
 Every answer, errors included, carries headers named `X-Viz-…` that say what the query read: `X-Viz-Files-Read` and `X-Viz-Bytes-Read`, `X-Viz-Series-Loaded` and `X-Viz-Samples-Loaded`, `X-Viz-Engine-Ms`, `X-Viz-Execution` (`single` or `split`), and more. Browsers can read them. They are for understanding a query, not a contract: names may be added or changed.

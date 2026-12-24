@@ -47,7 +47,7 @@ export function gatewayPaths() {
     '/api/v1/series': both('Series', 'The series that match.', [q('match[]', 'Series selector.', true), q('start', TIME), q('end', TIME)]),
     '/api/v1/metadata': { get: read('Metadata', 'Always an empty object: viz keeps no metric metadata.', []) },
     '/api/v1/status/buildinfo': { get: read('Build information', 'The version a Prometheus client expects to see.', []) },
-    '/api/v1/plan': both('Plan a query', 'What a query would read (series, samples, bytes, stores) without running it.', range),
+    '/api/v1/plan': both('Plan a query', 'What a query would read (files, bytes, series or rows) and the refusal its limits would give, without running it: over a range (start, end, step) or at one time.', [q('query', 'The query, in the language that lang names.', true), q('lang', 'promql (the default), traceql or logql.'), q('start', TIME), q('end', TIME), q('step', 'Seconds, or a duration such as 1m. PromQL needs it with start and end.'), q('time', `${TIME} One time instead of a range; not for traceql.`)]),
     '/api/traces/{id}': { get: read('Trace by id (Tempo)', 'One trace, as Tempo answers it; when the deployment enables traces.', [p('id', 'Trace id, hex.')]) },
     '/api/v2/traces/{id}': { get: read('Trace by id (Tempo v2)', 'One trace, as Tempo v2 answers it.', [p('id', 'Trace id, hex.')]) },
     '/api/search': { get: read('Search traces (Tempo)', 'TraceQL search.', [q('q', 'TraceQL.'), q('start', 'Unix seconds.'), q('end', 'Unix seconds.'), q('limit', 'Traces.')]) },
