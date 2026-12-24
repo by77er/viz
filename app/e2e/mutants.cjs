@@ -13,6 +13,7 @@
 //   VIZ_MUTANT_DIR=<scratch dir> ONLY=<part of a name> node e2e/mutants.cjs   some, and no result file
 //   SET=review2 ...   the fixes for the second design review instead (results in mutants-review2.txt)
 //   PART=unit | PART=e2e   the mutants that only unit tests are asked to catch, or the others; results in mutants-v9-<part>.txt
+//   node e2e/mutants.cjs --check   runs nothing: every mutant of both sets still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // A mutant names the checks that must catch it: `unit` (vitest, the whole suite) or sections
 // of e2e/app.cjs (the copy is then built and only those sections run), or `prod` (e2e/prod.cjs).
@@ -22,11 +23,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const SOURCE = path.resolve(__dirname, '..')
-if (!process.env.VIZ_MUTANT_DIR) {
+const CHECK = process.argv.includes('--check')
+if (!CHECK && !process.env.VIZ_MUTANT_DIR) {
   console.error('VIZ_MUTANT_DIR is required: mutants are applied to a copy outside the shared tree')
   process.exit(2)
 }
-const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR), 'app')
+const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR || path.parse(SOURCE).root), 'app')
 if (ROOT.startsWith(path.resolve(SOURCE, '..') + path.sep)) {
   console.error('VIZ_MUTANT_DIR is inside the repository: refusing')
   process.exit(2)
@@ -57,7 +59,7 @@ const LIST = [
   m('sign-in: the key\'s whole text is shown as its label', U, 'src/shell/session.tsx', "return m ? `${m[1]}_…` : ''", 'return key'),
   m('whoami: the key is sent in the address', U, 'src/api/client.ts', "const res = await this.send('/api/v1/control/whoami', { method: 'GET' }, opts)", "const res = await this.send('/api/v1/control/whoami?key=' + this.token, { method: 'GET' }, opts)"),
   m('whoami: any 200 is trusted as an identity', U, 'src/api/client.ts', "if (!v || typeof v.tenant !== 'string' || !Array.isArray(v.scopes)) throw new PromApiError('parse', 'The answer is not an identity', res.status)", "if (!v) throw new PromApiError('parse', 'The answer is not an identity', res.status)\n    v.tenant ??= ''\n    v.scopes ??= ['read']"),
-  m('mock whoami: a key without the read scope is not told who it is', U, 'mock/handler.ts', "if (opts.readlessToken && token === opts.readlessToken) return identity('write-only key', ['write'])", ''),
+  m('mock whoami: a key without the read scope is not told who it is', U, 'mock/handler.ts', "        [opts.readlessToken, 'write-only key', ['write']],\n", ''),
   // ---- sign-in on the page
   m('sign-in: the key is kept in localStorage', ['signin'], 'src/shell/session.tsx', "if (key) sessionStorage.setItem(KEY_STORE, key)", "if (key) { sessionStorage.setItem(KEY_STORE, key); localStorage.setItem(KEY_STORE, key) }"),
   ['sign-in: the key field has a name and the form is a GET', ['signin'], [['src/shell/SignIn.tsx', 'method="post"', 'method="get"'], ['src/shell/SignIn.tsx', 'data-mono=""\n              type={show', 'data-mono=""\n              name="key"\n              type={show']]],
@@ -74,14 +76,17 @@ const LIST = [
   m('time: 31 Feb is read as a day', U, 'src/lib/timeInput.ts', 'if (!realDay(y, mo, d)) return null', ''),
   m('time: the zone is not stated', U, 'src/lib/timeInput.ts', 'return { text: `${text}, ${zoneName(zone, endSec * 1000)}`, startSec, endSec }', 'return { text, startSec, endSec }'),
   m('time: a preset is chosen only when spelt the same ("24 h" is not "1 d")', U, 'src/explore/TimeRangeField.tsx', "return a.startsWith('now-') && b.startsWith('now-') && parseDuration(a.slice(4)) === parseDuration(b.slice(4))", 'return false'),
-  m('time: the chart reads UTC in every zone', ['zone'], 'src/charts/Chart.tsx', "zone: 'local',", "zone: 'UTC',"),
-  // ---- the result as the chart takes it (charts/spec.ts); what the chart writes of it is held by the design system's own mutants
+  m('time: the chart reads UTC in every zone (no shift)', ['zone'], 'src/explore/ExplorePage.tsx', 'const shiftMs = useMemo(() => (result ? zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])', 'const shiftMs = useMemo(() => (result ? 0 * zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])'),
+  // ---- the result as the chart takes it (charts/spec.ts, fixups.ts)
   m('chart: a gap is 0, not a break in the line', ['unit', 'chart'], 'src/charts/spec.ts', 'values[i] = Number.isFinite(v) ? v * u.scale : null', 'values[i] = Number.isFinite(v) ? v * u.scale : 0'),
-  m('chart: a window starts a thousand times too early (seconds taken for milliseconds)', U, 'src/charts/spec.ts', 't0: Math.round(start * 1000)', 't0: Math.round(start)'),
+  m('chart: times are not moved to the zone', U, 'src/charts/spec.ts', 't0: Math.round(start * 1000) + shiftMs', 't0: Math.round(start * 1000)'),
   m('chart: a ratio is drawn as a fraction under a % sign', U, 'src/charts/spec.ts', "return { name: '%', scale: 100 }", "return { name: '%', scale: 1 }"),
   m('chart: bytes per second in decimal steps', U, 'src/charts/spec.ts', 'while (i < BYTE_RATES.length - 1 && maxAbs >= 1024 ** (i + 1)) i++', 'while (i < BYTE_RATES.length - 1 && maxAbs >= 1000 ** (i + 1)) i++'),
   m('chart: a series with no labels has no name', ['unit', 'chart'], 'src/charts/spec.ts', 'return { query }', 'return labels'),
-  m('table: figures in the raw unit, not the chart\'s', U, 'src/charts/spec.ts', 'const fmt = numberFormat(ax.step, scaled.suffix, scaled.div)', 'const fmt = numberFormat(ax.step, scaled.suffix, 1)'),
+  m('table: figures in the raw unit, not the chart\'s', U, 'src/charts/spec.ts', 'const fmt = rules.numberFormat(ax.step, scaled.suffix, scaled.div)', 'const fmt = rules.numberFormat(ax.step, scaled.suffix, 1)'),
+  m('text form: the step stays "every 0.25 min, instant"', ['unit', 'flow'], 'src/charts/fixups.ts', '`, one value every ${step}.`', "'$&'"),
+  m('chart: a result with no unit keeps "Last, "', ['chart'], 'src/charts/fixups.ts', "export const fixHead = (text: string) => (text.endsWith(', ') ? text.slice(0, -2) : text)", 'export const fixHead = (text: string) => text'),
+  m('legend: a row is named by its label set only, not the words it shows', ['unit', 'axe'], 'src/charts/fixups.ts', 'return `${words}: ${name}`', 'return name'),
   // ---- old data keeps its own labels (B1), and the chart's states
   m('B1: the panel names the query that is waiting, not the one drawn', ['b1'], 'src/lib/describe.ts', 'q: request.q,', 'q: current.q,'),
   m('B1: the head does not say "Showing the previous query"', ['unit', 'b1'], 'src/lib/describe.ts', "staleText: stale === 'query' ? 'Showing the previous query'", "staleText: stale === 'query' ? null"),
@@ -90,7 +95,7 @@ const LIST = [
   m('nothing reserved for the query line: the chart moves when a result lands', ['shift'], 'src/explore/ExplorePage.tsx', '<p className="vz-panel-desc result-query is-reserved" aria-hidden="true">\n              <span className="vz-qty">{\'\\u00a0\'}</span>\n            </p>', '<></>'),
   m('the chart\'s height is not remembered for the next load', ['shift'], 'src/charts/Chart.tsx', "sessionStorage.setItem(RESERVE + view, JSON.stringify({ rows, notes }))", 'void rows'),
   m('"Query the chart\'s range" is always offered', ['zoom'], 'src/explore/TimeRangeField.tsx', "className={shown ? 'vz-button' : 'vz-button is-reserved'}", "className=\"vz-button\""),
-  m('a zoom on the chart is not noticed', ['zoom'], 'src/charts/Chart.tsx', 'onRange: (r) => onRange.current?.(r && { fromMs: r.from, toMs: r.to }),', ''),
+  m('a zoom on the chart is not noticed', ['zoom'], 'src/charts/Chart.tsx', 'live.current.onShownRange?.(zoomed ? { fromMs: h.state.t0 - shift, toMs: h.state.t1 - shift } : null)', 'void shift'),
   m('the table\'s caption says "highest value first" whatever the order', U, 'src/explore/ResultTable.tsx', "if (sort.key === VALUE) return sort.dir === -1 ? 'highest value first' : 'lowest value first'", "if (sort.key === VALUE) return 'highest value first'"),
   m('the table puts series with no value first', U, 'src/explore/ResultTable.tsx', 'if (a.last == null) return b.last == null ? 0 : 1\n      if (b.last == null) return -1', 'if (a.last == null) return b.last == null ? 0 : -1\n      if (b.last == null) return 1'),
   // ---- waiting, touch, keyboard
@@ -108,7 +113,7 @@ const LIST = [
   m('the address is written with the router\'s default: the page goes to the top after a change of form', ['shift'], 'src/explore/ExplorePage.tsx', 'replace, resetScroll: false }),', 'replace }),'),
   m('the table prepared for an earlier result is shown for a later one', ['flow'], 'src/explore/ExplorePage.tsx', 'if (have && have.aligned === a && have.chart === c) return have.table', 'if (have) return have.table'),
   // ---- what the gateway serves
-  m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/help", "/settings"]', '"documents": ["/", "/explore", "/dashboards", "/help"]'),
+  m('serve.json: /settings is not a document (a reload there would be a 404)', U, 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help"]'),
   m('serve.json: the policy allows inline scripts', U, 'serve.json', "script-src 'self';", "script-src 'self' 'unsafe-inline';"),
   m('the theme is applied by an inline script', ['prod'], 'vite.config.ts', "return [{ tag: 'script', attrs: { src }, injectTo: 'head-prepend' }]", "return [{ tag: 'script', children: readFileSync(file, 'utf8'), injectTo: 'head-prepend' }]"),
 ]
@@ -128,8 +133,10 @@ const REVIEW2 = [
   m('m4: the palette\'s "Copy a link" copies without a word, and swallows a refusal', R2, 'src/explore/ExplorePage.tsx', 'copyLinkRef.current?.focus()\n          copyLinkRef.current?.click()', 'void navigator.clipboard?.writeText(window.location.href).catch(() => {})'),
   m('m4: the palette\'s field has the placeholder "last 24 h" again', R2, 'src/shell/CommandPalette.tsx', '          className="vz-input"', '          placeholder="last 24 h"\n          className="vz-input"'),
   m('M1: Help does not say where the palette\'s commands are', R2, 'src/shell/HelpPage.tsx', 'The command palette lists the commands of the page it is opened on.', 'The command palette lists commands.'),
-  m('M2: the head, the chart\'s name and the text form leave out the day', R2, 'src/charts/Chart.tsx', 'now: () => Date.now(),', ''),
-  m('M2: the text form and the chart\'s name say nothing of a warning', R2, 'src/explore/ExplorePage.tsx', 'query: result.request.q, partial, typed: true', 'query: result.request.q, typed: true'),
+  m('M2: the chart\'s name and the text form leave out the day', ['unit', 'review2'], 'src/charts/fixups.ts', "if (day === '' || text.includes(`${day}, `)) return text", 'if (day.length >= 0) return text'),
+  m('M2: the day is put before the range again on every draw', ['unit', 'review2'], 'src/charts/fixups.ts', "if (day === '' || text.includes(`${day}, `)) return text", "if (day === '') return text"),
+  m('M2: the text form says nothing of a warning', R2, 'src/charts/Chart.tsx', "if (live.current.partial !== null && !text?.querySelector('[data-partial]')) {", 'if (live.current.partial === undefined) {'),
+  m('M2: the chart\'s name says nothing of a warning', ['unit', 'review2'], 'src/charts/fixups.ts', '(!partial || name.endsWith(PARTIAL_NAME) ? name : name + PARTIAL_NAME)', '(name)'),
   m('M2: a warning stays in the name and the text form of the next, whole answer', R2, 'src/explore/ExplorePage.tsx', 'const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])', 'const partialSeen = useRef<string | null>(null)\n  partialSeen.current = (result ? warningWords(result.warnings) : null) ?? partialSeen.current\n  const partial = partialSeen.current'),
   m('m1: the head of an empty result leaves its range to a chart that is not there', R2, 'src/explore/ExplorePage.tsx', '{hasData ? (\n                    <>\n                      {day ?', '{hasData || isEmpty ? (\n                    <>\n                      {day ?'),
   m('m2: the empty Step field shows "30 s"', R2, 'src/explore/TimeRangeField.tsx', '        data-mono=""\n        value={text}\n', '        data-mono=""\n        value={text}\n        placeholder="30 s"\n'),
@@ -142,6 +149,7 @@ const REVIEW2 = [
   m('B2, dashboards: a panel\'s links stand in a plain list, under 44 px with a finger (the check that passes over "Min" must still fail)', ['dash:narrow'], 'src/dashboards/PanelView.tsx', '<ul className="vz-links" data-testid="panel-links">', '<ul data-testid="panel-links">'),
   m('m12: a query that fails alone is asked again for ever', R2, 'src/explore/ExplorePage.tsx', "if (backendDown) wasDown.current = true\n    else if (backendUp && wasDown.current) {", "if (backendDown) wasDown.current = true\n    else if (backendUp) {"),
 ]
+if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, [...LIST, ...REVIEW2].map(([name, , edits]) => ({ name, edits })))
 const SET = process.env.SET === 'review2' ? { list: REVIEW2, file: 'mutants-review2', title: 'Mutants of the fixes for the second design review (SET=review2 e2e/mutants.cjs)' } : { list: LIST, file: 'mutants-v9', title: 'Mutants of the move to design system v9 (e2e/mutants.cjs)' }
 
 const only = process.env.ONLY
@@ -153,17 +161,19 @@ const run = (cmd, args, env = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding:
 const BASE = Number(process.env.VIZ_MUTANT_PORT || 18860)
 const E2E_ENV = { VIZ_E2E_APP_PORT: String(BASE), VIZ_E2E_MOCK_PORT: String(BASE + 1), VIZ_PROD_PORT: String(BASE + 40) }
 
+let built = false // whether dist/ is of the copy as it is now
 function checksOf(checks) {
   const failed = []
   if (checks.includes('unit')) {
-    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run'])
+    const r = run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', '--no-fsModuleCache'])
     for (const l of (r.stdout + r.stderr).split('\n')) { const x = /^\s*(?:×|✗|FAIL)\s+(.+?)(?:\s+\d+ms)?$/.exec(l); if (x && !/^src\/|^mock\//.test(x[1])) failed.push(`unit: ${x[1].trim().slice(0, 110)}`) }
     if (r.status !== 0 && failed.length === 0) failed.push('unit: the run failed (a type or import error)')
   }
   const dash = checks.filter((c) => c.startsWith('dash:')).map((c) => c.slice(5))
   const sections = checks.filter((c) => c !== 'unit' && c !== 'prod' && !c.startsWith('dash:'))
-  if (sections.length || dash.length || checks.includes('prod')) {
+  if (!built && (sections.length || dash.length || checks.includes('prod'))) {
     const b = run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'])
+    built = b.status === 0
     if (b.status !== 0) return [...failed, `build failed: ${(b.stderr || b.stdout).split('\n').find((l) => /error/i.test(l)) || ''}`.slice(0, 160)]
   }
   if (sections.length) {
@@ -185,9 +195,18 @@ function checksOf(checks) {
 }
 
 makeCopy()
+// Every check the chosen mutants name must pass on the copy as it is, before the first of them: one that fails anyway, or cannot
+// start (no Playwright, no node_modules), would "kill" every mutant.
+for (const check of new Set(list.flatMap(([, checks]) => checks))) {
+  const failed = checksOf([check])
+  if (failed.length === 0) continue
+  console.error(`the unmutated tests fail (${check}):\n  ${failed.slice(0, 8).join('\n  ')}`)
+  process.exit(2)
+}
 const lines = []
 let survived = 0
 for (const [name, checks, edits] of list) {
+  built = false
   const saved = new Map()
   let applied = true
   for (const [file, from, to] of edits) {
@@ -196,7 +215,7 @@ for (const [name, checks, edits] of list) {
     if (!saved.has(p)) saved.set(p, src)
     const cur = fs.readFileSync(p, 'utf8')
     if (!cur.includes(from)) { applied = false; break }
-    fs.writeFileSync(p, cur.replace(from, to))
+    fs.writeFileSync(p, cur.replace(from, () => to))
   }
   let line
   if (!applied) line = `NOT APPLIED  ${name}  (the text to change was not found: the mutant is out of date)`
@@ -212,4 +231,4 @@ for (const [name, checks, edits] of list) {
 const summary = `${lines.filter((l) => l.startsWith('KILLED')).length} of ${list.length} killed, ${survived} survived, ${lines.filter((l) => l.startsWith('NOT APPLIED')).length} not applied`
 console.log('\n' + summary)
 if (!only) fs.writeFileSync(path.join(SOURCE, 'e2e', 'measurements', `${SET.file}${part ? `-${part}` : ''}.txt`), `${SET.title}, applied to a copy in the session's scratch area.\n${new Date().toISOString()}\n\n${lines.join('\n')}\n\n${summary}\n`)
-process.exit(survived ? 1 : 0)
+process.exit(lines.length && lines.every((l) => l.startsWith('KILLED')) ? 0 : 1)

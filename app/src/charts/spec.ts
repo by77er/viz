@@ -1,16 +1,19 @@
 /**
- * From a result to what the design system's chart takes, and the one number format the result's
- * other forms share with it. Pure: no page.
+ * From a result to what the design system's chart takes (charts/systemChart.ts), and the one
+ * number format the result's other forms share with it. Pure: no page.
  *
- * The chart draws a regular grid of values in one unit. The app's results are Float64Arrays with
- * NaN gaps, in the unit the query implies. So a spec is built from a result here: gaps become
- * null (or stay NaN, `typed`), and values are moved into a unit the chart knows.
+ * The chart draws a regular grid of values in one unit and formats its own times in UTC. The
+ * app's results are Float64Arrays with NaN gaps, in the unit the query implies, and the app
+ * shows local time. So a spec is built from a result here: gaps become null, values are moved
+ * into a unit the chart knows, and times are moved by the local offset so that the chart's
+ * clock reads local time.
  */
-import { numberFormat, scaleUnit, valueTicks, type ChartSeries, type ChartSpec } from '../../../design-system/dist/viz-chart.mjs'
 import type { AlignedData } from '../lib/series'
 import type { UnitId } from '../lib/units'
+import type { ChartRules, ChartSpec, SpecSeries } from './systemChart'
 
-export { scaleUnit }
+/** The aggregate the chart's text form would print after "every N min"; replaced as a whole (Chart.tsx, `fixText`). */
+export const NO_AGGREGATE = 'instant'
 
 /** The name the chart is given for a unit, and what a value is multiplied by first. */
 export interface ChartUnit {
@@ -80,8 +83,8 @@ export interface SpecInput {
   unit: UnitId
   /** The query the result answers: the name of a series that has no labels. */
   query: string
-  /** Why the result may be incomplete, in one sentence, for the text form; null when nothing says so. */
-  partial?: string | null
+  /** Added to every time, in ms, so that the chart's UTC clock reads local time (lib/timeInput `zoneShiftMs`). */
+  shiftMs: number
   /** The chart's unit when the caller knows it by another name than a `UnitId` (a dashboard panel declares its unit: dashboards/model.ts `chartUnitOf`). */
   as?: ChartUnit
   /**
@@ -92,10 +95,10 @@ export interface SpecInput {
   typed?: boolean
 }
 
-export function toSpec({ data, start, step, unit, query, partial = null, as, typed = false }: SpecInput): { spec: ChartSpec; unit: ChartUnit } {
+export function toSpec({ data, start, step, unit, query, shiftMs, as, typed = false }: SpecInput): { spec: ChartSpec; unit: ChartUnit } {
   // Only bytes per second are scaled by size here (the chart scales bytes and seconds itself): no pass over the values for the others.
   const u = as ?? chartUnit(unit, unit === 'bytes/s' ? largest(data) : 0)
-  const series: ChartSeries[] = data.series.map((s) => {
+  const series: SpecSeries[] = data.series.map((s) => {
     const src = s.values
     if (typed) {
       // A gap in the result is NaN already (lib/series `alignSeries`); a value that is not finite is one for the chart too.
@@ -114,7 +117,7 @@ export function toSpec({ data, start, step, unit, query, partial = null, as, typ
     }
     return { labels: chartLabels(s.labels, query), values }
   })
-  return { spec: { unit: u.name, t0: Math.round(start * 1000), step: Math.round(step * 1000), series, partial }, unit: u }
+  return { spec: { unit: u.name, agg: NO_AGGREGATE, t0: Math.round(start * 1000) + shiftMs, step: Math.round(step * 1000), series }, unit: u }
 }
 
 /**
@@ -124,10 +127,10 @@ export function toSpec({ data, start, step, unit, query, partial = null, as, typ
  * of its value axis's step (`valueTicks`, `numberFormat`). A chart of the standard height has
  * four intervals at most, which is what `plotH` and `lineH` say here.
  */
-export function figureFormat(unit: ChartUnit, lo: number, hi: number): { unit: string; value: (raw: number | null) => string } {
+export function figureFormat(rules: ChartRules, unit: ChartUnit, lo: number, hi: number): { unit: string; value: (raw: number | null) => string } {
   const big = Math.max(Math.abs(lo), Math.abs(hi)) * unit.scale
-  const scaled = scaleUnit(unit.name, big)
-  const ax = valueTicks({ lo: Math.min(0, lo * unit.scale) / scaled.div, hi: Math.max(0, hi * unit.scale) / scaled.div, plotH: 8, lineH: 1, binary: scaled.binary })
-  const fmt = numberFormat(ax.step, scaled.suffix, scaled.div)
+  const scaled = rules.scaleUnit(unit.name, big)
+  const ax = rules.valueTicks({ lo: Math.min(0, lo * unit.scale) / scaled.div, hi: Math.max(0, hi * unit.scale) / scaled.div, plotH: 8, lineH: 1, binary: scaled.binary })
+  const fmt = rules.numberFormat(ax.step, scaled.suffix, scaled.div)
   return { unit: scaled.unit, value: (raw) => (raw == null || !Number.isFinite(raw) ? '' : fmt.value(raw * unit.scale)) }
 }

@@ -2,9 +2,8 @@
 // The page is the design system's components and the reference chart, nothing else. It is the baseline the budgets are checked on,
 // and the specification an application implements under its own route (same panels, same data) to be measured the same way.
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { dashboard, generate } from './generate.mjs'
-import { classicScript } from '../tools/chart-script.mjs'
-const root = new URL('..', import.meta.url).pathname, out = root + 'dist/fixture/', chartScript = classicScript(root)
+import { dashboard, generate, chartScript } from './generate.mjs'
+const root = new URL('..', import.meta.url).pathname, out = root + 'dist/fixture/'
 mkdirSync(out + 'data', { recursive: true })
 for (const p of dashboard.panels) if (p.recipe) writeFileSync(`${out}data/${p.id}.json`, JSON.stringify(generate(p)))
 const css = readFileSync(root + 'dist/viz.css', 'utf8').replace(/url\("fonts\//g, 'url("../fonts/'), press = readFileSync(root + 'dist/viz-press.js', 'utf8')

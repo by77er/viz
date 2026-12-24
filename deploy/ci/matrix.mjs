@@ -67,8 +67,8 @@ export const TS = [
   // production deploy on 2026-12-05), and that build read by app/serve.json's rules as the deploy
   // reads it (deploy/ci/app-build.mjs), so a file the gateway would not know how to serve fails a
   // pull request, not a deploy. `--release ci-export` is no commit: the handover's source gate
-  // (production only) does not apply, and the build is not kept. Not run in CI, which has no
-  // browser: the end-to-end suites (npm run e2e, e2e:real, contract), the measurements, the screenshots.
+  // (production only) does not apply, and the build is not kept. The suites that need a browser or
+  // the local stack (npm run e2e, e2e:real, contract) run in jobs of their own: browsers.mjs.
   {
     dir: 'app',
     // dashboard: the dashboards views import the viz.dashboard/v1 model from dashboard/src by
@@ -79,9 +79,8 @@ export const TS = [
     commands: ['npm run check:tokens', `node ../deploy/app.mjs handover --release ci-export --out "${APP_EXPORT}"`, `node ../deploy/ci/app-build.mjs "${APP_EXPORT}/dist"`],
   },
   // The design system: plain Node tools, no TypeScript. `npm test` runs the checks' mutation
-  // corpus except the mutants only a browser can catch (VIZ_SLOW=1); the check itself runs
-  // without its rendered audit. Not run in CI: the rendered audit, tools/audit.mjs, the
-  // before-and-after images (tools/shots.mjs) and the speed measurements (tools/speed.mjs).
+  // corpus except the mutants only a browser can catch (VIZ_SLOW=1, not run in CI); the check runs
+  // here without its rendered part, which browsers.mjs runs with the page audit (tools/audit.mjs).
   { dir: 'design-system', tsc: false, commands: ['node tools/check.mjs --no-render'] },
   // The public docs (D98): plain Node, no TypeScript of their own. The tests import the TypeScript sources they document
   // (Node's type stripping) and ask the MCP server for its tools/list, so mcp/'s packages are installed; they fail when
