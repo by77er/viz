@@ -347,6 +347,26 @@ Main is c98a86f1, the commit this was built on. Both trees were run the same way
   change's three; on the machine this was written on, main passes it (88 of 88). `layers.cjs` needs
   `VIZ_E2E_MOCK_PORT` set apart from `VIZ_E2E_APP_PORT`: on neighbouring ports it takes one of its own twice.
 
+- *The same speed.* The app's own scripts on one runner (4x CPU, Fast 4G, 20 runs a side, main's build and this one
+  in turn, load below 2 on 4 cores): `measure-dashboards.cjs` and `measure-monitors.cjs` with `--compare`, and
+  `measure.cjs` in batches of five. 75th percentiles in milliseconds, desktop and phone:
+
+  | What | Budget | main | this change |
+  |---|---|---|---|
+  | a dashboard opened from the list: its page shown | 100 | 51, 66 | 51, 65 |
+  | the slowest panel on screen, from its answer | 100 | 59, 27 | 69, 29 |
+  | a new range pressed: every panel marked as waiting | 100 | 32, 40 | 32, 40 |
+  | a monitor opened from the list: its page shown | 100 | 56, 72 | 64, 72 |
+  | Explore: "Run query" pressed, 36 series | 50 | 10, 11 | 9, 12 |
+  | Explore: the result drawn, 36 series | 100 | 43, 33 | 41, 34 |
+  | Explore: the slowest interaction, 36 series | 200 | 48, 48 | 48, 56 |
+  | layout shift, a new range on a dashboard | 0.05 | 0.009, 0 | 0.009, 0 |
+
+  Paired run by run, the slowest panel's median difference is -2 ms. Interactions are read in steps of 8 ms, and three of
+  them are one step higher here; the monitor page's own timing of the same press differs by 2 ms. What misses its
+  budget on main misses it here too: a dashboard's slowest panel on screen, counted from the answer's last byte (205 ms
+  on main, 195 here, on desktop). Every row is in `e2e/measurements/d97-*.compare.md`.
+
 **A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
 the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
 `scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
@@ -358,7 +378,7 @@ the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a br
 | the clock: "now" is the browser's; nothing is a recording | 2 | `lib/recording.test.ts`, `store.test.ts` |
 | the descriptor: no examples, or half ones; a page to open that is not this app's; an instant that is not one; not read-only; metrics that begin after the instant | 6 | `lib/recording.test.ts` |
 | landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `shell/recording.test.ts` |
-| the notice: without its instant; the zone on the next line; an alert | 3 | `shell/recording.test.ts` |
+| the notice: without its instant; the instant broken over two lines; an alert | 3 | `shell/recording.test.ts` |
 | refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count | 7 | `shell/recording.test.ts` |
 | ages and facts: "updated just now", "… ago", "all answered", "Not acknowledged" | 4 | `shell/recording.test.ts` |
 | time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
