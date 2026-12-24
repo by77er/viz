@@ -30,6 +30,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `ci/browsers.mjs`, `ci/browsers/` | The suites that need a browser: the jobs, what each runs and reads, which a pull request's files start, and running one by hand; and the lockfile that pins Playwright for them ("In a browser", D109) |
 | `ci/passed.mjs` | The verdict of the check "CI passed": every job that had something to do ran and passed |
 | `ci/mutants-check.cjs` | What a mutation harness's `--check` does: each mutant's text still occurs in its file, once; nothing is run or written. `test/mutants-check.test.mjs` runs it for every harness in the repository |
+| `e2e.sh` | The end-to-end suites on a stage made for the run and deleted after it ("End to end, on a stage") |
 | `ci/app-build.mjs` | CI, in `app/` after the export build (`app.mjs handover --release ci-export`): the build read by `app/serve.json`'s rules as the deploy reads it |
 | `scripts/mutants-app.mjs` | Mutation check of the web app's path from sources to a release (`lib/app.mjs`, `app.mjs`, its use in `configure.mjs`, `release.mjs`, `smoke.mjs`, `deploy.sh`, the CI matrix, the deploy workflow's job boundary; run on a copy of the whole tracked tree; `--check` lists mutants that no longer apply and changes nothing). The Worker's part is in `gateway/scripts/mutants.mjs` |
 | `test/app.test.mjs`, `test/app-http.test.mjs`, `test/app-serve.test.mjs`, `gateway/test/app.test.ts`, `test/fixtures/app-build/` | The web app: the build pipeline, the handover and the release gate against the fake account; how a kept file is fetched and what the smoke test asks and compares, against a small server that misbehaves in one chosen way (the real `fetch`); the gateway with the staged build in local workerd (`wrangler dev --local`), requests sent raw; the Worker's part under vitest. All read `app/serve.json` itself. The fixture is a seven-file build laid out as the app's |
@@ -1782,6 +1783,36 @@ changes, and a required check that never starts blocks a merge for ever. So one 
 skipped although `discover` had given it something to do. To make it binding, the owner adds it to the branch
 protection of `main` (Settings, Branches); the repository cannot check that setting.
 
+### End to end, on a stage
+
+The suites in `e2e/` test what a user of viz can rely on through the public address of a real deployment.
+`deploy/e2e.sh` makes that deployment, runs them and deletes it:
+
+```
+deploy/e2e.sh all --stage <name> --out <dir> [--only ingest,query]     # needs the two Cloudflare variables
+```
+
+- `up` refuses a name under which anything exists, because the end deletes everything under it (exit 4, nothing
+  changed). It deploys the stage with the migrations acknowledged (there is no data one could lose), bootstraps two
+  tenants, and starts the webhook receiver. The stage's ruler and the receiver stop by themselves after three hours.
+- `suites` runs without the Cloudflare variables. What it leaves in `--out` (`junit.xml`, `results.json`) does not
+  hold the account's workers.dev name. A run in which no test ran is a failure.
+- `down` deletes the stage and fails while anything named `viz-<name>-…` is left. `all` runs it whatever happened:
+  after Ctrl-C, when the terminal is closed, and when nothing reads its output any more (`| tee` stopped first). What
+  the deletion says is also in `<dir>/destroy.log`. Killed outright (`kill -9`, the machine switched off), it cannot:
+  run `deploy/e2e.sh down --stage <name>`.
+
+The workflow "End to end" (`.github/workflows/e2e.yml`) runs the same steps on a stage called `e2e`: started by
+hand only, from `main` only, in the `production` environment that holds the Cloudflare secrets. Its `destroy` job
+runs also when a suite failed, when the deploy did, and when the run was cancelled. When GitHub itself is told to
+force-cancel, or `destroy` fails, run it again with `only_destroy`. As in the deploy, the engines and the web app
+are built in a job without secrets, and only the steps that call Cloudflare get the credentials. What a run costs
+is measured in `spikes/s25-ci-stage/README.md`.
+
+**A suite that drives a browser is skipped there**, and the run's summary says so: Playwright's browser builds come
+without a hash, and the runner of this job has held the account's credentials. By hand such a suite runs where
+`NODE_PATH` names Playwright (`deploy/ci/browsers/node_modules`, "In a browser").
+
 ## How it was verified
 
 All measured here unless it says Cloudflare.
@@ -3130,6 +3161,9 @@ production").
   - **Playwright's browser builds are not checked against a hash** ("In a browser").
   - **No branded browser and no old version**: Chromium, Firefox and WebKit as Playwright builds them. WebKit on
     Linux is not Safari on a Mac or an iPhone; a touch screen is emulated.
+  - **The end-to-end workflow is not scheduled**: each run deploys to Cloudflare and costs something, so a person
+    starts it. It runs no suite that needs a browser: that wants a job without the credentials, and a way to hand it
+    a tenant's key that not everyone who can read this repository can read too.
 
 - **The web app (D74), not done:**
   - **Not yet run on Cloudflare when this was written.** What is read, observed and not verified is
