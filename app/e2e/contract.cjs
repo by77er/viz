@@ -399,22 +399,7 @@ function compareValues(a, b) {
   return worst <= 1e-9 ? `equal (worst relative difference ${worst.toExponential(1)})` : `values differ: worst relative ${worst.toExponential(2)}`
 }
 
-/**
- * What there is to say about a wrong answer of the real API without asking again: how it ran the query and what it read, and
- * which points it gave (the first series: how many, from when to when; how many series have as many).
- */
-function howItRan(r) {
-  const cost = ['execution', 'split-reason', 'split-leaves', 'plan-attempts', 'ledger-version', 'files-listed', 'files-skipped', 'files-read', 'pruning', 'tail-mode', 'tail-batches', 'shards-asked', 'series-loaded', 'samples-loaded', 'leaf-reruns']
-  const counts = {}
-  const result = r.json.data.result
-  if (Array.isArray(result)) for (const s of result) if (s.values) counts[s.values.length] = (counts[s.values.length] || 0) + 1
-  const first = Array.isArray(result) && result[0] && result[0].values
-  const at = (t) => new Date(t * 1000).toISOString()
-  return `the real API: ${cost.map((k) => `${k} ${r.headers[`x-viz-${k}`] ?? '-'}`).join(', ')}; series by number of points ${JSON.stringify(counts)}${first && first.length ? `, the first from ${at(first[0][0])} to ${at(first.at(-1)[0])}` : ''}${r.json.warnings ? `; warnings ${JSON.stringify(r.json.warnings)}` : ''}`
-}
-
 async function main() {
-  lib.machineClockOnly()
   const started = []
   const { check, failed, results } = lib.makeChecker()
   // ---- the real stack
@@ -459,7 +444,7 @@ async function main() {
       if (rj && mj && rj.error !== mj.error && (rj.error || mj.error)) console.log(`      wording: real "${rj.error}" / mock "${mj.error}"`)
       if (opts.values && r.status === 200 && m.status === 200) {
         const v = compareValues(r, m)
-        check(`same data, same answer: ${name}`, /^equal/.test(v), /^equal/.test(v) ? v : `${v}; ${howItRan(r)}`)
+        check(`same data, same answer: ${name}`, /^equal/.test(v), v)
       }
     }
     await dashboardCases(check, keys, mockKeys, record)

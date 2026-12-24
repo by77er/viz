@@ -25,14 +25,12 @@
  * header, path segment, parameter or body field is read for it: a request cannot name a
  * tenant.
  */
-import { HEALTH_PATH, answerHealth } from '../../contracts/health'
 import { authenticate } from '../../edge/src/auth'
 import { HttpError } from '../../edge/src/errors'
 import { EngineLoadError, type Grid, QueryError, SessionLost, SessionsFull, type SplitPlan, createQueryEngine } from '../../engine/wasm-query/js/index'
 import wasm from '../../engine/wasm-query/js/viz_query.wasm'
 import { ConfigError, type Env, UnservableLimits, checkServable, signalEnabled, tenantLimits } from './config'
 import { ApiError, type Context, type Cost, MAX_TS, MIN_TS, type QueryPlan, type SplitSpec, Lease, addStats, cardinality, gather, gatherSeries, hooks, liveSessions, newCost, timedOut } from './coordinator'
-import { BINDINGS } from './bindings'
 import { cardinalityParams, limitParam, parseTime, rangeParams, readParams, required, timeoutParam, windowParams } from './params'
 import { WrongSignal } from './shards'
 import { wantsProtobuf } from './otlpproto'
@@ -508,7 +506,11 @@ async function api(req: Request, env: Env, path: string, corsHeaders: Record<str
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const path = new URL(req.url).pathname
-    if (path === HEALTH_PATH) return answerHealth(req, env, BINDINGS)
+    if (path === '/healthz') {
+      return req.method === 'GET' || req.method === 'HEAD'
+        ? new Response('ok\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+        : new Response('method not allowed', { status: 405, headers: { Allow: 'GET' } })
+    }
     const corsHeaders = cors(req, env)
     // A preflight carries no credentials; it is answered from the allow-list alone.
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders })

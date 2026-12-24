@@ -30,8 +30,6 @@
 #                          it then gets 404 for a chunk it has not loaded yet). This is how a known-bad
 #                          build's files stop being served; the workflow's app_drop_kept_files input
 #   VIZ_STAGE_EXPIRES_AT   a stage only: ISO time after which its ruler stops evaluating by itself
-#   VIZ_FRESH_READ_MS      how long to wait for Cloudflare to find what this deploy has just made (a version, a
-#                          Worker, a secret), in ms; default here 60000. It is spent only while something is missing
 #   VIZ_OAUTH_WITHOUT_RATE_LIMITS=1   a stage only: viz-control without D70's rate limits (recorded in the
 #                          release record; the key is then put without them); production never
 #   VIZ_OAUTH_PUBLIC=1     a stage only: set OAUTH_PUBLIC on viz-control (raises the oauth-public
@@ -55,14 +53,8 @@
 # dependencies; a production deploy should come from the workflow.
 #
 # A failed app build, like any failed step before the release, leaves the previous release
-# untouched (exit 1); a missing, stale or altered build is refused by the release itself (exit 3).
-#
-# A failed smoke test rolls back when the release applied no Durable Object migration and is not
-# forward-only; otherwise it fails loudly instead. It goes back to the last good release: the one that
-# last passed this smoke test, or that a rollback last put back, as recorded in the deployment's own R2
-# bucket (lib/good.mjs, design/DECISIONS.md D120). What serves when a deploy starts may be the half of
-# another one that was stopped; the release says so, and which release it would go back to, or that it
-# would go back to none, before it uploads anything. Exit codes:
+# untouched (exit 1); a missing, stale or altered build is refused by the release itself (exit 3). A failed smoke test rolls back to the previous release when the release applied no
+# Durable Object migration and is not forward-only; otherwise it fails loudly instead. Exit codes:
 # 0 deployed and healthy; 1 failed; 3 refused before anything was promoted: an unacknowledged
 # migration, a rollback floor (INGEST_SIGNALS before its readers, a floor Worker below its floor
 # after the switch was on, the switch set as a secret), a web app build that is missing, stale or not
@@ -112,8 +104,6 @@ if [ -n "$STAGE" ]; then STAGE_ARGS=(--stage "$STAGE"); TARGET="stage-$STAGE"; f
 : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is not set}"
 : "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is not set}"
 export VIZ_RELEASE_SHA="${VIZ_RELEASE_SHA:-${GITHUB_SHA:-local-$(date -u +%Y%m%dT%H%M%S)}}"
-# Longer than lib/secrets.mjs's own default: 24.7 s of such a lag has been measured (design/DECISIONS.md D106).
-export VIZ_FRESH_READ_MS="${VIZ_FRESH_READ_MS:-60000}"
 OUT="$ROOT/deploy/generated/$TARGET"
 mkdir -p "$OUT"
 
@@ -220,13 +210,7 @@ node deploy/release.mjs deploy ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 rc=$?
 set -e
 if [ $rc -eq 3 ]; then note "release: REFUSED before promoting anything (see above: an unacknowledged Durable Object migration, a rollback floor, the web app's build, a first production release with the web app that no stage went before, or a generated secret)"; exit 3; fi
-if [ $rc -ne 0 ]; then
-  # Where it stopped, what was put back, and whether running the same command again is all there is to do.
-  # shellcheck disable=SC2016
-  FAILED=$(node -e 'try{console.log(require(process.argv[1]).summary)}catch{}' "$OUT/failed.json")
-  note "release: ${FAILED:-FAILED before anything was uploaded, or while it was (see above)}"
-  exit 1
-fi
+if [ $rc -ne 0 ]; then note "release: FAILED during upload or promotion, or refused in phase 2 after promotion began (see above)"; exit 1; fi
 note "release: promoted; record deploy/generated/$TARGET/release.json"
 # Generated secrets, by name only (lib/secrets.mjs): kept, created or rotated.
 # shellcheck disable=SC2016
@@ -244,18 +228,10 @@ MIGRATED=$(node -e 'const r=require(process.argv[1]);console.log((r.migrations||
 # shellcheck disable=SC2016
 FORWARD_ONLY=$(node -e 'const r=require(process.argv[1]);console.log((r.forwardOnlyBecause||[]).filter(f=>f.kind==="schema"||f.kind==="format"||f.kind==="floor").map(f=>f.kind==="schema"?`${f.component} readable from ${f.compat}`:f.kind==="floor"?`${f.worker} below the ${f.rule} floor before it`:`${f.format} written at ${f.writes}`).join(", "))' "$OUT/release.json")
 
-# What serves if this release fails its smoke test: release.mjs said it before the upload, and says it here again.
-# shellcheck disable=SC2016
-BACK=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&r.possible?`${r.to}${r.passed?` (it passed its smoke test at ${r.passed})`:""}`:"")' "$OUT/release.json")
-# shellcheck disable=SC2016
-NO_BACK=$(node -e 'const r=require(process.argv[1]).rollback;console.log(r&&!r.possible?r.why.join("; "):"")' "$OUT/release.json")
-
-if [ $SMOKE -eq 0 ]; then note "smoke: skipped (--skip-smoke), so the next deploy does not go back to this release"; exit 0; fi
+if [ $SMOKE -eq 0 ]; then note "smoke: skipped (--skip-smoke)"; exit 0; fi
 step "smoke test"
 if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --expect-release "$VIZ_RELEASE_SHA"; then
   note "smoke: passed$([ -z "${SMOKE_KEY:-}" ] && echo ' (no data check: SMOKE_KEY not set)')"
-  if node deploy/release.mjs passed ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}; then note "last good release: this one"
-  else note "last good release: NOT RECORDED (see above); the next deploy will not know that this release passed"; fi
   exit 0
 fi
 note "smoke: FAILED"
@@ -273,22 +249,14 @@ if [ -n "$MIGRATED" ]; then
   note "rollback: NOT attempted (release applied migrations: $MIGRATED)"
   exit 1
 fi
-if [ -n "$NO_BACK" ]; then
-  echo "::error::Smoke test failed, and there is no release to go back to: $NO_BACK." >&2
-  echo "  What to do: fix forward with a new commit (see deploy/README.md, 'When a deploy fails')." >&2
-  note "rollback: NOT attempted, there is no release to go back to ($NO_BACK)"
-  exit 1
-fi
-step "automatic rollback to release $BACK"
+step "automatic rollback to the previous release"
 if node deploy/release.mjs rollback ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --record "$OUT/previous.json" --reason "smoke test of $VIZ_RELEASE_SHA failed"; then
-  note "rollback: put back release $BACK"
-  # What the public address answers for after it: the restored gateway's release (after a rollback of some Workers only, not the record's).
-  ANSWERS=$(node -e 'console.log(require(process.argv[1]).answers??"")' "$OUT/rollback.json")
+  note "rollback: previous release restored"
+  PREVIOUS=$(node -e 'console.log(require(process.argv[1]).release??"")' "$OUT/previous.json")
   # --no-app: the manifest describes the release just rolled back, not the web app the previous one serves.
   # --no-hosts: the release rolled back to may be from before D75's host rules.
-  if node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --no-hosts --no-app --no-docs --health-timeout 180 ${ANSWERS:+--expect-release "$ANSWERS"}; then note "after rollback: release ${ANSWERS:-put back} answers, and passed the checks above"
-  else note "after rollback: release ${ANSWERS:-put back} is NOT healthy (see above)"; fi
+  if SMOKE_KEY="" node deploy/smoke.mjs ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} --no-hosts --no-app --no-docs --health-timeout 180 ${PREVIOUS:+--expect-release "$PREVIOUS"}; then note "after rollback: healthy"; else note "after rollback: NOT healthy"; fi
 else
-  note "rollback: FAILED or refused (see above); release $VIZ_RELEASE_SHA still serves, or part of it"
+  note "rollback: FAILED or refused (see above)"
 fi
 exit 1

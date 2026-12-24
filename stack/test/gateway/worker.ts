@@ -7,24 +7,33 @@
  *   default queue   viz-ingest's consumers (stack/src/index.ts): a seal's flush message is flushed
  *   Ingest          viz-ingest's fetch (stack/src/index.ts: edge), reached by the gateway's INGEST
  *   Query           viz-query's fetch (query/src/index.ts), reached by the gateway's QUERY
- *   Elsewhere       control, the ruler and mcp: not part of this test (501)
- *   Shard, Ledger, Flush, Leaf   the Durable Objects and the flush entrypoint of both Workers
+ *   Control         viz-control's fetch (control/src/index.ts), reached by the gateway's CONTROL
+ *   TenantStreams   viz-ingest's entrypoint, as viz-control's STREAMS binding reaches it
+ *   Elsewhere       the ruler and mcp: not part of this test (501)
+ *   Shard, Ledger, Flush, Leaf, Tenant   the Durable Objects of the Workers, and the flush entrypoint
  *
  * The bindings INGEST and QUERY run with the script's vars (`INGEST_SIGNALS` and `QUERY_SIGNALS`
  * both on); INGEST_OFF and QUERY_OFF reach the same entrypoints with `props: {signals: "off"}`,
- * which take the flag away, as a deployment that has not set it. Nothing here adds behaviour.
+ * which take the flag away, as a deployment that has not set it. STREAMS_ABSENT is viz-control's
+ * STREAMS where viz-ingest is a release without `TenantStreams`: an entrypoint that has no such
+ * method. Nothing here adds behaviour.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers'
+import type { TenantStreamsRpc } from '../../../contracts/ingest'
+import control, { type Env as ControlEnv } from '../../../control/src/index'
 import { type Env as GatewayEnv, handle } from '../../../deploy/gateway/src/index'
 import query, { type Env as QueryEnv } from '../../../query/src/index'
 import stack, { type StackEnv, handleQueue } from '../../src/index'
 
-export { Flush, Ledger, Shard } from '../../src/index'
+export { Flush, Ledger, Shard, TenantStreams } from '../../src/index'
 export { Leaf } from '../../../query/src/index'
+export { Tenant } from '../../../control/src/index'
 
 export type E2EEnv = StackEnv &
   QueryEnv &
+  ControlEnv &
   GatewayEnv & {
+    STREAMS_ABSENT: TenantStreamsRpc
     INGEST_SIGNALS?: string
     QUERY_SIGNALS?: string
     INGEST_OFF: Fetcher
@@ -51,6 +60,13 @@ export class Query extends WorkerEntrypoint<E2EEnv> {
   async fetch(req: Request): Promise<Response> {
     const env = flagsOff(this.ctx.props) ? { ...this.env, QUERY_SIGNALS: undefined } : this.env
     return query.fetch(req, env)
+  }
+}
+
+/** viz-control's fetch, as the gateway's CONTROL binding reaches it. */
+export class Control extends WorkerEntrypoint<E2EEnv> {
+  async fetch(req: Request): Promise<Response> {
+    return control.fetch!(req as Parameters<NonNullable<typeof control.fetch>>[0], this.env, this.ctx)
   }
 }
 

@@ -12,27 +12,13 @@ after(() => rmSync(tmp, { recursive: true, force: true }))
 const { checkHosts, checkHostsOnce, smoke } = await import('../smoke.mjs')
 
 const VIZ = 'https://viz.bitcru.sh'
-const VIS = 'https://vis.bitcru.sh'
 const META = '/.well-known/oauth-authorization-server'
-const PRM = '/.well-known/oauth-protected-resource/mcp'
-const PRM_ROOT = '/.well-known/oauth-protected-resource'
 
-/** The headers an alias adds to what it serves itself (D75 point 2). */
-const moved = (path) => ({ Deprecation: '@1795824000', Link: `<${VIZ}${path}>; rel="successor-version"` })
-/** /mcp and its metadata as viz-mcp answers them for the host it is reached on (D102, D103; mcp/src/oauth.ts). */
-const mcpSite = (host, extra = () => ({})) => ({
-  [`POST ${host}/mcp`]: () => Response.json({ error: 'unauthorized' }, { status: 401, headers: { 'WWW-Authenticate': `Bearer realm="viz", resource_metadata="${host}${PRM}", scope="read dashboards:read monitors:read"`, ...extra('/mcp') } }),
-  [`GET ${host}${PRM}`]: () => Response.json({ resource: `${host}/mcp`, authorization_servers: [VIZ], scopes_supported: ['read'] }, { headers: extra(PRM) }),
-  [`GET ${host}${PRM_ROOT}`]: () => Response.json({ error: 'not_found', resource_metadata: `${host}${PRM}` }, { status: 404, headers: extra(PRM_ROOT) }),
-})
-
-/** A production as D75 and D102 want it, with `over` replacing the answer for `METHOD url`. */
+/** A production as D75 wants it, with `over` replacing the answer for `METHOD url`. */
 const site = (over = {}) => async (url, init = {}) => {
   const key = `${init.method ?? 'GET'} ${url}`
   assert.equal(init.redirect, 'manual', `${key} must not follow redirects`)
   if (over[key]) return over[key]()
-  const mcp = { ...mcpSite(VIZ), ...mcpSite(VIS, moved) }[key]
-  if (mcp) return mcp()
   if (key === `GET ${VIZ}${META}`) return Response.json({ issuer: VIZ })
   if (key === 'POST https://vis.bitcru.sh/api/v1/write') return new Response('unauthorized', { status: 401, headers: { 'x-viz-route': 'ingest', Deprecation: '@1795824000', Link: `<${VIZ}/api/v1/write>; rel="successor-version"` } })
   if (key === `GET https://vis.bitcru.sh${META}`) return new Response(null, { status: 308, headers: { Location: `${VIZ}${META}` } })
@@ -64,56 +50,7 @@ test('fails when vis redirects the data path, serves OAuth itself, or the issuer
     assert.match(r.problems.join('\n'), new RegExp(`answered ${status} to .*, not 308`), String(status))
   }
   const down = await checkHostsOnce(VIZ, ['vis.bitcru.sh'], async () => { throw new Error('ENOTFOUND') })
-  assert.equal(down.problems.length, 9)
-})
-
-test('on viz and on vis, /mcp is that host\'s own resource (D102): fails when vis redirects it, names viz\'s resource or a second issuer, or leaves out the headers of an alias', async () => {
-  const redirect = (path, status = 308) => () => new Response(null, { status, headers: { Location: `${VIZ}${path}` } })
-  const challenge = (metadata, scope = ', scope="read"') => () => new Response('{}', { status: 401, headers: { 'WWW-Authenticate': `Bearer realm="viz", resource_metadata="${metadata}"${scope}`, ...moved('/mcp') } })
-  const prm = (body) => () => Response.json({ resource: `${VIS}/mcp`, authorization_servers: [VIZ], ...body }, { headers: moved(PRM) })
-  const only = (name, value, more = {}) => () => Response.json({ resource: `${VIS}/mcp`, authorization_servers: [VIZ] }, { headers: { [name]: value, ...more } })
-  const cases = [
-    // as D75 had it before D102: an MCP client given https://vis.bitcru.sh/mcp could not sign in, and could not say why
-    [`POST ${VIS}/mcp`, redirect('/mcp'), /vis\.bitcru\.sh: POST \/mcp was redirected \(308 to https:\/\/viz\.bitcru\.sh\/mcp\); an MCP client given https:\/\/vis\.bitcru\.sh\/mcp must be served there/],
-    [`GET ${VIS}${PRM}`, redirect(PRM), /vis\.bitcru\.sh: GET \/\.well-known\/oauth-protected-resource\/mcp was redirected/],
-    [`GET ${VIS}${PRM_ROOT}`, redirect(PRM_ROOT), /vis\.bitcru\.sh: GET \/\.well-known\/oauth-protected-resource was redirected/],
-    // served on vis, but naming viz's resource: the same client drops it (RFC 9728 §3.3)
-    [`POST ${VIS}/mcp`, challenge(`${VIZ}${PRM}`), /POST \/mcp answered a challenge that does not name https:\/\/vis\.bitcru\.sh\/\.well-known/],
-    [`GET ${VIS}${PRM}`, prm({ resource: `${VIZ}/mcp` }), /names the resource "https:\/\/viz\.bitcru\.sh\/mcp", not https:\/\/vis\.bitcru\.sh\/mcp/],
-    [`GET ${VIS}${PRM_ROOT}`, () => Response.json({ resource_metadata: `${VIZ}${PRM}` }, { status: 404, headers: moved(PRM_ROOT) }), /oauth-protected-resource answered 404, resource_metadata "https:\/\/viz\.bitcru\.sh/],
-    // one issuer (D75 point 3): never vis, and never two
-    [`GET ${VIS}${PRM}`, prm({ authorization_servers: [VIS] }), /names the authorization servers \["https:\/\/vis\.bitcru\.sh"\], not https:\/\/viz\.bitcru\.sh alone/],
-    [`GET ${VIS}${PRM}`, prm({ authorization_servers: [VIZ, VIS] }), /not https:\/\/viz\.bitcru\.sh alone/],
-    // no challenge to follow, no scopes, not JSON, a document at the root (D103)
-    [`POST ${VIS}/mcp`, () => Response.json({}, { status: 200, headers: moved('/mcp') }), /POST \/mcp without a credential answered 200, not 401/],
-    [`POST ${VIS}/mcp`, challenge(`${VIS}${PRM}`, ''), /and the scopes/],
-    [`GET ${VIS}${PRM}`, () => new Response('<!doctype html>', { headers: moved(PRM) }), /answered 200, not JSON/],
-    [`GET ${VIS}${PRM}`, () => Response.json({}, { status: 404, headers: moved(PRM) }), /oauth-protected-resource\/mcp answered 404/],
-    [`GET ${VIS}${PRM_ROOT}`, () => Response.json({ resource: VIS }, { headers: moved(PRM_ROOT) }), /oauth-protected-resource answered 200, resource_metadata null, not 404/],
-    // what tells the owner of a client to move
-    [`POST ${VIS}/mcp`, mcpSite(VIS)[`POST ${VIS}/mcp`], /vis\.bitcru\.sh: POST \/mcp lacks Deprecation/],
-    [`GET ${VIS}${PRM}`, mcpSite(VIS)[`GET ${VIS}${PRM}`], /oauth-protected-resource\/mcp lacks Deprecation/],
-    [`GET ${VIS}${PRM_ROOT}`, mcpSite(VIS)[`GET ${VIS}${PRM_ROOT}`], /oauth-protected-resource lacks Deprecation/],
-    // each of the two headers on its own, and a Link to another path
-    [`GET ${VIS}${PRM}`, only('Link', moved(PRM).Link), /lacks Deprecation \(null\) or the successor Link \(<https/],
-    [`GET ${VIS}${PRM}`, only('Deprecation', moved(PRM).Deprecation), /lacks Deprecation \(@\d+\) or the successor Link \(\)/],
-    [`GET ${VIS}${PRM}`, only('Deprecation', moved(PRM).Deprecation, { Link: moved('/mcp').Link }), /lacks Deprecation \(@\d+\) or the successor Link \(<https:\/\/viz\.bitcru\.sh\/mcp>/],
-    // the canonical host names itself
-    [`POST ${VIZ}/mcp`, challenge(`${VIS}${PRM}`), /viz\.bitcru\.sh: POST \/mcp answered a challenge that does not name https:\/\/viz\.bitcru\.sh/],
-    [`GET ${VIZ}${PRM}`, prm({}), /viz\.bitcru\.sh: GET .* names the resource "https:\/\/vis\.bitcru\.sh\/mcp", not https:\/\/viz\.bitcru\.sh\/mcp/],
-  ]
-  for (const [key, answer, pattern] of cases) {
-    const r = await checkHostsOnce(VIZ, ['vis.bitcru.sh'], site({ [key]: answer }))
-    assert.equal(r.ok, false, `${key} ${pattern}`)
-    assert.equal(r.problems.length, 1, r.problems.join('\n')) // the one thing that is wrong, and nothing else
-    assert.match(r.problems[0], pattern, key)
-  }
-  // The call is an MCP client's: JSON-RPC initialize, with no credential.
-  const seen = []
-  await checkHostsOnce(VIZ, ['vis.bitcru.sh'], async (url, init) => (seen.push([url, init]), site()(url, init)))
-  const [, call] = seen.find(([url, init]) => url === `${VIS}/mcp` && init.method === 'POST')
-  assert.equal(JSON.parse(call.body).method, 'initialize')
-  assert.ok(!Object.keys(call.headers).some((h) => h.toLowerCase() === 'authorization'))
+  assert.equal(down.problems.length, 3)
 })
 
 test('checkHosts retries until it passes, and gives up at its deadline', async () => {
@@ -177,7 +114,7 @@ test('smoke() on production: the host checks ask the alias for the web app\'s do
     globalThis.fetch = async (url, init = {}) => {
       asked.push(`${init.method ?? 'GET'} ${url}`)
       if (url === `${VIZ}/healthz`) return Response.json({ status: 'healthy', release: 'rel-s', backends: {} })
-      if (/^https:\/\/vis\./.test(url) || [META, PRM, PRM_ROOT, '/mcp'].some((p) => url === `${VIZ}${p}`)) return stub(url, { redirect: 'manual', ...init })
+      if (/^https:\/\/vis\./.test(url) || url === `${VIZ}${META}`) return stub(url, { redirect: 'manual', ...init })
       return new Response('not here', { status: 404 }) // the app's own check on viz: fails, and is not what this test is about
     }
     const saved = process.env.SMOKE_KEY

@@ -5,12 +5,11 @@
  *
  *   node tools/mutants.mjs            all mutants
  *   node tools/mutants.mjs 3 7        only mutants 3 and 7
- *   node tools/mutants.mjs --check    runs nothing: every mutant still applies (deploy/ci/mutants-check.cjs)
  *   VIZ_MUTANTS_DIR=<dir> node …      where to build the scratch tree (default: a new temp dir)
  *
  * NOTHING IN THE SHARED TREE IS EVER WRITTEN (AGENTS.md, "Tests must have teeth": others
  * commit and snapshot the tree while this runs, and a mutant applied in place once reached
- * a pull request). The tool builds a scratch tree first: copies of `query/`,
+ * a pull request). The tool builds a scratch tree first: copies of `query/`, `shard/`,
  * `engine/query` and `engine/wasm-query` (the directories mutants touch and the module a
  * Rust mutant rebuilds), and symbolic links to everything else (other components,
  * `query/node_modules`), so relative imports resolve as in the real tree. Mutants are
@@ -33,14 +32,14 @@ import { fileURLToPath } from 'node:url'
 
 /** The shared tree: read, never written. */
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const COPIED = ['query', 'engine/query', 'engine/wasm-query']
+const COPIED = ['query', 'shard', 'engine/query', 'engine/wasm-query']
 const SKIP = /(^|\/)(node_modules|target|\.wrangler)(\/|$)/
 
 /** A scratch tree: COPIED are copies, everything else is a link into the shared tree. */
 function scratchTree(dir) {
   mkdirSync(join(dir, 'engine'), { recursive: true })
   for (const top of readdirSync(repo)) {
-    if (top === '.git' || top === 'query' || top === 'engine') continue
+    if (top === '.git' || top === 'engine' || COPIED.includes(top)) continue
     symlinkSync(join(repo, top), join(dir, top))
   }
   for (const e of readdirSync(join(repo, 'engine'))) {
@@ -51,13 +50,12 @@ function scratchTree(dir) {
   return join(dir, 'query')
 }
 
-const CHECK = process.argv.includes('--check')
-const scratch = CHECK ? null : process.env.VIZ_MUTANTS_DIR ? (mkdirSync(process.env.VIZ_MUTANTS_DIR, { recursive: true }), mkdtempSync(join(process.env.VIZ_MUTANTS_DIR, 'tree-'))) : mkdtempSync(join(tmpdir(), 'viz-query-mutants-'))
+const scratch = process.env.VIZ_MUTANTS_DIR ? (mkdirSync(process.env.VIZ_MUTANTS_DIR, { recursive: true }), mkdtempSync(join(process.env.VIZ_MUTANTS_DIR, 'tree-'))) : mkdtempSync(join(tmpdir(), 'viz-query-mutants-'))
 /** `query/` in the scratch tree: every write below goes here. */
-const root = CHECK ? join(repo, 'query') : scratchTree(scratch)
+const root = scratchTree(scratch)
 const rel = (p) => join(root, p)
 const shared = (p) => join(repo, 'query', p)
-if (!CHECK) console.log(`scratch tree: ${scratch} (copies of ${COPIED.join(', ')}; links to the rest)`)
+console.log(`scratch tree: ${scratch} (copies of ${COPIED.join(', ')}; links to the rest)`)
 
 const MUTANTS = [
   {
@@ -91,9 +89,9 @@ const MUTANTS = [
   {
     name: '`stale_watermark` is ignored (the shard’s refusal is treated as an empty tail)',
     tests: ['test/fence.test.ts'],
-    file: 'src/tail.ts',
-    find: "    if (r.status === 'stale_watermark') return { status: 'stale', shard, calls: out.calls }\n",
-    replace: "    if (r.status === 'stale_watermark') return out\n",
+    file: 'src/coordinator.ts',
+    find: "if (r.status === 'stale_watermark') return { status: 'refused', why: `shard ${shard} has discarded rows above the watermark` }",
+    replace: "if (r.status === 'stale_watermark') return { status: 'ok', batches: [], bytes: 0 }",
   },
   {
     name: 'Series files and sample files may come from different ledger versions',
@@ -163,8 +161,7 @@ const MUTANTS = [
     name: 'A missing data file is left out and the query answers from the rest (partial data)',
     tests: ['test/fence.test.ts'],
     file: 'src/coordinator.ts',
-    // The closure of one-place `gather` (the cardinality report has its own).
-    find: '        // deletion (compaction, retention). Read the ledger again; never answer without it.\n        refused(`file ${got.error.key}`, got.error.message)\n        again = true\n',
+    find: '        refused(`file ${got.error.key}`, got.error.message)\n        again = true\n',
     replace: '',
   },
   {
@@ -210,8 +207,8 @@ const MUTANTS = [
     file: 'src/coordinator.ts',
     find: '  if (bytes > c.limits.maxFetchBytes) return tooMuch(c, `the ${files} data files in range`, bytes)\n',
     replace: '',
-    alsoFind: 'filter, c.limits.maxFetchBytes - lakeBytes)\n',
-    alsoReplace: 'filter, Number.MAX_SAFE_INTEGER)\n',
+    alsoFind: "if (lakeBytes + tailBytes > c.limits.maxFetchBytes) throw tooMuch(c, 'the data files in range plus the unflushed tail', lakeBytes + tailBytes)",
+    alsoReplace: '',
   },
   {
     name: 'max_scan_samples is not enforced',
@@ -224,7 +221,7 @@ const MUTANTS = [
     name: 'The isolate’s byte budget is not enforced',
     tests: ['test/concurrency.test.ts'],
     file: 'src/coordinator.ts',
-    find: '  if (now > 0 && now + bytes > isolateBudget()) throw busy()\n',
+    find: "if (inFlightBytes > 0 && inFlightBytes + lakeBytes > (hooks.isolateBudgetBytes ?? ISOLATE_BUDGET_BYTES)) throw new ApiError('unavailable', 'the query service is busy; retry')",
     replace: '',
   },
   {
@@ -238,20 +235,18 @@ const MUTANTS = [
     name: 'The series files are not handed to the engine',
     tests: ['test/invariance.test.ts'],
     file: 'src/coordinator.ts',
-    find: '{ seriesFiles: all.slice(0, seriesPlans.length), sampleFiles: all.slice(seriesPlans.length), tailBatches }',
-    replace: '{ seriesFiles: [], sampleFiles: all.slice(seriesPlans.length), tailBatches }',
+    find: 'seriesFiles: all.slice(0, series.length), sampleFiles: all.slice(series.length), tailBatches }',
+    replace: 'seriesFiles: [], sampleFiles: all.slice(series.length), tailBatches }',
   },
   {
     name: 'The refusal bound is ignored for one more attempt: after the retries are used up the query answers from what it has',
     tests: ['test/fence.test.ts'],
     file: 'src/coordinator.ts',
     // The closure of one-place `gather` (the cardinality report has its own).
-    find: "    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)\n  }\n  // What every shard is asked to keep",
-    replace: '    if (n > MAX_REFUSALS) giveUp = true\n  }\n  let giveUp = false\n  // What every shard is asked to keep',
-    alsoFind: '      if (again || tails.again) continue\n      if (tails.over) {',
-    alsoReplace: '      if ((again || tails.again) && !giveUp) continue\n      if (!tails.again && tails.over) {',
-    alsoFind2: '      const tailBatches = tailBatchesOf(tails.reads)\n      c.cost.filesRead = wanted.length\n',
-    alsoReplace2: '      const tailBatches = tails.again ? [] : tailBatchesOf(tails.reads)\n      c.cost.filesRead = wanted.length\n',
+    find: "    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)\n  }\n  let reserved = 0\n",
+    replace: '    if (n > MAX_REFUSALS) giveUp = true\n  }\n  let reserved = 0\n  let giveUp = false\n',
+    alsoFind: '      if (again) continue\n\n      const tailBatches',
+    alsoReplace: '      if (again && !giveUp) continue\n\n      const tailBatches',
   },
   // ── split execution and the cardinality report ──
   {
@@ -265,8 +260,8 @@ const MUTANTS = [
     name: 'The tail is evaluated apart from the lake: each leaf gets the tail rows of another leaf’s series',
     tests: ['test/split.test.ts'],
     file: 'src/coordinator.ts',
-    find: 'tailFor = (j) => ({ tails: cut.flatMap((perShard) => perShard[j]!) })',
-    replace: 'tailFor = (j) => ({ tails: cut.flatMap((perShard) => perShard[(j + 1) % L]!) })',
+    find: 'ranges, groups, tails: parts[j]!,',
+    replace: 'ranges, groups, tails: parts[(j + 1) % L]!,',
   },
   {
     name: 'A leaf’s partial result is merged twice when a leaf was retried',
@@ -320,16 +315,16 @@ const MUTANTS = [
   {
     name: 'A shard status this release does not know falls through to the stream-mismatch path (contracts/COMPATIBILITY.md)',
     tests: ['test/fence.test.ts'],
-    file: 'src/tail.ts',
-    find: '    return unavailable(`shard ${shard} answered a status this release does not know (${status.slice(0, 40)})`)\n',
-    replace: "    return { status: 'mismatch', shard, incarnation: (r as { incarnation?: number }).incarnation ?? 0, calls: out.calls }\n",
+    file: 'src/coordinator.ts',
+    find: "    if (status !== 'incarnation_mismatch') throw new ApiError('unavailable', `shard ${shard} answered a status this release does not know (${status.slice(0, 40)}); retry`)\n",
+    replace: '',
   },
   {
     name: 'An engine that does not load is answered as a retryable 503',
     tests: ['test/http.test.ts'],
     file: 'src/index.ts',
-    find: "      return fail('internal', 'the query engine could not be loaded', headers)",
-    replace: "      return fail('unavailable', 'the query engine could not be loaded', { ...headers, 'Retry-After': '1' })",
+    find: "      return failure('internal', 'the query engine could not be loaded', headers)",
+    replace: "      return failure('unavailable', 'the query engine could not be loaded', { ...headers, 'Retry-After': '1' })",
   },
   {
     name: 'A query over many series is not split by its series estimate (only samples, bytes and files decide)',
@@ -634,8 +629,8 @@ const MUTANTS = [
     tests: ['test/signals.test.ts'],
     file: '../engine/wasm-query/src/traces.rs',
     rust: true,
-    find: '    out.push_str("{\\"batches\\":[");',
-    replace: '    out.push_str("{\\"resourceSpans\\":[");',
+    find: '    let mut out = String::from("{\\"batches\\":[");',
+    replace: '    let mut out = String::from("{\\"resourceSpans\\":[");',
   },
   // ── 2026-11-19, the review of D54, D56 and D59 (design/reviews/d54-d56-d59.md): mutants 81 to 96, ported from pull request #7 ──
   {
@@ -777,7 +772,7 @@ const MUTANTS = [
     name: 'M-1: the engine is not told the bound (spans outside it are part of the answer)',
     tests: ['test/completeness.test.ts'],
     file: 'src/signals.ts',
-    find: '      return finish(spanFiles, tails, bound, ranges)',
+    find: '      return finish(spanFiles, tails, bound)',
     replace: '      return finish(spanFiles, tails, { lo: 0n, hi: MAX_NS })',
   },
   {
@@ -792,15 +787,15 @@ const MUTANTS = [
     tests: ['test/completeness.test.ts'],
     file: '../engine/wasm-query/src/traces.rs',
     rust: true,
-    find: '        if start < lo || start > hi || only.is_some_and(',
-    replace: '        if (start < lo && start > hi) || only.is_some_and(',
+    find: '    let keep = move |start: i64| start >= lo && start <= hi;',
+    replace: '    let keep = move |start: i64| start >= lo || start <= hi;',
   },
   {
     name: 'M-2: the tenant\'s maxDecodedBytes does not reach the engine (its default is used)',
     tests: ['test/memory.test.ts'],
     file: 'src/signals.ts',
-    find: '  bound ? { maxBytes: c.limits.maxDecodedBytes, bound, ...(ranges ? { ranges } : {}) } : { maxBytes: c.limits.maxDecodedBytes }',
-    replace: '  bound ? { bound, ...(ranges ? { ranges } : {}) } : {}',
+    find: '(bound ? { maxBytes: c.limits.maxDecodedBytes, bound } : { maxBytes: c.limits.maxDecodedBytes })',
+    replace: '(bound ? { bound } : {})',
   },
   {
     name: 'M-2: a resource is held once per span again (Rust; rebuilds the module)',
@@ -815,8 +810,8 @@ const MUTANTS = [
     tests: ['test/memory.test.ts'],
     file: '../engine/wasm-query/src/traces.rs',
     rust: true,
-    find: '        mem.charge(sigfiles::span_bytes(&r))?;\n        visit(r, mem, engine_res)',
-    replace: '        visit(r, mem, engine_res)',
+    find: '        *decoded += sigfiles::read_spans(f, res, mem, keep, |r, mem| {\n            take(max_spans, spans)?;\n            mem.charge(sigfiles::span_bytes(&r))?;',
+    replace: '        *decoded += sigfiles::read_spans(f, res, mem, keep, |r, mem| {\n            take(max_spans, spans)?;',
   },
   {
     name: 'M-2: log rows are not charged to the budget (Rust; rebuilds the module)',
@@ -867,8 +862,8 @@ const MUTANTS = [
     name: 'R2-M3: spans are planned over the hull again (the extent\'s ranges are not passed)',
     tests: ['test/review-r2.test.ts', 'test/completeness.test.ts'],
     file: 'src/signals.ts',
-    find: "c.engine.tqFilePlan('spans', candidates.map((f) => f.index), hull.lo, hull.hi, id, ranges)",
-    replace: "c.engine.tqFilePlan('spans', candidates.map((f) => f.index), hull.lo, hull.hi, id)",
+    find: "c.engine.tqFilePlan('spans', candidates.map((f) => f.index), hull.lo, hull.hi, undefined, ranges)",
+    replace: "c.engine.tqFilePlan('spans', candidates.map((f) => f.index), hull.lo, hull.hi)",
   },
   {
     name: 'R2-m5: a search refused for its margin advises narrowing the time range (no attribution)',
@@ -881,8 +876,8 @@ const MUTANTS = [
     name: 'R2-M4a: trace by ID is checked by the rows of its row groups before the fetch again',
     tests: ['test/review-r2.test.ts'],
     file: 'src/signals.ts',
-    find: "    capsBeforeFetch(c, [r2, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [], help)",
-    replace: "    capsBeforeFetch(c, [r2, spent(probeBytes)], c.limits.maxSpans, 'max_spans', [r2], help)",
+    find: "capsBeforeFetch(c, [r1, r2], c.limits.maxSpans, 'max_spans', [], hintless ? HELP.allTime : HELP.bound(c))",
+    replace: "capsBeforeFetch(c, [r1, r2], c.limits.maxSpans, 'max_spans', [r2], hintless ? HELP.allTime : HELP.bound(c))",
   },
   {
     name: 'D72 m-3: an empty range is sent to the shards (minTs > maxTs)',
@@ -895,8 +890,8 @@ const MUTANTS = [
     name: 'D72: a trace query sends the shards its window, not its bound',
     tests: ['test/completeness.test.ts', 'test/signals.test.ts'],
     file: 'src/signals.ts',
-    find: "readSignalTail(c, 'traces', first.watermarks, r1.bytes + probeBytes, rf, bound)",
-    replace: "readSignalTail(c, 'traces', first.watermarks, r1.bytes + probeBytes, rf, window)",
+    find: "readSignalTail(c, 'traces', first.watermarks, r1.bytes, rf, bound)",
+    replace: "readSignalTail(c, 'traces', first.watermarks, r1.bytes, rf, window)",
   },
   {
     name: 'D72: a span or log read sends no range (the whole tail, as before D72)',
@@ -905,11 +900,22 @@ const MUTANTS = [
     find: 'rf.refused, msRange(bound.lo, bound.hi), c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
     replace: 'rf.refused, {}, c.limits.maxFetchBytes - lakeBytes, signalByte(signal))',
   },
+  // Registration before writes (D61, D111): the shard's rule, broken in the shard, seen through a query.
+  {
+    name: 'D61, spec F6(b): the shards take a new stream\'s first write before it is registered (`lazy`, whatever SHARD_REGISTRATION says)',
+    tests: ['test/fence.test.ts'],
+    file: '../shard/src/shard.ts',
+    find: "    if (!this.ledgerNs) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
+    replace: "    if (!this.ledgerNs || Date.now() > 0) return 'lazy'\n    const v = this.env.SHARD_REGISTRATION\n",
+  },
+  {
+    name: 'D61, spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one',
+    tests: ['test/fence.test.ts'],
+    file: '../shard/src/shard.ts',
+    find: '        const fresh = this.createStream(tenant, 0, incarnation)\n',
+    replace: "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)\n",
+  },
 ]
-
-/** What a mutant changes in its file: [find, replace] pairs, applied in order. */
-const editsOf = (m) => [[m.find, m.replace], [m.alsoFind, m.alsoReplace], [m.alsoFind2, m.alsoReplace2]].filter(([find]) => find !== undefined)
-if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: editsOf(m).map(([find, replace]) => [m.file, find, replace]) })))
 
 function run(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, ...opts })
@@ -920,9 +926,11 @@ function buildWasm() {
 }
 
 function suite(files = []) {
-  const out = join(mkdtempSync(join(tmpdir(), 'viz-query-mutants-')), 'result.json')
-  // At most two workers: the machine is shared with other engineers' builds. No module cache: it may serve the previous mutant's code.
-  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${out}`])
+  const dir = mkdtempSync(join(tmpdir(), 'viz-query-mutants-'))
+  const out = join(dir, 'result.json')
+  // At most two workers: the machine is shared with other engineers' builds. A module cache of the
+  // run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
+  const r = run('npx', ['vitest', 'run', ...files, '--maxWorkers=2', '--fsModuleCachePath', join(dir, 'modules'), '--reporter=json', `--outputFile=${out}`])
   let json
   try {
     json = JSON.parse(readFileSync(out, 'utf8'))
@@ -940,7 +948,8 @@ function suite(files = []) {
 
 function apply(source, m) {
   let s = source
-  for (const [find, replace] of editsOf(m)) {
+  for (const [find, replace] of [[m.find, m.replace], [m.alsoFind, m.alsoReplace], [m.alsoFind2, m.alsoReplace2]]) {
+    if (find === undefined) continue
     if (s.split(find).length !== 2) throw new Error(`mutant "${m.name}": the text to replace occurs ${s.split(find).length - 1} times in ${m.file}`)
     s = s.replace(find, () => replace)
   }
@@ -966,7 +975,7 @@ for (const m of chosen) apply(readFileSync(rel(m.file), 'utf8'), m)
 // Only errors in the copied directories count: other components are links into the shared tree,
 // which other engineers edit while this runs (a type error in flush/ appearing mid-run made every
 // mutant INVALID on 2026-11-19); a mutant can add errors only where it changes something.
-const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!engine\/(query|wasm-query)\/)/.test(l)))
+const tscErrors = () => new Set(run('npx', ['tsc', '--noEmit']).stdout.split('\n').filter((l) => /error TS\d+/.test(l) && !/^\.\.\/(?!shard\/|engine\/(query|wasm-query)\/)/.test(l)))
 const baseline = tscErrors()
 if (baseline.size > 0) console.log(`tsc reports ${baseline.size} error(s) before any mutant (not counted against mutants):\n  ${[...baseline].slice(0, 3).join('\n  ')}`)
 

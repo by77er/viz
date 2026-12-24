@@ -377,6 +377,48 @@ for the log after the graces. `wrangler.jsonc` and `wrangler.test.jsonc` again s
 `LEDGER_STATE_MAX_BYTES` to 16 MiB (review of D47/D48/D55, P-2 and P-3); `deploy/`'s
 `node --test test/configure.test.mjs` (the two files equal but for the publisher): 20 of 20.
 
+### Registration before writes, from sender to shard (D61, D111; 2026-12-24)
+
+Whole suite: **91 passed, 1 skipped, 0 failed (15 files)**; the gateway suite (`-c vitest.gateway.config.ts`):
+**9 passed (3 files)**; `tsc --noEmit` clean (CI, commit `3220b78c`). New, all with the real edge, shards and ledger
+of this Worker, on the six ways in: Remote Write, OTLP metrics, traces and logs, Loki push, and the entrypoint the
+ruler writes recorded samples and `ALERTS` through (`test/paths.ts`):
+
+- **`test/registration.test.ts` (31)**
+  - *Registered ahead*: no first write to any slot is refused; asked again it changes nothing; a raised spread; a
+    ledger that cannot log is `pending` in time, and the shards finish by themselves.
+  - *Nobody registered*: a new tenant control could not register, a shard that lost its storage, a tenant from the
+    mode before (`lazy`) writing to a slot it never used. On each way in: one 503 (for the ruler `overloaded`) that
+    says after how long to come back, 1 or 2 s, nothing stored, and success at the next attempt, stored once.
+  - *Tenants from the mode before*, on storage written in that mode, one stream per signal: written and never
+    flushed; flushed, so that the ledger knows the stream and the shard was never told; flushed and discarded, so
+    that it holds no payload; its first unit admitted by a ledger that could not write its log. Each is written to
+    after the switch, after a rollback to `lazy` and after the switch again, and so is a tenant made during the
+    rollback: every write is stored at the first attempt, and every stream ends registered. With the ledger down
+    from the switch on, streams that hold rows still take writes. A request stored before the switch and sent again
+    after it is stored once.
+- **`test/gateway/registration.e2e.test.ts` (4)**: from the bootstrap route on, through viz-control. A new tenant's
+  first writes are stored at the first attempt; one made while viz-ingest has no such entrypoint is made all the
+  same, refused once per stream or, once the alarm has asked again, not at all; a changed pool map.
+- **`test/gateway/cost.e2e.test.ts` (1)**: what the call adds to the creation of a tenant, counted in workerd. For
+  its six streams: 127 rows written (36 by the shards, 91 by the tenant's ledger, one for each alarm set
+  included), 31 calls and alarms in shards and ledger, 2 R2 writes; the same in three runs. Control's own object
+  does the same with the call and without. The test holds the rows below 30 a stream. On Cloudflare the shards are
+  asked more often, since the ledger's log takes longer there (`spikes/s27-registration/`).
+
+**Mutants** (`node scripts/mutants.mjs registration`, on a GitHub runner, in a full copy of the checkout without
+`.git` in which both unmutated files passed first): **8 of 8 killed.**
+
+| Mutant | Caught by (the first tests the harness prints) |
+|---|---|
+| a shard takes a new stream's first write unregistered | "Remote Write: a new tenant control could not register", "OTLP metrics: a new tenant…" |
+| a stream that holds rows waits for its registration too | "Remote Write: a tenant of the mode before, writing to a slot it never used" (its other slot, which holds rows, is then refused), "OTLP metrics: a tenant of the mode before…" |
+| edge answers a registering refusal 429 | "Remote Write: a new tenant control could not register", "OTLP metrics: a new tenant…" |
+| streams registered ahead for metrics only | "the first write of every sender on every path, to every slot of the tenant, is stored at the first attempt"; from the bootstrap on, "no first write of any path to any of its slots is refused…" |
+| control does not ask for a new tenant | "no first write of any path to any of its slots is refused…" |
+| a tenant is not made when viz-ingest has no such entrypoint | "created while viz-ingest has no such entrypoint: the creation succeeds…" |
+| control does not ask before it publishes a changed map | "the first own map, then a raised spread: no first write to a slot the tenant gains is refused, on any path" |
+
 ### Wiring for the ledger's background log (2026-11-19)
 
 The ledger now answers at its SQLite commit and logs to R2 in segments about 200 ms later
@@ -1120,8 +1162,9 @@ Every one of the 120 items was answered by the first query after its acknowledge
 read above the ledger's watermark, so nothing waits for a flush. Served **from a file** instead:
 after a seal, 1,040–1,131 ms (n = 15, medians 1,048–1,096), almost all of it the flush queue's
 `max_batch_timeout` of 1 s in this config. The new tenant's first request includes its first shard
-and ledger objects (registration mode `lazy`, the default; in mode `logged` add D61's measured
-0.5–1 s). **Not measured on Cloudflare.** There, by configuration rather than measurement, the
+and ledger objects (measured in registration mode `lazy`, before D111; since then a tenant's streams are
+registered when it is created, and a stream nobody registered ahead adds D61's measured 0.5–1 s to its
+first write). **Not measured on Cloudflare.** There, by configuration rather than measurement, the
 file path is bounded by the seal (4 MiB or `sealAgeMs`, 10 minutes by default) plus the queue and
 a flush (D63: 134–388 ms here per ~3.3 MB segment) and R2 PUTs (0.17–0.4 s each, AGENTS.md); the
 tail path is a ledger plan, shard tail reads and the engine. The experiment: the stage trial

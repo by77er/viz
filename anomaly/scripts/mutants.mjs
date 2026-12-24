@@ -11,7 +11,6 @@
 //   node scripts/mutants.mjs 3 7             run mutants 3 and 7
 //   node scripts/mutants.mjs --list          print the list
 //   node scripts/mutants.mjs --verify-clean  read-only: every original present once, no mutant text in the tree
-//   node scripts/mutants.mjs --check         runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
 //   MUTANT_SCRATCH=<dir>                     where the copies go (default: the OS temp directory)
 
 import { spawnSync } from 'node:child_process'
@@ -235,7 +234,7 @@ function makeCopy() {
 
 function runTests(dir, tests) {
   const out = join(dir, 'report.json')
-  spawnSync('npx', ['vitest', 'run', ...tests, '--maxWorkers=2', '--no-fsModuleCache', '--reporter=json', `--outputFile=${out}`], { cwd: dir, encoding: 'utf8', timeout: 600_000 })
+  spawnSync('npx', ['vitest', 'run', ...tests, '--maxWorkers=2', '--reporter=json', `--outputFile=${out}`], { cwd: dir, encoding: 'utf8', timeout: 600_000 })
   let report = null
   try { report = JSON.parse(readFileSync(out, 'utf8')) } catch { /* no report: treat as error */ }
   if (!report) return { failed: -1, killers: [] }
@@ -249,7 +248,6 @@ if (args.includes('--list')) {
   MUTANTS.forEach((m, i) => console.log(`${i + 1}. ${m.name}`))
   process.exit(0)
 }
-if (args.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(root, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 if (args.includes('--verify-clean')) {
   // read-only check of the shared tree: no mutant applied, no pattern gone stale
   let problems = 0

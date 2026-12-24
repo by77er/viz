@@ -4,7 +4,6 @@ scratch directory (never in place: others commit and snapshot the tree), run the
 and report which suite caught each mutant.
 
 Usage: python3 -I tools/mutate.py <scratch-dir> [--only N,M,...]
-       python3 -I tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
 The scratch directory receives a copy of the crate, a copy of the shared regex crate
 (engine/goregex, a path dependency, so `../goregex` resolves to the copy) and its own
 CARGO_TARGET_DIR; all are removed at the end. The original sources are never written.
@@ -160,29 +159,7 @@ AND_HELPER = '''
     fn field_cmp(&mut self) -> Hp<FieldExpr> {'''
 
 
-def pairs(old, new):
-    """A mutant is one replacement, or a list of them applied together."""
-    return list(zip(old, new)) if isinstance(old, list) else [(old, new)]
-
-
-def check():
-    """`--check`: every mutant still applies to the source. Reads only (deploy/test/mutants-check.test.mjs runs it)."""
-    stale = 0
-    for number, (name, path, old, new) in enumerate(MUTANTS, 1):
-        text = open(os.path.join(CRATE, path)).read()
-        for o, n in pairs(old, new):
-            if text.count(o) != 1 or o == n:
-                stale += 1
-                print(f"STALE  {number}. {name}: its text occurs {text.count(o)} times in {path}")
-                break
-            text = text.replace(o, n)
-    print(f"{len(MUTANTS) - stale} of {len(MUTANTS)} mutants apply")
-    sys.exit(1 if stale else 0)
-
-
 def main():
-    if "--check" in sys.argv:
-        check()
     scratch = os.path.abspath(sys.argv[1])
     only = [int(x) for x in sys.argv[sys.argv.index("--only") + 1].split(",")] if "--only" in sys.argv else None
     copy = os.path.join(scratch, "traceql-mutants")
@@ -201,7 +178,8 @@ def main():
         f = os.path.join(copy, path)
         original = open(f).read()
         mutated = original
-        for o, n in pairs(old, new):
+        # A mutant is one replacement, or a list of them applied together.
+        for o, n in (zip(old, new) if isinstance(old, list) else [(old, new)]):
             assert mutated.count(o) == 1, f"{name}: pattern not found exactly once in {path}"
             mutated = mutated.replace(o, n)
         if "field_and_only" in new:

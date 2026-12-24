@@ -67,7 +67,7 @@ test('a stage prefixes every Worker and resource and uses workers.dev for the ga
   const g = gen('viz-gateway', 'trial').config
   assert.equal(g.workers_dev, true)
   assert.equal(g.routes, undefined)
-  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-publisher', 'viz-trial-query', 'viz-trial-ruler'])
+  assert.deepEqual(g.services.map((s) => s.service).sort(), ['viz-trial-control', 'viz-trial-ingest', 'viz-trial-mcp', 'viz-trial-query', 'viz-trial-ruler'])
   assert.equal(g.durable_objects.bindings[0].script_name, 'viz-trial-control')
   const i = gen('viz-ingest', 'trial').config
   assert.deepEqual(queuesOf(i).sort(), ['viz-trial-flush', 'viz-trial-flush-dlq', 'viz-trial-maint', 'viz-trial-maint-dlq'])
@@ -241,6 +241,15 @@ test('configure writes every config and a manifest in dependency order', () => {
   assert.ok(m.workers.filter((w) => !w.deploy).every((w) => w.reason))
 })
 
+test('the health path recorded for each backend is the one the gateway asks through its binding', () => {
+  // gateway/src/index.ts HEALTH_PATHS, read from the source (it is TypeScript for workerd).
+  const src = readFileSync(join(REPO_ROOT, 'deploy', 'gateway', 'src', 'index.ts'), 'utf8')
+  const block = /export const HEALTH_PATHS[^=]*= \{([^}]*)\}/.exec(src)[1]
+  const asked = Object.fromEntries([...block.matchAll(/(\w+): '([^']+)'/g)].map((m) => [m[1], m[2]]))
+  assert.deepEqual(Object.keys(asked).sort(), ['control', 'ingest', 'mcp', 'query', 'ruler'])
+  for (const [backend, path] of Object.entries(asked)) assert.equal(worker(`viz-${backend}`).health, path, `viz-${backend}`)
+})
+
 test('every service a Worker binds is deployed before it, and resolves to a deployed Worker of the same stage', () => {
   const m = configure({ stage: 'citest', release: 'r1', idsOptional: true, quiet: true })
   for (const w of m.workers.filter((x) => x.deploy)) {
@@ -282,6 +291,8 @@ test('viz-publisher is deployed, first, with its health route; nothing deployed 
   assert.equal(pub.deploy, true)
   assert.equal(plan.workers.findIndex((w) => w.name === 'viz-publisher'), 0)
   assert.equal(pub.health, '/healthz')
+  // The route the record names is the one publisher/src/index.ts serves (its test calls it).
+  assert.match(readFileSync(join(REPO_ROOT, 'publisher', 'src', 'index.ts'), 'utf8'), /pathname !== '\/healthz'/)
   const c = gen('viz-publisher', 'trial').config
   assert.equal(c.name, 'viz-trial-publisher')
   assert.equal(c.r2_buckets[0].bucket_name, 'viz-trial-lake')
@@ -362,6 +373,33 @@ test('stack/wrangler.test.jsonc differs from the config production is generated 
   assert.deepEqual(test.durable_objects.bindings.find((b) => b.name === 'TEST_PUBLISHER'), { name: 'TEST_PUBLISHER', class_name: 'TestPublisher' })
   assert.equal(test.main, 'test/worker.ts')
   assert.equal(prod.main, 'src/index.ts')
+})
+
+test('SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged` (D61, switched on by D111), and so does every local and test configuration that puts edge, shards and ledger together', () => {
+  assert.equal(gen('viz-ingest').config.vars.SHARD_REGISTRATION, 'logged')
+  assert.equal(gen('viz-ingest', 'trial').config.vars.SHARD_REGISTRATION, 'logged')
+  for (const file of ['stack/wrangler.test.jsonc', 'stack/test/gateway/wrangler.jsonc', 'query/test/wrangler.jsonc', 'app/real/wrangler.jsonc']) {
+    assert.equal(readJsonc(join(REPO_ROOT, file)).vars.SHARD_REGISTRATION, 'logged', file)
+  }
+  // A stage may still run the mode before, for a comparison.
+  assert.deepEqual(stageVars('{"viz-ingest":{"SHARD_REGISTRATION":"lazy"}}', 'trial'), { 'viz-ingest': { SHARD_REGISTRATION: 'lazy' } })
+})
+
+test('viz-control\'s STREAMS: viz-ingest\'s TenantStreams entrypoint with props naming control, a caller contracts/ingest.ts allows, and none of viz-ingest\'s Durable Object classes (D111)', () => {
+  for (const stage of [undefined, 'trial']) {
+    const { config, summary } = gen('viz-control', stage)
+    assert.deepEqual(config.services.find((s) => s.binding === 'STREAMS'), { binding: 'STREAMS', service: stagedName('viz-ingest', stage), entrypoint: 'TenantStreams', props: { caller: 'viz-control' } })
+    assert.deepEqual(summary.entrypoints, [{ binding: 'STREAMS', callee: 'viz-ingest', entrypoint: 'TenantStreams' }])
+    // The one thing viz-control binds of another Worker: this entrypoint, no class.
+    assert.deepEqual(summary.crossScript, [`STREAMS → ${stagedName('viz-ingest', stage)}#TenantStreams`])
+  }
+  const contract = readFileSync(join(REPO_ROOT, 'contracts', 'ingest.ts'), 'utf8')
+  assert.equal(/TENANT_STREAMS_ENTRYPOINT = '(\w+)'/.exec(contract)[1], 'TenantStreams')
+  assert.deepEqual(JSON.parse(/TENANT_STREAMS_CALLERS: readonly string\[\] = (\[[^\]]*\])/.exec(contract)[1].replace(/'/g, '"')), ['viz-control'])
+  // viz-ingest's main module exports it, through a stage's shim too, and deploys before viz-control: callee first.
+  for (const main of ['stack/src/index.ts', 'deploy/stage/ingest.ts']) assert.ok(exportedNames(join(REPO_ROOT, main)).has('TenantStreams'), main)
+  const order = plan.workers.map((w) => w.name)
+  assert.ok(order.indexOf('viz-ingest') < order.indexOf('viz-control'))
 })
 
 test('the ruler\'s SINK: viz-ingest\'s RecordedSamples entrypoint with props naming the ruler, a caller contracts/ingest.ts allows', () => {
@@ -593,6 +631,19 @@ test('floors: the publisher\'s floor, schema 4, is the release that first reads 
   assert.ok(at('publisher/src/schema.ts') >= 4)
   const { values: [now] } = evaluateExports([{ module: 'publisher/src/log.ts', name: 'PUBLISHED_TABLES' }])
   for (const t of ['spans', 'trace_index', 'logs']) assert.ok([...now].includes(t), t)
+})
+
+test('floors: viz-ingest\'s floor of registration-before-writes, shard schema 3, is one this release\'s shard has, by the migration it names', () => {
+  const rule = plan.rollback_floors.find((r) => r.name === 'registration-before-writes')
+  assert.deepEqual([rule.writer, rule.var, Object.keys(rule.floors)], ['viz-ingest', 'SHARD_REGISTRATION', ['viz-ingest']])
+  const { schema, at_least: atLeast } = rule.floors['viz-ingest']
+  assert.deepEqual([schema, atLeast], ['shard.Shard', 3])
+  const shard = readSchemas(schemaSources(plan.workers)).find((s) => s.component === 'shard.Shard')
+  assert.ok(shard.latest >= atLeast)
+  // Migration 2 stores a stream's registration; both it and 3 left the shard's build before the first
+  // release with them (375e9ba), whose edge is the first to answer the refusal 503.
+  assert.match(shard.migrations.find((m) => m.version === 2).name, /^stream\.registered/)
+  assert.match(shard.migrations.find((m) => m.version === 3).name, /^batch\.min_ts/)
 })
 
 // ───────────────────────────── rate limits in front of OAuth (D70; review of D70, M-2, m-8) ─────────────────────────────
