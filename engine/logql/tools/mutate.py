@@ -3,6 +3,7 @@
 scratch directory (never to the shared tree), run the suites, and report which caught it.
 
     MUTATE_DIR=/path/to/scratch python3 -I tools/mutate.py [--loki-cases cases.json --loki loki.json]
+    python3 -I tools/mutate.py --check   runs nothing: every mutant's text still occurs exactly once
 
 Suites: `unit` (cargo test --lib), `api` (tests/api.rs), `semantics` (tests/semantics.rs),
 `limits` (tests/limits.rs), `conformance` (tests/conformance.rs,
@@ -85,8 +86,8 @@ MUTANTS = [
     (30, 'regex nesting limit lifted', '../goregex/src/lib.rs',
      '.nest_limit(limits.nest)', '.nest_limit(u32::MAX)'),
     (22, 'equal timestamps in a backward log query tie-broken by descending stream labels', 'src/eval.rs',
-     'b.0.cmp(&a.0).then_with(|| keys[a.2].cmp(&keys[b.2])).then(b.1.cmp(&a.1))',
-     'b.0.cmp(&a.0).then_with(|| keys[b.2].cmp(&keys[a.2])).then(b.1.cmp(&a.1))'),
+     'b.0.cmp(&a.0).then_with(|| key_list[a.2].cmp(&key_list[b.2])).then(b.1.cmp(&a.1))',
+     'b.0.cmp(&a.0).then_with(|| key_list[b.2].cmp(&key_list[a.2])).then(b.1.cmp(&a.1))'),
     # Group names Go accepts and the regex crate cannot hold (`(?P<1>…)`, a repeat; engine/goregex).
     (31, 'regexp stage: a group name the regex crate cannot hold is a parse error, not Unsupported', 'src/parser.rs',
      'crate::goregex::translate(&re, true)', 'crate::goregex::translate("", true)'),
@@ -106,7 +107,21 @@ def run(cmd, cwd, env=None, timeout=3600):
     return p.returncode, p.stdout
 
 
+def check():
+    """`--check`: every mutant still applies to the source. Reads only (deploy/test/mutants-check.test.mjs runs it)."""
+    stale = 0
+    for mid, desc, path, old, new in MUTANTS:
+        n = open(os.path.join(CRATE, path)).read().count(old)
+        if n != 1 or old == new:
+            stale += 1
+            print(f'STALE  {mid} {desc}: its text occurs {n} times in {path}')
+    print(f'{len(MUTANTS) - stale} of {len(MUTANTS)} mutants apply')
+    sys.exit(1 if stale else 0)
+
+
 def main():
+    if '--check' in sys.argv:
+        check()
     work = os.environ['MUTATE_DIR']
     loki_cases = sys.argv[sys.argv.index('--loki-cases') + 1] if '--loki-cases' in sys.argv else None
     loki = sys.argv[sys.argv.index('--loki') + 1] if '--loki' in sys.argv else None

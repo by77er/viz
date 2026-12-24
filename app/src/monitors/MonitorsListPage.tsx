@@ -7,10 +7,8 @@ import { warmChartWhenIdle } from '../charts/warm'
 import { useWaiting } from '../explore/waiting'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
-import { RecordingRefusal } from '../shell/RecordingRefusal'
 import { filterOf, listText, receiverWords, sentence, sortMonitors, stateWords, thresholdWords, valueWords, type MonitorsSearch } from './model'
 import { Ago, Status } from './Status'
-import { now as clockNow } from '../lib/clock'
 
 /** The key of a list as the query cache holds it; a monitor's page reads its name and state from it before its own answer. */
 export const listKey = (connectionId: string, filter: MonitorFilter) => ['monitors', connectionId, filter] as const
@@ -50,7 +48,7 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
   const wait = useWaiting(waiting)
   const error = list.isError ? list.error : null
   const data = error ? undefined : list.data
-  const now = data?.nowMs ?? clockNow()
+  const now = data?.nowMs ?? Date.now()
   const rows = useMemo(() => (data ? sortMonitors(data.monitors) : []), [data])
   const forbidden = error !== null && errorKind(error) === 'scope'
   const firstRun = !!data && data.total === 0
@@ -117,12 +115,6 @@ export function MonitorsListPage({ search, onOpen }: { search: MonitorsSearch; o
         {error ? (
           forbidden ? (
             <NoMonitorPermission error={error} onSignIn={() => signOut('left')} />
-          ) : errorKind(error) === 'recording' ? (
-            <RecordingRefusal error={error} what="monitors" testId="monitors-refused">
-              <Link to="/monitors" search={{}} className="vz-link" data-testid="monitors-refused-back">
-                See every monitor
-              </Link>
-            </RecordingRefusal>
           ) : (
             <div className="vz-empty" role="alert" data-testid="monitors-error">
               <p className="vz-empty-title">

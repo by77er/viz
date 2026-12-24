@@ -3,6 +3,7 @@
 // must have teeth": a mutant is never applied in place).
 //
 //   VIZ_MUTANT_DIR=<scratch dir> VIZ_E2E_APP_PORT=… VIZ_E2E_MOCK_PORT=… node e2e/mutants-layers.cjs [name …]
+//   node e2e/mutants-layers.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // For each mutant, a fresh copy: <dir>/<name>/app and <dir>/<name>/design-system (sources only; node_modules linked), its edits applied
 // (each text must occur once), then every check that can see it, in order: the design system's check of its component CSS and tokens
@@ -13,7 +14,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
-const DIR = process.env.VIZ_MUTANT_DIR
+const CHECK = process.argv.includes('--check')
+const DIR = CHECK ? '/' : process.env.VIZ_MUTANT_DIR
 if (!DIR) throw new Error('set VIZ_MUTANT_DIR to a scratch directory outside the tree')
 const APP_SRC = path.resolve(__dirname, '..'), DS_SRC = path.resolve(APP_SRC, '../design-system'), TREE = path.resolve(APP_SRC, '..')
 if (path.resolve(DIR).startsWith(TREE + path.sep)) throw new Error('VIZ_MUTANT_DIR is inside the tree')
@@ -38,6 +40,7 @@ const MUTANTS = [
   { name: 'layout-viewport', what: 'the room taken from the layout viewport, not the visual one (a keyboard covers the list)', edits: [[E, 'vv = win.visualViewport', 'vv = null as VisualViewport | null']], only: 'keyboard' },
   { name: 'literal-editor', what: "a literal z-index in the editor's theme (zIndex: 500)", edits: [[E, "    zIndex: 'var(--layer-popover)',\n", '    zIndex: 500,\n']], only: 'scrim' },
 ]
+if (CHECK) require('../../deploy/ci/mutants-check.cjs')(APP_SRC, MUTANTS)
 
 const want = process.argv.slice(2)
 const list = MUTANTS.filter((m) => !want.length || want.includes(m.name))
@@ -59,7 +62,7 @@ for (const m of list) {
       const f = path.join(app, file), s = fs.readFileSync(f, 'utf8')
       if (typeof from === 'function') { fs.writeFileSync(f, from(s)); continue }
       if (s.split(from).length !== 2) throw new Error(`${m.name}: the edit's text does not occur once in ${file}`)
-      fs.writeFileSync(f, s.replace(from, to))
+      fs.writeFileSync(f, s.replace(from, () => to))
     }
     const got = {}
     const ds1 = run(process.execPath, ['tools/check.mjs', '--no-render'], ds); got['design-system check'] = ds1.status === 0 ? 'pass' : `FAIL: ${firstFail(ds1.out)}`
