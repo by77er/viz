@@ -43,7 +43,7 @@ somebody who deploys meanwhile; the scripts are in `e2e/ops/`, each says at its 
 | OPS-18 | Have rules evaluated through all of it | works, with a caveat | One pause of 50 s in five changes of version. After a ruler lost its timer, a cron started it again within 3 minutes (every 15 at most) |
 | OPS-19 | Be stopped before a release that is broken | works, with a caveat | OPS-F1 |
 | **Begin** | | | |
-| OPS-20 | Put up a stage from a clean checkout | works, with a caveat | From a clean clone, as `e2e/README.md` gives it: refused after 75 s, up 149 s after the migrations were acknowledged, and the suite passes on it. What nobody is told: OPS-F8. That it often stops half way: OPS-F11 |
+| OPS-20 | Put up a stage from a clean checkout | works, with a caveat | From a clean clone, as `e2e/README.md` gives it: refused after 75 s, up 149 s after the migrations were acknowledged. The suite passes on it, OPS-02 only since the test accepts the release name of a deploy made by hand. What nobody is told: OPS-F8. That it often stops half way: OPS-F11 |
 | OPS-21 | Put up a production of one's own | not implemented | No page describes it: OPS-F8 |
 | OPS-22 | Make the first tenant | works | `bootstrap.mjs`: 8 to 11 s, keys into files of mode 0600. The three commands of "One-time setup" are right |
 | OPS-23 | Make a second tenant right after | works, with a caveat | Ten of ten on my stage, six of ten on the shared one: OPS-F7 |
@@ -376,7 +376,8 @@ second, from ten services) and 200 spans a second.
 
 - All on 2026-12-24 from 00:30 to 04:50 UTC, with Node 22.24.0, wrangler 4.164.0, Playwright 1.63.0 with its Chromium, and
   curl. The list of runs, the usage and the cost are in `spikes/s23-platform-review/README.md`.
-- `node e2e/run.mjs --only ops`: twice in a row on the shared stage, and once on mine: 10 passed, 3 `todo`, about a minute.
+- `node e2e/run.mjs --only ops`: twice in a row on the shared stage: 10 passed, 3 `todo`, about a minute. Once on mine:
+  OPS-02 failed, because the test knew only the release names of the workflow; corrected, it passes on both.
 - `e2e/ops/`: `traffic.mjs` (five runs: a writer of metrics, logs and traces and a reader that checks each answer exactly),
   `stuck-flush.mjs`, `over-limits.mjs`, `operator-view.mjs`, `smoke-breakages.mjs`, `load/driver.mjs`, `ingest-cpu.mjs`,
   `catch-up.mjs`.
