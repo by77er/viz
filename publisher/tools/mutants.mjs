@@ -15,7 +15,6 @@
  * puts the copy's file back. The shared tree is only read.
  *
  * Usage: node tools/mutants.mjs [id ...]
- *        node tools/mutants.mjs --check   runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
  */
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -24,23 +23,19 @@ import { join, resolve } from 'node:path'
 
 const source = resolve(import.meta.dirname, '..')
 const repo = resolve(source, '..')
-/** Makes the copy and returns its `publisher/`. */
-function makeCopy() {
-  const dir = process.env.MUTANT_DIR ? resolve(process.env.MUTANT_DIR) : mkdtempSync(join(tmpdir(), 'viz-publisher-mutants-'))
-  if (dir === repo || dir.startsWith(`${repo}/`)) throw new Error(`MUTANT_DIR must be outside the shared tree (${repo})`)
-  const root = join(dir, 'publisher')
-  mkdirSync(root, { recursive: true })
-  for (const f of ['src', 'test', 'tools/mutants.mjs', 'package.json', 'tsconfig.json', 'vitest.config.ts', 'wrangler.jsonc', 'wrangler.test.jsonc']) {
-    cpSync(join(source, f), join(root, f), { recursive: true })
-  }
-  if (!existsSync(join(root, 'node_modules'))) symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'))
-  cpSync(join(repo, 'contracts'), join(dir, 'contracts'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'src'), join(dir, 'ledger', 'src'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'bench', 'asbuilt'), join(dir, 'ledger', 'bench', 'asbuilt'), { recursive: true })
-  cpSync(join(repo, 'ledger', 'bench', 'before'), join(dir, 'ledger', 'bench', 'before'), { recursive: true })
-  console.log(`mutating a copy under ${dir}`)
-  return root
+const dir = process.env.MUTANT_DIR ? resolve(process.env.MUTANT_DIR) : mkdtempSync(join(tmpdir(), 'viz-publisher-mutants-'))
+if (dir === repo || dir.startsWith(`${repo}/`)) throw new Error(`MUTANT_DIR must be outside the shared tree (${repo})`)
+const root = join(dir, 'publisher')
+mkdirSync(root, { recursive: true })
+for (const f of ['src', 'test', 'tools/mutants.mjs', 'package.json', 'tsconfig.json', 'vitest.config.ts', 'wrangler.jsonc', 'wrangler.test.jsonc']) {
+  cpSync(join(source, f), join(root, f), { recursive: true })
 }
+if (!existsSync(join(root, 'node_modules'))) symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'))
+cpSync(join(repo, 'contracts'), join(dir, 'contracts'), { recursive: true })
+cpSync(join(repo, 'ledger', 'src'), join(dir, 'ledger', 'src'), { recursive: true })
+cpSync(join(repo, 'ledger', 'bench', 'asbuilt'), join(dir, 'ledger', 'bench', 'asbuilt'), { recursive: true })
+cpSync(join(repo, 'ledger', 'bench', 'before'), join(dir, 'ledger', 'bench', 'before'), { recursive: true })
+console.log(`mutating a copy under ${dir}`)
 
 const P = 'src/publisher.ts'
 const L = 'src/log.ts'
@@ -266,28 +261,25 @@ const mutants = [
     edits: [["    if (committed) this.dueNoLaterThan('sweep', this.now() + cfg.orphanGraceMs)\n", '']] },
 ]
 
-if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, mutants.map((m) => ({ name: `${m.id} ${m.what}`, edits: m.edits.map(([from, to]) => [m.file, from, to]) })))
-
 const only = process.argv.slice(2)
 const results = []
-const root = makeCopy()
-const testsOf = (m) => m.tests ?? ['test/publisher.test.ts']
-/** Runs these test files in the copy. */
-const run = (tests) => {
-  try {
-    return { failed: false, out: execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--no-fsModuleCache', ...tests], { cwd: root, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 }) } // no colours, which vitest adds on a CI machine: the failed tests are read from its lines
-  } catch (e) {
-    return { failed: true, out: `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e.message) }
+// DRY=1: only check that every mutant's text occurs exactly once (after an edit of the source).
+if (process.env.DRY) {
+  let bad = 0
+  for (const m of mutants) {
+    let text = readFileSync(join(root, m.file), 'utf8')
+    for (const [from, to] of m.edits) {
+      if (text.split(from).length !== 2) {
+        bad++
+        console.log(`${m.id}: not found exactly once in ${m.file}: ${from.slice(0, 80)}`)
+      } else text = text.replace(from, () => to)
+    }
   }
+  console.log(`${mutants.length} mutants, ${bad} edits that do not apply`)
+  process.exit(bad > 0 ? 1 : 0)
 }
-const chosen = mutants.filter((m) => only.length === 0 || only.includes(m.id))
-// The chosen mutants' tests must pass before the first of them: one that fails anyway, or cannot start, says nothing about any.
-const unmutated = run([...new Set(chosen.flatMap(testsOf))])
-if (unmutated.failed) {
-  console.error(`the unmutated tests fail:\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800)}`)
-  process.exit(2)
-}
-for (const m of chosen) {
+for (const m of mutants) {
+  if (only.length > 0 && !only.includes(m.id)) continue
   const path = join(root, m.file)
   const original = readFileSync(path, 'utf8')
   let text = original
@@ -295,14 +287,19 @@ for (const m of chosen) {
     if (text.split(from).length !== 2) throw new Error(`${m.id}: the text to replace must occur exactly once in ${m.file}:\n${from}`)
     text = text.replace(from, () => to)
   }
-  let r
+  let out = ''
+  let failed = false
   try {
     writeFileSync(path, text)
-    r = run(testsOf(m))
+    try {
+      out = execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', ...(m.tests ?? ['test/publisher.test.ts'])], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 })
+    } catch (e) {
+      failed = true
+      out = `${e.stdout ?? ''}${e.stderr ?? ''}`
+    }
   } finally {
     writeFileSync(path, original) // the copy's file, not the shared tree's
   }
-  const { failed, out } = r
   const tests = [...new Set([...out.matchAll(/^\s*×\s+(.*?)(?:\s+\d+ms)?$/gm)].map((x) => x[1].trim()))]
   const summary = /Tests\s+(.*)/.exec(out)?.[1] ?? '?'
   results.push({ id: m.id, what: m.what, killed: failed && tests.length > 0, failing: tests.length, first: tests[0] ?? '', summary })

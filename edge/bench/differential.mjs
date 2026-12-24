@@ -1,7 +1,10 @@
 // Same requests, two versions of src/: the batches (every byte), the counts and the refusal
 // reasons must be identical, or the differences are printed and the exit code is 1.
 //
-//   node bench/differential.mjs [REV] [--seeds 1,2,3]
+//   node bench/differential.mjs [REV] [--seeds 1,2,3] [--gauges-and-sums]
+//
+// --gauges-and-sums leaves histograms, and sums that are not cumulative, out of the metrics requests:
+// a REV before D108 refuses the first and words the refusal of the others differently.
 //
 // REV is the git revision whose edge/src is "before" (default origin/main). The corpora:
 //   - test/fixtures.json (Remote Write and OTLP metrics, encoded by protobufjs and snappyjs);
@@ -27,6 +30,8 @@ const EDGE = join(HERE, '..')
 const args = process.argv.slice(2)
 const seedsAt = args.indexOf('--seeds')
 const seeds = seedsAt >= 0 ? args.splice(seedsAt, 2)[1].split(',').map(Number) : [1, 2]
+const singleAt = args.indexOf('--gauges-and-sums')
+const single = singleAt >= 0 && args.splice(singleAt, 1).length === 1
 const REV = args[0] ?? 'origin/main'
 const work = mkdtempSync(join(tmpdir(), 'viz-edge-diff-'))
 
@@ -113,11 +118,13 @@ const add = (name, path, json, body, extra = {}) => cases.push({ name, path, jso
 const fx = JSON.parse(readFileSync(join(EDGE, 'test', 'fixtures.json'), 'utf8'))
 const b64 = (s) => new Uint8Array(Buffer.from(s, 'base64'))
 add('fixtures: Remote Write', 'prw', false, b64(fx.prw.snappy), { snappy: true, now: fx.t0 })
-add('fixtures: OTLP metrics, protobuf', 'metrics', false, b64(fx.otlp.proto), { now: fx.t0 })
-add('fixtures: OTLP metrics, gzip', 'metrics', false, new Uint8Array(gunzipSync(b64(fx.otlp.gzip))), { now: fx.t0 })
+if (!single) {
+  add('fixtures: OTLP metrics, protobuf', 'metrics', false, b64(fx.otlp.proto), { now: fx.t0 })
+  add('fixtures: OTLP metrics, gzip', 'metrics', false, new Uint8Array(gunzipSync(b64(fx.otlp.gzip))), { now: fx.t0 })
+}
 
 // bench/bodies.mjs
-for (const [name, path, json, snappy, make] of await realistic()) add(name, path, json, make(), { snappy })
+for (const [name, path, json, snappy, make] of await realistic()) if (!single || !name.includes('histograms')) add(name, path, json, make(), { snappy })
 
 // Random OTLP metrics, seeded.
 const protobuf = (await import('protobufjs')).default
@@ -189,6 +196,7 @@ const jsonMetrics = (o) => JSON.stringify({ resourceMetrics: o.resource_metrics.
 }) })) })) })
 for (let seed = 1; seed <= 300; seed++) {
   const o = randomMetrics(seed)
+  if (single) for (const r of o.resource_metrics) for (const sm of r.scope_metrics) sm.metrics = sm.metrics.filter((m) => !m.histogram && (!m.sum || m.sum.aggregation_temporality === 2))
   add(`random OTLP metrics ${seed}, protobuf`, 'metrics', false, M.encode(M.fromObject(o)).finish())
   add(`random OTLP metrics ${seed}, JSON`, 'metrics', true, new TextEncoder().encode(jsonMetrics(o)))
 }

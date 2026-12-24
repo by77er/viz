@@ -6783,41 +6783,174 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
 
-## D109. The suites that need a browser run on the pull requests that change what they read, in Chromium at a fixed time of day; other engines, other times and the end-to-end suites run apart; one check stands for all of CI
+## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
 
-**Decision.** `deploy/ci/browsers.mjs` lists the jobs, the commands of each and the paths each reads.
-- **On a pull request**, `ci.yml` starts the jobs whose paths the pull request changes, in parallel: six for the
-  app against its mock API, one for the design system's rendered checks, one for the app against viz run locally.
-  Not on a push to `claude/**`, whose pull request runs them, and not again before a deploy.
-- **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
-  took are printed there and not judged: a shared runner's speed is not the reference machine's.
-- **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
-  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a pull
-  request that changes Playwright's version, since that brings new builds of all three browsers.
-- **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
-  browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
-- **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
-  to do ran and passed (`deploy/ci/passed.mjs`).
-- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
-  a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
-  run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
-  not make.
+(Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
+measurements are in `spikes/s31-otlp-histograms/README.md`.)
 
-**Why.** Nothing ran these suites but the person who last changed them, and they had rotted: nine of the 88 checks of
-`app/e2e/monitors.cjs` failed at 00:33 UTC for no reason but the hour, and one check each in `app.cjs` and `prod.cjs`
-at any hour, since D98 gave Help and `index.html` their links to the documentation. What a pull request waits for should
-be only what its change can break, and a failure should come from the change and not from the hour or the runner.
+**The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
+in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
+explicit-bucket histograms with cumulative temporality by default, so a service instrumented the
+ordinary way showed no latency at all.
 
-**Alternatives.** (a) Every suite on every push: eight more jobs beside about twenty, against a limit on how many run
-at once, to test what did not change. (b) A workflow with a `paths` filter: a required check whose workflow does not start stays
-pending for ever, so none of it could be required. (c) Playwright's container image pinned by digest, which would pin
-the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
-WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
-end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
-second spends money and holds them when nobody looks.
+**Decision.**
 
-**Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
-until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
-protecting (then the image by digest); a runner of known speed exists (the budgets could be judged in CI); people come
-to rely on viz in Firefox or Safari (require those engines); the end-to-end suites pass for some weeks (then before each
-production deploy, not only by hand).
+1. **An explicit-bucket histogram with cumulative temporality becomes a classic Prometheus
+   histogram**: `<name>_bucket` with cumulative counts and an `le` label for every bound and for
+   `+Inf`, `<name>_sum` when the point has a sum, `<name>_count`. Name, unit, attributes and resource
+   labels are mapped as for a gauge or a sum. `le="+Inf"` and `_count` both come from the point's
+   `count`. Counts are added as 64-bit integers and stored as the nearest double; the sum's eight
+   bytes are copied.
+2. **A summary becomes what Prometheus makes of one**: `<name>` with a `quantile` label per quantile
+   value, `<name>_sum` and `<name>_count`.
+3. **`le` and `quantile` are written as OpenMetrics canonical numbers**: `0.005`, `1.0`, `10.0`,
+   `1e+06`, `1e-05`, `+Inf` (Go's shortest `%g`, with `.0` when it has neither a point nor an
+   exponent).
+4. **A point is stored whole or not at all.** Its series are all found valid, its time is inside the
+   accept window and there is room for it, or nothing of it is stored and it is counted once in
+   `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
+   series is refused for the active-series limit, the whole point is left out, the rows of its series
+   that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
+   hold many more series, so a request that meets the limit in several batches must be answered as
+   well: `edge` asks a shard about all of them in one round and goes on until each is settled, instead
+   of one batch a round and three rounds (`contracts/BATCH.md`, "Active series").
+5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
+   `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
+   are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
+   sent.
+6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
+7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
+   Collector's `delta_to_cumulative` processor (`deltatocumulative` before its v0.158). So is a sum or
+   histogram with no temporality.
+8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
+   `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
+   read, so they may be missing.
+9. **Min, max, start time and exemplars are not stored.** A restart is seen as a decrease.
+10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
+    which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
+    16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
+    smaller requests. Gauges and sums past those limits are 413 as before.
+11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
+    mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
+    `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
+    `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
+    all give, the point's is stored, then the scope's.
+12. **Gauges and sums carry no scope, as before, but one scope no longer overwrites another.** If two scopes
+    of one request send the same series, the first keeps it; the other's points are refused and counted, and
+    the answer names the metric and says to add an attribute that tells the two apart. The same holds for a
+    histogram that no label tells from another scope's.
+
+**Why these.**
+
+- *The canonical `le` (3)*. The mapping specification asks for it ("SHOULD", stable section, 1.64.0) so
+  that a series has one identity whether it was scraped or pushed. Prometheus has written `le="1.0"`
+  for scraped histograms since 3.0, so the series that reach viz by Remote Write already look like
+  that. Prometheus' own OTLP receiver still writes `le="1"` in 3.17; its main branch has the canonical
+  form behind a flag (both measured here), which its documentation plans to make the default in 4.0.
+  `histogram_quantile` reads either; a matcher such as `le="1"` does not. viz has no stored OTLP
+  histograms, so choosing the form everyone is moving to costs nothing now, and changing it later
+  would split every histogram's series in two.
+- *Whole or not at all (4)*. Half a histogram is not a smaller answer but a wrong one: with some
+  buckets missing, `histogram_quantile` interpolates over a wider range and returns a number that
+  looks right. The limits and the shards refuse series one by one, so the grouping has to be stated.
+- *Refusing a malformed point (5)*. Prometheus 3.17 stores what it can of one and answers 200: with
+  one count too few it drops the last bucket, with bounds out of order it stores counts that decrease
+  (measured here). Each is a wrong quantile that nobody is told about. A `count` that differs from the
+  buckets is different: it has a meaning (`+Inf` is the count), and Prometheus stores it the same way.
+- *`_sum` of a stale point (8)*. Prometheus marks `_sum` only if the stale point has a sum, and the
+  Collector's Prometheus receiver sends stale points without one, so `_sum` alone would go on for
+  five minutes after its series ended. A stale marker on a series that never existed changes no answer.
+- *Gauges first (10)*. A request that was accepted before this change, with its histograms refused, must not
+  become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
+  wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
+  points holds more histograms than a request may, and the Collector drops a batch answered 413.
+- *The scope on histograms (11)*. Two libraries in one process may report one metric with the same
+  attributes: a Node program that uses both `http` and `fetch` sends `http.client.request.duration` from
+  two scopes, which stay apart today only because one of them adds `url.scheme`. In one series two
+  histograms take turns, every smaller value reads as a restart, and `rate` and the quantiles are wrong
+  without an error. Only labels prevent that for certain, because the two need not be in one request: a
+  Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
+  Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
+  viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
+  split every histogram in two. Two differences from Prometheus (measured here): there the scope's label
+  replaces a point's of the same name, and a scope without a name gets no labels at all. Whoever put
+  `otel.scope.name` on a point did it to tell points apart, and two scopes that differ in what else they
+  have are two; either way they would be one series there.
+- *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
+  each of their series would become another one: a chart over the change shows both, `rate` has a gap,
+  the active series double for an hour. A refusal costs only points that until now were written over
+  another scope's or mixed with them, and it says so. It works where the two are in one request, which is
+  how an SDK sends them; in two requests the edge cannot see it, and they are still one series, as in a
+  Prometheus by default.
+
+**What a user loses, and what they are told.**
+
+- *Exponential histograms.* A service set to send them has no latency in viz until it sends explicit
+  buckets, and then has the resolution of the buckets it chose. Explicit buckets are the SDKs' default;
+  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
+- *Delta temporality.* Senders set to delta must change to
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
+  Collector with the `delta_to_cumulative` processor, which keeps the running totals.
+- *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
+  the answer: they are not data points, some SDKs attach them without being asked, and a warning on
+  every export that the user cannot act on would be noise. The documentation says so.
+- *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
+  1,000,000 active series is about 58,000 of them.
+- *Longer labels.* The scope adds 83 to 149 bytes to each of those series before compression (measured on
+  the exports of the Node.js and Python SDKs and of the Collector's Prometheus receiver), so a request holds
+  somewhat fewer histograms. A new version of a library starts new series, as every changed resource attribute
+  does. An expression that matches a histogram's `_count` with a gauge label by label has to leave the scope
+  out (`ignoring`, `on` or an aggregation).
+
+**Alternatives.**
+
+- *Exponential histograms as native histograms.* The right end state. It needs a sample that is not a
+  double: in `VZB1`, in the shard's filtered tail reads, in the Parquet files with flush and compaction,
+  in the Iceberg tables others read, and in the PromQL engine (`histogram_quantile` and `rate` over
+  histograms, `histogram_count`, `_sum`, `_avg`, `_fraction`, and the API's histogram results). None of
+  these exists. It is a project of its own, not a part of this one.
+- *Exponential histograms converted to classic buckets*, which the specification allows. Merging
+  exponential buckets down to a coarser scale is exact, so the counts would be right. But the buckets a
+  point carries change as values arrive: a new `le` series appears in the middle of the data and its
+  first increase is lost to `rate`, so quantiles are wrong exactly when latency moves. Writing a fixed
+  range of bounds on every point avoids that at 40 to 80 series per histogram at a resolution worse than
+  a chosen set of explicit buckets. All of it would be thrown away with native histograms, and the
+  sender can produce better classic buckets itself with one setting.
+- *Explicit histograms as native histograms with custom buckets (NHCB)*, an opt-in of Prometheus. One
+  series instead of 17, but it needs all that native histograms need, and existing dashboards query
+  `_bucket`.
+- *Delta made cumulative at the edge.* It needs each series' running total, one writer per series and
+  each point counted once. The edge has none of these: many isolates, no state, senders that retry
+  whole requests, and a 503 after which part may be stored. Prometheus' own conversion (a feature flag,
+  now deprecated) keeps totals in memory and loses them at a restart. A Durable Object could hold them,
+  at a storage write per series and point, which is what batches exist to avoid.
+- *Delta stored as it is*, as Prometheus' experimental flag does. `rate`, `increase` and
+  `histogram_quantile` over it are wrong without an error, because each smaller value reads as a reset.
+- *The `le` text of Prometheus 3.17's OTLP receiver* (`1`, `0.00001`). See above.
+- *Storing the rows that fit of a point*, or *the series that fit the active-series limit*: see (4).
+- *413 for a request whose histograms do not fit*: see (10). *Appending a large request in parts* would
+  store all of it, but a request that has stored a part may no longer be answered 429 (D77), and one
+  Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
+  shard takes in flight.
+- *A histogram as one row with its buckets in one value*: the native format again.
+- *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
+  sound, and the way to go when someone needs it; until then the attribute that the refusal asks for does the
+  same, for the one metric that needs it.
+- *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
+  the request, so one counter would be written to two series by turns.
+- *The scope's name alone.* Shorter, and the same over a library's versions. But two scopes that differ in
+  the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
+- *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
+  for good in the ordinary case above, and still mix the two when they arrive in two requests.
+- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did.
+
+**Would change if.** Native histograms are built (exponential histograms then go there, and explicit
+ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
+at the documented batch size (then the series table shares the labels that a point's series repeat, or
+a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` in its OTLP receiver
+(then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
+senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
+first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
+for the trace and span ids, kept per series and time, and a place in the chart to show them; points are
+refused for their scope in practice, or Prometheus turns `promote_scope_metadata` on by default (then a
+tenant can choose the scope's labels for gauges and sums as well).

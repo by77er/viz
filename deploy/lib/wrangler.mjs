@@ -24,11 +24,9 @@ const wranglerBin = () => process.env.VIZ_WRANGLER_BIN || WRANGLER
 
 /**
  * Run wrangler. Its output is passed through to stderr (prefixed), so CI logs show it; it is
- * also returned. `input` is written to stdin and never logged. `ownGroup`: in a process group of
- * its own, so that Ctrl-C, which a terminal sends to its whole foreground group, reaches the caller
- * and not wrangler, and what it is doing is not cut off half-way (bootstrap.mjs).
+ * also returned. `input` is written to stdin and never logged.
  */
-export function wrangler(args, { input, quiet = false, label = 'wrangler', ownGroup = false } = {}) {
+export function wrangler(args, { input, quiet = false, label = 'wrangler' } = {}) {
   const bin = wranglerBin()
   if (!existsSync(bin)) throw new Error(`${bin} not found: run npm ci in deploy/`)
   const dir = mkdtempSync(join(tmpdir(), 'viz-wrangler-'))
@@ -38,7 +36,6 @@ export function wrangler(args, { input, quiet = false, label = 'wrangler', ownGr
       cwd: DEPLOY_DIR,
       env: { ...process.env, WRANGLER_OUTPUT_FILE_PATH: outFile, WRANGLER_SEND_METRICS: 'false', CI: process.env.CI ?? 'true', FORCE_COLOR: '0', ...(input !== undefined ? SECRET_RUN_ENV : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
-      detached: ownGroup,
     })
     let out = ''
     const relay = (chunk) => {
