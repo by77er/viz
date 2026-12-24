@@ -152,6 +152,17 @@ async function behaviour(browser) {
     await ctx.close()
   }
 
+  // ---- pressed again while the first press is on its way: a busy button takes no pointer, but it still hears the keyboard and a screen reader
+  {
+    const { page, ctx, asked } = await openState(browser, ORIGIN, 'approving')
+    await page.focus('[data-testid=approve]')
+    await page.keyboard.press('Enter')
+    await page.evaluate(() => document.querySelector('[data-testid=approve]').click())
+    await page.waitForTimeout(200)
+    check('while an approval is on its way, Enter and a press by a screen reader ask for nothing more', approvals(asked).length === 1, String(approvals(asked).length))
+    await ctx.close()
+  }
+
   // ---- declining needs no key, and tells the application
   {
     const { page, ctx, asked } = await openState(browser, ORIGIN, 'request')
