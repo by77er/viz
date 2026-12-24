@@ -275,17 +275,23 @@ async function validateSignal(q: SignalCheck): Promise<ToolResult> {
   const rows = lang === 'logql' ? 'line' : 'span'
   const shorter = plan.refusal ? shorterRange(plan.refusal.error, r) : null
   const atMost = plan.rowsAtMost !== null && plan.rowsAtMost > plan.rowsAtLeast ? ` to ${countText(plan.rowsAtMost)}` : ''
+  // "Within the limits" is a promise, and the plan can make it only for what it counted whole: the files.
+  const fits =
+    plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}.` : ''}`
+    : plan.filesListed === 0 ? 'Nothing of this range is in files yet: how much it holds is known when it is read.'
+    : plan.rowsAtMost === null ? `One query may hold ${countText(plan.rowsLimit)} ${rows}s; whether it holds more is known when the traces are read.`
+    : plan.rowsAtMost > plan.rowsLimit ? `It may be refused: one query may hold ${countText(plan.rowsLimit)} ${rows}s.`
+    : `As far as it is in files, it is within the limits on files, bytes and ${rows}s.`
   const header =
     `validate_query: valid ${name}; it returns ${returns}. ${namesSay(names, lang)}`.trimEnd() + '\n' +
-    `Plan over ${spanText(r)} (from the file list; what is not in files yet is not counted): ${countText(plan.filesToRead)} of ${plural(plan.filesListed, 'file')} to read, ${bytesText(plan.bytesToRead)}, ${plan.partial ? 'at least ' : ''}${countText(plan.rowsAtLeast)}${atMost} ${rows}s to hold${plan.partial ? ', and the spans its traces have outside the range' : ''}. ` +
-    (plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}.` : ''}\n` : 'Within the limits.\n')
+    `Plan over ${spanText(r)} (from the file list; what is not in files yet is not counted): ${countText(plan.filesToRead)} of ${plural(plan.filesListed, 'file')} to read, ${bytesText(plan.bytesToRead)}, ${plan.partial ? 'at least ' : ''}${countText(plan.rowsAtLeast)}${atMost} ${rows}s to hold${plan.partial ? ', and the spans its traces have outside the range' : ''}. ${fits}\n`
   return answer(
     header,
     (plan.refusal ? `refusal: ${clean(plan.refusal.error, { max: MAX.long })}\n` : '') + namesText(names),
     {
       valid: true,
       resultType: plan.returns === 'lines' ? 'logs' : plan.returns,
-      estimate: { ran: false, plan: { filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, rowsAtLeast: plan.rowsAtLeast, rowsAtMost: plan.rowsAtMost, partial: plan.partial, refused: plan.refusal ? plan.refusal.errorType : null } },
+      estimate: { ran: false, plan: { filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, rowsAtLeast: plan.rowsAtLeast, rowsAtMost: plan.rowsAtMost, rowsLimit: plan.rowsLimit, partial: plan.partial, refused: plan.refusal ? plan.refusal.errorType : null } },
       ...(shorter ? { suggestedRange: { from: shorter.start, to: shorter.end } } : {}),
     },
     { ...(plan.refusal ? { refusal: clean(plan.refusal.error, { max: MAX.long }) } : {}), names: namesData(names) },

@@ -238,7 +238,7 @@ for (const where of ['in the shards', 'in files'] as const) {
         expect(r.structured.data.names.services).toContain('payments')
         expect(r.structured.estimate.plan.refused).toBeNull()
         if (where === 'in files') expect(r.structured.estimate.plan.filesToRead).toBeGreaterThan(0)
-        expect(trusted(r)).toContain('Within the limits.')
+        expect(trusted(r)).toContain(where !== 'in files' ? 'Nothing of this range is in files yet' : r === logs ? 'As far as it is in files, it is within the limits on files, bytes and lines.' : 'One query may hold 18,000 spans; whether it holds more is known when the traces are read.')
       }
     })
 

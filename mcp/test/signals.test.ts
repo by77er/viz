@@ -303,6 +303,7 @@ describe('time', () => {
 describe('validate_query', () => {
   it('says what a query returns and what it would read, and runs nothing', async () => {
     const before = h.prom.calls.length
+    const fits = { traceql: 'One query may hold 30,000 spans; whether it holds more is known when the traces are read.\n', logql: 'As far as it is in files, it is within the limits on files, bytes and lines.\n' }
     for (const [lang, expr, returns, type] of [
       ['traceql', '{ resource.service.name = "web" }', 'traces (read one with get_trace)', 'traces'],
       ['traceql', '{ } | rate()', 'numbers', 'numbers'],
@@ -313,7 +314,7 @@ describe('validate_query', () => {
       expect(r.status).toBe(200)
       expect(r.structured).toMatchObject({ valid: true, lang, resultType: type, estimate: { ran: false, plan: { filesToRead: 3, bytesToRead: 120_000, refused: null } } })
       expect(parts(r).trusted).toContain(`it returns ${returns}.`)
-      expect(parts(r).trusted).toContain('Within the limits.')
+      expect(parts(r).trusted).toContain(fits[lang])
     }
     const paths = new Set(h.prom.calls.slice(before).map((c) => c.path))
     for (const p of ['/api/search', '/api/metrics/query', '/api/metrics/query_range', '/loki/api/v1/query', '/loki/api/v1/query_range', '/api/v1/query', '/api/v1/query_range']) expect([...paths]).not.toContain(p)
@@ -340,6 +341,17 @@ describe('validate_query', () => {
     const early = { from: NOW - 90_000, to: NOW - 86_400 }
     expect(parts(await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}', ...early })).trusted).toContain('it returns log lines. There are no logs at all in this range: widen it, or check that this signal is sent.\n')
     expect(parts(await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}' })).trusted).toContain('it returns log lines.\nPlan over ')
+  })
+
+  it('that a query fits is said only when all it can hold does', async () => {
+    const n = LINES.length
+    for (const [signalRowsLimit, words] of [[n - 1, `It may be refused: one query may hold ${n - 1} lines.`], [n, 'As far as it is in files, it is within the limits']] as const) {
+      const r = await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}' }, other({ prom: { signalRowsLimit } }))
+      expect(r.structured.estimate.plan).toMatchObject({ rowsAtMost: n, rowsLimit: signalRowsLimit, refused: null })
+      expect(parts(r).trusted).toContain(words)
+    }
+    const unflushed = await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}' }, other({ prom: { signalFiles: 0 } }))
+    expect(parts(unflushed).trusted).toContain('0 of 0 files to read, 0 B, 0 lines to hold. Nothing of this range is in files yet: how much it holds is known when it is read.\n')
   })
 
   it('a refusal it foresees comes with a range that should fit', async () => {

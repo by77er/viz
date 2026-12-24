@@ -53,6 +53,10 @@ export interface SignalOptions {
   signalMaxSeconds?: number
   /** `/api/v1/plan` with `lang` answers this refusal. */
   signalPlanRefusal?: string
+  /** Rows one query may hold, as the plan says it (30,000). */
+  signalRowsLimit?: number
+  /** Files that hold the tenant's traces and logs (4); with 0 nothing was flushed yet. */
+  signalFiles?: number
 }
 
 export const HEADERS = { 'X-Viz-Files-Read': '3', 'X-Viz-Bytes-Read': '120000', 'X-Viz-Rows-Decoded': '400' }
@@ -319,13 +323,14 @@ function plan(params: URLSearchParams, data: FakeSignals, o: SignalOptions): Res
   const fail = (status: number, errorType: string, error: string): Response => Response.json({ status: 'error', errorType, error }, { status })
   if (o.signalsOff) return fail(422, 'unsupported', `this deployment does not answer queries of ${lang === 'traceql' ? 'traces' : 'logs'}`)
   if (lang === 'traceql' ? !/^\s*\{/.test(q) : typeof (/^\s*sum by/.test(q) ? counts(q, [], [0n]) : select(q, []))[0] === 'string') return fail(400, 'bad_data', 'parse error at line 1, col 1: syntax error: unexpected IDENTIFIER')
-  const rows = lang === 'traceql' ? data.spans.length : data.lines.length
+  const files = o.signalFiles ?? 4
+  const rows = files === 0 ? 0 : lang === 'traceql' ? data.spans.length : data.lines.length
   return json({
     status: 'success',
     data: {
       lang,
       returns: lang === 'logql' ? (/^\s*sum by/.test(q) ? 'numbers' : 'lines') : /\|\s*(?:rate|\w+_over_time)\s*\(/.test(q) ? 'numbers' : 'traces',
-      ledgerVersion: 1, filesListed: 4, filesSkipped: 1, filesToRead: 3, bytesToRead: 120_000, rowsAtLeast: rows, rowsAtMost: lang === 'logql' ? rows : null, partial: lang === 'traceql',
+      ledgerVersion: 1, filesListed: files, filesSkipped: files ? 1 : 0, filesToRead: files ? files - 1 : 0, bytesToRead: files ? 120_000 : 0, rowsAtLeast: rows, rowsAtMost: lang === 'logql' ? rows : null, rowsLimit: o.signalRowsLimit ?? 30_000, partial: lang === 'traceql',
       refusal: o.signalPlanRefusal ? { errorType: 'execution', error: o.signalPlanRefusal } : null,
     } satisfies SignalPlan,
   })
