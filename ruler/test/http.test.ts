@@ -2,12 +2,14 @@
  * The HTTP API: authentication and scopes, Prometheus' response shapes, agreement between
  * the routes and `openapi.json`, and tenant isolation on every route.
  */
+import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import spec from '../openapi.json'
-import { goTime, promFloat, ROUTES } from '../src/http'
+import { goTime, promFloat, ROUTES, type ApiEnv } from '../src/http'
+import { health } from '../src/index'
 import { ALL_SCOPES, apiKey, call } from './api'
-import { tenantWorld, world, T0 } from './harness'
+import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
 
 const amConfig = {
@@ -68,6 +70,64 @@ describe('authentication and scopes (edge\'s API-key verification, imported)', (
     expect((await call(null, 'GET', '/api/v1/monitors/not-an-id')).status).toBe(404)
     expect((await call(null, 'PATCH', '/api/v1/monitors')).status).toBe(405)
     expect((await call(null, 'POST', '/api/v1/rules')).status).toBe(405)
+  })
+})
+
+describe('every answer, and what a failure nobody planned for leaves behind', () => {
+  it('every answer says that no cache may keep it and that its type is what it says: JSON, YAML, errors, the health check', async () => {
+    const tenant = newTenant('hdr')
+    const key = await apiKey(tenant)
+    const ro = await apiKey(tenant, ['monitors:read'])
+    const answers = [
+      await call(key.auth, 'GET', '/api/v1/monitors'), await call(key.auth, 'GET', '/api/v1/monitors/rulefile'), await call(key.auth, 'GET', '/api/v1/rules'),
+      await call(key.auth, 'PUT', '/api/v1/monitors/notifier', amConfig), await call(key.auth, 'PUT', '/api/v1/monitors/notifier', {}),
+      await call(null, 'GET', '/api/v1/monitors'), await call(ro.auth, 'PUT', '/api/v1/monitors/notifier', amConfig), await call(key.auth, 'GET', '/api/v1/monitors/mon_00000000000000aa'),
+      await call(key.auth, 'PATCH', '/api/v1/monitors'), await call(key.auth, 'GET', '/api/v1/rules?type=x'),
+    ]
+    expect(answers.map((a) => a.status)).toEqual([200, 200, 200, 200, 422, 401, 403, 404, 405, 400])
+    const probes = [health(new Request('https://ruler.internal/healthz'), env as never), health(new Request('https://ruler.internal/healthz'), {} as never), health(new Request('https://ruler.internal/healthz', { method: 'POST' }), env as never)]
+    expect(probes.map((r) => r.status)).toEqual([200, 503, 405])
+    for (const a of [...answers, ...probes]) {
+      expect([a.headers.get('Cache-Control'), a.headers.get('X-Content-Type-Options')], `${a.status}`).toEqual(['no-store', 'nosniff'])
+    }
+    // The headers an answer already had are kept.
+    expect(answers[5]!.headers.get('WWW-Authenticate')).toBe('Bearer realm="viz"')
+    expect(answers[1]!.headers.get('content-type')).toBe('application/yaml; charset=utf-8')
+  })
+
+  it('a 500 is logged once: the route, the kind of error and where it was thrown, and nothing of the tenant\'s', async () => {
+    const tenant = newTenant('oops')
+    const key = await apiKey(tenant)
+    const logged: string[] = []
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(' ')))
+    try {
+      const failing = (e: unknown) => ({ ...(env as unknown as Record<string, unknown>), RULER_INDEX: { idFromName: () => { throw e } } }) as unknown as ApiEnv
+      const get = async (path: string, e: unknown) => {
+        const res = await api.fetch(new Request(`https://viz.test${path}`, { headers: { Authorization: key.auth } }), failing(e))
+        return [res.status, await res.text(), res.headers.get('Cache-Control')]
+      }
+      const quoting = new TypeError(`Unexpected token in "payments-secret-label"\n    at the tenant ${tenant}`)
+      expect(await get('/api/v1/monitors/mon_00000000000000aa', quoting)).toEqual([500, '{"error":{"code":"internal","message":"internal error"}}', 'no-store'])
+      expect(await get('/api/v1/alerts', quoting)).toEqual([500, '{"status":"error","errorType":"internal","error":"internal error"}', 'no-store'])
+      expect(logged).toHaveLength(2)
+      expect(logged[0]).toMatch(/^ruler: unexpected failure in GET \/api\/v1\/monitors\/\{id\}: TypeError \| at .+http\.test\.ts/)
+      expect(logged[1]).toMatch(/^ruler: unexpected failure in GET \/api\/v1\/alerts: TypeError \| at /)
+      for (const line of logged) {
+        expect(line).not.toContain('\n')
+        for (const text of ['payments-secret-label', tenant, 'mon_00000000000000aa', key.auth, key.keyId]) expect(line, text).not.toContain(text)
+      }
+      // The runtime's own errors say what happened; those are printed.
+      logged.length = 0
+      await get('/api/v1/monitors', Object.assign(new Error('Network connection lost.'), { retryable: true }))
+      expect(logged).toEqual([expect.stringContaining('GET /api/v1/monitors: Error | Network connection lost. | at ')])
+      // An answer that is not a failure of ours logs nothing.
+      logged.length = 0
+      expect((await call(key.auth, 'GET', '/api/v1/monitors/mon_00000000000000aa')).status).toBe(404)
+      expect((await call(null, 'GET', '/api/v1/monitors')).status).toBe(401)
+      expect(logged).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

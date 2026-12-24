@@ -65,6 +65,13 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } })
 }
 
+/** Marks an answer of this Worker, errors included: no cache may keep it, and it is only ever the type it says it is. */
+export function privateAnswer(res: Response): Response {
+  res.headers.set('Cache-Control', 'no-store')
+  res.headers.set('X-Content-Type-Options', 'nosniff')
+  return res
+}
+
 /** An error of viz's own API. `problems` carries validation errors, each with a path and a fix. */
 class ApiError extends Error {
   constructor(
@@ -813,7 +820,22 @@ function match(def: RouteDef, segments: string[]): Record<string, string> | null
   return params
 }
 
-function errorResponse(e: unknown, prometheus: boolean): Response {
+/**
+ * One line for a failure nobody planned for: the caller reads only "internal error", so this is
+ * all there is to find it by. It says which route (its template, not the path), what kind of error
+ * and where in the code it was thrown. It leaves the message out, because one can quote a rule, a
+ * label or a request; only the runtime's own (a lost connection, an object that was reset or is
+ * overloaded, which it marks) and this file's constants are printed.
+ */
+function logUnexpected(route: string, e: unknown): void {
+  const err = e as { name?: unknown; message?: unknown; stack?: unknown; retryable?: unknown; overloaded?: unknown; durableObjectReset?: unknown } | null
+  const known = e instanceof ApiError || err?.retryable === true || err?.overloaded === true || err?.durableObjectReset === true
+  // The stack starts with the message, which can itself hold a line that looks like a frame.
+  const at = typeof err?.stack === 'string' ? err.stack.replace(String(err.message), '').split('\n').filter((l) => /^\s+at /.test(l)).slice(0, 3).map((l) => l.trim()) : []
+  console.error(`ruler: unexpected failure in ${route}: ${[typeof err?.name === 'string' ? err.name : typeof e, ...(known ? [String(err?.message)] : []), ...at].join(' | ')}`)
+}
+
+function errorResponse(e: unknown, prometheus: boolean, route: string): Response {
   if (e instanceof PromError) return json(e.status, { status: 'error', errorType: e.errorType, error: e.message })
   let status = 500
   let code = 'internal'
@@ -831,6 +853,7 @@ function errorResponse(e: unknown, prometheus: boolean): Response {
     // Thrown by an object whose results have no status union (the registry), across RPC.
     ;({ status, code, message, headers } = schemaTooNew(SCHEMA_RETRY_AFTER_MS))
   }
+  if (status === 500) logUnexpected(route, e)
   if (prometheus) {
     const errorType = status === 400 || status === 422 ? 'bad_data' : status === 404 ? 'not_found' : status === 401 ? 'unauthorized' : status === 403 ? 'forbidden' : status === 503 ? 'unavailable' : 'internal'
     return json(status, { status: 'error', errorType, error: message }, headers)
@@ -840,36 +863,35 @@ function errorResponse(e: unknown, prometheus: boolean): Response {
 
 export function createApi(options: ApiOptions = {}) {
   const opts: Required<ApiOptions> = { placement: options.placement ?? DEFAULT_PLACEMENT, now: options.now ?? (() => Date.now()) }
-  return {
-    async fetch(req: Request, env: ApiEnv): Promise<Response> {
-      const url = new URL(req.url)
-      const segments = url.pathname.split('/').slice(1)
-      const prometheus = url.pathname === '/api/v1/rules' || url.pathname === '/api/v1/alerts'
-      let def: RouteDef | undefined
-      let params: Record<string, string> = {}
-      let pathKnown = false
-      for (const d of ROUTES) {
-        const p = match(d, segments)
-        if (!p) continue
-        pathKnown = true
-        if (d.method === req.method) {
-          def = d
-          params = p
-          break
-        }
+  const answer = async (req: Request, env: ApiEnv): Promise<Response> => {
+    const url = new URL(req.url)
+    const segments = url.pathname.split('/').slice(1)
+    const prometheus = url.pathname === '/api/v1/rules' || url.pathname === '/api/v1/alerts'
+    let def: RouteDef | undefined
+    let params: Record<string, string> = {}
+    let pathKnown = false
+    for (const d of ROUTES) {
+      const p = match(d, segments)
+      if (!p) continue
+      pathKnown = true
+      if (d.method === req.method) {
+        def = d
+        params = p
+        break
       }
-      try {
-        if (!def) {
-          if (pathKnown) throw new ApiError(405, 'method_not_allowed', `${req.method} is not supported on this path`)
-          throw new ApiError(404, 'not_found', 'no such route')
-        }
-        // Who is asking, and for whom: both come from the key record.
-        const principal = await authenticate(req, env.CONFIG, def.scope as never)
-        const call = new Call(req, env, principal.tenant, `key:${principal.keyId}`, params, opts)
-        return await def.handler(call)
-      } catch (e) {
-        return errorResponse(e, def?.prometheus ?? prometheus)
+    }
+    try {
+      if (!def) {
+        if (pathKnown) throw new ApiError(405, 'method_not_allowed', `${req.method} is not supported on this path`)
+        throw new ApiError(404, 'not_found', 'no such route')
       }
-    },
+      // Who is asking, and for whom: both come from the key record.
+      const principal = await authenticate(req, env.CONFIG, def.scope as never)
+      const call = new Call(req, env, principal.tenant, `key:${principal.keyId}`, params, opts)
+      return await def.handler(call)
+    } catch (e) {
+      return errorResponse(e, def?.prometheus ?? prometheus, def ? `${def.method} ${def.path}` : 'routing')
+    }
   }
+  return { fetch: async (req: Request, env: ApiEnv): Promise<Response> => privateAnswer(await answer(req, env)) }
 }

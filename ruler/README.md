@@ -126,6 +126,13 @@ against edge's key store `CONFIG`; scopes `monitors:read`, `monitors:write`,
 parameter, header or body field is read for it, and every object call passes it on, so a
 Durable Object reached for another tenant answers `wrong_tenant`.
 
+**Every answer**, errors and `/healthz` included, carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff` (`privateAnswer`). A failure nobody planned for is a 500
+`internal` to the caller and one line in the Worker's log: the route's template, the kind of error
+and the first frames of its stack. The line has the error's message only when the runtime marked the
+error as its own (a lost connection, an object that was reset or is overloaded) or the text is a
+constant of `src/http.ts`; any other message may quote a rule or a label, and is left out.
+
 **Prometheus-compatible, read-only.** `GET /api/v1/rules` (with `type`, `rule_name[]`,
 `rule_group[]`, `file[]`, `exclude_alerts`, `group_limit`, `group_next_token`) and
 `GET /api/v1/alerts`, in Prometheus' envelope `{status, data}` and error form
@@ -1338,7 +1345,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `property.test.ts` | 3 | fast-check against an independent reference model |
 | `bench.test.ts` | 4 | measurements, single-call and batch form |
 | `batch.test.ts` | 17 | part 1 and part 7 |
-| `http.test.ts` | 19 | auth and scopes on every route, Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write, tenant isolation and fuzz |
+| `http.test.ts` | 21 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write, tenant isolation and fuzz |
 | `monitors.test.ts` | 20 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
 | `nodata.test.ts` | 19 | part 3, in the pure function and in the object |

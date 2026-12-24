@@ -216,8 +216,8 @@ export const MUTANTS = [
     edits: [
       {
         file: 'src/http.ts',
-        find: "      const segments = url.pathname.split('/').slice(1)\n",
-        replace: "      let segments = url.pathname.split('/').slice(1)\n      let pathTenant = null\n      if (segments[0] === 't' && segments.length > 2) {\n        pathTenant = decodeURIComponent(segments[1])\n        segments = segments.slice(2)\n      }\n",
+        find: "    const segments = url.pathname.split('/').slice(1)\n",
+        replace: "    let segments = url.pathname.split('/').slice(1)\n    let pathTenant = null\n    if (segments[0] === 't' && segments.length > 2) {\n      pathTenant = decodeURIComponent(segments[1])\n      segments = segments.slice(2)\n    }\n",
       },
       { file: 'src/http.ts', find: 'new Call(req, env, principal.tenant,', replace: 'new Call(req, env, pathTenant ?? principal.tenant,' },
     ],
@@ -1353,6 +1353,27 @@ export const MUTANTS = [
     name: 'alarms: after a tick that died, hand-off rows are due at once',
     edits: one('src/ruler.ts', 'else await this.reschedule(now, now + TICK_RETRY_MAX_MS)', 'else await this.reschedule(now)'),
     tests: ['test/exactly-once.test.ts'],
+  },
+  // ───────────── every answer, and the log line of an unexpected failure (README part 2) ─────────────
+  {
+    name: 'answers: a cache may keep them',
+    edits: one('src/http.ts', "  res.headers.set('Cache-Control', 'no-store')\n", ''),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: an unexpected failure is answered and not logged',
+    edits: one('src/http.ts', '  if (status === 500) logUnexpected(route, e)\n', ''),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: the log line prints the message of any error, whatever it quotes',
+    edits: one('src/http.ts', 'const known = e instanceof ApiError ||', 'const known = err !== null ||'),
+    tests: ['test/http.test.ts'],
+  },
+  {
+    name: 'answers: the log line holds the path as it was sent, not the route',
+    edits: one('src/http.ts', "def ? `${def.method} ${def.path}` : 'routing'", '`${req.method} ${url.pathname}`'),
+    tests: ['test/http.test.ts'],
   },
 ]
 
