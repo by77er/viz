@@ -857,10 +857,11 @@ hold nothing add no statement to another tenant's append, the alarm or the cron'
 looked after as any other" and "nor to an append while no segment waits to be recorded…". They count the SQL
 statements of an append, an alarm and `pendingTenants` in a shard with one tenant, then with forty registered streams
 beside it that never held a batch, and require the same numbers; then one of the forty is written to, and must be
-sealed and named to the cron. The timing is `BENCH=manystreams` (`bench/results/manystreams.txt`).
+sealed and named to the cron. The timing is `BENCH=manystreams` (`bench/results/manystreams.txt`). The test of the
+refusal's `Retry-After` ("`backpressure` with scope `registering`…") is rewritten for what it says since D111.
 
 **Mutants of D111 and of D61** (`node scripts/mutants.mjs D111` and `D61`, on a GitHub runner, in a full copy of the
-checkout without `.git` in which the unmutated file passed first): **16 of 16 killed.** The eleven of D61 are the ones
+checkout without `.git` in which the unmutated file passed first): **18 of 18 killed.** The eleven of D61 are the ones
 listed below, run again because production now depends on them. Those of D111:
 
 | Mutant (`src/shard.ts`) | Caught by |
@@ -868,6 +869,7 @@ listed below, run again because production now depends on them. Those of D111:
 | an append looks into every stream that holds nothing; the cron's question does; the alarm does | "those that hold nothing add no statement…" |
 | the look for pending segments goes into every stream that holds nothing | "nor to an append while no segment waits to be recorded…". It survived until that test was added: the shard makes this look only while nothing of its own is sealed |
 | a stream with one batch is taken for one that holds nothing | "…one that is written to is looked after as any other" |
+| a first refusal says to come back before a registration can be done; every refusal says to wait for a whole registration | "`backpressure` with scope `registering`…; it says to come back when the registration is usually done, then every registerRetryAfterMs…" |
 
 **Last run, 2026-11-26, after the re-check of D72
 (`design/reviews/d72-shard-bounds-r2.md`): 120 passed, 0 failed (13 files); `tsc --noEmit` clean.**
