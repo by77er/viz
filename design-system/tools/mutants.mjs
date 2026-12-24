@@ -1,6 +1,5 @@
 // Teeth for the checks: break each property in a copy of the system and confirm the check that guards it fails; confirm the harmless edits pass.
 //   node tools/mutants.mjs [workDir] [--only R1,X5,…] [--json out.json]
-//   node tools/mutants.mjs --check   runs nothing: every mutant's edit still applies to the source (deploy/ci/mutants-check.cjs)
 // workDir defaults to $VIZ_MUTANT_DIR, else the system temp directory; it must be outside the tree, which is never edited (AGENTS.md: mutants
 // are applied to a copy in a scratch area; one reached a pull request when applied in place). Each mutant gets a fresh copy of tools/, src/,
 // project/, fixtures/ and the latest review's compositions, with node_modules linked, and the copy is deleted afterwards.
@@ -29,19 +28,20 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     const env = { ...process.env }; delete env.NODE_TEST_CONTEXT // a test runner's child would report to it instead of running (npm test runs this)
     const run = m.run ?? 'check', node = (args) => spawnSync('node', args, { encoding: 'utf8', cwd: dir, env, maxBuffer: 64 << 20 })
     let r
-    if (run === 'check') r = node(['tools/check.mjs', ...(m.args ?? []), ...(m.render ? [] : ['--no-render'])])
-    else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs'])
+    // a change to the chart's source is built, as its author would: the Chart preview holds the script the build makes of it
+    if (run === 'check') { if (m.edit.file.startsWith('src/chart') || m.after) node(['tools/build.mjs']); if (m.after) apply(); r = node(['tools/check.mjs', ...(m.args ?? []), ...(m.render ? [] : ['--no-render'])]) }
+    else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs', 'tools/test/chart-module.test.mjs'])
+    else if (run === 'page') { env.VIZ_SLOW = '1'; r = node(['--test', 'tools/test/chart-page.test.mjs']) }
     else if (run === 'audit') { for (const s of ['tools/build.mjs', 'tools/reference.mjs']) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
     const out = (r.stdout ?? '') + (r.stderr ?? ''), got = r.status === 0 ? 'pass' : 'fail', expect = m.expect ?? 'fail'
     const missing = got === 'fail' ? (m.all ?? []).filter((re) => !re.test(out)) : []
     const ok = got === expect && missing.length === 0
-    const first = out.split('\n').find((l) => (run === 'chart' ? /^not ok|^\s+P\d|error:/.test(l) : /^(FAIL|LITERAL)|^\s{4}\w/.test(l))) ?? ''
+    const first = out.split('\n').find((l) => (run === 'chart' || run === 'page' ? /^not ok|^\s+P\d|error:/.test(l) : /^(FAIL|LITERAL)|^\s{4}\w/.test(l))) ?? ''
     return { id: m.id, what: m.what, run, expect, got, ok, missing: missing.map(String), first: first.trim() }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(root, corpus.map((m) => ({ name: m.id, edits: [[m.edit.file, m.edit.edit]] })))
   const args = process.argv.slice(2), opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined }
   const base = args.find((a, i) => !a.startsWith('--') && !['--only', '--json'].includes(args[i - 1])), only = opt('--only')?.split(',')
   const list = corpus.filter((m) => !only || only.includes(m.id)), rows = [], load = loadavg().map((x) => x.toFixed(2)).join(' ')

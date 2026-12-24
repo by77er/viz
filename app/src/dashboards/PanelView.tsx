@@ -8,7 +8,6 @@ import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
@@ -174,8 +173,8 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
         {progress}
         {body}
       </div>
-      {/* Its place is kept before the first answer and beside a failure (not seen, not reachable), so the panel is as tall waiting, answered and failed. */}
-      {drawn && (failed || !result) && (
+      {/* Its place is kept before the first answer (not seen, not reachable), so the panel is as tall waiting as answered. */}
+      {drawn && !failed && !result && (
         <div className="vz-details is-reserved" aria-hidden="true">
           <summary>Text form</summary>
         </div>
@@ -306,11 +305,10 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   const view = state.slice(0, state.lastIndexOf('\n'))
   const others = Number(state.slice(state.lastIndexOf('\n') + 1))
   const drawn = useMemo(() => {
-    const shiftMs = zoneShiftMs(LOCAL, result.window.end * 1000)
     let max = 0
     if (panel.kind === 'timeseries' && panel.unit === 'bytes/s') for (const s of aligned.series) for (let i = 0; i < s.values.length; i++) if (Math.abs(s.values[i]!) > max) max = Math.abs(s.values[i]!)
     const unit = chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined, max)
-    return { ...toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query, shiftMs }), shiftMs }
+    return toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query }).spec
   }, [result, panel, aligned, query])
   // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
   // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
@@ -320,7 +318,7 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   }, [drawn, view, base, colours])
   return (
     <>
-      <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
+      <Chart key={view} spec={drawn} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
       <ColourNote others={others} />
     </>
   )
