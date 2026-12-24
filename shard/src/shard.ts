@@ -107,6 +107,8 @@ export interface ShardConfig {
   /**
    * `Retry-After` of a `registering` refusal: until a registration is usually done (`registerExpectedMs`), or
    * until this one's ledger is asked again if that is later; at least this, plus up to as much again of jitter.
+   * The jitter spreads the ruler's recorded samples, which take milliseconds. Edge tells senders whole seconds,
+   * rounded up, so those refused together come back together.
    */
   registerRetryAfterMs: number
   /**

@@ -147,6 +147,15 @@ describe('TenantStreams.register (contracts/ingest.ts)', () => {
     expect(s.nth.get(fails!)).toBeGreaterThan(0)
   })
 
+  it('a shard there was no time to ask is not counted as registered: six that hang take every call, and three more wait', async () => {
+    const m = map({ spread: 3 })
+    const t = newTenant('st')
+    const all = streamShards(m, t)
+    expect(all).toHaveLength(9)
+    const s = shards((shard) => (all.indexOf(shard) < 6 ? new Promise<boolean>(() => {}) : later(20, true)))
+    expect(await reg(s.env, t, m, 300)).toEqual({ v: 1, status: 'pending', streams: 9, registered: 0 })
+  })
+
   it('a shard namespace that throws, and an answer that is not the contract\'s, are `pending`, never an error and never `registered`', async () => {
     const throwing = { SHARD: { idFromName: () => { throw new Error('no such namespace') } } as unknown as StreamsEnv['SHARD'], DEFAULT_POOL: env.DEFAULT_POOL }
     expect(await reg(throwing, 'acme', map(), 100)).toEqual({ v: 1, status: 'pending', streams: 9, registered: 0 })

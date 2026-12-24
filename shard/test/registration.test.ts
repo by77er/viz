@@ -71,6 +71,24 @@ function wrappedLedgers(wrap: (tenant: string, real: LedgerStub) => Partial<Pick
 }
 const useLedgers = (s: Stub, ns: unknown) => runInDurableObject(s, (inst: Shard) => { (inst as unknown as { ledgerNs: unknown }).ledgerNs = ns })
 
+/**
+ * The instance ends at once, in the middle of whatever it is doing (`evictDurableObject` waits for its
+ * calls to end first). What it stored stays. Answers a stub for the next instance: the old one is broken.
+ */
+async function crash(s: Stub, name: string): Promise<Stub> {
+  await runInDurableObject(s, (_i, st) => st.abort('a test ends this instance')).catch(() => undefined)
+  return env.SHARD.get(env.SHARD.idFromName(name))
+}
+/** Until the shard knows that `tenant`'s stream is logged, draining the ledger's log all the while, as its own alarm does. */
+async function loggedAndKnown(s: Stub, l: LedgerStub, tenant: string, within = 10_000): Promise<number> {
+  for (const until = Date.now() + within; ; await sleep(20)) {
+    await l.drain()
+    const d = await s.describe(tenant)
+    if (d?.registered) return d.incarnation
+    if (Date.now() > until) throw new Error(`not registered within ${within} ms: ${JSON.stringify(d)} ${JSON.stringify(await s.stats())}`)
+  }
+}
+
 afterEach(() => vi.restoreAllMocks())
 
 describe('spec test 1 (R1_safety, the shard half): nothing is acknowledged before the registration is LOGGED', () => {
@@ -268,15 +286,16 @@ describe('spec test 3 (LIVE_R2, the shard half): a read naming a lost stream sta
   })
 
   it('a fresh stream whose registration call was lost with the instance is registered by the alarm, from storage', async () => {
-    const { s, tenant, l } = await setup()
-    await useLedgers(s, wrappedLedgers(() => ({ registerStream: () => new Promise(() => {}) }))) // never answers
+    const { s, name, tenant, l } = await setup()
+    let calling = false
+    await useLedgers(s, wrappedLedgers(() => ({ registerStream: () => { calling = true; return new Promise(() => {}) } }))) // never answers
     expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
-    await evictDurableObject(s) // the hanging call goes with the instance
-    expect(await runInDurableObject(s, (_i, st) => st.storage.getAlarm())).not.toBeNull()
-    await l.drain() // nothing to drain yet: the lost call never reached the ledger
-    await runDurableObjectAlarm(s)
-    await l.drain()
-    expect(await registered(s, tenant)).toBeGreaterThan(0)
+    while (!calling) await sleep(5)
+    const next = await crash(s, name) // the hanging call goes with the instance
+    expect(await runInDurableObject(next, (_i, st) => st.storage.getAlarm())).not.toBeNull()
+    expect(await ledgerIncarnation(l, name), 'the lost call never reached the ledger').toBeUndefined()
+    expect(await runDurableObjectAlarm(next)).toBe(true)
+    expect(await loggedAndKnown(next, l, tenant)).toBeGreaterThan(0)
   })
 })
 
@@ -533,16 +552,15 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
 
   it('silent ledgers hold up nobody else: another tenant\'s batch is sealed when it is due', async () => {
     const cfg = { sealAgeMs: 300, registerTimeoutMs: 60_000 }
-    const { s, tenant, l } = await setup(cfg)
-    await s.ensureStream(tenant)
-    await l.drain()
-    await registered(s, tenant)
+    const { s: first, name, tenant, l } = await setup(cfg)
+    await first.ensureStream(tenant)
+    await loggedAndKnown(first, l, tenant)
     const silent = Array.from({ length: 6 }, () => `silent-${id()}`)
     const ledgers = wrappedLedgers((t) => (silent.includes(t) ? SILENT : {}))
-    await useLedgers(s, ledgers)
-    for (const t of silent) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
+    await useLedgers(first, ledgers)
+    for (const t of silent) expect(await put(first, t, 'x')).toMatchObject({ scope: 'registering' })
     // Those calls go with their instance, so that it is the alarm that makes them again.
-    await evictDurableObject(s)
+    const s = await crash(first, name)
     await useLedgers(s, ledgers)
     const t0 = Date.now()
     expect(await put(s, tenant, 'b0')).toMatchObject({ status: 'ok' })
@@ -556,25 +574,35 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
   })
 
   it('a call that the alarm started is made again by the next one when the instance goes in the middle of it', async () => {
-    const { s, tenant, l } = await setup({ registerTimeoutMs: 60_000 })
-    const inFlight = () => runInDurableObject(s, async (i: Shard, st) => ({ calling: !!reg(i, tenant)?.inFlight, alarm: await st.storage.getAlarm() }))
+    const { s: first, name, tenant, l } = await setup({ registerTimeoutMs: 60_000 })
+    let s = first
     await useLedgers(s, wrappedLedgers(() => SILENT))
     expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
     for (let i = 0; i < 3; i++) {
-      await evictDurableObject(s)
+      s = await crash(s, name)
       await useLedgers(s, wrappedLedgers(() => SILENT))
       expect(await runDurableObjectAlarm(s), 'an alarm was set').toBe(true)
-      const now = await inFlight()
+      const now = await runInDurableObject(s, async (inst: Shard, st) => ({ calling: !!reg(inst, tenant)?.inFlight, alarm: await st.storage.getAlarm() }))
       expect(now.calling, 'the alarm has begun a call and has not waited for it').toBe(true)
       expect(now.alarm, 'the next alarm is set while the call is in flight').not.toBeNull()
     }
-    await evictDurableObject(s)
+    s = await crash(s, name)
     expect(await runDurableObjectAlarm(s)).toBe(true) // the real ledger now
-    for (let i = 0; !(await s.describe(tenant))!.registered; i++) {
-      expect(i, 'never registered').toBeLessThan(100)
-      await l.drain()
-      await sleep(50)
-    }
+    await loggedAndKnown(s, l, tenant)
+    expect(await put(s, tenant, 'x')).toMatchObject({ status: 'ok' })
+  })
+
+  it.each([
+    ['fail', { registerStream: () => Promise.reject(new Error('no storage')), loggedWatermarks: () => Promise.reject(new Error('no storage')) }],
+    ['do not answer', SILENT],
+  ])('ledgers that %s keep no slot: after ten of them, with four slots, a tenant whose ledger is well is registered', async (_how, bad) => {
+    const { s, tenant, l } = await setup({ registerTimeoutMs: 100, maxRegistrations: 4 })
+    const theirs = Array.from({ length: 10 }, () => `bad-${id()}`)
+    await useLedgers(s, wrappedLedgers((t) => (theirs.includes(t) ? bad : {})))
+    for (const t of theirs) expect(await put(s, t, 'x')).toMatchObject({ scope: 'registering' })
+    await sleep(500) // each of them has been asked, and has failed
+    expect(await put(s, tenant, 'x')).toMatchObject({ scope: 'registering' })
+    await loggedAndKnown(s, l, tenant)
     expect(await put(s, tenant, 'x')).toMatchObject({ status: 'ok' })
   })
 
@@ -599,13 +627,16 @@ describe('ledgers that are slow, silent or failing (D111)', () => {
     expect(now.alarm!).toBeLessThanOrEqual(now.at + 250)
   })
 
-  it('once every stream is registered no alarm is left', async () => {
-    const { s } = await setup({ registerBackoffMs: 250 })
-    await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => ({ ...(await real.registerStream(ref)), logged: true }) })))
-    const tenants = Array.from({ length: 5 }, () => `t-${id()}`)
+  it('streams registered ahead, and nothing else: one alarm is set, in case a call is lost; it is gone once they are registered, and none ever runs', async () => {
+    const { s, name } = await setup({ registerTimeoutMs: 1_000, registerBackoffMs: 100 })
+    await useLedgers(s, wrappedLedgers((_t, real) => ({ registerStream: async (ref) => { await sleep(200); return { ...(await real.registerStream(ref)), logged: true } } })))
+    const tenants = Array.from({ length: 4 }, () => `t-${id()}`)
+    const alarms = await alarmsOf(s, name)
     expect((await Promise.all(tenants.map((t) => s.ensureStream(t)))).every((r) => r.registered)).toBe(true)
     await sleep(100)
     expect(await runInDurableObject(s, (_i, st) => st.storage.getAlarm())).toBeNull()
+    await sleep(1_500) // past the time at which a lost call would have been made again
+    expect(alarms).toEqual({ run: 0, set: 1 })
   })
 
   it.each([
