@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CONNECTION } from '../lib/connection'
 import { parseRetryAfter, PromApiError, PromClient } from './client'
 import { COST_HEADERS, createMockApi } from '../../mock/handler'
 
@@ -138,5 +139,77 @@ describe('parseRetryAfter', () => {
     const now = Date.UTC(2026, 10, 18, 12, 0, 0)
     expect(parseRetryAfter('Wed, 18 Nov 2026 12:00:07 GMT', now)).toBe(7000)
     expect(parseRetryAfter('Wed, 18 Nov 2026 11:00:00 GMT', now)).toBe(0)
+  })
+})
+
+describe('no answer (D122)', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const told = () => {
+    const said: string[] = []
+    vi.spyOn(CONNECTION, 'answered').mockImplementation(() => void said.push('answered'))
+    vi.spyOn(CONNECTION, 'failed').mockImplementation(() => void said.push('failed'))
+    return said
+  }
+  /** Never answers; ends as `fetch` does when its signal is aborted. */
+  const silent = vi.fn((_i: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_res, rej) => init!.signal!.addEventListener('abort', () => rej(init!.signal!.reason as Error))))
+  /** Begins an answer and is cut off in the middle of it. */
+  const cut = async () => {
+    let n = 0
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => (n++ === 0 ? c.enqueue(new TextEncoder().encode('{"status":"success","data":{')) : c.error(new TypeError('network error'))) })
+    return new Response(body, { status: 200 })
+  }
+
+  it('one that does not come within the time is a request without an answer, not one somebody ended', async () => {
+    const said = told()
+    const c = new PromClient({ fetch: silent })
+    for (const ask of [() => c.queryRangeMatrix('up', 0, 60, 60, { within: 20 }), () => c.json('GET', '/x', undefined, { within: 20 }), () => c.dashboards({}, { within: 20 }), () => c.whoami({ within: 20 }), () => c.labels({}, { within: 20 })]) {
+      await expect(ask()).rejects.toMatchObject({ errorType: 'network', status: 0, message: 'No answer in 0.02 s' })
+    }
+    expect(said).toEqual(Array(5).fill('failed'))
+  })
+
+  it('leaving before that is an abort, as without a time', async () => {
+    const said = told()
+    const away = new AbortController()
+    const p = new PromClient({ fetch: silent }).json('GET', '/x', undefined, { signal: away.signal, within: 10_000 })
+    away.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    expect(said).toEqual([])
+  })
+
+  it('an answer cut off in the middle is the network\'s failure, not a broken answer', async () => {
+    const said = told()
+    const c = new PromClient({ fetch: cut })
+    for (const ask of [() => c.queryRangeMatrix('up', 0, 60, 60), () => c.json('GET', '/x', undefined), () => c.dashboards({}), () => c.whoami(), () => c.query('up')]) {
+      await expect(ask()).rejects.toMatchObject({ errorType: 'network', message: 'The answer was cut off: network error' })
+    }
+    expect(said).toEqual(Array(5).fill(['answered', 'failed']).flat())
+  })
+
+  it('tells the page whether viz can be reached: any answer is one, whatever it says', async () => {
+    const said = told()
+    await new PromClient({ fetch: fakeFetch(503, '') }).labels().catch(() => {})
+    await new PromClient({ fetch: () => Promise.reject(new TypeError('Failed to fetch')) }).labels().catch(() => {})
+    expect(said).toEqual(['answered', 'failed'])
+  })
+
+  it('asks whether anything answers without waiting for the page\'s six requests, and never from the HTTP cache', async () => {
+    const said = told()
+    const away = new AbortController()
+    const stuck = Array.from({ length: 6 }, () => new PromClient({ fetch: silent }).labels({}, { signal: away.signal }).catch(() => {}))
+    const f = fakeFetch(200, '{}')
+    await new PromClient({ fetch: f }).reach(new AbortController().signal)
+    expect(said).toEqual(['answered'])
+    expect(f.mock.calls[0]![1]).toMatchObject({ method: 'GET', cache: 'no-store' })
+    away.abort()
+    await Promise.all(stuck)
+  })
+
+  it('what a page reads again to know what it is now never comes from the HTTP cache', async () => {
+    told()
+    const f = fakeFetch(200, '{}')
+    const c = new PromClient({ fetch: f })
+    await Promise.allSettled([c.whoami(), c.dashboards({}), c.dashboard('x'), c.json('GET', '/x', undefined)])
+    expect(f.mock.calls.map(([, init]) => init!.cache)).toEqual(Array(4).fill('no-store'))
   })
 })

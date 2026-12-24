@@ -57,6 +57,25 @@ export function thresholdWords(panel: ResolvedPanel): string | null {
   return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
 }
 
+const SHAPES = { line: 'lines', area: 'areas', bars: 'bars' } as const
+
+/**
+ * What a dashboard asks of a panel's picture and viz does not draw yet, as one sentence with the panel; null when nothing is left out.
+ * Without it a stack of shares drawn as lines reads as something else, and a panel its author calls critical looks calm.
+ */
+export function leftOutWords(panel: ResolvedPanel): string | null {
+  const parts: string[] = []
+  if (panel.kind === 'timeseries') {
+    const { style = 'line', stack = false, yScale = 'linear', yMin = 0, yMax } = panel.options ?? {}
+    if (stack || style !== 'line') parts.push(stack ? `stacked ${SHAPES[style]}` : SHAPES[style])
+    if (yScale === 'log') parts.push('a log scale')
+    if (yMin !== 0 || yMax !== undefined) parts.push('a fixed axis')
+  }
+  const limits = panel.kind === 'timeseries' || panel.kind === 'table' ? thresholdWords(panel) : null
+  if (limits) parts.push(`thresholds ${limits}`)
+  return parts.length ? `Not drawn yet: ${parts.join(', ')}.` : null
+}
+
 /** A table panel's rows: one per label set, one column per query, sorted and cut as the spec says. */
 export interface PanelTable {
   rows: { labels: Record<string, string>; values: Record<string, number | null> }[]

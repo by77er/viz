@@ -22,9 +22,9 @@ export const WAIT = {
 /**
  * Whether the progress line is shown for a wait, and how long the wait has run.
  * `shown` turns true after `showAfter` ms of continuous waiting and stays true for at least
- * `minShown` ms.
+ * `minShown` ms. When something else is asked for meanwhile (`what`), the time counts from then.
  */
-export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number } {
+export function useWaiting(active: boolean, what: unknown = null): { shown: boolean; elapsedMs: number } {
   const [shown, setShown] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const startedAt = useRef(0)
@@ -38,7 +38,7 @@ export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number
       setShown(true)
     }, WAIT.showAfter)
     return () => clearTimeout(show)
-  }, [active])
+  }, [active, what])
 
   // The minimum is counted from the moment the line is in the document, not from the timer.
   useEffect(() => {

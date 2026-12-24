@@ -1,8 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { PromApiError } from '../api/client'
-import { answerLine, busyLine, errorAdvice, errorKind, retryDelayMs, shouldRetry } from '../api/errors'
+import { busyLine, errorKind, limitName, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
 import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
@@ -11,22 +10,26 @@ import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
 import { nameSeries } from '../lib/naming'
+import { useReadAgain } from '../lib/readAgain'
 import { countRender } from '../lib/renders'
-import { alignSeries, seriesStats } from '../lib/series'
+import { alignSeries, oddWords, seriesStats } from '../lib/series'
 import { alignWindow, autoStep, bucketWidth, type QueryWindow } from '../lib/step'
 import { parseDuration, resolveTimeSpec, stepWords } from '../lib/time'
 import { dayPrefix, LOCAL, momentText, rangeWords, zoneShiftMs } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
+import { FailureNotice, queryFailure, serverWords, type FailureWords } from '../shared/Failure'
+import { StoppedLine } from '../shared/Waiting'
 import { useBackendInfo } from '../shell/AppShell'
 import { MOD, useCommands } from '../shell/commands'
+import { Boundary, isMissingFile, ReloadButton } from '../shell/ErrorBoundary'
 import { useSession } from '../shell/session'
 import { Age, shorterRange, useWaiting, WAIT } from './waiting'
 import { CopyButton } from './CopyButton'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
-import { beforeRecording, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
+import { beforeRecording, isRange, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
 import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
 import { recording } from '../lib/recording'
 
@@ -91,18 +94,32 @@ const QueryRow = memo(function QueryRow({
   onEditorReady: () => void
 }) {
   countRender('QueryRow')
+  // The editor is a file of its own, which a release may have replaced under a page that is open: the page goes on without it.
+  const [lost, setLost] = useState<Error | null>(null)
+  const asText = <div>{committed || '\u00a0'}</div>
   return (
-    <div className="vz-controls">
-      {/* The editor is a chunk of its own; until it has loaded the well shows the query as text, at the same height. */}
-      <div className="vz-query query-well" onClick={() => editorRef.current?.focus()} data-testid="query-well">
-        <Suspense fallback={<div>{committed || '\u00a0'}</div>}>
-          <PromqlEditor value={committed} onRun={run} client={client} handleRef={editorRef} rangeRef={rangeRef} onReady={onEditorReady} />
-        </Suspense>
+    <>
+      <div className="vz-controls">
+        {/* Until the editor has loaded the well shows the query as text, at the same height. */}
+        <div className="vz-query query-well" onClick={() => editorRef.current?.focus()} data-testid="query-well">
+          <Boundary fallback={() => asText} onError={setLost}>
+            <Suspense fallback={asText}>
+              <PromqlEditor value={committed} onRun={run} client={client} handleRef={editorRef} rangeRef={rangeRef} onReady={onEditorReady} />
+            </Suspense>
+          </Boundary>
+        </div>
+        <button className="vz-button" data-tone="blue" onClick={run} aria-busy={loading} data-testid="run" aria-keyshortcuts="Control+Enter Meta+Enter">
+          Run query
+        </button>
       </div>
-      <button className="vz-button" data-tone="blue" onClick={run} aria-busy={loading} data-testid="run" aria-keyshortcuts="Control+Enter Meta+Enter">
-        Run query
-      </button>
-    </div>
+      {lost && (
+        <div className="vz-banner" role="alert" data-testid="editor-lost">
+          <span className="vz-mark" data-state="warn" />
+          <p>{isMissingFile(lost) ? 'The query editor did not load: viz was updated, or the connection dropped.' : 'The query editor hit an error.'} Run query still works. Reload the page to change the query.</p>
+          <ReloadButton />
+        </div>
+      )}
+    </>
   )
 })
 
@@ -126,7 +143,10 @@ function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
     if (s.max != null && s.max > hi) hi = s.max
   }
   const format = figureFormat(chartRules(), chart.unit, lo, hi)
-  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, last: stats[i]!.last, lastAt: stats[i]!.lastAt, text: format.value(stats[i]!.last) }))
+  const rows: TableRow[] = aligned.series.map((s, i) => {
+    const { last, lastAt } = s.odd ? { last: s.odd.value, lastAt: s.odd.at } : stats[i]!
+    return { id: s.key, full: naming.names[i]!.full, labels: s.labels, last, lastAt, text: s.odd ? oddWords(s.odd.value) : format.value(last) }
+  })
   // The columns: the labels that differ, most distinguishing first. A single series shows every label.
   let columns = naming.distinguishing
   let common = naming.common
@@ -238,12 +258,16 @@ export function ExplorePage() {
 
   // ---- waiting: the button is busy at once; the progress line follows the waiting table.
   const loading = q !== '' && query.isFetching
+  /** What is being asked: another query, range or step asked for meanwhile is another wait. */
+  const asking = loading ? JSON.stringify(queryKey) : null
   // When this wait began, and how long the last one lasted (an error reports it).
-  const wasLoading = useRef(false)
+  const asked = useRef<string | null>(null)
   const lastWaitMs = useRef(0)
-  if (loading && !wasLoading.current) waitStartedAt.current = performance.now()
-  if (!loading && wasLoading.current) lastWaitMs.current = performance.now() - waitStartedAt.current
-  wasLoading.current = loading
+  if (asking !== asked.current) {
+    if (asking === null) lastWaitMs.current = performance.now() - waitStartedAt.current
+    else waitStartedAt.current = performance.now()
+    asked.current = asking
+  }
   /** Tries that failed busy in the current wait, and when the next one goes. */
   const failures = loading ? query.failureCount : 0
   const retryClock = useRef({ failures: 0, at: 0 })
@@ -251,7 +275,7 @@ export function ExplorePage() {
     retryClock.current = { failures, at: failures > 0 ? performance.now() + retryDelayMs(query.failureReason, failures - 1) : 0 }
   const loadingRef = useRef(loading)
   loadingRef.current = loading
-  const wait = useWaiting(loading)
+  const wait = useWaiting(loading, asking)
   /** Why the last wait ended without a result, until the next run. */
   const [halted, setHalted] = useState<'cancelled' | 'stopped' | null>(null)
   const keyRef = useRef(queryKey)
@@ -265,19 +289,19 @@ export function ExplorePage() {
     [queryClient],
   )
   useEffect(() => {
-    if (!loading) return
+    if (asking === null) return
     setHalted(null)
     const stop = setTimeout(() => halt('stopped'), WAIT.stopAfter)
     return () => clearTimeout(stop)
-  }, [loading, halt])
+  }, [asking, halt])
 
   const committedRef = useRef(search.q)
   committedRef.current = search.q
   const run = useCallback(() => {
-    // A second press while the query runs is ignored: the button is busy.
-    if (loadingRef.current) return
     // The editor is asked for its text now, at the press; before it has loaded, the committed query stands.
     const next = (editorRef.current?.getValue() ?? committedRef.current).trim()
+    // A second press while the same query runs is ignored: the button is busy. Another query takes its place (APP-F6).
+    if (loadingRef.current && next === committedRef.current.trim()) return
     setHalted(null)
     // A new query text changes the query key (and re-resolves "now") by itself once the URL
     // has it; bumping the run counter as well would first re-send the old text.
@@ -294,7 +318,7 @@ export function ExplorePage() {
   if (q === '') lastResult.current = undefined
   else if (query.data) lastResult.current = query.data
   const result = q === '' ? undefined : (query.data ?? (query.isError ? lastResult.current : undefined))
-  const description = useMemo(() => (result ? describeResult(result, { unit: search.unit }, current) : null), [result, search.unit, current])
+  const description = useMemo(() => (result ? describeResult(result, { unit: search.unit }, current, window_) : null), [result, search.unit, current, window_])
   const aligned = useMemo(
     () => (result ? alignSeries(result.matrix.series, result.window.start, result.window.end, result.window.step) : null),
     [result],
@@ -456,31 +480,15 @@ export function ExplorePage() {
 
   // ---- render
   const error = q !== '' && query.isError ? query.error : null
-  // ---- the API unreachable (README, "Offline or stalled"; design review m12). A query that got no
-  // answer asks the connection check again at once: if that fails too, the page's banner says so
-  // and asks every 10 s (AppShell). When the API answers again after that, the query that failed
-  // for want of it is asked again by itself. Only then: a query that fails alone, while the API
-  // answers the check, is not repeated (it would be asked for ever).
-  const unreachable = error instanceof PromApiError && error.errorType === 'network'
-  const unreachableRef = useRef(unreachable)
-  unreachableRef.current = unreachable
-  const askBackend = backend.refetch
-  useEffect(() => {
-    if (unreachable) void askBackend()
-  }, [unreachable, askBackend])
-  const backendDown = backend.error instanceof PromApiError && backend.error.errorType === 'network'
-  const backendUp = backend.isSuccess
-  const wasDown = useRef(false)
-  useEffect(() => {
-    if (backendDown) wasDown.current = true
-    else if (backendUp && wasDown.current) {
-      wasDown.current = false
-      if (unreachableRef.current && !loadingRef.current) {
-        setHalted(null)
-        setRunId((n) => n + 1)
-      }
-    }
-  }, [backendDown, backendUp])
+  // A result is not read again by itself: it says how old it is, and Run query asks again. Only a query that had no answer because
+  // there was no connection is asked once more when there is one (lib/readAgain.ts).
+  useReadAgain(
+    useCallback(() => setRunId((n) => n + 1), []),
+    loading,
+    { every: null, endedAt: query.errorUpdatedAt, error },
+  )
+  // A link can name a range that ends before it starts: the time fields say so, and there is nothing to ask.
+  const emptyRange = q !== '' && !isRange(search.from, search.to, clockNow())
   const widest = search.to === 'now' && search.from === 'now-24h'
   // A recording's range wholly before its metrics: the empty result says where the recording starts.
   const held = isFrozen() ? recordingStart() : null
@@ -489,43 +497,35 @@ export function ExplorePage() {
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
   const shown = drawn ? description : null
-  const errorNode: ReactNode = error ? (
-    <ErrorState
-      error={error}
-      tries={query.failureCount}
-      elapsedMs={lastWaitMs.current}
-      keySet={hasKey}
-      autoStep={search.step === 'auto'}
-      syntaxErrorAt={() => (editorReady ? (editorRef.current?.syntaxErrorAt(q) ?? null) : null)}
-      onGoTo={(at) => editorRef.current?.focus(at)}
-      onRetry={run}
-      onSignIn={() => signOut('refused')}
-      onAutoStep={() => setSearch({ step: 'auto' })}
-    />
-  ) : null
-  const chartError = useMemo(() => (error && errorNode ? { title: error.message, node: errorNode } : null), [error, errorNode])
+  const autoStepSet = search.step === 'auto'
+  const character = error ? errorCharacter(error, () => (editorReady ? (editorRef.current?.syntaxErrorAt(q) ?? null) : null)) : null
+  const failure = error ? queryFailure(error, { tries: Math.max(1, query.failureCount), elapsedMs: lastWaitMs.current, autoStep: autoStepSet, keySet: hasKey, character }) : null
+  const errorNode: ReactNode =
+    error && failure ? (
+      <ErrorState
+        error={error}
+        words={failure}
+        character={character}
+        autoStep={autoStepSet}
+        onGoTo={(at) => editorRef.current?.focus(at)}
+        onRetry={run}
+        onSignIn={() => signOut(errorKind(error) === 'scope' ? 'left' : 'refused')}
+        onAutoStep={() => setSearch({ step: 'auto' })}
+      />
+    ) : null
+  const chartError = useMemo(() => (failure && errorNode ? { title: failure.title, node: errorNode } : null), [failure, errorNode])
   const now = clockNow()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
   const progress =
     halted && !loading ? (
-      <div className="vz-progress" data-unmeasured="" data-testid="halted">
-        <div className="vz-progress-text">
-          <span role="status">
-            {halted === 'cancelled' ? 'Cancelled.' : 'Stopped after 60 s without an answer.'}
-            {drawn ? ' The previous result is shown.' : ''}
-          </span>
-          <button className="vz-progress-action" onClick={run} data-testid="retry" data-focus-after="[data-testid=run]">
-            Retry
-          </button>
-        </div>
-      </div>
+      <StoppedLine timedOut={halted === 'stopped'} words={drawn ? 'This is the previous result.' : ''} onAgain={run} focusAfter="[data-testid=run]" />
     ) : wait.shown ? (
       <div className="vz-progress" data-unmeasured="" data-testid="progress">
         <div className="vz-progress-text">
           <span role="status" data-testid="progress-text">
             {failures > 0 && query.failureReason
-              ? busyLine(query.failureReason, retryClock.current.at > performance.now() ? retryClock.current.at - performance.now() : null)
+              ? busyLine(retryClock.current.at > performance.now() ? retryClock.current.at - performance.now() : null)
               : wait.elapsedMs >= WAIT.alternativeAfter
                 ? 'Still waiting for the query.'
                 : 'Waiting for the query.'}
@@ -539,8 +539,8 @@ export function ExplorePage() {
             </button>
           )}
           {wait.elapsedMs >= WAIT.cancelAfter && loading && (
-            // When Cancel goes, Retry stands in the same place and takes the focus Cancel had.
-            <button className="vz-progress-action" onClick={() => halt('cancelled')} data-testid="cancel" data-focus-after="[data-testid=retry]">
+            // When Cancel goes, "Try again" stands in the same place and takes the focus Cancel had.
+            <button className="vz-progress-action" onClick={() => halt('cancelled')} data-testid="cancel" data-focus-after="[data-testid=try-again]">
               Cancel
             </button>
           )}
@@ -687,6 +687,14 @@ export function ExplorePage() {
                   )}
                 </div>
               </div>
+            ) : !result && !error && emptyRange ? (
+              // What is wrong with it stands at the time fields.
+              <div className="vz-chart">
+                <div className="vz-empty" data-testid="empty-range" role="status">
+                  <p className="vz-empty-title">This time range is empty</p>
+                  <p>Set another range above to run the query.</p>
+                </div>
+              </div>
             ) : !result && !error ? (
               // Waiting for the first result: the chart's place, at the height its last result had in this tab.
               <div className="vz-chart" style={reservedStyle(CHART_VIEW)} data-testid="chart-reserved" />
@@ -722,88 +730,57 @@ export function warningWords(warnings: readonly string[]): string | null {
   return `${warnings.length === 1 ? 'The API sent a warning with this result' : `The API sent ${warnings.length} warnings with this result`}, so it may be incomplete: ${warnings.join(' ')}`
 }
 
+/**
+ * Where in the query the error is, counted from 1: what Prometheus writes before a parse error ("1:48"; a query is one line), or,
+ * as the viz API gives no position (README, "Needed changes in query/"), where the editor's own parser underlines it.
+ */
+function errorCharacter(error: Error, fromEditor: () => number | null): number | null {
+  if (errorKind(error) !== 'query') return null
+  const at = /\b1:(\d+): parse error/.exec(error.message)
+  if (at) return Number(at[1])
+  const found = /parse error/.test(error.message) ? fromEditor() : null
+  return found === null ? null : found + 1
+}
+
+/** The refusals of a step that is too small for the range: the automatic step is the way out, unless it was that. */
+const isStepTooSmall = (error: Error) => errorKind(error) === 'resolution' || ['max_output_points', 'max_step_points'].includes(limitName(error) ?? '')
+
 function ErrorState({
   error,
-  tries,
-  elapsedMs,
-  keySet,
+  words,
+  character,
   autoStep,
-  syntaxErrorAt,
   onGoTo,
   onRetry,
   onSignIn,
   onAutoStep,
 }: {
   error: Error
-  /** How many times the query was sent before this error (busy answers are retried). */
-  tries: number
-  /** How long those tries took, in ms. */
-  elapsedMs: number
-  /** Whether this tab holds an API key: a 401 without one asks for a key, not a valid one. */
-  keySet: boolean
+  words: FailureWords
+  /** Where in the query the error is, counted from 1, when that is known. */
+  character: number | null
   /** Whether the step is the automatic one. */
   autoStep: boolean
-  /** Where the editor's own parser finds the first syntax error in the query, when the API gives no position. */
-  syntaxErrorAt: () => number | null
   onGoTo: (at: number) => void
   onRetry: () => void
-  /** Back to the sign-in form: the key was refused. */
+  /** Back to the sign-in form. */
   onSignIn: () => void
   /** Clears an explicit step: the fix for a step too small for the range (running it again would be refused again). */
   onAutoStep: () => void
 }) {
-  const api = error instanceof PromApiError ? error : null
   const kind = errorKind(error)
-  // Parse errors carry "line:column" from Prometheus; queries are one line, so the column is
-  // the character. The viz API gives no position (README, "Needed changes in query/"): the
-  // editor's parser, which underlines the same error, says where it is.
-  const at = /\b1:(\d+): parse error/.exec(error.message)
-  const fromEditor = !at && kind === 'query' && /parse error/.test(error.message) ? syntaxErrorAt() : null
-  const character = at ? Number(at[1]) : fromEditor !== null ? fromEditor + 1 : null
   return (
-    <div className="vz-empty" role="alert" data-testid="error-state" data-kind={kind}>
-      <p className="vz-empty-title">
-        <span className="vz-mark" data-state="critical" />
-        The query could not run
-      </p>
-      <p data-testid="error-message">{error.message}</p>
-      {api && (
-        <p data-testid="error-advice">
-          {/* The API's own error type and status when it sent its error envelope; otherwise what came back (api/errors.ts answerLine). */}
-          {api.errorType !== 'network' && api.errorType !== 'http' && api.errorType !== 'parse' && api.status ? (
-            <>
-              The API answered{' '}
-              <span data-testid="error-type">
-                <span className="vz-qty">{api.errorType}</span> with HTTP <span className="vz-qty">{api.status}</span>
-              </span>
-              .
-            </>
-          ) : (
-            answerLine(api)
-          )}{' '}
-          {errorAdvice(error, Math.max(1, tries), elapsedMs, MOD, { keySet, autoStep })}
-        </p>
-      )}
-      <div className="vz-controls">
-        {character !== null ? (
-          <button className="vz-button" data-size="sm" onClick={() => onGoTo(character - 1)} data-testid="error-fix">
-            Go to character {character}
-          </button>
-        ) : kind === 'auth' || kind === 'scope' ? (
-          <button className="vz-button" data-size="sm" onClick={onSignIn} data-testid="error-fix">
-            Sign in again
-          </button>
-        ) : kind === 'resolution' && !autoStep ? (
-          <button className="vz-button" data-size="sm" onClick={onAutoStep} data-testid="error-fix" data-focus-after="[data-testid=run]">
-            Use the automatic step
-          </button>
-        ) : (
-          <button className="vz-button" data-size="sm" onClick={onRetry} data-testid="error-fix" data-focus-after="[data-testid=run]">
-            Run the query again
-          </button>
-        )}
-      </div>
-    </div>
+    <FailureNotice words={words} server={serverWords(error, kind === 'query')} kind={kind} asking={false} onAgain={onRetry} onSignIn={onSignIn} focusAfter="[data-testid=run]" testId="error-state">
+      {character !== null ? (
+        <button className="vz-button" data-size="sm" onClick={() => onGoTo(character - 1)} data-testid="error-fix">
+          Go to character {character}
+        </button>
+      ) : isStepTooSmall(error) && !autoStep ? (
+        <button className="vz-button" data-size="sm" onClick={onAutoStep} data-testid="error-fix" data-focus-after="[data-testid=run]">
+          Use the automatic step
+        </button>
+      ) : null}
+    </FailureNotice>
   )
 }
 

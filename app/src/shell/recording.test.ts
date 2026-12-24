@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockApi } from '../../mock/handler'
 import { PromApiError, PromClient } from '../api/client'
-import { errorAdvice, errorKind, shouldRetry } from '../api/errors'
+import { errorKind, recordingAdvice, shouldRetry } from '../api/errors'
 import { getMonitor, listMonitors, type MonitorDocument } from '../api/monitors'
 import { LimitedBanner, LoadSummaryText } from '../dashboards/LoadSummary'
 import { afterRecording, beforeRecording, PRESETS, presetsFor, shiftedRange } from '../explore/TimeRangeField'
@@ -12,6 +12,7 @@ import { setRecording, type Recording } from '../lib/recording'
 import { fixedZone, readRange } from '../lib/timeInput'
 import { monitorText } from '../monitors/model'
 import { agoWords } from '../monitors/Status'
+import { queryFailure } from '../shared/Failure'
 import { instantText, noticeText, RecordingBanner } from './RecordingBanner'
 import { RecordingRefusal, refusalWords } from './RecordingRefusal'
 import { recordingIdentity, SessionProvider, useSession } from './session'
@@ -145,7 +146,10 @@ describe('a recording', () => {
         expect(e, type).toMatchObject({ errorType: type, status })
         expect(errorKind(e)).toBe('recording')
         expect(shouldRetry(e, 0, 0, 60_000)).toBe(false)
-        expect(errorAdvice(e, 1, 10, 'Ctrl')).not.toMatch(/report it|failed on its side|busy/)
+        const { title, next, act } = queryFailure(e)
+        expect(title).toBe('Not in this recording')
+        expect(String(next)).not.toMatch(/administrator|fault|busy|Try again/)
+        expect(act).toBeNull()
       }
     }
     // Any other error in the same envelope is what it was: only a recording's three are its own.
@@ -171,25 +175,27 @@ describe('a recording', () => {
     expect(refusalWords(ended, 'monitor').title).toBe('This recording has ended')
     expect(refusalWords(readOnly, 'dashboard').title).toBe('Nothing can be changed here')
     // Explore's advice: what it can answer, and from when.
-    expect(errorAdvice(notRecorded, 1, 10, 'Ctrl')).toMatch(/^This demo is a recording of one instant.*Nothing failed\. It answers any metric query from \d{1,2} Dec \d\d:\d\d on,/)
-    expect(errorAdvice(ended, 1, 10, 'Ctrl')).toMatch(/has ended/)
-    expect(errorAdvice(readOnly, 1, 10, 'Ctrl')).toMatch(/nothing in it can be changed/)
+    expect(recordingAdvice(notRecorded)).toMatch(/^This demo is a recording of one instant.*Nothing failed\. It answers any metric query from \d{1,2} Dec \d\d:\d\d on,/)
+    expect(recordingAdvice(ended)).toMatch(/has ended/)
+    expect(recordingAdvice(readOnly)).toMatch(/nothing in it can be changed/)
   })
 
   it('gives its limit its own wait, not "busy"; a live 429 keeps its words', () => {
     const limited = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
-    expect(errorAdvice(limited, 1, 10, 'Ctrl')).toBe('Run the query again in 60 s.')
-    expect(errorAdvice(new PromApiError('unavailable', 'busy', 503), 1, 10, 'Ctrl')).toMatch(/busy/)
+    const next = (e: unknown) => renderToStaticMarkup(createElement('p', null, queryFailure(e).next)).replace(/<[^>]+>/g, '')
+    expect(next(limited)).toBe('Try again in 60 s.')
+    expect(next(new PromApiError('unavailable', 'busy', 503))).toBe('Try again in a moment.')
     setRecording(null)
-    expect(errorAdvice(limited, 1, 10, 'Ctrl')).toBe('The API was busy. Run the query again in a moment.')
+    expect(next(limited)).toBe('Try again in a moment.')
   })
 
   it('says a range before it once for the page, and its limit in a banner without a mark', () => {
     const summary = { total: 10, answered: 10, failed: 0, waiting: 0 }
     const words = (before: boolean, s = summary) => renderToStaticMarkup(createElement(LoadSummaryText, { summary: s, before })).replace(/<[^>]+>/g, '')
-    expect(words(false)).toBe('10 panels, all answered.')
-    expect(words(true)).toBe('10 panels; the range is before the recording.')
-    expect(words(true, { ...summary, answered: 4, waiting: 6 })).toBe('10 panels, 4 answered so far.')
+    // Nothing when all is well: the panels say it.
+    expect(words(false)).toBe('')
+    expect(words(true)).toBe('The range is before the recording.')
+    expect(words(true, { ...summary, answered: 4, waiting: 6 })).toBe('4 of 10 panels loaded.')
     const error = new PromApiError('rate_limited', 'Too many queries from this address: the demo answers 120 a minute to each.', 429, 60_000)
     const banner = renderToStaticMarkup(createElement(LimitedBanner, { limited: { error, panels: 9, retryAt: performance.now() + 57_000 } }))
     expect(banner).toMatch(/^<div class="vz-banner"/)
@@ -203,7 +209,7 @@ describe('a recording', () => {
     const firing = (await listMonitors(c, 'all')).monitors.find((m) => m.name === 'Catalog p99 latency')!
     const doc = await getMonitor(c, firing.id)
     const bare: MonitorDocument = { ...doc, monitor: { ...doc.monitor, acknowledged: null, alerts: doc.monitor.alerts.map((a) => ({ ...a, acknowledged: null })) } }
-    expect(monitorText(bare, null, at, null)).toContain('Not acknowledged.')
-    expect(monitorText(bare, null, at, null, true)).not.toContain('Not acknowledged')
+    expect(monitorText(bare, [], at, null)).toContain('Not acknowledged.')
+    expect(monitorText(bare, [], at, null, true)).not.toContain('Not acknowledged')
   })
 })

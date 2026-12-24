@@ -10,17 +10,24 @@
  * `problems` for 422; the monitor view's fields (`monitorView`), the merged history oldest
  * first (`mergeTimelines`), the list's `counts`, `total`, `lastEvaluationMs`, `watchdog` and
  * `nowMs`; acknowledge: all firing alerts or one by fingerprint (404 otherwise), the first
- * acknowledgement stands, `by` is `key:<key id>`; silence: one silence per firing alert matching
- * its labels exactly, `duration` 1 s to 30 d (422 with a path and a fix), an undo token for 60 s
- * returned once; undo: 404 for a token it does not know, 410 `undo_expired` after the window;
- * `dryRun` on every write. `mock/monitors.test.ts` validates every answer against
+ * acknowledgement stands, `by` is `key:<public part of the key>`, which is not how `whoami` names
+ * it (mock/people.ts); silence: one silence per firing alert matching its labels exactly,
+ * `duration` 1 s to 30 d (422 with a path and a fix), an undo token for 60 s returned once; undo:
+ * 404 for a token it does not know, 410 `undo_expired` after the window; `dryRun` on every write.
+ * A notification: `lastNotifiedAt` is when it was queued, whether or not it arrived; its history
+ * entry says that (`deliveredAt`, `failed`). `mock/monitors.test.ts` validates every answer against
  * ruler/openapi.json. The real ruler was not compared (README, "Monitors").
  *
  * Test hooks under `/__mock/monitors` (never part of the API): `advance=<ms>` moves the mock's
  * clock (to close an undo window), `fail=<route>&status=<n>[&count=<n>]` fails the next answers
  * of one route, `delay=<ms>[&route=<route>][&count=<n>]` delays them, `empty=1` makes the tenant have no
- * monitors, `reset=1` starts again.
+ * monitors, `delivery=<reason>` makes the notifications of what fires now fail for that reason ("HTTP 405"),
+ * `delivery=waiting` leaves them without an answer yet, `delivery=ok` has them delivered again,
+ * `d112=1` answers as the ruler does once decision D112 is released (`lastNotifiedAt` is when one arrived,
+ * `lastFailure`, and who did something as `whoami` names it with the key's name beside it), `problem=<words>` with it says
+ * that of every receiver's address, `reset=1` starts again.
  */
+import { AGENT, DANA, LEE, SAM, type Caller } from './people'
 import { queryInstant } from './promql'
 import { goFloat, renderAnnotation } from './render'
 import type { Storage } from './storage'
@@ -44,7 +51,7 @@ export interface MonitorsReply {
 
 type Labels = Record<string, string>
 interface Ack {
-  by: string
+  by: Caller
   at: number
 }
 interface Alert {
@@ -61,6 +68,7 @@ interface Entry {
   at: number
   source: 'ruler' | 'notifier'
   kind: string
+  by?: Caller
   [k: string]: unknown
 }
 interface Fixture {
@@ -77,23 +85,26 @@ interface Fixture {
   runbookUrl: string
   owner: string
   notify: string | null
+  /** The Slack channel its receiver posts in. */
   channel: string | null
   noData: 'ok' | 'alerting' | 'keep'
   noDataForMs: number
   labels: Labels
+  /** Whose limits decide when it is not `condition`: a detector's, an objective's, or, with neither, its expression's own. */
+  anomaly?: { detector: string; params: Record<string, number | string>; given: string[]; unit: string; severity: string; text: string }
+  slo?: { objective: number; windowMs: number; errorRatio: string; text: string }
   health: 'ok' | 'err' | 'unknown'
   lastError: string | null
   alerts: Alert[]
   history: Entry[]
   createdAt: number
-  createdBy: string
 }
 interface Silence {
   id: string
   matchers: { name: string; value: string; isRegex: false; isEqual: true }[]
   startsAt: number
   endsAt: number
-  createdBy: string
+  createdBy: Caller
   comment: string
   updatedAt: number
   undo: { token: string; until: number }
@@ -197,6 +208,9 @@ const Q_INGEST = 'sum(rate(viz_ingest_batches_total[5m]))'
 const Q_MEMORY = 'max(pod_memory_working_set_bytes{service="checkout"})'
 const Q_ORDERS = 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="orders"}[5m])))'
 const Q_PAYMENTS = 'sum(rate_over_time(payments_errors_total[5m]))'
+const Q_TRAFFIC = 'sum by (service) (rate(http_requests_total[5m]))'
+const Q_QUIET = 'sum(rate(http_requests_total{service="orders"}[5m]))'
+const Q_BUSY = 'sum by (service) (rate(http_requests_total{status="500"}[5m])) > 40'
 
 export interface MonitorsOptions {
   storage: Storage
@@ -211,6 +225,12 @@ export function createMonitors(opts: MonitorsOptions) {
   let silences = new Map<string, Silence>()
   let empty = false
   let counter = 0
+  /** What becomes of the notifications of what fires now: 'ok', 'waiting' or the reason they fail for (the `delivery` hook). */
+  let delivery = 'ok'
+  /** Whether the answers are those of a ruler with decision D112 (the `d112` hook). */
+  let d112 = false
+  /** What is wrong with the address of every receiver, as that ruler says it (the `problem` hook). */
+  let problem: string | null = null
   const failures = new Map<string, { status: number; left: number }>()
   const delays = new Map<string, { ms: number; left: number }>()
 
@@ -229,18 +249,18 @@ export function createMonitors(opts: MonitorsOptions) {
 
   function build(): void {
     const T = now()
-    const created = (at: number, by: string): Entry => ({ at, source: 'ruler', kind: 'created', by })
-    const edited = (at: number, by: string): Entry => ({ at, source: 'ruler', kind: 'edited', by })
+    const created = (at: number, by: Caller): Entry => ({ at, source: 'ruler', kind: 'created', by })
+    const edited = (at: number, by: Caller): Entry => ({ at, source: 'ruler', kind: 'edited', by })
     const alert = (labels: Labels, state: 'pending' | 'firing', activeAt: number, firedAt: number | null, value: number | null, noData = false): Alert => ({ fingerprint: fingerprintOf(labels), labels, state, activeAt, firedAt, value, noData, ack: null })
     const cycle = (a: Alert, receiver: string, channel: string, resolvedAt: number | null): Entry[] => {
       const out: Entry[] = [{ at: a.activeAt, source: 'ruler', kind: 'pending', fingerprint: a.fingerprint, labels: a.labels, value: a.value, noData: a.noData }]
       if (a.firedAt !== null) {
         out.push({ at: a.firedAt, source: 'ruler', kind: 'firing', fingerprint: a.fingerprint, labels: a.labels, value: a.value, noData: a.noData })
-        out.push({ at: a.firedAt + 1_400, source: 'notifier', kind: 'notified', receiver, integration: 'slack', channel, status: 'firing', repeat: false, idempotencyKey: hex16(`${a.fingerprint}${a.firedAt}`), deliveredAt: a.firedAt + 1_900, failed: null, fingerprints: [a.fingerprint] })
+        out.push({ at: a.firedAt + 1_400, source: 'notifier', kind: 'notified', receiver, integration: 'slack[0]', channel, status: 'firing', repeat: false, idempotencyKey: hex16(`${a.fingerprint}${a.firedAt}`), deliveredAt: a.firedAt + 1_900, failed: null, fingerprints: [a.fingerprint] })
       }
       if (resolvedAt !== null) {
         out.push({ at: resolvedAt, source: 'ruler', kind: 'resolved', fingerprint: a.fingerprint, labels: a.labels, value: null })
-        out.push({ at: resolvedAt + 1_200, source: 'notifier', kind: 'notified', receiver, integration: 'slack', channel, status: 'resolved', repeat: false, idempotencyKey: hex16(`${a.fingerprint}${resolvedAt}`), deliveredAt: resolvedAt + 1_700, failed: null, fingerprints: [a.fingerprint] })
+        out.push({ at: resolvedAt + 1_200, source: 'notifier', kind: 'notified', receiver, integration: 'slack[0]', channel, status: 'resolved', repeat: false, idempotencyKey: hex16(`${a.fingerprint}${resolvedAt}`), deliveredAt: resolvedAt + 1_700, failed: null, fingerprints: [a.fingerprint] })
       }
       return out
     }
@@ -253,7 +273,6 @@ export function createMonitors(opts: MonitorsOptions) {
       health: 'ok' as const,
       lastError: null,
       createdAt: T - 30 * 86_400_000,
-      createdBy: 'key:dana',
     }
 
     // 1. Firing: the checkout 5xx ratio, which the mock's data drives above 2 % in every checkout incident.
@@ -273,7 +292,7 @@ export function createMonitors(opts: MonitorsOptions) {
     // 5. Silenced: catalog p99 latency, firing, silenced by Lee for 2 h.
     const seaLabels = { alertname: 'Catalog p99 latency', service: 'catalog', severity: 'ticket', viz_receiver: 'catalog-team' }
     const seaAlert = alert(seaLabels, 'firing', T - 58 * MIN, T - 53 * MIN, valueAt(Q_SEARCH, T - 53 * MIN))
-    seaAlert.ack = { by: 'key:lee', at: T - 49 * MIN }
+    seaAlert.ack = { by: LEE, at: T - 49 * MIN }
 
     fixtures = [
       {
@@ -291,7 +310,7 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: '#checkout-oncall',
         labels: { severity: 'page', viz_receiver: 'checkout-oncall', service: 'checkout' },
         alerts: [errAlert],
-        history: [created(base.createdAt, 'key:dana'), edited(T - 3 * 86_400_000, 'key:lee'), ...cycle(prevAlert, 'checkout-oncall', '#checkout-oncall', inc - 180 * MIN + 13 * MIN), ...cycle(errAlert, 'checkout-oncall', '#checkout-oncall', null)],
+        history: [created(base.createdAt, DANA), edited(T - 3 * 86_400_000, LEE), ...cycle(prevAlert, 'checkout-oncall', '#checkout-oncall', inc - 180 * MIN + 13 * MIN), ...cycle(errAlert, 'checkout-oncall', '#checkout-oncall', null)],
       },
       {
         ...base,
@@ -308,7 +327,7 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: '#checkout-oncall',
         labels: { severity: 'page', viz_receiver: 'checkout-oncall', service: 'checkout' },
         alerts: [p95Alert],
-        history: [created(base.createdAt + 86_400_000, 'key:dana'), ...cycle(p95Alert, 'checkout-oncall', '#checkout-oncall', null)],
+        history: [created(base.createdAt + 86_400_000, DANA), ...cycle(p95Alert, 'checkout-oncall', '#checkout-oncall', null)],
       },
       {
         ...base,
@@ -327,7 +346,7 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: '#platform-oncall',
         labels: { severity: 'page', viz_receiver: 'platform-oncall' },
         alerts: [ingAlert],
-        history: [created(base.createdAt + 2 * 86_400_000, 'key:sam'), ...cycle(ingAlert, 'platform-oncall', '#platform-oncall', null)],
+        history: [created(base.createdAt + 2 * 86_400_000, SAM), ...cycle(ingAlert, 'platform-oncall', '#platform-oncall', null)],
       },
       {
         ...base,
@@ -346,7 +365,7 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: '#payments',
         labels: { severity: 'page', viz_receiver: 'payments-oncall' },
         alerts: [],
-        history: [created(T - 2 * 86_400_000, 'key:incident-agent'), edited(T - 26 * MIN, 'key:dana')],
+        history: [created(T - 2 * 86_400_000, AGENT), edited(T - 26 * MIN, DANA)],
       },
       {
         ...base,
@@ -364,10 +383,10 @@ export function createMonitors(opts: MonitorsOptions) {
         labels: { severity: 'ticket', viz_receiver: 'catalog-team', service: 'catalog' },
         alerts: [seaAlert],
         history: [
-          created(base.createdAt, 'key:lee'),
+          created(base.createdAt, LEE),
           ...cycle(seaAlert, 'catalog-team', '#catalog', null),
-          { at: T - 49 * MIN, source: 'notifier', kind: 'acknowledged', by: 'key:lee', fingerprints: [seaAlert.fingerprint] },
-          { at: T - 48 * MIN, source: 'notifier', kind: 'silenced', by: 'key:lee', until: T + 72 * MIN, silenceIds: [hex16('catalog-silence')], fingerprints: [seaAlert.fingerprint] },
+          { at: T - 49 * MIN, source: 'notifier', kind: 'acknowledged', by: LEE, fingerprints: [seaAlert.fingerprint] },
+          { at: T - 48 * MIN, source: 'notifier', kind: 'silenced', by: LEE, until: T + 72 * MIN, silenceIds: [hex16('catalog-silence')], fingerprints: [seaAlert.fingerprint] },
         ],
       },
       {
@@ -385,7 +404,7 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: '#checkout-oncall',
         labels: { severity: 'ticket', viz_receiver: 'checkout-oncall', service: 'checkout' },
         alerts: [],
-        history: [created(base.createdAt + 5 * 86_400_000, 'key:dana')],
+        history: [created(base.createdAt + 5 * 86_400_000, DANA)],
       },
       {
         ...base,
@@ -402,7 +421,80 @@ export function createMonitors(opts: MonitorsOptions) {
         channel: null,
         labels: { severity: 'ticket' },
         alerts: [],
-        history: [created(base.createdAt + 9 * 86_400_000, 'key:sam')],
+        history: [created(base.createdAt + 9 * 86_400_000, SAM)],
+      },
+      // The four kinds of deciding when to fire besides "above a threshold", all quiet: a detector, an objective's error budget, a
+      // comparison that is part of the query, and "below".
+      {
+        ...base,
+        id: 'mon_' + hex16('traffic-anomaly'),
+        name: 'Unusual traffic',
+        query: Q_TRAFFIC,
+        condition: null,
+        anomaly: { detector: 'robust_z', params: { windowPoints: 1500, k: 2, spread: 'quantile', spreadQuantile: 0.99 }, given: ['k'], unit: '/s', severity: 'ticket', text: 'robust_z: 2 × the 0.99 quantile deviation from the trailing median' },
+        forMs: 0,
+        keepFiringForMs: 10 * MIN,
+        description: 'Requests per second of each service, against what it had over the last day.',
+        message: '{{ $labels.service }} has {{ $value | humanize }} requests a second, which is unusual',
+        runbookUrl: 'Ask in the platform channel',
+        owner: 'platform',
+        notify: 'platform-oncall',
+        channel: '#platform-oncall',
+        labels: { severity: 'ticket', viz_receiver: 'platform-oncall' },
+        alerts: [],
+        history: [created(base.createdAt + 11 * 86_400_000, SAM)],
+      },
+      {
+        ...base,
+        id: 'mon_' + hex16('orders-objective'),
+        name: 'Orders availability',
+        query: '',
+        condition: null,
+        slo: { objective: 0.999, windowMs: 30 * 86_400_000, errorRatio: 'sum(rate(http_requests_total{service="orders",status="500"}[$window])) / sum(rate(http_requests_total{service="orders"}[$window]))', text: 'SLO 99.9% over 30d: page at 14.4×/6×, ticket at 3×/1×' },
+        forMs: 0,
+        description: '99.9% of requests to orders are answered without a 500, over 30 days.',
+        message: 'Orders is using up its error budget {{ $value | humanize }} times too fast',
+        runbookUrl: 'https://runbooks.example.com/orders/availability',
+        owner: 'orders',
+        notify: 'orders-oncall',
+        channel: '#orders',
+        labels: { viz_receiver: 'orders-oncall', service: 'orders' },
+        alerts: [],
+        history: [created(base.createdAt + 12 * 86_400_000, DANA)],
+      },
+      {
+        ...base,
+        id: 'mon_' + hex16('busy-failures'),
+        name: 'Failures anywhere',
+        query: Q_BUSY,
+        condition: null,
+        forMs: 5 * MIN,
+        description: 'Imported from a Prometheus rule file: any service that answers more than 40 requests a second with a 500.',
+        message: '{{ $labels.service }} fails {{ $value | humanize }} requests a second',
+        runbookUrl: '',
+        owner: '',
+        notify: 'platform-oncall',
+        channel: '#platform-oncall',
+        labels: { severity: 'page', viz_receiver: 'platform-oncall' },
+        alerts: [],
+        history: [created(base.createdAt + 13 * 86_400_000, LEE)],
+      },
+      {
+        ...base,
+        id: 'mon_' + hex16('orders-quiet'),
+        name: 'Orders traffic is low',
+        query: Q_QUIET,
+        condition: { op: '<', threshold: 5, unit: '/s' },
+        forMs: 10 * MIN,
+        description: 'Requests to orders per second. Below 5 something in front of it is likely to be down.',
+        message: 'Orders has {{ $value | humanize }} requests a second',
+        runbookUrl: '',
+        owner: 'orders',
+        notify: 'orders-oncall',
+        channel: '#orders',
+        labels: { severity: 'page', viz_receiver: 'orders-oncall', service: 'orders' },
+        alerts: [],
+        history: [created(base.createdAt + 14 * 86_400_000, SAM)],
       },
     ]
     silences = new Map()
@@ -411,7 +503,7 @@ export function createMonitors(opts: MonitorsOptions) {
       matchers: Object.keys(seaLabels).sort().map((name) => ({ name, value: (seaLabels as Labels)[name]!, isRegex: false, isEqual: true })),
       startsAt: T - 48 * MIN,
       endsAt: T + 72 * MIN,
-      createdBy: 'key:lee',
+      createdBy: LEE,
       comment: 'Reindex running until 14:00',
       updatedAt: T - 48 * MIN,
       undo: { token: hex16('catalog-undo') + hex16('catalog-undo-2'), until: T - 47 * MIN },
@@ -435,10 +527,49 @@ export function createMonitors(opts: MonitorsOptions) {
     if (f.health === 'unknown') return 'unknown'
     return 'ok'
   }
-  const thresholdText = (f: Fixture) => (f.condition ? `${f.condition.op} ${f.condition.threshold}${f.condition.unit ? ` ${f.condition.unit}` : ''}${f.forMs > 0 ? ` for ${formatDuration(f.forMs)}` : ''}` : null)
-  const exprOf = (f: Fixture) => (f.condition ? `${f.query} ${f.condition.op} ${f.condition.threshold}` : f.query)
+  /** Who did something, in the ruler's words: the public part of the key; with D112 as `whoami` names it, and the key's name beside it. */
+  const named = (c: Caller, by = 'by'): Record<string, string> => (d112 ? { [by]: `key:${c.id}`, [`${by}Name`]: c.name } : { [by]: `key:${c.keyId}` })
+  const ackView = (a: Ack) => ({ ...named(a.by), at: a.at })
+  /** Whether a notification is about an alert's present firing: the ones the `delivery` hook decides about. */
+  const ofNow = (f: Fixture, e: Entry) => e.kind === 'notified' && e.status === 'firing' && f.alerts.some((a) => a.state === 'firing' && e.at >= a.firedAt! && (e.fingerprints as string[]).includes(a.fingerprint))
+  const entryView = (f: Fixture, e: Entry) => {
+    const { by, ...rest } = e
+    const undelivered = delivery !== 'ok' && ofNow(f, e) ? { deliveredAt: null, failed: delivery === 'waiting' ? null : delivery } : {}
+    return { ...rest, ...(by ? named(by) : {}), ...undelivered }
+  }
+  /** What the ruler says of the notifications of a firing alert: when it queued one, and with D112 when one arrived and what the last failure was. */
+  const told = (f: Fixture, a: Alert) => {
+    const queued = f.notify === null || a.firedAt === null ? null : a.firedAt + 1_400
+    if (!d112) return { lastNotifiedAt: queued }
+    const failed = queued !== null && delivery !== 'ok' && delivery !== 'waiting'
+    return {
+      lastNotifiedAt: queued !== null && delivery === 'ok' ? a.firedAt! + 1_900 : null,
+      lastFailure: failed ? { at: evaluatedAt(now()) + 500, receiver: f.notify, integration: 'slack[0]', channel: f.channel, reason: delivery, nextAttemptAt: evaluatedAt(now()) + 60_500 } : null,
+    }
+  }
+  const thresholdText = (f: Fixture) => f.anomaly?.text ?? f.slo?.text ?? (f.condition ? `${f.condition.op} ${f.condition.threshold}${f.condition.unit ? ` ${f.condition.unit}` : ''}${f.forMs > 0 ? ` for ${formatDuration(f.forMs)}` : ''}` : null)
+  /** An objective's is its share of failures over one interval (ruler/src/slo.ts `sloExpr`, of the kind `error_ratio`). */
+  const exprOf = (f: Fixture) => (f.slo ? f.slo.errorRatio.replaceAll('$window', formatDuration(f.intervalMs)) : f.condition ? `${f.query} ${f.condition.op} ${f.condition.threshold}` : f.query)
   /** The last evaluation: the latest whole minute (the group's interval). */
   const evaluatedAt = (t: number) => Math.floor(t / 60_000) * 60_000
+
+  const anomalyView = ({ detector, params, given, unit, severity }: NonNullable<Fixture['anomaly']>) => ({
+    detector, params, given, unit, severity,
+    maxSeries: 18,
+    history: { tick: 'tail', coldStart: 'recent', lookbackMs: 1500 * MIN, tickLookbackMs: 5 * MIN, resolutionMs: MIN, minPoints: 100, incremental: true, reason: 'one point per tick, its past kept as state' },
+    status: { status: 'ok', message: null, series: 4, maxSeries: 18, scored: 4, warming: 0, missing: 0, anomalous: 0, stateSeries: 4, stateBytes: 48_000, pruned: 0 },
+    guide: { name: detector, inRules: true, goodFor: 'a level that changes slowly', notFor: 'a daily rhythm', pageAllowed: false, defaultSeverity: 'ticket', defaults: params, required: [], evidence: { kind: 'held_out', defaultsValidated: true, nab: null, note: '', lines: [] } },
+  })
+  const sloView = ({ objective, windowMs, errorRatio }: NonNullable<Fixture['slo']>) => ({
+    objective, windowMs,
+    sli: { kind: 'error_ratio', good: null, bad: null, total: null, errorRatio },
+    alerts: [['page', 60, 5, 14.4], ['page', 360, 30, 6], ['ticket', 1440, 120, 3], ['ticket', 4320, 360, 1]].map(([severity, long, short, burnRate]) => ({ severity, longMs: Number(long) * MIN, shortMs: Number(short) * MIN, burnRate })),
+    minEvents: 0,
+    minCoverage: 0.9,
+    maxSeries: 10,
+    history: { tick: 'tail', coldStart: 'rollup', lookbackMs: 4320 * MIN, bucketMs: MIN, budgetLookbackMs: windowMs, budgetBucketMs: 60 * MIN, reason: 'one bucket per tick' },
+    status: { status: 'ok', message: null, series: 1, maxSeries: 10, burning: { page: 0, ticket: 0 }, warming: 0, budgetRemaining: 0.82, budgetCoveredMs: 13 * 86_400_000, stateSeries: 1, stateBytes: 40_000, pruned: 0 },
+  })
 
   function view(f: Fixture, t: number) {
     const alerts = f.alerts
@@ -455,22 +586,23 @@ export function createMonitors(opts: MonitorsOptions) {
           // what it was when the alert fired stays in the history. The state is still fixed when the mock starts (README, "The mock and the real ruler").
           value: a.noData ? null : f.query && !a.noData ? (valueAt(f.query, evaluatedAt(t)) ?? a.value) : a.value,
           noData: a.noData,
-          acknowledged: a.ack,
+          acknowledged: a.ack ? ackView(a.ack) : null,
           silencedUntil: until,
           inhibited: false,
-          lastNotifiedAt: a.state === 'firing' ? (a.firedAt as number) + 1_400 : null,
-          nextRepeatAt: a.state === 'firing' && !a.ack && until === null ? (a.firedAt as number) + 1_400 + 4 * 3_600_000 : null,
+          ...told(f, a),
+          nextRepeatAt: a.state === 'firing' && f.notify !== null && !a.ack && until === null && (!d112 || delivery === 'ok') ? (a.firedAt as number) + 1_400 + 4 * 3_600_000 : null,
           handedOff: a.state === 'firing',
         }
       })
       .sort((a, b) => a.activeAt - b.activeAt || (a.fingerprint < b.fingerprint ? -1 : 1))
     const firing = alerts.filter((a) => a.state === 'firing')
-    const acks = firing.map((a) => a.acknowledged)
+    const acks = f.alerts.filter((a) => a.state === 'firing').map((a) => a.ack)
     const allAcked = firing.length > 0 && acks.every((a) => a !== null)
     const sil = alerts.map((a) => a.silencedUntil)
     const allSilenced = alerts.length > 0 && sil.every((s) => s !== null)
     const min = (xs: number[]) => (xs.length > 0 ? Math.min(...xs) : null)
-    const receivers = f.notify ? [{ name: f.notify, integrations: [{ kind: 'slack' as const, channel: f.channel, signed: false }] }] : []
+    const max = (xs: (number | null)[]) => xs.reduce<number | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null)
+    const receivers = f.notify ? [{ name: f.notify, integrations: [{ kind: 'slack' as const, channel: f.channel, signed: false, ...(d112 ? { problem } : {}) }] }] : []
     return {
       id: f.id,
       name: f.name,
@@ -482,7 +614,7 @@ export function createMonitors(opts: MonitorsOptions) {
       value: alerts[0]?.value ?? null,
       thresholdText: thresholdText(f),
       expr: exprOf(f),
-      query: f.condition ? f.query : null,
+      query: f.condition || f.anomaly ? f.query : null,
       condition: f.condition ? { op: f.condition.op, threshold: f.condition.threshold, ...(f.condition.unit ? { unit: f.condition.unit } : {}) } : null,
       forMs: f.forMs,
       keepFiringForMs: f.keepFiringForMs,
@@ -502,16 +634,17 @@ export function createMonitors(opts: MonitorsOptions) {
       health: f.health,
       lastError: f.lastError,
       lastEvaluationMs: evaluatedAt(t),
-      acknowledged: allAcked ? (acks as Ack[]).reduce((a, b) => (a.at <= b.at ? a : b)) : null,
+      acknowledged: allAcked ? ackView((acks as Ack[]).reduce((a, b) => (a.at <= b.at ? a : b))) : null,
       silencedUntil: allSilenced ? Math.min(...(sil as number[])) : null,
+      ...(d112 ? { lastNotifiedAt: max(firing.map((a) => a.lastNotifiedAt)), lastFailure: firing.map((a) => ('lastFailure' in a ? a.lastFailure : null)).find((x) => x !== null) ?? null } : {}),
       alerts,
       historyRecorded: true,
-      anomaly: null,
-      slo: null,
+      anomaly: f.anomaly ? anomalyView(f.anomaly) : null,
+      slo: f.slo ? sloView(f.slo) : null,
     }
   }
 
-  const silenceView = (s: Silence, t: number) => ({ id: s.id, matchers: s.matchers, startsAt: s.startsAt, endsAt: s.endsAt, createdBy: s.createdBy, comment: s.comment, updatedAt: s.updatedAt, state: t < s.startsAt ? 'pending' : t < s.endsAt ? 'active' : 'expired' })
+  const silenceView = (s: Silence, t: number) => ({ id: s.id, matchers: s.matchers, startsAt: s.startsAt, endsAt: s.endsAt, ...named(s.createdBy, 'createdBy'), comment: s.comment, updatedAt: s.updatedAt, state: t < s.startsAt ? 'pending' : t < s.endsAt ? 'active' : 'expired' })
 
   const all = () => (empty ? [] : fixtures)
   const find = (id: string) => all().find((f) => f.id === id) ?? null
@@ -537,7 +670,7 @@ export function createMonitors(opts: MonitorsOptions) {
     return firing
   }
 
-  function routeHandler(name: string, u: URL, params: Record<string, string>, body: unknown, by: string): MonitorsReply {
+  function routeHandler(name: string, u: URL, params: Record<string, string>, body: unknown, by: Caller): MonitorsReply {
     const t = now()
     switch (name) {
       case 'list': {
@@ -552,7 +685,7 @@ export function createMonitors(opts: MonitorsOptions) {
       case 'get': {
         const f = find(params.id!)
         if (!f) return apiError(404, 'not_found', `monitor ${params.id} not found`)
-        const entries = [...f.history].sort((a, b) => a.at - b.at || (a.source === b.source ? 0 : a.source === 'ruler' ? -1 : 1))
+        const entries = [...f.history].sort((a, b) => a.at - b.at || (a.source === b.source ? 0 : a.source === 'ruler' ? -1 : 1)).map((e) => entryView(f, e))
         return json(200, { monitor: view(f, t), history: { entries, dropped: 0 }, nowMs: t })
       }
       case 'silences':
@@ -571,7 +704,7 @@ export function createMonitors(opts: MonitorsOptions) {
           for (const a of changes) a.ack = on ? { by, at: t } : null
           log(f, { at: t, source: 'notifier', kind: on ? 'acknowledged' : 'unacknowledged', by, fingerprints: changes.map((a) => a.fingerprint) })
         }
-        return json(200, { dryRun, id: f.id, [on ? 'acknowledged' : 'unacknowledged']: hit.map((a) => a.fingerprint), notYetHandedOff: [], by, at: t })
+        return json(200, { dryRun, id: f.id, [on ? 'acknowledged' : 'unacknowledged']: hit.map((a) => a.fingerprint), notYetHandedOff: [], ...named(by), at: t })
       }
       case 'silence': {
         const b = (body ?? {}) as { duration?: unknown; comment?: unknown }
@@ -647,7 +780,7 @@ export function createMonitors(opts: MonitorsOptions) {
    * One request to /api/v1/monitors…: the route, then the key (`scopes` null: no key, or one
    * the API does not know), then the handler.
    */
-  function handle(method: string, u: URL, rawBody: string, key: { id: string; scopes: string[] } | null, hasKey: boolean): MonitorsReply {
+  function handle(method: string, u: URL, rawBody: string, key: (Caller & { scopes: string[] }) | null, hasKey: boolean): MonitorsReply {
     let def: (typeof ROUTES)[number] | undefined
     let params: Record<string, string> = {}
     let known = false
@@ -682,7 +815,7 @@ export function createMonitors(opts: MonitorsOptions) {
         return apiError(400, 'bad_request', 'the request body is not valid JSON')
       }
     }
-    return { ...routeHandler(def.name, u, params, body, `key:${key.id}`), delayMs }
+    return { ...routeHandler(def.name, u, params, body, key), delayMs }
   }
 
   /**
@@ -692,7 +825,7 @@ export function createMonitors(opts: MonitorsOptions) {
    * to ruler/src/template.ts by ruler/test/app-mock-render.test.ts) with the alert's labels and its
    * value at the last evaluation, as the ruler's state machine does at every evaluation. A failure set with `fail=rules` answers 503.
    */
-  function rules(method: string, u: URL, key: { id: string; scopes: string[] } | null, hasKey: boolean): MonitorsReply {
+  function rules(method: string, u: URL, key: (Caller & { scopes: string[] }) | null, hasKey: boolean): MonitorsReply {
     const err = (status: number, errorType: string, error: string) => json(status, { status: 'error', errorType, error })
     if (method !== 'GET' && method !== 'POST') return err(405, 'bad_data', `${method} is not supported on this path`)
     if (!key) return err(401, 'unauthorized', hasKey ? 'invalid API key' : 'missing API key')
@@ -748,15 +881,21 @@ export function createMonitors(opts: MonitorsOptions) {
     if (q.get('reset') === '1') {
       offset = 0
       empty = false
+      delivery = 'ok'
+      d112 = false
+      problem = null
       failures.clear()
       delays.clear()
       build()
     }
     if (q.has('advance')) offset += Number(q.get('advance')) || 0
     if (q.has('empty')) empty = q.get('empty') === '1'
+    if (q.has('delivery')) delivery = q.get('delivery') || 'ok'
+    if (q.has('d112')) d112 = q.get('d112') === '1'
+    if (q.has('problem')) problem = q.get('problem') || null
     if (q.has('fail')) failures.set(q.get('fail')!, { status: Number(q.get('status') ?? '503'), left: Number(q.get('count') ?? '1') })
     if (q.has('delay')) delays.set(q.get('route') ?? '*', { ms: Number(q.get('delay')) || 0, left: q.has('count') ? Number(q.get('count')) : Infinity })
-    return json(200, { nowMs: now(), offsetMs: offset, empty, failures: Object.fromEntries(failures), delays: Object.fromEntries(delays) })
+    return json(200, { nowMs: now(), offsetMs: offset, empty, delivery, d112, failures: Object.fromEntries(failures), delays: Object.fromEntries(delays) })
   }
 
   return { handle, rules, control, ids: () => fixtures.map((f) => f.id) }

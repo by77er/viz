@@ -1,10 +1,11 @@
 import { useEffect, type ReactNode } from 'react'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { PromApiError } from '../api/client'
 import { useWaiting } from '../explore/waiting'
+import { CONNECTION, TRY_EVERY_MS, useConnection } from '../lib/connection'
 import { installFocusKeeper } from '../lib/focusKeeper'
 import { recording } from '../lib/recording'
+import { WaitingLine } from '../shared/Waiting'
 import { CommandPalette } from './CommandPalette'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useCommands, useCommandsControl, type Command } from './commands'
@@ -14,7 +15,7 @@ import { useSession } from './session'
 import { SignIn } from './SignIn'
 import { useTheme } from './theme'
 
-/** Build info doubles as the connection check and the "is this the mock?" probe. Asked only once signed in: it needs the key. */
+/** The version Settings shows, and whether this is the mock. Asked only once signed in: it needs the key. */
 export function useBackendInfo() {
   const { client, connectionId, session } = useSession()
   return useQuery({
@@ -23,9 +24,6 @@ export function useBackendInfo() {
     enabled: session.status === 'in',
     retry: false,
     staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-    // While the API cannot be reached the page asks again by itself, and the banner goes when it answers (README, "Offline or stalled").
-    refetchInterval: (q) => (q.state.error instanceof PromApiError && q.state.error.errorType === 'network' ? 10_000 : false),
   })
 }
 
@@ -50,14 +48,58 @@ export function RequireKey({ children }: { children: ReactNode }) {
   if (!wait.shown) return null
   return (
     <div className="vz-page" aria-busy="true" data-testid="checking">
-      <div className="vz-progress" data-unmeasured="">
-        <div className="vz-progress-text">
-          <span role="status">Asking the API who this tab's key is.</span>
-          <span className="vz-qty" aria-hidden="true">
-            {(wait.elapsedMs / 1000).toFixed(1)} s
-          </span>
-        </div>
-      </div>
+      <WaitingLine wait={wait} words="Checking your key." />
+    </div>
+  )
+}
+
+/** Said once for every page, over whatever each of them last read: viz cannot be reached (lib/connection.ts). */
+function OfflineBanner() {
+  return (
+    <div role="alert" className="vz-banner" data-testid="offline-banner">
+      <span className="vz-mark" data-state="critical" />
+      <p>
+        viz is not answering. What you see stays on screen; this page tries again every <span className="vz-qty">{TRY_EVERY_MS / 1000} s</span>.
+      </p>
+    </div>
+  )
+}
+
+/** An address that names no page: what may be wrong with it, and the pages there are. */
+export function NoSuchPage() {
+  useEffect(() => {
+    document.title = 'No page · viz'
+  }, [])
+  return (
+    <div className="vz-page" data-testid="no-such-page">
+      <section className="vz-start" aria-labelledby="no-page">
+        <h1 className="vz-section-title" id="no-page">
+          No page at this address
+        </h1>
+        <p>It may have moved, or the link may be cut short.</p>
+        <ul className="vz-links">
+          <li>
+            <Link to="/explore" className="vz-link">
+              Explore
+            </Link>
+          </li>
+          <li>
+            <Link to="/dashboards" className="vz-link">
+              Dashboards
+            </Link>
+          </li>
+          <li>
+            <Link to="/monitors" className="vz-link">
+              Monitors
+            </Link>
+          </li>
+          <li>
+            <Link to="/help" className="vz-link">
+              Help
+            </Link>
+          </li>
+        </ul>
+      </section>
     </div>
   )
 }
@@ -67,7 +109,8 @@ export function AppShell() {
   // The page the outlet is showing (the match it renders, which follows the address a moment later): a page that stopped is left behind with it.
   const page = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.id ?? '' })
   const { setPref } = useTheme()
-  const { session, signOut } = useSession()
+  const { session, client, signOut } = useSession()
+  const { lost } = useConnection()
   const { setPaletteOpen } = useCommandsControl()
   const info = useBackendInfo()
   const recorded = recording()
@@ -88,6 +131,8 @@ export function AppShell() {
   useEffect(() => installFocusKeeper(), [])
 
   const signedIn = session.status === 'in'
+  // Whether viz answers matters while there are pages to read; the sign-in form says itself when nothing answered it.
+  useEffect(() => (signedIn ? CONNECTION.tries((signal) => client.reach(signal)) : undefined), [signedIn, client])
   useCommands(
     'shell',
     [
@@ -111,8 +156,6 @@ export function AppShell() {
     ],
     signedIn ? 'in' : 'out',
   )
-
-  const unreachable = info.error instanceof PromApiError && info.error.errorType === 'network'
 
   // Known with the identity, which a page that shows data has before its first frame (so the
   // banner is there from the start and nothing moves); the build information says it too.
@@ -143,19 +186,11 @@ export function AppShell() {
         )}
       </nav>
 
-      {(mock || unreachable || recorded) && (
+      {(mock || lost || recorded) && (
         <div className="vz-page app-notices">
           {recorded && <RecordingBanner recorded={recorded} />}
           {mock && <MockBanner />}
-          {unreachable && (
-            <div role="alert" className="vz-banner" data-testid="offline-banner">
-              <span className="vz-mark" data-state="critical" />
-              <p>
-                The API at <span className="vz-qty">{window.location.host}</span> does not answer. What is on screen stays; the page asks again every{' '}
-                <span className="vz-qty">10 s</span>.
-              </p>
-            </div>
-          )}
+          {lost && <OfflineBanner />}
         </div>
       )}
 

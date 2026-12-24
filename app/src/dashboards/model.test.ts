@@ -18,6 +18,7 @@ import {
   rangeOf,
   rangeWords,
   readSpec,
+  refreshEvery,
   resolveFor,
   sectionsOf,
   timeSpecOf,
@@ -199,5 +200,36 @@ describe('the text form is the model\'s digest', () => {
     const text = dashboardText(r, [digestOf(r, 'error_ratio', { err_ratio: series }, null)], { start: T0, end: T1, step: 30 })
     expect(text.split('\n')[0]).toMatch(/^# Service: rate, errors, duration \(service_red, rev [0-9a-f]{12}\)$/)
     expect(text).toContain('range 2026-11-18T09:30:00.000Z → 2026-11-18T12:30:00.000Z; variables service=checkout status=*')
+    expect(text).not.toMatch(/missing or old/)
+  })
+  it('and every panel it has no figures for, or old ones, with why (APP-F18)', () => {
+    const r = resolve(spec('service_red'))
+    const digests = [digestOf(r, 'error_ratio', { err_ratio: series }, null)]
+    const w = { start: T0, end: T1, step: 30 }
+    const one = dashboardText(r, digests, w, [{ id: 'rate', why: 'its query failed (unavailable, HTTP 503: busy)' }])
+    expect(one.split('\n').slice(-2)).toEqual(['1 panel is missing or old here:', `- ${r.panels.rate!.title} (rate): its query failed (unavailable, HTTP 503: busy)`])
+    const two = dashboardText(r, digests, w, [{ id: 'rate', why: 'loading' }, { id: 'cpu', why: 'stopped before it finished' }])
+    expect(two).toContain('2 panels are missing or old here:')
+    expect(two.startsWith(dashboardText(r, digests, w))).toBe(true)
+  })
+})
+
+describe('how often a dashboard is read by itself (D122)', () => {
+  it('as often as its time.refresh says, never more often than every 10 s, and never when that is 0', () => {
+    expect(refreshEvery('1m', 'now', 15)).toBe(60_000)
+    expect(refreshEvery('5s', 'now', 15)).toBe(10_000)
+    expect(refreshEvery('0s', 'now', 15)).toBeNull()
+    expect(refreshEvery('1h', 'now', 15)).toBe(3_600_000)
+  })
+  it('without one, at its step, but not more often than every 30 s', () => {
+    expect(refreshEvery(undefined, 'now', 15)).toBe(30_000)
+    expect(refreshEvery(undefined, 'now', 120)).toBe(120_000)
+    // One that is no duration is as if there were none (the model's validation refuses it before).
+    expect(refreshEvery('soon', 'now', 60)).toBe(60_000)
+  })
+  it('not at all when the range has ended; one that ends some time before now moves on too', () => {
+    expect(refreshEvery('30s', '1795000000000', 15)).toBeNull()
+    expect(refreshEvery(undefined, '1795000000000', 15)).toBeNull()
+    expect(refreshEvery(undefined, 'now-5m', 60)).toBe(60_000)
   })
 })

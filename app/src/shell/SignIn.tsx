@@ -1,23 +1,29 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useWaiting } from '../explore/waiting'
+import { WaitingLine } from '../shared/Waiting'
 import { useSession, type SignedOutReason } from './session'
 
 /** What is missing, by why the form is on screen (FirstRun: the title says what is missing, the sentence what to do). */
-const WORDS: Record<SignedOutReason, { title: string; text: string }> = {
+const WORDS: Record<SignedOutReason, { title: string; text: ReactNode }> = {
   none: {
-    title: 'No API key in this tab',
-    text: 'viz shows a tenant\'s metrics to whoever holds one of its API keys. Paste a key that has the read scope.',
+    title: 'Sign in',
+    text: (
+      <>
+        Paste an API key that has the <span className="vz-qty">read</span> scope. An admin of your tenant can make one in Settings.
+      </>
+    ),
   },
   refused: {
-    title: 'The API no longer accepts this tab\'s key',
-    text: 'It may have been disabled, rotated or expired, and it has been removed from this tab. Paste a key that is valid now.',
+    title: 'Your key no longer works',
+    text: 'It was disabled, rotated or deleted, or it has expired. Paste another key.',
   },
   left: {
-    title: 'Signed out',
-    text: 'The key is gone from this tab. Paste a key to sign in again.',
+    title: 'You are signed out',
+    text: 'This tab has forgotten your key. Paste a key to sign in again.',
   },
   'no-answer': {
-    title: 'The API did not answer',
-    text: 'Whether this page needs an API key could not be asked. Paste a key and sign in, which asks again.',
+    title: 'viz did not answer',
+    text: 'Check your connection and try again.',
   },
 }
 
@@ -34,17 +40,23 @@ export function SignIn({ reason, detail }: { reason: SignedOutReason; detail?: s
   const [key, setKey] = useState('')
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<{ where: 'field' | 'notice'; message: string } | null>(null)
+  const [problem, setProblem] = useState<{ where: 'field' | 'notice'; message: string; detail?: string } | null>(null)
   const words = WORDS[reason]
+  const wait = useWaiting(busy)
+  const asked = useRef<AbortController | null>(null)
+  useEffect(() => () => asked.current?.abort(), [])
 
   const submit = async () => {
     if (busy) return
+    const { signal } = (asked.current = new AbortController())
     setBusy(true)
-    const result = await signIn(key)
+    setProblem(null)
+    const result = await signIn(key, signal).catch(() => null)
     // On success this form is gone: the page it stood in for is on screen.
-    if (result.ok) return
+    if (result?.ok) return
     setBusy(false)
-    setProblem({ where: result.where, message: result.message })
+    if (!result) return
+    setProblem(result)
     if (result.where === 'field') input.current?.focus()
   }
 
@@ -54,10 +66,7 @@ export function SignIn({ reason, detail }: { reason: SignedOutReason; detail?: s
         <h1 className="vz-section-title" id={`${id}-title`}>
           {words.title}
         </h1>
-        <p>
-          {words.text}
-          {reason === 'no-answer' && detail ? ` (${detail})` : ''}
-        </p>
+        <p>{words.text}</p>
         <form
           className="vz-stack"
           method="post"
@@ -96,8 +105,7 @@ export function SignIn({ reason, detail }: { reason: SignedOutReason; detail?: s
               </span>
             ) : (
               <span className="vz-help" id={`${id}-help`}>
-                Kept in this tab until you sign out or close it, and sent only to <span className="vz-qty">{window.location.host}</span>, in a request header. It is never
-                put in an address, so links you share do not carry it.
+                The key stays in this tab until you close it or sign out. Links you share never contain it.
               </span>
             )}
           </div>
@@ -112,14 +120,23 @@ export function SignIn({ reason, detail }: { reason: SignedOutReason; detail?: s
               </button>
               {reason === 'no-answer' && (
                 <button type="button" className="vz-button" onClick={recheck} data-testid="sign-in-ask-again">
-                  Ask the API again
+                  Try again
                 </button>
               )}
             </div>
+            <WaitingLine wait={wait} words="Checking your key." onCancel={() => asked.current?.abort()} focusAfter={`[id="${id}-key"]`} testId="sign-in-progress" />
+            {reason === 'no-answer' && detail && !problem && (
+              <p className="vz-help" data-testid="server-words">
+                {detail}
+              </p>
+            )}
             {problem?.where === 'notice' && (
               <div className="vz-notice" role="alert" data-testid="sign-in-notice">
                 <span className="vz-mark" data-state="critical" />
-                <p>{problem.message}</p>
+                <p>
+                  {problem.message}
+                  {problem.detail && <span className="vz-help">{problem.detail}</span>}
+                </p>
                 <button type="button" className="vz-button" data-size="sm" data-quiet="" onClick={() => setProblem(null)}>
                   Dismiss
                 </button>

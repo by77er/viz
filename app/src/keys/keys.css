@@ -31,6 +31,9 @@
 /* A dialog's actions stay in view while its form scrolls (design review m10). */
 .vz-dialog > .key-dialog-actions { position: sticky; bottom: calc(-1 * var(--space-6)); margin-bottom: calc(-1 * var(--space-6)); padding-block: var(--space-3) var(--space-6); background: var(--raised); }
 
+/* Why a key was not made, over the buttons of the bar that stays in view. */
+.key-dialog-actions > .vz-help { flex: 0 0 100%; }
+
 /* The secret dialog's delete: at the start of the action row, away from Done, and confirmed in place (design review r2, R2-M1). */
 .vz-dialog-actions > .key-discard { margin-inline-end: auto; }
 .key-discard[role="group"] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

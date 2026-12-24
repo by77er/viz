@@ -4,7 +4,7 @@
 // read-only key) and `vite preview` on it: VIZ_E2E_APP_PORT + 50 and VIZ_E2E_MOCK_PORT + 50.
 //
 //   node e2e/keys.cjs
-//   VIZ_ONLY=list,firstframe,floor,kvrefused,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
+//   VIZ_ONLY=list,firstframe,floor,kvrefused,menus,keyboard,escape,leave,create,validate,secret,disable,failed,lost,again,rotate,delete,refused,ownoff,owndel,noadmin,error,waiting,empty,daily,touch,dark,own node e2e/keys.cjs
 //
 // The safety properties (README, "Keys": mutants) are marked [secret], [confirm], [admin], [failed], [lost], [own].
 const lib = require('./lib.cjs')
@@ -120,11 +120,11 @@ async function main() {
       const names = await page.$$eval('[data-testid=key-row] td[data-key]', (tds) => tds.map((t) => t.textContent.trim()))
       check('the list: the mock\'s two keys and eight seeded, oldest first, this tab\'s key marked', names.length === 10 && names[0] === 'owner (this tab)' && names[1] === 'read key', names.join(' | '))
       const caption = await text(page, '[data-testid=keys-caption]')
-      check('the caption: how many, in what order, and where last use comes from (once; not in the lead)', /^10 keys in viz-mock, oldest first\. Last data use is what the data path reports, which it does hourly, so it can be up to an hour behind; use of this page and the rest of the control API is not reported\.$/.test(caption) && !/10/.test(await text(page, '[data-testid=keys-lead]')), caption)
+      check('the caption: how many, in what order, that last use is not recorded (APP-F23), and how old the list is (once; not in the lead)', /^10 keys in viz-mock, oldest first\. viz does not record yet when a key was last used\. Updated (just now|\d+ s ago)\.$/.test(caption) && !/10/.test(await text(page, '[data-testid=keys-lead]')), caption)
       const owner = await rowOf(page, 'owner').textContent()
-      check('each row: what it can do in words, the public part of the key, who made it and when, last data use, state', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
-      const used = await page.$$eval('[data-testid=key-used]', (c) => c.map((x) => x.textContent.trim()))
-      check('[used] last data use: an age where reported, "Not reported" where not, never "Never" (design review B1)', used.includes('Not reported') && used.some((u) => /ago$/.test(u)) && !used.some((u) => /never/i.test(u)) && used[0] === 'Not reported', used.join(','))
+      check('each row: what it can do in words, the public part of the key, who made it and when, state', /Read metrics, Read dashboards, Read monitors, Acknowledge and silence monitors, Manage this tenant/.test(owner) && /viz_e2eOwnerKey000000/.test(owner) && /by first admin key/.test(owner) && /Enabled/.test(owner), owner.replace(/\s+/g, ' '))
+      const heads = await page.$$eval('[data-testid=keys-table] thead th', (c) => c.map((x) => x.textContent.trim()))
+      check('[used] while nothing records when a key was last used, there is no column for it: "Not reported" in every row reads as "not used" (APP-F23)', !heads.some((h) => /used/i.test(h)) && (await page.locator('[data-testid=key-used]').count()) === 0, heads.join(' | '))
       check('the owner key is said to be the last admin key, in its row', /The last admin key/.test(owner))
       check('[floor] no tenant-wide warning while an admin key without an expiry exists (N3-2)', (await page.locator('[data-testid=keys-floor]').count()) === 0)
       const states = await page.$$eval('[data-testid=key-row]', (r) => r.map((x) => x.dataset.state))
@@ -143,6 +143,16 @@ async function main() {
       const digest = await text(page, '[data-testid=keys-text] pre')
       check('the text form: the count, each key, and which is the last admin key', /^10 keys in viz-mock, oldest first\./.test(digest) && /owner \(viz_e2eOwnerKey000000, this tab's key\)/.test(digest) && /last admin key/.test(digest) && /by this tab's key/.test(digest), (digest || '').slice(0, 200))
       check('reading the list sends no write', keyWrites(w).length === 0)
+      // As it will be once control is told.
+      await hook('used=1')
+      await page.reload()
+      await ready(page)
+      const used = await page.$$eval('[data-testid=key-used]', (c) => c.map((x) => x.textContent.trim()))
+      const recorded = await text(page, '[data-testid=keys-caption]')
+      check('[used] once it is recorded: an age where there is one, "Unknown" where not, never "Never" (design review B1), and the caption says how current it is', used.length === 10 && used.includes('Unknown') && used.some((u) => /ago$/.test(u)) && !used.some((u) => /never/i.test(u)) && used[0] === 'Unknown' && recorded.includes('Last used is updated every hour and does not count this page.'), `${used.join(',')} | ${recorded}`)
+      await hook('used=0')
+      await page.reload()
+      await ready(page)
       await axe(page, 'Settings with keys, light', check)
       check('no page errors', errors.length === 0, errors.join(' | '))
       await ctx.close()
@@ -393,6 +403,21 @@ async function main() {
       await page.waitForFunction(() => /reserved/.test(document.querySelector('[data-testid=create-name-error]')?.textContent ?? ''))
       check('a reserved name is refused at the name with control\'s fix', /Key names starting with "service:" are reserved.*Choose another name\./.test(await text(page, '[data-testid=create-name-error]')))
       await ctx.close()
+      // A refusal that is about no field: said where the person looks, in the bar with the button, at every size of window (the code review's defect 11).
+      for (const [what, options] of [['1440 by 900', { viewport: { width: 1440, height: 900 } }], ['a phone', { viewport: { width: 400, height: 800 }, hasTouch: true, isMobile: true }]]) {
+        await hook('reset=1')
+        const { ctx, page } = await open(OWNER, options)
+        await ready(page)
+        await page.click('[data-testid=new-key]')
+        await page.fill('[data-testid=create-name]', 'too many')
+        await page.check('[data-scope="read"]')
+        await hook('fail=refused&op=write&count=1')
+        await page.click('[data-testid=create-submit]')
+        await page.waitForSelector('[data-testid=create-refused]')
+        const seen = await page.evaluate(() => { const b = document.querySelector('[data-testid=create-refused]').getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { top: Math.round(b.top), bottom: Math.round(b.bottom), window: innerHeight, onTop: !!at?.closest('[data-testid=create-refused]') } })
+        check(`a refused "Create key" is in view on ${what}, without a scroll`, seen.top >= 0 && seen.bottom <= seen.window && seen.onTop, JSON.stringify(seen))
+        await ctx.close()
+      }
     }
 
     // ------------------------------------------------ control answers kv "refused" (D88; review d83-keys-r4, N4-1): said, never "wait"
@@ -477,7 +502,7 @@ async function main() {
       check('a disabled key\'s menu offers Enable', (await text(page, '[data-testid=key-menu][data-open] [data-testid=key-toggle]')) === 'Enable')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-toggle]')
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=key-row]')].some((r) => r.textContent.includes('collector 01') && r.dataset.state === 'enabled'))
-      check('Enable: the row says Enabled again', true)
+      check('Enable: the row says Enabled again, and the note that it can take a minute until the key works (APP-F26)', /^Enabled by this tab at \d\d:\d\d\. It can take a minute until it works\./.test((await noteOf(page, c1).textContent()).trim()), await noteOf(page, c1).textContent())
       // [failed] the gateway answers for control and nothing was done: the list is read again, and the note under the row says what is true.
       const before = await rows(page)
       await hook('fail=gateway&op=write&count=1')
@@ -563,7 +588,36 @@ async function main() {
       await page.fill('[data-testid=delete-confirm]', 'collector 01')
       await page.click('[data-testid=delete-submit]')
       await page.waitForSelector('[data-testid=delete-refused]')
-      check('[lost] a delete not done: the dialog says the list read again still has it', /The list read again at \d\d:\d\d still has “collector 01”\.( |$)/.test(await text(page, '[data-testid=delete-refused]')), await text(page, '[data-testid=delete-refused]'))
+      check('[lost] a delete not done: the dialog says that the list read again still has it', /The list read again at \d\d:\d\d still has “collector 01”\.( |$)/.test(await text(page, '[data-testid=delete-refused]')), await text(page, '[data-testid=delete-refused]'))
+      await page.keyboard.press('Escape')
+      // A create whose answer is lost, and the list cannot be read either: the page does not say that it read it (the code review's defect 2).
+      await hook('fail=lost&op=write&count=1')
+      await page.route(/\/api\/v1\/control\/keys(\?.*)?$/, (r) => (r.request().method() === 'GET' ? r.abort('connectionreset') : r.continue()))
+      await page.click('[data-testid=new-key]')
+      await page.fill('[data-testid=create-name]', 'in the dark')
+      await page.check('[data-scope="read"]')
+      await page.click('[data-testid=create-submit]')
+      await page.waitForSelector('[data-testid=create-refused]')
+      const dark = await text(page, '[data-testid=create-refused]')
+      check('[lost] a create without an answer, and no list to be read: the page says that it does not know, not that the list has no such key', /The list could not be read again, so whether the key was made is not known\./.test(dark) && !/has no key named/.test(dark), dark)
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ the list is read again by itself (D122)
+    if (want('again')) {
+      await hook('reset=1&seed=3')
+      const { ctx, page, w } = await open()
+      await page.clock.install({ time: Date.now() })
+      await page.reload()
+      await ready(page)
+      const reads = () => w.sent.filter((r) => r.method === 'GET' && r.path.startsWith('/api/v1/control/keys')).length
+      const until = async (what) => { for (let i = 0; i < 100; i++) { if (await what()) return true; await new Promise((r) => setTimeout(r, 50)) } return false }
+      const n = reads()
+      await hook('disable=collector%2001') // by another admin
+      await menu(page, 'grafana 02')
+      await page.clock.fastForward(31_000)
+      const seen = await until(async () => (await rowOf(page, 'collector 01').getAttribute('data-state')) === 'disabled')
+      check('[again] the list is read again by itself after 30 s: what another admin did is on screen, and the menu that was open still is', seen && reads() === n + 1 && !!(await page.$('[data-testid=key-menu][data-open]')), JSON.stringify({ seen, reads: reads() - n }))
       await ctx.close()
     }
 
@@ -614,7 +668,7 @@ async function main() {
       await menu(page, 'grafana 02')
       await page.click('[data-testid=key-menu][data-open] [data-testid=key-delete]')
       await page.waitForSelector('[data-testid=delete-dialog][open]')
-      check('the delete dialog says what the key can do and its last data use (design review M4)', /^It can: read metrics\. Last data use: (\d+ min ago|just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=key-facts]')), await text(page, '[data-testid=key-facts]'))
+      check('the delete dialog says what the key can do, and nothing of a last use that nobody records (design review M4, APP-F23)', (await text(page, '[data-testid=key-facts]')) === 'It can: read metrics.', await text(page, '[data-testid=key-facts]'))
       check('[confirm] Delete key is disabled until the name is typed; the field has no placeholder', (await page.isDisabled('[data-testid=delete-submit]')) && !(await page.getAttribute('[data-testid=delete-confirm]', 'placeholder')))
       await page.fill('[data-testid=delete-confirm]', 'grafana 0')
       await page.press('[data-testid=delete-confirm]', 'Enter')
@@ -741,33 +795,34 @@ async function main() {
       await hook('reset=1&fail=gateway&op=list&count=1')
       const { ctx, page } = await open()
       await page.waitForSelector('[data-testid=keys-error]')
-      check('a list that fails: what happened, from the reader\'s side, and Ask again', /The keys could not be listed\s*The keys service did not answer\./.test(await text(page, '[data-testid=keys-error]')), await text(page, '[data-testid=keys-error]'))
-      await page.click('[data-testid=keys-retry]')
+      check('a list that fails: what happened, from the reader\'s side, and Try again', /^viz is busy\s*This page tries again by itself\.\s*Try again/.test(await text(page, '[data-testid=keys-error]')), await text(page, '[data-testid=keys-error]'))
+      await page.click('[data-testid=try-again]')
       await ready(page)
-      check('Ask again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
+      check('Try again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
       await ctx.close()
     }
     if (want('waiting')) {
       await hook('reset=1&delay=1500')
       const { ctx, page } = await open()
       const t0 = Date.now()
-      await page.waitForSelector('[data-testid=keys-progress]')
+      const progress = '[data-testid=keys-region] .vz-progress'
+      await page.waitForSelector(progress)
       const shownAt = Date.now() - t0
-      const line = await text(page, '[data-testid=keys-progress]')
+      const line = await text(page, progress)
       await ready(page)
-      check('waiting: after 400 ms, what is being asked and for how long (measured), then the list', /^Asking the API for this tenant's keys\.\s*\d+\.\d s$/.test(line), `${line} (shown ${shownAt} ms after the page was asked for)`)
-      // From 2 s, Cancel (design review M6); cancelled, the page says so and offers Ask again.
+      check('waiting: after 400 ms, what is waited for and for how long (measured), then the list', /^Loading keys\.\s*\d+\.\d s$/.test(line), `${line} (shown ${shownAt} ms after the page was asked for)`)
+      // From 2 s, Cancel (design review M6); cancelled, the page says so and offers Try again.
       await hook('delay=4000')
       await page.reload()
-      await page.waitForSelector('[data-testid=keys-cancel]', { timeout: 4000 })
-      const at = await text(page, '[data-testid=keys-progress] .vz-qty')
-      await page.click('[data-testid=keys-cancel]')
-      await page.waitForSelector('[data-testid=keys-stopped]')
-      check('[waiting] Cancel from 2 s; then "Stopped asking … Nothing was changed." and Ask again', parseFloat(at) >= 2 && /^Stopped asking for the keys\. Nothing was changed\./.test(await text(page, '[data-testid=keys-stopped]')), at)
+      await page.waitForSelector('[data-testid=cancel]', { timeout: 4000 })
+      const at = await text(page, `${progress} .vz-qty`)
+      await page.click('[data-testid=cancel]')
+      await page.waitForSelector('[data-testid=stopped]')
+      check('[waiting] Cancel from 2 s; then "Stopped before it finished" and Try again', parseFloat(at) >= 2 && /^Stopped before it finished\s*Try again$/.test(await text(page, '[data-testid=stopped]')), at)
       await hook('delay=0')
-      await page.click('[data-testid=keys-ask-again]')
+      await page.click('[data-testid=try-again]')
       await ready(page)
-      check('Ask again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
+      check('Try again lists them', (await page.locator('[data-testid=key-row]').count()) === 2)
       await ctx.close()
     }
     if (want('empty')) {

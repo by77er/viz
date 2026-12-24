@@ -56,7 +56,7 @@ describe('the monitors client (api/monitors.ts)', () => {
     const { client } = recorded()
     const firing = (await listMonitors(client, 'attention')).monitors.find((m) => m.name === 'Checkout 5xx ratio')!
     const ack = await setAcknowledged(client, firing.id, true)
-    expect(ack.by).toBe('key:on-call key')
+    expect(ack.by).toBe(`key:${KEY.split('_')[1]}`)
     expect(ack.fingerprints).toEqual([firing.alerts[0]!.fingerprint])
     const s = await silenceMonitor(client, firing.id, '1h')
     expect(s.undoToken).toMatch(/^[0-9a-f]{32}$/)

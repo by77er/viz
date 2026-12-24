@@ -1,5 +1,5 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect } from '@tanstack/react-router'
-import { AppShell, RequireKey } from './shell/AppShell'
+import { AppShell, NoSuchPage, RequireKey } from './shell/AppShell'
 import { HelpPage } from './shell/HelpPage'
 import { SettingsPage } from './shell/SettingsPage'
 import { ExplorePage } from './explore/ExplorePage'
@@ -8,7 +8,7 @@ import { parseDashboardsSearch, type DashboardsSearch } from './dashboards/model
 import { recording } from './lib/recording'
 import { parseExploreSearch, parseSearchString, stringifySearch, withoutDefaults, type ExploreSearch } from './lib/urlState'
 
-const rootRoute = createRootRoute({ component: AppShell })
+const rootRoute = createRootRoute({ component: AppShell, notFoundComponent: NoSuchPage })
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,

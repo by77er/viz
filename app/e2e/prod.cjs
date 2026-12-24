@@ -105,10 +105,10 @@ async function drive(browser, origin) {
   await page.click('[data-testid=open-services_overview]')
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=panel]').length === 12 && !document.querySelector('[data-testid=panel][data-state=waiting], [data-testid=panel][data-state=idle]'), null, { timeout: 30000 })
   out.panels = await page.evaluate(() => ({ address: location.pathname + location.search, answered: document.querySelectorAll('[data-testid=panel][data-state=answered]').length, plots: document.querySelectorAll('[data-testid=panel] svg.vz-plot .vz-line').length, tables: document.querySelectorAll('[data-testid=panel-table] tbody tr').length }))
-  // Monitors: its own chunk loads under the policy; this key may not read monitors, and the page says so in the API's words.
+  // Monitors: its own chunk loads under the policy; this key may not read monitors, and the page says so.
   await page.goto(`${origin}/monitors`)
-  await page.waitForSelector('[data-testid=monitors-no-permission]', { timeout: 15000 })
-  out.monitors = await page.evaluate(() => document.querySelector('[data-testid=monitors-no-permission-message]')?.textContent ?? '')
+  await page.waitForSelector('[data-testid=monitors-error][data-kind=scope]', { timeout: 15000 })
+  out.monitors = await page.evaluate(() => document.querySelector('[data-testid=monitors-error]')?.textContent ?? '')
   await page.goto(`${origin}/help`)
   await page.waitForSelector('h1')
   out.fonts = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')) })

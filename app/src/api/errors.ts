@@ -18,7 +18,7 @@
  *                                             a recording (contracts/public.ts): not a fault
  */
 import { isRecordingRefusal, PromApiError } from './client'
-import { isFrozen, now, recordingStart } from '../lib/clock'
+import { now, recordingStart } from '../lib/clock'
 import { momentText } from '../lib/timeInput'
 
 export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response' | 'recording'
@@ -66,21 +66,12 @@ export function shouldRetry(error: unknown, failures: number, elapsedMs: number,
   return elapsedMs + retryDelayMs(error, failures) < budgetMs
 }
 
-/** "HTTP 503", or "HTTP 429" for the busy line and the error state. */
-const http = (error: unknown) => (error instanceof PromApiError && error.status ? `HTTP ${error.status}` : 'no HTTP status')
-
 /** Whole seconds, at least one: "3 s". */
 export const seconds = (ms: number) => `${Math.max(1, Math.ceil(ms / 1000))} s`
 
-/**
- * The waiting line while a busy answer is being retried: what happened, and when the next
- * try goes (or that it has gone). `untilRetryMs` is null once the retry has been sent.
- */
-export function busyLine(error: unknown, untilRetryMs: number | null): string {
-  const what = error instanceof PromApiError && error.status === 429 ? 'The API is limiting requests' : 'The API is busy'
-  return untilRetryMs !== null && untilRetryMs > 0
-    ? `${what} (${http(error)}). Asking again in ${seconds(untilRetryMs)}.`
-    : `${what} (${http(error)}). Asked again; waiting for the answer.`
+/** The waiting line while a busy answer is being asked for again: when the next try goes, or that it has gone (`untilRetryMs` is null). */
+export function busyLine(untilRetryMs: number | null): string {
+  return untilRetryMs !== null && untilRetryMs > 0 ? `viz is busy. Trying again in ${seconds(untilRetryMs)}.` : 'viz is busy. Trying again.'
 }
 
 /** The name of the limit a 422 "query exceeded limit <name>: …" names, or null. */
@@ -89,84 +80,11 @@ export function limitName(error: unknown): string | null {
   return /^query exceeded limit (\w+)/.exec(error.message)?.[1] ?? null
 }
 
-/** What to change for a limit: the query's own size, its points, or what it reads. */
-function limitAdvice(name: string | null): string {
-  switch (name) {
-    case 'max_query_bytes':
-      return 'The query text is longer than the API allows. Shorten the query.'
-    case 'max_depth':
-      return 'The query is nested more deeply than the API allows. Simplify the query.'
-    case 'max_output_points':
-    case 'max_step_points':
-      return 'The result would hold more points than the API allows. Use a larger step or a shorter time range.'
-    default:
-      // max_samples, max_series, max_fetch_bytes, max_scan_samples, max_files and their split-query forms: what the query reads.
-      return 'The query reads more data than the API allows. Narrow the time range or select fewer series.'
-  }
-}
-
-/**
- * Who answered, before the advice: the API's own error type and status when it sent its
- * error envelope; otherwise what came back, never "the API answered" for an answer that was
- * not the API's (no response at all, or a page from something in front of it).
- */
-export function answerLine(error: unknown): string {
-  if (!(error instanceof PromApiError)) return 'The answer could not be read.'
-  if (error.errorType === 'network' || error.status === 0) return 'No answer came back.'
-  if (error.errorType === 'http') return `The answer was HTTP ${error.status} with no API error in it.`
-  if (error.errorType === 'parse') return `The answer (HTTP ${error.status}) was not an API response.`
-  return `The API answered ${error.errorType} with HTTP ${error.status}.`
-}
-
-/** What the page knows that the advice depends on. */
-export interface AdviceContext {
-  /** Whether this tab holds an API key (a 401 without one is not a refused key). */
-  keySet?: boolean
-  /** Whether the step is the automatic one (the resolution refusal then names the range). */
-  autoStep?: boolean
-}
-
-/**
- * The error state's advice: what to do next, in terms of the kind of failure. `tries` is how
- * many times the query was sent, `elapsedMs` how long all of them took.
- */
-export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mod: string, context: AdviceContext = {}): string {
-  switch (errorKind(error)) {
-    case 'network':
-      return 'Check the connection, then run the query again.'
-    case 'auth':
-      if (context.keySet === false) return 'This tab holds no API key. Sign in with a key that has the read scope.'
-      return 'The API no longer accepts the key this tab signed in with: it may have been disabled, rotated or expired. Sign in again with a key that is valid now.'
-    case 'scope':
-      return 'The key this tab signed in with cannot read metrics. Sign in again with a key that has the read scope.'
-    case 'busy':
-      // The only thing that is ever busy on a recording is its limit per address, which names its own wait.
-      if (isFrozen() && error instanceof PromApiError && error.status === 429) return `Run the query again in ${seconds(error.retryAfterMs ?? 60_000)}.`
-      return tries > 1
-        ? `The API stayed busy: the query was sent ${tries} times over ${seconds(elapsedMs)}. Run it again in a moment.`
-        : 'The API was busy. Run the query again in a moment.'
-    case 'timeout':
-      return 'The API stopped the query at its time limit. Narrow the time range or select fewer series, then run it again.'
-    case 'limit':
-      return limitAdvice(limitName(error))
-    case 'resolution': {
-      const most = /maximum resolution of (\d+) points/.exec(error instanceof Error ? error.message : '')?.[1]
-      const allowed = most ? `at most ${Number(most).toLocaleString('en-US')} points per series` : 'fewer points per series'
-      return context.autoStep
-        ? `The time range is too long for one query: the API returns ${allowed}. Choose a shorter range.`
-        : `The step is too small for this time range: the API returns ${allowed}. Use a larger step, or the automatic one.`
-    }
-    case 'unsupported':
-      return 'viz does not run this part of PromQL yet. Write the query without it.'
-    case 'server':
-      return 'The API failed on its side. Run the query again; if it keeps failing, note the time and report it.'
-    case 'response':
-      return 'The answer was not an API response: something between this page and the API answered in its place. Run the query again.'
-    case 'query':
-      return `Change the query and press ${mod} Enter to run it again.`
-    case 'recording':
-      return recordingAdvice(error)
-  }
+/** The API's words as a sentence on the page: a capital first, a full stop last (o5). */
+export function sentence(text: string): string {
+  const t = text.trim()
+  if (t === '') return t
+  return t[0]!.toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
 }
 
 /** A recording's refusal, in its terms: nothing failed. */
@@ -177,4 +95,47 @@ export function recordingAdvice(error: unknown): string {
   const from = recordingStart()
   const since = from === null ? '' : ` from ${momentText(from / 1000, now())} on`
   return `This demo is a recording of one instant, and it holds no answer for this request. Nothing failed. It answers any metric query${since}, the dashboards, and the monitors as they stood.`
+}
+
+/**
+ * Why something on screen could not be read again, as the end of "Not updated for 5 min: …": lower case, no full stop, short enough
+ * for one line of a phone with those words before it.
+ */
+export function whyNotRead(error: unknown): string {
+  switch (errorKind(error)) {
+    case 'network':
+      return 'viz did not answer'
+    case 'busy':
+      return 'viz is busy'
+    case 'timeout':
+      return 'the query took too long'
+    case 'limit':
+      switch (limitName(error)) {
+        case 'max_query_bytes':
+          return 'the query is too long'
+        case 'max_depth':
+          return 'the query is nested too deeply'
+        case 'max_output_points':
+        case 'max_step_points':
+          return 'the result has too many points'
+        default:
+          return 'the query reads too much data'
+      }
+    case 'resolution':
+      return 'the range needs too many points'
+    case 'unsupported':
+      return 'viz cannot run the query'
+    case 'query':
+      return 'the query has an error'
+    case 'auth':
+      return 'your key no longer works'
+    case 'scope':
+      return 'your key may no longer read it'
+    case 'recording':
+      return 'this is a recording'
+    case 'response':
+      return 'something other than viz answered'
+    case 'server':
+      return error instanceof PromApiError && error.status === 404 ? 'it no longer exists' : 'viz failed to answer'
+  }
 }

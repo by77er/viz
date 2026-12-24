@@ -12,6 +12,10 @@ body { margin: 0; }
 
 /* Banners above every page (the development mock; the API not answering): the page's gutter, nothing under them. */
 .app-notices { padding-bottom: 0; }
+/* Words that are not the app's own (a server's, an error's) may hold an address or a name wider than the page. */
+.wrap-anywhere { overflow-wrap: anywhere; }
+/* A dashboard's line of facts: on a phone what its panels come to is a second line, whose place is kept, so nothing moves when it is said. */
+@media (max-width: 639px) { .facts { min-height: calc(2 * 1lh); } }
 /* What keeps its place while it has nothing to show: a control offered only while it would change something, the panel's meta and query line before a result. */
 .is-reserved { visibility: hidden; }
 

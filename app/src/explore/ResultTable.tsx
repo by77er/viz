@@ -7,10 +7,10 @@ export interface TableRow {
   /** The series' full name, for a result of one series with no label to tell it by. */
   full: string
   labels: Record<string, string>
-  /** The latest value in the range, and when it was sampled (epoch seconds). */
+  /** The latest value in the range, as it came (NaN and ±Infinity too), and when it was sampled (epoch seconds). */
   last: number | null
   lastAt: number | null
-  /** `last` in the chart's unit and number format (charts/spec.ts, `figureFormat`): the legend's figure. */
+  /** `last` in the chart's unit and number format (charts/spec.ts, `figureFormat`): the legend's figure. "NaN", "+Inf" and "-Inf" as the API writes them. */
   text: string
 }
 
@@ -41,10 +41,11 @@ export function sortRows(rows: readonly TableRow[], sort: Sort): TableRow[] {
   const out = [...rows]
   out.sort((a, b) => {
     if (sort.key === VALUE) {
-      // A series with no value in the range comes last, whichever way the column is sorted.
-      if (a.last == null) return b.last == null ? 0 : 1
-      if (b.last == null) return -1
-      return sort.dir * (a.last - b.last)
+      // A series with no value in the range, or whose value is not a number, comes last, whichever way the column is sorted.
+      const x = a.last ?? NaN
+      const y = b.last ?? NaN
+      if (x !== x || y !== y) return x === y ? 0 : x !== x ? (y !== y ? 0 : 1) : -1
+      return x === y ? 0 : sort.dir * (x < y ? -1 : 1)
     }
     return sort.dir * (a.labels[sort.key] ?? '').localeCompare(b.labels[sort.key] ?? '', undefined, { numeric: true })
   })

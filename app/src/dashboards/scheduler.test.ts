@@ -228,6 +228,19 @@ describe('Loader: what reaches a panel', () => {
     )
   })
 
+  it('a panel asked again answers once: what its first request still says is not delivered', async () => {
+    const { delivered, loader } = setup()
+    const [first, second] = [deferred<string>(), deferred<string>()]
+    loader.load([panel('a', ['q', first.deaf])])
+    loader.reload(panel('a', ['q', second.run]))
+    first.resolve('first')
+    await tick()
+    expect(delivered).toEqual([])
+    second.resolve('second')
+    await tick()
+    expect(delivered.map((x) => x.outcome)).toEqual([{ status: 'done', data: { q: 'second' } }])
+  })
+
   it('leaving the view aborts what is in flight and delivers nothing afterwards', async () => {
     const { delivered, loader } = setup()
     const [a, b] = [deferred<string>(), deferred<string>()]

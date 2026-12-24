@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import type { PromMatrixData } from '../api/types'
 import { parseMatrix } from '../api/matrix'
-import { alignMatrix, alignSeries, parseSampleValue, seriesKey, seriesName, type AlignedData } from './series'
+import { alignMatrix, alignSeries, oddWords, parseSampleValue, seriesKey, seriesName, type AlignedData } from './series'
 
 /** The implementation before the one-pass rewrite (design review B3), kept as the reference. */
 function reference(data: PromMatrixData, start: number, end: number, step: number): AlignedData {
@@ -39,7 +39,10 @@ function reference(data: PromMatrixData, start: number, end: number, step: numbe
       const i = indexOf(t)
       if (i >= 0) values[i] = Number.isFinite(num) ? num : NaN
     }
-    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+    // The last sample as it came, when it is one that cannot be drawn: added since (APP-F12).
+    const [at, text] = s.values.at(-1) ?? [0, '0']
+    const last = parseSampleValue(text)
+    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values, ...(Number.isFinite(last) ? {} : { odd: { value: last, at } }) }
   })
   series.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   return { xs, series }
@@ -108,5 +111,14 @@ describe('alignMatrix in one pass (B3)', () => {
   it('turns every value that cannot be drawn into a gap', () => {
     const a = alignMatrix({ resultType: 'matrix', result: [{ metric: {}, values: [[0, 'NaN'], [15, '+Inf'], [30, '-Inf'], [45, '2.5'], [60, 'Inf']] }] }, 0, 60, 15)
     expect([...a.series[0]!.values]).toEqual([NaN, NaN, NaN, 2.5, NaN])
+  })
+  it('keeps the last sample of a series that cannot be drawn, for the figures, on and off the grid (APP-F12)', () => {
+    const last = (values: [number, string][]) => alignMatrix({ resultType: 'matrix', result: [{ metric: {}, values }] }, 0, 60, 15).series[0]!.odd
+    expect(last([[0, '1'], [15, '+Inf']])).toEqual({ value: Infinity, at: 15 })
+    expect(last([[0, '1'], [15.5, '-Inf']])).toEqual({ value: -Infinity, at: 15.5 })
+    expect(last([[0, 'NaN']])).toEqual({ value: NaN, at: 0 })
+    // What came before the last one is a gap in the line, and no more.
+    expect(last([[0, '+Inf'], [15, '1']])).toBeUndefined()
+    expect([Infinity, -Infinity, NaN].map(oddWords)).toEqual(['+Inf', '-Inf', 'NaN'])
   })
 })

@@ -20,7 +20,9 @@ import './app.css'
 notifyManager.setScheduler(queueMicrotask)
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  // When something is read again is for lib/readAgain.ts to say, and whether viz can be reached for lib/connection.ts: a request is
+  // made whatever the browser thinks of its network ('always'; by default it would wait in silence until the browser says "online").
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: 'always' } },
 })
 
 // Before the app draws: a reload is put back where the page was scrolled to, in the frame its layout is drawn.

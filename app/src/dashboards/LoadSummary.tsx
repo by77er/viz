@@ -1,27 +1,42 @@
 import { useEffect, useState } from 'react'
-import type { Limited, LoadSummary } from './store'
+import { useConnection } from '../lib/connection'
+import type { Limited, LoadSummary, Reason } from './store'
+
+/** The reasons said here: a refused key is said above the panels, and a connection that is lost above the page. */
+const saidHere = (behind: readonly Reason[], lost: boolean) => behind.filter((r) => r.kind !== 'auth' && r.kind !== 'scope' && !(lost && r.kind === 'network'))
 
 /**
- * How many panels answered, in the dashboard's facts line. When the whole range is before a recording's metrics (`before`), every
- * panel is empty for a reason the page knows: the line says so instead of "all answered", and the panels say only that nothing
- * matched. The range's own line says where the recording starts.
+ * What there is to say of the panels together, after who changed the dashboard; nothing when all of them show what the page asks.
+ * While somebody waits, how many have loaded; then how many did not, and how many show older figures because they could not be read
+ * again, with the reason said once here and not in each of them. When the whole range is before a recording's metrics (`before`),
+ * every panel is empty for a reason the page knows: this line says so, and the panels say only that nothing matched. The range's own
+ * line says where the recording starts.
  */
 export function LoadSummaryText({ summary, before }: { summary: LoadSummary; before: boolean }) {
+  const { lost } = useConnection()
+  const { total, answered, failed, waiting } = summary
+  const reasons = saidHere(summary.behind ?? [], lost)
+  const old = reasons.reduce((n, r) => n + r.panels, 0)
+  const some = (n: number) => (
+    <>
+      <span className="vz-qty">{n}</span> of <span className="vz-qty">{total}</span> panels
+    </>
+  )
   return (
-    <span role="status" data-testid="load-summary">
-      <span className="vz-qty">{summary.total}</span> {summary.total === 1 ? 'panel' : 'panels'}
-      {summary.waiting > 0 ? (
-        <>
-          , <span className="vz-qty">{summary.total - summary.waiting}</span> answered so far.
-        </>
+    <span role="status" data-testid="load-summary" data-state={waiting > 0 ? 'loading' : 'loaded'}>
+      {waiting > 0 ? (
+        <>{some(answered)} loaded.</>
       ) : before ? (
-        '; the range is before the recording.'
-      ) : summary.failed > 0 ? (
-        <>
-          , <span className="vz-qty">{summary.answered}</span> answered and <span className="vz-qty">{summary.failed}</span> not.
-        </>
+        'The range is before the recording.'
       ) : (
-        ', all answered.'
+        <>
+          {failed > 0 && <>{some(failed)} did not load. </>}
+          {old > 0 && (
+            <>
+              {some(old)} {old === 1 ? 'is' : 'are'} not updated: {reasons.map((r) => r.why).join('; ')}.
+            </>
+          )}
+        </>
       )}
     </span>
   )

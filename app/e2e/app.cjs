@@ -217,7 +217,7 @@ async function main() {
       const stopped = await broken.page.evaluate(() => ({ text: document.querySelector('[data-testid=page-error]').textContent.replace(/\s+/g, ' '), nav: !!document.querySelector('.vz-nav a[href="/help"]'), button: document.querySelector('[data-testid=page-error] button').textContent }))
       await broken.page.click('.vz-nav a[href="/help"]')
       await broken.page.waitForSelector('h1')
-      check('a page in which something throws says what happened and offers to load it again; the navigation stays, and another page works', stopped.text.includes('This page stopped working') && stopped.text.includes('the chart could not draw this') && stopped.nav && stopped.button === 'Load the page again' && (await text(broken.page, 'h1')) === 'Help', JSON.stringify(stopped))
+      check('a page in which something throws says what happened and offers to load it again; the navigation stays, and another page works', stopped.text.includes('This page hit an error') && stopped.text.includes('the chart could not draw this') && stopped.nav && stopped.button === 'Reload the page' && (await text(broken.page, 'h1')) === 'Help', JSON.stringify(stopped))
       pageErrors.length = 0 // that error was the test's own
       await broken.ctx.close()
     }
@@ -271,11 +271,11 @@ async function main() {
       check('B1 waiting: the head says "Showing the previous query", then the range and age of what is drawn', waiting.note === 'Showing the previous query' && dated(/^Showing the previous query ?· 18 Nov, 09:30 to 12:30 ?· every 15 s ?· updated/).test(waiting.meta), waiting.meta)
       await page.waitForSelector('[data-testid=cancel]')
       await page.click('[data-testid=cancel]')
-      await page.waitForSelector('[data-testid=halted]')
+      await page.waitForSelector('[data-testid=stopped]')
       const cancelled = await head(page)
-      check('B1 cancelled: the labels and the note stay; the line says the previous result is shown', same(before, cancelled) && cancelled.note === 'Showing the previous query' && (await text(page, '[data-testid=halted] [role=status]')) === 'Cancelled. The previous result is shown.')
+      check('B1 cancelled: the labels and the note stay; the line says that this is the previous result', same(before, cancelled) && cancelled.note === 'Showing the previous query' && (await text(page, '[data-testid=stopped] [role=status]')) === 'Stopped before it finished. This is the previous result.')
       await setMockDelay(0)
-      await page.click('[data-testid=retry]')
+      await page.click('[data-testid=try-again]')
       await page.waitForFunction(() => document.querySelector('[data-testid=chart] thead [data-col=last]')?.textContent === 'Last, cores')
       const after = await head(page)
       check('B1 settled: the new result brings its own unit, name and query, and the note goes', after.note === null && after.unit === 'cores' && after.name.includes(Q_CPU) && after.query === Q_CPU && after.unitOption === 'Automatic: CPU cores', JSON.stringify(after))
@@ -290,12 +290,12 @@ async function main() {
         rows: document.querySelectorAll('[data-testid=chart] tbody tr[data-key]').length,
         lastHead: document.querySelector('[data-testid=chart] thead [data-col=last]').textContent,
         plot: getComputedStyle(document.querySelector('[data-testid=chart] svg.vz-plot')).visibility,
-        message: document.querySelector('[data-testid=error-message]').textContent,
+        message: document.querySelector('[data-testid=failure-next]').textContent,
         form: document.querySelector('#explore-text li').textContent,
         states: document.querySelectorAll('[data-testid=error-state]').length,
       }))
       check('B1 after an error: the message lies over the plot; the legend keeps the previous figures and unit, inert; the head says whose they are (Chart, States)', errored.note === 'Showing the previous query' && errored.inert && errored.dataError && errored.rows === 3 && errored.lastHead === 'Last, cores' && errored.plot === 'hidden' && errored.states === 1, JSON.stringify(errored))
-      check('B1 after an error: the text form says first that the latest query failed and whose result follows', errored.form.startsWith('The latest query failed: parse error') && errored.form.includes("previous query's result"), errored.form)
+      check('B1 after an error: the text form says first that the latest query failed and whose result follows', errored.form.startsWith('The latest query failed: The query has an error at character ') && errored.form.includes("previous query's result"), errored.form)
       await page.click('[data-testid=error-fix]')
       check('the error\'s button goes to the character the editor\'s parser points at', (await text(page, '[data-testid=error-fix]')).startsWith('Go to character') && (await page.evaluate(() => !!document.activeElement.closest('.query-well'))))
       await page.click('[data-testid=view-table]')
@@ -310,8 +310,8 @@ async function main() {
       const fresh = await newPage()
       await fresh.page.goto(url(Q_BAD))
       await fresh.page.waitForSelector('[data-testid=error-state]')
-      const first = await fresh.page.evaluate(() => ({ meta: !!document.querySelector('[data-testid=result-meta]'), parent: document.querySelector('[data-testid=error-state]').parentElement.className, advice: document.querySelector('[data-testid=error-advice]').textContent }))
-      check('an error with nothing drawn states no age and no range; it takes the plot\'s place', !first.meta && first.parent === 'vz-chart' && first.advice.startsWith('The API answered bad_data with HTTP 400.'), JSON.stringify(first))
+      const first = await fresh.page.evaluate(() => ({ meta: !!document.querySelector('[data-testid=result-meta]'), parent: document.querySelector('[data-testid=error-state]').parentElement.className, words: document.querySelector('[data-testid=server-words]').textContent }))
+      check('an error with nothing drawn states no age and no range; it takes the plot\'s place', !first.meta && first.parent === 'vz-chart' && first.words === 'bad_data, HTTP 400', JSON.stringify(first))
       await fresh.ctx.close()
     }
 
@@ -380,19 +380,19 @@ async function main() {
       const cancelAt = Date.now() - t1
       await page.focus('[data-testid=cancel]')
       await page.keyboard.press('Enter')
-      await page.waitForSelector('[data-testid=halted]')
-      await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'retry', null, { timeout: 2000 }).catch(() => {})
+      await page.waitForSelector('[data-testid=stopped]')
+      await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'try-again', null, { timeout: 2000 }).catch(() => {})
       const focus = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
       check('Cancel is offered from 2 s and aborts the request', cancelAt >= 1900 && aborted.some((e) => /abort|cancel/i.test(e || '')), `${cancelAt} ms, ${aborted.join()}`)
       timed('… and within 2.6 s of the press', cancelAt < 2600, `${cancelAt} ms`)
-      check('M3: after Cancel by keyboard, focus is on Retry, which stands in its place', focus === 'retry', String(focus))
+      check('M3: after Cancel by keyboard, focus is on "Try again", which stands in its place', focus === 'try-again', String(focus))
       if (process.env.VIZ_SLOW) {
         await setMockDelay(75_000, { stall: true })
-        await page.click('[data-testid=retry]')
+        await page.click('[data-testid=try-again]')
         await page.waitForSelector('[data-testid=alternative]', { timeout: 15_000 })
         check('from 10 s the line offers the cheaper range as a control', (await text(page, '[data-testid=alternative]')) === 'Show the last 1 h' && (await text(page, '[data-testid=progress-text]')) === 'Still waiting for the query.')
-        await page.waitForSelector('[data-testid=halted]', { timeout: 70_000 })
-        check('at 60 s the wait is stopped and says so, with Retry', (await text(page, '[data-testid=halted] [role=status]')).startsWith('Stopped after 60 s without an answer.'))
+        await page.waitForSelector('[data-testid=stopped]', { timeout: 70_000 })
+        check('at 60 s the wait is stopped and says so, with "Try again"', (await text(page, '[data-testid=stopped] [role=status]')).startsWith('No answer after 60 s, so the query was stopped.'))
       }
       await setMockDelay(0)
       await ctx.close()
@@ -836,7 +836,7 @@ async function main() {
       await page.waitForSelector('[data-testid=error-state][data-kind=network]')
       await page.waitForSelector('[data-testid=offline-banner]', { timeout: 5000 })
       const down = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=offline-banner]').textContent.replace(/\s+/g, ' ').trim(), legend: document.querySelectorAll('[data-testid=chart] tbody tr[data-key]').length, note: document.querySelector('[data-testid=stale]')?.textContent ?? null }))
-      check('review 2, m12: a query that finds the API unreachable raises the banner at the top of the page; what was on screen stays', down.banner.includes('does not answer') && down.legend === 4, JSON.stringify(down))
+      check('review 2, m12: a query that finds the API unreachable raises the banner at the top of the page; what was on screen stays', down.banner === 'viz is not answering. What you see stays on screen; this page tries again every 10 s.' && down.legend === 4, JSON.stringify(down))
       await page.unroute('**/api/v1/**', cut)
       const t0 = Date.now()
       await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 15000 })
@@ -944,6 +944,79 @@ async function main() {
       }
     }
 
+    // ------------------------------------------------ the review of the whole product on Explore (D122): APP-F6, F7, F8, F12, and a step equal to the automatic one
+    if (want('found')) {
+      const queryOf = (r) => new URLSearchParams(r.postData() || new URL(r.url()).search.slice(1)).get('query')
+      const answers = (page, q) => page.waitForFunction((q) => document.querySelector('[data-testid=result-query]')?.textContent.trim() === q && !document.querySelector('[data-testid=stale]'), q, { timeout: 8000 }).then(() => true, () => false)
+      const { ctx, page } = await newPage()
+      const sent = []
+      page.on('request', (r) => { if (/\/query_range/.test(r.url())) sent.push(queryOf(r)) })
+      await page.goto(url(Q_RATE)); await ready(page)
+
+      // A step equal to the one that was automatic: the same question, so the same answer.
+      sent.length = 0
+      await page.fill('[data-testid=step]', '15 s')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => new URLSearchParams(location.search).get('step') === '15s')
+      await sleep(300)
+      const exact = await head(page)
+      check('a step equal to the automatic one: the result on screen is the answer to it, and is not called old; nothing is asked', exact.note === null && sent.length === 0, JSON.stringify({ note: exact.note, sent }))
+
+      // F6: Run with another query while one is running.
+      await page.goto(url(Q_RATE)); await ready(page)
+      await setMockDelay(2500)
+      await runQuery(page, Q_MEM)
+      await sleep(200)
+      await setMockDelay(0)
+      sent.length = 0
+      const pressed = Date.now()
+      await runQuery(page, Q_CPU)
+      const ran = await answers(page, Q_CPU)
+      const took = Date.now() - pressed
+      await sleep(Math.max(0, 2800 - took)) // the first query's answer would be here by now
+      check('APP-F6: Run with another query while one is running runs the new one at once, and the first one\'s answer does not take its place', ran && sent.join() === Q_CPU && (await text(page, '[data-testid=result-query]')) === Q_CPU, JSON.stringify({ ran, took, sent, shown: await text(page, '[data-testid=result-query]') }))
+
+      // F8: a range that ends before it starts.
+      sent.length = 0
+      await page.goto(`${APP}/explore?q=up&from=now&to=now-1h`)
+      await page.waitForSelector('[data-testid=empty-range]', { timeout: 5000 }).catch(() => {})
+      const empty = { place: await text(page, '[data-testid=empty-range]'), field: await text(page, '[data-testid=time-error]') }
+      await page.click('[data-testid=run]')
+      await sleep(200)
+      check('APP-F8: a link whose range ends before it starts says so at the time fields and in the result\'s place; nothing is asked', empty.place === 'This time range is emptySet another range above to run the query.' && empty.field === 'To is not after From. Set From earlier, or To later.' && sent.length === 0, JSON.stringify({ ...empty, sent }))
+      await page.click('[data-testid=preset-1h]')
+      check('… and a preset repairs it', await page.waitForSelector('[data-testid=chart] svg.vz-plot', { state: 'attached', timeout: 5000 }).then(() => true, () => false))
+
+      // F12: values that are no quantity.
+      const cells = async (q) => {
+        await page.goto(url(q, '&view=table'))
+        await page.waitForSelector('[data-testid=result-table] tbody tr')
+        return page.evaluate(() => [...document.querySelectorAll('[data-testid=result-table] tbody tr')].map((tr) => tr.cells[tr.cells.length - 1].textContent.trim()))
+      }
+      const [inf, nan] = [await cells(`${Q_RATE} / 0`), await cells(`0 * ${Q_RATE} / 0`)]
+      check('APP-F12: the table shows an infinite value and NaN as the API writes them, not as empty cells', inf.length === 4 && inf.every((c) => c === '+Inf') && nan.length === 4 && nan.every((c) => c === 'NaN'), JSON.stringify([inf, nan]))
+      await ctx.close()
+
+      // F7: the editor's file is gone (a release replaced it), or its request dies.
+      for (const [how, answer] of [['404', (r) => r.fulfill({ status: 404, body: 'gone' })], ['cut off', (r) => r.abort('connectionreset')]]) {
+        const { ctx, page } = await newPage()
+        await ctx.route(/\/assets\/PromqlEditor-[^/]*\.js/, answer)
+        const before = pageErrors.length
+        await page.goto(url(Q_RATE))
+        await page.waitForSelector('[data-testid=editor-lost]', { timeout: 8000 }).catch(() => {})
+        await ready(page).catch(() => {})
+        const lost = await page.evaluate(() => ({ stopped: !!document.querySelector('[data-testid=page-error]'), said: document.querySelector('[data-testid=editor-lost]')?.textContent.replace(/\s+/g, ' ').trim() ?? null, well: document.querySelector('[data-testid=query-well]')?.textContent.trim() ?? null, reload: !!document.querySelector('[data-testid=editor-lost] [data-testid=reload]') }))
+        let asked = 0
+        page.on('request', (r) => { if (/\/query_range/.test(r.url())) asked++ })
+        await page.click('[data-testid=run]', { timeout: 2000 }).catch(() => {})
+        await sleep(400)
+        check(`APP-F7: the editor's file does not load (${how}): the page goes on with the query as text, Run query works, and the page says what to do`, !lost.stopped && lost.said === 'The query editor did not load: viz was updated, or the connection dropped. Run query still works. Reload the page to change the query.Reload the page' && lost.well === Q_RATE && lost.reload && asked === 1, JSON.stringify({ ...lost, asked }))
+        if (how === '404') await axe(page, 'Explore without its editor', check)
+        pageErrors.length = before // the missing file is this check's own
+        await ctx.close()
+      }
+    }
+
     // ------------------------------------------------ sign-in
     if (want('signin')) {
       const GOOD = 'viz_e2eReadKey0000000_goodSecret'
@@ -955,7 +1028,7 @@ async function main() {
       await page.goto(deep)
       await page.waitForSelector('[data-testid=sign-in]')
       const form = await page.evaluate(() => ({ title: document.querySelector('[data-testid=sign-in] h1').textContent, reason: document.querySelector('[data-testid=sign-in]').dataset.reason, type: document.querySelector('[data-testid=sign-in-key]').type, name: document.querySelector('[data-testid=sign-in-key]').name, method: document.querySelector('[data-testid=sign-in] form').method, legacy: localStorage.getItem('viz.settings'), data: !!document.querySelector('[data-testid=result]'), tenant: !!document.querySelector('[data-testid=tenant]') }))
-      check('without a key the page shows the sign-in form in Explore\'s place, and no data', form.title === 'No API key in this tab' && form.reason === 'none' && !form.data && !form.tenant, JSON.stringify(form))
+      check('without a key the page shows the sign-in form in Explore\'s place, and no data', form.title === 'Sign in' && form.reason === 'none' && !form.data && !form.tenant, JSON.stringify(form))
       check('the key field is masked and has no name, and the form posts: a key cannot reach an address even without script', form.type === 'password' && form.name === '' && form.method === 'post')
       check('a token an earlier version of the app left in localStorage is removed on start, and never sent', form.legacy === null && !sent.some((r) => r.auth.includes('old-token')))
       await axe(page, 'sign-in', check)
@@ -963,7 +1036,7 @@ async function main() {
       await page.keyboard.press('Enter')
       await page.waitForSelector('[data-testid=sign-in-error]')
       const refused = await page.evaluate(() => ({ error: document.querySelector('[data-testid=sign-in-error]').textContent, invalid: document.querySelector('[data-testid=sign-in-key]').getAttribute('aria-invalid'), ss: sessionStorage.getItem('viz.key'), focus: document.activeElement.getAttribute('data-testid') }))
-      check('a key the API refuses is said at the field, with what to check; it is not stored; focus returns to the field', refused.error.startsWith('The API did not accept this key (HTTP 401).') && refused.invalid === 'true' && refused.ss === null && refused.focus === 'sign-in-key', JSON.stringify(refused))
+      check('a key the API refuses is said at the field, with what to check; it is not stored; focus returns to the field', refused.error.startsWith('This key was not accepted. Check that you pasted all of it') && refused.invalid === 'true' && refused.ss === null && refused.focus === 'sign-in-key', JSON.stringify(refused))
       await page.fill('[data-testid=sign-in-key]', 'viz_e2eWriteKey000000_writeOnly')
       await page.click('[data-testid=sign-in-submit]')
       await page.waitForFunction(() => document.querySelector('[data-testid=sign-in-error]')?.textContent.includes('cannot read metrics'))
@@ -995,15 +1068,66 @@ async function main() {
       await page.waitForFunction(() => sessionStorage.getItem('viz.key') === null)
       await page.goto(deep)
       await page.waitForSelector('[data-testid=sign-in]')
-      check('Sign out forgets the key; Explore asks for one again and says why', (await text(page, '[data-testid=sign-in] h1')) === 'Signed out' || (await text(page, '[data-testid=sign-in] h1')) === 'No API key in this tab')
+      check('Sign out forgets the key; Explore asks for one again and says why', ['You are signed out', 'Sign in'].includes(await text(page, '[data-testid=sign-in] h1')))
       await ctx.close()
       // A key that stopped working: the tab's key is refused on load.
       const stale = await lib.contextWithKey(browser, 'viz_e2eReadKey0000000_rotatedAway')
       const sp = await stale.newPage()
       await sp.goto(deep)
       await sp.waitForSelector('[data-testid=sign-in]')
-      check('a key the API no longer accepts is removed from the tab, and the form says so', (await text(sp, '[data-testid=sign-in] h1')) === "The API no longer accepts this tab's key" && (await sp.evaluate(() => sessionStorage.getItem('viz.key'))) === null)
+      check('a key the API no longer accepts is removed from the tab, and the form says so', (await text(sp, '[data-testid=sign-in] h1')) === 'Your key no longer works' && (await sp.evaluate(() => sessionStorage.getItem('viz.key'))) === null)
       await stale.close()
+      // APP-F9: a key pasted from a document, with its quotes and dashes changed.
+      {
+        const { ctx, page } = await newPage()
+        let asked = 0
+        page.on('request', (r) => { if (/whoami/.test(r.url()) && r.headers().authorization) asked++ })
+        await page.goto(deep)
+        await page.waitForSelector('[data-testid=sign-in]')
+        const said = []
+        for (const typed of [`\u201c${GOOD}\u201d`, 'viz_e2eReadKey0000000\u2013goodSecret', '']) {
+          await page.fill('[data-testid=sign-in-key]', typed)
+          await page.click('[data-testid=sign-in-submit]')
+          await page.waitForSelector('[data-testid=sign-in-error]', { timeout: 2000 }).catch(() => {})
+          said.push([(await text(page, '[data-testid=sign-in-error]')) ?? '', await page.getAttribute('[data-testid=sign-in-submit]', 'aria-busy')])
+        }
+        check('APP-F9: a key with a curly quote or a dash in it is refused at once, in words, and not sent; so is an empty field', said.slice(0, 2).every(([w, b]) => w.startsWith('This is not a whole key. Copy it again') && b === 'false') && said[2][0] === 'Paste a key. It starts with viz_.' && asked === 0, JSON.stringify({ said, asked }))
+
+        // APP-F15: no answer. Words after 400 ms, Cancel after 2 s, an end after 15 s.
+        await page.clock.install({ time: Date.now() })
+        await page.route('**/api/v1/control/whoami', () => {}) // never answered
+        await page.fill('[data-testid=sign-in-key]', GOOD)
+        await page.click('[data-testid=sign-in-submit]')
+        await page.clock.runFor(1000)
+        const words = await text(page, '[data-testid=sign-in-progress] [role=status]')
+        const early = (await page.$('[data-testid=cancel]')) !== null
+        await page.clock.runFor(1500)
+        await page.click('[data-testid=cancel]', { timeout: 2000 }).catch(() => {})
+        await sleep(100)
+        const ended = await page.evaluate(() => ({ busy: document.querySelector('[data-testid=sign-in-submit]').getAttribute('aria-busy'), focus: document.activeElement?.dataset.testid, notice: !!document.querySelector('[data-testid=sign-in-notice]') }))
+        check('APP-F15: a sign-in without an answer says what it waits for, and Cancel from 2 s on ends it with the key still in the field', words === 'Checking your key.' && !early && ended.busy === 'false' && !ended.notice && ended.focus === 'sign-in-key', JSON.stringify({ words, early, ...ended }))
+        await page.click('[data-testid=sign-in-submit]')
+        await page.clock.runFor(16_000)
+        await page.waitForSelector('[data-testid=sign-in-notice]', { timeout: 2000 }).catch(() => {})
+        const over = await page.evaluate(() => ({ busy: document.querySelector('[data-testid=sign-in-submit]').getAttribute('aria-busy'), notice: document.querySelector('[data-testid=sign-in-notice] p')?.textContent.trim() ?? null, held: sessionStorage.getItem('viz.key') }))
+        check('APP-F15: … and after 15 s it ends by itself and says why; the key was not checked, so it is not kept', over.busy === 'false' && over.notice?.startsWith('viz did not answer, so the key was not checked. Try again.') && over.held === null, JSON.stringify(over))
+        await ctx.close()
+      }
+      // APP-F14: signed out while the answer to "whose key is this?" is on its way.
+      {
+        const signed = await lib.contextWithKey(browser, GOOD)
+        const page = await signed.newPage()
+        await page.goto(`${KEYED}/settings`)
+        await page.waitForSelector('[data-testid=sign-out]')
+        await page.route('**/api/v1/control/whoami', async (r) => { await sleep(1200); await r.continue() })
+        // contextWithKey puts the key into every new document; from here on the tab keeps what it has.
+        await page.reload()
+        await page.click('[data-testid=sign-out]')
+        await sleep(1800)
+        const after = await page.evaluate(() => ({ words: document.querySelector('[data-testid=settings-key]').textContent, identity: sessionStorage.getItem('viz.identity'), key: sessionStorage.getItem('viz.key') }))
+        check('APP-F14: signed out, the page stays signed out when the answer about the old key arrives', after.words.includes('Not signed in') && !after.words.includes('viz-mock') && after.identity === null && after.key === null, JSON.stringify(after))
+        await signed.close()
+      }
       // Help needs no key.
       const anon = await newPage()
       await anon.page.goto(`${KEYED}/help`)

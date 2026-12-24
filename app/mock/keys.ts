@@ -28,12 +28,15 @@
  * `disable=<name>` disables a key behind the page's back (as another admin would), `drop=<name>`
  * deletes one so, `expire=<name>&in=<ms>` gives a key an expiry (a tenant from before D84),
  * `kv=refused&count=<n>` makes the next n writes answer kv "refused" (D88),
+ * `used=1` gives the seeded keys the time each was last used: control's answer has the field, and nothing tells control that time yet
+ * (control/README.md), so without the hook it is null for every key, as it is there.
  * `delay=<ms>` delays every keys answer. `fixed=<epoch ms>` stops the keys' clock
  * there and makes every id and secret it mints from then on (until `reset=1`, which starts the
  * sequence again) follow one fixed sequence, so that images of the same state show the same keys.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { MockResponse } from './handler'
+import type { Caller } from './people'
 
 export const KEYS_PATH = '/api/v1/control/keys'
 export const KEYS_MOCK_PATH = '/__mock/keys'
@@ -119,6 +122,7 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
   let fixedAt: number | null = null
   let bytes: ((n: number, label?: string) => Buffer) | null = null
   let kvRefused = 0
+  let usesRecorded = false
   /** What control says of its KV write: "refused" for the next writes the `kv` hook names, else "published". */
   const kvState = () => (kvRefused > 0 ? (kvRefused--, 'refused') : 'published')
   const now = () => fixedAt ?? clock()
@@ -152,6 +156,12 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     return null
   }
 
+  /** Who a request's key is: control's id of it, and the public part it was sent with (a rotated key has two for a while). */
+  function caller(token: string | undefined): (Caller & { scopes: string[] }) | null {
+    const k = resolve(token)
+    return k ? { id: k.id, keyId: k.secrets.find((s) => s.token === token)!.keyId, name: k.name, scopes: [...k.scopes] } : null
+  }
+
   function view(k: MockKey): Record<string, unknown> {
     const t = now()
     const previous = k.secrets.filter((s) => s.validUntil !== null && s.validUntil > t).reduce<number | null>((m, s) => Math.max(m ?? 0, s.validUntil!), null)
@@ -168,8 +178,8 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
       disabled: k.disabled,
       rotatedAt: iso(k.rotatedAt),
       previousSecretValidUntil: iso(previous),
-      lastUsedAt: iso(k.lastUsedAt),
-      samples24h: k.lastUsedAt === null ? null : (k.samples ?? 0),
+      lastUsedAt: usesRecorded ? iso(k.lastUsedAt) : null,
+      samples24h: !usesRecorded || k.lastUsedAt === null ? null : (k.samples ?? 0),
     }
   }
 
@@ -414,7 +424,9 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
       fixedAt = null
       bytes = null
       kvRefused = 0
+      usesRecorded = false
     }
+    if (p.get('used') !== null) usesRecorded = p.get('used') === '1'
     const fixed = p.get('fixed')
     if (fixed !== null) {
       fixedAt = Number(fixed)
@@ -472,5 +484,5 @@ export function createKeys({ seeds, now: clock = () => Date.now() }: { seeds: Se
     return { status: 200, body: { keys: keys.size, failure, delayMs }, headers: { 'Content-Type': 'application/json' } }
   }
 
-  return { handle, control, resolve, keys }
+  return { handle, control, resolve, caller, keys }
 }

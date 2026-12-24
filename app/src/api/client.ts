@@ -13,6 +13,7 @@ import type {
   PromMatrixData,
   PromQueryData,
 } from './types'
+import { CONNECTION } from '../lib/connection'
 import { Limiter } from './limiter'
 import { MatrixParser, NotAMatrix, type ParsedMatrix } from './matrix'
 import type { WorkerReply } from './matrixWorker'
@@ -105,6 +106,8 @@ export interface PromClientOptions {
 
 export interface RequestOptions {
   signal?: AbortSignal
+  /** Give up when the whole answer is not here this long after it was asked for (ms), the time it waited for its turn included. */
+  within?: number
 }
 
 /** A range query read into typed arrays (`queryRangeMatrix`). */
@@ -222,15 +225,24 @@ export class PromClient {
   }
 
   /**
+   * Whether anything answers (lib/connection.ts): a small request, and not one of the page's six, because it is asked when those six
+   * may be waiting for an answer that does not come. What it says is not read.
+   */
+  async reach(signal: AbortSignal): Promise<void> {
+    const res = await this.send('/api/v1/status/buildinfo', { method: 'GET', cache: 'no-store' }, { signal })
+    await res.body?.cancel()
+  }
+
+  /**
    * Who the API key is: control's `GET /api/v1/control/whoami`, which any valid key may ask
    * whatever its scopes. It is not a Prometheus endpoint and answers no envelope: the identity
    * itself, or a problem with an HTTP status (401 for a key that is missing, unknown, disabled
    * or expired).
    */
   async whoami(opts?: RequestOptions): Promise<Identity> {
-    const { res, text } = await this.limited(opts, async () => {
-      const res = await this.send('/api/v1/control/whoami', { method: 'GET' }, opts)
-      return { res, text: await res.text() }
+    const { res, text } = await this.limited(opts, async (opts) => {
+      const res = await this.send('/api/v1/control/whoami', { method: 'GET', cache: 'no-store' }, opts)
+      return { res, text: await bodyOf(res) }
     })
     if (!res.ok) throw new PromApiError('http', `HTTP ${res.status}`, res.status, parseRetryAfter(res.headers.get('Retry-After')))
     let v: Partial<Identity> | undefined
@@ -280,15 +292,15 @@ export class PromClient {
 
   /**
    * A JSON request to another of viz's APIs on this origin (the ruler's monitors API,
-   * api/monitors.ts): its status and body as parsed, whatever the status. Through the page's
-   * limiter, with the key in the Authorization header only; a body is sent as JSON.
+   * api/monitors.ts): its status and body as parsed, whatever the status, and as it came for an API whose refusals are plain text.
+   * Through the page's limiter, with the key in the Authorization header only; a body is sent as JSON.
    */
-  async json(method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, opts?: RequestOptions): Promise<{ status: number; statusText: string; body: unknown; retryAfterMs: number | null }> {
+  async json(method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, opts?: RequestOptions): Promise<{ status: number; statusText: string; body: unknown; text: string; retryAfterMs: number | null }> {
     // Never from or through the HTTP cache: two reads of one resource are then two requests in flight (a browser otherwise makes the second wait for the first), and the page decides which answer is current.
     const init: RequestInit = method === 'GET' ? { method, cache: 'no-store' } : { method, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }
-    const { res, text } = await this.limited(opts, async () => {
+    const { res, text } = await this.limited(opts, async (opts) => {
       const res = await this.send(path, init, opts)
-      return { res, text: await res.text() }
+      return { res, text: await bodyOf(res) }
     })
     let parsed: unknown
     try {
@@ -296,14 +308,15 @@ export class PromClient {
     } catch {
       parsed = undefined
     }
-    return { status: res.status, statusText: res.statusText, body: parsed, retryAfterMs: parseRetryAfter(res.headers.get('Retry-After')) }
+    return { status: res.status, statusText: res.statusText, body: parsed, text, retryAfterMs: parseRetryAfter(res.headers.get('Retry-After')) }
   }
 
   /** A GET to the control plane: its JSON, or its problem as a `ControlApiError`. */
   private async control<T>(path: string, opts?: RequestOptions): Promise<T | undefined> {
-    const { res, text } = await this.limited(opts, async () => {
-      const res = await this.send(path, { method: 'GET' }, opts)
-      return { res, text: await res.text() }
+    const { res, text } = await this.limited(opts, async (opts) => {
+      // Never from the HTTP cache (see `json`): a page reads this again to know what it is now.
+      const res = await this.send(path, { method: 'GET', cache: 'no-store' }, opts)
+      return { res, text: await bodyOf(res) }
     })
     let body: unknown
     try {
@@ -344,7 +357,7 @@ export class PromClient {
    * are reported exactly as `queryRange` reports them.
    */
   queryRangeMatrix(query: string, start: number, end: number, step: number, opts?: RequestOptions): Promise<MatrixResult> {
-    return this.limited(opts, () => this.readRangeMatrix(query, start, end, step, opts))
+    return this.limited(opts, (opts) => this.readRangeMatrix(query, start, end, step, opts))
   }
 
   private async readRangeMatrix(query: string, start: number, end: number, step: number, opts?: RequestOptions): Promise<MatrixResult> {
@@ -360,14 +373,14 @@ export class PromClient {
     )
     if (!res.ok || !res.body) {
       // An error (or an empty body): read and reported as any other answer is; a success here is not a matrix.
-      this.read<unknown>(res, await res.text())
+      this.read<unknown>(res, await bodyOf(res))
       throw new PromApiError('parse', 'The response is not a range-query matrix', res.status)
     }
     // Each series is put on the grid as it is read (lib/series `placeOnGrid`), while the rest of the body downloads.
     const parser = new MatrixParser({ start, end, step })
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await whole(reader.read())
       if (done) break
       parser.push(value)
     }
@@ -387,25 +400,46 @@ export class PromClient {
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`)
+    let res: Response
     try {
-      return await this.fetchFn(this.baseUrl + path, { ...init, headers, signal: opts?.signal })
+      res = await this.fetchFn(this.baseUrl + path, { ...init, headers, signal: opts?.signal })
     } catch (err) {
       // Aborts propagate unchanged so callers (TanStack Query) can tell them from failures.
       if (isAbort(err) || opts?.signal?.aborted) throw err
+      CONNECTION.failed()
       throw new PromApiError('network', `Cannot reach ${this.baseUrl || 'the API'}: ${errorMessage(err)}`, 0)
     }
+    CONNECTION.answered()
+    return res
   }
 
   private request<T>(path: string, init: RequestInit, opts?: RequestOptions): Promise<ApiResult<T>> {
-    return this.limited(opts, async () => {
+    return this.limited(opts, async (opts) => {
       const res = await this.send(path, init, opts)
-      return this.read<T>(res, await res.text())
+      return this.read<T>(res, await bodyOf(res))
     })
   }
 
-  /** One of the page's six: `work` (a request and the reading of its body) starts when fewer than six are in flight, and never if its signal is aborted first. */
-  private limited<T>(opts: RequestOptions | undefined, work: () => Promise<T>): Promise<T> {
-    return REQUESTS.run(work, opts?.signal ?? NEVER)
+  /**
+   * One of the page's six: `work` (a request and the reading of its body) starts when fewer than six are in flight, and never if its
+   * signal is aborted first. It is given the options to use: with `within`, their signal also ends it when the time is up, and that is
+   * no answer, not a wait somebody ended.
+   */
+  private async limited<T>(opts: RequestOptions | undefined, work: (opts: RequestOptions | undefined) => Promise<T>): Promise<T> {
+    if (opts?.within === undefined) return REQUESTS.run(() => work(opts), opts?.signal ?? NEVER)
+    // A timer of the page and not `AbortSignal.timeout`: it goes when the answer is here, and a browser test can move it.
+    const late = new AbortController()
+    const timer = setTimeout(() => late.abort(new DOMException('The time is up', 'TimeoutError')), opts.within)
+    const signal = opts.signal ? AbortSignal.any([opts.signal, late.signal]) : late.signal
+    try {
+      return await REQUESTS.run(() => work({ signal }), signal)
+    } catch (err) {
+      if (!late.signal.aborted || opts.signal?.aborted || err instanceof PromApiError) throw err
+      CONNECTION.failed()
+      throw new PromApiError('network', `No answer in ${opts.within / 1000} s`, 0)
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** An answer as an envelope: its data, or the error it reports, or why it is not one. */
@@ -468,8 +502,21 @@ function matchParams(p: { match?: string[]; start?: number; end?: number }): [st
   return out
 }
 
+/** The rest of an answer that has begun: what cuts it off is the network, as when it never began. */
+async function whole<T>(part: Promise<T>): Promise<T> {
+  try {
+    return await part
+  } catch (err) {
+    if (isAbort(err)) throw err
+    CONNECTION.failed()
+    throw new PromApiError('network', `The answer was cut off: ${errorMessage(err)}`, 0)
+  }
+}
+const bodyOf = (res: Response): Promise<string> => whole(res.text())
+
+/** A wait that was ended here: by whoever asked (AbortError) or by `within` (TimeoutError). */
 function isAbort(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError'
+  return typeof err === 'object' && err !== null && ['AbortError', 'TimeoutError'].includes((err as { name?: string }).name ?? '')
 }
 
 function errorMessage(err: unknown): string {

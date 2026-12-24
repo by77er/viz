@@ -11,6 +11,11 @@ describe('the table\'s caption states the order the rows are in', () => {
     expect(orderWords({ key: '#value', dir: -1 })).toBe('highest value first')
     expect(orderWords({ key: '#value', dir: 1 })).toBe('lowest value first')
   })
+  it('infinite values are the highest and the lowest, and one that is not a number is with those that have none (APP-F12)', () => {
+    const odd = [row('a', NaN), row('b', 5), row('c', Infinity), row('d', -Infinity), row('e', null), row('f', Infinity)]
+    expect(sortRows(odd, { key: '#value', dir: -1 }).map((r) => r.id)).toEqual(['c', 'f', 'b', 'd', 'a', 'e'])
+    expect(sortRows(odd, { key: '#value', dir: 1 }).map((r) => r.id)).toEqual(['d', 'b', 'c', 'f', 'a', 'e'])
+  })
   it('by a label, A to Z or Z to A, numbers in a label read as numbers', () => {
     expect(sortRows(rows, { key: 'service', dir: 1 }).map((r) => r.id)).toEqual(['auth', 'catalog', 'checkout', 'gone'])
     expect(sortRows([row('a', 1, 'pod-10'), row('b', 1, 'pod-9')], { key: 'service', dir: 1 }).map((r) => r.id)).toEqual(['b', 'a'])

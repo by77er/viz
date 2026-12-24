@@ -38,7 +38,18 @@ export interface AlignedSeries {
    * 1.2 MB of doubles, not 144,000 boxed numbers for the garbage collector (FIXES.md, B3).
    */
   values: Float64Array
+  /** The series' last sample when it cannot be drawn: a gap in the line, and for the figures the value it is (APP-F12). */
+  odd?: { value: number; at: number }
 }
+
+/** The last sample of a series as it was received, when it is infinite or not a number. */
+function oddLast(s: SampleColumns): { odd?: { value: number; at: number } } {
+  const k = s.times.length - 1
+  return k >= 0 && !Number.isFinite(s.values[k]!) ? { odd: { value: s.values[k]!, at: s.times[k]! } } : {}
+}
+
+/** A value that is no quantity, as the API writes it: "NaN", "+Inf", "-Inf". */
+export const oddWords = (v: number): string => (Number.isNaN(v) ? 'NaN' : v > 0 ? '+Inf' : '-Inf')
 
 /** Values of one series as the views read them: a gap is null or NaN (both forms are accepted). */
 export type SeriesValues = ArrayLike<number | null>
@@ -133,7 +144,7 @@ export function alignSeries(result: readonly SampleColumns[], start: number, end
         onGrid = false
         break
       }
-      series.push({ key: seriesKey(r.metric), labels: r.metric, name: seriesName(r.metric), values })
+      series.push({ key: seriesKey(r.metric), labels: r.metric, name: seriesName(r.metric), values, ...oddLast(r) })
     }
     if (onGrid) {
       series.sort(byName)
@@ -153,7 +164,7 @@ export function alignSeries(result: readonly SampleColumns[], start: number, end
       const i = map.get(s.times[k]!) ?? -1
       if (i >= 0) values[i] = Number.isFinite(v) ? v : NaN
     }
-    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values }
+    return { key: seriesKey(s.metric), labels: s.metric, name: seriesName(s.metric), values, ...oddLast(s) }
   })
   series.sort(byName)
   return { xs, series }

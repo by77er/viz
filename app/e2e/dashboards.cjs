@@ -6,10 +6,11 @@
 // one with `write` only) with its own preview (app port + 20), and stops them.
 //
 //   node e2e/dashboards.cjs
-//   VIZ_ONLY=list,states node e2e/dashboards.cjs    only the named sections (jump: D-B3, review round 4)
+//   VIZ_ONLY=list,states node e2e/dashboards.cjs    only the named sections (jump: D-B3, review round 4; found, again,
+//                                                   offline: D122)
 //
 // Each check is named for what a person would see. The safety properties (README, "Mutants of
-// the dashboards change") are marked [key], [six], [superseded], [isolated], [kind].
+// the dashboards change") are marked [key], [six], [superseded], [isolated], [kind], [again], [offline].
 const lib = require('./lib.cjs')
 const { APP, MOCK, T0, T1, makeChecker, axe, hitAreas, overflow, tokenRgb, dated } = lib
 const { check, skip, failed, results } = makeChecker()
@@ -107,7 +108,7 @@ async function main() {
       check('a dashboard nobody owns says so, and a change by an agent says it was an agent', rows[0][3] === 'nobody' && rows[2][4] === dated('18 Nov 13:20 by incident-agent (agent)'), `${rows[0][3]} / ${rows[2][4]}`)
       const intents = await page.evaluate((muted) => [...document.querySelectorAll('[data-testid=row-intent]')].map((td) => { const a = td.querySelector('.vz-agent'); return { text: td.textContent.replace(/\s+/g, ' ').trim(), rule: a ? getComputedStyle(a).borderLeftColor === muted && parseFloat(getComputedStyle(a).borderLeftWidth) >= 2 : false } }), tokenRgb('ink-muted', 'light'))
       check('[agent] the intent an agent wrote is marked in its cell where it is read: the agent\'s rule, "Agent:", "Not verified"; a person\'s is not', intents[2].rule && intents[2].text.startsWith('Agent: One service at a time.') && intents[2].text.endsWith('Not verified.') && [0, 1, 3].every((i) => !intents[i].rule && !intents[i].text.startsWith('Agent')), JSON.stringify(intents))
-      check('the head says how many dashboards and the caption in what order (the count once: second spacing review, N4), and the rows are in that order', (await text(page, '[data-testid=list-caption]')) === 'By name.' && /^4 dashboards\.\s*Read (just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=dashboards-sub]')), `${await text(page, '[data-testid=list-caption]')} | ${await text(page, '[data-testid=dashboards-sub]')}`)
+      check('the head says how many dashboards and the caption in what order (the count once: second spacing review, N4), and the rows are in that order', (await text(page, '[data-testid=list-caption]')) === 'By name.' && /^4 dashboards\.\s*Updated (just now|\d+ s ago)\.$/.test(await text(page, '[data-testid=dashboards-sub]')), `${await text(page, '[data-testid=list-caption]')} | ${await text(page, '[data-testid=dashboards-sub]')}`)
       check('the nav marks Dashboards as the current section; the page is titled', (await page.evaluate(() => document.querySelector('nav.vz-nav a[aria-current=page]')?.textContent)) === 'Dashboards' && (await page.title()) === 'Dashboards · viz')
       const listReq = w.sent.filter((r) => r.url.includes('/api/v1/control/dashboards'))
       check('the list is asked of control\'s GET /api/v1/control/dashboards', listReq.length >= 1 && listReq.every((r) => r.method === 'GET'), listReq.map((r) => new URL(r.url).pathname + new URL(r.url).search).join(' '))
@@ -153,14 +154,14 @@ async function main() {
       await page.waitForSelector('[data-testid=list-progress]', { timeout: 3000 })
       const waitingText = await text(page, '[data-testid=list-progress]')
       const decorative = await page.evaluate(() => document.querySelectorAll('[class*=skeleton], [class*=spinner], [class*=shimmer], .vz-progress-bar').length)
-      check('while the list is asked for: nothing but a busy region before 400 ms, then a line that says what is waited for and for how long', early.progress === false && early.rows === 0 && early.busy === 'true' && /^Asking the API for the dashboards\.\s?\d\.\d s$/.test(waitingText), `${JSON.stringify(early)} "${waitingText}"`)
+      check('while the list is asked for: nothing but a busy region before 400 ms, then a line that says what is waited for and for how long', early.progress === false && early.rows === 0 && early.busy === 'true' && /^Loading dashboards\.\s?\d\.\d s$/.test(waitingText), `${JSON.stringify(early)} "${waitingText}"`)
       check('no skeleton, spinner or progress bar is drawn for work that is not measured', decorative === 0)
       await page.waitForSelector('[data-testid=dashboard-row]')
       await sleep(400)
       check('the waiting line goes when the list arrives', !(await page.$('[data-testid=list-progress]')))
       await page.unroute('**/api/v1/control/dashboards*')
 
-      // error: the API fails; Ask again recovers
+      // error: the API fails; Try again recovers
       let fail = true
       await page.route('**/api/v1/control/dashboards*', async (route) => {
         if (!fail) return route.continue()
@@ -170,12 +171,12 @@ async function main() {
       await page.waitForSelector('[data-testid=list-error]')
       const err = await text(page, '[data-testid=list-error]')
       check('[d5] the error says "Nothing was changed" once: the API says it, the app does not say it again', err.split('Nothing was changed').length === 2, err)
-      check('when the API fails, the list\'s place says so with the API\'s own words, its status, and what to do', err.includes('The dashboards could not be listed') && err.includes('Something went wrong on our side. Nothing was changed.') && err.includes('The API answered internal with HTTP 500.') && !!(await page.$('[data-testid=list-error] .vz-mark[data-state=critical]')) && !(await page.$('[data-testid=dashboard-row]')), err)
+      check('when the API fails, the list\'s place says so, with what to do, and then the API\'s status and own words', err.startsWith('The dashboards did not load') && err.includes('Try again. If it keeps failing, tell your viz administrator the time.') && err.includes('internal, HTTP 500: Something went wrong on our side. Nothing was changed.') && !!(await page.$('[data-testid=list-error] .vz-mark[data-state=critical]')) && !(await page.$('[data-testid=dashboard-row]')), err)
       check('the shell stays: navigation and title are there under an error', (await text(page, 'h1')) === 'Dashboards' && !!(await page.$('nav.vz-nav')))
       fail = false
-      await page.click('[data-testid=list-retry]')
+      await page.click('[data-testid=list-error] [data-testid=try-again]')
       await page.waitForSelector('[data-testid=dashboard-row]')
-      check('"Ask again" asks again and the list comes back', (await page.$$('[data-testid=dashboard-row]')).length === 4 && !(await page.$('[data-testid=list-error]')))
+      check('"Try again" asks again and the list comes back', (await page.$$('[data-testid=dashboard-row]')).length === 4 && !(await page.$('[data-testid=list-error]')))
       await page.unroute('**/api/v1/control/dashboards*')
 
       // first run: a tenant with no dashboards
@@ -205,21 +206,21 @@ async function main() {
       const keyed = await lib.contextWithKey(browser, READ)
       const kp = await keyed.newPage()
       await kp.goto(`${KEYED}/dashboards`)
-      await kp.waitForSelector('[data-testid=no-permission]')
-      const refused = await text(kp, '[data-testid=no-permission]')
-      check('a key without dashboards:read sees why: the API\'s refusal, the scopes the key has, the scope it needs, and the way to another key', refused.includes('This key cannot read dashboards') && refused.includes('This needs one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply.') && refused.includes('has read.') && refused.includes('Explore still works with this key') && !(await kp.$('[data-testid=dashboard-row]')) && !(await kp.$('[data-testid=dashboards-search]')), refused)
+      await kp.waitForSelector('[data-testid=list-error][data-kind=scope]')
+      const refused = await text(kp, '[data-testid=list-error]')
+      check('a key without dashboards:read sees why: the scope it needs, the scopes the key has, the way to another key, and last the API\'s refusal', /^Your key cannot read dashboards\s?Sign in with a key that has the dashboards:read scope\. Your key has read\.\s?Sign in/.test(refused) && refused.includes('HTTP 403') && refused.includes('This needs one of the scopes: admin, dashboards:read, dashboards:write, dashboards:apply.') && !(await kp.$('[data-testid=dashboard-row]')) && !(await kp.$('[data-testid=dashboards-search]')), refused)
       await kp.goto(dash('service_red', '', KEYED))
-      await kp.waitForSelector('[data-testid=no-permission]')
-      check('the same key on a dashboard\'s own address is told the same, and no panel is asked for', !(await kp.$('[data-testid=panel]')))
+      await kp.waitForSelector('[data-testid=dashboard-error][data-kind=scope]')
+      check('the same key on a dashboard\'s own address is told the same, and no panel is asked for', (await text(kp, '[data-testid=dashboard-error]')).startsWith('Your key cannot read dashboards') && !(await kp.$('[data-testid=panel]')))
       await kp.goto(`${KEYED}/explore?q=up&from=${T0}&to=${T1}`)
       await kp.waitForSelector('[data-testid=chart] svg.vz-plot .vz-line', { state: 'attached' })
       check('Explore still works with that key', true)
       await kp.goto(`${KEYED}/dashboards`)
-      await kp.waitForSelector('[data-testid=no-permission-sign-in]')
+      await kp.waitForSelector('[data-testid=failure-sign-in]')
       await axe(kp, 'dashboards, no permission', check)
-      await kp.click('[data-testid=no-permission-sign-in]')
+      await kp.click('[data-testid=failure-sign-in]')
       await kp.waitForSelector('[data-testid=sign-in]')
-      check('"Sign in with another key" forgets the key and shows the sign-in form at this address', (await kp.evaluate(() => sessionStorage.getItem('viz.key'))) === null && new URL(kp.url()).pathname === '/dashboards')
+      check('"Sign in" there forgets the key and shows the sign-in form at this address', (await kp.evaluate(() => sessionStorage.getItem('viz.key'))) === null && new URL(kp.url()).pathname === '/dashboards')
       await keyed.close()
     }
 
@@ -347,9 +348,9 @@ async function main() {
       check('[speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at 1440 x 1100 that is every chart of this dashboard', answered.length === 6 && answered.filter((a) => a.on).length >= 1 && answered.every((a) => !a.near || a.drawn) && answered.filter((a) => !a.on && a.near).length >= 1, JSON.stringify(answered))
       const ps = await panels(page)
       const head = await page.evaluate(() => ({ title: document.querySelector('[data-testid=dashboard-title]').textContent, intent: document.querySelector('[data-testid=dashboard-intent]').textContent, facts: document.querySelector('[data-testid=dashboard-facts]').textContent.replace(/\s+/g, ' ').trim(), doc: document.title, sections: [...document.querySelectorAll('.vz-section-title')].map((h) => h.textContent), read: document.querySelector('[data-testid=time-read]').textContent }))
-      check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith(dated('Revision 1, changed 24 Nov 16:12 by Dana.')) && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))
+      check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith(dated('Changed 24 Nov 16:12 by Dana. Revision 1.')) && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))
       check('[agent] a dashboard a person changed last carries no agent marking', !(await page.$('[data-testid=agent-by]')) && !(await page.$('.vz-agent')), String(await page.$$eval('.vz-agent', (els) => els.length)))
-      check('it says how many panels it has and how many have answered: a measured count', head.facts.endsWith('12 panels, all answered.'), head.facts)
+      check('with every panel answered there is nothing to say of them: the line ends with the revision', head.facts === dated('Changed 24 Nov 16:12 by Dana. Revision 1.'), head.facts)
       check('its time range is in the same fields Explore has, read back the same way', head.read === dated('Read as 18 Nov, 09:30 to 12:30, 3 h, UTC.') && !!(await page.$('[data-testid=range-controls] [data-testid=preset-6h]')), head.read)
       check('the panels are laid out as the spec says: its rows as headed sections, in its reading order', head.sections.join('|') === 'Health|Traffic|Latency and routes|Pods|Detail' && ps.map((p) => p.id).join(',') === 'requests,error_ratio,latency,pods,rate_by_service,errors_by_service,latency_by_service,rate_by_route,cpu,memory,routes,capacity', ps.map((p) => p.id).join(','))
       const health = ps.slice(0, 4)
@@ -412,7 +413,7 @@ async function main() {
       await page.click('[data-testid=form-text]')
       await page.waitForSelector('[data-testid=dashboard-text-panel]')
       const whole = await page.evaluate(() => ({ text: document.querySelector('[data-testid=dashboard-text]').textContent, panels: [...document.querySelectorAll('[data-testid=dashboard-text-panel] h2')].map((h) => h.textContent), pre: document.querySelectorAll('[data-testid=dashboard-text] pre').length }))
-      check('[text] the whole dashboard\'s text form is every panel\'s text form in page order, with the page\'s dates and revision words; the model\'s digest is only copied, and says so', whole.panels.length === 12 && whole.panels[0] === 'Requests' && whole.text.includes(dated('18 Nov, 09:30 to 12:30')) && whole.text.includes(dated('Revision 1, changed 24 Nov 16:12 by Dana.')) && whole.text.includes(await page.evaluate(() => document.querySelector('[data-testid=dashboard-facts] time')?.textContent ?? 'no head time')) && !/\d{4}-\d\d-\d\dT|rev [0-9a-f]{12}|more series not shown|##|\[[A-Z]+\]/.test(whole.text) && whole.pre === 0 && whole.text.includes('Copy the digest for an agent'), whole.text.slice(0, 300))
+      check('[text] the whole dashboard\'s text form is every panel\'s text form in page order, with the page\'s dates and revision words; the model\'s digest is only copied, and says so', whole.panels.length === 12 && whole.panels[0] === 'Requests' && whole.text.includes(dated('18 Nov, 09:30 to 12:30')) && whole.text.includes(dated('Changed 24 Nov 16:12 by Dana. Revision 1.')) && whole.text.includes(await page.evaluate(() => document.querySelector('[data-testid=dashboard-facts] time')?.textContent ?? 'no head time')) && !/\d{4}-\d\d-\d\dT|rev [0-9a-f]{12}|more series not shown|##|\[[A-Z]+\]/.test(whole.text) && whole.pre === 0 && whole.text.includes('Copy for an agent'), whole.text.slice(0, 300))
       await page.click('[data-testid=form-panels]')
       await page.waitForSelector('[data-testid=panel]')
 
@@ -434,7 +435,7 @@ async function main() {
       await page.goto(`${APP}/dashboards?id=no_such_board`)
       await page.waitForSelector('[data-testid=dashboard-error]')
       const missing = await text(page, '[data-testid=dashboard-error]')
-      check('an id no dashboard has says so, with the id, and leads to the list', missing.includes('There is no such dashboard') && missing.includes('no_such_board') && !!(await page.$('[data-testid=to-list]')), missing)
+      check('an id no dashboard has says so, with the id, and leads to the list', missing.startsWith('This dashboard does not exist') && missing.includes('It may have been deleted, or the link belongs to another tenant.') && !!(await page.$('[data-testid=to-list]')), missing)
       await page.click('[data-testid=to-list]')
       await page.waitForSelector('[data-testid=dashboard-row]')
       check('"See every dashboard" opens the list', new URL(page.url()).search === '')
@@ -462,9 +463,9 @@ async function main() {
       await settled(page, 6)
       const ps = Object.fromEntries((await panels(page)).map((p) => [p.id, p]))
       const facts = await text(page, '[data-testid=load-summary]')
-      check('[isolated] one panel\'s query is refused: that panel shows the API\'s message, its error type and status, and what it means', ps.sample.state === 'failed' && ps.sample.error.includes('This panel\'s query could not run') && ps.sample.error.includes('limitk') && ps.sample.error.includes('The API answered unsupported with HTTP 422.') && ps.sample.error.includes('viz does not run this part of PromQL yet'), ps.sample.error)
-      check('[isolated] the other five panels are answered and drawn, and the page says five answered and one not', ['cpu', 'durations', 'memory', 'notes', 'restarts'].every((id) => ps[id].state === 'answered' && ps[id].error === '') && ps.cpu.lines >= 8 && ps.memory.stats === 1 && facts === '6 panels, 5 answered and 1 not.' && (await text(page, '[data-testid=dashboard-title]')) === 'Pod capacity', facts)
-      check('[isolated] a refusal that asking again would not change offers no "Run this panel again"; the panel keeps its link to Explore', !(await page.$('[data-panel=sample] [data-testid=panel-retry]')) && ps.sample.links.length === 1)
+      check('[isolated] one panel\'s query is refused: that panel shows the API\'s message, its error type and status, and what it means', ps.sample.state === 'failed' && ps.sample.error.includes('This panel\'s query does not work in viz') && ps.sample.error.includes('Open it in Explore to see why.') && ps.sample.error.includes('unsupported, HTTP 422: ') && ps.sample.error.includes('limitk'), ps.sample.error)
+      check('[isolated] the other five panels are answered and drawn, and the page says that one of six did not load', ['cpu', 'durations', 'memory', 'notes', 'restarts'].every((id) => ps[id].state === 'answered' && ps[id].error === '') && ps.cpu.lines >= 8 && ps.memory.stats === 1 && facts === '1 of 6 panels did not load.' && (await text(page, '[data-testid=dashboard-title]')) === 'Pod capacity', facts)
+      check('[isolated] a refusal that asking again would not change offers no "Try again"; the panel keeps its link to Explore', !(await page.$('[data-panel=sample] [data-testid=try-again]')) && ps.sample.links.length === 1)
       check('[kind] a heatmap is not drawn as anything else: no plot, no figure, no table; it says it is a heatmap this app does not draw, and shows the model\'s text for it', ps.durations.kind === 'heatmap' && ps.durations.plots === 0 && ps.durations.stats === 0 && ps.durations.tables === 0 && ps.durations.notDrawn.includes('This panel is a heatmap, a kind this app does not draw yet.'), ps.durations.notDrawn.slice(0, 220))
       const heat = await page.evaluate(() => { const p = document.querySelector('[data-panel=durations]'); return { heads: [...p.querySelectorAll('[data-testid=panel-buckets] th')].map((t) => t.textContent), rows: [...p.querySelectorAll('[data-testid=panel-buckets] tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent)), text: p.textContent, mono: [...p.querySelectorAll('pre')].length } })
       check('[text] a heatmap\'s data is the system\'s table: each bucket\'s bound with its unit, its last, lowest and highest with the unit in the head; no Markdown, no capitals, no outlier notes', heat.heads.join('|') === 'At most|Last, /s|Lowest, /s|Highest, /s' && heat.rows.length >= 8 && /^\d+ ms$/.test(heat.rows[0][0]) && heat.rows.at(-1)[0] === 'any' && !/\||##|\[[A-Z]+\]|outlier|z=/.test(heat.text) && heat.mono === 0, JSON.stringify(heat.rows.slice(0, 3)) + heat.heads.join('|'))
@@ -491,11 +492,11 @@ async function main() {
       await page.reload()
       await settled(page, 6)
       const busy = Object.fromEntries((await panels(page)).map((p) => [p.id, p]))
-      check('[isolated] a busy answer for one stat fails that stat only, and offers "Run this panel again"', busy.memory.state === 'failed' && busy.memory.error.includes('the query service is busy; retry') && busy.cpu.state === 'answered' && !!(await page.$('[data-panel=memory] [data-testid=panel-retry]')), busy.memory.error)
+      check('[isolated] a busy answer for one stat fails that stat only, and offers "Try again"', busy.memory.state === 'failed' && busy.memory.error.startsWith('viz is busy') && busy.memory.error.includes('the query service is busy; retry') && busy.cpu.state === 'answered' && !!(await page.$('[data-panel=memory] [data-testid=try-again]')), busy.memory.error)
       await page.unroute('**/api/v1/query_range')
-      await page.click('[data-panel=memory] [data-testid=panel-retry]')
+      await page.click('[data-panel=memory] [data-testid=try-again]')
       await page.waitForSelector('[data-panel=memory] [data-testid=stat-value]')
-      check('"Run this panel again" asks that panel again and it is answered; the count follows', (await text(page, '[data-testid=load-summary]')) === '6 panels, 5 answered and 1 not.' && /GiB$/.test(await text(page, '[data-panel=memory] [data-testid=stat-value]')), await text(page, '[data-testid=load-summary]'))
+      check('"Try again" asks that panel again and it is answered; the count follows', (await text(page, '[data-testid=load-summary]')) === '1 of 6 panels did not load.' && /GiB$/.test(await text(page, '[data-panel=memory] [data-testid=stat-value]')), await text(page, '[data-testid=load-summary]'))
       check('no script error', errors.length === 0, errors.join(' | '))
 
       // fragments
@@ -559,6 +560,207 @@ async function main() {
       await ctx.close()
     }
 
+    // ------------------------------------------------ the review of the whole product on Dashboards (D122): APP-F8, F13, F16, F18, F19
+    if (want('found')) {
+      const { ctx, page, errors } = await newPage()
+      await lib.readsClipboard(ctx, APP)
+      const w = watch(page)
+      /** The dashboard as the API gives it, with its spec changed on the way. */
+      const spec = (id, change) => page.route(`**/api/v1/control/dashboards/${id}`, async (route) => {
+        const res = await route.fetch()
+        const body = await res.json()
+        change(body.spec)
+        await route.fulfill({ response: res, body: JSON.stringify(body) })
+      })
+
+      // F16: a search that takes a second.
+      await page.goto(`${APP}/dashboards`)
+      await page.waitForSelector('[data-testid=dashboard-row]')
+      await page.route(/\/api\/v1\/control\/dashboards\?q=/, async (route) => { await sleep(1200); await route.continue() })
+      await page.fill('[data-testid=dashboards-search]', 'capacity')
+      await page.waitForFunction(() => new URLSearchParams(location.search).get('q') === 'capacity')
+      await sleep(300)
+      const during = { head: await text(page, '[data-testid=dashboards-sub]'), caption: await text(page, '[data-testid=list-caption]') }
+      check('APP-F16: while a search is answered, the head says how old the rows on screen are, not that they are from 1970, and the caption that they are the previous search\'s', /^4 dashboards\.\s*Updated (just now|\d+ s ago)\.$/.test(during.head) && /Showing the previous search\.$/.test(during.caption), JSON.stringify(during))
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid=dashboard-row]').length === 1)
+      await page.unroute(/\/api\/v1\/control\/dashboards\?q=/)
+
+      // F8: a range that ends before it starts.
+      w.sent.length = 0
+      await page.goto(`${APP}/dashboards?id=services_overview&from=now&to=now-1h`)
+      await page.waitForSelector('[data-testid=empty-range]', { timeout: 5000 }).catch(() => {})
+      const empty = { place: await text(page, '[data-testid=empty-range]'), field: await text(page, '[data-testid=time-error]'), panels: await text(page, '[data-testid=load-summary]') }
+      check('APP-F8: a dashboard\'s link whose range ends before it starts says so at the time fields and in the panels\' place; no query is sent, and no panel is counted', empty.place === 'This time range is emptySet another range above to see the panels.' && empty.field === 'To is not after From. Set From earlier, or To later.' && empty.panels === '' && queries(w.sent).length === 0, JSON.stringify(empty))
+      await page.click('[data-testid=preset-1h]')
+      await settled(page, 12)
+      check('… and a preset repairs it', (await panels(page)).every((p) => p.state === 'answered'))
+
+      // F13: several values of a variable, from the dashboard and from a link.
+      await spec('service_red', (s) => {
+        Object.assign(s.variables.service, { multi: true, default: ['checkout', 'orders'] })
+        Object.assign(s.variables.status, { multi: true, default: ['400', '500'] })
+        for (const q of Object.values(s.queries)) q.expr = q.expr.replaceAll('service="$service"', 'service=~"$service"')
+      })
+      await page.goto(dash('service_red'))
+      await settled(page, 5)
+      const chosen = () => page.evaluate(() => ({ service: document.querySelector('#var-service').selectedOptions[0].textContent, status: [...document.querySelectorAll('[data-testid=variable-status] button[aria-pressed=true]')].map((b) => b.textContent) }))
+      const both = await chosen()
+      check('APP-F13: a variable with several values shows each of them as chosen, in the segments and in the select', both.service === 'checkout, orders' && both.status.join() === '400,500' && !(await page.$('[data-testid=dashboard-issues]')), JSON.stringify(both))
+      await page.click('[data-testid=variable-status] button[data-value="200"]')
+      await page.waitForFunction(() => new URL(location.href).searchParams.get('var.status') === '200')
+      const one = await chosen()
+      check('… and pressing one chooses that one', one.status.join() === '200' && one.service === 'checkout, orders', JSON.stringify(one))
+      await page.unroute('**/api/v1/control/dashboards/service_red')
+
+      // F19: what the dashboard asks for and viz does not draw.
+      await spec('services_overview', (s) => {
+        Object.assign(s.panels.rate_by_service, { options: { style: 'area', stack: true } })
+        Object.assign(s.panels.errors_by_service, { options: { style: 'bars', yScale: 'log' } })
+        Object.assign(s.panels.latency_by_service, { thresholds: [{ above: 1, level: 'crit' }] })
+      })
+      await page.goto(dash('services_overview'))
+      await settled(page, 12)
+      const said = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid=panel-left-out]')].map((p) => [p.closest('[data-panel]').dataset.panel, p.textContent])))
+      check('APP-F19: a panel says which of the dashboard\'s instructions it does not draw yet, and only such a panel says anything', JSON.stringify(said) === JSON.stringify({ rate_by_service: 'Not drawn yet: stacked areas.', errors_by_service: 'Not drawn yet: bars, a log scale.', latency_by_service: 'Not drawn yet: thresholds above 1 s (critical).' }), JSON.stringify(said))
+      await page.unroute('**/api/v1/control/dashboards/services_overview')
+
+      // F18: the copied text names the panels without figures.
+      await page.goto(dash('pod_capacity'))
+      await settled(page, 6)
+      await page.click('[data-testid=form-text]')
+      await page.click('[data-testid=dashboard-text] button')
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=dashboard-text] button')].some((b) => b.textContent === 'Copied'))
+      const copied = await page.evaluate(() => navigator.clipboard.readText())
+      const page_ = await text(page, '[data-panel=sample][data-testid=dashboard-text-panel] .vz-text-form')
+      check('APP-F18: the text copied for an agent names the panel that failed, and why, as the page\'s own text form does', /sample[^\n]*its query failed \(unsupported, HTTP 422: [^\n]*limitk/.test(copied) && /^Its query failed: /.test(page_), `${copied.split('\n').filter((l) => /sample/.test(l)).join(' / ') || copied.slice(0, 300)} || ${page_}`)
+      check('no script error', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ a dashboard reads again by itself (D122)
+    if (want('again')) {
+      const { ctx, page, errors } = await newPage()
+      await page.clock.install({ time: Date.now() }) // the suite's time (clock.cjs), not the machine's
+      const w = watch(page)
+      const until = async (what, ms = 8000) => { for (let i = 0; i < ms / 50; i++) { if (await what()) return true; await sleep(50) } return false }
+      const sent = () => queries(w.sent).length
+      const ends = () => [...new Set(queries(w.sent).map((r) => Number(new URLSearchParams(r.body).get('end'))))]
+      const own = `${APP}/dashboards?id=services_overview` // its own range: the last 3 h
+      await page.goto(own)
+      await settled(page, 12)
+      await page.evaluate(() => {
+        window.__seen = { waiting: 0, shift: 0 }
+        new MutationObserver(() => { if (document.querySelector('[data-testid=panel][data-state=waiting], [data-testid=panel-progress], [data-testid=refresh][aria-busy=true]')) window.__seen.waiting++ }).observe(document, { subtree: true, childList: true, attributes: true })
+        new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__seen.shift += e.value }).observe({ type: 'layout-shift' })
+      })
+      const [n1, e1] = [sent(), ends().at(-1)]
+      await page.clock.fastForward(31_000)
+      const read = await until(() => sent() >= n1 + 14)
+      await until(() => page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-meta]')].every((m) => /just now| [0-5] s ago/.test(m.textContent))))
+      const after = { sent: sent() - n1, moved: ends().at(-1) - e1, ...(await page.evaluate(() => window.__seen)), metas: await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid=panel-meta]')].map((m) => m.textContent.replace(/\s+/g, ' ')))]) }
+      check('[again] a dashboard whose range ends now is read again after 30 s: every query once, over a later window; no panel says it waits, and nothing moves', read && after.sent === 14 && after.moved >= 30 && after.waiting === 0 && after.shift === 0, JSON.stringify(after))
+
+      // Somebody reads one panel: it is not drawn anew under them, the others are.
+      const cpuEnd = () => page.evaluate(() => document.querySelector('[data-panel=rate_by_service] [data-testid=panel-meta]').textContent.replace(/\s+/g, ' ').trim())
+      await page.clock.fastForward(26_000)
+      const row = '[data-testid=panel][data-panel=rate_by_service] .vz-series[tabindex="0"]'
+      await page.focus(row)
+      await page.keyboard.press('ArrowDown')
+      const mark = await page.evaluate(() => { const el = document.activeElement; el.dataset.mark = 'mine'; return el.textContent })
+      const n2 = sent()
+      await page.clock.fastForward(5_000)
+      await until(() => sent() >= n2 + 14)
+      await sleep(800)
+      const held = await page.evaluate(() => ({ focus: document.activeElement?.dataset.mark === 'mine', others: [...document.querySelectorAll('[data-testid=panel]:not([data-panel=rate_by_service]) [data-testid=panel-meta]')].filter((m) => /3\d s ago/.test(m.textContent)).length }))
+      const heldAge = await cpuEnd()
+      check('[again] a panel somebody is reading (the focus is in its legend) keeps what it shows, and says how old it is; the others are new', held.focus && held.others === 0 && /3\d s ago/.test(heldAge), JSON.stringify({ mark, ...held, age: heldAge }))
+      await page.evaluate(() => document.activeElement.blur())
+      check('[again] … and gets the newer answer once they are done', await until(async () => !/3\d s ago/.test(await cpuEnd())), await cpuEnd())
+
+      // A hidden page.
+      const n3 = sent()
+      await lib.seen(page, false)
+      await page.clock.fastForward(600_000)
+      await sleep(400)
+      const hidden = sent() - n3
+      await lib.seen(page, true)
+      const back = await until(() => sent() >= n3 + 14)
+      check('[again] a hidden page asks nothing, and is read at once when it is looked at again', hidden === 0 && back, JSON.stringify({ hidden, afterwards: sent() - n3 }))
+      await until(() => page.evaluate(() => [...document.querySelectorAll('[data-testid=panel-meta]')].every((m) => /just now| [0-9] s ago/.test(m.textContent))))
+
+      // One panel cannot be read again: its figures stay, with the warning mark and their age, and the page says why once.
+      const value = await text(page, '[data-panel=requests] [data-testid=stat-value]')
+      await page.route('**/api/v1/query_range', async (route) => {
+        const q = new URLSearchParams(route.request().postData() || '').get('query')
+        if (/^sum\(rate\(http_requests_total\[/.test(q) || /^pod_cpu/.test(q)) return route.fulfill({ status: 503, contentType: 'application/json', headers: { 'Retry-After': '1' }, body: JSON.stringify({ status: 'error', errorType: 'unavailable', error: 'the query service is busy; retry' }) })
+        return route.continue()
+      })
+      await page.clock.fastForward(31_000)
+      await page.waitForSelector('[data-panel=requests][data-state=behind]', { timeout: 20000 }).catch(() => {})
+      const behind = await page.evaluate(() => ({ marks: [...document.querySelectorAll('[data-testid=not-updated]')].map((m) => `${m.closest('[data-panel]')?.dataset.panel}: ${m.textContent.replace(/\s+/g, ' ')}`), failed: document.querySelectorAll('[data-testid=panel][data-state=failed]').length, value: document.querySelector('[data-panel=requests] [data-testid=stat-value]')?.textContent ?? null, said: document.querySelector('[data-testid=load-summary]').textContent.replace(/\s+/g, ' ').trim() }))
+      check('[again] two panels that cannot be read again keep their figures and say for how long they are not updated; why is said once, above them', behind.marks.length === 2 && behind.marks.every((m) => /^(requests|cpu): Not updated for \d+ s$/.test(m)) && behind.failed === 0 && behind.value === value && behind.said === '2 of 12 panels are not updated: viz is busy.', JSON.stringify(behind))
+      await axe(page, 'dashboard, two panels not updated', check)
+      await page.unroute('**/api/v1/query_range')
+      await page.clock.fastForward(31_000)
+      check('[again] … and are updated with the next read', await until(async () => (await text(page, '[data-testid=load-summary]')) === '' && !(await page.$('[data-testid=not-updated]'))), await text(page, '[data-testid=load-summary]'))
+
+      // A range that has ended is not read again; a dashboard's own refresh is kept to.
+      await page.goto(dash('services_overview'))
+      await settled(page, 12)
+      const n4 = sent()
+      await page.clock.fastForward(300_000)
+      await sleep(400)
+      check('[again] a range that has ended is not read again', sent() === n4, `${sent() - n4}`)
+      await page.route('**/api/v1/control/dashboards/services_overview', async (route) => {
+        const res = await route.fetch()
+        const body = await res.json()
+        body.spec.time = { ...body.spec.time, refresh: '2m' }
+        await route.fulfill({ response: res, body: JSON.stringify(body) })
+      })
+      await page.goto(own)
+      await settled(page, 12)
+      const n5 = sent()
+      await page.clock.fastForward(100_000)
+      await sleep(400)
+      const early = sent() - n5
+      await page.clock.fastForward(21_000)
+      check('[again] a dashboard that asks to be refreshed every 2 min is read every 2 min', early === 0 && (await until(() => sent() >= n5 + 14)), JSON.stringify({ early, then: sent() - n5 }))
+      check('no script error', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+
+    // ------------------------------------------------ the network goes (APP-F2)
+    if (want('offline')) {
+      const { ctx, page, errors } = await newPage()
+      await page.clock.install({ time: Date.now() })
+      await page.goto(`${APP}/dashboards?id=services_overview`)
+      await settled(page, 12)
+      const figures = () => page.evaluate(() => ({ stats: [...document.querySelectorAll('[data-testid=stat-value]')].map((v) => v.textContent).join('|'), lines: document.querySelectorAll('[data-testid=panel] svg.vz-plot .vz-line').length, rows: document.querySelectorAll('[data-testid=panel-table] tbody tr').length }))
+      const before = await figures()
+      await ctx.setOffline(true)
+      await page.click('[data-testid=refresh]')
+      await page.waitForSelector('[data-testid=offline-banner]', { timeout: 8000 }).catch(() => {})
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid=not-updated]').length === 12, null, { timeout: 8000 }).catch(() => {})
+      const cut = { ...(await figures()), marks: await page.locator('[data-testid=not-updated]').count(), banner: await text(page, '[data-testid=offline-banner]'), alerts: await page.evaluate(() => [...document.querySelectorAll('[role=alert]')].map((a) => a.dataset.testid).join()), said: await text(page, '[data-testid=load-summary]') }
+      check('[offline] Refresh without a network: every figure and line stays, each panel says for how long it is not updated, and why is said once, in a banner at the top', JSON.stringify([cut.stats, cut.lines, cut.rows]) === JSON.stringify([before.stats, before.lines, before.rows]) && cut.marks === 12 && cut.alerts === 'offline-banner' && cut.said === '', JSON.stringify(cut))
+      await axe(page, 'dashboard without a network', check)
+      await ctx.setOffline(false)
+      await page.clock.fastForward(10_000)
+      await page.waitForSelector('[data-testid=offline-banner]', { state: 'detached', timeout: 8000 }).catch(() => {})
+      await page.waitForFunction(() => !document.querySelector('[data-testid=not-updated]'), null, { timeout: 8000 }).catch(() => {})
+      check('[offline] … and when it is back, the banner goes and the panels are read again without a press', !(await page.$('[data-testid=offline-banner]')) && !(await page.$('[data-testid=not-updated]')))
+      // Opened without a network: nothing to keep, so the page says that viz did not answer, and comes by itself when it does.
+      await page.route('**/api/**', (r) => r.abort('internetdisconnected'))
+      await page.goto(`${APP}/dashboards`)
+      await page.waitForSelector('[data-testid=list-error]', { timeout: 8000 }).catch(() => {})
+      const none = await text(page, '[data-testid=list-error]')
+      await page.unroute('**/api/**')
+      await page.clock.fastForward(10_000)
+      check('[offline] a list opened without a network says that viz did not answer, and comes by itself once it does', /^viz did not answer\s?Check your connection\. This page tries again by itself\./.test(none ?? '') && (await page.waitForSelector('[data-testid=dashboard-row]', { timeout: 8000 }).then(() => true, () => false)), String(none))
+      check('no script error', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+
     // ------------------------------------------------ requests: six in flight, cancelled, never superseded
     if (want('requests')) {
       const { ctx, page } = await newPage()
@@ -579,8 +781,8 @@ async function main() {
         // Counted by the server (requests received and not yet answered): the page's own count of its requests would be the page's word for it.
         const server = await fetch(`${MOCK}/__mock/inflight`).then((r) => r.json())
         check('[six] with a slow API, the server never has more than six of the page\'s requests to answer at once, and it has six', server.peak === 6 && samples.some((s) => s.inFlight >= 6), `server peak ${server.peak}; the browser's own count, sampled: ${samples.map((s) => s.inFlight).join(',')}`)
-        const counts = samples.map((s) => Number(/, (\d+) answered so far/.exec(s.summary || '')?.[1] ?? -1)).filter((n) => n >= 0)
-        check('while panels wait, the page counts the ones answered so far, and the count only grows', counts.length >= 2 && counts.every((n, i) => i === 0 || counts[i - 1] <= n) && counts[0] < 12 && (await text(page, '[data-testid=load-summary]')) === '12 panels, all answered.', counts.join(','))
+        const counts = samples.map((s) => Number(/^(\d+) of 12 panels loaded\.$/.exec(s.summary || '')?.[1] ?? -1)).filter((n) => n >= 0)
+        check('while panels wait, the page counts the ones that have loaded, and the count only grows; with all of them there it says nothing', counts.length >= 2 && counts.every((n, i) => i === 0 || counts[i - 1] <= n) && counts[0] < 12 && (await text(page, '[data-testid=load-summary][data-state=loaded]')) === '', counts.join(','))
 
         // the range changes while the first range is still being answered
         await mockDelay(900)
@@ -636,13 +838,13 @@ async function main() {
         await page.goto(dash('checkout_path'))
         await page.waitForSelector('[data-testid=panel-cancel]', { timeout: 8000 })
         await page.click('[data-panel="checkout.rate"] [data-testid=panel-cancel]')
-        await page.waitForSelector('[data-panel="checkout.rate"] [data-testid=panel-halted]')
+        await page.waitForSelector('[data-panel="checkout.rate"] [data-testid=stopped]')
         const others = (await panels(page)).filter((p) => p.id !== 'checkout.rate')
-        check('after 2 s a waiting panel offers Cancel; it ends that panel\'s wait only, says so, and focus goes to "Run this panel again"', others.every((p) => p.state === 'waiting') && (await text(page, '[data-panel="checkout.rate"] [data-testid=panel-halted]')).startsWith('Cancelled') && (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'panel-retry')
+        check('after 2 s a waiting panel offers Cancel; it ends that panel\'s wait only, says so, and focus goes to "Try again"', others.every((p) => p.state === 'waiting') && (await text(page, '[data-panel="checkout.rate"] [data-testid=stopped]')).startsWith('Stopped before it finished') && (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'try-again')
         await mockDelay(0)
-        await page.click('[data-panel="checkout.rate"] [data-testid=panel-retry]')
+        await page.click('[data-panel="checkout.rate"] [data-testid=try-again]')
         await settled(page, 4)
-        check('"Run this panel again" after a cancel answers it', (await panels(page)).every((p) => p.state === 'answered'))
+        check('"Try again" after a cancel answers it', (await panels(page)).every((p) => p.state === 'answered'))
       } finally {
         await mockDelay(0)
       }

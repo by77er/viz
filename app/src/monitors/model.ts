@@ -4,7 +4,9 @@
  * actions follow (who may act, when an undo is still open, which answer may be painted).
  * Pure: the views and the tests use the same functions.
  */
-import { ACK_SCOPE, type Monitor, type MonitorDocument, type MonitorFilter, type MonitorState, type RenderedAlerts, type TimelineEntry } from '../api/monitors'
+import { PromApiError } from '../api/client'
+import { errorKind } from '../api/errors'
+import { ACK_SCOPE, type DeliveryFailure, type Monitor, type MonitorDocument, type MonitorFilter, type MonitorState, type RenderedAlerts, type TimelineEntry } from '../api/monitors'
 import { LOCAL, spanWords, type Zone } from '../lib/timeInput'
 import { inferUnit, type UnitId } from '../lib/units'
 
@@ -35,15 +37,19 @@ export const filterOf = (s: MonitorsSearch): MonitorFilter => s.filter ?? 'atten
 /** The range around now a monitor's chart shows unless the address says otherwise. */
 export const DEFAULT_RANGE = { from: 'now-3h', to: 'now' } as const
 
-/** Attention first: what nobody has, then what someone has, then what is quiet (ruler: NEEDS_ATTENTION). */
-const RANK: Record<MonitorState, number> = { firing: 0, no_data: 1, error: 2, pending: 3, warming: 4, unknown: 5, ok: 6 }
+/**
+ * Attention first: what fires and nobody has; then what cannot be checked, because nobody will be told of what it would find and nobody
+ * chose that (design review of the platform, finding 13); then what fires and somebody has, what is pending, and what is quiet.
+ */
+const RANK: Record<MonitorState, number> = { firing: 0, no_data: 1, error: 2, pending: 5, warming: 6, unknown: 7, ok: 8 }
+const rank = (m: Monitor) => (handled(m) && RANK[m.state] < 2 ? RANK[m.state] + 3 : RANK[m.state])
 export const NEEDS_ATTENTION = new Set<MonitorState>(['firing', 'pending', 'no_data', 'error'])
 
 /** Whether someone has the monitor: every firing alert acknowledged, or every alert silenced. */
 export const handled = (m: Monitor) => m.acknowledged !== null || m.silencedUntil !== null
 
 export function sortMonitors(list: readonly Monitor[]): Monitor[] {
-  return [...list].sort((a, b) => RANK[a.state] - RANK[b.state] || Number(handled(a)) - Number(handled(b)) || (a.firingSince ?? a.activeAt ?? Infinity) - (b.firingSince ?? b.activeAt ?? Infinity) || a.name.localeCompare(b.name, 'en'))
+  return [...list].sort((a, b) => rank(a) - rank(b) || Number(handled(a)) - Number(handled(b)) || (a.firingSince ?? a.activeAt ?? Infinity) - (b.firingSince ?? b.activeAt ?? Infinity) || a.name.localeCompare(b.name, 'en'))
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -59,9 +65,16 @@ export function when(ms: number, nowMs: number, zone: Zone = LOCAL): string {
 /** How long, at most two parts: "2 h 9 min", "40 s". */
 export const lasted = (ms: number) => spanWords(Math.max(1, Math.round(ms / 1000)) >= 60 ? Math.floor(ms / 60_000) * 60 : Math.max(1, Math.round(ms / 1000)))
 
-/** A key as the API names who did something ("key:dana"), and "you" for this tab's key. */
-export function who(by: string, me: string | null): string {
-  return me !== null && by === me ? 'you' : by
+/**
+ * Who did something, as a person reads it: "you" for whoever holds this tab's key (`me`: every way the API writes it, session.tsx
+ * `namesOfKey`), else the key's name when the API gives one, else its id as Settings shows it ("viz_…" and its public part).
+ */
+export function who(a: { by?: string; byName?: string } | null | undefined, me: readonly string[]): string {
+  if (!a?.by) return 'someone'
+  if (me.includes(a.by)) return 'you'
+  if (a.byName) return a.byName
+  const id = a.by.replace(/^key:/, '')
+  return id !== a.by && /^[A-Za-z0-9]{16}$/.test(id) ? `viz_${id}` : id
 }
 
 export interface StatusWords {
@@ -97,33 +110,112 @@ export function stateWords(m: Monitor, nowMs: number, page = false): StatusWords
       return words('warn', 'Pending since ', [when(since!, nowMs)], ...(fires.length ? ['. Fires at ', [when(Math.min(...fires), nowMs)] as [string], ' if it holds'] : []))
     }
     case 'error':
-      // A monitor that cannot watch is not known to be firing: the unknown dash, with its words (o3; Status).
-      return words('', 'Cannot be evaluated')
+      // It is not known to be past its threshold, so it is not critical; and nobody is told while it lasts, so it is not quiet either. The page says the reason among its facts.
+      return words('warn', page || !m.lastError ? 'Cannot be checked' : `Cannot be checked: ${m.lastError.replace(/[.\s]+$/, '')}`)
     case 'ok':
       return words('ok', 'Not firing')
     case 'warming':
       return words('info', 'Warming up')
     default:
-      return words('', 'Not evaluated yet')
+      return words('', 'Not checked yet')
   }
 }
 
-/** Who is told, in words: "checkout-oncall (Slack #checkout-oncall)", or that nobody is. */
+/** One of a receiver's destinations, in words: "Slack #checkout-oncall", "a webhook". */
+const wayWords = (kind: string, channel: string | null | undefined) => `${kind === 'slack' ? 'Slack' : kind === 'webhook' ? 'a webhook' : kind || 'an integration'}${channel ? ` ${channel}` : ''}`
+
+/** Who is told, in words: "checkout-oncall (Slack #checkout-oncall)", or that nobody is and why. */
 export function receiverWords(m: Monitor): string {
-  if (m.notifies.length === 0) return m.notify ? `${m.notify} (not configured in the notifier)` : 'nobody: the monitor names no receiver'
+  if (m.notifies.length === 0) return m.notify ? `Nobody: the receiver ${m.notify} is not set up` : 'Nobody: no receiver is set'
   return m.notifies
     .map((r) => {
-      const ways = r.integrations.map((i) => `${i.kind === 'slack' ? 'Slack' : i.kind === 'webhook' ? 'a webhook' : i.kind || 'an integration'}${i.channel ? ` ${i.channel}` : ''}`)
+      const ways = r.integrations.map((i) => wayWords(i.kind ?? '', i.channel))
       return ways.length ? `${r.name} (${ways.join(', ')})` : r.name
     })
     .join(', ')
 }
 
-/** The API's words as a sentence on the page: a capital first, a full stop last (o5). */
-export function sentence(text: string): string {
-  const t = text.trim()
-  if (t === '') return t
-  return t[0]!.toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
+/** The same as a sentence without its full stop: "Notifies checkout-oncall (Slack #checkout-oncall)", "Nobody is told: no receiver is set". */
+const notifiesWords = (m: Monitor) => (m.notifies.length ? `Notifies ${receiverWords(m)}` : receiverWords(m).replace(/^Nobody:/, 'Nobody is told:'))
+
+/** What is wrong with a place the monitor notifies, as the API says it, each with the mark. */
+const troubles = (m: Monitor): StatusWords[] =>
+  m.notifies.flatMap((r) => r.integrations.filter((i) => i.problem).map((i) => words('warn', `${r.name} (${wayWords(i.kind ?? '', i.channel)}): ${i.problem!.replace(/[.\s]+$/, '')}.`)))
+
+/** What became of telling somebody that a monitor fires: of its present firing only. */
+export interface Telling {
+  /** Who took a notification, and when the last of them did. */
+  arrived: { to: string; at: number } | null
+  /** The newest that did not arrive and that no later one to the same destination made good, and why; `more`: how many other destinations that is true of. */
+  failed: { to: string; at: number; reason: string; more: number; nextAt: number | null } | null
+  /** Queued, without an answer yet. */
+  waiting: { to: string; at: number } | null
+}
+
+/**
+ * Who has been told of the present firing. `entries` is the monitor's history, null when it has not been read.
+ *
+ * A ruler from before D112 sets an alert's `lastNotifiedAt` when it queues a notification, whatever becomes of it, so that is never read
+ * as "notified": its history says for each notification whether it arrived, and without the history nothing is claimed. A ruler with D112
+ * says it beside the alert: `lastNotifiedAt` is when a destination took one, `lastFailure` the last try that did not arrive.
+ */
+export function telling(m: Monitor, entries: readonly TimelineEntry[] | null): Telling {
+  const firing = m.alerts.filter((a) => a.state === 'firing')
+  const none: Telling = { arrived: null, failed: null, waiting: null }
+  if (firing.length === 0) return none
+  const least = (xs: (number | null)[]) => xs.reduce<number | null>((min, x) => (x !== null && (min === null || x < min) ? x : min), null)
+  const to = (receiver: string, integration: string, channel: string | null | undefined) => `${receiver || 'a receiver'} (${wayWords(integration.replace(/\[\d+\]$/, ''), channel)})`
+  // The history's notifications of this firing, by destination: the last one, and the last that arrived.
+  const last = new Map<string, { to: string; entry: TimelineEntry; arrivedAt: number | null }>()
+  for (const e of entries ?? []) {
+    if (e.kind !== 'notified' || e.status === 'resolved') continue
+    if (!firing.some((a) => e.at >= (a.firingSince ?? a.activeAt) && (e.fingerprints?.includes(a.fingerprint) ?? true))) continue
+    const key = JSON.stringify([e.receiver, e.integration, e.channel])
+    last.set(key, { to: to(e.receiver ?? '', e.integration ?? '', e.channel), entry: e, arrivedAt: e.deliveredAt ?? last.get(key)?.arrivedAt ?? null })
+  }
+  const destinations = [...last.values()]
+  const took = destinations.filter((d) => d.arrivedAt !== null)
+  const open = destinations.filter((d) => d.entry.deliveredAt == null)
+  const newest = <T extends { entry: TimelineEntry }>(xs: T[]) => xs.reduce<T | null>((a, b) => (a === null || b.entry.at >= a.entry.at ? b : a), null)
+  const waiting = newest(open.filter((d) => !d.entry.failed))
+  const said = firing.map((a) => a.lastFailure)
+  if (said.every((f) => f !== undefined)) {
+    const f = said.reduce<DeliveryFailure | null>((a, b) => (b && (a === null || b.at > a.at) ? b : a), null)
+    const at = firing.reduce<number | null>((max, a) => (a.lastNotifiedAt !== null && (max === null || a.lastNotifiedAt > max) ? a.lastNotifiedAt : max), null)
+    return {
+      arrived: at === null ? null : { to: took.length ? took.map((d) => d.to).join(', ') : receiverWords(m), at },
+      failed: f && { to: to(f.receiver, f.integration, f.channel), at: f.at, reason: f.reason, more: Math.max(0, open.filter((d) => d.entry.failed).length - 1), nextAt: f.nextAttemptAt },
+      waiting: f || !waiting ? null : { to: waiting.to, at: waiting.entry.at },
+    }
+  }
+  const lost = open.filter((d) => d.entry.failed)
+  const failed = newest(lost)
+  return {
+    arrived: took.length ? { to: took.map((d) => d.to).join(', '), at: Math.max(...took.map((d) => d.arrivedAt!)) } : null,
+    // It is told again when it repeats: until then nobody is.
+    failed: failed && { to: failed.to, at: failed.entry.at, reason: failed.entry.failed!, more: lost.length - 1, nextAt: least(firing.map((a) => a.nextRepeatAt)) },
+    waiting: waiting && { to: waiting.to, at: waiting.entry.at },
+  }
+}
+
+/** The head's sentences about who has been told, each with its mark; a page draws them as `Words`, a text form as plain text. */
+export function tellingWords(m: Monitor, t: Telling, nowMs: number): StatusWords[] {
+  const out = troubles(m)
+  const everywhere = out.length > 0 && m.notifies.every((r) => r.integrations.every((i) => i.problem))
+  const at = (ms: number): [string] => [when(ms, nowMs)]
+  if (t.failed) {
+    const f = t.failed
+    out.push(words('warn', `Could not notify ${f.to}${f.more ? ` and ${f.more} more` : ''} at `, at(f.at), `: ${f.reason}`, ...(f.nextAt !== null && f.nextAt > nowMs ? ['; the next try is at ', at(f.nextAt)] : []), '.'))
+  }
+  if (t.waiting) out.push(words('', `Notifying ${t.waiting.to} since `, at(t.waiting.at), '; it has not arrived yet.'))
+  if (t.arrived) {
+    const repeats = m.alerts.map((a) => (a.state === 'firing' ? a.nextRepeatAt : null)).filter((x): x is number => x !== null)
+    // Silenced, not acknowledged: nobody has it (review round 4, n-o1).
+    const next: (string | [string])[] = m.acknowledged ? ['; no repeats while it is acknowledged'] : m.silencedUntil !== null ? ['; no repeats while it is silenced (until ', at(m.silencedUntil), ')'] : repeats.length ? ['; repeats at ', at(Math.min(...repeats))] : []
+    out.push(words('', `Notified ${t.arrived.to} at `, at(t.arrived.at), ...next, '.'))
+  }
+  if (!t.arrived && !t.failed && !t.waiting && !everywhere) out.push(m.state === 'error' ? words('', 'Nobody is told until it can be checked again.') : words('', `${notifiesWords(m)}.`))
+  return out
 }
 
 /** Two label sets are the same alert's: the same names with the same values. */
@@ -148,15 +240,15 @@ export type MessageRow =
   | { kind: 'here'; text: string; at: number }
   | { kind: 'none'; text: string }
 export function messageRow(template: string, fired: TimelineEntry | undefined, rendered: RenderedAlerts | null | undefined, hasDoc: boolean): MessageRow {
-  if (!hasDoc) return { kind: 'none', text: 'Asking the API for the history.' }
+  if (!hasDoc) return { kind: 'none', text: 'Loading the history.' }
   if (!fired) return { kind: 'none', text: 'Not sent: it has not fired.' }
-  if (rendered === undefined) return { kind: 'none', text: 'Asking the ruler for the message.' }
+  if (rendered === undefined) return { kind: 'none', text: 'Loading the message.' }
   const labels = fired.labels ?? {}
   const live = rendered?.alerts.find((a) => sameLabels(a.labels, labels) && typeof a.annotations.summary === 'string')
   if (live) return { kind: 'ruler', text: live.annotations.summary!, at: rendered!.lastEvaluationMs }
   const filled = fired.noData ? null : renderMessage(template, fired.value ?? null, labels)
   if (filled !== null) return { kind: 'here', text: filled, at: fired.at }
-  return { kind: 'none', text: 'Not known: the ruler has no message for this alert now, and the template has parts this app cannot fill.' }
+  return { kind: 'none', text: 'Not known. The template is below.' }
 }
 
 /**
@@ -182,6 +274,9 @@ export function renderMessage(template: string, value: number | null, labels: Re
 }
 
 // ---- the unit (M-M2 of the third design review)
+
+/** A unit the app knows how to write, or the one a condition names in its own words ("items"), which is written after the number as it is. */
+export type MonitorUnit = UnitId | { own: string }
 
 /** The units a condition may name (ruler's `condition.unit`, free text), as the app's units. */
 const CONDITION_UNIT: Record<string, UnitId> = { s: 'seconds', seconds: 'seconds', bytes: 'bytes', B: 'bytes', '/s': 'rps', '%': 'percent', percent: 'percent', ratio: 'percentunit', cores: 'cores', 'bytes/s': 'bytes/s', 'B/s': 'bytes/s' }
@@ -215,14 +310,14 @@ export function isShare(query: string): boolean {
 }
 
 /**
- * The unit of a monitor's values: the one its condition names; else the one its message
+ * The unit of a monitor's values: the one its condition names, known here or not; else the one its message
  * template formats its value in (`humanizePercentage` is a share, `humanizeDuration` seconds,
  * `humanize1024` bytes); else a share when its query divides part of a metric by all of it;
  * else what Explore's "Automatic" unit guesses from the query (lib/units `inferUnit`).
  */
-export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr'>): UnitId {
-  const named = m.condition?.unit
-  if (named && CONDITION_UNIT[named]) return CONDITION_UNIT[named]
+export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' | 'expr'>): MonitorUnit {
+  const named = m.condition?.unit?.trim()
+  if (named) return Object.hasOwn(CONDITION_UNIT, named) ? CONDITION_UNIT[named]! : { own: named }
   const msg = m.message ?? ''
   if (/\|\s*humanizePercentage\b/.test(msg)) return 'percentunit'
   if (/\|\s*humanizeDuration\b/.test(msg)) return 'seconds'
@@ -232,7 +327,8 @@ export function monitorUnit(m: Pick<Monitor, 'condition' | 'message' | 'query' |
   return inferUnit(q)
 }
 
-const sig = (n: number, p = 3) => String(Number(n.toPrecision(p)))
+/** Three digits; a number below a million has all of those before its point, because "> 1.50e+3" is not what somebody set who wrote 1500. */
+const sig = (n: number, p = 3): string => (Math.abs(n) >= 1e6 ? `${sig(n / 1e6)}M` : String(Math.abs(n) >= 1000 ? Math.round(n) : Number(n.toPrecision(p))))
 const BINARY = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
 function binary(v: number): string {
   let i = 0
@@ -242,8 +338,9 @@ function binary(v: number): string {
 /** A percentage as it is read: one decimal place, none when it is whole ("8.4%", "2%"), two digits when it is below 0.1. */
 const percent = (n: number) => `${n !== 0 && Math.abs(n) < 0.1 ? sig(n, 2) : String(Number(n.toFixed(1)))}%`
 
-/** A value in a unit, as the monitor's views write it everywhere: "8.4%", "312 ms", "1.5 GiB", "0.8/s". */
-export function unitValue(v: number, unit: UnitId): string {
+/** A value in a unit, as the monitor's views write it everywhere: "8.4%", "312 ms", "1.5 GiB", "0.8/s", "5 items". */
+export function unitValue(v: number, unit: MonitorUnit): string {
+  if (typeof unit === 'object') return `${sig(v)} ${unit.own}`
   switch (unit) {
     case 'percentunit':
       return percent(v * 100)
@@ -262,7 +359,7 @@ export function unitValue(v: number, unit: UnitId): string {
     case 'cores':
       return `${sig(v)} cores`
     default:
-      return Math.abs(v) >= 1000 || (Math.abs(v) < 0.001 && v !== 0) ? v.toPrecision(3) : sig(v)
+      return sig(v)
   }
 }
 
@@ -278,8 +375,8 @@ export function thresholdWords(m: Pick<Monitor, 'condition' | 'message' | 'query
   return `${m.condition.op} ${valueWords(m.condition.threshold, m)}${withFor && m.forMs > 0 ? ` for ${lasted(m.forMs)}` : ''}`
 }
 
-/** A condition's comparison after "Went". */
-const OP_WORDS: Record<string, string> = { '>': 'above', '>=': 'to or above', '<': 'below', '<=': 'to or below', '==': 'to', '!=': 'away from' }
+/** What a condition's comparison has found, before the threshold: "Above 2%". */
+const OP_WORDS: Record<string, string> = { '>': 'Above', '>=': 'At or above', '<': 'Below', '<=': 'At or below', '==': 'At', '!=': 'Not at' }
 
 export interface HistoryLine {
   at: number
@@ -288,11 +385,12 @@ export interface HistoryLine {
 }
 
 /** The merged history (oldest first from the API) as the timeline says it: newest first, a page about now. */
-export function historyLines(doc: MonitorDocument, me: string | null): HistoryLine[] {
+export function historyLines(doc: MonitorDocument, me: readonly string[]): HistoryLine[] {
   const m = doc.monitor
   const out: HistoryLine[] = []
   for (const e of doc.history.entries) {
-    const by = e.by ? who(e.by, me) : 'someone'
+    const by = who(e, me)
+    const By = by === 'you' ? 'You' : by === 'someone' ? 'Someone' : by
     const many = (e.fingerprints?.length ?? 0) > 1 ? ` (${e.fingerprints!.length} alerts)` : ''
     const line = (mark: HistoryLine['mark'], sentence: string) => out.push({ at: e.at, mark, sentence })
     switch (e.kind) {
@@ -302,10 +400,13 @@ export function historyLines(doc: MonitorDocument, me: string | null): HistoryLi
       case 'edited':
         line('info', `Changed by ${by}.`)
         break
-      case 'pending':
-        // "Went above 2% (8.4%)": the comparison as a word where the sentence's verb takes it (review round 4, n-o5).
-        line('warn', e.noData ? 'No data. Pending.' : `Went ${m.condition ? `${OP_WORDS[m.condition.op] ?? m.condition.op} ${valueWords(m.condition.threshold, m)}` : 'past the condition'} (${valueWords(e.value, m)}). Pending${m.forMs ? ` for ${lasted(m.forMs)}` : ''}.`)
+      case 'pending': {
+        // "Above 2% (8.4%)": the comparison as a word, never as its symbol (review round 4, n-o5).
+        const found = e.noData ? 'No data' : m.condition ? `${OP_WORDS[m.condition.op] ?? m.condition.op} ${valueWords(m.condition.threshold, m)} (${valueWords(e.value, m)})` : `Past its threshold (${valueWords(e.value, m)})`
+        const wait = e.noData ? m.noDataForMs || m.forMs : m.forMs
+        line('warn', `${found}.${wait ? ` Fires if it lasts ${lasted(wait)}.` : ''}`)
         break
+      }
       case 'firing':
         line('critical', e.noData ? 'Fired: no data.' : `Fired at ${valueWords(e.value, m)}.`)
         break
@@ -313,25 +414,31 @@ export function historyLines(doc: MonitorDocument, me: string | null): HistoryLi
         line('ok', 'Resolved.')
         break
       case 'cleared':
-        line('ok', 'Cleared before it fired.')
+        line('ok', 'Over before it fired.')
         break
-      case 'notified':
-        line('info', `${e.status === 'resolved' ? 'Told' : e.repeat ? 'Reminded' : 'Notified'} ${e.receiver ?? 'a receiver'}${e.channel ? ` in ${e.channel}` : ''}${e.status === 'resolved' ? ' that it resolved' : ''}${e.failed ? `. Delivery failed: ${e.failed}` : e.deliveredAt ? '' : '. Not delivered yet'}.`)
+      case 'notified': {
+        // What became of it is the sentence's verb: a notification that did not arrive notified nobody.
+        const to = `${e.receiver ?? 'a receiver'}${e.channel ? ` in ${e.channel}` : ''}`
+        const over = e.status === 'resolved'
+        if (e.deliveredAt) line('info', over ? `Told ${to} it resolved.` : `Notified ${to}${e.repeat ? ' again' : ''}.`)
+        else if (e.failed) line('warn', `Could not ${over ? `tell ${to} it resolved` : `notify ${to}${e.repeat ? ' again' : ''}`}: ${e.failed}.`)
+        else line('info', `${over ? `Telling ${to} it resolved` : `Notifying ${to}${e.repeat ? ' again' : ''}`}. It has not arrived yet.`)
         break
+      }
       case 'acknowledged':
-        line('ack', `Acknowledged by ${by}${many}. Repeats stop until it resolves.`)
+        line('ack', `Acknowledged by ${by}${many}. Repeat notifications stop until it resolves.`)
         break
       case 'unacknowledged':
-        line('info', `Acknowledgement taken back by ${by}${many}. Repeats resume.`)
+        line('info', `${By} removed the acknowledgement${many}. Repeat notifications resume.`)
         break
       case 'silenced':
         line('silenced', `Silenced by ${by} until ${e.until ? when(e.until, doc.nowMs) : 'a later time'}.`)
         break
       case 'silence_undone':
-        line('info', `Silence undone by ${by}, as if it was never made.`)
+        line('info', `${By} undid the silence.`)
         break
       case 'silence_expired':
-        line('info', `Silence ended by ${by}.`)
+        line('info', `${By} ended the silence.`)
         break
       default:
         line('', `${e.kind}.`)
@@ -341,10 +448,10 @@ export function historyLines(doc: MonitorDocument, me: string | null): HistoryLi
 }
 
 /** The last silence of this monitor's history, for who silenced it. */
-export function lastSilencer(doc: MonitorDocument): string | null {
+export function lastSilencer(doc: MonitorDocument): TimelineEntry | null {
   for (let i = doc.history.entries.length - 1; i >= 0; i--) {
     const e = doc.history.entries[i]!
-    if (e.kind === 'silenced') return e.by ?? null
+    if (e.kind === 'silenced') return e.by ? e : null
     if (e.kind === 'silence_undone' || e.kind === 'silence_expired') return null
   }
   return null
@@ -358,6 +465,28 @@ export function lastChange(entries: readonly TimelineEntry[]): TimelineEntry | n
 /** Whether this tab's key may act: true, false, or null when the API has not said what the key may do. */
 export function mayAct(scopes: readonly string[] | null): boolean | null {
   return scopes === null ? null : scopes.includes(ACK_SCOPE)
+}
+
+export type Action = 'acknowledge' | 'unacknowledge' | 'silence' | 'undo'
+
+/** Whether the monitor is as the action would have left it. */
+export function isDone(action: Action, m: Monitor): boolean {
+  if (action === 'acknowledge') return m.acknowledged !== null
+  if (action === 'unacknowledge') return m.acknowledged === null
+  return (m.silencedUntil !== null) === (action === 'silence')
+}
+
+/**
+ * What an action that was refused, or had no answer, left: what is still so, why, and what that means for whoever is told. An action
+ * without an answer may have been done, so nothing is claimed of it until the monitor has been read again (`readSince`).
+ */
+export function actionFailure(action: Action, error: unknown, readSince: boolean): string {
+  const kind = errorKind(error)
+  if (kind === 'network' && !readSince) return `viz did not answer, so it is not known whether the monitor is ${action === 'acknowledge' || action === 'unacknowledge' ? 'acknowledged' : 'silenced'}. It is being read again.`
+  const status = error instanceof PromApiError ? error.status : 0
+  const why = kind === 'network' ? 'viz did not answer' : status === 503 || status === 504 ? 'viz did not answer in time' : kind === 'busy' ? 'viz is busy' : kind === 'auth' ? 'your key no longer works' : kind === 'scope' ? 'your key may not do that' : status === 404 ? 'the monitor no longer exists' : 'viz could not do it'
+  const left = { acknowledge: 'Not acknowledged', unacknowledge: 'Still acknowledged', silence: 'Not silenced', undo: 'Still silenced' }[action]
+  return `${left}: ${why}.${(action === 'acknowledge' || action === 'silence') && status !== 404 ? ' Notifications go on.' : ''}`
 }
 
 /** An undo the API gave: open while the API's clock (estimated from this tab's) is before `undoUntil`. */
@@ -399,7 +528,7 @@ export class ReadGuard {
 /** The list as text: the same facts as its rows. */
 export function listText(list: readonly Monitor[], filter: MonitorFilter, total: number, nowMs: number): string {
   const head = filter === 'all' ? `${total} monitors, attention first.` : filter === 'attention' ? `${list.length} of ${total} monitors need attention, firing first.` : `${list.length} of ${total} monitors are silenced.`
-  const rows = list.map((m) => `${m.name}: ${plain(stateWords(m, nowMs))}. Threshold ${thresholdWords(m) ?? 'none'}. Owner ${m.owner || 'nobody'}. Notifies ${receiverWords(m)}.`)
+  const rows = list.map((m) => `${m.name}: ${plain(stateWords(m, nowMs))}. Threshold ${thresholdWords(m) ?? 'in the query'}. Owner ${m.owner || 'nobody'}. ${notifiesWords(m)}.`)
   return [head, ...rows].join('\n')
 }
 
@@ -407,22 +536,24 @@ export function listText(list: readonly Monitor[], filter: MonitorFilter, total:
  * One monitor as text: the head, the definition, the alerts and the history, in that order. `readOnly`: on a recording nobody can
  * acknowledge, so an alert nobody acknowledged is not said to be unacknowledged.
  */
-export function monitorText(doc: MonitorDocument, me: string | null, nowMs: number, done: string | null, readOnly = false): string {
+export function monitorText(doc: MonitorDocument, me: readonly string[], nowMs: number, done: string | null, readOnly = false): string {
   const m = doc.monitor
   const lines = [`${m.name}. ${plain(stateWords(m, nowMs, true))}.${done ? ` ${done}.` : ''}`]
+  const told = m.alerts.some((a) => a.state === 'firing') ? tellingWords(m, telling(m, doc.history.entries), nowMs) : troubles(m)
+  if (told.length) lines.push(told.map(plain).join(' '))
   if (m.message) lines.push(`${m.message.includes('{{') ? 'Message template' : 'Message'}: ${m.message}`)
   if (m.description) lines.push(`Description: ${m.description}`)
   lines.push(`Query: ${m.query ?? m.expr}`)
-  lines.push(`Threshold: ${thresholdWords(m) ?? 'none (the query is the condition)'}. Evaluated every ${lasted(m.intervalMs || 60_000)}${m.lastEvaluationMs ? `, last at ${when(m.lastEvaluationMs, nowMs)}` : ''}.`)
-  lines.push(`Notifies ${receiverWords(m)}. Owner ${m.owner || 'nobody'}.${m.runbookUrl ? ` Runbook ${m.runbookUrl}.` : ''}`)
+  lines.push(`Threshold: ${thresholdWords(m) ?? 'in the query'}. Checked every ${lasted(m.intervalMs || 60_000)}${m.lastEvaluationMs ? `, last at ${when(m.lastEvaluationMs, nowMs)}` : ''}.`)
+  lines.push(`Receiver: ${receiverWords(m)}. Owner ${m.owner || 'nobody'}.${m.runbookUrl ? ` Runbook ${m.runbookUrl}.` : ''}`)
   if (m.lastError) lines.push(`Last error: ${m.lastError}`)
   lines.push(m.alerts.length ? `${m.alerts.length} alert${m.alerts.length === 1 ? '' : 's'}:` : 'No alerts.')
   for (const a of m.alerts) {
     const labels = Object.entries(a.labels).map(([k, v]) => `${k}=${v}`).join(', ')
-    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged.by, me)} at ${when(a.acknowledged.at, nowMs)}.` : readOnly ? '' : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
+    lines.push(`- ${a.state === 'firing' ? 'Firing' : 'Pending'} since ${when(a.firingSince ?? a.activeAt, nowMs)}, ${a.noData ? 'no data' : valueWords(a.value, m)}. ${a.acknowledged ? `Acknowledged by ${who(a.acknowledged, me)} at ${when(a.acknowledged.at, nowMs)}.` : readOnly ? '' : 'Not acknowledged.'}${a.silencedUntil ? ` Silenced until ${when(a.silencedUntil, nowMs)}.` : ''} Labels: ${labels}.`)
   }
   const hist = historyLines(doc, me)
-  lines.push(`History, newest first${doc.history.dropped ? ` (${doc.history.dropped} older entries were dropped by the API)` : ''}:`)
+  lines.push(`History, newest first${doc.history.dropped ? ` (${doc.history.dropped} older entries are not kept)` : ''}:`)
   for (const h of hist) lines.push(`- ${when(h.at, nowMs)} ${h.sentence}`)
   return lines.join('\n')
 }

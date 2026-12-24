@@ -53,34 +53,34 @@ async function main() {
     let t0 = Date.now()
     await page.click('[data-testid=run]')
     await page.waitForSelector('[data-testid=progress-text]')
-    await page.waitForFunction(() => /Asking again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
+    await page.waitForFunction(() => /Trying again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
     const line = await text(page, '[data-testid=progress-text]')
     const kept = (await page.$$('[data-testid=chart] tbody tr[data-key]')).length
-    check('busy (503, no Retry-After): the line says the API is busy and when it asks again, over the previous result', /^The API is busy \(HTTP 503\)\. Asking again in [12] s\.$/.test(line) && kept === 4, `${line}; ${kept} legend rows kept`)
+    check('busy (503, no Retry-After): the line says that viz is busy and when it tries again, over the previous result', /^viz is busy\. Trying again in [12] s\.$/.test(line) && kept === 4, `${line}; ${kept} legend rows kept`)
     await page.waitForSelector('[data-testid=error-state]', { timeout: 20000 })
     const took = Date.now() - t0
-    const advice = await text(page, '[data-testid=error-advice]')
+    const failed4 = { title: await text(page, '[data-testid=error-state] .vz-empty-title'), next: await text(page, '[data-testid=failure-next]'), server: await text(page, '[data-testid=server-words]') }
     const tries = queryRanges(requests) - n0
-    check('busy four times: four tries in about 7 s (1 + 2 + 4), then the error state says so, and that the answer was not the API\'s', tries === 4 && took > 6500 && /^The answer was HTTP 503 with no API error in it\. The API stayed busy: the query was sent 4 times over \d+ s/.test(advice) && Math.abs(Number(/over (\d+) s/.exec(advice)[1]) - took / 1000) < 1.5 && !/Change the query/.test(advice), `${tries} tries in ${took} ms; "${advice}"`)
+    check('busy four times: four tries in about 7 s (1 + 2 + 4), then the error state says so, with the answer it got for whoever is asked for help', tries === 4 && took > 6500 && failed4.title === 'viz is busy' && /^It did not answer 4 tries in \d+ s\. Try again in a moment\.$/.test(failed4.next) && Math.abs(Number(/in (\d+) s/.exec(failed4.next)[1]) - took / 1000) < 1.5 && /^HTTP 503/.test(failed4.server), `${tries} tries in ${took} ms; ${JSON.stringify(failed4)}`)
     timed('… and the tries end within 12 s', took < 12000, `${took} ms`)
-    check('busy: the error state offers to run the query again', /Run the query again/.test(await text(page, '[data-testid=error-fix]')))
+    check('busy: the error state offers to try again', (await text(page, '[data-testid=error-state] [data-testid=try-again]')) === 'Try again')
 
     // ---- the real API's own busy refusal carries Retry-After: 1: every retry goes after 1 s.
     await setMockFailure('busy', 4)
     n0 = queryRanges(requests)
     t0 = Date.now()
-    await page.click('[data-testid=error-fix]')
-    await page.waitForFunction(() => /Asking again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
+    await page.click('[data-testid=try-again]')
+    await page.waitForFunction(() => /Trying again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
     const busyLine1 = await text(page, '[data-testid=progress-text]')
     await page.waitForSelector('[data-testid=error-state]', { timeout: 20000 })
     const took1 = Date.now() - t0
-    check('busy with Retry-After: 1 (the real API\'s): asked again after 1 s each time, four tries in about 3 s', /^The API is busy \(HTTP 503\)\. Asking again in 1 s\.$/.test(busyLine1) && queryRanges(requests) - n0 === 4 && took1 > 2500, `${busyLine1}; ${queryRanges(requests) - n0} tries in ${took1} ms`)
+    check('busy with Retry-After: 1 (the real API\'s): asked again after 1 s each time, four tries in about 3 s', /^viz is busy\. Trying again in 1 s\.$/.test(busyLine1) && queryRanges(requests) - n0 === 4 && took1 > 2500, `${busyLine1}; ${queryRanges(requests) - n0} tries in ${took1} ms`)
     timed('… and the tries end within 7 s', took1 < 7000, `${took1} ms`)
 
     // ---- busy once with Retry-After: 1, then an answer: the result, and no error.
     await setMockFailure('storage', 1)
     n0 = queryRanges(requests)
-    await page.click('[data-testid=error-fix]')
+    await page.click('[data-testid=try-again]')
     await settled(page)
     await page.waitForSelector('[data-testid=chart] tbody tr[data-key]', { timeout: 10000 })
     check('busy once (503, Retry-After: 1), then an answer: the result is shown and no error', queryRanges(requests) - n0 === 2 && !(await page.$('[data-testid=error-state]')), `${queryRanges(requests) - n0} tries`)
@@ -88,13 +88,13 @@ async function main() {
     // ---- 429 with Retry-After: 10: the line says so; Cancel stops the wait and keeps the result.
     await setMockFailure('ratelimit', 1)
     await page.click('[data-testid=run]')
-    await page.waitForFunction(() => /limiting requests/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
+    await page.waitForFunction(() => /Trying again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
     const limited = await text(page, '[data-testid=progress-text]')
-    check('429 (not the viz API: a rate limit in front of it): "limiting requests", asking again after Retry-After', /^The API is limiting requests \(HTTP 429\)\. Asking again in (10|9) s\.$/.test(limited), limited)
+    check('429 (not the viz API: a rate limit in front of it): busy, and tried again after Retry-After', /^viz is busy\. Trying again in (10|9) s\.$/.test(limited), limited)
     await page.waitForSelector('[data-testid=cancel]', { timeout: 5000 })
     await page.click('[data-testid=cancel]')
-    await page.waitForSelector('[data-testid=halted]')
-    check('Cancel during a retry stops it; the previous result stays', /Cancelled\. The previous result is shown\./.test(await text(page, '[data-testid=halted]')) && (await page.$$('[data-testid=chart] tbody tr[data-key]')).length === 4)
+    await page.waitForSelector('[data-testid=stopped]')
+    check('Cancel during a retry stops it; the previous result stays', /^Stopped before it finished\. This is the previous result\./.test(await text(page, '[data-testid=stopped]')) && (await page.$$('[data-testid=chart] tbody tr[data-key]')).length === 4)
     await setMockFailure('busy', 0)
     await settled(page)
 
@@ -102,7 +102,7 @@ async function main() {
     await setMockFailure('gateway', 1)
     n0 = queryRanges(requests)
     await page.click('[data-testid=run]')
-    await page.waitForFunction(() => /HTTP 502/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
+    await page.waitForFunction(() => /Trying again in/.test(document.querySelector('[data-testid=progress-text]')?.textContent || ''))
     await settled(page)
     check('502 from the gateway (Retry-After: 1): retried, then the answer', queryRanges(requests) - n0 === 2 && !(await page.$('[data-testid=error-state]')))
 
@@ -111,9 +111,9 @@ async function main() {
     n0 = queryRanges(requests)
     await page.click('[data-testid=run]')
     await page.waitForSelector('[data-testid=error-state]')
-    const tAdvice = await text(page, '[data-testid=error-advice]')
-    check('503 timeout: not retried, and the advice names the time limit and what to narrow', queryRanges(requests) - n0 === 1 && /timeout with HTTP 503\. The API stopped the query at its time limit\. Narrow the time range or select fewer series/.test(tAdvice), tAdvice)
-    await page.click('[data-testid=error-fix]')
+    const tAdvice = await text(page, '[data-testid=error-state]')
+    check('503 timeout: not retried, and the message says that it took too long and what to narrow', queryRanges(requests) - n0 === 1 && /^The query took too long\s?Choose a shorter time range, or select fewer series\./.test(tAdvice) && /timeout, HTTP 503: query timed out$/.test(tAdvice), tAdvice)
+    await page.click('[data-testid=try-again]')
     await ready(page)
 
     // ---- a warning: the banner says the result may be incomplete, then the API's words.
@@ -139,9 +139,9 @@ async function main() {
     const stopMock = await lib.startMock(Number(new URL(MOCK).port), ['--require-token', KEY])
     const stopApp = await lib.startPreview(Number(new URL(APP).port), MOCK)
     try {
-      for (const [label, status, errorType, error, kind, re] of [
-        ['401 (the key was disabled)', 401, 'unauthorized', 'invalid API key', 'auth', /unauthorized with HTTP 401\. The API no longer accepts the key this tab signed in with: it may have been disabled, rotated or expired\. Sign in again with a key that is valid now\./],
-        ['403 (the key lost the read scope)', 403, 'forbidden', 'API key lacks the read scope', 'scope', /forbidden with HTTP 403\. The key this tab signed in with cannot read metrics\. Sign in again with a key that has the read scope\./],
+      for (const [label, status, errorType, error, kind, re, reason] of [
+        ['401 (the key was disabled)', 401, 'unauthorized', 'invalid API key', 'auth', /^Your key no longer works\s?It was disabled, rotated or deleted, or it has expired\. Sign in with another key\./, 'refused'],
+        ['403 (the key lost the read scope)', 403, 'forbidden', 'API key lacks the read scope', 'scope', /^Your key cannot read metrics\s?Sign in with a key that has the read scope\./, 'left'],
       ]) {
         const c = await lib.contextWithKey(browser, KEY)
         const p = await c.newPage()
@@ -150,14 +150,14 @@ async function main() {
         await p.route('**/api/v1/query_range', (route) => route.fulfill({ status, contentType: 'application/json', headers: status === 401 ? { 'WWW-Authenticate': 'Bearer realm="viz"' } : {}, body: JSON.stringify({ status: 'error', errorType, error }) }))
         await p.click('[data-testid=run]')
         await p.waitForSelector('[data-testid=error-state]')
-        const a = await text(p, '[data-testid=error-advice]')
+        const a = await text(p, '[data-testid=error-state]')
         const k = await p.getAttribute('[data-testid=error-state]', 'data-kind')
-        const button = await text(p, '[data-testid=error-fix]')
+        const button = await text(p, '[data-testid=failure-sign-in]')
         await p.unroute('**/api/v1/query_range')
-        await p.click('[data-testid=error-fix]')
-        const form = await p.waitForSelector('[data-testid=sign-in][data-reason=refused]', { timeout: 3000 }).then(() => true, () => false)
+        await p.click('[data-testid=failure-sign-in]')
+        const form = await p.waitForSelector(`[data-testid=sign-in][data-reason=${reason}]`, { timeout: 3000 }).then(() => true, () => false)
         const forgotten = await p.evaluate(() => sessionStorage.getItem('viz.key'))
-        check(`${label}: the advice names the key, and the button, "Sign in again", forgets the key and shows the sign-in form`, k === kind && re.test(a) && button === 'Sign in again' && form && forgotten === null, `${a} | ${button}`)
+        check(`${label}: the message names the key, and the button, "Sign in", forgets the key and shows the sign-in form`, k === kind && re.test(a) && button === 'Sign in' && form && forgotten === null, `${a} | ${button}`)
         if (status === 401) {
           await p.fill('[data-testid=sign-in-key]', KEY)
           await p.click('[data-testid=sign-in-submit]')

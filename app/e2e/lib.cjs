@@ -374,6 +374,13 @@ async function reloadLandings(ctx, cases, { late = 400 } = {}) {
 
 const overflow = (page) => page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }))
 
+/** The page is looked at again, or its tab is no longer the one shown: Playwright's pages say they are always visible. */
+const seen = (page, visible) => page.evaluate((visible) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (visible ? 'visible' : 'hidden') })
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => !visible })
+  document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+}, visible)
+
 async function axe(page, label, check) {
   await page.evaluate(AXE)
   const res = await page.evaluate(async () => {
@@ -388,6 +395,6 @@ async function axe(page, label, check) {
 
 module.exports = {
   launch, readsClipboard, ENGINE, chromium, clock, dated: clock.dated, ROOT, APP, MOCK, T0, T1, Q_RATE, Q_CPU, Q_P95, Q_MANY, Q_BAD, url, TOKENS, tokenValue, tokenRgb, seriesHex, allowedColours,
-  makeChecker, startServers, setMockDelay, setMockFailure, overflow, axe, ping, waitFor,
+  makeChecker, startServers, setMockDelay, setMockFailure, overflow, seen, axe, ping, waitFor,
   REAL, realUp, machineClockOnly, ensureRealStack, realKeys, realKv, startPreview, startMock, contextWithKey, hitAreas, APP_PORT, MOCK_PORT, COARSE_IN_BLINK, reloadLandings, onPageError,
 }
