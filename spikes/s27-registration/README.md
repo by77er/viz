@@ -70,6 +70,7 @@ the keys and the generated configuration are removed from the scratch area.
 |---|---|
 | `probe.mjs` | The probe Worker: creates a tenant exactly as the gateway's bootstrap does (`Tenant.provision`), without a one-time Worker secret for each; reads what a shard and a ledger know of a stream. A `PROBE_KEY` header, a deadline, no storage or timer |
 | `driver.mjs` | Puts the probe up and down; creates tenants and sends the first request of one sender per slot on every way in (Remote Write, OTLP metrics, traces and logs, Loki push), each sent again as the refusal says; keeps senders writing across a release and checks that a query answers every stored request once; changes a tenant's pool. `VIZ_TREE`, `STATE` |
+| `clients.mjs` | Real senders: Prometheus with `remote_write` and the OpenTelemetry Collector with `otlphttp`, default retry settings, writing under names that edge routes to a chosen slot; compares what they sent with what a query answers, sample by sample for Prometheus. The binaries are given with `--bin` and never committed |
 
 Tools reused: `spikes/s11-large-ledger/inventory.mjs` (the account's inventory),
 `spikes/s10-signals-trial/analytics.mjs` (usage).
