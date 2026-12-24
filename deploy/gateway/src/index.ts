@@ -57,6 +57,7 @@
  * body stream; the only change is the added `x-viz-route` header. Nothing is buffered.
  */
 
+import { readCapped } from '../../../contracts/body'
 import API_ROOTS from './api-roots.json'
 import { negotiatedDocumentHeaders, siteResponse, underSiteRoot } from './site'
 
@@ -338,8 +339,8 @@ async function bootstrap(req: Request, env: Env, now: number): Promise<Response>
   if (token === null || !match) return json(401, { error: 'invalid bootstrap token' }, 'bootstrap', { 'WWW-Authenticate': 'Bearer realm="viz-bootstrap"' })
   if (now >= secret.expiresAt) return json(403, { error: 'the bootstrap window has closed; run deploy/bootstrap.mjs again' }, 'bootstrap')
   const url = new URL(req.url)
-  const body = req.body ? await req.arrayBuffer() : new ArrayBuffer(0)
-  if (url.search !== '' || body.byteLength > 0) {
+  // Its limit is no body at all: the first byte is refused, the rest is not read.
+  if (url.search !== '' || (await readCapped(req, 0)) === null) {
     return json(400, { error: 'bootstrap takes no parameters and no body: the tenant is the one bound into the one-time secret' }, 'bootstrap')
   }
   const stub = env.TENANT.get(env.TENANT.idFromName(secret.tenant)) as unknown as TenantRpc

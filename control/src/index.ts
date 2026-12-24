@@ -1,6 +1,7 @@
+import { readCapped } from '../../contracts/body'
 import { Problem } from './errors'
 import { type Identity, type IdentityEnv, identify } from './identity'
-import { OAUTH_PATHS, readCapped, serveOAuth } from './oauth-http'
+import { OAUTH_PATHS, serveOAuth } from './oauth-http'
 import { deadListStatus } from './deadlist'
 import { LIMITERS, type RateLimitEnv, limiterStatus } from './ratelimit'
 import { type OpInput, type OpName, type OpResult, PREFIX, matchRoute } from './routes'

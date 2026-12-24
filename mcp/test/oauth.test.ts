@@ -12,7 +12,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { OAUTH_SCOPES } from '../../contracts/oauth'
 import { hasScopes, retryAfterSeconds } from '../src/auth'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
-import { STEP_UP_MAX_BYTES, readCapped } from '../src/index'
+import { readCapped } from '../../contracts/body'
+import { STEP_UP_MAX_BYTES } from '../src/index'
 import { BASE, type Harness, NOW, controlCall, controlFetcher, env, harness, makeKey, newTenant, rest, rpc, stubOf, telemetry } from './helpers'
 
 const ORIGIN = 'https://viz.bitcru.sh'

@@ -5,6 +5,25 @@ import { BASE, type Harness, type Key, NOW, controlCall, createDashboard, exampl
 import { monitorView } from './fake/services'
 import { dataRegions } from '../src/untrusted'
 
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
+}
+
 /** Every tool's paths, against the fake query service and ruler and the REAL control plane. */
 
 let h: Harness
@@ -382,6 +401,15 @@ describe('the REST surface', () => {
     expect(get.status).toBe(405)
     const txt = await h.fetch(new Request(`${BASE}/api/v1/agent/tools/query`, { method: 'POST', headers: { Authorization: `Bearer ${agent.key}`, 'Content-Type': 'text/plain' }, body: 'expr=up' }))
     expect(txt.status).toBe(415)
+  })
+
+  it('a body that never ends is refused at 1 MiB, and no more of it is read', async () => {
+    const e = endless()
+    const res = await h.fetch(new Request(`${BASE}/api/v1/agent/tools/query`, { method: 'POST', headers: { Authorization: `Bearer ${agent.key}`, 'Content-Type': 'application/json' }, body: e.body }))
+    expect(res.status).toBe(413)
+    expect(((await res.json()) as any).error.code).toBe('body-too-large')
+    expect(e.asked()).toBeLessThanOrEqual((1 << 20) + (4 * 64 << 10))
+    expect(e.cancelled()).toBe(true)
   })
 
   it('the MCP and REST surfaces give the same result for the same call', async () => {

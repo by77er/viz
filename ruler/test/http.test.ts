@@ -2,17 +2,37 @@
  * The HTTP API: authentication and scopes, Prometheus' response shapes, agreement between
  * the routes and `openapi.json`, and tenant isolation on every route.
  */
+import { env } from 'cloudflare:workers'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import spec from '../openapi.json'
-import { goTime, promFloat, ROUTES } from '../src/http'
+import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
 import { ALL_SCOPES, apiKey, call } from './api'
-import { tenantWorld, world, T0 } from './harness'
+import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
 
 const amConfig = {
   route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' },
   receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }],
+}
+
+/** A body that never ends, in chunks of 64 KiB, and how much of it was asked for. A reader that does not stop ends at 64 MiB, and fails the test on that. */
+function endless(): { body: ReadableStream<Uint8Array>; asked: () => number; cancelled: () => boolean } {
+  let bytes = 0
+  let cancelled = false
+  const chunk = new Uint8Array(64 << 10).fill(0x20)
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (bytes >= 64 << 20) return ctl.close()
+        bytes += chunk.length
+        ctl.enqueue(chunk)
+      },
+      cancel: () => void (cancelled = true),
+    }),
+    asked: () => bytes,
+    cancelled: () => cancelled,
+  }
 }
 
 /** Fill a path template with something that reaches the handler. */
@@ -68,6 +88,20 @@ describe('authentication and scopes (edge\'s API-key verification, imported)', (
     expect((await call(null, 'GET', '/api/v1/monitors/not-an-id')).status).toBe(404)
     expect((await call(null, 'PATCH', '/api/v1/monitors')).status).toBe(405)
     expect((await call(null, 'POST', '/api/v1/rules')).status).toBe(405)
+  })
+})
+
+describe('request bodies', () => {
+  it('a body that never ends is refused at 4 MiB, and no more of it is read', async () => {
+    const key = await apiKey(newTenant('body'))
+    for (const path of ['/api/v1/monitors', '/api/v1/monitors/rulefile']) {
+      const e = endless()
+      const res = await api.fetch(new Request(`https://viz.test${path}`, { method: 'POST', headers: { Authorization: key.auth, 'Content-Type': 'application/json' }, body: e.body }), env as unknown as ApiEnv)
+      expect(res.status, path).toBe(413)
+      expect(await res.json()).toEqual({ error: { code: 'too_large', message: `the request body is larger than ${4 << 20} bytes` } })
+      expect(e.asked(), path).toBeLessThanOrEqual((4 << 20) + (4 * 64 << 10))
+      expect(e.cancelled(), path).toBe(true)
+    }
   })
 })
 
