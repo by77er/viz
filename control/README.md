@@ -1903,7 +1903,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
 
 `test/ratelimit.test.ts`, 19 tests:
 - **Source**:
-  - Register and authorize (GET and HEAD) share one budget per network. The sixth counted request
+  - Register and authorize (GET and HEAD) have a budget each per network. The sixth counted request of one
     is 429 with `Retry-After: 60`, JSON, `no-store`, CORS and `too_many_requests`, and a plain-text
     page at `/oauth/authorize` with no request handle. Another network is served.
   - Not counted: the metadata, an `OPTIONS` at each of the four endpoints, `GET /oauth/register` and

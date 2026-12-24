@@ -251,11 +251,11 @@ describe('consent: a person approves, with a key that holds admin, and never gra
       return { page: res.text, ...(await approve(await personKey(t.admin), handle!, { dryRun: true, ...(scopes ? { scopes } : {}) })).body }
     }
     const suggests = await wide('dashboards:read dashboards:write', ['dashboards:write'])
-    expect(suggests.page).toContain('for a person to apply (includes dashboards:read)\n')
+    expect(suggests.page).toMatch(/for a person to apply\n {32}includes dashboards:read\n/)
     expect([suggests.grant.scopes, suggests.withheld]).toEqual([['dashboards:write'], []])
     expect(suggests.warnings).toContain('dashboards:write includes dashboards:read: the application can do that too.')
     const changes = await wide('read dashboards:apply')
-    expect(changes.page).toContain(' (includes dashboards:read and dashboards:write)\n')
+    expect(changes.page).toMatch(/only if the tenant lets agents apply\n {32}includes dashboards:read and dashboards:write\n/)
     expect([changes.grant.scopes, changes.withheld]).toEqual([['read', 'dashboards:apply'], []])
     expect(changes.warnings).toContain('dashboards:apply includes dashboards:read and dashboards:write: the application can do that too.')
     const both = await wide('dashboards:read dashboards:write')

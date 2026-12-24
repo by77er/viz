@@ -364,7 +364,8 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig): Pro
         ? [`              The approval code goes to ${new URL(redirectUri).hostname}, not to ${docHost}, which published the description.`]
         : []),
     'Asks for:',
-    ...scope.ok.map((s) => `              ${s.padEnd(pad)}  ${SCOPE_TEXT[s]}${OAUTH_SCOPE_INCLUDES[s].length > 0 ? ` (includes ${OAUTH_SCOPE_INCLUDES[s].join(' and ')})` : ''}`),
+    // What a scope includes is on a line of its own: beside the description it would be longer than a window shows (review of the line, design-system/reviews/consent-includes).
+    ...scope.ok.flatMap((s) => [`              ${s.padEnd(pad)}  ${SCOPE_TEXT[s]}`, ...(OAUTH_SCOPE_INCLUDES[s].length > 0 ? [`              ${' '.repeat(pad)}  includes ${OAUTH_SCOPE_INCLUDES[s].join(' and ')}`] : [])]),
     `Resource:     ${resource}`,
     `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days; revocable at any time.`,
     '              It never gets a scope the approving key does not hold.',
