@@ -66,7 +66,8 @@ async function main() {
     await page.waitForSelector('[data-testid=sign-out]')
     const who = (await page.textContent('[data-testid=settings-key] dl')).replace(/\s+/g, ' ')
     check('real API: Settings shows control\'s answer: tenant, key name with its public part, scopes; never the secret', who.includes('Tenantviz-app-e2e') && /Keyapp-read \(viz_[A-Za-z0-9]+_…\)/.test(who) && who.includes('Scopesread') && !who.includes(keys.read.split('_')[2]), who.replace(/viz_\w+/g, 'viz_…'))
-    check('real API: Settings shows the API\'s version', /viz/.test(await page.textContent('[data-testid=api-version]')))
+    await page.waitForFunction(() => /viz/.test(document.querySelector('[data-testid=api-version]').textContent), null, { timeout: 10000 }).catch(() => {}) // an answer of its own
+    check('real API: Settings shows the API\'s version', /viz/.test(await page.textContent('[data-testid=api-version]')), await page.textContent('[data-testid=api-version]'))
     check('real API: the key was in no address', !sent.some((u) => u.includes(keys.read.split('_')[2]) || u.includes(keys.write.split('_')[2])))
 
     // ---- the same data, read from the real API and from the mock
