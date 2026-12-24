@@ -23,9 +23,10 @@ test('OPS-01 /healthz needs no key, is never cached, and says of every backend w
   for (const [name, b] of Object.entries(res.json.backends)) assert.ok(b.ok === true && b.status === 200 && Number.isFinite(b.ms), `${name}: ${JSON.stringify(b)}`)
 })
 
-test('OPS-02 /healthz names the release that serves, as the 40 digits of its commit', async () => {
+test('OPS-02 /healthz names the release that serves: its commit, or when it was made if somebody deployed by hand', async () => {
   const { release } = ok(await http('GET', '/healthz'), 200).json
-  assert.match(release, /^[0-9a-f]{40}$/)
+  // `local-<UTC time>` is what deploy/deploy.sh calls a release when nobody tells it the commit.
+  assert.match(release, /^([0-9a-f]{40}|local-\d{8}T\d{6})$/)
 })
 
 test('OPS-03 /healthz says which release each part runs, so a deploy that stopped half way shows', { todo: 'OPS-F6: only the gateway\'s release is given; after a deploy that stopped half way it still names the old one, or already the new one, with nothing said of the other Workers' }, async () => {
