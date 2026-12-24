@@ -1,17 +1,15 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
-//   node scripts/mutants.mjs [substring of a mutant name] [-- test/a.test.ts …]   (from edge/, in a COPY)
+//   node scripts/mutants.mjs [substring of a mutant name]      (from edge/, in a COPY)
 //   node scripts/mutants.mjs --check                            only check that every pattern applies
 //
-// Test files after `--`: run only those (a mutant has to fail them). Each run has a module cache of
-// its own, or it may be served the code of the mutant before it (AGENTS.md, Shared machine).
+// The suite must first pass without a mutant: any failure below counts as a kill, so a copy whose
+// tests cannot start would kill every mutant. When it does not pass, the script exits with 2.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
 // shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
 // `shard/` and `edge/` (with links to their node_modules) elsewhere and run it there.
 import { execSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -27,7 +25,7 @@ const mutants = [
     "const { tenant } = await authenticate(req, env.CONFIG, 'write')\n\n  const contentType",
     "const tenant = req.headers.get('X-Scope-OrgID') ?? (await authenticate(req, env.CONFIG, 'write')).tenant\n\n  const contentType"],
   ['ack before the appends complete', 'src/route.ts',
-    'return { results: (await Promise.all(pending)).flat(), batches, plan }',
+    'return { results: await Promise.all(pending), batches, plan }',
     "void Promise.all(pending)\n  return { results: [{ status: 'ok', incarnation: 0, seq: 0, duplicate: false }], batches, plan }"],
   ['fingerprint not derived from the batch (random)', 'src/route.ts',
     'fingerprints: await Promise.all(list.map((b) => sha256Hex(b.bytes)))', 'fingerprints: list.map(() => crypto.randomUUID())'],
@@ -37,8 +35,8 @@ const mutants = [
     'this.routes.push(`job=${utf8.decode(buf.subarray(js, je))}\\u0000instance=${utf8.decode(buf.subarray(is, ie))}`)', 'this.routes.push(`job=${utf8.decode(buf.subarray(js, je))}`)'],
   ['routing by series instead of sender', 'src/route.ts',
     'slotOfSeries[i] = slotOfRoute[c.routeOf[i]!]!', 'slotOfSeries[i] = slotFor(map, tenant, c.routes[c.routeOf[i]!]! + i)'],
-  ['accept expired timestamps', 'src/batch.ts', 'if (!(ts >= this.minTs)) return', 'if (Number.isNaN(ts)) return'],
-  ['accept timestamps far in the future', 'src/batch.ts', 'if (!(ts <= this.maxTs)) return', 'if (Number.isNaN(ts)) return'],
+  ['accept expired timestamps', 'src/batch.ts', 'if (!(ts >= this.minTs)) {', 'if (Number.isNaN(ts)) {'],
+  ['accept timestamps far in the future', 'src/batch.ts', 'if (!(ts <= this.maxTs)) {', 'if (Number.isNaN(ts)) {'],
   ['2xx on backpressure', 'src/route.ts',
     "    return { status: 'backpressure', retryAfterMs, plan }\n", ''],
   ['2xx on shard error', 'src/route.ts',
@@ -57,13 +55,14 @@ const mutants = [
   ['series id: carry between halves dropped', 'src/batch.ts',
     "hi = (Math.imul(hi, 435) + (lo << 8) + (((lo >>> 16) * 435 + (((lo & 0xffff) * 435) >>> 16)) >>> 16)) | 0\n        lo = Math.imul(lo, 435)\n      }\n      out[p] = (ve - vs) & 255",
     "hi = (Math.imul(hi, 435) + (lo << 8)) | 0\n        lo = Math.imul(lo, 435)\n      }\n      out[p] = (ve - vs) & 255"],
-  ['exponential histograms silently dropped (OTLP)', 'src/otlp.ts', "else if (kind === 'exponential histogram') reason = REFUSED.exponential", "else if (kind === 'exponential histogram') return false"],
-  ['delta sums and histograms stored as if cumulative', 'src/otlp.ts', "(kind === 'sum' || kind === 'histogram') && temporality !== CUMULATIVE", "(kind === 'sum' || kind === 'histogram') && temporality === 0"],
+  ['histograms silently dropped (OTLP)', 'src/otlp.ts',
+    "if (field === 9) m.rejectPoints('histograms are not supported', points)", 'if (field === 9) {}'],
+  ['delta sums stored as if cumulative', 'src/otlp.ts', 'if (sum && temporality !== CUMULATIVE) {', 'if (sum && temporality === 0) {'],
   ['Remote Write 204 despite rejected samples', 'src/index.ts', 'if (c.rejectedTotal > 0) {', 'if (false) {'],
   ['NaN payload lost (value through a JS number)', 'src/batch.ts',
     'for (let i = 0; i < 8; i++) v[p + i] = src[off + i]!',
     'this.valView.setFloat64(p, Number.isNaN(new DataView(src.buffer, src.byteOffset).getFloat64(off, true)) ? NaN : new DataView(src.buffer, src.byteOffset).getFloat64(off, true), true)'],
-  ['batches not split under the DO value limit', 'src/batch.ts', 'if (point > from && batchBytes(table, to - from + 1) > maxBatchBytes) {', 'if (false) {'],
+  ['batches not split under the DO value limit', 'src/batch.ts', 'if (n > 1 && pad8(16 + table) + pad8(4 * n) + 16 * n > maxBatchBytes) break', ''],
   ['decompressed size limit not enforced (snappy)', 'src/snappy.ts', 'if (len > maxLen) throw', 'if (false) throw'],
   ['snappy copy bounds not checked', 'src/snappy.ts', 'if (offset === 0 || offset > op || op + l > len) throw', 'if (false) throw'],
   // contracts v2
@@ -74,7 +73,7 @@ const mutants = [
   ['timestamps after year 9999 accepted', 'src/batch.ts', 'Math.min(now + limits.acceptAheadMs, CONTRACT.maxTimestampMs)', 'Math.min(now + limits.acceptAheadMs, Number.MAX_SAFE_INTEGER)'],
   ['INGEST_LIMITS may loosen the contract label limits', 'src/limits.ts', 'out.maxLabelsPerSeries = Math.min(out.maxLabelsPerSeries, CONTRACT.maxLabelsPerSeries)', ''],
   ['INGEST_LIMITS may raise the batch cap', 'src/limits.ts', 'out.maxBatchBytes = Math.min(out.maxBatchBytes, CONTRACT.maxBatchBytes)', ''],
-  ['label set larger than a batch not rejected', 'src/batch.ts', 'if (batchBytes(bytes, 1) > L.maxBatchBytes) return -Reject.SeriesTooLarge', ''],
+  ['label set larger than a batch not rejected', 'src/batch.ts', 'if (pad8(16 + bytes) + 8 + 16 > L.maxBatchBytes) return -Reject.SeriesTooLarge', ''],
   ['OTLP point attribute job/instance not renamed', 'src/otlp.ts', "return name === 'job' ? 'exported_job' : name === 'instance' ? 'exported_instance' : name", 'return name'],
   ['too_large from a shard treated as success', 'src/route.ts', "const tooLarge = results.filter((r) => r.status === 'too_large')", 'const tooLarge = [] as typeof results'],
   ['no re-split after too_large', 'src/route.ts', ';({ results, batches, plan } = await attempt(env, map, tenant, c, make, cap, limit, rate, stored))\n', ''],
@@ -209,7 +208,7 @@ const mutants = [
   ['review (D77): R2 the probe ignores a changed pool or epoch', 'src/early.ts', '  if (map.pool !== e.plan.pool || map.epoch !== e.plan.epoch) {', '  if (false) {'],
   ['review (D77): R3 the body key without path, content type and encoding', 'src/early.ts', "return `${sk}\\u0000${parts.join('\\u0000')}\\u0000${hex}`", 'return `${sk}\\u0000${hex}`'],
   ['review (D77): R4 a duplicate counts as stored', 'src/route.ts', 'if (!last.duplicate) stored.any = true', 'stored.any = true'],
-  ['review (D77): R5 series rounds exhausted: 429 even after a stored part', 'src/route.ts', 'if (round >= rounds) return stored.any ?', 'if (round >= rounds) return false ?'],
+  ['review (D77): R5 series rounds exhausted: 429 even after a stored part', 'src/route.ts', 'if (round >= 3) return stored.any ?', 'if (round >= 3) return false ?'],
   ['review (D77): R6 an accepted body is not forgotten', 'src/early.ts', "} else if (key !== null && outcome.status === 'ok') {\n    forget(key)", '} else if (false) {\n    forget(key)'],
   ['review (D77): R7 every body hashed, no suspect gate', 'src/early.ts', '  if (t === undefined) return null\n  if (t <= Date.now()) {', '  if (false) {'],
   ['review (D77): R8 the probe\'s overload answer ignored', 'src/early.ts', "  if (overload > 0) return { status: 'overloaded'", "  if (false) return { status: 'overloaded'"],
@@ -217,109 +216,51 @@ const mutants = [
   ['review (D77): F1 a slot that stopped early does not release its grant (M-2)', 'src/route.ts', 'if (token !== null && stub !== null && sent < batches.length) {', 'if (false) {'],
   ['review (D77): F2 the refused-body cache not bounded by bytes (m-5)', 'src/early.ts', 'bodyBytes + cost > MAX_BODY_BYTES)', 'false)'],
   ['review (D77): F3 a plan over a sixteenth of the bound is remembered (m-5)', 'src/early.ts', 'if (cost > MAX_BODY_BYTES / 16) return', 'if (false) return'],
-  // histograms and summaries (D108; contracts/BATCH.md "Points of several series"): the values and labels …
-  ['points (D108): H1 bucket counts not cumulative', 'src/distribution.ts', '        lo += this.lo[i]!\n        hi += this.hi[i]!', '        lo = this.lo[i]!\n        hi = this.hi[i]!'],
-  ['points (D108): H2 no carry between the halves of a cumulative count', 'src/distribution.ts', '          lo -= 4294967296\n          hi++', '          lo -= 4294967296'],
-  ['points (D108): H3 counts rounded to doubles before they are added', 'src/distribution.ts', '      let lo = 0\n      let hi = 0\n      for (let i = 0; i < n; i++) {', '      let lo = 0\n      let hi = 0\n      for (let i = 0, t = 0; i < n; i++) {\n        t += this.hi[i]! * 4294967296 + this.lo[i]!\n        this.view.setFloat64(8 * i, t, true)\n        continue'],
-  ['points (D108): H4 +Inf is the sum of the buckets, not the count', 'src/distribution.ts', '      this.setCount(n)\n', '      this.view.setFloat64(8 * n, hi * 4294967296 + lo + this.hi[n]! * 4294967296 + this.lo[n]!, true)\n'],
-  ['points (D108): H5 a sum of 0 stored for a histogram without one', 'src/distribution.ts', 'this.summed = histogram ? this.hasSum || stale : true', 'this.summed = true'],
-  ['points (D108): H6 a summary without a sum gets no _sum', 'src/distribution.ts', 'this.summed = histogram ? this.hasSum || stale : true', 'this.summed = this.hasSum || stale'],
-  ['points (D108): H7 a last bound of +Inf stored as a second +Inf bucket', 'src/distribution.ts', 'const n = histogram && this.nAt > 0 && this.at[this.nAt - 1] === Infinity ? this.nAt - 1 : this.nAt', 'const n = this.nAt'],
-  ['points (D108): H8 le as JavaScript writes the number', 'src/distribution.ts', '    s = format(v)\n', '    s = String(v)\n'],
-  ['points (D108): H9 le has no exponent below 1e21', 'src/distribution.ts', 'size >= 1e6)', 'size >= 1e21)'],
-  ['points (D108): H9b le has an exponent of one digit', 'src/distribution.ts', "e.slice(1).padStart(2, '0')", 'e.slice(1)'],
-  ['points (D108): H10 the sum of the point before is kept', 'src/distribution.ts', 'this.hasSum = this.over = false', 'this.over = false'],
-  ['points (D108): H11 a quantile without a value gets the one of the point before', 'src/distribution.ts', 'this.quantileValues[8 * i + k] = src === null ? 0 : src[off + k]!', 'if (src !== null) this.quantileValues[8 * i + k] = src[off + k]!'],
-  ['points (D108): H12 unpacked bucket counts not read', 'src/otlp.ts', '      case 0x31: // one of bucket_counts\n        r.fixed64()\n        d.bucket(r.lo, r.hi)', '      case 0x31: // one of bucket_counts\n        r.fixed64()'],
-  ['points (D108): H13 64-bit counts of JSON read as doubles', 'src/otlp.ts', '    if (v.length > 15) {', '    if (false) {'],
-  ['points (D108): H14 the unit 1 written as _ratio on a histogram', 'src/otlp.ts', "kind === 'gauge' || (kind === 'sum' && !monotonic))", "!(kind === 'sum' && monotonic))"],
-  ['points (D108): H15 a sender\'s own le on the bucket series as well', 'src/otlp.ts', 'if (own >= 0) offs[4 * own + 3] = i < labelled ? offs[4 * own + 2]! : ownEnd', ''],
-  ['points (D108): H16 a sender\'s own le lost from the sum and the count', 'src/otlp.ts', 'if (own >= 0) offs[4 * own + 3] = i < labelled ? offs[4 * own + 2]! : ownEnd', 'if (own >= 0) offs[4 * own + 3] = offs[4 * own + 2]!'],
-  ['points (D108): H17 a resource\'s own le lost after a refused point', 'src/otlp.ts', '    if (own >= 0) offs[4 * own + 3] = ownEnd\n    return refused', '    if (own >= 0 && refused === 0) offs[4 * own + 3] = ownEnd\n    return refused'],
-  // … staleness …
-  ['points (D108): S1 a stale point leaves its _sum alone', 'src/distribution.ts', 'this.summed = histogram ? this.hasSum || stale : true', 'this.summed = histogram ? this.hasSum : true'],
-  ['points (D108): S2 a stale point needs its counts', 'src/distribution.ts', 'if (!stale && nCounts !== nAt + 1', 'if (nCounts !== nAt + 1'],
-  ['points (D108): S3 NO_RECORDED_VALUE ignored on a histogram or summary', 'src/distribution.ts', '    if (stale) {\n', '    if (false) {\n'],
-  // … what is refused …
-  ['points (D108): R1 bounds out of order accepted', 'src/distribution.ts', 'at[i]! > at[i - 1]!)) return REFUSED.bounds', 'at[i]! === at[i]!)) return REFUSED.bounds'],
-  ['points (D108): R2 a bound given twice accepted', 'src/distribution.ts', 'at[i]! > at[i - 1]!)) return REFUSED.bounds', 'at[i]! >= at[i - 1]!)) return REFUSED.bounds'],
-  ['points (D108): R3 a first bound of NaN accepted', 'src/distribution.ts', 'i === 0 ? at[0]! === at[0]! :', 'i === 0 ? true :'],
-  ['points (D108): R4 counts that do not match the bounds accepted', 'src/distribution.ts', 'if (!stale && nCounts !== nAt + 1 && (nCounts !== 0 || nAt !== 0)) return REFUSED.counts', ''],
-  ['points (D108): R5 bounds without any counts accepted', 'src/distribution.ts', '(nCounts !== 0 || nAt !== 0)', '(nCounts !== 0)'],
-  ['points (D108): R6 one quantile twice accepted', 'src/distribution.ts', 'if (a === b || (a !== a && b !== b)) return REFUSED.quantiles', ''],
-  ['points (D108): R7 a histogram outside the accept window stored', 'src/otlp.ts', '    if (outside !== 0) return this.c.reject(outside, 1)\n    let reason', '    let reason'],
-  ['points (D108): R8 the first metric refused for a reason not named', 'src/otlp.ts', 'if (reason !== 0) return this.c.reject(reason, 1, this.name)', 'if (reason !== 0) return this.c.reject(reason, 1)'],
-  ['points (D108): R9 more buckets held than a batch can have', 'src/distribution.ts', '    if (this.nCounts > this.most) this.over = true\n', ''],
-  // … and whole or not at all.
-  ['points (D108): W1 no check for room: a histogram over the limits is a 413', 'src/otlp.ts', '      refused = c.room(rows, bytes)', '      refused = 0 * bytes'],
-  ['points (D108): W2 a sender\'s own le not in the room asked for', 'src/otlp.ts', ': ownBytes)', ': 0)'],
-  ['points (D108): W3 a point of more than one batch accepted', 'src/batch.ts', '    if (batchBytes(bytes, n) > L.maxBatchBytes) return Reject.PointTooLarge\n', ''],
-  ['points (D108): W4 histograms decoded before gauges', 'src/otlp.ts', '  for (const fields of [SINGLE, SEVERAL]) {', '  m.several = true\n  for (const fields of [SEVERAL, SINGLE]) {'],
-  ['points (D108): W5 the rows of a point not marked as one', 'src/batch.ts', 'this.push(series[i]!, ts, i === 0 ? 0 : 1)', 'this.push(series[i]!, ts, 0)'],
-  ['points (D108): W6 at the series limit only the refused series\' rows left out', 'src/route.ts', '    skip.fill(1, from, to)', '    for (let r = from; r < to; r++) skip[r] = refused[c.rowSeries[r]!]!'],
-  ['points (D108): W7 partial_success counts samples, not points, at the series limit', 'src/index.ts', 'c.rejectedTotal + (l?.points ?? 0)', 'c.rejectedTotal + (l?.rows ?? 0)'],
-  ['points (D108): W8 three rounds at the series limit, however many batches', 'src/route.ts', 'const rounds = 3 + 2 * plan.slots.reduce((most, [, list]) => Math.max(most, list.length), 0)', 'const rounds = 3'],
-  ['points (D108): W9 rows left out let others into their batch', 'src/batch.ts', '  for (let r = 0; r < c.nRows; r++) {\n    const slot = slotOfSeries', '  if (skip) {\n    const kept = Array.from({ length: c.nRows }, (_, r) => r).filter((r) => !skip[r])\n    const d = Object.assign(Object.create(Object.getPrototypeOf(c)) as Collector, c, { nRows: kept.length, rowSeries: Uint32Array.from(kept, (r) => c.rowSeries[r]!), rowPart: Uint8Array.from(kept, (r) => c.rowPart[r]!), rowTs: Float64Array.from(kept, (r) => c.rowTs[r]!), rowVal: Uint8Array.from(kept.flatMap((r) => [...c.rowVal.subarray(8 * r, 8 * r + 8)])) })\n    return buildBatches(d, slotOfSeries, maxBatchBytes)\n  }\n  for (let r = 0; r < c.nRows; r++) {\n    const slot = slotOfSeries'],
-  ['points (D108): W10 every round sends every batch again', 'src/route.ts', '      if (before) {\n        last = before', '      if (before && false) {\n        last = before'],
-  ['points (D108): W11 a slot stops at the first batch refused for the series limit', 'src/route.ts', '        limited.push(last)\n        continue', '        return await done(last)'],
-  ['points (D108): W12 only the last refusal of a slot is reported', 'src/route.ts', '        limited.push(last)\n', '        limited[0] = last\n'],
-  // … and the scope they were recorded under
-  ['points (D108): C1 the scope not on the series of a histogram (protobuf)', 'src/otlp.ts', 'm.scope(scope, fields === SEVERAL, meter.over)', 'm.scope(scope, false, meter.over)'],
-  ['points (D108): C2 the scope on gauges and sums as well', 'src/otlp.ts', '    if (labelled) {\n', '    if (true) {\n'],
-  ['points (D108): C3 a gauge or sum of another scope written over the first', 'src/otlp.ts', '    if (this.ofAnotherScope(series)) return this.c.reject(REFUSED.scope, 1, this.name)\n', ''],
-  ['points (D108): C4 a histogram of another scope written over the first', 'src/otlp.ts', 'if (this.ofAnotherScope(this.partSeries[i]!)) reason = REFUSED.scope', ';'],
-  ['points (D108): C5 only a histogram\'s first series looked up', 'src/otlp.ts', 'for (let i = 0; i < d.rows && reason === 0; i++)', 'for (let i = 0; i < 1 && reason === 0; i++)'],
-  ['points (D108): C6 only a histogram\'s first series taken', 'src/otlp.ts', '    for (let i = 0; i < d.rows; i++) this.take(this.partSeries[i]!)\n', '    this.take(this.partSeries[0]!)\n'],
-  ['points (D108): C7 a series taken by a point that was not stored', 'src/otlp.ts', '    if (this.c.nRows > rows) this.take(series)\n', '    if (this.c.nRows >= rows) this.take(series)\n'],
-  ['points (D108): C8 a scope known by its name alone', 'src/otlp.ts', 'hashes([name, version, schemaUrl])', 'hashes([name])'],
-  ['points (D108): C9 a scope\'s attributes do not make it another', 'src/otlp.ts', '    a += x\n    b += y\n', '    void (x + y)\n'],
-  ['points (D108): C10 the order of its attributes makes a scope another', 'src/otlp.ts', '    a += x\n    b += y\n', '    a = Math.imul(a, 31) + x\n    b = Math.imul(b, 31) + y\n'],
-  ['points (D108): C11 the fields of a scope run together', 'src/otlp.ts', '    add(0x10000) // the end of a string: no character\n', ''],
-  ['points (D108): C12 an attribute called name in the place of the scope\'s name', 'src/otlp.ts', "m.set('otel_scope_name', scope.name).set(", "m.set('otel_scope_name', m.get('otel_scope_name') ?? scope.name).set("],
-  ['points (D108): C13 the same, only of a scope without a name', 'src/otlp.ts', "m.set('otel_scope_name', scope.name).set(", "m.set('otel_scope_name', scope.name || (m.get('otel_scope_name') ?? '')).set("],
-  ['points (D108): C14 a field the scope does not have hides the resource\'s label', 'src/otlp.ts', "        if (v === '') continue\n", ''],
-  ['points (D108): C15 the resource\'s label wins over the scope\'s', 'src/otlp.ts', 'if (slot !== undefined) this.replace(slot, v, this.scopeReplaced)', 'if (slot !== undefined) continue'],
-  ['points (D108): C16 the resource\'s label stays replaced under the next scope', 'src/otlp.ts', '    this.restore(this.scopeReplaced)\n', '    this.scopeReplaced.length = 0\n'],
-  ['points (D108): C17 the labels of the last scope looked for under the next', 'src/otlp.ts', '    for (const name of this.scopeNames) this.sharedSlot.delete(name)\n', ''],
-  ['points (D108): C18 a label replaced twice does not get its own value back', 'src/otlp.ts', 'for (let i = replaced.length - 3; i >= 0; i -= 3)', 'for (let i = 0; i < replaced.length; i += 3)'],
-  ['points (D108): C19 a scope with too many attributes accepted', 'src/otlp.ts', 'm.scope(scope, fields === SEVERAL, meter.over)', 'm.scope(scope, fields === SEVERAL, false)'],
-  ['points (D108): C20 a scope counted without its resource (protobuf)', 'src/otlp.ts', 'scopeMetrics(r, m, view, meter.reset(used), fields)', 'scopeMetrics(r, m, view, meter.reset(), fields)'],
-  ['points (D108): C21 a scope counted without its resource (JSON)', 'src/otlp.ts', '        meter.reset(used)\n', '        meter.reset()\n'],
-  ['points (D108): C22 the scope\'s fields read only where they stand before the metrics', 'src/otlp.ts', '      metrics++\n      r.pos = r.len()\n', '      metrics++\n      r.pos = end\n'],
 ]
+if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}edge`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const rest = process.argv.slice(2)
-const files = rest.includes('--') ? rest.splice(rest.indexOf('--')).slice(1) : []
-const only = check ? undefined : rest[0]
+// No module cache: it may serve the previous mutant's code (AGENTS.md, Shared machine).
+const SUITE = 'npx vitest run --maxWorkers=2 --no-fsModuleCache'
+/** The suite's output if it failed, or null. */
+const failure = () => {
+  try {
+    execSync(SUITE, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return String(e.stdout) + String(e.stderr)
+  }
+}
+
+const only = process.argv[2]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+if (chosen.length === 0) {
+  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
+  process.exit(2)
+}
+const out = failure()
+if (out !== null) {
+  console.error(`the unmutated tests fail (${SUITE}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
+  process.exit(2)
+}
 let survived = 0
-for (const [name, file, from, to] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, file, from, to] of chosen) {
   const original = readFileSync(file, 'utf8')
   if (!original.includes(from)) {
     console.log(`NOT APPLIED  ${name} (pattern not found in ${file})`)
     survived++
     continue
   }
-  if (check) continue
-  writeFileSync(file, original.replace(from, to))
-  let verdict = 'SURVIVED '
-  let detail = ''
-  const cache = mkdtempSync(join(tmpdir(), 'viz-edge-mutant-'))
+  writeFileSync(file, original.replace(from, () => to))
+  let out
   try {
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${files.join(' ')}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-  } catch (e) {
-    const out = String(e.stdout) + String(e.stderr)
-    const failed = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1])
-    // A run that died, or whose failed tests only ran out of time, says nothing about the mutant: run it again.
-    verdict = failed.length > (out.match(/^TestTimeoutError: /gm) ?? []).length ? 'KILLED   ' : 'NO RESULT'
-    detail = failed.slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
+    out = failure()
   } finally {
     writeFileSync(file, original)
-    rmSync(cache, { recursive: true, force: true })
   }
-  if (verdict !== 'KILLED   ') survived++
-  console.log(`${verdict} ${name}${detail ? `  ← ${detail}` : ''}`)
+  const failed = out !== null
+  const detail = failed ? [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '') : ''
+  if (!failed) survived++
+  console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
 }
-if (check) console.log(survived === 0 ? `all ${mutants.length} patterns apply` : `${survived} pattern(s) do not apply`)
-else console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived, not applied or without a result`)
+console.log(survived === 0 ? 'all mutants killed' : `${survived} mutant(s) survived or not applied`)
 process.exit(survived === 0 ? 0 : 1)
