@@ -21,6 +21,7 @@
 mod api;
 mod eval;
 mod functions;
+mod place;
 pub mod promqltest;
 mod types;
 
@@ -72,7 +73,20 @@ pub fn query_instant_expr(
 
 pub(crate) fn parse(query: &str) -> Result<Expr, Error> {
     guard_durations(query)?;
-    promql_parser::parser::parse(query).map_err(Error::Parse)
+    let expr = promql_parser::parser::parse(query).map_err(|e| refused(query, &e))?;
+    eval::supported(&expr)?;
+    Ok(expr)
+}
+
+/// The parser's refusal of `query`, with its place where that can be told ([`place::explain`]).
+fn refused(query: &str, message: &str) -> Error {
+    Error::Parse(match place::explain(query, message) {
+        Some((at, what)) => {
+            let (line, col) = place::line_col(query, at);
+            format!("{line}:{col}: parse error: {what}")
+        }
+        None => format!("parse error: {message}"),
+    })
 }
 
 /// `promql-parser` 0.11 panics (`Duration::from_secs_f64`) when a bare
@@ -101,7 +115,7 @@ fn guard_durations(query: &str) -> Result<(), Error> {
                 None => text.parse::<f64>().unwrap_or(f64::NAN),
             };
             if !(0.0..=MAX_SECONDS).contains(&value) {
-                return Err(Error::Parse(format!("duration {text:?} is out of range")));
+                return Err(Error::Parse(format!("parse error: duration {text:?} is out of range")));
             }
         }
         prev2 = prev;
@@ -111,7 +125,9 @@ fn guard_durations(query: &str) -> Result<(), Error> {
 }
 
 fn check_range(start_ms: i64, end_ms: i64, step_ms: i64, opts: &EvalOptions) -> Result<Steps, Error> {
-    if step_ms > 0 && end_ms >= start_ms && end_ms.checked_sub(start_ms).map(|d| d / step_ms) .is_none_or(|n| n as u128 + 1 > opts.max_steps as u128) {
+    // Prometheus bounds the steps from start to end, not the points at them (one more): a range
+    // of exactly `max_steps` steps is answered.
+    if step_ms > 0 && end_ms >= start_ms && end_ms.checked_sub(start_ms).map(|d| d / step_ms).is_none_or(|n| n as u128 > opts.max_steps as u128) {
         return Err(Error::Eval(format!(
             "exceeded maximum resolution of {} points per timeseries. Try decreasing the query resolution (?step=XX)",
             opts.max_steps

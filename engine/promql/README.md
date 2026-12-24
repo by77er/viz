@@ -28,10 +28,10 @@ serde_json::to_string(&matrix)?;
 | `query_range(source, query, start_ms, end_ms, step_ms) -> Matrix` | Range query; series sorted by labels. |
 | `query_instant(source, query, time_ms) -> Value` | Instant query: `Vector`, `Scalar`, `String`, or `Matrix` for a top-level range vector such as `m[5m]`. |
 | `selectors(query, start_ms, end_ms, step_ms) -> Vec<SelectorInfo>` | Each selector's matchers and the inclusive `[min_ts, max_ts]` it reads (range, lookback, offset, `@`, subquery geometry included). Pass `start == end` for an instant query. |
-| `*_with(…, &EvalOptions)` | Same, with `lookback_delta_ms` (default 5m), `delayed_name_removal` (default off, as in Prometheus), `subquery_default_step_ms` (default 1m), `max_steps` (default 11 000). |
+| `*_with(…, &EvalOptions)` | Same, with `lookback_delta_ms` (default 5m), `delayed_name_removal` (default off, as in Prometheus), `subquery_default_step_ms` (default 1m), `max_steps` (default 11 000, from start to end: a range of exactly that many steps is answered, as Prometheus does). |
 | `trait SeriesSource { fn select(&self, matchers, min_ts_ms, max_ts_ms) -> Result<Vec<Series>, Error> }` | The only data-access seam. Contract is in the trait's doc comment. |
 | `MemSource` | In-memory source with Prometheus matcher semantics (regexes fully anchored, a missing label equals `""`). |
-| `Error::{Parse, Unsupported, Eval, Source}` | `Unsupported` is returned for anything not implemented, never a wrong answer. |
+| `Error::{Parse, Unsupported, Eval, Source}` | `Unsupported` is returned for anything not implemented, never a wrong answer, and as soon as the query is parsed. `Parse` carries Prometheus' message with the place of the error: `1:8: parse error: unexpected identifier "job" in grouping opts, expected "("` ("Where a typing error is"). |
 | `promqltest::run_script` | Runner for the upstream test-script format. |
 
 `SelectorInfo` also carries `steps`, the number of evaluation steps of the (sub)query the
@@ -110,7 +110,10 @@ Everything in this list is covered by passing upstream cases or by the different
 ## Not implemented
 
 Each of these returns `Error::Unsupported("…")`, or `Error::Parse` where the parser itself
-rejects the syntax.
+rejects the syntax. `Unsupported` is answered by every entry point as it parses the query, wherever
+in the query the part stands (`eval::supported`): `selectors()` refuses what an evaluation would,
+so a caller that plans a query first (viz checks a monitor that way when it is saved) learns it then,
+and nothing is read for a query that cannot be answered.
 
 - Native histograms: sample type, and `histogram_count`, `histogram_sum`, `histogram_avg`,
   `histogram_stddev`, `histogram_stdvar`, `histogram_fraction` (also for classic buckets),
@@ -130,6 +133,20 @@ rejects the syntax.
 - Recursion depth is not limited here: an expression nested thousands of levels deep can
   exhaust the stack in the parser or the evaluator. `viz-query` refuses such queries from
   their text before parsing (`Limits::max_depth`).
+
+## Where a typing error is
+
+`promql-parser` answers most typing errors with "invalid promql query" and none with a place. When it
+has refused a query, `src/place.rs` reads the text once more, one token at a time as the grammar
+does, up to the first token that no query could have there, and says what it is, where, and what was
+expected: `line:column: parse error: …`, both counted from 1. It never decides whether a query is
+accepted, and a query it finds nothing wrong with keeps the parser's message without a place (some
+that are well formed and refused for what they mean, such as a selector that matches everything).
+
+The words and places are those of a released Prometheus (3.17.0), which was asked 86 wrong queries:
+`testdata/typing_errors.tsv` holds the place it gave for each. Three kinds differ on purpose: a column counts characters where
+Prometheus counts bytes, a right parenthesis too many is named where it stands instead of one past
+it, and a regular expression that does not compile at the expression instead of at the label.
 
 ## Verification
 
@@ -246,10 +263,17 @@ or huge in a duration position (`m[1e400]`, `m offset Inf`) reaches `Duration::f
 `guard_durations` in `src/lib.rs` now rejects those from the parser's own token stream before
 parsing.
 
+Places of typing errors (`cargo test --lib`, `src/place.rs`): the 86 queries of the table; every query
+of the upstream corpus that the parser accepts is well formed for the checker too, so that it never
+names a place in a part that is right; and with any one token of those queries left out or written
+twice, whatever the parser then refuses as "invalid promql query" has a place.
+`a_plan_refuses_what_the_evaluator_lacks` (`tests/api.rs`) puts every function, aggregation and
+modifier the parser knows to the evaluator directly and to `selectors()`, and requires the same refusal.
+
 ### 4. Test strength
 
-`python3 tools/mutate.py` applies one semantic change at a time, runs the three suites, and
-restores the file. "Caught by" lists the suites that failed.
+`MUTATE_DIR=<scratch> python3 -I tools/mutate.py` applies one semantic change at a time to a copy of
+the crate and runs the suites. "Caught by" lists the suites that failed.
 
 | # | mutation | upstream corpus | tests/api.rs | tests/props.rs |
 |---:|---|---|---|---|
@@ -329,8 +353,8 @@ Two things the WASM consumer must know:
   limitation; the one failing upstream case).
 - **Experimental functions are always on** (`mad_over_time`, `ts_of_*_over_time`,
   `sort_by_label*`, `double_exponential_smoothing`); Prometheus requires a feature flag.
-- **Limits.** A range query of more than `max_steps` steps (default 11 000, the HTTP API limit
-  of Prometheus) and a subquery of more than 100 × that many inner steps are errors; bare-number
+- **Limits.** A range query of more than `max_steps` steps from start to end (default 11 000, the HTTP
+  API limit of Prometheus) and a subquery of more than 100 × that many inner steps are errors; bare-number
   durations above 1e15 seconds are parse errors.
 - **JSON timestamps** with a fractional part are written as `1.5`, where Prometheus writes
   `1.500`. The numbers are equal.
@@ -381,6 +405,7 @@ src/eval.rs         evaluator (selectors, range vectors, subqueries, calls, bina
 src/functions.rs    numeric kernels (rate extrapolation, *_over_time, quantiles, regression, calendar)
 src/api.rs          result types and Prometheus HTTP API serialisation
 src/lib.rs          public entry points, selectors(), duration guard
+src/place.rs        where a refused query stops being PromQL, and the words for it
 src/promqltest.rs   runner for the upstream test-script format
 tests/upstream.rs   corpus run with pinned failures and skips
 tests/api.rs        JSON shape, selector ranges, matching error cases, regressions
@@ -388,6 +413,7 @@ tests/props.rs      property tests, no-panic test, exporter for tools/godiff
 tools/mutate.py     test-strength check
 tools/godiff/       differential test against the Prometheus Go engine
 testdata/upstream/  the fetched corpus (see its README for the ref)
+testdata/typing_errors.tsv  wrong queries and the place Prometheus 3.17.0 gives for each
 ```
 
 The crate has its own `[workspace]` table so that it builds standalone next to its siblings.

@@ -100,7 +100,7 @@ over a limit does not depend on where its rows are stored (the invariance test c
 | `max_output_points` | 500,000 | points in the result |
 | `max_query_bytes` | 16,384 | length of the query text |
 | `max_depth` | 100 | nesting depth: an upper bound on the depth of the syntax tree, computed from the text with no recursion before the parser runs |
-| `EvalOptions::max_steps` (in `viz-promql`) | 11,000 | steps of a range query; reported here as `bad_data`, as the Prometheus API does |
+| `EvalOptions::max_steps` (in `viz-promql`) | 11,000 | steps of a range query from start to end (a range of exactly 11,000 steps, 11,001 points, is answered, as Prometheus does); reported here as `bad_data`, as the Prometheus API does |
 
 Where they live: samples, series and step points in `StorageSource` (it wraps every
 `select`); output points after evaluation; query bytes and depth in
@@ -119,9 +119,9 @@ storage hands over.
 
 | `errorType` | When | HTTP in Prometheus |
 |---|---|---|
-| `bad_data` | parse errors, invalid regular expressions, `end < start`, `step <= 0`, too many steps, not a series selector, an unselective `match[]` | 400 |
+| `bad_data` | parse errors (`1:8: parse error: …`, with the place as Prometheus gives it: `engine/promql/README.md`, "Where a typing error is"), invalid regular expressions, `end < start`, `step <= 0`, too many steps, not a series selector, an unselective `match[]` | 400 |
 | `execution` | PromQL evaluation errors with Prometheus' wording (many-to-many matching, duplicate series, a string in a range query), and every limit | 422 |
-| `unsupported` | valid PromQL this engine does not implement (native histograms, `limitk`, …). Never a wrong answer. | not a Prometheus type; suggest 422 |
+| `unsupported` | valid PromQL this engine does not implement (native histograms, `limitk`, …). Never a wrong answer, and told by every call that takes a query, `selectors` and `split_plan` included, before anything is read. | not a Prometheus type; suggest 422 |
 | `internal` | the input is broken: a corrupt Parquet file, a wrong-schema file, an invalid `VZB1` batch | 500 |
 
 ### Order-independent aggregations
@@ -171,8 +171,8 @@ fragments and everything above them runs at the coordinator over the merged frag
 binary operators between aggregates, `histogram_quantile` over `sum by (le)`, `quantile`,
 `scalar`, `sort`, `absent` of an aggregate, an aggregation of aggregations. Otherwise
 (`rate(x[5m])` alone, `quantile(0.9, x)`, `sum(a + b)`, `sum(x) / x`, an aggregation in a
-subquery, `limitk`, a top-level range vector, delayed name removal) the query runs in one
-place and `split_plan` says why.
+subquery, a top-level range vector, delayed name removal) the query runs in one place and
+`split_plan` says why.
 
 **The split key: by series.** A series' key is the FNV-1a hash of its labels without
 `SplitKey::without` — exactly its `series_id` when it carries none of them — and part `j`

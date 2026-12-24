@@ -1509,7 +1509,8 @@ answered 200, and an unusable value answered 503.
   warnings and infos other than `limit`'s, exemplars, `/api/v1/metadata` content, `/targets`, `/rules`,
   `/alerts`, `/query_exemplars`, remote read, `DELETE` on series, native histograms.
   Everything `engine/promql/README.md` lists as not implemented returns `unsupported`
-  (422) or `bad_data`.
+  (422) or `bad_data`, from `/api/v1/plan` too, so a monitor with such an expression is refused when it
+  is saved.
 - **Label endpoints, what is left.** Over leaves (since 2026-11-19, above) every part reads
   every series file of under 100,000 series whole (one row group), so `L` parts read the
   files `L` times (from the Cache API after the first); the listing is not cut by `limit` in
@@ -1518,15 +1519,13 @@ answered 200, and an unusable value answered 503.
 - **Statistics for the label endpoints**: `X-Viz-Samples-Loaded` and `-Series-Loaded`
   are 0 for them (they load no samples; the series listed are not reported).
 - **Asked for by the app** (`app/README.md`, "Needed changes in query/"), not done here:
-  parse errors with a `line:column` position and the unexpected token (the engine's parser
-  reports neither); the step cap counts points (`steps + 1 > 11,000`) where Prometheus refuses
-  only `(end − start) / step > 11,000` (`engine/query` `check_range`); `unsupported` messages
-  that are noun phrases, not sentences; a top-level subquery in a range query is 422
+  `unsupported` messages that are noun phrases, not sentences; a top-level subquery in a range query is 422
   `execution` where Prometheus answers 400 `bad_data`; label endpoints with no default window
   (all time, as Prometheus; a default would be a decision); `/api/v1/metadata` is always `{}`
-  (above). Done: a timeout now names its length and whose limit it is (`query timed out after
-  30 s (the tenant’s limit, timeoutMs)`), and answers vary on `Accept-Encoding` as well as
-  `Origin` (the runtime compresses them).
+  (above). Done: a parse error says where it is (`1:8: parse error: unexpected identifier "job" in
+  grouping opts, expected "("`), exactly 11,000 steps are answered, a timeout names its length and
+  whose limit it is (`query timed out after 30 s (the tenant’s limit, timeoutMs)`), and answers vary
+  on `Accept-Encoding` as well as `Origin` (the runtime compresses them).
 - **Metric metadata** (type, unit, help; asked for by the MCP server): `/api/v1/metadata`
   answers `{}` because nothing stores it; the write path drops Remote Write metadata and
   OTLP descriptions. It needs a place to live first ("Needed changes", 9); the endpoint is

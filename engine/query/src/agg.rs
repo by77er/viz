@@ -71,8 +71,7 @@ const OPS: [(AggOp, &str); 11] = [
 ];
 
 impl AggOp {
-    /// The operator as PromQL spells it; `None` for one that does not decompose
-    /// (`quantile`, `limitk`, `limit_ratio`).
+    /// The operator as PromQL spells it; `None` for one that does not decompose (`quantile`).
     pub fn parse(op: &str) -> Option<AggOp> {
         OPS.iter().find(|(_, n)| *n == op).map(|(o, _)| *o)
     }

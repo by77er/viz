@@ -102,14 +102,16 @@ pub(crate) fn check_range(start_ms: i64, end_ms: i64, step_ms: i64, opts: &Optio
     if step_ms <= 0 {
         return Err(QueryError::bad_data("zero or negative query resolution step widths are not accepted. Try a positive integer"));
     }
-    let steps = ((end_ms as i128 - start_ms as i128) / step_ms as i128 + 1) as u128;
+    // Prometheus bounds the steps from start to end, not the points at them (one more): a range
+    // of exactly `max_steps` steps is answered.
+    let steps = ((end_ms as i128 - start_ms as i128) / step_ms as i128) as u128;
     if steps > opts.eval.max_steps as u128 {
         return Err(QueryError::bad_data(format!(
             "exceeded maximum resolution of {} points per timeseries. Try decreasing the query resolution (?step=XX)",
             opts.eval.max_steps
         )));
     }
-    Ok(steps as u64)
+    Ok(steps as u64 + 1)
 }
 
 /// The selectors of `query` and the inclusive sample range each reads when the query is

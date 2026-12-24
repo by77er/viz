@@ -153,6 +153,74 @@ fn unsupported_features_are_errors_not_wrong_answers() {
     assert!(matches!(query_instant(&src, "rate(x[5m] smoothed)", 0), Err(Error::Parse(_))));
 }
 
+/// Planning a query refuses it exactly when evaluating it would (`viz-query` plans with
+/// [`selectors`]; the rules service checks a monitor by its plan when it is saved): the evaluator is
+/// asked with the parser's own tree, past the check that every other entry point makes first.
+#[test]
+fn a_plan_refuses_what_the_evaluator_lacks() {
+    let src = MemSource::from_series(vec![s("x", &[("a", "b")], &[(0, 1.0), (30_000, 2.0)]), s("x_bucket", &[("le", "+Inf")], &[(0, 1.0)])]);
+    // Every function of promql-parser 0.11, by what it takes.
+    let of = |names: &str, args: &str| names.split(' ').map(|f| format!("{f}({args})")).collect::<Vec<_>>();
+    let mut queries = of(
+        "abs absent acos acosh asin asinh atan atanh ceil cos cosh day_of_month day_of_week day_of_year days_in_month deg exp floor histogram_avg \
+         histogram_count histogram_stddev histogram_stdvar histogram_sum hour info ln log10 log2 minute month rad round scalar sgn sin sinh sort \
+         sort_desc sqrt start_timestamp tan tanh timestamp year",
+        "x",
+    );
+    queries.extend(of(
+        "absent_over_time avg_over_time changes count_over_time delta deriv first_over_time idelta increase integral irate last_over_time \
+         mad_over_time max_over_time min_over_time present_over_time rate resets stddev_over_time stdvar_over_time sum_over_time \
+         ts_of_first_over_time ts_of_last_over_time ts_of_max_over_time ts_of_min_over_time",
+        "x[5m]",
+    ));
+    queries.extend(of("end pi range start step time day_of_month hour", ""));
+    queries.extend(of("avg count group max min stddev stdvar sum", "x"));
+    queries.extend(of("bottomk limitk limit_ratio quantile topk", "1, x"));
+    queries.extend(of("max_of min_of", "1, 2"));
+    queries.extend(
+        [
+            "clamp(x, 0, 1)", "clamp_max(x, 1)", "clamp_min(x, 0)", "count_values(\"v\", x)", "double_exponential_smoothing(x[5m], 0.5, 0.5)",
+            "histogram_fraction(0, 1, x)", "histogram_quantile(0.9, x_bucket)", "histogram_quantiles(x, \"q\", 0.5, 0.9)",
+            "label_join(x, \"c\", \"-\", \"a\")", "label_replace(x, \"c\", \"$1\", \"a\", \"(.*)\")", "predict_linear(x[5m], 60)",
+            "quantile_over_time(0.5, x[5m])", "sort_by_label(x, \"a\")", "sort_by_label_desc(x, \"a\")", "vector(1)",
+            "x", "x[5m]", "x{a=~\"b\"} offset 1m", "x @ start()", "-x", "(x)", "x + on(a) group_left x", "x == bool 1", "x and x", "x unless x", "x or x",
+            r#"x{a="b" or c="d"}"#, r#"rate(x{a="b" or c="d"}[5m])"#, "x + fill(0) x", "x + fill_left(0) x", "x + fill_right(0) x",
+        ]
+        .map(String::from),
+    );
+    // And one it lacks, in every place that holds an expression.
+    queries.extend(
+        [
+            "-info(x)", "(info(x))", "info(x) + 1", "1 + info(x)", "sum(info(x))", "topk(scalar(info(x)), x)", "clamp(x, 0, scalar(info(x)))",
+            "max_over_time(info(x)[5m:1m])", "sum by (a) (rate(x[5m])) / on (a) limitk(1, x)", "abs(x{a=\"b\" or c=\"d\"})",
+        ]
+        .map(String::from),
+    );
+    let (mut lacks, mut has) = (0, 0);
+    for q in &queries {
+        // `anchored`, `start()` as a scalar and the like, which the parser itself refuses.
+        let Ok(tree) = promql_parser::parser::parse(q) else {
+            assert!(matches!(selectors(q, 30_000, 30_000, 1), Err(Error::Parse(_))), "{q}");
+            continue;
+        };
+        let run = query_instant_expr(&src, &tree, 30_000, &EvalOptions::default(), None);
+        let planned = selectors(q, 30_000, 30_000, 1);
+        match run {
+            Err(Error::Unsupported(why)) => {
+                assert_eq!(planned, Err(Error::Unsupported(why)), "{q}");
+                lacks += 1;
+            }
+            Ok(_) => {
+                assert!(planned.is_ok(), "{q}: {planned:?}");
+                has += 1;
+            }
+            Err(e) => panic!("{q}: {e:?}"),
+        }
+        assert_eq!(matches!(query_instant(&src, q, 30_000), Err(Error::Unsupported(_))), matches!(planned, Err(Error::Unsupported(_))), "{q}");
+    }
+    assert!(lacks > 25 && has > 90, "{lacks} refused, {has} answered");
+}
+
 #[test]
 fn mem_source_matcher_semantics() {
     let src = MemSource::from_series(vec![
@@ -315,8 +383,9 @@ fn bad_inputs() {
     assert!(query_instant(&src, "up[300] offset 60", 0).is_ok());
     assert!(query_instant(&src, "sum_over_time(up[0x12c:0xa])", 0).is_ok());
     // Step and subquery limits instead of unbounded allocation.
-    assert!(matches!(query_range(&src, "up", 0, 11_000_000, 1000), Err(Error::Eval(_))));
-    assert!(query_range(&src, "up", 0, 10_999_000, 1000).is_ok());
+    // 11,000 steps from start to end are answered, as Prometheus does, and not one more.
+    assert!(matches!(query_range(&src, "up", 0, 11_001_000, 1000), Err(Error::Eval(_))));
+    assert!(query_range(&src, "up", 0, 11_000_000, 1000).is_ok());
     assert!(matches!(query_range(&src, "up", i64::MIN, i64::MAX, 1), Err(Error::Eval(_))));
     assert!(matches!(query_instant(&src, "sum_over_time(up[10y:1ms])", 0), Err(Error::Eval(_))));
     // Extreme times do not overflow.

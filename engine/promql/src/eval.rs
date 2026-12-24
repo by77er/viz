@@ -109,6 +109,56 @@ pub(crate) enum Val {
     Str(String),
 }
 
+/// The functions [`Evaluator::eval_call`] has a case for. The parser knows more; see [`supported`].
+const FUNCTIONS: &[&str] = &[
+    "abs", "absent", "absent_over_time", "acos", "acosh", "asin", "asinh", "atan", "atanh", "avg_over_time", "ceil", "changes", "clamp",
+    "clamp_max", "clamp_min", "cos", "cosh", "count_over_time", "day_of_month", "day_of_week", "day_of_year", "days_in_month", "deg", "delta",
+    "deriv", "double_exponential_smoothing", "exp", "first_over_time", "floor", "histogram_quantile", "hour", "idelta", "increase", "irate",
+    "label_join", "label_replace", "last_over_time", "ln", "log10", "log2", "mad_over_time", "max_over_time", "min_over_time", "minute", "month",
+    "pi", "predict_linear", "present_over_time", "quantile_over_time", "rad", "rate", "resets", "round", "scalar", "sgn", "sin", "sinh", "sort",
+    "sort_by_label", "sort_by_label_desc", "sort_desc", "sqrt", "stddev_over_time", "stdvar_over_time", "sum_over_time", "tan", "tanh", "time",
+    "timestamp", "ts_of_first_over_time", "ts_of_last_over_time", "ts_of_max_over_time", "ts_of_min_over_time", "vector", "year",
+];
+
+/// Refuses an expression the evaluator does not implement, wherever in it the part is: run on
+/// every query as it is parsed, so that planning one says what evaluating it would (a monitor is
+/// checked by its plan when it is saved), and nothing is read for a query that cannot be answered.
+pub(crate) fn supported(e: &Expr) -> Result<(), Error> {
+    let lacks = |what: String| Err(Error::Unsupported(what));
+    let matchers = |m: &Matchers| if m.or_matchers.is_empty() { Ok(()) } else { lacks("`or` inside label matchers".into()) };
+    match e {
+        Expr::NumberLiteral(_) | Expr::StringLiteral(_) => Ok(()),
+        Expr::VectorSelector(vs) => matchers(&vs.matchers),
+        Expr::MatrixSelector(ms) => matchers(&ms.vs.matchers),
+        Expr::Subquery(s) => supported(&s.expr),
+        Expr::Paren(p) => supported(&p.expr),
+        Expr::Unary(u) => supported(&u.expr),
+        Expr::Binary(b) => {
+            if b.modifier.as_ref().is_some_and(|m| m.fill_values.lhs.is_some() || m.fill_values.rhs.is_some()) {
+                return lacks("fill() / fill_left() / fill_right() modifiers".into());
+            }
+            supported(&b.lhs)?;
+            supported(&b.rhs)
+        }
+        Expr::Aggregate(a) => {
+            if matches!(a.op.id(), token::T_LIMITK | token::T_LIMIT_RATIO) {
+                return lacks("limitk / limit_ratio aggregations".into());
+            }
+            if let Some(p) = &a.param {
+                supported(p)?;
+            }
+            supported(&a.expr)
+        }
+        Expr::Call(c) => {
+            if !FUNCTIONS.contains(&c.func.name) {
+                return lacks(format!("function {}()", c.func.name));
+            }
+            c.args.args.iter().try_for_each(|a| supported(a))
+        }
+        Expr::Extension(_) => lacks("extension expression".into()),
+    }
+}
+
 pub(crate) fn offset_ms(o: &Option<Offset>) -> i64 {
     match o {
         None => 0,

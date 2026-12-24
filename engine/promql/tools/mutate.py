@@ -1,9 +1,15 @@
-"""Test-strength check: apply one semantic mutation at a time, run the three test suites, restore the file.
+"""Test-strength check: apply one semantic mutation at a time to a copy of the crate, run the four test suites.
 
-Usage: python3 tools/mutate.py [index ...]   (needs CARGO_TARGET_DIR-independent cargo; run from anywhere)
+Usage: MUTATE_DIR=/path/to/scratch python3 -I tools/mutate.py [index ...]
+
+The copy is `$MUTATE_DIR/promql`; the crate itself is never changed. Exits 1 if a mutant is not caught.
 """
 import subprocess, sys, re, os, shutil
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CRATE=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if not os.environ.get('MUTATE_DIR'): sys.exit(__doc__)
+ROOT=os.path.join(os.path.abspath(os.environ['MUTATE_DIR']),'promql')
+shutil.rmtree(ROOT,ignore_errors=True)
+shutil.copytree(CRATE,ROOT,ignore=shutil.ignore_patterns('target','.git'))
 env=dict(os.environ, CARGO_TARGET_DIR=ROOT+'/target')
 MUTS=[
  ("range window closed on the left", 'src/eval.rs',
@@ -52,8 +58,31 @@ MUTS=[
   'bucket_start + (bucket_end - bucket_start) * (rank / count)', 'bucket_end'),
  ("stddev aggregation returns the variance", 'src/eval.rs',
   'token::T_STDDEV => (g.value / g.count).sqrt(),', 'token::T_STDDEV => g.value / g.count,'),
+ # What a plan refuses, and where a typing error is.
+ ("a function that is not implemented refused only when it is evaluated", 'src/eval.rs',
+  '            if !FUNCTIONS.contains(&c.func.name) {', '            if false && !FUNCTIONS.contains(&c.func.name) {'),
+ ("a function that is implemented missing from the list", 'src/eval.rs', '"deriv", "double_exponential_smoothing"', '"double_exponential_smoothing"'),
+ ("limitk refused only when it is evaluated", 'src/eval.rs',
+  'if matches!(a.op.id(), token::T_LIMITK | token::T_LIMIT_RATIO) {\n                return lacks', 'if matches!(a.op.id(), token::T_LIMIT_RATIO) {\n                return lacks'),
+ ("`or` in a range selector's matchers refused only when it is evaluated", 'src/eval.rs', 'Expr::MatrixSelector(ms) => matchers(&ms.vs.matchers),', 'Expr::MatrixSelector(_) => Ok(()),'),
+ ("an aggregation's parameter not looked at", 'src/eval.rs', '                supported(p)?;', '                let _ = p;'),
+ ("an operator's right side not looked at", 'src/eval.rs', '            supported(&b.rhs)\n', '            Ok(())\n'),
+ ("fill() refused only when it is evaluated", 'src/eval.rs', 'm.fill_values.lhs.is_some() || m.fill_values.rhs.is_some()) {\n                return lacks', 'm.fill_values.lhs.is_some()) {\n                return lacks'),
+ ("a range of exactly max_steps steps refused", 'src/lib.rs', 'n as u128 > opts.max_steps as u128', 'n as u128 >= opts.max_steps as u128'),
+ ("columns count bytes", 'src/place.rs', 'head[line..].chars().count() + 1', 'head[line..].len() + 1'),
+ ("the colon of a subquery taken for a metric's", 'src/place.rs', "            b':' if bracket =>", "            b':' if bracket && next == 0 =>"),
+ ("of several calls the first one blamed", 'src/place.rs', '(Some((_, at, args)), None) =>', '(Some((_, at, args)), _) =>'),
+ ("a keyword accepted as a function's name", 'src/place.rs', 'if self.is_p("(") && !is(KEYWORDS, w) && !is(FILLS, w) {', 'if self.is_p("(") {'),
+ ("what is wrong inside `by (…)` not found", 'src/place.rs', '                _ => return Err(self.unexpected(PLACE, "label")),\n', '                _ => self.i += 1,\n'),
 ]
 only = [int(x) for x in sys.argv[1:]]
+SUITES = [('unit',['--lib']),('upstream',['--test','upstream']),('api',['--test','api']),('props',['--test','props'])]
+# A suite that fails without a mutant would count every mutant as caught.
+for t,args in SUITES:
+    p=subprocess.run(['cargo','test',*args],cwd=ROOT,env=env,capture_output=True,text=True)
+    if p.returncode: sys.exit(f'{t} fails without a mutant:\n{(p.stdout+p.stderr)[-3000:]}')
+print('unmutated: every suite passes',flush=True)
+left=[]
 for idx,(name,f,old,new) in enumerate(MUTS):
     if only and idx not in only: continue
     path=os.path.join(ROOT,f)
@@ -62,8 +91,8 @@ for idx,(name,f,old,new) in enumerate(MUTS):
     open(path,'w').write(orig.replace(old,new))
     try:
         res=[]
-        for t in ['upstream','api','props']:
-            p=subprocess.run(['cargo','test','--test',t,'--','--nocapture'],cwd=ROOT,env=env,capture_output=True,text=True)
+        for t,args in SUITES:
+            p=subprocess.run(['cargo','test',*args,'--','--nocapture'],cwd=ROOT,env=env,capture_output=True,text=True)
             out=p.stdout+p.stderr
             if 'could not compile' in out:
                 res.append(f'{t}: COMPILE ERROR'); print(out[-1500:]); continue
@@ -78,5 +107,8 @@ for idx,(name,f,old,new) in enumerate(MUTS):
                 failed=re.findall(r'^test (\S+) \.\.\. FAILED',out,re.M)
                 res.append(f'{t}: {"FAIL "+",".join(failed) if p.returncode else "pass"}')
         print(f'[{idx}] {name}\n     '+' | '.join(res),flush=True)
+        if not any('FAIL' in r for r in res): left.append(idx)
     finally:
         open(path,'w').write(orig)
+print(f'not caught: {left}')
+sys.exit(1 if left else 0)

@@ -101,7 +101,7 @@ impl QueryError {
 
     pub(crate) fn from_promql(e: viz_promql::Error) -> QueryError {
         match e {
-            viz_promql::Error::Parse(m) => QueryError::bad_data(format!("parse error: {m}")),
+            viz_promql::Error::Parse(m) => QueryError::bad_data(m),
             viz_promql::Error::Unsupported(m) => QueryError::unsupported(m),
             viz_promql::Error::Eval(m) => QueryError::execution(m),
             // A source failure that did not come through `StorageSource` (which records
