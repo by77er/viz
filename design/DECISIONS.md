@@ -6782,3 +6782,127 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
+## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
+
+(Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
+measurements are in `spikes/s25-otlp-histograms/README.md`.)
+
+**The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
+in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
+explicit-bucket histograms with cumulative temporality by default, so a service instrumented the
+ordinary way showed no latency at all.
+
+**Decision.**
+
+1. **An explicit-bucket histogram with cumulative temporality becomes a classic Prometheus
+   histogram**: `<name>_bucket` with cumulative counts and an `le` label for every bound and for
+   `+Inf`, `<name>_sum` when the point has a sum, `<name>_count`. Name, unit, attributes and resource
+   labels are mapped as for a gauge or a sum. `le="+Inf"` and `_count` both come from the point's
+   `count`. Counts are added as 64-bit integers and stored as the nearest double; the sum's eight
+   bytes are copied.
+2. **A summary becomes what Prometheus makes of one**: `<name>` with a `quantile` label per quantile
+   value, `<name>_sum` and `<name>_count`.
+3. **`le` and `quantile` are written as OpenMetrics canonical numbers**: `0.005`, `1.0`, `10.0`,
+   `1e+06`, `1e-05`, `+Inf` (Go's shortest `%g`, with `.0` when it has neither a point nor an
+   exponent).
+4. **A point is stored whole or not at all.** Its series are all found valid, its time is inside the
+   accept window and there is room for it, or nothing of it is stored and it is counted once in
+   `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
+   series is refused for the active-series limit, the whole point is left out, the rows of its series
+   that are already active included (`contracts/BATCH.md`, "Points of several series").
+5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
+   `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
+   are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
+   sent.
+6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
+7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
+   Collector's `deltatocumulative` processor. So is a sum or histogram with no temporality.
+8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
+   `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
+   read, so they may be missing.
+9. **Min, max, start time and exemplars are not stored.** A restart is seen as a decrease.
+10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
+    which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
+    16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
+    smaller requests. Gauges and sums past those limits are 413 as before.
+
+**Why these.**
+
+- *The canonical `le` (3)*. The mapping specification asks for it ("SHOULD", stable section, 1.64.0) so
+  that a series has one identity whether it was scraped or pushed. Prometheus has written `le="1.0"`
+  for scraped histograms since 3.0, so the series that reach viz by Remote Write already look like
+  that. Prometheus' own OTLP receiver still writes `le="1"` in 3.17; its main branch has the canonical
+  form behind a flag (both measured here), which its documentation plans to make the default in 4.0.
+  `histogram_quantile` reads either; a matcher such as `le="1"` does not. viz has no stored OTLP
+  histograms, so choosing the form everyone is moving to costs nothing now, and changing it later
+  would split every histogram's series in two.
+- *Whole or not at all (4)*. Half a histogram is not a smaller answer but a wrong one: with some
+  buckets missing, `histogram_quantile` interpolates over a wider range and returns a number that
+  looks right. The limits and the shards refuse series one by one, so the grouping has to be stated.
+- *Refusing a malformed point (5)*. Prometheus 3.17 stores what it can of one and answers 200: with
+  one count too few it drops the last bucket, with bounds out of order it stores counts that decrease
+  (measured here). Each is a wrong quantile that nobody is told about. A `count` that differs from the
+  buckets is different: it has a meaning (`+Inf` is the count), and Prometheus stores it the same way.
+- *`_sum` of a stale point (8)*. Prometheus marks `_sum` only if the stale point has a sum, and the
+  Collector's Prometheus receiver sends stale points without one, so `_sum` alone would go on for
+  five minutes after its series ended. A stale marker on a series that never existed changes no answer.
+- *Gauges first (10)*. A request that was accepted before this change, with its histograms refused, must not
+  become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
+  wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
+  points holds more histograms than a request may, and the Collector drops a batch answered 413.
+
+**What a user loses, and what they are told.**
+
+- *Exponential histograms.* A service set to send them has no latency in viz until it sends explicit
+  buckets, and then has the resolution of the buckets it chose. Explicit buckets are the SDKs' default;
+  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
+- *Delta temporality.* Senders set to delta must change to
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
+  Collector with the `deltatocumulative` processor, which keeps the running totals.
+- *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
+  the answer: they are not data points, some SDKs attach them without being asked, and a warning on
+  every export that the user cannot act on would be noise. The documentation says so.
+- *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
+  1,000,000 active series is about 58,000 of them.
+
+**Alternatives.**
+
+- *Exponential histograms as native histograms.* The right end state. It needs a sample that is not a
+  double: in `VZB1`, in the shard's filtered tail reads, in the Parquet files with flush and compaction,
+  in the Iceberg tables others read, and in the PromQL engine (`histogram_quantile` and `rate` over
+  histograms, `histogram_count`, `_sum`, `_avg`, `_fraction`, and the API's histogram results). None of
+  these exists. It is a project of its own, not a part of this one.
+- *Exponential histograms converted to classic buckets*, which the specification allows. Merging
+  exponential buckets down to a coarser scale is exact, so the counts would be right. But the buckets a
+  point carries change as values arrive: a new `le` series appears in the middle of the data and its
+  first increase is lost to `rate`, so quantiles are wrong exactly when latency moves. Writing a fixed
+  range of bounds on every point avoids that at 40 to 80 series per histogram at a resolution worse than
+  a chosen set of explicit buckets. All of it would be thrown away with native histograms, and the
+  sender can produce better classic buckets itself with one setting.
+- *Explicit histograms as native histograms with custom buckets (NHCB)*, an opt-in of Prometheus. One
+  series instead of 17, but it needs all that native histograms need, and existing dashboards query
+  `_bucket`.
+- *Delta made cumulative at the edge.* It needs each series' running total, one writer per series and
+  each point counted once. The edge has none of these: many isolates, no state, senders that retry
+  whole requests, and a 503 after which part may be stored. Prometheus' own conversion (a feature flag,
+  now deprecated) keeps totals in memory and loses them at a restart. A Durable Object could hold them,
+  at a storage write per series and point, which is what batches exist to avoid.
+- *Delta stored as it is*, as Prometheus' experimental flag does. `rate`, `increase` and
+  `histogram_quantile` over it are wrong without an error, because each smaller value reads as a reset.
+- *The `le` text of Prometheus 3.17's OTLP receiver* (`1`, `0.00001`). See above.
+- *Storing the rows that fit of a point*, or *the series that fit the active-series limit*: see (4).
+- *413 for a request whose histograms do not fit*: see (10). *Appending a large request in parts* would
+  store all of it, but a request that has stored a part may no longer be answered 429 (D77), and one
+  Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
+  shard takes in flight.
+- *A histogram as one row with its buckets in one value*: the native format again.
+
+**Would change if.** Native histograms are built (exponential histograms then go there, and explicit
+ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
+at the documented batch size (then the series table shares the labels that a point's series repeat, or
+a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` in its OTLP receiver
+(then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
+senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
+first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
+for the trace and span ids, kept per series and time, and a place in the chart to show them.
