@@ -12,6 +12,7 @@
 //   VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-dashboards.cjs
 //   VIZ_MUTANT_DIR=<scratch dir> ONLY=<part of a name> node e2e/mutants-dashboards.cjs   some, and no result file
 //   PART=unit   only the unit run of every mutant (no browser)
+//   node e2e/mutants-dashboards.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
 //
 // A mutant names the checks that must catch it: `unit` (vitest, the whole suite), sections of
 // e2e/dashboards.cjs (the copy is then built and only those sections run), or `prod`.
@@ -23,11 +24,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const SOURCE = path.resolve(__dirname, '..')
-if (!process.env.VIZ_MUTANT_DIR) {
+const CHECK = process.argv.includes('--check')
+if (!CHECK && !process.env.VIZ_MUTANT_DIR) {
   console.error('VIZ_MUTANT_DIR is required: mutants are applied to a copy outside the shared tree')
   process.exit(2)
 }
-const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR), 'app')
+const ROOT = path.join(path.resolve(process.env.VIZ_MUTANT_DIR || path.parse(SOURCE).root), 'app')
 if (ROOT.startsWith(path.resolve(SOURCE, '..') + path.sep)) {
   console.error('VIZ_MUTANT_DIR is inside the repository: refusing')
   process.exit(2)
@@ -86,9 +88,9 @@ const LIST = [
   ['[text] the dashboard\'s text form is a well that scrolls sideways', ['dashboard', 'narrow'], 'src/dashboards/DashboardsPage.tsx', '<div className="vz-text-form" data-testid="dashboard-sentences">', '<div className="vz-query code-scroll" style={{ whiteSpace: \'pre\' }} data-testid="dashboard-sentences">', 'rereview'],
   ['[text] a heatmap is shown as a list of series, not its buckets', ['panels'], 'src/dashboards/PanelView.tsx', 'const buckets = digest ? bucketsOf(digest, panel, result.resolved) : null', 'const buckets = null as ReturnType<typeof bucketsOf>', 'rereview'],
   ['[text] a note\'s strong words are printed with their asterisks', ['panels'], 'src/dashboards/Note.tsx', '<b key={i}>{p.text}</b>', '<span key={i}>**{p.text}**</span>', 'rereview'],
-  ['[colour] the dashboard\'s map is not handed to the chart', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '      sessionStorage.setItem(CHART_STORE + view, JSON.stringify(map))\n', '', 'rereview'],
+  ['[colour] the dashboard\'s map is not handed to the chart', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '    sessionStorage.setItem(CHART_STORE + name, JSON.stringify(map))\n', '', 'rereview'],
   ['[colour] a series\' identity keeps its metric name (CPU and memory of one pod are two)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', "const own = Object.fromEntries(Object.entries(labels).filter(([k]) => k !== '__name__'))", 'const own = { ...labels }', 'rereview'],
-  ['[speed] a chart off screen is drawn in the task its answer arrives', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => inViewNow(place.current))', 'const [show, setShow] = useState(() => true || inViewNow(place.current))', 'rereview'],
+  ['[speed] a chart off screen is drawn in the task its answer arrives', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const [show, setShow] = useState(() => drawNow(place.current))', 'const [show, setShow] = useState(() => true || drawNow(place.current))', 'rereview'],
   ['[speed] the press on a range leaves the panels as they were until the address changes', ['requests'], 'src/dashboards/DashboardsPage.tsx', '      store.expect()\n      afterFrame(() => {\n        askFor(f, t, variables)', '      afterFrame(() => {\n        askFor(f, t, variables)', 'rereview'],
   ['[d1] a stat\'s thresholds are not named', ['dashboard'], 'src/dashboards/PanelView.tsx', 'const limits = useMemo(() => thresholdWords(panel), [panel])', 'const limits = null as string | null', 'rereview'],
   ['[d3] the stale head says "the previous range" without which', ['requests'], 'src/dashboards/PanelView.tsx', 'Showing {rangeWords(result.window.start, result.window.end, now)}, the previous range\n', 'Showing the previous range\n', 'rereview'],
@@ -106,14 +108,15 @@ const LIST = [
   ['[n-d5] nothing says that a colour names other series elsewhere on the dashboard', ['dashboard'], 'src/dashboards/PanelView.tsx', '  if (others <= 0) return null', '  if (others <= 99) return null', 'r5'],
   ['[n-d5] a panel seen with its provisional colours keeps the note it had before the panels above it answered', ['unit'], 'src/dashboards/colours.ts', '        if (now !== p.others) {', '        if (false) {', 'r5'],
   ['[D-M3] the series the dashboard already coloured are coloured first, the panel\'s largest after them (the round-3 rule)', ['unit', 'dashboard'], 'src/dashboards/colours.ts', 'const top = ranked.slice(0, SLOTS)', 'const top = [...ranked].sort((a, b) => Number(group(b.group).owner.includes(b.id)) - Number(group(a.group).owner.includes(a.id))).slice(0, SLOTS)', 'r4'],
-  ['[D-M3] a series does not keep the colour the dashboard gave its identity', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '      if (d > 0 && !taken.has(d)) {', '      if (d < 0 && !taken.has(d)) {', 'r4'],
+  ['[D-M3] a series does not keep the colour the dashboard gave its identity', ['unit', 'dashboard'], 'src/dashboards/colours.ts', '    if (d > 0 && !taken.has(d)) {', '    if (d < 0 && !taken.has(d)) {', 'r4'],
   ['[n-d1] a panel\'s meta stays where its title ends when it wraps (not at the panel\'s right edge)', ['dashboard'], 'src/app.css', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; margin-left: auto; }', '.meta-hold { display: inline-grid; justify-items: end; min-width: 0; }', 'r4'],
   ['[n-d3] the dashboard\'s text says "changed by" without when', ['dashboard'], 'src/dashboards/DashboardsPage.tsx', '`Revision ${doc.data.number}, changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ', '`Revision ${doc.data.number}, changed by ', 'r4'],
   ['[n-d3] an empty panel\'s text form says "in" a range', ['panels'], 'src/dashboards/textForm.ts', "out.push(`No series matched. Nothing matched this panel's query from ${range}.`)", 'out.push(`No series matched in ${range}.`)', 'r4'],
   ['[n-d2] a heatmap\'s text form counts series in its bounds\' unit', ['panels'], 'src/dashboards/textForm.ts', "panel.kind === 'heatmap' && digest.series.length > 0", "panel.kind === 'never' && digest.series.length > 0", 'r4'],
   // ---- what the gateway serves
-  ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/help", "/settings"]', '"documents": ["/", "/explore", "/help", "/settings"]'],
+  ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings"]'],
 ]
+if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SOURCE, LIST.map(([name, , file, from, to]) => ({ name, edits: [[file, from, to]] })))
 
 const only = process.env.ONLY
 const part = process.env.PART
@@ -168,7 +171,7 @@ for (const [name, checks, file, from, to] of list) {
   let line
   if (!src.includes(from)) line = `NOT APPLIED  ${name}  (the text to change was not found: the mutant is out of date)`
   else {
-    fs.writeFileSync(p, src.replace(from, to))
+    fs.writeFileSync(p, src.replace(from, () => to))
     const { failed, ran } = checksOf(checks)
     fs.writeFileSync(p, src)
     const kinds = [...new Set(failed.map((f) => f.split(':')[0]))]
