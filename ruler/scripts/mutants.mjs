@@ -1411,6 +1411,21 @@ export const MUTANTS = [
     edits: one('src/yaml.ts', 'return lines.every((line) => escaped(line) === line && !/\\s$/.test(line))', 'return lines.every((line) => !/\\s$/.test(line))'),
     tests: ['test/yaml.test.ts'],
   },
+  {
+    name: 'runbook: the annotation is not checked when a monitor is saved',
+    edits: one('src/monitors.ts', "  runbook('annotations.runbook_url', annotations.runbook_url)\n", ''),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'runbook: a read passes on whatever the annotation holds as the link',
+    edits: one('src/monitors.ts', "runbookUrl: runbookLink(rule.annotations.runbook_url ?? ''),", "runbookUrl: rule.annotations.runbook_url ?? '',"),
+    tests: ['test/monitors.test.ts'],
+  },
+  {
+    name: 'runbook: the address may begin with a template',
+    edits: one('src/monitors.ts', "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, 'x'))", "/^https?:\\/\\/\\S+$/i.test(v.replace(/\\{\\{.*?\\}\\}/gs, (_t, at) => (at === 0 ? 'https://x' : 'x')))"),
+    tests: ['test/monitors.test.ts'],
+  },
   // ───────────── dryRun, read in one place (README part 2) ─────────────
   {
     name: 'dryRun: a value that is neither true nor false is taken for false',

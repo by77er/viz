@@ -634,6 +634,7 @@ export interface MonitorInput {
   description?: string
   /** Template; becomes the `summary` annotation. */
   message?: string
+  /** An http(s) address; the rule holds for `annotations.runbook_url` too. A template may follow the host. */
   runbookUrl?: string
   owner?: string
   /** A receiver name from the notifier config. */
@@ -810,6 +811,7 @@ export interface MonitorView {
   intervalMs: number
   description: string
   message: string
+  /** The `runbook_url` annotation if it is an http(s) address, else empty: safe to make a link of. */
   runbookUrl: string
   owner: string
   notify: string | null

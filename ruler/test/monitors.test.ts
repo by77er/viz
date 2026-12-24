@@ -91,6 +91,25 @@ describe('creating a monitor: validation with a path and a fix, dry run, cost cl
     expect((await list()).total).toBe(0)
   })
 
+  it('a runbook is a web address, given as runbookUrl or as the annotation; a read makes a link of nothing else', async () => {
+    const s = await scene()
+    const save = (more: object) => call(s.key.auth, 'POST', '/api/v1/monitors?dryRun=true', { ...checkout, runbookUrl: undefined, ...more })
+    for (const link of ['javascript:void(0)', 'see the wiki', 'https://', 'data:text/html,x', ' https://runbooks.test/x', 'https://runbooks.test/x and more', '{{ $labels.link }}', '{{ "https" }}://runbooks.test/x', `https://runbooks.test/${'x'.repeat(2048)}`]) {
+      for (const [path, more] of [['runbookUrl', { runbookUrl: link }], ['annotations.runbook_url', { annotations: { runbook_url: link } }]] as const) {
+        const res = await save(more)
+        expect([res.status, res.json.problems.map((p: { path: string }) => p.path)], `${path}: ${link.slice(0, 60)}`).toEqual([422, [path]])
+      }
+    }
+    for (const link of ['https://runbooks.test/x', 'http://wiki.internal/x?a=b#c', 'https://runbooks.test/{{ $labels.alertname }}/{{$labels.pod}}', 'https://{{ $labels.region }}.runbooks.test/x', '']) {
+      for (const more of [{ runbookUrl: link }, { annotations: { runbook_url: link } }]) expect((await save(more)).status, link).toBe(200)
+    }
+    // A rule file may hold any annotation, as in Prometheus. It is shown as it is, and not as a link.
+    const rules = ['javascript:void(0)', 'docs/runbook.md', 'https://runbooks.test/x'].map((runbook_url, i) => ({ alert: `R${i}`, expr: 'up == 0', annotations: { runbook_url } }))
+    expect((await call(s.key.auth, 'PUT', '/api/v1/monitors/groups/imported', { rules })).status).toBe(200)
+    const { monitors } = await s.list()
+    expect(monitors.map((m) => [m.runbookUrl, m.annotations.runbook_url])).toEqual([['', 'javascript:void(0)'], ['', 'docs/runbook.md'], ['https://runbooks.test/x', 'https://runbooks.test/x']])
+  })
+
   it('problems the ruler finds in the rule come back under the monitor\'s field names too', async () => {
     const { key } = await scene()
     const res = await call(key.auth, 'POST', '/api/v1/monitors', { ...checkout, for: 'five minutes', noData: 'alerting', noDataFor: '10 min', message: '{{ if $value }}x{{ end }}', query: 'sum(rate(x[5m])' })

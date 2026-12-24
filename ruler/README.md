@@ -179,6 +179,11 @@ last changed it) is the rule's `monitor` block.
 | `GET /monitors/detectors` | read | Part 8: what each anomaly detector is for, its defaults and the held-out evidence, each line labelled held out, post hoc or not scorable |
 | `GET\|PUT /monitors/notifier` | read / write | Alertmanager-shaped config; secrets and secret-bearing URLs redacted on the way out |
 
+**A runbook is a web address**, given as `runbookUrl` or as the annotation `runbook_url` of a monitor
+(`runbookLink`); it may contain a template but not begin with one. An imported rule file may hold any
+annotation, as in Prometheus: a read then leaves `runbookUrl` empty, so whoever makes a link of it
+never makes one that runs a script, and shows the text among the annotations.
+
 **`dryRun` on every write** (query parameter or body field, a DELETE's too): the answer says what
 would happen (`dryRun: true`) and nothing changes. One function reads it, before any handler runs
 (`dryRunOf`), and which routes are writes follows from their method and scope, so a new one has it
@@ -1393,7 +1398,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `bench.test.ts` | 4 | measurements, single-call and batch form |
 | `batch.test.ts` | 17 | part 1 and part 7 |
 | `http.test.ts` | 24 | auth and scopes on every route, the headers every answer has, the log line of an unexpected failure (nothing of the tenant's in it), Prometheus shapes and parameters, OpenAPI agreement (routes, scopes, `dryRun`, `$ref`s, response schemas), `dryRun` on every write: in the query, in the body and in both, 17 spellings refused, bodies that cannot hold it refused, `false` carried out; tenant isolation and fuzz |
-| `monitors.test.ts` | 21 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
+| `monitors.test.ts` | 22 | the Monitors / Monitor / New monitor screens end to end, edits, deletes, rule files over HTTP, backtest over HTTP, signing and secrets |
 | `ack.test.ts` | 12 | exactly-once with acknowledge and silence |
 | `nodata.test.ts` | 19 | part 3, in the pure function and in the object |
 | `backtest.test.ts` | 10 | part 4 |

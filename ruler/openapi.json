@@ -2083,7 +2083,7 @@
      },
      "runbookUrl": {
       "type": "string",
-      "format": "uri"
+      "description": "An http(s) address. The rule holds for the annotation `runbook_url` too. It may contain a template, but not begin with one."
      },
      "owner": {
       "type": "string"
@@ -2450,7 +2450,8 @@
       "type": "string"
      },
      "runbookUrl": {
-      "type": "string"
+      "type": "string",
+      "description": "The annotation `runbook_url` if it is an http(s) address, else empty: safe to make a link of."
      },
      "owner": {
       "type": "string"
