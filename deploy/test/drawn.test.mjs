@@ -24,7 +24,7 @@ test('drawn: a heading and something to use in the main part; not a page that is
   // As app/src/shell/ErrorBoundary.tsx draws it, inside the navigation and beside the palette.
   const stopped = startPage(page(`<nav>Explore</nav><main><div role="alert"><p class="vz-empty-title">This page stopped working</p><p>x is not a function</p><button>Load the page again</button></div></main>${PALETTE}`))
   assert.deepEqual([stopped.ok, /it says "This page stopped working x is not a function Load the page again"$/.test(stopped.said)], [false, true], stopped.said)
-  assert.equal(startPage(page('<main><h1>Only words</h1></main>')).ok, false)
+  assert.equal(startPage(page(`<main><h1>Only words</h1></main>${PALETTE}`)).ok, false, 'nothing to use in the main part')
   assert.equal(startPage(page(`<main></main>${PALETTE}`)).ok, false, 'the palette is not the page')
   assert.equal(startPage(page('<main><h1> </h1><input></main>')).ok, false)
   assert.equal(startPage('').ok, false)
@@ -98,8 +98,10 @@ test('no browser, or one that hangs or dies, is nobody having looked: never a pa
   assert.deepEqual(died, { ok: null, by: 'Pretend Chrome 1.2', said: 'Chrome ended without an answer (exit 3)' })
   // It hangs, and so does a program it started: both are ended.
   const pids = join(tmp, 'pids')
+  const since = Date.now()
   const hung = await look(`const c = require('node:child_process').spawn('sleep', ['600']); fs.writeFileSync(${JSON.stringify(pids)}, process.pid + ' ' + c.pid); await new Promise((r) => setTimeout(r, 600_000))`, { timeoutMs: 1500, attempts: 1 })
   assert.deepEqual(hung, { ok: null, by: 'Pretend Chrome 1.2', said: 'Chrome gave no answer within 1.5 s' })
+  assert.ok(Date.now() - since < 20_000, `it was waited for ${Date.now() - since} ms`)
   await new Promise((r) => setTimeout(r, 200))
   for (const pid of readFileSync(pids, 'utf8').split(' ').map(Number)) {
     // Ended, or a zombie nobody has waited for.

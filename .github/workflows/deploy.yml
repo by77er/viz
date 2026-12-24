@@ -156,8 +156,8 @@ jobs:
           path: ${{ runner.temp }}/app-build
       - name: npm ci (deploy tooling and the deployed components; no secrets, no install scripts)
         run: deploy/deploy.sh --install-only
-      # Of migrations, and of what the release takes away from a Worker.
       - name: Acknowledgements
+        # Of migrations, and of what the release takes away from a Worker.
         id: acks
         env:
           # This step reads what serves now from Cloudflare's API.

@@ -333,15 +333,16 @@ test('a Worker the release brings is left where it is by a rollback: the release
   assert.equal(back.result.exit, 0, back.log)
   assert.deepEqual(releases(), { ...all('a'), [QUERY]: 'b' })
   assert.match(back.log, new RegExp(`left as they serve \\(not part of a\\): ${QUERY}`))
-  // The same when the promotion itself stops after it: what is put back, and what is said of it, is the rest.
+  // The same when the promotion itself stops after it: what is put back, and what is said of it, is the rest, the Worker it
+  // stopped at included (its new version served already; its triggers failed).
   writeState({ calls: [], counter: 100, workers: {} })
   await good('a', { without: [QUERY] })
   configure('b')
   writeState({ ...readState(), calls: [], failOn: `triggers deploy --config ${join(tmp, 'b', 'viz-gateway.jsonc')}` })
   const stopped = await captured(() => deploy({ stage: STAGE }))
   assert.ok(stopped.error)
-  assert.match(stopped.log, new RegExp(`${QUERY}: did not exist before this release; left as it is\\n\\s+rolling back what was promoted \\(${[PUB, INGEST, CONTROL].join(', ')}\\)`))
-  assert.match(readJson(join(stageDir, 'failed.json')).summary, new RegExp(`; ${[PUB, INGEST, CONTROL].join(', ')} put back to release a$`))
+  assert.match(stopped.log, new RegExp(`${QUERY}: did not exist before this release; left as it is\\n\\s+rolling back what was promoted \\(${[PUB, INGEST, CONTROL, GATEWAY].join(', ')}\\)`))
+  assert.match(readJson(join(stageDir, 'failed.json')).summary, new RegExp(`; ${[PUB, INGEST, CONTROL, GATEWAY].join(', ')} put back to release a$`))
   assert.deepEqual(releases(), { ...all('a'), [QUERY]: 'b' })
 })
 

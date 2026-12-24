@@ -197,7 +197,7 @@ function release(name, change = () => {}) {
   const dir = join(tmp, name)
   mkdirSync(dir, { recursive: true })
   mkdirSync(stageDir, { recursive: true })
-  const ingest = { name: INGEST, vars: { VIZ_RELEASE: name, INGEST_SIGNALS: 'traces,logs' }, r2_buckets: [{ binding: 'BUCKET', bucket_name: `viz-${STAGE}-lake` }], queues: { producers: [], consumers: [{ queue: `viz-${STAGE}-flush` }] }, triggers: { crons: ['7 * * * *'] } }
+  const ingest = { name: INGEST, vars: { VIZ_RELEASE: name, SOME_SETTING: 'on' }, r2_buckets: [{ binding: 'BUCKET', bucket_name: `viz-${STAGE}-lake` }], queues: { producers: [], consumers: [{ queue: `viz-${STAGE}-flush` }] }, triggers: { crons: ['7 * * * *'] } }
   change(ingest)
   const configs = { [INGEST]: ingest, [GATEWAY]: { name: GATEWAY, vars: { VIZ_RELEASE: name } } }
   const workers = Object.entries(configs).map(([worker, config]) => {
@@ -216,9 +216,9 @@ test('plan and deploy: what is taken away is listed and refused before anything 
     delete c.r2_buckets
     delete c.triggers
     c.queues.consumers = []
-    delete c.vars.INGEST_SIGNALS
+    delete c.vars.SOME_SETTING
   })
-  const LOST = ['BUCKET', 'INGEST_SIGNALS', 'cron', 'queue:viz-flush']
+  const LOST = ['BUCKET', 'SOME_SETTING', 'cron', 'queue:viz-flush']
   const plan = await captured(() => planOnly({ stage: STAGE }))
   assert.equal(plan.result?.exit, 3, plan.log)
   assert.deepEqual(plan.result.losses.map((l) => [l.worker, l.ack, l.acked]).sort(), LOST.map((x) => [INGEST, `viz-ingest/${x}`, false]))
@@ -228,7 +228,7 @@ test('plan and deploy: what is taken away is listed and refused before anything 
   const before = uploads()
   const refused = await captured(() => deploy({ stage: STAGE, ackText: 'viz-ingest/BUCKET viz-ingest/cron viz-ingest/queue:viz-flush' }))
   assert.equal(refused.result?.exit, 3, refused.log)
-  assert.match(refused.log, /REFUSED before uploading or promoting anything:\n {2}- viz-losstest-ingest: the version serving now has the setting INGEST_SIGNALS/)
+  assert.match(refused.log, /REFUSED before uploading or promoting anything:\n {2}- viz-losstest-ingest: the version serving now has the setting SOME_SETTING/)
   assert.match(refused.log, /TAKEN AWAY, as acknowledged \(viz-ingest\/BUCKET\)/)
   assert.equal(uploads(), before)
 
