@@ -6782,3 +6782,87 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+
+## D110. Agents read traces and logs through the tools they already have, plus one that reads a trace; a tool that always refuses is not listed
+
+**Decision.** The agent surface (`mcp/`) follows an investigation: alert, metric, the traces behind
+it, one trace, its logs, and back.
+
+1. **Tools.** `query`, `validate_query` and `search_telemetry` take traces and logs through the
+   arguments they already had (`lang`: `promql`, `traceql`, `logql`; `signal`: `metrics`, `traces`,
+   `logs`). One tool is new: `get_trace`. `annotate`, which could only refuse, is no longer listed;
+   a call to it says why and where to put a note. The list stays at sixteen tools.
+2. **What each returns.** `query` answers by what the expression returns. Numbers (PromQL, TraceQL
+   metrics, LogQL metric queries): the same digest, table and series as before. Traces (a TraceQL
+   search): one row a trace, with its id, start, duration, root, spans and errors by service.
+   Log lines (a LogQL log query): exact counts by level and over time, the lines grouped into
+   patterns, and the newest few; `format: "lines"` lists every line. `get_trace` has three views:
+   `summary` (errors with their messages, the critical path, then the tree with like spans grouped),
+   `spans` (every span) and `logs` (what was logged in the trace); `span_id` shows one span whole.
+3. **How it is kept small.** Every answer fits `max_tokens` and pages without loss, as before. The
+   summary of a trace expands at most 60 spans and counts the others in groups under their parents,
+   so a trace of 5,000 spans is the same size as one of 200. Log lines page by time, not by an
+   offset into a list, so a page does not depend on how many lines came before it and lines that
+   arrive late do not shift it.
+4. **How an answer leads to the next call.** A last line outside the data block names the next call
+   with its arguments. It holds only what cannot carry a sentence: hexadecimal ids, times, numbers
+   and this server's own words. Trace ids are always 32 digits, the same in a trace row, a log line
+   and `get_trace`. An empty answer says which services have data in the range, and near spellings.
+5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
+   (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
+   would get. After: `usage` in every answer says the bytes and the rows read. A query over a limit
+   is refused whole, and the refusal names a shorter range that should fit. Names are different: to
+   list the services of a busy tenant, `search_telemetry` reads a shorter, more recent range than it
+   was asked for, and says which.
+6. **Text that came from logs and spans is data.** It appears only inside `viz-data` blocks and
+   under `data`, cleaned as every other tenant string. What stands outside is derived, never quoted:
+   a level is one of seven words (an unknown one is counted as `other`), a language or a kind is
+   this server's word for it.
+7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
+   `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
+   worked before gives the same answer. `resultType` gains `traces` and `logs`.
+8. **Scopes are unchanged**: `read`, because the same key already reads both signals from the Tempo
+   and Loki APIs. What a person approves says so: the consent text for `read` names traces and logs.
+9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
+   and says instead how long a list may be kept (`ttlMs`, five minutes, `private`).
+
+Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
+have been written by a stranger is what the marking is for, and it was already true of a label.
+
+**Why.** The agent has to guess least when one tool takes every query and says what kind of answer
+it gave. The guidance on tools for agents asks for few tools that do not overlap, answers with the
+signal first, limits that say how to go on, and errors that say what to do (Anthropic, "Writing
+effective tools for agents"; Microsoft's guide for MCP servers suggests at most about fifteen tools;
+`research/08` §5.4). Two languages are not a reason for two more tools; a trace is, because no query
+returns its shape: 5,000 spans are about 6 MB of OTLP JSON, and what matters is which span failed
+and where the time went. MCP 2026-07-28 asks a server that declares `listChanged` to send the
+notification, and allows `ttlMs` without it (server/tools; server/utilities/caching).
+
+**Alternatives.** (a) `search_traces` and `search_logs` with arguments for service, status, duration
+and text: their names are clearer and need no query language. But the second question (group, parse,
+rate, compare) needs the language anyway, so the agent would choose between two tools for one
+question, and learn a third dialect. The same help is given where the language fails: a syntax error
+shows the place, the expected form and an example, and PromQL that is really LogQL or TraceQL is
+recognised. (b) A tool per language: renames what clients use. (c) No `get_trace`, trace JSON
+through `query`: it does not fit a context window, and cutting it at a size loses the failing span.
+(d) `get_trace` cut at a size with no way to the rest, as some vendors document: a cut answer reads
+as a whole one. (e) Narrow a refused range silently and answer in part: viz never answers in part
+without saying so, and an agent acts on a suggested range in one call. (f) Patterns computed by
+viz-query: the right place once log queries run over several workers; until then the lines are here
+anyway. (g) An annotation store: a new object with its own API, audit and view in the app; a note
+that no person sees is not worth a tool. (h) Separate scopes for traces and logs: worth having if a
+person should be able to give an agent metrics but not logs; it would have to be a scope of the
+Tempo and Loki APIs too, or it protects nothing. (i) `openWorldHint: true` on the tools that return
+log text: clients may then ask before each read, and the text of labels and dashboards has always
+had the same origin.
+
+**Cost of it.** An application approved for `read` before this release was shown "metrics" and now
+also reads traces and logs. One call of `query` may make two log queries (the lines, then counts
+over time when the lines were cut by `limit`), and one more when nothing matched. Traces and logs
+wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17).
+
+**Would change if.** Transcripts show agents failing at TraceQL or LogQL more often than the errors
+help them (then (a)); agents that load tools by searching their names do not find logs under
+`query`; the owner wants logs to be a permission of their own (then (h)); viz-query splits log and
+trace queries over workers (then the limits, and (f)); the web app gets a trace or a log view (then
+every answer links to it, as metric answers do); an annotation store exists.
