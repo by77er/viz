@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { momentText } from '../lib/timeInput'
-import { isFrozen, now as clockNow } from '../lib/clock'
 
 /**
  * The design system's waiting table (design-system/project/README.md, "Responsiveness and
@@ -81,7 +80,7 @@ export function useWaiting(active: boolean): { shown: boolean; elapsedMs: number
  * An age as the system writes it (Number, "Age of data"): "just now" under 5 s, then seconds,
  * minutes and hours, and the absolute time beyond a day. Never "0 s ago".
  */
-export function formatAge(seconds: number, atEpochSec: number, nowMs = clockNow()): { n: string; rest: string } {
+export function formatAge(seconds: number, atEpochSec: number, nowMs = Date.now()): { n: string; rest: string } {
   if (seconds < AGE_NOW_BELOW) return { n: '', rest: 'just now' }
   if (seconds < 60) return { n: `${Math.floor(seconds)} s`, rest: ' ago' }
   if (seconds < 3600) return { n: `${Math.floor(seconds / 60)} min`, rest: ' ago' }
@@ -98,16 +97,12 @@ export const AGE_NOW_BELOW = 5
  * the query being typed or waited for. Only this element re-renders with the clock.
  */
 export function Age({ at }: { at: number }) {
-  const [now, setNow] = useState(() => clockNow())
-  const frozen = isFrozen()
+  const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (frozen) return
-    setNow(clockNow())
-    const tick = setInterval(() => setNow(clockNow()), 1000)
+    setNow(Date.now())
+    const tick = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(tick)
-  }, [at, frozen])
-  // A recording never updates: its "now" is the recorded instant, so an age would always read "just now".
-  if (frozen) return <span data-testid="age">· as recorded</span>
+  }, [at])
   const age = formatAge((now - at) / 1000, at / 1000, now)
   return (
     <span data-testid="age">

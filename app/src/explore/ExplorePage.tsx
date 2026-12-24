@@ -26,9 +26,7 @@ import { CopyButton } from './CopyButton'
 import { JsonView } from './JsonView'
 import { ResultTable, type TableRow } from './ResultTable'
 import { TextView } from './TextView'
-import { beforeRecording, presetsFor, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
-import { isFrozen, now as clockNow, recordingStart } from '../lib/clock'
-import { recording } from '../lib/recording'
+import { PRESETS, presetWords, RangeControls, StepField, TimeRangeField } from './TimeRangeField'
 
 const exploreRoute = getRouteApi('/explore')
 const PromqlEditor = lazy(() => import('../editor/PromqlEditor'))
@@ -188,7 +186,7 @@ export function ExplorePage() {
 
   const window_ = useMemo<QueryWindow | null>(() => {
     if (widthBucket === null) return null
-    const now = clockNow() / 1000
+    const now = Date.now() / 1000
     const start = resolveTimeSpec(search.from, now)
     const end = resolveTimeSpec(search.to, now)
     if (!(end > start)) return null
@@ -225,7 +223,7 @@ export function ExplorePage() {
       const t0 = performance.now()
       const res = await client.queryRangeMatrix(request.q, w.start, w.end, w.step, { signal })
       // The result takes its own description with it: the request, the window, the unit, the time.
-      return { ...identify(request, w, clockNow()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
+      return { ...identify(request, w, Date.now()), matrix: res.matrix, warnings: res.warnings, cost: res.cost, elapsedMs: performance.now() - t0 }
     },
     // A result is new every time and never edited: comparing it with the last one, field by
     // field, is work for nothing.
@@ -315,7 +313,7 @@ export function ExplorePage() {
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
   // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
-  const day = result ? dayPrefix(result.window.start, result.window.end, clockNow()) : ''
+  const day = result ? dayPrefix(result.window.start, result.window.end, Date.now()) : ''
   const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
@@ -443,7 +441,7 @@ export function ExplorePage() {
       { id: 'v-text', group: 'View', title: 'Switch between the chart and the text form', shortcut: 'T', keywords: 'toggle digest accessible agent show', run: toggleView },
       { id: 'v-table', group: 'View', title: 'Show the result as a table', run: () => setView('table') },
       { id: 'v-json', group: 'View', title: 'Show the raw JSON', run: () => setView('json') },
-      ...presetsFor(clockNow(), isFrozen() ? recordingStart() : null).map((p) => ({
+      ...PRESETS.map((p) => ({
         id: `t-${p}`,
         group: 'Time range' as const,
         title: `Show the last ${presetWords(p)}`,
@@ -482,9 +480,6 @@ export function ExplorePage() {
     }
   }, [backendDown, backendUp])
   const widest = search.to === 'now' && search.from === 'now-24h'
-  // A recording's range wholly before its metrics: the empty result says where the recording starts.
-  const held = isFrozen() ? recordingStart() : null
-  const outside = result && held !== null && result.window.end <= held / 1000 + 0.5 ? beforeRecording(result.window.start, result.window.end, clockNow(), held) : null
   const alternative = window_ ? shorterRange(window_.end - window_.start) : null
   /** Something of a result is on screen: its chart (under an error, its legend), its table, its text or its JSON. */
   const drawn = !!result && !!description && (hasData || isEmpty) && (!error || (hasData && view === 'chart'))
@@ -504,7 +499,7 @@ export function ExplorePage() {
     />
   ) : null
   const chartError = useMemo(() => (error && errorNode ? { title: error.message, node: errorNode } : null), [error, errorNode])
-  const now = clockNow()
+  const now = Date.now()
 
   /** The waiting line: over the strip of words every form of the result starts with (Panel). */
   const progress =
@@ -674,11 +669,9 @@ export function ExplorePage() {
                   <p className="vz-empty-title">No series matched</p>
                   <p>
                     Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
-                    <span className="vz-qty">{momentText(result.window.end, now)}</span>
-                    {/* A range wholly before a recording is empty because of where it is, not because of the query. */}
-                    {`. ${outside ?? 'Check the metric name and the label matchers, or widen the time range.'}`}
+                    <span className="vz-qty">{momentText(result.window.end, now)}</span>. Check the metric name and the label matchers, or widen the time range.
                   </p>
-                  {(!widest || outside) && (
+                  {!widest && (
                     <div className="vz-controls">
                       <button className="vz-button" data-size="sm" onClick={() => onRange('now-24h', 'now')} data-focus-after="[data-testid=time-from]">
                         Show the last 24 h
@@ -807,10 +800,8 @@ function ErrorState({
   )
 }
 
-/** Before any query in this view: what will appear, and how to ask (FirstRun). Examples only where the data is known: the mock's, a recording's. */
+/** Before any query in this view: what will appear, and how to ask (FirstRun). */
 function StartState({ mock }: { mock: boolean }) {
-  const recorded = recording()?.examples ?? []
-  const examples = recorded.length > 0 ? recorded : mock ? MOCK_EXAMPLES : []
   return (
     <section className="vz-start" data-testid="start-state" aria-labelledby="start-title">
       <h2 className="vz-section-title" id="start-title">
@@ -827,11 +818,11 @@ function StartState({ mock }: { mock: boolean }) {
           </p>
         </li>
       </ol>
-      {examples.length > 0 && (
+      {mock && (
         <>
-          <p>{recorded.length > 0 ? 'Or open one of these on the recorded data:' : "Or open one of these on the mock's data:"}</p>
+          <p>Or open one of these on the mock's data:</p>
           <ul className="vz-links">
-            {examples.map((ex) => (
+            {MOCK_EXAMPLES.map((ex) => (
               <li key={ex.q}>
                 <Link to="/explore" search={{ q: ex.q }} className="vz-link" data-focus-after="[data-testid=run]">
                   {ex.title}
