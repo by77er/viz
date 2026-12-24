@@ -34,6 +34,14 @@ export function clone<T>(v: T): T {
   return v
 }
 
+/** Whether a JSON value has more than `levels` arrays and objects inside one another. Looks no deeper than that. */
+export function deeperThan(v: unknown, levels: number): boolean {
+  if (typeof v !== 'object' || v === null) return false
+  if (levels <= 0) return true
+  for (const x of Array.isArray(v) ? v : Object.values(v)) if (deeperThan(x, levels - 1)) return true
+  return false
+}
+
 /** JSON equality: object key order is irrelevant, array order matters, `-0` equals `0`. */
 export function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true

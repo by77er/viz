@@ -1028,7 +1028,8 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 - Lists return `items` and `next`, an opaque cursor.
 - `ETag` on dashboard reads and writes; `If-Match: "<revision>"` instead of `baseRevision`.
 - CORS: `CORS_ALLOW_ORIGINS`, a comma-separated allow-list; other origins get no CORS headers.
-- Bodies up to 1 MiB, `application/json`. Unknown body fields are refused, not ignored.
+- Bodies up to 1 MiB and at most 100 arrays and objects inside one another, `application/json`. Unknown body fields are refused, not ignored.
+- A patch leaves a dashboard of at most 100 levels, and what its copies add, over all changes of a proposal, is at most 1 MiB (D114 (b); 422 `invalid-dashboard`).
 
 ### Durable Object rules
 

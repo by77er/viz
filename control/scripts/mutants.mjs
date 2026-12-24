@@ -297,6 +297,10 @@ const mutants = [
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
   // ---- D114: who may apply, and what a name, a body and a patch may be ----
   ['D114 agents: one agent applies what another wrote', [['src/ops-proposals.ts', '  if (!mayApply(t, c)) {\n    const own', '  if (!mayApply(t, c) && (by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject))) {\n    const own']]],
+  ['D114 body: nested as deep as the sender likes', [['src/index.ts', 'if (deeperThan(body, MAX_BODY_DEPTH)) throw', 'if (false) throw']]],
+  ['D114 body: each change of a proposal has a count of its own for what it copies', [['src/ops-proposals.ts', 'applyOps(doc, ch.ops, copies)', 'applyOps(doc, ch.ops)']]],
+  ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
+  ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
 ]
 
 const only = process.argv[2]

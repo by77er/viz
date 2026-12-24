@@ -154,27 +154,32 @@ interface Evaluation {
   summary: string[]
 }
 
-function sequence(start: Dashboard, changes: Change[]): { doc: unknown; failed: { name: string; error: string }[]; steps: { before: unknown; after: unknown }[] } {
-  let doc: unknown = start
-  const failed: { name: string; error: string }[] = []
-  const steps: { before: unknown; after: unknown }[] = []
-  for (const ch of changes) {
-    const r = applyOps(doc, ch.ops)
-    if (!r.ok) {
-      failed.push({ name: ch.name, error: `Operation ${r.error.index} failed: ${r.error.message}` })
-      steps.push({ before: doc, after: doc })
-      continue
-    }
-    steps.push({ before: doc, after: r.doc })
-    doc = r.doc
-  }
-  return { doc, failed, steps }
-}
-
 const safeSummary = (a: unknown, b: unknown, ops: PatchOp[]): string[] => {
   // A step between two changes can be a spec that is not valid on its own; describe it by its ops then.
   if (validate(a).ok && validate(b).ok) return summarizeDiff(a as Dashboard, b as Dashboard)
   return ops.map((op) => `${op.op} ${op.path}`)
+}
+
+/**
+ * The changes one after the other. What their copies add is counted together, and the document between two changes is not kept: up to 50 of
+ * them would be in memory at once. `summarise`: say what each change did.
+ */
+function sequence(start: Dashboard, changes: Change[], summarise = false): { doc: unknown; failed: { name: string; error: string }[]; summaries: string[][] } {
+  let doc: unknown = start
+  const failed: { name: string; error: string }[] = []
+  const summaries: string[][] = []
+  const copies = { used: 0 }
+  for (const ch of changes) {
+    const r = applyOps(doc, ch.ops, copies)
+    if (!r.ok) {
+      failed.push({ name: ch.name, error: `Operation ${r.error.index} failed: ${r.error.message}` })
+      summaries.push([])
+      continue
+    }
+    summaries.push(summarise ? safeSummary(doc, r.doc, ch.ops) : [])
+    doc = r.doc
+  }
+  return { doc, failed, summaries }
 }
 
 /**
@@ -188,7 +193,7 @@ export function evaluate(t: Tenant, dash: DashRow, row: PropRow, chosen: Change[
   const current = specAt(t, dash.id, dash.head)
   const moved = dash.revision !== row.base_revision
   const underneath = moved ? diff(specAt(t, dash.id, row.base_number), current).map((op) => ({ path: op.path, prefix: stablePrefix(op.path) })) : []
-  const run = sequence(current, chosen)
+  const run = sequence(current, chosen, true)
   const reasons: string[] = []
   const changes = chosen.map((ch, i) => {
     const failure = run.failed.find((f) => f.name === ch.name)
@@ -196,8 +201,7 @@ export function evaluate(t: Tenant, dash: DashRow, row: PropRow, chosen: Change[
     const conflicts = [...new Set(underneath.filter((u) => mine.some((m) => overlaps(m, u.prefix))).map((u) => u.path))]
     if (failure) reasons.push(`Change "${ch.name}" no longer applies: ${failure.error}`)
     if (conflicts.length) reasons.push(`Change "${ch.name}" touches what was edited since revision ${row.base_number}: ${conflicts.slice(0, 5).join(', ')}`)
-    const step = run.steps[i]!
-    return { ...ch, applies: !failure, ...(failure ? { error: failure.error } : {}), conflicts, summary: failure ? [] : safeSummary(step.before, step.after, ch.ops) }
+    return { ...ch, applies: !failure, ...(failure ? { error: failure.error } : {}), conflicts, summary: run.summaries[i]! }
   })
   const v = run.failed.length ? { ok: false, errors: [] as Issue[] } : validate(run.doc)
   if (!run.failed.length && !v.ok) reasons.push(`The result would not be a valid dashboard (${v.errors.length} error${v.errors.length === 1 ? '' : 's'}).`)

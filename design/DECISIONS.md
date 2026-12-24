@@ -6783,7 +6783,7 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-## D114. The record of a key says when its secret ends, and a changed record is seen everywhere within 50 seconds
+## D114. The record of a key says when its secret ends, and what a request may contain has stated limits
 
 **Decision.** (a) *When a secret ends is in its record.* `key:<keyId>` gains `expiresAt` (Unix ms), only for a secret that ends: when its key
 expires, or when the overlap after a rotation is over, whichever is first. Whoever reads the record (`authenticate` in
@@ -6791,15 +6791,23 @@ expires, or when the overlap after a rotation is over, whichever is first. Whoev
 release on; the control plane writes it in a later one (`contracts/COMPATIBILITY.md`, readers before writers). *And a changed record is seen everywhere
 50 s after KV has it*: an isolate keeps a record for 20 s and takes one from KV's cache that is at most 30 s old (`cacheTtl`).
 
+(b) *What a body and a patch may be is bounded where they are read.* A body nests at most 100 arrays and objects (422). A JSON Patch leaves a document
+of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
+(`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
+
 **Why.** An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
 says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
 
-**Alternatives.** *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
+The rest of viz follows a document by recursion, and a copy says in a few bytes what may be large, so neither the size of a body nor the number of operations bounds
+what comes of it; a limit where it is read gives every later step one.
+
+**Alternatives.** (a) *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
 reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
-(modelled, at $0.50 a million).
+(modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
+document after each operation*: exact, and serialises the whole document up to 500 times.
 
-**Storage.** An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
+**Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record.
 
-**Would change if.** KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
-case the two times can be traded, but not their sum.
+**Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB.
