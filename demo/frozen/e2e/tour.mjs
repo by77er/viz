@@ -79,9 +79,14 @@ async function open(path, until, { width = 1440, theme = 'light', queries = 25, 
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__shift += e.value }).observe({ type: 'layout-shift', buffered: true })
   })
   if (before) await page.addInitScript(before)
-  await page.goto(base + path, { waitUntil: 'load' })
-  await until(page)
-  await page.evaluate(() => document.fonts.ready)
+  try {
+    await page.goto(base + path, { waitUntil: 'load' })
+    await until(page)
+    await page.evaluate(() => document.fonts.ready)
+  } catch (e) {
+    await ctx.close()
+    throw e
+  }
   return { page, seen, close: () => ctx.close() }
 }
 const text = (page, sel = 'body') => page.evaluate((s) => document.querySelector(s)?.innerText.replace(/[ \n\t]+/g, ' ').trim() ?? '', sel)
@@ -148,15 +153,16 @@ async function view(name, path, until, own, o = {}) {
   if (!wants(name)) return
   for (const [width, theme] of o.screens ?? SCREENS) {
     const label = `${name} (${width}, ${theme})`
-    const v = await open(path, until, { width, theme, ...o.open })
+    let v
     try {
+      v = await open(path, until, { width, theme, ...o.open })
       await everyPage(label, v, o)
       if (own) await own(v.page, label, v)
       if (width === 1440) await axe(v.page, label, check)
     } catch (e) {
-      check(`${label}: the checks ran`, false, e.message.split('\n')[0])
+      check(`${label}: opens, and every check runs`, false, e.message.split('\n')[0])
     } finally {
-      await v.close()
+      await v?.close()
     }
   }
 }
