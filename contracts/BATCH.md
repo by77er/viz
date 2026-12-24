@@ -210,15 +210,15 @@ is read, before anything is built, so an item is refused at the limit instead of
 been built. They are `edge`'s; nothing downstream checks them.
 
 - **Values per item.** At most **65,536 key-value entries and array elements**, at any depth,
-  counted as received, in each of: a span with its events and links; a resource with one of
-  its scopes (spans); a log resource; a log scope; a log record (its body and attributes) or a
-  Loki entry (its structured metadata); a Loki stream's label set; a metric resource; a metric
-  data point. Every entry counts, including a repeated key (which OTLP forbids: "keys MUST be
-  unique"), an entry with an empty value and an empty key-value list, which the mappings
-  then drop. An item over the limit is refused on its own, and the rest of the request is
-  decoded as before; a resource or scope over it refuses every span, record or point under
-  it. A data point (or every point of a resource) over it is refused as `label set too large
-  to fit one batch`: no series can hold that many labels.
+  counted as received, in each of: a span with its events and links; a resource with one of its
+  scopes (spans, and since D108 metrics, whose scopes were not read before); a log resource; a log
+  scope; a log record (its body and attributes) or a Loki entry (its structured metadata); a Loki
+  stream's label set; a metric data point. Every entry counts, including a repeated key (which OTLP
+  forbids: "keys MUST be unique"), an entry with an empty value and an empty key-value list, which
+  the mappings then drop. An item over the limit is refused on its own, and the rest of the request
+  is decoded as before; a resource or scope over it refuses every span, record or point under it. A
+  metric data point over it, and every point under a metric scope over it, is refused as `label set
+  too large to fit one batch`: no series can hold that many labels.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
   for its events or links, as before.
 - **Which reason.** An item over the values limit is refused for it after the checks that need
