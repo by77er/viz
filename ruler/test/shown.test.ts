@@ -42,6 +42,9 @@ beforeEach(() => {
   world.now = T0
 })
 
+/** Requests to different addresses go out side by side, so only the order within one address says something. */
+const byUrl = (sent: string[][]): string[][] => [...sent].sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0))
+
 async function saved(config: unknown = CONFIG) {
   const tenant = newTenant('shown')
   const [writer, reader] = [await apiKey(tenant), await apiKey(tenant, ['monitors:read'])]
@@ -64,7 +67,7 @@ async function saved(config: unknown = CONFIG) {
       for (const [name, secret] of [['a', SECRET_A], ['b', SECRET_B]] as const) if (await verifySignature(secret, r.signature, r.key!, r.raw!, r.at)) return name
       return 'unknown'
     }
-    return Promise.all(w.received.slice(before).map(async (r) => [r.url, await by(r)]))
+    return byUrl(await Promise.all(w.received.slice(before).map(async (r) => [r.url, await by(r)])))
   }
   return { tenant, writer, reader, put, read, stub, w, delivered }
 }
@@ -137,7 +140,7 @@ describe('sending back what was shown', () => {
     const [, b, c] = config.receivers[0].webhook_configs
     const changed = { route: { ...route, receiver: 'on-call' }, receivers: [{ name: 'on-call', slack_configs: config.receivers[0].slack_configs, webhook_configs: [c, b] }] }
     expect((await s.put(changed)).status).toBe(200)
-    expect(await s.delivered()).toEqual([[C, 'unsigned'], [B, 'b'], [SLACK, 'unsigned']])
+    expect(await s.delivered()).toEqual(byUrl([[C, 'unsigned'], [B, 'b'], [SLACK, 'unsigned']]))
     // The same address stands in two receivers with and without a secret: each keeps what it has.
     const t = await saved()
     const shown = (await t.read()).config
@@ -154,7 +157,7 @@ describe('sending back what was shown', () => {
     const put = (first: object) => s.put({ route, receivers: [{ name: 'ops', webhook_configs: [first, { ...b, secret: '' }, { url: A }] }] })
     expect((await put({ ...a, url: N })).status, 'it says that there is a secret for the new address').toBe(422)
     expect((await put({ url: N })).status).toBe(200)
-    expect(await s.delivered()).toEqual([[N, 'unsigned'], [B, 'unsigned'], [A, 'a']])
+    expect(await s.delivered()).toEqual(byUrl([[N, 'unsigned'], [B, 'unsigned'], [A, 'a']]))
   })
 
   // The three tests on secrets below hold cases that the review of this rule found.
@@ -166,7 +169,7 @@ describe('sending back what was shown', () => {
     }
     const s = await saved(both({}))
     expect((await s.put(await renamed(s))).status).toBe(200)
-    expect(await s.delivered()).toEqual([[A, 'a']])
+    expect(await s.delivered()).toEqual(byUrl([[A, 'a']]))
 
     const t = await saved(both({ secret: SECRET_B }))
     const next = await renamed(t)
@@ -182,12 +185,12 @@ describe('sending back what was shown', () => {
     const s = await saved({ route, receivers: [{ name: 'ops', webhook_configs: [{ url: A, secret: SECRET_A }, { url: A, secret: SECRET_B, format: 'json' }] }] })
     const { config } = await s.read()
     expect((await s.put(config)).status).toBe(200)
-    expect(await s.delivered()).toEqual([[A, 'a'], [A, 'b']])
+    expect(await s.delivered()).toEqual(byUrl([[A, 'a'], [A, 'b']]))
     const second = config.receivers[0].webhook_configs[1]
     const alone = (w: object) => s.put({ route, receivers: [{ name: 'ops', webhook_configs: [w] }] })
     expect((await alone(second)).json.problems).toMatchObject([{ path: 'receivers[0].webhook_configs[0].secret' }])
     expect((await alone({ ...second, secret: SECRET_B })).status).toBe(200)
-    expect(await s.delivered()).toEqual([[A, 'b']])
+    expect(await s.delivered()).toEqual(byUrl([[A, 'b']]))
   })
 
   it('has_secret says what is stored: where it does not, the config is refused and nothing changes', async () => {
@@ -207,9 +210,9 @@ describe('sending back what was shown', () => {
     expect((await s.read()).config).toEqual(config)
     // Written out in full in a receiver of another name, an address is a new destination, unless has_secret says otherwise.
     expect((await entry({ url: A, has_secret: true }, 'on-call')).status).toBe(200)
-    expect(await s.delivered()).toEqual([[A, 'a']])
+    expect(await s.delivered()).toEqual(byUrl([[A, 'a']]))
     expect((await entry({ url: A }, 'first-line')).status).toBe(200)
-    expect(await s.delivered()).toEqual([[A, 'unsigned']])
+    expect(await s.delivered()).toEqual(byUrl([[A, 'unsigned']]))
   })
 
   it('moved, renamed, copied and taken out at random: what is accepted reads as it was sent, and signs with a secret stored for its address', () => {
@@ -324,7 +327,7 @@ describe('a field viz does not use', () => {
     const labels = { alertname: 'Down' }
     ok(await stub.ingest(tenant, `${tenant}/0`, [{ fingerprint: fingerprint(labels), labels, annotations: {}, status: 'firing', startsAt: T0, endsAt: null, value: 1, at: T0, generator: { group: 'g', rule: 'r' }, expiresAt: null }]))
     await runNotifierUntil(stub, tenant, T0 + MIN)
-    expect(tenantWorld(tenant).received.map((r) => r.url)).toEqual([A, SLACK])
+    expect(tenantWorld(tenant).received.map((r) => r.url).sort()).toEqual([A, SLACK].sort())
     const res = await call(reader.auth, 'GET', NOTIFIER)
     expect(res.text).not.toContain('T0K3N')
     expect(res.json.config).toEqual({

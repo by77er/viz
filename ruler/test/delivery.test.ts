@@ -488,6 +488,62 @@ describe('what a failing receiver costs, and whom', () => {
     expect(t.w.received.filter((r) => r.url === hook('ok')).map((r) => [r.at - T0, says(r)])).toEqual([[0, 'firing:a'], [HOUR, 'firing:b']])
   })
 
+  it('one message that it chokes on holds up no other, for days, and nothing new waits for more than a minute once a receiver is back', async () => {
+    const t = await start(config(undefined, {}, { delivery: { max_backoff: '1h' } }))
+    const poison = (r: Received) => says(r).includes('bad')
+    t.answers((r) => (poison(r) ? 500 : 200))
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', T0, 'bad', 'Bad')]))
+    for (const h of [1, 12, 96]) {
+      const at = T0 + h * HOUR
+      await t.run(at)
+      ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, [upd('firing', at, `i${h}`, `Rule${h}`)]))
+      await t.run(at)
+      expect(t.taken.at(-1), `hour ${h}`).toEqual([h * 3600, `firing:i${h}`])
+    }
+    // Away for four days, and back just after something new was tried.
+    const u = await start(config(undefined, { group_by: ['alertname', 'instance'] }, { delivery: { max_backoff: '1h' } }))
+    const back = T0 + 96 * HOUR + 1
+    u.answers((r) => (r.at < back ? 503 : 200))
+    await u.send(T0, 'firing', 'old')
+    await u.send(back - 1, 'firing', 'new', 'newer')
+    await u.run(back + MIN)
+    expect(u.taken.length).toBeGreaterThan(0)
+    expect(u.w.received.length).toBeLessThan(2000)
+  })
+
+  it('a short `max_backoff` holds while a failure is new; after `max_attempts` tries the pauses are those of everybody', async () => {
+    const tries = async (delivery: Record<string, unknown>) => {
+      const t = await start(config(undefined, {}, { delivery }))
+      t.answers(() => 500)
+      await t.send(T0, 'firing', 'a')
+      await t.run(T0 + HOUR)
+      return t.w.received.map((r) => r.at - T0)
+    }
+    const often = await tries({ max_backoff: '1s', base_backoff: '1s', max_attempts: 8 })
+    expect(often[7]).toBeLessThan(8 * SEC)
+    expect(often.length).toBeLessThan((await tries({})).length + 20)
+    expect(Math.min(...often.slice(-20).map((x, i, all) => (i === 0 ? Infinity : x - all[i - 1]!)))).toBeGreaterThanOrEqual(30 * SEC)
+  })
+
+  it('receivers that take a request and never answer hold up nobody at another address', async () => {
+    const t = await start(config([...['s1', 's2', 's3', 's4'].map((n) => ({ url: hook(n) })), { url: hook('ok') }], { group_by: ['alertname', 'instance'] }))
+    let over = false
+    t.w.respond = async (r) => {
+      if (r.url === hook('ok')) return 200
+      while (!over) await new Promise((done) => setTimeout(done, 5))
+      return 'timeout'
+    }
+    ok(await t.stub.ingest(t.tenant, `${t.tenant}/0`, ['a', 'b'].map((i) => upd('firing', T0, i))))
+    const alarm = runDurableObjectAlarm(t.stub)
+    await expect.poll(() => t.w.received.filter((r) => r.url === hook('ok')).map(says)).toEqual(['firing:a', 'firing:b'])
+    // The others have one request each, which nobody has answered.
+    expect(t.w.received.filter((r) => r.url !== hook('ok')).map((r) => r.url).sort()).toEqual(['s1', 's2', 's3', 's4'].map(hook))
+    expect(await t.rows(`SELECT COUNT(*) AS n FROM outbox`)).toEqual([{ n: 8 }])
+    over = true
+    await alarm
+    expect(await t.rows(`SELECT k FROM meta WHERE k = 'sending'`)).toEqual([])
+  })
+
   it('kept alerts make room: a receiver that is away does not keep new alerts out', async () => {
     const t = await start(config(undefined, { group_by: ['alertname', 'instance'] }))
     const many = Array.from({ length: 100 }, (_, i) => `i${i}`)

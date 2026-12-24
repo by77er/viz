@@ -306,6 +306,8 @@ describe('notifications to the destination set in control', () => {
     // control's URL changes; after the refresh interval the new address is told what fires, and later that it is over.
     expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: 'https://second.receiver.example.com/h', webhookFormat: 'alertmanager' } } })).status).toBe(200)
     world.now += CONTROL_REFRESH_MS
+    // It asks control when somebody calls it: with the dead-man's switch on, the ruler does so every five minutes at the latest.
+    ok(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, []))
     for (let i = 0; i < 4 && s.w.received.length < 2; i++) await tick(s)
     s.w.evaluate = () => vec()
     for (let i = 0; i < 4 && s.w.received.length < 3; i++) await tick(s)

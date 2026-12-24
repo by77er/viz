@@ -77,7 +77,8 @@ import { backoffMs, hash64, LABEL_NAME_RE, resolveObjectName, stageExpired, type
  * it. Until then the notification waits, one for each group and destination, and is tried again.
  * Every tick of its group decides anew from what the destination was really told: the notification
  * stays as it is, a newer one takes its place, or there is nothing left to say. Every try of one
- * notification sends the same bytes under the same `Idempotency-Key`.
+ * notification sends the same bytes under the same `Idempotency-Key`. One that was answered with a
+ * redirect may have done its work: it is not sent there again until the settings change.
  */
 
 export const DEFAULT_NOTIFIER_LIMITS = {
@@ -85,6 +86,8 @@ export const DEFAULT_NOTIFIER_LIMITS = {
   maxSilences: 1000,
   maxPayloadAlerts: 500,
   drainBatch: 25,
+  /** Addresses that are sent to at the same time. An object may have six requests out; one stays free for control's destination. */
+  maxDeliveries: 5,
   /** Entries kept per monitor in the notification log; older ones are dropped and counted. */
   logLimit: 200,
   /** Monitors one notification is logged under; a group notification rarely spans more than one. */
@@ -222,6 +225,8 @@ interface About {
   triedAt?: number
   /** A try of this one was not answered: it may have arrived. */
   unanswered?: boolean
+  /** It was answered with a redirect. It may have arrived, and what comes back is not going to change: not sent again until the settings change (`adopt`). */
+  parked?: boolean
 }
 
 /** A waiting notification that is its group's last word to a destination. */
@@ -248,14 +253,27 @@ interface Failure {
   /** The last one. */
   at: number
   why: string
-  /** It answered, and does not want the request (3xx, 4xx): it may well want another one. */
-  refused: boolean
+  /** Nothing answers there, or it says itself that it cannot take anything now. Otherwise it answered that it does not want the request, and may well want another one. */
+  away: boolean
   /** Not tried again before. */
   next: number
 }
 
 /** What came of one try. */
-type Answer = { ok: true } | { ok: false; why: string; refused: boolean; /** It may have arrived all the same. */ unanswered: boolean }
+type Answer =
+  | { ok: true }
+  | {
+      ok: false
+      why: string
+      /** It does not want this one (3xx, 4xx): trying again seldom helps. */
+      refused: boolean
+      /** `Failure.away` */
+      away: boolean
+      /** It may have arrived all the same. */
+      unanswered: boolean
+      /** `About.parked` */
+      parked: boolean
+    }
 
 /** Whether alerts that fire at a tick mute one with these labels. */
 type Inhibition = (labels: Labels, tick: number) => boolean
@@ -325,9 +343,10 @@ export function deliveryError(e: unknown): string {
 export const CONTROL_REFRESH_MS = 60_000
 
 /**
- * While the stored config is one this release cannot use (after a rollback, say), waiting
- * notifications are neither sent nor given up on: nothing says where they go. The alarm looks
- * again after this long, so they leave once a release that can read it runs.
+ * While the stored config is one this release cannot use (after a rollback, say), nothing says where
+ * a notification goes: those that wait are neither sent nor given up on, and an alert that comes gets
+ * no group. The alarm looks again after this long, so all of them are told once a release that can
+ * read it runs.
  */
 export const UNUSABLE_CONFIG_RETRY_MS = 15 * 60_000
 
@@ -343,6 +362,9 @@ const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 /** What a proxy answers when the receiver behind it did not (504, Cloudflare's 520 and 524): that one may have the request. */
 const UNANSWERED: ReadonlySet<number> = new Set([504, 520, 524])
 
+/** Says nothing about the message: the receiver, or what stands before it, takes nothing at the moment. */
+const isAway = (status: number): boolean => status === 408 || status === 429 || (status >= 502 && status <= 504) || (status >= 520 && status <= 530)
+
 /**
  * The wait between two tries doubles up to `PROMPT_MS`, so that a receiver that restarts is asked
  * again within a minute. At an address that has failed for long it is a hundredth of that time, up
@@ -351,9 +373,14 @@ const UNANSWERED: ReadonlySet<number> = new Set([504, 520, 524])
 const PROMPT_MS = 60_000
 const PATIENCE = 100
 
-/** `n` failures in a row, the first of them `forMs` ago. */
+/**
+ * `n` failures in a row, the first of them `forMs` ago. A shorter `delivery.max_backoff` holds for the
+ * first `delivery.max_attempts` tries only: they go on for as long as an alert fires, so after those
+ * the pause grows to `PROMPT_MS` whatever is set.
+ */
 function waitMs(delivery: CompiledConfig['delivery'], n: number, forMs: number, seed: string): number {
-  return backoffMs(n, delivery.baseBackoffMs, Math.min(delivery.maxBackoffMs, Math.max(delivery.baseBackoffMs, PROMPT_MS, forMs / PATIENCE)), seed)
+  const most = Math.min(delivery.maxBackoffMs, Math.max(delivery.baseBackoffMs, PROMPT_MS, forMs / PATIENCE))
+  return backoffMs(n, delivery.baseBackoffMs, n > delivery.maxAttempts ? Math.max(most, PROMPT_MS) : most, seed)
 }
 
 /**
@@ -399,6 +426,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private alerts = new Map<string, StoredAlert>()
   private silences = new Map<string, StoredSilence & { compiled: CompiledSilence }>()
   private groups = new Map<string, GroupRt>()
+  /** A firing alert has no group yet: it came while the config was `unusable`. */
+  private ungrouped = false
   /** Addresses that fail (`meta` `failing`), by address. */
   private failing = new Map<string, Failure>()
   private nextOutboxId = 1
@@ -545,6 +574,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /** Derive group membership from the routing tree, attaching the stored group rows. */
   private rebuildGroups(bodies: Map<string, GroupBody>): void {
     this.groups.clear()
+    this.ungrouped = false
     if (!this.cfg) return
     for (const a of this.alerts.values()) {
       for (const route of matchRoutes(this.cfg.root, a.labels)) {
@@ -553,7 +583,10 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         let g = this.groups.get(key)
         if (!g) {
           const body = bodies.get(key)
-          if (!body) continue
+          if (!body) {
+            if (a.status === 'firing') this.ungrouped = true
+            continue
+          }
           this.groups.set(key, (g = { key, route, body, members: new Set() }))
         }
         g.members.add(a.fingerprint)
@@ -676,7 +709,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       g.body = { ...body, receiver, log, n0: Math.max(body.n0 ?? 0, ...Object.values(body.log).map((e) => e.n)) }
       this.putGroup(g)
     }
-    for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
+    this.groupFiring(now)
+    // One that was answered with a redirect may be taken now.
+    for (const { id, about } of this.exec<{ id: number; about: string | null }>(`SELECT id, about FROM outbox WHERE tenant = ? AND status = 'dead'`, t)) {
+      const { parked, ...rest } = JSON.parse(about ?? '{}') as About
+      if (parked) this.exec(`UPDATE outbox SET status = 'pending', attempts = 0, about = ? WHERE tenant = ? AND id = ?`, JSON.stringify(rest), t, id)
+    }
     // Somebody is at work on it: whatever waits is tried now, whenever its next try would have been.
     this.exec(`UPDATE outbox SET next_attempt_at = ? WHERE tenant = ? AND status = 'pending' AND next_attempt_at > ?`, now, t, now)
     for (const [url, f] of this.failing) this.failing.set(url, { ...f, next: now })
@@ -749,6 +787,12 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   // ───────────────────────── grouping and decisions ─────────────────────────
+
+  /** Inside a transaction: every alert that fires is in its groups. */
+  private groupFiring(now: number): void {
+    for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
+    this.ungrouped = false
+  }
 
   /** Inside a transaction: make sure the groups a firing alert belongs to exist, and add it to them. */
   private joinGroups(a: StoredAlert, now: number): void {
@@ -875,7 +919,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     if (news || repeat) {
       const lists: Heard = { firing: repeat ?? firing, resolved: ended }
       if (open && same(open.last.firing, firing) && same(open.about.lists.firing, lists.firing) && same(open.about.lists.resolved, ended) && !firing.some((fp) => received(fp) > open.last.ts)) {
-        return open.row.status === 'dead' && unsendable(integration) === null ? { do: 'revive', integration, open } : null
+        return open.row.status === 'dead' && !open.about.parked && unsendable(integration) === null ? { do: 'revive', integration, open } : null
       }
       const n = Math.max(last?.n ?? 0, g.body.n0 ?? 0) + 1
       return {
@@ -1109,11 +1153,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   /**
    * When a notification is tried: after its own wait and its address's. One that was never tried
-   * does not wait for an address that refused something else: it may be about that message.
+   * does not wait because the address did not want something else, which says nothing about this
+   * one; and where nothing answers it waits for a minute at most.
    */
   private dueAt(row: Waiting): number {
     const address = this.failing.get(row.url)
-    return address && !(address.refused && row.attempts === 0) ? Math.max(row.next_attempt_at, address.next) : row.next_attempt_at
+    if (!address) return row.next_attempt_at
+    const wait = row.attempts > 0 ? address.next : address.away ? Math.min(address.next, address.at + PROMPT_MS) : 0
+    return Math.max(row.next_attempt_at, wait)
   }
 
   private putFailing(): void {
@@ -1158,7 +1205,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /**
-   * Send what is due, the least tried first. Every row that is due is taken, so the time of the
+   * Send what is due, the least tried first; to several addresses at the same time, so that one that
+   * takes a request and does not answer holds up nobody else, and to each of them one after the
+   * other. Every row that is due is taken, so the time of the
    * earliest one is always a time worth an alarm (`rearm`); the exception is a config this release
    * cannot use, and `rearm` knows it.
    */
@@ -1168,7 +1217,21 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const due = this.pendingRows().filter((row) => this.dueAt(row) <= start).sort((a, b) => a.attempts - b.attempts || a.id - b.id).slice(0, DEFAULT_NOTIFIER_LIMITS.drainBatch)
     if (due.length === 0) return
     this.putMeta('sending', due.map((row) => row.id))
-    for (const { id } of due) {
+    const byUrl = new Map<string, number[]>()
+    for (const { id, url } of due) byUrl.set(url, [...(byUrl.get(url) ?? []), id])
+    const addresses = [...byUrl.values()]
+    const lane = async (): Promise<void> => {
+      for (let ids = addresses.shift(); ids; ids = addresses.shift()) await this.deliver(ids)
+    }
+    // All of them to the end: what is out when one fails is still answered, and has to be written down.
+    const ends = await Promise.allSettled(Array.from({ length: DEFAULT_NOTIFIER_LIMITS.maxDeliveries }, lane))
+    for (const end of ends) if (end.status === 'rejected') throw end.reason
+    this.dropMeta('sending')
+  }
+
+  /** Rows for one address, one after the other. */
+  private async deliver(ids: number[]): Promise<void> {
+    for (const id of ids) {
       // Read again for every send: while one request is out the config can change, and a waiting row with it.
       const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending'`, this.tenant, id)[0]
       const to = row ? byAddress(this.cfg?.receivers.get(row.receiver) ?? [], row) : undefined
@@ -1179,7 +1242,6 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       if (answer.ok) this.accepted(row, to.url, this.now())
       else this.missed(row, to.url, answer, delivery, this.now())
     }
-    this.dropMeta('sending')
   }
 
   /** One request. The secret is read from the config when it is needed; it is never copied into the outbox row. */
@@ -1203,14 +1265,18 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       await res.body?.cancel().catch(() => {})
       if (res.ok) return { ok: true }
       const { status } = res
+      // Some receivers do their work and then point to where its result can be read.
+      const parked = status >= 300 && status < 400
       return {
         ok: false,
         why: `HTTP ${status}${REDIRECTS.has(status) ? ': the receiver points to another address, and viz does not follow; save the address it points to' : ''}`,
         refused: status < 500 && status !== 408 && status !== 429,
-        unanswered: UNANSWERED.has(status),
+        away: isAway(status),
+        unanswered: parked || UNANSWERED.has(status),
+        parked,
       }
     } catch (e) {
-      return { ok: false, why: deliveryError(e), refused: false, unanswered: true }
+      return { ok: false, why: deliveryError(e), refused: false, away: true, unanswered: true, parked: false }
     } finally {
       clearTimeout(timer)
     }
@@ -1254,14 +1320,14 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
    * A try that did not arrive. It counts against the notification and against the address it was
    * sent to: every notification has its own wait, so one that the receiver chokes on holds up no
    * other, and the address has one, so a receiver that is gone costs the same however much waits
-   * for it.
+   * for it. One that was answered with a redirect is not tried again (`About.parked`).
    */
   private missed(sent: OutboxRow, url: string, answer: Answer & { ok: false }, delivery: CompiledConfig['delivery'], at: number): void {
     const t = this.tenant
-    const { why, refused, unanswered } = answer
+    const { why, refused, away, unanswered, parked } = answer
     this.change(() => {
       const { n, since } = this.failing.get(url) ?? { n: 0, since: at }
-      this.failing.set(url, { n: n + 1, since, at, why, refused, next: at + waitMs(delivery, n + 1, at - since, sent.idem_key) })
+      this.failing.set(url, { n: n + 1, since, at, why, away, next: at + waitMs(delivery, n + 1, at - since, sent.idem_key) })
       this.putFailing()
       const failed: { row: Waiting; failed: string }[] = []
       // A row that was moved to another address or withdrawn while the request was out keeps what became of it.
@@ -1272,9 +1338,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         const lost = refused || attempts >= delivery.maxAttempts
         if (lost) failed.push({ row, failed: why })
         if (open || !lost) {
-          const about = open ? JSON.stringify({ ...open.about, triedAt: at, ...(unanswered ? { unanswered } : {}) } satisfies About) : row.about
-          this.exec(`UPDATE outbox SET attempts = ?, next_attempt_at = ?, last_error = ?, about = ? WHERE tenant = ? AND id = ?`,
-            attempts, at + waitMs(delivery, attempts, at - row.created_at, row.idem_key), why, about, t, row.id)
+          const about = open ? JSON.stringify({ ...open.about, triedAt: at, ...(unanswered ? { unanswered } : {}), ...(parked ? { parked } : {}) } satisfies About) : row.about
+          this.exec(`UPDATE outbox SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?, about = ? WHERE tenant = ? AND id = ?`,
+            parked ? 'dead' : 'pending', attempts, at + waitMs(delivery, attempts, at - row.created_at, row.idem_key), why, about, t, row.id)
         } else {
           // Nothing will replace it or say that it is out of date, so it is not tried for ever.
           this.exec(`DELETE FROM outbox WHERE tenant = ? AND id = ?`, t, row.id)
@@ -1301,6 +1367,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       return
     }
     const now = this.now()
+    const failures = this.alarmFailures + 1
+    // What committed is durable and the rest is decided again, so coming back is safe; just not at once.
+    const pause = (): number => this.now() + backoffMs(failures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`)
     let failed = true
     try {
       if (!this.loaded) this.load()
@@ -1310,27 +1379,32 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       if (!this.unusable) this.change(() => {
         for (const key of this.settle(new Map([...this.groups].map(([k, g]) => [k, g.body])), null)) this.putGroup(this.groups.get(key) as GroupRt)
       })
+      if (this.ungrouped) this.change(() => this.groupFiring(now))
       this.flush(now)
       this.fault('flush-committed')
       await this.drain()
       this.forget(now)
       failed = false
     } finally {
-      // What committed is durable and the rest is decided again, so coming back is safe; just not at once.
-      this.alarmFailures = failed ? this.alarmFailures + 1 : 0
-      const later = this.now()
-      const pause = later + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`)
-      if (!this.loaded) await this.ctx.storage.setAlarm(pause)
+      this.alarmFailures = failed ? failures : 0
+      if (!this.loaded) await this.ctx.storage.setAlarm(pause())
       else {
-        this.recover()
-        await this.rearm(later, failed ? pause : undefined)
+        try {
+          this.recover()
+          await this.rearm(this.now(), failed ? pause() : undefined)
+        } catch (e) {
+          // When there would be something to do cannot be said now, so the alarm comes back and asks again.
+          this.alarmFailures = failures
+          await this.ctx.storage.setAlarm(pause())
+          throw e
+        }
       }
     }
   }
 
   /** One alarm at the earliest time anything can change, but not before `notBefore`; none when nothing can. */
   private async rearm(now: number, notBefore = -Infinity): Promise<void> {
-    let at = Infinity
+    let at = this.unusable && this.alerts.size > 0 ? now + UNUSABLE_CONFIG_RETRY_MS : Infinity
     const { open, loose } = this.outboxRows()
     for (const row of [...loose, ...[...open.values()].map((o) => o.row)]) {
       if (row.status !== 'pending') continue
@@ -1490,7 +1564,11 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       kept = kept.sort((a, b) => (a.resolvedReceivedAt as number) - (b.resolvedReceivedAt as number)).slice(0, excess)
     }
     const changes = [...staged.values()]
-    if (changes.length === 0) return { status: 'ok', applied: 0 }
+    if (changes.length === 0) {
+      // A batch that comes again may have been stored by a call that ended before it set the alarm.
+      await this.rearm(now)
+      return { status: 'ok', applied: 0 }
+    }
     this.change(() => {
       this.exec(`INSERT OR IGNORE INTO self (one, name) VALUES (1, ?)`, this.tenant)
       if (kept.length > 0) this.dropAlerts(kept, this.outboxRows().open)

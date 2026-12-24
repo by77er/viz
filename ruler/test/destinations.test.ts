@@ -7,14 +7,14 @@
  *   - a notification is only ever sent to an address the tenant's settings hold when it is sent;
  *   - one that is given up on leaves the reason in the monitor's history;
  *   - an address stored before the rule for them costs nobody else a notification, and is named;
- *   - a redirect is not followed;
+ *   - a redirect is not followed, and what was answered with one is not sent there again until the settings change;
  *   - the alarm is never armed for a time already past by work it will not do.
  *
  * control's destination under the same changes is in `wiring.test.ts`, against control's real object.
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { AlertUpdateV2 as AlertUpdate, ReceiverSummary } from '../contracts-proposal/rules.v2'
+import type { AlertUpdateV2 as AlertUpdate, ReceiverSummary, WebhookPayload } from '../contracts-proposal/rules.v2'
 import { DESTINATION_REMOVED, GIVEN_UP, UNUSABLE_CONFIG_RETRY_MS } from '../src/notifier'
 import { verifySignature } from '../src/signature'
 import { fingerprint } from '../src/util'
@@ -298,10 +298,10 @@ describe('an address stored before the rule for them (contracts/webhook.ts)', ()
     // One row says so, however many ticks pass, and no alarm comes for it. (The one that is armed is for the repeat.)
     expect(ok(await s.stub.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: T0 + 240 * MIN })
     expect(await problemsOf(s.stub, s.tenant)).toEqual([['ops', [
-      'the address must be https: over http, anyone on the way can read and change what is sent. It is still used, until this receiver is next saved',
+      'the address must be https: over http, anyone on the way can read and change what is sent. It is still used, but no change of the notifier config can be saved until it is replaced',
       'the address must name a public host, not an IP address. Nothing can arrive there, so every notification for it fails',
       null,
-      'the address must not hold a user name or a password. It is still used, until this receiver is next saved',
+      'the address must not hold a user name or a password. It is still used, but no change of the notifier config can be saved until it is replaced',
     ]], ['viz:default', []]])
   })
 
@@ -339,9 +339,51 @@ describe('a receiver that redirects', () => {
       const why = `HTTP ${status}: the receiver points to another address, and viz does not follow; save the address it points to`
       expect(await s.history()).toEqual([{ integration: 'webhook[0]', delivered: false, failed: why }])
       await s.until(world.now + 30 * SEC)
-      expect(await s.outbox()).toMatchObject([{ status: 'pending', lastError: why }])
+      expect(await s.outbox()).toMatchObject([{ status: 'dead', lastError: why }])
       expect(new Set(s.sent().map((r) => r.url)), String(status)).toEqual(new Set([hook('moved')]))
     }
+  })
+})
+
+describe('a receiver that does its work and then redirects to the result', () => {
+  const start = async () => {
+    const tenant = newTenant('dest')
+    const [stub, w] = [notifierStub(tenant), tenantWorld(tenant)]
+    w.respond = () => ({ status: 302, location: 'https://elsewhere.example.com/result' })
+    ok(await stub.setConfig(tenant, config([{ url: hook('script') }])))
+    const ingest = async (...updates: AlertUpdate[]) => ok(await stub.ingest(tenant, `${tenant}/0`, updates))
+    const until = (at: number) => runNotifierUntil(stub, tenant, at)
+    const heard = () => w.received.map((r) => [(r.at - T0) / MIN, (r.body as WebhookPayload).status, (r.body as WebhookPayload).alerts.map((a) => a.labels.instance).join('+')])
+    return { tenant, stub, w, ingest, until, heard }
+  }
+  const at = (instance: string, now: number, status: 'firing' | 'resolved' = 'firing'): AlertUpdate => ({ ...down(now, 'm_1', { alertname: 'Down', instance }), status, endsAt: status === 'resolved' ? now : null })
+
+  it('gets each message once: the beginning, what is new, and the end, and nothing is left a day later', async () => {
+    const s = await start()
+    await s.ingest(at('a', T0))
+    await s.until(T0 + 12 * 60 * MIN)
+    expect(s.heard()).toEqual([[0, 'firing', 'a']])
+    expect(ok(await s.stub.describe(s.tenant, [{ ref: 'm', labels: {}, fingerprints: [at('a', T0).fingerprint] }])).results[0]!.alerts[0]).toMatchObject({ lastNotifiedAt: null, lastFailure: { reason: expect.stringMatching(/^HTTP 302: the receiver points to another address/), nextAttemptAt: null } })
+    await s.ingest(at('b', world.now))
+    await s.until(T0 + 13 * 60 * MIN)
+    await s.ingest(at('a', world.now, 'resolved'), at('b', world.now, 'resolved'))
+    await s.until(T0 + 40 * 60 * MIN)
+    expect(s.heard().map(([, ...what]) => what)).toEqual([['firing', 'a'], ['firing', 'a+b'], ['resolved', 'a+b']])
+    expect(new Set(s.w.received.map((r) => r.key)).size).toBe(3)
+    expect(ok(await s.stub.health(s.tenant))).toMatchObject({ alerts: { firing: 0, resolved: 0 }, outboxDepth: 0, deadLetters: 0, alarmAtMs: null })
+  })
+
+  it('is sent it again when the settings change, whatever changed in them, and an eviction changes nothing', async () => {
+    const s = await start()
+    await s.ingest(at('a', T0))
+    await s.until(T0 + 60 * MIN)
+    await evictDurableObject(s.stub)
+    await s.until(T0 + 120 * MIN)
+    expect(s.heard()).toHaveLength(1)
+    s.w.respond = () => 200
+    ok(await s.stub.setConfig(s.tenant, config([{ url: hook('script') }], { delivery: { max_attempts: 5 } })))
+    await s.until(T0 + 180 * MIN)
+    expect(s.heard()).toEqual([[0, 'firing', 'a'], [120, 'firing', 'a']])
   })
 })
 
@@ -408,5 +450,59 @@ describe('the alarm is armed only for work it will do', () => {
     await s.until(world.now + UNUSABLE_CONFIG_RETRY_MS)
     expect(s.sent().map((r) => r.url)).toEqual([hook('a')])
     expect(await s.outbox()).toEqual([])
+  })
+
+  it('an alert that comes under such a config is told once it can be', async () => {
+    const s = await waiting(config([{ url: hook('a') }]))
+    s.w.respond = () => 200
+    await s.until(world.now + 10 * MIN)
+    expect(await s.outbox()).toEqual([])
+    const before = s.sent().length
+    const set = (v: string) => runInDurableObject(s.stub, (_i, st) => void st.storage.sql.exec(`UPDATE meta SET v = ? WHERE k = 'config'`, v))
+    const good = await runInDurableObject(s.stub, (_i, st) => st.storage.sql.exec(`SELECT v FROM meta WHERE k = 'config'`).one().v as string)
+    await set(JSON.stringify({ ...JSON.parse(good), route: { receiver: 'nobody' } }))
+    await evictDurableObject(s.stub)
+    ok(await s.stub.ingest(s.tenant, `${s.tenant}/0`, [down(world.now, 'm_2', { alertname: 'Late' })]))
+    await s.until(world.now + 40 * MIN)
+    expect(s.sent()).toHaveLength(before)
+    await set(good)
+    await evictDurableObject(s.stub)
+    await s.until(world.now + UNUSABLE_CONFIG_RETRY_MS)
+    expect(s.sent().slice(before).map((r) => (r.body as WebhookPayload).alerts.map((a) => a.labels.alertname))).toEqual([['Late']])
+  })
+
+  it('a batch whose call ended after it was stored and before the alarm was set: handed over again, it sets the alarm', async () => {
+    const tenant = newTenant('dest')
+    const stub = notifierStub(tenant)
+    ok(await stub.setConfig(tenant, config([{ url: hook('a') }])))
+    const batch = [down(T0)]
+    await runInDurableObject(stub, (o) => {
+      ;(o as unknown as { rearm: () => Promise<void> }).rearm = async () => { throw new Error('the object stopped') }
+    })
+    await expect(runInDurableObject(stub, (o) => o.ingest(tenant, `${tenant}/0`, batch))).rejects.toThrow('the object stopped')
+    await evictDurableObject(stub)
+    expect(ok(await stub.health(tenant))).toMatchObject({ alerts: { firing: 1 }, alarmAtMs: null })
+    expect(await stub.ingest(tenant, `${tenant}/0`, batch)).toEqual({ status: 'ok', applied: 0 })
+    await runNotifierUntil(stub, tenant, T0)
+    expect(tenantWorld(tenant).received).toHaveLength(1)
+  })
+
+  it('one that cannot work out when to come back comes back all the same', async () => {
+    const s = await waiting(config([{ url: hook('a') }]))
+    s.w.respond = () => 200
+    const broken = (on: boolean) => runInDurableObject(s.stub, (o) => {
+      const it = o as unknown as { rearm?: () => Promise<void> }
+      if (on) it.rearm = async () => { throw new Error('a storage error') }
+      else delete it.rearm
+    })
+    await broken(true)
+    world.now += MIN
+    await runDurableObjectAlarm(s.stub).catch(() => {})
+    await broken(false)
+    const next = ok(await s.stub.health(s.tenant)).alarmAtMs!
+    expect(next).toBeGreaterThan(world.now)
+    expect(next).toBeLessThanOrEqual(world.now + SEC)
+    await s.until(world.now + MIN)
+    expect(s.sent()).toHaveLength(1)
   })
 })
