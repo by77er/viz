@@ -97,7 +97,7 @@ describe('a key a deploy made (contracts/deploy-key.mjs)', () => {
     expect(audit).toHaveLength(1)
     expect(audit[0]).toMatchObject({ by: { subject: 'system:viz-deploy', kind: 'system' }, before: null, after: { name: NAME(k.keyId), scopes: [...DEPLOY_KEY_SCOPES] } })
     expect(JSON.stringify([items, audit])).not.toContain(k.secretSha256)
-    await expect(smoke().provision(DEPLOY_TENANT)).rejects.toThrow(/already provisioned/)
+    expect(await smoke().provision(DEPLOY_TENANT).then(() => 'made another', String)).toMatch(/already provisioned/)
     // And a key is taken on just the same in a tenant that somebody has.
     expect((await whoami((await deployMakes()).key)).status).toBe(200)
   })
