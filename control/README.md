@@ -1174,7 +1174,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 ## Verification
 
 2026-12-24, who may apply, what a body, a patch and a name may be, and edge's shorter caches (D29, D114): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite:
-414 of 414 in 32 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
+421 of 421 in 33 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
 the copies of all changes together), `test/names.test.ts` (keys and owners, 17 characters, names in several scripts, a name stored before), and the case of another agent in `proposals.test.ts`.
 Measured here (node): 50 changes of a proposal evaluated against a document of 270 KB take about 1.8 s of CPU, most of it validation; that is the largest a stored dashboard and the largest number of changes make.
 

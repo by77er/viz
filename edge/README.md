@@ -813,9 +813,8 @@ decoding.
 
 ### When a secret ends, and how long a changed key is taken as it was (D114, 2026-12-24)
 
-Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 174 of 175 in 16
-files; one test of `admission.test.ts`, which sends bodies of several MiB, ran past vitest's 5 s beside other jobs, and the
-file alone with `--testTimeout 60000` passes, 16 of 16. The three new tests fail on the source before. New, in `test/auth.test.ts`, with the clock given:
+Measured here (local workerd). `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: 175 of 175 in 16
+files. (Beside other jobs a test of `admission.test.ts`, which sends bodies of several MiB, once ran past vitest's 5 s.) The three new tests fail on the source before. New, in `test/auth.test.ts`, with the clock given:
 
 - a secret whose record names an end works a millisecond before it and is refused at it, with one read of KV in
   all: from the record the isolate still has cached;
