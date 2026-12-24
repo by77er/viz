@@ -1375,6 +1375,27 @@ export const MUTANTS = [
     edits: one('src/http.ts', "def ? `${def.method} ${def.path}` : 'routing'", '`${req.method} ${url.pathname}`'),
     tests: ['test/http.test.ts'],
   },
+  // ───────────── what others put into a message, a link and an export (README parts 2 and 5) ─────────────
+  {
+    name: "Slack: a message's title is not escaped",
+    edits: one('src/payload.ts', "  const title = slackText(`[${status.toUpperCase()}${status === 'firing' ? `:${firing.length}` : ''}] ${name}${rest ? ` (${rest})` : ''}`)", "  const title = `[${status.toUpperCase()}${status === 'firing' ? `:${firing.length}` : ''}] ${name}${rest ? ` (${rest})` : ''}`"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "Slack: an alert's line is not escaped",
+    edits: one('src/payload.ts', "return slackText(`${a.status === 'firing' ? '•' : '✓'} ${what || name}`)", "return `${a.status === 'firing' ? '•' : '✓'} ${what || name}`"),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: "Slack: the receiver's name is not escaped",
+    edits: one('src/payload.ts', 'footer: slackText(g.receiver)', 'footer: g.receiver'),
+    tests: ['test/unit.test.ts'],
+  },
+  {
+    name: 'Slack: the ampersand is escaped last, so the other two are escaped twice',
+    edits: one('src/payload.ts', "s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')", "s.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/&/g, '&amp;')"),
+    tests: ['test/unit.test.ts'],
+  },
   // ───────────── dryRun, read in one place (README part 2) ─────────────
   {
     name: 'dryRun: a value that is neither true nor false is taken for false',

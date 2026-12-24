@@ -412,4 +412,19 @@ describe('notifier config, routing, inhibition, silences (pure)', () => {
     expect(s).toMatchObject({ channel: '#ops', text: '[FIRING:1] Down', attachments: [{ color: 'danger', title: '[FIRING:1] Down', text: '• i1 down\n✓ i2 down', ts: 5 }] })
     expect(slackPayload(g, [alerts[0]!], null, 0)).toMatchObject({ text: '[RESOLVED] Down', attachments: [{ color: 'good' }] })
   })
+
+  it('a Slack message carries names, labels, annotations and receivers as text: no mention, no link, no entity of theirs', () => {
+    const hostile = (n: string) => `<!channel> <https://elsewhere.example/${n}|open> &lt;${n}&gt; a<b && c>d`
+    const texts = (m: unknown): string[] => (typeof m === 'string' ? [m] : typeof m === 'object' && m !== null ? Object.values(m).flatMap(texts) : [])
+    const g = { groupKey: 'k', receiver: hostile('receiver'), groupLabels: { alertname: hostile('name'), service: hostile('group') }, externalUrl: '' }
+    const alert = (fingerprint: string, annotations: Record<string, string>) => ({ fingerprint, labels: { alertname: hostile('name'), service: hostile('group'), pod: hostile(`pod ${fingerprint}`) }, annotations, status: 'firing' as const, startsAt: 0, endsAt: null })
+    const m = slackPayload(g, [alert('a', { summary: hostile('summary') }), alert('b', { description: hostile('description') }), alert('c', {})], null, 0)
+    expect(texts(m).length).toBeGreaterThan(5)
+    for (const t of texts(m)) expect(t, t).not.toMatch(/[<>]|&(?!amp;|lt;|gt;)/)
+    // Slack turns the three entities back, and shows what was written.
+    const read = (t: string) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    expect(read(m.text)).toBe(`[FIRING:3] ${hostile('name')} (service=${hostile('group')})`)
+    expect(read(m.attachments[0]!.text).split('\n')).toEqual([`• ${hostile('summary')}`, `• ${hostile('description')}`, `• pod=${hostile('pod c')}`])
+    expect(read(m.attachments[0]!.footer)).toBe(hostile('receiver'))
+  })
 })

@@ -98,6 +98,14 @@ export interface SlackMessage {
   attachments: { color: string; title: string; title_link?: string; text: string; fallback: string; footer: string; ts: number }[]
 }
 
+/**
+ * Slack reads `<…>` as a link or as a mention (`<!channel>` calls everybody in the channel) and `&` as
+ * the start of an entity. Label values and annotations come from whoever sends telemetry, so all that
+ * viz puts into a message goes through here: Slack shows it as it was written.
+ * https://docs.slack.dev/messaging/formatting-message-text#escaping
+ */
+export const slackText = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 /** A message any Slack-compatible incoming webhook accepts, shaped like Alertmanager's default Slack template. */
 export function slackPayload(g: PayloadGroup, alerts: PayloadAlert[], channel: string | null, atMs: number): SlackMessage {
   const all = ordered(alerts)
@@ -106,10 +114,10 @@ export function slackPayload(g: PayloadGroup, alerts: PayloadAlert[], channel: s
   const labels = common(all.map((a) => a.labels))
   const name = labels.alertname ?? g.groupLabels.alertname ?? 'alerts'
   const rest = Object.entries(g.groupLabels).filter(([k]) => k !== 'alertname').map(([k, v]) => `${k}=${v}`).join(' ')
-  const title = `[${status.toUpperCase()}${status === 'firing' ? `:${firing.length}` : ''}] ${name}${rest ? ` (${rest})` : ''}`
+  const title = slackText(`[${status.toUpperCase()}${status === 'firing' ? `:${firing.length}` : ''}] ${name}${rest ? ` (${rest})` : ''}`)
   const line = (a: PayloadAlert) => {
     const what = a.annotations.summary ?? a.annotations.description ?? Object.entries(a.labels).filter(([k]) => !(k in labels)).map(([k, v]) => `${k}=${v}`).join(' ')
-    return `${a.status === 'firing' ? '•' : '✓'} ${what || name}`
+    return slackText(`${a.status === 'firing' ? '•' : '✓'} ${what || name}`)
   }
   const lines = all.slice(0, 20).map(line)
   if (all.length > 20) lines.push(`… and ${all.length - 20} more`)
@@ -122,7 +130,7 @@ export function slackPayload(g: PayloadGroup, alerts: PayloadAlert[], channel: s
         title,
         text: lines.join('\n'),
         fallback: title,
-        footer: g.receiver,
+        footer: slackText(g.receiver),
         ts: Math.floor(atMs / 1000),
       },
     ],

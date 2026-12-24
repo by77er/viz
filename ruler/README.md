@@ -273,6 +273,10 @@ sent with `X-Viz-Signature: t=<unix s>,v1=hex(HMAC-SHA256(secret, "<t>.<Idempote
 from the config at send time, never copied into the outbox, and never returned (part 17,
 "What a read shows"). `verifySignature` (exported) is the receiver's side.
 
+**What a Slack message carries is text.** Slack reads `<…>` as a mention or a link. Names, labels,
+annotations and receivers come from whoever sends telemetry or writes rules, so each of them is
+escaped (`slackText`, `src/payload.ts`), and Slack shows it as it was written.
+
 ### 7. Validator
 
 `Validator.check(promql) → { ok, errors[{message, offset?, fix?}], selectors[] }` is called
@@ -1378,7 +1382,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 
 | File | Tests | What |
 |---|---|---|
-| `unit.test.ts` | 22 | durations, alignment, backoff, templates, classification, validation, routing, inhibition, silences, payloads |
+| `unit.test.ts` | 23 | durations, alignment, backoff, templates, classification, validation, routing, inhibition, silences, payloads (a Slack message in which every name, label and annotation tries to be a mention, a link and an entity) |
 | `prometheus.test.ts` | 27 | Prometheus semantics, each test named after the upstream test it encodes |
 | `ruler.test.ts` | 32 | scheduling, replays, write counts, evaluator errors, limits, sink, health, isolation, dead-man's switch |
 | `notifier.test.ts` | 25 | Alertmanager behaviour on a fake clock |
