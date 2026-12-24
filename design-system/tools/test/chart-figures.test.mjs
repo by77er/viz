@@ -72,6 +72,7 @@ test('a threshold in bytes: the axis stays in the unit, with a tick on the thres
   assert.deepEqual(ticks(1.8e9, 2e9, GiB), [0, 0.5, 1, 1.5, 2], '2 GB on an axis in GiB, no step divides it (it was 0 and 2,147,483,648)')
   assert.deepEqual(ticks(4e8, 5e8, MiB), [0, 128, 256, 384, 512])
   assert.deepEqual(ticks(0.8 * GiB, GiB, GiB), [0, 0.25, 0.5, 0.75, 1]); assert.deepEqual(ticks(GiB, 1.5 * GiB, GiB), [0, 0.5, 1, 1.5]); assert.deepEqual(ticks(100 * MiB, 256 * MiB, MiB), [0, 64, 128, 192, 256])
+  assert.deepEqual(R.valueTicks({ hi: 100, threshold: 1e-7, plotH: 176, lineH: 16 }).ticks, [0, 25, 50, 75, 100], 'a threshold far below the values is "nearly no" step of any size, and none is chosen for that')
   const m = modelOf(spec('B', flat(1.71e9, 1.12e9, 0.38e9), { threshold: { value: 2e9, label: '2 GB' } })); assert.equal(m.unit.unit, 'GiB'); assert.deepEqual(lasts(m), ['1.59', '1.04', '0.354'])
 })
 test('3,000 random axes: they hold the values, at most four intervals, words that fit the gutter, say each tick exactly, and leave the picture its height', () => {
@@ -136,8 +137,8 @@ test('what is not a number is said as it came and not drawn; a gap stays a gap; 
   // the last value the page gives counts where the chart shows the end of the result, not in a part of it that ends earlier
   assert.equal(modelOf(s2, [0, 4]).listed.at(-1).last !== modelOf(s2, [0, 4]).listed.at(-1).last, true); assert.equal(modelOf(s2, [0, 3]).listed.at(-1).last, null)
   const text = textOf(spec('/s', plain)).join('\n')
-  assert.match(text, /a: last \+Inf\/s, lowest 1\/s, highest \+Inf\/s; \+Inf is not drawn; no data for part of the range\./); assert.match(text, /b: last 5\/s, lowest 1\/s, highest 5\/s; NaN is not drawn\./)
-  assert.match(text, /d: no data in this range\./); assert.match(text, /e: last NaN\/s, no number in this range\./)
+  assert.match(text, /a: last \+Inf, lowest 1\/s, highest \+Inf; \+Inf is not drawn; no data for part of the range\./); assert.match(text, /b: last 5\/s, lowest 1\/s, highest 5\/s; NaN is not drawn\./)
+  assert.match(text, /d: no data in this range\./); assert.match(text, /e: last NaN, no number in this range\./)
 })
 test('the text form: a figure with its unit, a threshold on the side that is past it, no 300 digits', () => {
   const low = spec('%', [[40, 9, 30], [50, 50, 8], [60, 60, 60.5]], { threshold: { value: 10, label: '< 10% free', below: true } }), end = '09:32'
@@ -156,9 +157,12 @@ test('a range of exactly a day, whose two ends read the same clock time, says wh
 })
 test("the figures' column with Other folded: room for its range and for every coloured figure, none for decimals only its members have", () => {
   const n = 40, r = lcg(9), values = (own) => Array.from({ length: n }, () => own * (0.5 + r()))
-  const m = modelOf(spec('/s', [...[275, 120, 60, 30, 20, 9, 5, 4].map(values), ...[3, 0.05, 0.004, 0.012].map(values)])), folded = m.fmt.column(m.reach), all = m.fmt.column(m.all)
-  assert.deepEqual([m.coloured.length, m.other.length], [8, 4]); assert.deepEqual([folded(275), all(275)], ['.00', '.000'], 'unfolded, 0.004 has a third decimal')
-  const room = Math.max(...m.reach.map((x) => (m.fmt.value(x) + folded(x)).length)), at = new Set()
-  for (const x of [...m.coloured.flatMap((s) => [...s.v]), ...m.band.hi]) { const words = m.fmt.value(x), pad = folded(x); assert.ok((words + pad).length <= room, `${words}${pad} is wider than ${room}`); at.add(glyphs(words, pad)) }
-  assert.equal(at.size, 1, `points at ${[...at]} characters from the right`)
+  // Other's highest member has as many decimals as the coloured series (3.00 beside 4.00), then more than any of them (0.312)
+  for (const [highest, pad275, what] of [[3, '.00', 'unfolded, 0.004 has a third decimal'], [0.3, '.000', "the upper end of Other's own range has a third"]]) {
+    const m = modelOf(spec('/s', [...[275, 120, 60, 30, 20, 9, 5, 4].map(values), ...[highest, 0.05, 0.004, 0.012].map(values)])), folded = m.fmt.column(m.reach), all = m.fmt.column(m.all)
+    assert.deepEqual([m.coloured.length, m.other.length], [8, 4]); assert.deepEqual([folded(275), all(275)], [pad275, '.000'], what)
+    const room = Math.max(...m.reach.map((x) => (m.fmt.value(x) + folded(x)).length)), at = new Set()
+    for (const x of [...m.coloured.flatMap((s) => [...s.v]), ...m.band.hi]) { const words = m.fmt.value(x), pad = folded(x); assert.ok((words + pad).length <= room, `${words}${pad} is wider than ${room}`); at.add(glyphs(words, pad)) }
+    assert.equal(at.size, 1, `points at ${[...at]} characters from the right`)
+  }
 })
