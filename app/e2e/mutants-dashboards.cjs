@@ -113,6 +113,8 @@ const LIST = [
   ['[n-d3] the dashboard\'s text says "changed by" without when', ['dashboard'], 'src/dashboards/DashboardsPage.tsx', '`Revision ${doc.data.number}, changed ${changedWords(doc.data.dashboard.lastChangedAt, now)} by ', '`Revision ${doc.data.number}, changed by ', 'r4'],
   ['[n-d3] an empty panel\'s text form says "in" a range', ['panels'], 'src/dashboards/textForm.ts', "out.push(`No series matched. Nothing matched this panel's query from ${range}.`)", 'out.push(`No series matched in ${range}.`)', 'r4'],
   ['[n-d2] a heatmap\'s text form counts series in its bounds\' unit', ['panels'], 'src/dashboards/textForm.ts', "panel.kind === 'heatmap' && digest.series.length > 0", "panel.kind === 'never' && digest.series.length > 0", 'r4'],
+  // ---- [reload]
+  ['[reload] a failed panel does not keep the place of its text form (what is under it moves up when the failure comes)', ['reload'], 'src/dashboards/PanelView.tsx', '{drawn && (failed || !result) && (', '{drawn && !failed && !result && ('],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings"]'],
 ]

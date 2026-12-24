@@ -174,8 +174,8 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
         {progress}
         {body}
       </div>
-      {/* Its place is kept before the first answer (not seen, not reachable), so the panel is as tall waiting as answered. */}
-      {drawn && !failed && !result && (
+      {/* Its place is kept before the first answer and beside a failure (not seen, not reachable), so the panel is as tall waiting, answered and failed. */}
+      {drawn && (failed || !result) && (
         <div className="vz-details is-reserved" aria-hidden="true">
           <summary>Text form</summary>
         </div>

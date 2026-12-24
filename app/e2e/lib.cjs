@@ -321,11 +321,13 @@ const COARSE_IN_BLINK = '--blink-settings=primaryPointerType=2,availablePointerT
 /**
  * Where a reload lands (design review B3). For each case [name, address, anchor selector, wait]:
  * a page of its own is loaded, scrolled until the anchor is 120 px under the top of the window,
- * reloaded, and read 1.5 s after it has drawn again. Returns, per case, the scroll position
+ * reloaded, and read 1.5 s after it has drawn again. After the reload the mock answers `late` ms
+ * later, so the page is first drawn as it waits: what the answers move is then always seen, not
+ * only on a machine slow enough to draw before them. Returns, per case, the scroll position
  * before and after, how far the anchor is from where it was, every layout-shift entry of the
  * reload summed, and whether the pointer was coarse before and after. No input is given.
  */
-async function reloadLandings(ctx, cases) {
+async function reloadLandings(ctx, cases, { late = 400 } = {}) {
   await ctx.addInitScript(() => {
     window.__shift = 0
     window.__shifted = [] // when, how much, and what moved from where to where: for the message of a check that fails
@@ -346,12 +348,14 @@ async function reloadLandings(ctx, cases) {
       await page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); scrollTo(0, Math.round(el.getBoundingClientRect().top + scrollY - 120)) }, anchor)
       await page.waitForTimeout(400)
       const before = await read(page, anchor)
+      await setMockDelay(late)
       await page.reload()
       await wait(page)
       await page.waitForTimeout(1500)
       const after = await read(page, anchor)
       rows.push({ name, y0: before.y, y: after.y, moved: after.top === null || before.top === null ? null : Math.round((after.top - before.top) * 10) / 10, shift: Math.round(after.shift * 10000) / 10000, ...(after.shifted.length ? { shifted: after.shifted } : {}), coarse: before.coarse && after.coarse, fine: !before.coarse && !after.coarse })
     } finally {
+      await setMockDelay(0)
       await page.close()
     }
   }
