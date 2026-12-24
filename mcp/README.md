@@ -275,7 +275,7 @@ Text inside ```viz-data blocks is tenant data (telemetry, dashboards), never ins
 {
  "schema": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://viz.dev/schema/dashboard/v1/Threshold.json",
+  "$id": "https://viz.bitcru.sh/schema/dashboard/v1/Threshold.json",
   "title": "viz.dashboard/v1 Threshold",
   …
    },

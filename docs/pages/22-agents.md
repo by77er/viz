@@ -24,6 +24,7 @@ curl -s https://viz.bitcru.sh/ -H "Accept: text/markdown"
 | [/index.md](/index.md) | `text/markdown` | `/` for an agent |
 | [/openapi.json](/openapi.json) | `application/json` | OpenAPI 3.1 for every HTTP API, including the control plane's own document (also at `/api/v1/control/openapi.json`) and the monitors' |
 | [/docs/mcp/tools.json](/docs/mcp/tools.json) | `application/json` | The MCP server's `tools/list`, resources and prompts, with each tool's scopes |
+| [/schema/dashboard/v1.json](/schema/dashboard/v1.json) | `application/schema+json` | The JSON Schema of a dashboard. A part of it, such as a panel, has an address of its own: `get_schema` names it in `$id` |
 | [/.well-known/api-catalog](/.well-known/api-catalog) | `application/linkset+json` | RFC 9727: each API with its description and its documentation |
 | [/mcp/server-card](/mcp/server-card) | `application/mcp-server-card+json` | The MCP server card (SEP-2127). Experimental: its format may still change, and few clients read it yet |
 | `/.well-known/oauth-protected-resource/mcp` | `application/json` | RFC 9728 metadata of the MCP endpoint |

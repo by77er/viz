@@ -16,6 +16,7 @@ its own. Everything here is generated into one file, `site.json`, which viz-gate
 | `/llms.txt` | `text/markdown` | llmstxt.org form: a summary that names the MCP endpoint, then every page and the machine-readable files. No `llms-full.txt` |
 | `/openapi.json` | `application/json` | OpenAPI 3.1 of every HTTP API: control's and the ruler's own documents unchanged, plus the gateway's ingest, query, Tempo, Loki, `/mcp` and agent paths |
 | `/docs/mcp/tools.json` | `application/json` | The MCP server's own `tools/list` answer, with each tool's scopes and an example |
+| `/schema/dashboard/v1.json`, `/schema/dashboard/v1/<Part>.json` | `application/schema+json` | The JSON Schema of a dashboard and of each part `get_schema` can name, each at the address its own `$id` gives |
 | `/mcp/server-card` | `application/mcp-server-card+json` | The MCP server card (SEP-2127), experimental |
 | `/.well-known/api-catalog` | `application/linkset+json` (RFC 9727 profile) | The API catalog, linking the OpenAPI document, the docs and the MCP endpoint |
 | `/robots.txt`, `/sitemap.xml` | `text/plain`, `application/xml` | Crawlers may read the docs and the files above, not the API or the app; `Content-Signal: search=yes, ai-input=yes, ai-train=no` (the owner's decision, D98) |

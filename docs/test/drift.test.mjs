@@ -149,3 +149,18 @@ test('the server card and the catalog name the endpoints as they are', () => {
   assert.deepEqual(tools.tools.map((t) => t.name), live.tools.map((t) => t.name))
   for (const t of tools.tools) assert.deepEqual(t.annotations, live.tools.find((x) => x.name === t.name).annotations, t.name)
 })
+
+test('every $id a JSON Schema of viz carries is an address of this site, and that schema is what the address answers', () => {
+  const kinds = f.dashboard.schemaKinds
+  assert.ok(kinds.length > 10, 'the whole schema and its parts')
+  for (const kind of kinds) {
+    const { schema } = f.dashboard.getSchema(kind)
+    assert.ok(schema.$id.startsWith(`${site.origin}/`), `${kind}: ${schema.$id} is not on ${site.origin}`)
+    const file = site.files[new URL(schema.$id).pathname]
+    assert.ok(file, `${kind}: nothing at ${schema.$id}`)
+    assert.equal(file.type, 'application/schema+json')
+    assert.deepEqual(JSON.parse(file.text), schema, kind)
+  }
+  // An `$id` that has been handed out keeps answering (contracts/site.json): this one is in dashboards people have saved.
+  assert.ok(site.files['/schema/dashboard/v1.json'], 'the address of viz.dashboard/v1')
+})

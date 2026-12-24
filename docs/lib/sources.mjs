@@ -145,6 +145,7 @@ export async function loadFacts() {
   const edgeLimits = await imp('edge/src/limits.ts')
   const otel = await imp('edge/src/otel.ts')
   const limits = await imp('contracts/limits.mjs')
+  const dashboard = await imp('dashboard/src/index.ts')
   const mcpSource = read('mcp/src/mcp.ts')
   const restSource = read('mcp/src/rest.ts')
   const quoted = (name) => {
@@ -244,6 +245,8 @@ export async function loadFacts() {
       queryScope,
     },
     site: json('contracts/site.json'),
+    /** The dashboard's JSON Schema, whole and by part, as `get_schema` and the dashboards themselves name it. */
+    dashboard: { schemaKinds: [...dashboard.SCHEMA_KINDS], getSchema: dashboard.getSchema },
     settings,
     limits: {
       tenantFields: [...limits.LIMIT_FIELDS],

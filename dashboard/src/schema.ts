@@ -76,7 +76,8 @@ const thresholds = {
 
 export const dashboardSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'https://viz.dev/schema/dashboard/v1.json',
+  /** An address viz answers (contracts/site.json `/schema/`; docs/build.mjs publishes this schema and its parts there). */
+  $id: 'https://viz.bitcru.sh/schema/dashboard/v1.json',
   title: 'viz.dashboard/v1',
   type: 'object',
   additionalProperties: false,
