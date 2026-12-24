@@ -1,5 +1,5 @@
-// TESTS ONLY (stack/vitest.gateway.config.ts): viz-gateway in front of viz-ingest, viz-query and
-// viz-control, as ONE script (test/gateway/worker.ts). The gateway's service bindings reach this same
+// TESTS ONLY (stack/vitest.gateway.config.ts): viz-gateway in front of viz-ingest and viz-query,
+// as ONE script (test/gateway/worker.ts). The gateway's service bindings reach this same
 // script's entrypoints, as the gateway's own tests do; the queues, bucket, KV and Durable
 // Objects are those of stack/wrangler.jsonc and query/wrangler.jsonc. Not deployed, and not
 // compared with the production configs (deploy/test/configure.test.mjs compares those).
@@ -11,11 +11,10 @@
     "bindings": [
       { "name": "SHARD", "class_name": "Shard" },
       { "name": "LEDGER", "class_name": "Ledger" },
-      { "name": "LEAF", "class_name": "Leaf" },
-      { "name": "TENANT", "class_name": "Tenant" }
+      { "name": "LEAF", "class_name": "Leaf" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "Ledger", "Leaf", "Tenant"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "Ledger", "Leaf"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "viz-lake" }],
   "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000000" }],
   "queues": {
@@ -34,15 +33,12 @@
     // The gateway's backends (deploy/gateway/wrangler.jsonc), with both flags on.
     { "binding": "INGEST", "service": "viz-gateway-e2e", "entrypoint": "Ingest" },
     { "binding": "QUERY", "service": "viz-gateway-e2e", "entrypoint": "Query" },
-    { "binding": "CONTROL", "service": "viz-gateway-e2e", "entrypoint": "Control" },
+    { "binding": "CONTROL", "service": "viz-gateway-e2e", "entrypoint": "Elsewhere" },
     { "binding": "RULER", "service": "viz-gateway-e2e", "entrypoint": "Elsewhere" },
     { "binding": "MCP", "service": "viz-gateway-e2e", "entrypoint": "Elsewhere" },
     // The same Workers as a deployment without INGEST_SIGNALS and QUERY_SIGNALS.
     { "binding": "INGEST_OFF", "service": "viz-gateway-e2e", "entrypoint": "Ingest", "props": { "signals": "off" } },
-    { "binding": "QUERY_OFF", "service": "viz-gateway-e2e", "entrypoint": "Query", "props": { "signals": "off" } },
-    // viz-control's STREAMS (control/wrangler.jsonc), and the same where viz-ingest has no such entrypoint.
-    { "binding": "STREAMS", "service": "viz-gateway-e2e", "entrypoint": "TenantStreams", "props": { "caller": "viz-control" } },
-    { "binding": "STREAMS_ABSENT", "service": "viz-gateway-e2e", "entrypoint": "Elsewhere" }
+    { "binding": "QUERY_OFF", "service": "viz-gateway-e2e", "entrypoint": "Query", "props": { "signals": "off" } }
   ],
   "vars": {
     "CELL": "cell-0",
@@ -50,9 +46,7 @@
     "LEDGER_STATE_MAX_BYTES": "16777216",
     "LEAF_POOL_SIZE": "8",
     "INGEST_SIGNALS": "traces,logs",
-    "SHARD_REGISTRATION": "logged",
     "QUERY_SIGNALS": "traces,logs",
-    "PUBLIC_URL": "https://viz.bitcru.sh",
     "VIZ_RELEASE": "test"
   }
 }
