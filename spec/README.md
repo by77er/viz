@@ -622,6 +622,11 @@ the second checker (F4, F5, F7 by TLC only); F10–F15 are new; F16 is against D
   inside one query's window, on a stream's first unit). And the refusal of (a) without
   re-registration is the liveness gap above, now in the code (`LIVE_impl`). Both go with
   registration before writes (`IMPL_3_fix_F6b`, `LIVE_impl_F6_fixed`).
+- **Status since D111 (2026-12-24): fixed, (b) too.** The refusing shard registers a fresh stream
+  since D61, and production's shards take a new stream's first write only once its registration is
+  logged (`SHARD_REGISTRATION: "logged"`, variant R2 of "Proposed fixes"). Both traces run against
+  the code through the real coordinator (`query/test/fence.test.ts`), each with its mutant
+  (query/README.md, "Mutation check").
 - **Proposed fix, checked:** variant R2 under "Proposed fixes" (registration logged before
   the first acknowledged write; a shard asked about an incarnation it lost starts and registers
   a fresh one). A registration that is only committed does not close F6(b) (R1: I4 in 15 steps
@@ -1081,12 +1086,14 @@ storage loss as `deleteAll` and eviction), and each has a mutant that must make 
    `results/REPLAY.md`, 15 steps): the query plans before the stream's first unit is admitted
    and the plan names the stream (`inc 1 @ 0`); the unit is admitted and logged; the shard loses
    its storage; the tail read is refused, never `ok`, empty; the re-planned attempt returns b0
-   from the file. F6(b) has no code test today. Mutant: lazy registration (today's code).
+   from the file. Mutant: lazy registration (the code before D111's switch). *Built:*
+   `query/test/fence.test.ts`, "registration before writes (D61)".
 3. **"spec F6 liveness"** (`shard/` + coordinator), `LIVE_R2_teeth_no_read_trigger`'s 6 steps
    (register, log, two appends, shard loss, no further write): the query's first attempt is
    refused; the shard now holds a fresh incarnation that the ledger has registered; the second
    attempt completes, without b0 and b1 (the declared loss). Mutant: `tailRead` does not start
-   and register a fresh incarnation (today's code): every attempt is refused until the cap.
+   and register a fresh incarnation (the code before D61): every attempt is refused until the cap.
+   *Built:* the same file.
 4. **`ledger/`**: `registerStream` answers `logged: false` until `segmentWritten` has committed
    the segment holding the registration, then `true`; `loggedIncarnation` moves only there,
    never at the commit; after `rebuildFromLog` it equals `incarnation`; the migration rule on a

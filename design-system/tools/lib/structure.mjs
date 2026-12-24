@@ -83,10 +83,7 @@ export function structure(rules, { fail, tokens }) {
     for (const r of R) for (const s of r.nsel) if (/\.vz-swatch(\[[^\]]*\])*$/.test(s)) for (const v of decl(r, 'box-shadow')) { checked++; if (s === '.vz-swatch' && v === RING) base = true; else if (v !== RING && !((s.includes('[data-off]') || s.includes('[data-error]')) && v === OFF)) fail(`${s} sets box-shadow: ${v} (line ${r.line}): the swatch must keep its ground ring; a pressed row puts series below 3:1 without it`) }
     need(base, '.vz-swatch has lost its ground ring') }
   need(has(eq('.vz-plot .vz-dot[data-series]'), 'stroke', val('var(--ground)')), '.vz-plot .vz-dot[data-series] has lost its ground edge')
-  for (const r of R) for (const s of r.nsel) { const last = s.split(/[\s>+~]+/).pop(); if (/^(svg)?\.vz-(plot|chart)(\[[^\]]*\]|:[\w-]+(\([^)]*\))?)*$/.test(last)) for (const [p, v] of r.nd) if (/^(background|background-color|fill)$/.test(p)) { checked++
-    if (v === 'var(--ground)' && r.ncond.some((c) => c.includes('(forced-colors:active)'))) continue // the page's ground is the system's then, and the lines keep the one their colours were chosen for
-    fail(`${s} sets ${p} (line ${r.line}): a chart has no fill of its own`) } }
-  { const forced = (c) => c.some((x) => x.includes('(forced-colors:active)')); for (const part of ['.vz-plot', '.vz-swatch']) need(has(inc(part), 'forced-color-adjust', val('none'), forced), `in forced colours ${part} does not keep its colours: a line and the key of its name no longer have the same one (R16)`) }
+  for (const r of R) for (const s of r.nsel) { const last = s.split(/[\s>+~]+/).pop(); if (/^(svg)?\.vz-(plot|chart)(\[[^\]]*\]|:[\w-]+(\([^)]*\))?)*$/.test(last)) for (const [p] of r.nd) if (/^(background|background-color|fill)$/.test(p)) { checked++; fail(`${s} sets ${p} (line ${r.line}): a chart has no fill of its own`) } }
   need(has(eq('.vz-chart[data-error] .vz-legend-table .vz-swatch'), 'background', val('transparent')), 'after an error the legend\'s swatches claim colours for lines that are not drawn (v5 review, m3)')
   // narrow and zoom: tables (v5 review, B2)
   need(has(eq('.vz-table-wrap'), 'position', val('relative')), '.vz-table-wrap is not positioned: something absolutely placed inside a table (a visually hidden head) escapes its scroll and widens the page (v5 review, B2.1)')

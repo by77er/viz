@@ -375,6 +375,33 @@ test('stack/wrangler.test.jsonc differs from the config production is generated 
   assert.equal(prod.main, 'src/index.ts')
 })
 
+test('SHARD_REGISTRATION: viz-ingest runs its shards in mode `logged` (D61, switched on by D111), and so does every local and test configuration that puts edge, shards and ledger together', () => {
+  assert.equal(gen('viz-ingest').config.vars.SHARD_REGISTRATION, 'logged')
+  assert.equal(gen('viz-ingest', 'trial').config.vars.SHARD_REGISTRATION, 'logged')
+  for (const file of ['stack/wrangler.test.jsonc', 'stack/test/gateway/wrangler.jsonc', 'query/test/wrangler.jsonc', 'app/real/wrangler.jsonc']) {
+    assert.equal(readJsonc(join(REPO_ROOT, file)).vars.SHARD_REGISTRATION, 'logged', file)
+  }
+  // A stage may still run the mode before, for a comparison.
+  assert.deepEqual(stageVars('{"viz-ingest":{"SHARD_REGISTRATION":"lazy"}}', 'trial'), { 'viz-ingest': { SHARD_REGISTRATION: 'lazy' } })
+})
+
+test('viz-control\'s STREAMS: viz-ingest\'s TenantStreams entrypoint with props naming control, a caller contracts/ingest.ts allows, and none of viz-ingest\'s Durable Object classes (D111)', () => {
+  for (const stage of [undefined, 'trial']) {
+    const { config, summary } = gen('viz-control', stage)
+    assert.deepEqual(config.services.find((s) => s.binding === 'STREAMS'), { binding: 'STREAMS', service: stagedName('viz-ingest', stage), entrypoint: 'TenantStreams', props: { caller: 'viz-control' } })
+    assert.deepEqual(summary.entrypoints, [{ binding: 'STREAMS', callee: 'viz-ingest', entrypoint: 'TenantStreams' }])
+    // The one thing viz-control binds of another Worker: this entrypoint, no class.
+    assert.deepEqual(summary.crossScript, [`STREAMS → ${stagedName('viz-ingest', stage)}#TenantStreams`])
+  }
+  const contract = readFileSync(join(REPO_ROOT, 'contracts', 'ingest.ts'), 'utf8')
+  assert.equal(/TENANT_STREAMS_ENTRYPOINT = '(\w+)'/.exec(contract)[1], 'TenantStreams')
+  assert.deepEqual(JSON.parse(/TENANT_STREAMS_CALLERS: readonly string\[\] = (\[[^\]]*\])/.exec(contract)[1].replace(/'/g, '"')), ['viz-control'])
+  // viz-ingest's main module exports it, through a stage's shim too, and deploys before viz-control: callee first.
+  for (const main of ['stack/src/index.ts', 'deploy/stage/ingest.ts']) assert.ok(exportedNames(join(REPO_ROOT, main)).has('TenantStreams'), main)
+  const order = plan.workers.map((w) => w.name)
+  assert.ok(order.indexOf('viz-ingest') < order.indexOf('viz-control'))
+})
+
 test('the ruler\'s SINK: viz-ingest\'s RecordedSamples entrypoint with props naming the ruler, a caller contracts/ingest.ts allows', () => {
   for (const stage of [undefined, 'trial']) {
     const { config, summary } = gen('viz-ruler', stage)
@@ -604,6 +631,19 @@ test('floors: the publisher\'s floor, schema 4, is the release that first reads 
   assert.ok(at('publisher/src/schema.ts') >= 4)
   const { values: [now] } = evaluateExports([{ module: 'publisher/src/log.ts', name: 'PUBLISHED_TABLES' }])
   for (const t of ['spans', 'trace_index', 'logs']) assert.ok([...now].includes(t), t)
+})
+
+test('floors: viz-ingest\'s floor of registration-before-writes, shard schema 3, is one this release\'s shard has, by the migration it names', () => {
+  const rule = plan.rollback_floors.find((r) => r.name === 'registration-before-writes')
+  assert.deepEqual([rule.writer, rule.var, Object.keys(rule.floors)], ['viz-ingest', 'SHARD_REGISTRATION', ['viz-ingest']])
+  const { schema, at_least: atLeast } = rule.floors['viz-ingest']
+  assert.deepEqual([schema, atLeast], ['shard.Shard', 3])
+  const shard = readSchemas(schemaSources(plan.workers)).find((s) => s.component === 'shard.Shard')
+  assert.ok(shard.latest >= atLeast)
+  // Migration 2 stores a stream's registration; both it and 3 left the shard's build before the first
+  // release with them (375e9ba), whose edge is the first to answer the refusal 503.
+  assert.match(shard.migrations.find((m) => m.version === 2).name, /^stream\.registered/)
+  assert.match(shard.migrations.find((m) => m.version === 3).name, /^batch\.min_ts/)
 })
 
 // ───────────────────────────── rate limits in front of OAuth (D70; review of D70, M-2, m-8) ─────────────────────────────

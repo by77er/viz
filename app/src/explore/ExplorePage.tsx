@@ -5,16 +5,17 @@ import { PromApiError } from '../api/client'
 import { answerLine, busyLine, errorAdvice, errorKind, retryDelayMs, shouldRetry } from '../api/errors'
 import type { ParsedMatrix } from '../api/matrix'
 import type { ApiCost } from '../api/types'
-import { Chart, chartUnit, figuresOf, toSpec, type ShownRange } from '../charts'
+import { Chart, figureFormat, toSpec, type ShownRange } from '../charts'
 import { reservedStyle } from '../charts/Chart'
+import { chartRules } from '../charts/systemChart'
 import type { PromqlEditorHandle } from '../editor/PromqlEditor'
 import { describeResult, identify, type ResultIdentity, type ResultRequest } from '../lib/describe'
 import { nameSeries } from '../lib/naming'
 import { countRender } from '../lib/renders'
-import { alignSeries, latest } from '../lib/series'
+import { alignSeries, seriesStats } from '../lib/series'
 import { alignWindow, autoStep, bucketWidth, type QueryWindow } from '../lib/step'
 import { parseDuration, resolveTimeSpec, stepWords } from '../lib/time'
-import { momentText, rangeWords } from '../lib/timeInput'
+import { dayPrefix, LOCAL, momentText, rangeWords, zoneShiftMs } from '../lib/timeInput'
 import { inferUnit, UNITS } from '../lib/units'
 import { parseExploreSearch, type ExploreSearch, type ResultView } from '../lib/urlState'
 import { useBackendInfo } from '../shell/AppShell'
@@ -115,10 +116,15 @@ interface PreparedTable {
 /** The table of a result: the latest value of each series, in the chart's unit and number format. */
 function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
   const naming = nameSeries(aligned.series.map((s) => s.labels))
-  const ends = aligned.series.map((s) => latest(aligned.xs, s))
-  const figures = figuresOf(chart)
-  const points = figures.column(ends.map((e) => e.last))
-  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, ...ends[i]!, text: figures.value(ends[i]!.last), pad: points(ends[i]!.last) }))
+  const stats = aligned.series.map((s) => seriesStats(aligned.xs, s.values))
+  let lo = 0
+  let hi = 0
+  for (const s of stats) {
+    if (s.min != null && s.min < lo) lo = s.min
+    if (s.max != null && s.max > hi) hi = s.max
+  }
+  const format = figureFormat(chartRules(), chart.unit, lo, hi)
+  const rows: TableRow[] = aligned.series.map((s, i) => ({ id: s.key, full: naming.names[i]!.full, labels: s.labels, last: stats[i]!.last, lastAt: stats[i]!.lastAt, text: format.value(stats[i]!.last) }))
   // The columns: the labels that differ, most distinguishing first. A single series shows every label.
   let columns = naming.distinguishing
   let common = naming.common
@@ -127,7 +133,7 @@ function tableOf(aligned: Aligned, chart: Drawn): PreparedTable {
     columns = keys.includes('__name__') ? ['__name__', ...keys.filter((k) => k !== '__name__')] : keys
     common = {}
   }
-  return { rows, unit: figures.unit, columns, common }
+  return { rows, unit: format.unit, columns, common }
 }
 
 /** Run `work` when the page has nothing to paint or answer (within a second at the latest). Returns its cancellation. */
@@ -295,16 +301,20 @@ export function ExplorePage() {
   const isEmpty = !!result && result.matrix.series.length === 0
 
   // ---- the chart: the design system's, given the result as it takes one (charts/spec.ts).
-  // That the API sent a warning is said beside the result, in the chart's name and in its text form (design review M2).
-  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
+  // Its clock is UTC; the result's times are moved by the local offset at the window's end, so
+  // it reads local time, the zone the time range fields state.
+  const shiftMs = useMemo(() => (result ? zoneShiftMs(LOCAL, result.window.end * 1000) : 0), [result])
   const chart = useMemo(
     () =>
       hasData && result && description
-        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: chartUnit(description.unit), query: result.request.q, partial })
+        ? toSpec({ data: aligned!, start: result.window.start, step: result.window.step, unit: description.unit, query: result.request.q, shiftMs, typed: true })
         : null,
-    [hasData, aligned, result, description, partial],
+    [hasData, aligned, result, description, shiftMs],
   )
   const [shownRange, setShownRange] = useState<ShownRange | null>(null)
+  // What the head says beside the range the chart writes: the day, and that the API sent a warning. The chart's name and its text form say both too (design review M2).
+  const day = result ? dayPrefix(result.window.start, result.window.end, Date.now()) : ''
+  const partial = useMemo(() => (result ? warningWords(result.warnings) : null), [result])
 
   // ---- keyboard & commands
   // The form of the result is local: it changes in this render and the URL follows.
@@ -591,7 +601,14 @@ export function ExplorePage() {
                 <span data-testid="result-range">
                   {shown.staleText ? '· ' : ''}
                   {/* The chart writes the range it shows here, and again when it is zoomed (Chart, draw). With no chart (no series matched) the page writes the range that was asked. */}
-                  {hasData ? <span data-range="" /> : rangeWords(result.window.start, result.window.end, now)}
+                  {hasData ? (
+                    <>
+                      {day ? `${day}, ` : ''}
+                      <span data-range="" />
+                    </>
+                  ) : (
+                    rangeWords(result.window.start, result.window.end, now)
+                  )}
                 </span>
                 <span data-testid="result-step">
                   · every <span className="vz-qty">{stepWords(result.window.step)}</span>
@@ -601,7 +618,7 @@ export function ExplorePage() {
             ) : (
               // The meta's place while no result is on screen, so the head is the same height when one lands.
               <span className="vz-panel-meta is-reserved" aria-hidden="true">
-                <span>18 Nov 09:30 to 12:30</span>
+                <span>18 Nov, 09:30 to 12:30</span>
                 <span>· every 15 s</span>
                 <span>· updated just now</span>
               </span>
@@ -631,12 +648,16 @@ export function ExplorePage() {
             {progress}
             {chart && result && (
               <Chart
-                spec={chart}
+                spec={chart.spec}
+                shiftMs={shiftMs}
+                stepWords={stepWords(result.window.step)}
                 view={CHART_VIEW}
                 textFormId={TEXT_FORM}
                 error={view === 'chart' ? chartError : null}
                 onShownRange={setShownRange}
                 parked={view !== 'chart' || !drawn}
+                day={day}
+                partial={partial}
               />
             )}
             {error && !(hasData && view === 'chart') ? (

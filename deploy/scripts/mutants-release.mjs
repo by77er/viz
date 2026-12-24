@@ -113,6 +113,11 @@ const MUTANTS = [
   ['oauth-public: workers.json no longer says forward-only (the 2026-11-19 production is refused)', 'workers.json', '      "serving_below_floor": "forward-only",\n', ''],
   ['oauth-public: the evidence of D70 round 3 (LISTED) dropped from the floor', 'workers.json', '            "control/src/deadlist.ts#recordDead",\n            "control/src/ratelimit.ts#LISTED"\n', '            "control/src/deadlist.ts#recordDead"\n'],
   ['deploy.sh: a release forward-only for a floor is rolled back automatically', 'deploy.sh', 'f.kind==="format"||f.kind==="floor"', 'f.kind==="format"'],
+  // The registration-before-writes floor and its switch (D111)
+  ['registration (D111): the floor lets every viz-ingest pass', 'workers.json', '          "schema": "shard.Shard",\n          "at_least": 3,', '          "schema": "shard.Shard",\n          "at_least": 1,'],
+  ['registration (D111): the rule watches another variable', 'workers.json', '      "var": "SHARD_REGISTRATION",', '      "var": "SHARD_REGISTRATIONS",'],
+  ['registration (D111): production runs its shards lazy', '../stack/wrangler.jsonc', '    "SHARD_REGISTRATION": "logged"', '    "SHARD_REGISTRATION": "lazy"'],
+  ["registration (D111): viz-control's binding does not say who calls", '../control/wrangler.jsonc', ', "props": { "caller": "viz-control" }', ''],
   ['release: a manifest configured --ids-optional is deployed', 'release.mjs', '(manifest.idsOptional === true ? [', '(false ? ['],
   // Rate Limiting namespace ids (resources.mjs)
   ['ids: an id a script that is not viz\'s binds is not excluded', 'resources.mjs', 'for (const s of scripts) if (!ourScripts.has(s)) takenBy.set(id, s)', 'for (const s of scripts) if (!ourScripts.has(s) && s.startsWith(\'viz-\')) takenBy.set(id, s)'],

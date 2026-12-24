@@ -97,8 +97,11 @@ export type Outcome =
    * Nothing of the request was stored (D77). `plan`: its batches, when known.
    */
   | { status: 'backpressure'; retryAfterMs: number; plan?: Plan; rate?: RateLimited }
-  /** A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender retries. */
-  | { status: 'overloaded'; retryAfterMs: number }
+  /**
+   * A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender
+   * retries. `registering`: none has; a new stream's registration is under way (D61). The same answer in other words.
+   */
+  | { status: 'overloaded'; retryAfterMs: number; registering?: true }
   /** 503; part of the request may be stored, a full retry stores each batch once. */
   | { status: 'unavailable'; reason: string; retryAfterMs?: number }
 
@@ -288,6 +291,22 @@ function parseMap(v: unknown): PoolMap | null | typeof NEWER_MAP {
   return { pool: m.pool, slots: m.slots, spread: m.spread, epoch: m.epoch }
 }
 
+/** A pool map this code routes with, from a value given or stored; null for any other, one of a newer version included. */
+export function mapOf(v: unknown): PoolMap | null {
+  const map = parseMap(v)
+  return map === NEWER_MAP ? null : map
+}
+
+/** The shared pool (`DEFAULT_POOL`), where a tenant without a map of its own is routed; null when it is unset or cannot be used. */
+export function defaultMap(env: Pick<RouteEnv, 'DEFAULT_POOL'>): PoolMap | null {
+  if (!env.DEFAULT_POOL) return null
+  try {
+    return mapOf(JSON.parse(env.DEFAULT_POOL))
+  } catch {
+    return null
+  }
+}
+
 /** The tenant's pool map: `pool:<tenant>` in KV, else the default shared pool. */
 export async function poolMap(env: RouteEnv, tenant: string, refresh = false): Promise<PoolMap> {
   const now = Date.now()
@@ -310,14 +329,7 @@ export async function poolMap(env: RouteEnv, tenant: string, refresh = false): P
     }
     map = parsed
     if (!map) throw new HttpError(503, 'shard pool map is invalid', { 'Retry-After': '30' })
-  } else if (env.DEFAULT_POOL) {
-    try {
-      const parsed = parseMap(JSON.parse(env.DEFAULT_POOL))
-      map = parsed === NEWER_MAP ? null : parsed
-    } catch {
-      map = null
-    }
-  }
+  } else map = defaultMap(env)
   if (!map) throw new HttpError(503, 'no shard pool is configured', { 'Retry-After': '30' })
   if (maps.size >= MAX_CACHE) maps.clear()
   maps.set(tenant, { map, expires: now + MAP_TTL_MS })
@@ -533,14 +545,16 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   let overloadMs = 0
   let retryAfterMs = 0
   let rated = false
+  let busy = false
   for (const r of results) {
     if (r.status !== 'backpressure') continue
     const scope = (r as { scope: string }).scope
     if (scope === 'overload' || scope === 'registering') overloadMs = Math.max(overloadMs, r.retryAfterMs, 1)
     else retryAfterMs = Math.max(retryAfterMs, r.retryAfterMs, 1)
     if (scope === 'rate') rated = true
+    if (scope !== 'registering') busy = true
   }
-  if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs) }
+  if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs), ...(busy ? {} : { registering: true as const }) }
   // A full buffer is a 429 only if nothing of the request was stored (D77): a shard that lost its
   // grant, a shard of a release without `reserve`, or a later round can refuse after another stored.
   if (retryAfterMs > 0) {

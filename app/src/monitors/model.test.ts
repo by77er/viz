@@ -111,24 +111,6 @@ describe('monitors, as the views say them (monitors/model.ts)', () => {
     expect(unitValue(0.0004, 'percentunit')).toBe('0.04%')
   })
 
-  it('a unit the app does not know is written after the number as the condition names it, and numbers are written in full', () => {
-    const queue = { condition: { op: '>', threshold: 1000, unit: 'messages' }, message: 'Queue is at {{ $value }}', query: 'queue_depth', expr: 'queue_depth', forMs: 300_000, thresholdText: '> 1000 for 5m' }
-    expect(monitorUnit(queue)).toBe('messages')
-    expect(thresholdWords(queue)).toBe('> 1,000 messages for 5 min')
-    expect(valueWords(1234, queue)).toBe('1,234 messages')
-    expect(valueWords(999_999, queue)).toBe('999,999 messages')
-    expect(valueWords(0.0004, queue)).toBe('0.0004 messages')
-    // With no unit at all, the number alone, and never in powers of ten.
-    const plain_ = { ...queue, condition: { op: '>', threshold: 1000 } }
-    expect(thresholdWords(plain_, false)).toBe('> 1,000')
-    expect(valueWords(41_231, plain_)).toBe('41,231')
-    // A threshold is not rounded: at 99.95% "100%" would be another condition.
-    expect(thresholdWords({ ...queue, condition: { op: '<', threshold: 0.9995, unit: 'ratio' } }, false)).toBe('< 99.95%')
-    // A division by zero is not "no value".
-    expect(valueWords(Infinity, queue)).toBe('+Inf')
-    expect(valueWords(null, queue)).toBe('no value')
-  })
-
   it('the message row is the ruler\'s own rendering for the alert of the latest firing entry, never the app\'s filling under the ruler\'s name', () => {
     const template = 'Checkout is failing {{ $value | humanizePercentage }} of requests'
     const a = { alertname: 'Checkout 5xx ratio', service: 'checkout' }

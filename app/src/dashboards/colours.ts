@@ -26,23 +26,32 @@
  * and that panel's map alone depends on the order the answers came in. Without a page order
  * (`setOrder` not called) every panel is final when it answers, as before.
  *
- * How the map is handed over: `startColours` of the design system's chart, before the view's
- * first draw. The chart keeps the view's map for the tab's session from there on.
+ * How the map is handed over: the chart reads a view's map from the tab's session storage the
+ * first time it draws the view (`vz-series8:<view>`, in the shape its own `vzChartRules.newMap()`
+ * makes). The app writes it there before that first draw. That is the chart's storage, not an
+ * input it documents: the need for an input of its own is in README, "Needed from the chart".
  */
-import { byRank, copyColours, seriesKey, startColours } from '../../../design-system/dist/viz-chart.mjs'
 import { chartLabels } from '../charts/spec'
 import type { AlignedData } from '../lib/series'
 import { scrollOwed } from './drawSoon'
 
 const SLOTS = 8
 const STORE = 'viz.dashboard.colours:'
+const CHART_STORE = 'vz-series8:'
 /** The chart's reserved height for a view (charts/Chart.tsx). */
 const RESERVE = 'viz.chart.reserve:'
+
+/** The chart's key for a label set (viz-chart.js `key`): names sorted, `name=value` joined by commas. */
+export const chartKey = (labels: Record<string, string>) =>
+  Object.keys(labels)
+    .sort()
+    .map((k) => `${k}=${labels[k]}`)
+    .join(',')
 
 /** A series' identity on the dashboard, and the group it competes for slots in. */
 export function identityOf(labels: Record<string, string>): { group: string; id: string } {
   const own = Object.fromEntries(Object.entries(labels).filter(([k]) => k !== '__name__'))
-  return { group: Object.keys(own).sort().join(','), id: seriesKey(own) }
+  return { group: Object.keys(own).sort().join(','), id: chartKey(own) }
 }
 
 interface Group {
@@ -74,19 +83,20 @@ interface Ranked {
   key: string
   group: string
   id: string
-  rank: number
+  max: number
 }
 
 function rankedOf(data: AlignedData, query: string): Ranked[] {
   const series = data.series.map((s) => {
     const labels = chartLabels(s.labels, query)
-    // The chart's rank: the highest value drawn in the window; a series with none ranks last.
-    let rank = -Infinity
+    // The chart's rank (viz-chart.js `chartModel`): the highest value in the window; a series with no value in it ranks last.
+    let max = -Infinity
     const v = s.values
-    for (let i = 0; i < v.length; i++) if (v[i]! > rank && v[i]! < Infinity) rank = v[i]! // NaN (a gap) compares false
-    return { key: seriesKey(labels), ...identityOf(labels), rank }
+    for (let i = 0; i < v.length; i++) if (v[i]! > max) max = v[i]! // NaN (a gap) compares false
+    return { key: chartKey(labels), ...identityOf(labels), max }
   })
-  return series.sort(byRank)
+  // The chart's order (`byRank`): highest first, ties by key.
+  return series.sort((a, b) => b.max - a.max || (a.key < b.key ? -1 : 1))
 }
 
 const groupIn = (groups: Groups, g: string) => (groups[g] ??= { owner: new Array<string | null>(SLOTS + 1).fill(null) })
@@ -155,14 +165,27 @@ function othersOf(groups: Groups, ranked: Ranked[], slots: Map<string, number>):
 
 const sameSlots = (a: Map<string, number>, b: Map<string, number>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v)
 
+function writeChartMap(name: string, slots: Map<string, number>): void {
+  const map = (window.vzChartRules as unknown as { newMap(): unknown }).newMap() as { owner: (string | null)[]; s: Record<string, { slot: number; held: number; was: string }> }
+  for (const [key, i] of slots) {
+    map.owner[i] = key
+    map.s[key] = { slot: i, held: 0, was: 'away' }
+  }
+  try {
+    sessionStorage.setItem(CHART_STORE + name, JSON.stringify(map))
+  } catch {
+    // Not kept: the chart starts the view's map from nothing, as before.
+  }
+}
 /** A chart drawn under `from` is kept under `to` from now on, for the next load in this tab: its map and its reserved height. */
 function copyKept(from: string, to: string): void {
-  copyColours(from, to)
   try {
-    const v = sessionStorage.getItem(RESERVE + from)
-    if (v !== null) sessionStorage.setItem(RESERVE + to, v)
+    for (const prefix of [CHART_STORE, RESERVE]) {
+      const v = sessionStorage.getItem(prefix + from)
+      if (v !== null) sessionStorage.setItem(prefix + to, v)
+    }
   } catch {
-    // Not kept: the next load in this tab reserves the chart's fixed parts only.
+    // Not kept: the next load in this tab starts that view's map from the dashboard's.
   }
 }
 
@@ -296,7 +319,7 @@ export class DashboardColours {
       p.others = othersOf(groups, p.ranked, p.slots)
       p.status = 'final'
       p.name = view
-      startColours(view, p.slots)
+      writeChartMap(view, p.slots)
       this.persist()
     } else {
       const groups = this.fold(null)
@@ -304,7 +327,7 @@ export class DashboardColours {
       p.others = othersOf(groups, p.ranked, p.slots)
       p.status = 'provisional'
       p.name = provisionalName(view)
-      startColours(p.name, p.slots)
+      writeChartMap(p.name, p.slots)
     }
     this.later()
   }
@@ -365,7 +388,7 @@ export class DashboardColours {
         p.others = others
         p.status = 'final'
         p.name = view
-        startColours(view, final)
+        writeChartMap(view, final)
       } else if (shown || sameSlots(final, p.slots!)) {
         // What it showed (or would show) stays: its map is kept under the view's own name for the next load in this tab. Its
         // note (n-d5) is counted again against the panels above it, which have all answered now; the chart is told if it changed.
@@ -390,7 +413,7 @@ export class DashboardColours {
         p.others = others
         p.status = 'final'
         copyKept(p.name, view)
-        startColours(view, final)
+        writeChartMap(view, final)
         p.name = view
         this.persist()
         for (const fn of this.listeners.get(view) ?? []) fn()
