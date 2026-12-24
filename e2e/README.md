@@ -42,6 +42,9 @@ they are meant:
 | `VIZ_E2E_TENANT_LIMITS=1` | Tests that lower the whole tenant's limits for some minutes: run them alone, in a tenant nobody else uses |
 | `VIZ_E2E_SENDERS=<dir>` | Tests with real senders. The directory holds the programs `prometheus`, `otelcol`, `alloy` and `promtail`; a missing one skips its tests |
 
+The suite of the web app (`app`) also needs Playwright with its Chromium, found through `NODE_PATH` or beside this directory, and
+axe-core, which `npm ci` in `app/` installs. Without them its tests are skipped, and each says which is missing.
+
 `npm test` here tests the harness itself, without a deployment.
 
 ## Writing a suite

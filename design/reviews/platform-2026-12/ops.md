@@ -228,7 +228,7 @@ second, from ten services) and 200 spans a second.
   after an interrupted run.
 - **What should happen.** "One-time setup" gives one command per tenant and says nothing about waiting. The message says
   that the operator's token is wrong, and it is not.
-- **Fix, small.** Being made separately: try again after a 401 as after a 404.
+- **Repaired in #37:** a 401 of the gateway's own is asked again for up to 90 s, as a 404 is, and the log says why it waits.
 
 ### OPS-F8 (major): somebody who wants a viz of their own finds no way described
 
@@ -275,8 +275,21 @@ second, from ten services) and 200 spans a second.
   right.
 - **Two at the same time** both fail, one with a 404 after 97 s and one with `wrangler secret put exited 1`. Nothing says
   that only one may run. Both can be run again.
-- **Fix, small.** Remove a file on the way out if nothing was written to it, say "empty" when it is, and say that one runs
-  at a time.
+- **Repaired in #37:** a file to which no key was written is removed at the end, also after Ctrl-C, and the message about a 401 or
+  404 that lasts names another run as a cause.
+
+### OPS-F19 (minor), repaired in #37: a stopped bootstrap left its one-time secret set
+
+Held back until the repair was on `main` (`c3e1f734`, 2026-12-24).
+
+- **What happened.** `deploy/README.md` said that the secret is removed "in a `finally`, whatever happened before". Ctrl-C or a closed terminal
+  ends Node without it, so `VIZ_BOOTSTRAP` stayed on the gateway and its route stayed open until the secret's own end, ten minutes later. Left behind when I
+  stopped the run with the secret just set, and when the first key had just been written; not when I stopped it earlier or later.
+- **How bad.** Little by itself. The secret holds only the hash of a random token, which nobody was shown and which ends with the process.
+- **Beside it:** after the secret is replaced or deleted, some locations go on accepting the previous one for a while: in 3 of 6 rounds of 200 requests, up to
+  18.3 s after the change (34 s in the lead's own runs). What makes the token good for one key is that the tenant has one afterwards (409), which
+  held in every case. The README says so now.
+- **Repair.** The script listens for the three signals, lets a request under way finish, deletes the secret and says what exists.
 
 ### OPS-F10 (minor): when Cloudflare refuses the token, the deploy stops at a number, and no page says what to do
 

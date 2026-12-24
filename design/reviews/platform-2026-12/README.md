@@ -6,7 +6,8 @@ looked at, with plain GETs.
 
 **What is still broken is what is still marked `todo` in [`e2e/suites`](../../../e2e/suites)**: each known defect is a test
 of the right behaviour with the finding's number, and the change that repairs it takes the mark away. The reports below
-describe the day of the review and are not rewritten.
+describe the day of the review and are not rewritten. A finding that could have been used against a running viz is added when its
+repair is out, with the repair's number (STO-F13, OPS-F19).
 
 ## In short
 
@@ -51,7 +52,7 @@ A row is one thing a user can do, tried on the stage. "Not there": a user would 
 | [The public documentation](docs.md) | 59 | 29 | 10 | 19 | 0 | 0, 8, 10 |
 | [Monitors and who is told](monitors.md) | 50 | 23 | 10 | 15 | 2 | 2, 12, 8 |
 | [The web app](app.md) | 89 | 43 | 11 | 19 | 16 | 0, 5, 20 |
-| [Deploying and operating a viz](ops.md) | 40 | 16 | 15 | 5 | 4 | 0, 8, 8 |
+| [Deploying and operating a viz](ops.md) | 40 | 16 | 15 | 5 | 4 | 0, 8, 9 |
 
 The security review is published when the repairs of what it found are in production.
 
