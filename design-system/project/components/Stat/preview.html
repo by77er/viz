@@ -1,7 +1,54 @@
-<!-- @dsCard group="Data" height=170 -->
-<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{padding:var(--space-6)}</style></head><body class="vz">
+<!-- @dsCard group="Data" height=260 -->
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{padding:var(--space-6)}@media (max-width:639px){body{padding:var(--space-4)}}</style></head><body class="vz">
+<!-- Written by tools/previews.mjs from src/parts.mjs. Do not edit. -->
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.75 2.75 2.5 6l3.25 3.25M2.5 6h7.25a3.6 3.6 0 0 1 0 7.25H6.5"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.25 2.75 13.5 6l-3.25 3.25M13.5 6H6.25a3.6 3.6 0 0 0 0 7.25H9.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
 <div class="vz-dashboard"><div class="vz-grid">
-  <div class="vz-stat" data-span="4"><span class="vz-label">Error budget left</span><span class="vz-stat-value">61.4<span class="vz-stat-unit">%</span></span><span class="vz-stat-context">30-day window, 99.9% target. At this rate, gone in <span class="vz-qty">3 d 4 h</span>.</span></div>
-  <div class="vz-stat" data-span="4"><span class="vz-label">p99 latency</span><span class="vz-stat-value">912<span class="vz-stat-unit">ms</span></span><span class="vz-stat-context">Last 5 min. <span class="vz-status" data-state="critical">Above the 500 ms objective</span></span></div>
+<section class="vz-panel" data-span="3" aria-label="Orders, p99">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Orders, p99</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-1" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Orders, p99"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-1" aria-label="Orders, p99" data-align="end"><p class="vz-menu-note"><b>Orders, p99.</b> One POST /v2/orders in a hundred takes longer than this.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">912<span class="vz-stat-unit">&nbsp;ms</span></span><svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="M1 26 13 25 25 26 37 24 49 25 61 24 73 21 78 12 88 8 100 6 112 5 124 5 131 4"/></svg></p>
+      <p class="vz-number-state"><span class="vz-status" data-state="critical"><span>Above <span class="vz-qty">500 ms</span> since 13:02</span></span></p>
+    </section>
+<section class="vz-panel" data-span="3" aria-label="Errors">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Errors</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-2" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Errors"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-2" aria-label="Errors" data-align="end"><p class="vz-menu-note"><b>Errors.</b> Server errors as a share of all requests.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">0.08<span class="vz-stat-unit">%</span></span><svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="M1 18 13 20 25 17 37 19 49 18 61 20 73 17 88 19 100 18 112 19 124 17 131 18"/></svg></p>
+      <p class="vz-number-state"><span class="vz-status" data-state="ok"><span>Under 1%</span></span></p>
+    </section>
+<section class="vz-panel" data-span="3" aria-label="Requests">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Requests</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-3" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Requests"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-3" aria-label="Requests" data-align="end"><p class="vz-menu-note"><b>Requests.</b> All requests to checkout-api.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">1,284<span class="vz-stat-unit">&nbsp;req/s</span></span></p>
+      <p class="vz-number-state">Mean of the last <span class="vz-qty">5 min</span></p>
+    </section>
+<section class="vz-panel" data-span="3" aria-label="Error budget left">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Error budget left</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-4" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Error budget left"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-4" aria-label="Error budget left" data-align="end"><p class="vz-menu-note"><b>Error budget left.</b> What is left of the failures that 99.9% over 30 days allows.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">61.4<span class="vz-stat-unit">%</span></span></p>
+      <p class="vz-number-state"><span class="vz-status" data-state="critical"><span>Gone in <span class="vz-qty">1 d 2 h</span>, read <span class="vz-qty">5 min</span> ago</span></span></p>
+    </section>
+<section class="vz-panel" data-span="3" aria-label="Checkout traffic">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Checkout traffic</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-5" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Checkout traffic"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-5" aria-label="Checkout traffic" data-align="end"><p class="vz-menu-note"><b>Checkout traffic.</b> All requests to checkout-api.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">–</span></p>
+      <p class="vz-number-state"><span class="vz-status" data-state="unknown"><span>No answer since 15:11</span></span></p>
+    </section>
+<section class="vz-panel" data-span="3" aria-label="Orders today">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">Orders today</h2><div class="vz-panel-acts"><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="stat-menu-6" class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about Orders today"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="stat-menu-6" aria-label="Orders today" data-align="end"><p class="vz-menu-note"><b>Orders today.</b> Orders placed today.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Open in Explore</button><button role="menuitem" tabindex="-1">Open alone</button><button role="menuitem" tabindex="-1">Show as a table</button><button role="menuitem" tabindex="-1">Show as text</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div></div>
+      <p class="vz-number"><span class="vz-stat-value">18,402</span></p>
+      <p class="vz-number-state">Since 00:00, UTC</p>
+    </section>
 </div></div>
 </body></html>

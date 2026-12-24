@@ -56,7 +56,14 @@ const pairs = [
   ...['ink', 'ink-secondary', 'ink-muted'].map((f) => [f, surfaces, 4.5, 'text']),
   ['ink', ['rule'], 4.5, 'chosen segment, pressed secondary button'],
   ['ground', ['ink'], 4.5, 'tooltip text'],
-  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'control border'],
+  ['rule-control', ['ground', 'sunken', 'raised'], 3, 'border of a field and of a tick (v10: nothing else says that they are there)'],
+  // v10. Past a threshold the plot is filled with critical-wash: the lines, their marks and the words of the line that stand on it. The wall's
+  // band is critical-fill while something fires that nobody has.
+  ...S.map((i) => [`series-${i}`, ['critical-wash'], 3, 'a series past a threshold']),
+  ['ink-secondary', ['critical-wash'], 4.5, 'the words of a threshold line'],
+  ['ink-muted', ['critical-wash'], 3, 'a marker crossing the wash'],
+  ...['status-critical', 'status-warn-edge'].map((c) => [c, ['critical-wash'], 3, 'the ring of the highest point']),
+  ['on-critical', ['critical-fill'], 4.5, "the wall's band"],
   ['focus', [...surfaces, 'rule'], 3, 'focus ring'],
   ...tones.map((c) => [`on-${c}`, [c, `${c}-hover`, `${c}-pressed`], 4.5, 'button label']),
   ...['blue', 'red', 'green'].map((c) => [c, ['ground', 'sunken', 'raised'], 3, 'button edge']),

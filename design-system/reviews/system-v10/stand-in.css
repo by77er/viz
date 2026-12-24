@@ -1,0 +1,28 @@
+/* What the chart will draw by itself once D118 is merged (a legend on one line, heights a view chooses, the state under the axis, the part past a
+   threshold), drawn here round the chart as it is, so that these screens can be judged now. Only these compositions load it. */
+.vz-chart[data-legend] { --strip: var(--space-4); --zoom: calc(0 * var(--space-1)); gap: var(--space-1); min-height: calc(var(--chart-plot) - var(--space-6) + var(--strip) + var(--space-1) + var(--text-ui-lh) + var(--zoom)); }
+.vz-chart[data-legend="none"] { min-height: calc(var(--chart-plot) - var(--space-6) + var(--strip) + var(--zoom)); }
+.vz-chart[data-legend] > :is(.vz-chart-foot, .vz-table-wrap, .vz-legend-note), .vz-chart[data-legend] .vz-axis-unit { display: none; }
+/* A finger cannot drag out a range: where a chart is alone on its view its two zoom buttons stand under it. On a dashboard a panel is opened alone. */
+@media (pointer: coarse) {
+  .vz-chart:is([data-plot="view"], [data-plot="watch"]):not([data-view="v10-entry"]) { --zoom: calc(var(--space-1) + var(--control-touch)); }
+  .vz-chart:is([data-plot="view"], [data-plot="watch"]):not([data-view="v10-entry"]) > .vz-chart-foot { display: flex; order: 1; }
+}
+.vz-chart[data-plot="panel"] { --chart-plot: calc(var(--plot) + var(--space-6)); }
+.vz-chart[data-plot="view"] { --chart-plot: var(--plot-view); }
+@container (max-width: 639px) { .vz-chart[data-plot="view"] { --chart-plot: var(--plot-watch); } }
+.vz-chart[data-plot="watch"] { --chart-plot: var(--plot-watch); }
+.vz-chart[data-plot="small"] { --chart-plot: var(--plot-sm); }
+.vz-chart[data-plot="fill"] { --chart-plot: calc(100% + var(--space-2)); flex: 1 1 0; min-height: 0; } /* token-lint-ignore: all of the room its cell has */
+.vz-legend-line { display: flex; gap: 0 var(--space-4); min-width: 0; height: var(--text-ui-lh); padding-left: var(--axis); overflow: hidden; font: var(--text-small); line-height: var(--text-ui-lh); color: var(--ink-secondary); white-space: nowrap; }
+@container (max-width: 639px) { .vz-legend-line { padding-left: 0; } } /* on a phone from the panel's edge: the room under the axis' figures is needed for names */
+.vz-legend-line > span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.vz-legend-line b { font: var(--text-data); color: var(--ink); }
+.vz-legend-when { color: var(--ink-muted); }
+.vz-plot .vz-wash { fill: var(--critical-wash); stroke: none; }
+.vz-plot .vz-peak { fill: none; stroke: var(--ink); stroke-width: var(--icon-stroke); }
+.vz-states { position: relative; height: var(--space-1); margin: 0 var(--space-2) 0 var(--axis); background: var(--rule); }
+.vz-states > span { position: absolute; top: 0; bottom: 0; left: calc(var(--at) * 100%); width: calc(var(--len) * 100%); }
+.vz-states > [data-state="critical"] { background: var(--status-critical); }
+.vz-states > [data-state="warn"] { background: var(--status-warn); box-shadow: inset 0 0 0 var(--hairline) var(--status-warn-edge); }
+.vz-chart:has(> .vz-states) { min-height: calc(var(--chart-plot) - var(--space-6) + var(--strip) + 3 * var(--space-1) + var(--text-ui-lh) + var(--zoom)); }
