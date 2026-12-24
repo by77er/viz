@@ -1276,10 +1276,10 @@ export class Shard extends DurableObject<ShardEnv> {
     // Admitted at `reserve` (D77): not refused for load or room. Memory only, no await.
     const granted = this.takeGrant(req, now)
     if (!granted) return this.admit(req, now, false)
-    // A refusal or a failure under a grant ends the grant (the caller stops at the first; after
-    // `series_limit` it goes on without one): what is left of it is dropped now, not held until it
-    // expires (review of D77, M-2). A duplicate is an `ok` and keeps it. `admit` makes its checks
-    // before its first await, so wrapping it changes nothing about who takes the last room.
+    // A refusal or a failure under a grant ends its request's sequence here (the caller stops at
+    // the first): what is left of the grant is dropped now, not held until it expires (review of
+    // D77, M-2). A duplicate is an `ok` and keeps it. `admit` makes its checks before its first
+    // await, so wrapping it changes nothing about who takes the last room.
     const token = req.reservation!
     try {
       const r = await this.admit(req, now, true)

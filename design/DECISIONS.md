@@ -6264,6 +6264,54 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
+
+(Considered 2026-12-09. Nothing on `main` implements it.)
+
+**What was considered.** The owner asked for a demo that anyone can read without a key. The first
+answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
+read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
+each client address, and one budget for all of them (per minute, and in total), would refuse a
+request before any backend was reached, and the mode would end with the stage. It was built on the
+branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
+hour and a half.
+
+**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
+its security review was stopped before it reported. A live stage costs money for as long as it
+stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
+Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
+as failures at load and in panels. And what a demo has to show, an incident with its monitors
+firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
+
+**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
+the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
+`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
+
+**Would change if.** Anonymous reading of live data is wanted (then this design with its security
+review, or an anonymous identity that control issues and can revoke, which production would need).
+
+## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
+
+(Owner decision, 2026-12-09.)
+
+**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
+Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
+--domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
+hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
+production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
+workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
+refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
+holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
+deletes the Worker. Each deploy compares the account's custom domains before and after
+(`demo/README.md`, "Deploy").
+
+**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
+unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
+release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
+
+**Would change if.** The demo is deleted (then only production has hostnames again), or another
+deployment outside production needs one (then the owner decides again).
+
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6439,6 +6487,57 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
+
+## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
+
+(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
+
+**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
+build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
+answers as of one instant T, in the middle of an incident of a synthetic shop.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
+  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
+  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
+  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
+  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
+  after T are compared with the Worker's, byte for byte.
+- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
+  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
+  request a view makes; a new view is recorded by adding its requests there.
+- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
+  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
+  from the API, as a small page elsewhere.
+- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
+  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
+  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
+  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
+  (production, every stage) gets the app exactly as it is, with no request more.
+- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
+  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
+  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
+  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
+- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
+  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
+
+**Alternatives.**
+
+1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
+   gateway to review, and limits for visitors to understand.
+2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
+   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
+   need it; traces and logs have it, until the app has views of them.
+3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
+   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
+   is deterministic, so its output, held to the stage's answers, is the simpler source.
+4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
+   page, in production too, to learn what the document can say.
+
+**Would change if.** The demo should be live again (then D93, with its review); the recording should
+be of another instant, or the app reads something that was not recorded (then it is recorded again:
+`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
+never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -6782,175 +6881,3 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-
-## D108. OTLP histograms and summaries are stored as Prometheus' classic series, a point whole or not at all; exponential histograms and delta temporality are refused with what the sender should change
-
-(Written 2026-12-24, before the code. The evidence, the probes of two Prometheus servers and the
-measurements are in `spikes/s31-otlp-histograms/README.md`.)
-
-**The gap.** `POST /v1/metrics` counted histograms, exponential histograms, summaries and delta sums
-in `partial_success` and stored none of them. Every OpenTelemetry SDK reports request durations as
-explicit-bucket histograms with cumulative temporality by default, so a service instrumented the
-ordinary way showed no latency at all.
-
-**Decision.**
-
-1. **An explicit-bucket histogram with cumulative temporality becomes a classic Prometheus
-   histogram**: `<name>_bucket` with cumulative counts and an `le` label for every bound and for
-   `+Inf`, `<name>_sum` when the point has a sum, `<name>_count`. Name, unit, attributes and resource
-   labels are mapped as for a gauge or a sum. `le="+Inf"` and `_count` both come from the point's
-   `count`. Counts are added as 64-bit integers and stored as the nearest double; the sum's eight
-   bytes are copied.
-2. **A summary becomes what Prometheus makes of one**: `<name>` with a `quantile` label per quantile
-   value, `<name>_sum` and `<name>_count`.
-3. **`le` and `quantile` are written as OpenMetrics canonical numbers**: `0.005`, `1.0`, `10.0`,
-   `1e+06`, `1e-05`, `+Inf` (Go's shortest `%g`, with `.0` when it has neither a point nor an
-   exponent).
-4. **A point is stored whole or not at all.** Its series are all found valid, its time is inside the
-   accept window and there is room for it, or nothing of it is stored and it is counted once in
-   `partial_success`. Its rows go in one batch, so a shard has all of them or none. If any of its
-   series is refused for the active-series limit, the whole point is left out, the rows of its series
-   that are already active included (`contracts/BATCH.md`, "Points of several series"). Requests now
-   hold many more series, so a request that meets the limit in several batches must be answered as
-   well: `edge` asks a shard about all of them in one round and goes on until each is settled, instead
-   of one batch a round and three rounds (`contracts/BATCH.md`, "Active series").
-5. **A point that is not a histogram is refused, not repaired**: `bucket_counts` not one longer than
-   `explicit_bounds` (both empty is allowed: only `+Inf`), bounds that are not strictly increasing or
-   are NaN, a quantile given twice. A `count` that differs from the sum of the buckets is stored as
-   sent.
-6. **Exponential histograms are refused**, and the answer says to send explicit buckets.
-7. **Delta sums and histograms are refused**, and the answer names the SDK's setting and the
-   Collector's `delta_to_cumulative` processor (`deltatocumulative` before its v0.158). So is a sum or
-   histogram with no temporality.
-8. **A point flagged `NO_RECORDED_VALUE` marks its series stale**: `_bucket` for each of its bounds and
-   `+Inf`, `_count`, and `_sum` always, although the point carries none. Its bucket counts are not
-   read, so they may be missing.
-9. **Min, max, start time and exemplars are not stored.** A restart is seen as a decrease.
-10. **A request holds its gauges and sums first.** They are decoded before the histograms and summaries,
-    which are then taken while they fit the request's limits (100,000 series, 500,000 samples,
-    16 MiB of labels); the points that do not fit are refused one by one and the answer says to send
-    smaller requests. Gauges and sums past those limits are 413 as before.
-11. **A histogram's or summary's series carry the instrumentation scope they were recorded under**, as the
-    mapping specification has it: `otel_scope_name`, `otel_scope_version`, `otel_scope_schema_url` and
-    `otel_scope_<attribute>`, each if the scope has one. A scope attribute called `name`, `version` or
-    `schema_url` is dropped, as the specification says. Of a label that a point, its scope and its resource
-    all give, the point's is stored, then the scope's.
-12. **Gauges and sums carry no scope, as before, but one scope no longer overwrites another.** If two scopes
-    of one request send the same series, the first keeps it; the other's points are refused and counted, and
-    the answer names the metric and says to add an attribute that tells the two apart. The same holds for a
-    histogram that no label tells from another scope's.
-
-**Why these.**
-
-- *The canonical `le` (3)*. The mapping specification asks for it ("SHOULD", stable section, 1.64.0) so
-  that a series has one identity whether it was scraped or pushed. Prometheus has written `le="1.0"`
-  for scraped histograms since 3.0, so the series that reach viz by Remote Write already look like
-  that. Prometheus' own OTLP receiver still writes `le="1"` in 3.17; its main branch has the canonical
-  form behind a flag (both measured here), which its documentation plans to make the default in 4.0.
-  `histogram_quantile` reads either; a matcher such as `le="1"` does not. viz has no stored OTLP
-  histograms, so choosing the form everyone is moving to costs nothing now, and changing it later
-  would split every histogram's series in two.
-- *Whole or not at all (4)*. Half a histogram is not a smaller answer but a wrong one: with some
-  buckets missing, `histogram_quantile` interpolates over a wider range and returns a number that
-  looks right. The limits and the shards refuse series one by one, so the grouping has to be stated.
-- *Refusing a malformed point (5)*. Prometheus 3.17 stores what it can of one and answers 200: with
-  one count too few it drops the last bucket, with bounds out of order it stores counts that decrease
-  (measured here). Each is a wrong quantile that nobody is told about. A `count` that differs from the
-  buckets is different: it has a meaning (`+Inf` is the count), and Prometheus stores it the same way.
-- *`_sum` of a stale point (8)*. Prometheus marks `_sum` only if the stale point has a sum, and the
-  Collector's Prometheus receiver sends stale points without one, so `_sum` alone would go on for
-  five minutes after its series ended. A stale marker on a series that never existed changes no answer.
-- *Gauges first (10)*. A request that was accepted before this change, with its histograms refused, must not
-  become a 413 that loses its gauges and sums too. A histogram costs much more than its size on the
-  wire: a default one is 17 series, each with every label. The Collector's default batch of 8,192
-  points holds more histograms than a request may, and the Collector drops a batch answered 413.
-- *The scope on histograms (11)*. Two libraries in one process may report one metric with the same
-  attributes: a Node program that uses both `http` and `fetch` sends `http.client.request.duration` from
-  two scopes, which stay apart today only because one of them adds `url.scheme`. In one series two
-  histograms take turns, every smaller value reads as a restart, and `rate` and the quantiles are wrong
-  without an error. Only labels prevent that for certain, because the two need not be in one request: a
-  Collector cuts its batches anywhere. The specification says that exporters MUST add these labels;
-  Prometheus' OTLP receiver has them behind `promote_scope_metadata`, off "for backwards compatibility".
-  viz has no stored histograms to be compatible with, so it can start with them, and adding them later would
-  split every histogram in two. Two differences from Prometheus (measured here): there the scope's label
-  replaces a point's of the same name, and a scope without a name gets no labels at all. Whoever put
-  `otel.scope.name` on a point did it to tell points apart, and two scopes that differ in what else they
-  have are two; either way they would be one series there.
-- *And not on gauges and sums (12)*. viz has stored those since its first OTLP release. With new labels
-  each of their series would become another one: a chart over the change shows both, `rate` has a gap,
-  the active series double for an hour. A refusal costs only points that until now were written over
-  another scope's or mixed with them, and it says so. It works where the two are in one request, which is
-  how an SDK sends them; in two requests the edge cannot see it, and they are still one series, as in a
-  Prometheus by default.
-
-**What a user loses, and what they are told.**
-
-- *Exponential histograms.* A service set to send them has no latency in viz until it sends explicit
-  buckets, and then has the resolution of the buckets it chose. Explicit buckets are the SDKs' default;
-  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram` restores them.
-- *Delta temporality.* Senders set to delta must change to
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` (the default), or pass through one
-  Collector with the `delta_to_cumulative` processor, which keeps the running totals.
-- *Exemplars.* No jump from a latency chart to a trace that made it. They are dropped without a word in
-  the answer: they are not data points, some SDKs attach them without being asked, and a warning on
-  every export that the user cannot act on would be noise. The documentation says so.
-- *Series.* A default histogram is 17 active series per combination of attributes: the default limit of
-  1,000,000 active series is about 58,000 of them.
-- *Longer labels.* The scope adds 83 to 149 bytes to each of those series before compression (measured on
-  the exports of the Node.js and Python SDKs and of the Collector's Prometheus receiver), so a request holds
-  somewhat fewer histograms. A new version of a library starts new series, as every changed resource attribute
-  does. An expression that matches a histogram's `_count` with a gauge label by label has to leave the scope
-  out (`ignoring`, `on` or an aggregation).
-
-**Alternatives.**
-
-- *Exponential histograms as native histograms.* The right end state. It needs a sample that is not a
-  double: in `VZB1`, in the shard's filtered tail reads, in the Parquet files with flush and compaction,
-  in the Iceberg tables others read, and in the PromQL engine (`histogram_quantile` and `rate` over
-  histograms, `histogram_count`, `_sum`, `_avg`, `_fraction`, and the API's histogram results). None of
-  these exists. It is a project of its own, not a part of this one.
-- *Exponential histograms converted to classic buckets*, which the specification allows. Merging
-  exponential buckets down to a coarser scale is exact, so the counts would be right. But the buckets a
-  point carries change as values arrive: a new `le` series appears in the middle of the data and its
-  first increase is lost to `rate`, so quantiles are wrong exactly when latency moves. Writing a fixed
-  range of bounds on every point avoids that at 40 to 80 series per histogram at a resolution worse than
-  a chosen set of explicit buckets. All of it would be thrown away with native histograms, and the
-  sender can produce better classic buckets itself with one setting.
-- *Explicit histograms as native histograms with custom buckets (NHCB)*, an opt-in of Prometheus. One
-  series instead of 17, but it needs all that native histograms need, and existing dashboards query
-  `_bucket`.
-- *Delta made cumulative at the edge.* It needs each series' running total, one writer per series and
-  each point counted once. The edge has none of these: many isolates, no state, senders that retry
-  whole requests, and a 503 after which part may be stored. Prometheus' own conversion (a feature flag,
-  now deprecated) keeps totals in memory and loses them at a restart. A Durable Object could hold them,
-  at a storage write per series and point, which is what batches exist to avoid.
-- *Delta stored as it is*, as Prometheus' experimental flag does. `rate`, `increase` and
-  `histogram_quantile` over it are wrong without an error, because each smaller value reads as a reset.
-- *The `le` text of Prometheus 3.17's OTLP receiver* (`1`, `0.00001`). See above.
-- *Storing the rows that fit of a point*, or *the series that fit the active-series limit*: see (4).
-- *413 for a request whose histograms do not fit*: see (10). *Appending a large request in parts* would
-  store all of it, but a request that has stored a part may no longer be answered 429 (D77), and one
-  Collector batch of 8,192 default histograms is about 50 MiB of batches (modelled), three times what a
-  shard takes in flight.
-- *A histogram as one row with its buckets in one value*: the native format again.
-- *The scope on gauges and sums too.* For everyone: see (12). By a tenant's choice, as Prometheus offers it:
-  sound, and the way to go when someone needs it; until then the attribute that the refusal asks for does the
-  same, for the one metric that needs it.
-- *The scope's labels only where two scopes collide.* A series' identity would depend on what else was in
-  the request, so one counter would be written to two series by turns.
-- *The scope's name alone.* Shorter, and the same over a library's versions. But two scopes that differ in
-  the rest would be one series again, and the form would be neither the specification's nor Prometheus'.
-- *Refusing the second scope's histograms as well, instead of labels.* It would refuse a library's latency
-  for good in the ordinary case above, and still mix the two when they arrive in two requests.
-- *Keeping one of two colliding points without a word*, as Prometheus does by default and viz did.
-
-**Would change if.** Native histograms are built (exponential histograms then go there, and explicit
-ones can, by the tenant's choice); senders' requests are seen to lose histograms to the request's limits
-at the documented batch size (then the series table shares the labels that a point's series repeat, or
-a batch gets a label dictionary); Prometheus 4 ships without the canonical `le` in its OTLP receiver
-(then the choice in (3) is a difference from Prometheus for good, still the specification's form); OTLP
-senders in delta that cannot run a Collector are common (then the totals go to a Durable Object, priced
-first); exemplars get a store and the query API's `/api/v1/query_exemplars`, which also needs somewhere
-for the trace and span ids, kept per series and time, and a place in the chart to show them; points are
-refused for their scope in practice, or Prometheus turns `promote_scope_metadata` on by default (then a
-tenant can choose the scope's labels for gauges and sums as well).
