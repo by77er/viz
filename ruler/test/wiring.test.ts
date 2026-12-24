@@ -25,7 +25,7 @@ import type { Identity } from '../../control/src/identity'
 import type { OpName } from '../../control/src/routes'
 import worker, { health } from '../src/index'
 import { PROPAGATION_GRACE_MS, REISSUE_MIN_INTERVAL_MS } from '../src/credential'
-import { CONTROL_REFRESH_MS } from '../src/notifier'
+import { CONTROL_REFRESH_MS, DESTINATION_REMOVED } from '../src/notifier'
 import { verifySignature } from '../src/signature'
 import { apiKey, call } from './api'
 import { services, tenantWorld, T0, world, type HttpCall } from './harness'
@@ -309,6 +309,68 @@ describe('notifications to the destination set in control', () => {
     s.w.evaluate = () => vec()
     for (let i = 0; i < 4 && s.w.received.length < 2; i++) await tick(s)
     expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], ['https://second.receiver.test/h', 'resolved']])
+  })
+
+  it('cleared in control while a delivery is being retried: it is given up on with the reason in the history, nothing more is sent, and the alarm rests', async () => {
+    const s = await withDestination('cleared', { webhookUrl: HOOK, webhookFormat: 'json', webhookSecret: SECRET })
+    s.w.respond = () => 500
+    for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 1, deadLetters: 0 })
+    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: null } } })).status).toBe(200)
+    // The next time the notifier looks (at most once a minute) it learns of it.
+    world.now += CONTROL_REFRESH_MS + MIN
+    const sent = s.w.received.length
+    let ran = 0
+    for (; ran < 20; ran++) {
+      const at = ok(await s.notifier.health(s.tenant)).alarmAtMs
+      if (at === null || at > world.now) break
+      expect(await runDurableObjectAlarm(s.notifier)).toBe(true)
+    }
+    expect(ran).toBe(1)
+    expect(s.w.received.length).toBe(sent)
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: null })
+    const id = (await call(s.monitors.auth, 'GET', '/api/v1/monitors')).json.monitors[0].id
+    const history = (await call(s.monitors.auth, 'GET', `/api/v1/monitors/${id}`)).json.history.entries.filter((e: any) => e.kind === 'notified')
+    expect(history).toMatchObject([{ receiver: 'viz:default', deliveredAt: null, failed: DESTINATION_REMOVED }])
+  })
+
+  it('replaced in control while a delivery is being retried: the delivery goes to the new address, signed with its secret', async () => {
+    const s = await withDestination('moved', { webhookUrl: HOOK, webhookFormat: 'json', webhookSecret: SECRET })
+    s.w.respond = (r) => (r.url === HOOK ? 500 : 200)
+    for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
+    const next = 'https://second.receiver.test/h'
+    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: next, webhookFormat: 'json', webhookSecret: `${SECRET}-2` } } })).status).toBe(200)
+    const n = s.w.received.length
+    await runNotifierUntil(s.notifier, s.tenant, world.now + CONTROL_REFRESH_MS + 5 * MIN)
+    const after = s.w.received.slice(n)
+    // Until the notifier has looked, the old address still gets its retries, with the secret that belongs to it.
+    const last = after.at(-1)!
+    expect(after.slice(0, -1).every((r) => r.url === HOOK)).toBe(true)
+    for (const r of after.slice(0, -1)) expect(await verifySignature(SECRET, r.signature ?? null, r.key!, r.raw!, r.at)).toBe(true)
+    expect(last.url).toBe(next)
+    expect(last.key).toBe(s.w.received[0]!.key)
+    expect(await verifySignature(`${SECRET}-2`, last.signature ?? null, last.key!, last.raw!, last.at)).toBe(true)
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
+  })
+
+  it('the notifier learns of a change by any hand-off, also one that brings nothing new, and acts on it then', async () => {
+    const s = await withDestination('told', { webhookUrl: HOOK, webhookFormat: 'json' })
+    const put = async (webhookUrl: string | null) => {
+      expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl, webhookFormat: 'json' } } })).status).toBe(200)
+      await evictDurableObject(s.notifier) // after a restart it asks control again
+      expect(await s.notifier.ingest(s.tenant, `${s.tenant}/0`, [])).toEqual({ status: 'ok', applied: 0 })
+    }
+    s.w.respond = () => 500
+    for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
+    const sent = s.w.received.length
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 1, deadLetters: 0 })
+    await put(null)
+    expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 1, alarmAtMs: null })
+    // A destination again, while the alert still fires: it is notified without waiting for anything else to change.
+    s.w.respond = () => 200
+    await put('https://second.receiver.test/h')
+    await runNotifierUntil(s.notifier, s.tenant, world.now + 5 * MIN)
+    expect(s.w.received.slice(sent).map((r) => [r.url, (r.body as any).status])).toEqual([['https://second.receiver.test/h', 'firing']])
   })
 
   it('at least once, never twice processed: 500, a dropped connection, then 200 send the same bytes under one key; no URL or secret is stored, shown or logged', async () => {

@@ -36,6 +36,8 @@ export interface Received {
   raw?: string
 }
 
+type Answer = number | 'timeout' | 'network'
+
 export interface TenantWorld {
   evaluate: EvalFn
   /** Every evaluator call: [promql, timeMs]. */
@@ -50,8 +52,9 @@ export interface TenantWorld {
    * What the receiver does with request number `n` (0-based): a status, 'timeout' = process
    * it, then never answer in time, or 'network' = fail the way a runtime does when the
    * connection drops, with an error message that quotes the URL (which may hold a credential).
+   * A promise of one keeps the request open until it settles, so something else can happen meanwhile.
    */
-  respond: (req: Received, n: number) => number | 'timeout' | 'network'
+  respond: (req: Received, n: number) => Answer | Promise<Answer>
   notifierDown: boolean
   ingestCalls: AlertUpdate[][]
   faults: Set<string>
@@ -313,7 +316,7 @@ export class TestNotifier extends Notifier {
       const req: Received = { url, key: headers.get('Idempotency-Key'), body: JSON.parse(init.body as string), at: world.now, signature: headers.get('X-Viz-Signature'), raw: init.body as string }
       const n = w.received.length
       w.received.push(req)
-      const r = w.respond(req, n)
+      const r = await w.respond(req, n)
       if (r === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
       if (r === 'network') throw new TypeError(`Network connection lost while sending to ${url} (url=${url})`)
       return new Response(r === 200 ? 'ok' : 'no', { status: r })

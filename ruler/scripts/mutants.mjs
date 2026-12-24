@@ -304,7 +304,7 @@ export const MUTANTS = [
   },
   {
     name: 'a retry is signed with the time of the first attempt (a replayable signature)',
-    edits: one('src/notifier.ts', 'await signatureHeader(secret, now, row.idem_key, row.body)', 'await signatureHeader(secret, row.created_at, row.idem_key, row.body)'),
+    edits: one('src/notifier.ts', 'await signatureHeader(to.secret, now, row.idem_key, row.body)', 'await signatureHeader(to.secret, row.created_at, row.idem_key, row.body)'),
     tests: ['test/monitors.test.ts'],
   },
 
@@ -529,7 +529,7 @@ export const MUTANTS = [
   },
   {
     name: 'wiring, no secret in logs: each delivery is logged with its URL',
-    edits: one('src/notifier.ts', '        const res = await this.fetcher()(row.url, {', "        console.log('notifier: delivering', row.receiver, row.integration, row.url)\n        const res = await this.fetcher()(row.url, {"),
+    edits: one('src/notifier.ts', '        const res = await this.fetcher()(to.url, {', "        console.log('notifier: delivering', row.receiver, row.integration, to.url)\n        const res = await this.fetcher()(to.url, {"),
     tests: ['test/wiring.test.ts'],
   },
   {
@@ -1281,6 +1281,57 @@ export const MUTANTS = [
     name: 'D95 (review R2-3): only a flag of exactly 1 is a flag (a later release\'s raised flag deletes its rows after a rollback)',
     edits: one('src/ruler.ts', "(typeof cursor.ruleHealth === 'number' && cursor.ruleHealth >= 1)", '(cursor.ruleHealth === 1)'),
     tests: ['test/health.test.ts'],
+  },
+  // ───────────── destinations (README part 17): waiting notifications when the configuration changes ─────────────
+  {
+    name: 'destinations: a saved config leaves the waiting notifications as they are',
+    edits: one('src/notifier.ts', '      for (const a of this.alerts.values()) if (a.status === \'firing\') this.joinGroups(a, now)\n      this.settleAll(before, now)\n', '      for (const a of this.alerts.values()) if (a.status === \'firing\') this.joinGroups(a, now)\n      void before\n'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: another destination in control leaves the waiting notifications as they are until they are due',
+    edits: one('src/notifier.ts', '        this.settleAll(before, now)\n', '        void before\n'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'destinations: a hand-off that brings another destination from control but no news of its own does not set the alarm',
+    edits: one('src/notifier.ts', 'if (await this.refreshControl(this.now())) await this.rearm(this.now())', 'await this.refreshControl(this.now())'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'destinations: a waiting notification is sent to the address stored with it, not to the current one',
+    edits: one('src/notifier.ts', 'await this.fetcher()(to.url, {', 'await this.fetcher()(row.url, {'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a neighbour that moved up is taken for a replacement (it is notified twice)',
+    edits: one('src/notifier.ts', "if (!here || before?.receivers.get(row.receiver)?.some((i) => i.url === here.url)) return null", 'if (!here) return null'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: an address that moved in the list is not found again',
+    edits: one('src/notifier.ts', '    if (moved) return moved\n', '    void moved\n'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a notification given up on leaves no reason in the history',
+    edits: one('src/notifier.ts', '    this.markLog(gone, { failed: DESTINATION_REMOVED })\n', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a failure is recorded whatever became of the row meanwhile',
+    edits: one('src/notifier.ts', "WHERE tenant = ? AND id = ? AND status = 'pending' AND url = ? RETURNING id`,", "WHERE tenant = ? AND id = ? AND ? <> '' RETURNING id`,"),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: under a config this release cannot use, the alarm is armed for the waiting notifications all the same',
+    edits: one('src/notifier.ts', 'at = this.unusable ? Math.max(pending, now + UNUSABLE_CONFIG_RETRY_MS) : pending', 'at = pending'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'destinations: a notification without a destination can be retried',
+    edits: one('src/notifier.ts', "if (!row || (!this.unusable && this.destinationOf(row, null) === null)) return { status: 'not_found' as const }", "if (!row) return { status: 'not_found' as const }"),
+    tests: ['test/destinations.test.ts'],
   },
 ]
 

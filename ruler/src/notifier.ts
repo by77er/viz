@@ -169,6 +169,10 @@ type OutboxRow = {
   subjects: string | null
 }
 
+/** The part of an outbox row that says where it goes and whose history it is in: everything but the (large) body. */
+type Waiting = Pick<OutboxRow, 'id' | 'receiver' | 'integration' | 'url' | 'idem_key' | 'subjects'>
+const WAITING = 'id, receiver, integration, url, idem_key, subjects'
+
 function isSubset(a: string[], b: string[]): boolean {
   if (a.length > b.length) return false
   const set = new Set(b)
@@ -195,6 +199,16 @@ export function deliveryError(e: unknown): string {
 /** How often the notifier asks control for the tenant's default destination while it has work. */
 export const CONTROL_REFRESH_MS = 60_000
 
+/**
+ * While the stored config is one this release cannot use (after a rollback, say), waiting
+ * notifications are neither sent nor given up on: nothing says where they go. The alarm looks
+ * again after this long, so they leave once a release that can read it runs.
+ */
+export const UNUSABLE_CONFIG_RETRY_MS = 15 * 60_000
+
+/** What a monitor's history says of a notification whose destination was taken out of the settings while it waited. */
+export const DESTINATION_REMOVED = 'the destination was removed before this could be delivered'
+
 export interface NotifierEnv {
   /** control's `Tenant` object (contracts/control.ts), for `CONTROL_RECEIVER`'s destination. */
   TENANT?: DurableObjectNamespace
@@ -212,6 +226,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /** What opening storage found. Anything but `ok`: every RPC answers `schema_too_new` and nothing is written. */
   private schema: SchemaState = { status: 'schema_too_new', component: NOTIFIER_SCHEMA.component, found: 0, compat: 0, known: 0, retryAfterMs: 0 }
   private cfg: CompiledConfig | null = null
+  /** A config of the tenant's own is stored, and this release cannot use it (`cfg` is null then too). */
+  private unusable = false
   private alerts = new Map<string, StoredAlert>()
   private silences = new Map<string, StoredSilence & { compiled: CompiledSilence }>()
   private groups = new Map<string, GroupRt>()
@@ -286,6 +302,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const control = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'control_target'`, t)[0]
     this.control = control ? (JSON.parse(control.v) as ControlCopy) : null
     this.cfg = effectiveConfig(cfg ? JSON.parse(cfg.v) : null, this.control?.target ?? null)
+    this.unusable = cfg !== undefined && this.cfg === null
     for (const r of this.exec<{ body: string }>(`SELECT body FROM alert WHERE tenant = ?`, t)) {
       const a = JSON.parse(r.body) as StoredAlert
       this.alerts.set(a.fingerprint, a)
@@ -377,21 +394,22 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   /**
    * Ask control for the tenant's default destination at most every `CONTROL_REFRESH_MS`, and
    * when it changed, store the copy and route by it (as `setConfig` does). Any failure keeps
-   * the stored copy: a control outage changes no routing. Nothing of it is logged.
+   * the stored copy: a control outage changes no routing. Nothing of it is logged. True when the
+   * routing changed: there may be something to send sooner than the alarm is set for (`rearm`).
    */
-  private async refreshControl(now: number): Promise<void> {
-    if (this.tenant === '' || now - this.controlAskedAt < CONTROL_REFRESH_MS) return
+  private async refreshControl(now: number): Promise<boolean> {
+    if (this.tenant === '' || now - this.controlAskedAt < CONTROL_REFRESH_MS) return false
     this.controlAskedAt = now
     let r: NotificationTargetResult
     try {
       r = await this.controlTarget()
     } catch {
-      return
+      return false
     }
-    if (!r || r.status !== 'ok' || r.v !== CONTROL_SERVICE_VERSION) return
+    if (!r || r.status !== 'ok' || r.v !== CONTROL_SERVICE_VERSION) return false
     const next: ControlCopy = { version: r.version, target: r.target }
-    if (JSON.stringify(next) === JSON.stringify(this.control)) return
-    if (this.control === null && next.target === null) return
+    if (JSON.stringify(next) === JSON.stringify(this.control)) return false
+    if (this.control === null && next.target === null) return false
     const own = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'config'`, this.tenant)[0]
     const cfg = effectiveConfig(own ? JSON.parse(own.v) : null, next.target)
     const bodies = new Map([...this.groups.values()].map((g) => [g.key, g.body]))
@@ -400,15 +418,19 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         this.exec(`INSERT OR IGNORE INTO self (one, name) VALUES (1, ?)`, this.tenant)
         this.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, 'control_target', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v`, this.tenant, JSON.stringify(next))
         this.control = next
+        const before = this.cfg
         this.cfg = cfg
+        this.unusable = own !== undefined && cfg === null
         this.rebuildGroups(bodies)
         for (const key of bodies.keys()) if (!this.groups.has(key)) this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
         for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
+        this.settleAll(before, now)
       })
     } catch (e) {
       this.reset()
       throw e
     }
+    return true
   }
 
   // ───────────────────────── grouping and decisions ─────────────────────────
@@ -627,14 +649,73 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   // ───────────────────────── delivery ─────────────────────────
 
-  /** Send what is due. A row leaves the outbox only after the receiver said 2xx. */
-  private async drain(now: number): Promise<void> {
-    if (!this.cfg) return
-    const { delivery } = this.cfg
+  /**
+   * Where a stored notification goes under the current config; null when it has no destination any
+   * more. Its address decides: while the receiver still has it, that is where it goes, wherever in
+   * the list it stands now. An address that is gone was either replaced, and the notification goes
+   * to the one now in its place, or removed. `before` is the config before a change: with it, a
+   * neighbour that moved up into the place is not taken for a replacement (it has notifications of
+   * its own).
+   */
+  private destinationOf(row: Waiting, before: CompiledConfig | null): Integration | null {
+    const list = this.cfg?.receivers.get(row.receiver) ?? []
+    const here = list.find((i) => i.key === row.integration)
+    if (here?.url === row.url) return here
+    const moved = list.find((i) => i.url === row.url && row.integration.startsWith(`${i.kind}[`))
+    if (moved) return moved
+    if (!here || before?.receivers.get(row.receiver)?.some((i) => i.url === here.url)) return null
+    return here
+  }
+
+  /**
+   * Inside a transaction: waiting notifications follow their destinations. One whose address was
+   * replaced starts afresh there, because the new address has not failed yet. One with no
+   * destination left is given up on, with the reason on the monitors' history: nothing more is
+   * sent to an address the tenant took out of its settings. Returns the destination of each row.
+   */
+  private settle(rows: Waiting[], before: CompiledConfig | null, now: number): (Integration | null)[] {
+    if (this.unusable) return rows.map(() => null)
     const t = this.tenant
-    const rows = this.exec<OutboxRow>(
-      `SELECT * FROM outbox WHERE tenant = ? AND status = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT ?`, t, now, DEFAULT_NOTIFIER_LIMITS.drainBatch)
-    for (const row of rows) {
+    const gone: Waiting[] = []
+    const out = rows.map((row) => {
+      const to = this.destinationOf(row, before)
+      if (to === null) {
+        gone.push(row)
+        this.exec(`UPDATE outbox SET status = 'dead', last_error = ? WHERE tenant = ? AND id = ?`, DESTINATION_REMOVED, t, row.id)
+      } else if (to.url !== row.url) {
+        this.exec(`UPDATE outbox SET url = ?, integration = ?, attempts = 0, next_attempt_at = ? WHERE tenant = ? AND id = ?`, to.url, to.key, now, t, row.id)
+      } else if (to.key !== row.integration) {
+        this.exec(`UPDATE outbox SET integration = ? WHERE tenant = ? AND id = ?`, to.key, t, row.id)
+      }
+      return to
+    })
+    this.markLog(gone, { failed: DESTINATION_REMOVED })
+    return out
+  }
+
+  /** Inside the transaction that changes the config: settle every notification still waiting. */
+  private settleAll(before: CompiledConfig | null, now: number): void {
+    this.settle(this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND status = 'pending' ORDER BY id`, this.tenant), before, now)
+  }
+
+  /**
+   * Send what is due. A row leaves the outbox only after the receiver said 2xx. Every row that is
+   * due is taken (sent, or given up on), so the time of the earliest one is always a time worth an
+   * alarm (`rearm`); the exception is a config this release cannot use, and `rearm` knows it.
+   */
+  private async drain(now: number): Promise<void> {
+    if (this.unusable) return
+    const t = this.tenant
+    const due = this.exec<{ id: number }>(
+      `SELECT id FROM outbox WHERE tenant = ? AND status = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT ?`, t, now, DEFAULT_NOTIFIER_LIMITS.drainBatch)
+    for (const { id } of due) {
+      // Read again for every send: while one request is out the config can change, and a waiting row with it.
+      const row = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? AND id = ? AND status = 'pending' AND next_attempt_at <= ?`, t, id, now)[0]
+      if (!row) continue
+      // Usually settled when the config changed; this catches rows an earlier release left without a destination.
+      const [to] = this.ctx.storage.transactionSync(() => this.settle([row], null, now))
+      if (!to) continue
+      const { delivery } = this.cfg as CompiledConfig
       let ok = false
       let permanent = false
       let error = ''
@@ -646,9 +727,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       try {
         const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'viz-notifier', [IDEMPOTENCY_HEADER]: row.idem_key }
         // The secret is read from the config at send time; it is never copied into the outbox row.
-        const secret = this.cfg.receivers.get(row.receiver)?.find((i) => i.key === row.integration)?.secret
-        if (secret) headers[SIGNATURE_HEADER] = await signatureHeader(secret, now, row.idem_key, row.body)
-        const res = await this.fetcher()(row.url, {
+        if (to.secret) headers[SIGNATURE_HEADER] = await signatureHeader(to.secret, now, row.idem_key, row.body)
+        const res = await this.fetcher()(to.url, {
           method: 'POST',
           headers,
           body: row.body,
@@ -667,33 +747,38 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         clearTimeout(timer)
       }
       this.fault('sent')
-      const attempts = row.attempts + 1
+      const attempts = (to.url === row.url ? row.attempts : 0) + 1
       if (ok) {
         this.ctx.storage.transactionSync(() => {
           this.exec(`DELETE FROM outbox WHERE tenant = ? AND id = ?`, t, row.id)
-          this.markLog(row, { deliveredAt: now })
+          this.markLog([row], { deliveredAt: now })
         })
         this.counters.delivered++
-      } else if (permanent || attempts >= delivery.maxAttempts) {
-        this.ctx.storage.transactionSync(() => {
-          this.exec(`UPDATE outbox SET status = 'dead', attempts = ?, last_error = ? WHERE tenant = ? AND id = ?`, attempts, error, t, row.id)
-          this.markLog(row, { failed: error })
-        })
-      } else {
-        const next = now + backoffMs(attempts, delivery.baseBackoffMs, delivery.maxBackoffMs, row.idem_key)
-        this.exec(`UPDATE outbox SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE tenant = ? AND id = ?`, attempts, next, error, t, row.id)
+        continue
       }
+      // A failure counts against the address it was sent to: a row that was given up on or moved
+      // to another address while the request was out keeps what the config change made of it.
+      const dead = permanent || attempts >= delivery.maxAttempts
+      const next = now + backoffMs(attempts, delivery.baseBackoffMs, delivery.maxBackoffMs, row.idem_key)
+      this.ctx.storage.transactionSync(() => {
+        const hit = this.exec(`UPDATE outbox SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ? WHERE tenant = ? AND id = ? AND status = 'pending' AND url = ? RETURNING id`,
+          dead ? 'dead' : 'pending', attempts, dead ? row.next_attempt_at : next, error, t, row.id, to.url)
+        if (dead && hit.length > 0) this.markLog([row], { failed: error })
+      })
     }
   }
 
-  /** Inside a transaction: record on the monitors' history that a notification was delivered, or given up on. */
-  private markLog(row: OutboxRow, patch: { deliveredAt?: number; failed?: string }): void {
-    if (!row.subjects) return
-    for (const monitor of JSON.parse(row.subjects) as string[]) {
+  /** Inside a transaction: record on the monitors' history that notifications were delivered, or given up on. */
+  private markLog(rows: Waiting[], patch: { deliveredAt?: number; failed?: string }): void {
+    const keys = new Map<string, Set<string>>()
+    for (const row of rows) {
+      for (const monitor of row.subjects ? (JSON.parse(row.subjects) as string[]) : []) keys.set(monitor, (keys.get(monitor) ?? new Set()).add(row.idem_key))
+    }
+    for (const [monitor, idem] of keys) {
       const log = this.readLog(monitor)
       let changed = false
       for (const e of log.entries) {
-        if (e.kind !== 'notified' || e.idempotencyKey !== row.idem_key) continue
+        if (e.kind !== 'notified' || !idem.has(e.idempotencyKey)) continue
         if (patch.deliveredAt !== undefined && e.deliveredAt === null) {
           e.deliveredAt = patch.deliveredAt
           e.failed = null
@@ -738,7 +823,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private async rearm(now: number): Promise<void> {
     let at = Infinity
     const pending = this.exec<{ next: number | null }>(`SELECT MIN(next_attempt_at) AS next FROM outbox WHERE tenant = ? AND status = 'pending'`, this.tenant)[0]?.next
-    if (pending !== null && pending !== undefined) at = Math.min(at, pending)
+    // `drain` takes whatever is due, except under a config this release cannot use: never arm for a time it would pass over.
+    if (pending !== null && pending !== undefined) at = this.unusable ? Math.max(pending, now + UNUSABLE_CONFIG_RETRY_MS) : pending
     for (const a of this.alerts.values()) {
       if (a.status === 'firing' && a.expiresAt !== null) at = Math.min(at, a.expiresAt)
       if (a.status === 'resolved' && this.forgetAt(a) > now) at = Math.min(at, this.forgetAt(a))
@@ -798,12 +884,15 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       this.ctx.storage.transactionSync(() => {
       this.exec(`INSERT OR IGNORE INTO self (one, name) VALUES (1, ?)`, this.tenant)
       this.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, 'config', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v`, this.tenant, JSON.stringify(config))
+      const before = this.cfg
       this.cfg = compiled.config
+      this.unusable = false
       this.rebuildGroups(bodies)
       // Groups the new tree no longer produces are dropped with their notification log;
       // firing alerts get groups under the new tree.
       for (const key of bodies.keys()) if (!this.groups.has(key)) this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
       for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
+      this.settleAll(before, now)
       })
     } catch (e) {
       this.reset()
@@ -818,7 +907,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     if (bad) return bad
     // A ruler shard may only speak for its own tenant.
     if (!source.startsWith(`${this.tenant}/`)) return { status: 'wrong_tenant' }
-    await this.refreshControl(this.now())
+    if (await this.refreshControl(this.now())) await this.rearm(this.now())
     const now = this.now()
     // Later updates in one batch see the earlier ones.
     const staged = new Map<string, StoredAlert>()
@@ -1150,8 +1239,13 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
     const now = this.now()
-    const rows = this.exec(`UPDATE outbox SET status = 'pending', attempts = 0, next_attempt_at = ? WHERE tenant = ? AND id = ? AND status = 'dead' RETURNING id`, now, this.tenant, id)
-    if (rows.length === 0) return { status: 'not_found' as const }
+    const row = this.exec<Waiting>(`SELECT ${WAITING} FROM outbox WHERE tenant = ? AND id = ? AND status = 'dead'`, this.tenant, id)[0]
+    // A destination the tenant has taken out gets nothing more, whoever asks: there is nowhere to retry it to.
+    if (!row || (!this.unusable && this.destinationOf(row, null) === null)) return { status: 'not_found' as const }
+    this.ctx.storage.transactionSync(() => {
+      this.exec(`UPDATE outbox SET status = 'pending', attempts = 0, next_attempt_at = ? WHERE tenant = ? AND id = ?`, now, this.tenant, id)
+      this.settle([row], null, now)
+    })
     await this.rearm(now)
     return { status: 'ok' as const }
   }
