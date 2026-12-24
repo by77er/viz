@@ -7825,12 +7825,12 @@ entry records what keeps them going when a part of them fails.
    `lost`: the old incarnation, the last sequence number admitted of it, and the newest time in its files;
    and one line says the same. It bounds what is gone (rows sent after that time that had not reached
    files) and does not count it: nobody else knew those rows.
-11. **A setting that cannot be read stops what it is for.** The ledger's limits, the ingest Worker's `FLUSH` and
+12. **A setting that cannot be read stops what it is for.** The ledger's limits, the ingest Worker's `FLUSH` and
    `MAINTENANCE` and the publisher's settings are read strictly (`contracts/settings.ts`): unset keeps the
    default; anything else that is not what the setting takes throws and names it. A ledger with such a
    limit does not start, a batch with such a `FLUSH` or `MAINTENANCE` fails and is delivered again, a
    publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy.
-12. **A snapshot goes a day after another took its place, in a quiet table too.** The publisher kept every
+13. **A snapshot goes a day after another took its place, in a quiet table too.** The publisher kept every
    snapshot for 24 hours and the newest two whatever their age. The second newest names the files that
    the newest removed, so in a table that commits nothing more, files past their retention stayed in R2
    for good. A snapshot is now kept while it is the newest and for 24 hours after it was replaced

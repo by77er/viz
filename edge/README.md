@@ -331,8 +331,8 @@ their files, but the publisher must read those tables first ("Needed changes" 2)
   attribute has its name and the row has room for it, so none of them refuses a record. They count towards
   `maxDecodedBytes` of the request, as all of a row does. What the
   scope has is written once with the metadata of the scope (`Under.full`), for the records that have room for all of it.
-- **Loki push.** Labels parsed from `{name="value", …}` (Go escapes, `\xHH`, `\u`, octal,
-  trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
+- **Loki push.** Labels parsed from `{name="value", …}` (Go escapes: `\u` and `\U` name a character,
+  `\xHH` and octal a byte, and bytes that are not UTF-8 are refused; trailing comma) or the JSON `stream` object; structured metadata from the protobuf field or
   the JSON third element, its names made legal as attribute keys are (`trace.id` is stored as
   `trace_id`; values that meet under a name are joined with `;`). A push without any stream is 400,
   and a JSON stream without `values` is refused and counted: both were acknowledged until D116, and
