@@ -251,6 +251,25 @@ fn a_metric_query_whose_series_do_not_fit_the_budget_is_refused_by_it() {
     assert!(run(logs::do_lq_query, w(BIG)).is_ok());
 }
 
+/// A chart of lines by a label makes a series a group, not one a line: 25,000 JSON lines, each with a
+/// request id of its own, under a limit of 10 series.
+#[test]
+fn a_chart_of_parsed_lines_makes_a_series_a_group() {
+    let lines: Vec<String> = (0..25_000).map(|i| format!(r#"{{"level":"{}","request":"{i:08}"}}"#, ["info", "warn", "error"][i % 3])).collect();
+    let b = log_batch(&lines);
+    let ask = |q: &str| {
+        let w = W::default().u64(30_000).u64(40 << 20).u64(10).u64(11_000).u32(100).u8(0).u8(1).i64(T0 + MIN).i64(T0 + MIN).i64(1).item(q.as_bytes()).files(&[]).files(std::slice::from_ref(&b));
+        run(logs::do_lq_query, w).map(|r| serde_json::from_slice::<serde_json::Value>(&r[8..]).unwrap()["result"].as_array().unwrap().iter().map(|s| format!("{} {}", s["metric"], s["value"][1])).collect::<Vec<_>>())
+    };
+    let by_level = Ok(vec![r#"{"level":"error"} "8333""#.to_string(), r#"{"level":"info"} "8334""#.to_string(), r#"{"level":"warn"} "8333""#.to_string()]);
+    assert_eq!(ask(r#"sum by (level) (count_over_time({job="a"} | json [5m]))"#), by_level);
+    // An average weighs the series, so it needs them all: the refusal names the way out, and that works.
+    let q = r#"avg by (level) (count_over_time({job="a"} | json [5m]))"#;
+    let e = ask(q).unwrap_err();
+    assert!(e.contains("maximum of series (10)") && e.contains("| keep <labels>"), "{e}");
+    assert_eq!(ask(&q.replace("| json", "| json | keep level")), by_level);
+}
+
 #[test]
 fn the_budget_holds_exactly_its_limit() {
     let mut m = crate::sigfiles::Mem::new(1000);

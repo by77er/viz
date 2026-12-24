@@ -29,10 +29,11 @@ r.data_json();   // {"resultType":"matrix","result":[...],"stats":{...}}: Loki's
 | `query_range(source, query, start_ns, end_ns, step_ns, &Options) -> QueryResult` | `/loki/api/v1/query_range`. Log queries return entries with `start <= ts < end`, at most `limit`, in `direction`; metric queries are evaluated at `start`, `start + step`, … `<= end`. |
 | `query_instant(source, query, time_ns, &Options)` | `/loki/api/v1/query`. Metric queries only (a log query is refused, as Loki's HTTP API does). |
 | `selectors(query, start_ns, end_ns, step_ns) -> Vec<SelectorInfo>` | What each selector reads: matchers, the half-open nanosecond range (range, `offset` and step grid applied), `required` literal clauses for pruning (`contracts/LOGS.md` §6), and the line filters that run before any stage that rewrites the line. Exactly the `SelectRequest`s evaluation makes, in order (property-tested). |
-| `parse(query) -> Expr` | Parse and validate. |
+| `parse(query) -> Expr` | Parse and validate, as Loki's parser does: a line filter's regular expression is not compiled yet. |
+| `Feed::{range, instant}(…, &Options)`, `stream(labels)`, `reads(ts)`, `row(labels, &LogRow)`, `settled()`, `finish()` | The same evaluation, given rows instead of selecting them, in any order: for a caller that reads its store a part at a time and keeps none of it ("Rows given one at a time") |
 | `trait LogSource { fn select(&self, &SelectRequest, visit) }` | The read seam (`contracts/LOGS.md` §7): rows are pushed to a visitor, so storage can stream row groups. Contract in the trait's doc comment. |
 | `MemSource` | In-memory source; `prune = true` makes it skip rows that fail `required`, as a token filter would. |
-| `Options` | `limit` (default 100), `direction` (default backward), `max_steps` (11 000), `max_series` (500 000), `now_ns` (the caller's clock, for the `now` template function), and (2026-11-19) `max_bytes` (default none): the label sets a pipeline makes, the entries a log query keeps, a metric query's samples and points, and an estimate for the vector operations (their inputs' size once more per operation, twice for `label_replace`: they run on viz-promql), charged as each is made; refused with `Error::Memory` before (`eval::Meter`; design/reviews/signals-end-to-end-r2.md R2-M2). A log query lets go of the label sets no kept entry refers to when its `limit` cuts entries. `QueryResult::held_bytes` is what the result is charged. |
+| `Options` | `limit` (default 100), `direction` (default backward), `max_steps` (11 000), `max_series` (500 000), `now_ns` (the caller's clock, for the `now` template function), `ties_by_line` (default false: entries of one stream and time by line instead of by arrival, for a store that has no order of arrival), `merge` (default true: "Series are made for the aggregation above them"), and (2026-11-19) `max_bytes` (default none): the label sets a pipeline makes, the entries a log query keeps, a metric query's samples and points, and an estimate for the vector operations (their inputs' size once more per operation, twice for `label_replace`: they run on viz-promql), charged as each is made; refused with `Error::Memory` before (`eval::Meter`; design/reviews/signals-end-to-end-r2.md R2-M2). A log query lets go of the label sets no kept entry refers to when its `limit` cuts entries. `QueryResult::held_bytes` is what the result is charged. |
 | `QueryResult { data: Data, stats: Stats }`, `data_json()`, `response_json()`, `error_json(&Error)` | Loki's HTTP API JSON: `streams` (`[["<ns>","line"]]`), `matrix`, `vector`, `scalar` (`[<seconds>,"<value>"]`), and a `stats` object in the documented shape (lines and bytes read, entries after the pipeline, returned; times are the caller's to fill). |
 | `Error::{Parse{msg,line,col}, Unsupported, Eval, Limit, Source}`, `error_type()` | `bad_data`, `unsupported`, `execution`, `internal`. Parse errors carry line and column. |
 
@@ -72,7 +73,8 @@ r.data_json();   // {"resultType":"matrix","result":[...],"stats":{...}}: Loki's
   label filters after `unwrap`; `by` / `without` where Loki allows them. The unwrapped label
   leaves the series labels; a value that does not convert is `SampleExtractionErr`.
 - **Errors in metric queries**: a sample that still carries `__error__` fails the query with
-  Loki's `pipeline error: '…' for series: '{…}'` message.
+  Loki's `pipeline error: '…' for series: '{…}'` message, unless it is a line that did not parse
+  and the query asks for those ("Lines that did not parse").
 - **Vector aggregations** `sum`, `avg`, `min`, `max`, `stddev`, `stdvar`, `count`, `topk`,
   `bottomk` (grouping before or after the argument), `sort`, `sort_desc`; **binary operators**
   `+ - * / % ^`, comparisons with and without `bool` (between scalars they return 0 or 1),
@@ -127,11 +129,79 @@ Each returns `Error::Unsupported` (or a parse error where Loki's grammar has no 
 - Instant log queries (Loki's HTTP API refuses them too); `interval` for log range queries;
   live tail; the label, series, volume, patterns and detected-fields endpoints (the engine
   answers queries only).
+- Counting lines that did not parse under a `sum` that does not mention `__error__` (Loki counts
+  them when the sum has no labels; "Lines that did not parse").
 - An exact byte count of the vector operations (charged by an estimate, above). Query limits other
   than steps, series, nesting and `max_bytes`: no sample budget
   and no timeout in this crate; a caller bounds input with `selectors()`.
 - Query sharding and split execution (`engine/query`'s split for PromQL has no LogQL
   counterpart yet).
+
+## Series are made for the aggregation above them
+
+`sum by (level) (count_over_time({app="web"} | json [5m]))` asks for one series a level. Made as it
+is written, the range aggregation first makes a series of every distinct label set, and with a trace
+id beside each line, or a counter in it, that is a series a line: such a chart was refused at
+`max_series` (until 2026-12-24). So where the aggregation directly above a range aggregation is
+unchanged by it, only the labels that aggregation keeps make a series (`merges` in `src/eval.rs`):
+
+| Above | Directly over | Why the answer is the same |
+|---|---|---|
+| `sum` | `count_over_time`, `bytes_over_time`, `sum_over_time`, `rate`, `bytes_rate` (also of unwrapped values) | the numbers add up over disjoint sets of samples; for a rate the numbers are added first and divided once |
+| `min` | `min_over_time` | the least of the least |
+| `max` | `max_over_time` | the greatest of the greatest |
+
+- The labels kept are those that every grouping keeps: the range aggregation's own `by` or
+  `without`, then the one above it (no grouping keeps none; `without` keeps all the others).
+- `absent_over_time` keeps no label at all: only whether there is a sample counts.
+- An error of the pipeline is looked for before a label is left out, so a line that fails the query
+  still fails it.
+- Everything else makes its series first, as before: an average, a deviation or a `count` weighs the
+  series; for `topk`, `bottomk` and `sort` the series are the answer; an average, a quantile, a first
+  or last value and `rate_counter` belong to one series. A query like that over parsed lines can still
+  meet `max_series`; `| keep <label>` before the range is the way out, and viz's refusal says so.
+- Adding first changes the last digit of some sums of rates, to Loki's: series of 0.1 and 0.2 a second
+  are 0.3 together, as Loki 3.7.11 prints, where dividing first gave 0.30000000000000004.
+
+A series of a count or a size does not hold its samples either. Once they would take more room than
+the points of the grid, it holds two numbers a point instead (what each point gains and loses), so a
+count over any number of lines takes the room of its answer.
+
+`tests/feed.rs` runs 23,873 queries with and without this (`Options::merge`), every aggregation over
+every range function in twelve groupings over eleven pipelines, and requires the same text.
+
+## Lines that did not parse
+
+A line that a parser cannot read carries `__error__`, and a metric query over it fails, so that nobody
+reads a count that silently means something else. Loki makes an exception, and viz follows it where
+the query says that it means those lines (since 2026-12-24): they are counted when
+
+- the query is a `sum`, with `by (…)` or without grouping, directly over `count_over_time`, `rate`,
+  `bytes_over_time` or `bytes_rate` without `unwrap`, and
+- `__error__` is named in the `by` list, or in a label filter that let the line pass
+  (`| __error__!=""`), and
+- the error is a parser's (`JSONParserErr`, `LogfmtParserErr`). A label filter, a template or an
+  `unwrap` that could not be applied still fails the query: which lines it means is then not known.
+
+So `sum by (__error__) (count_over_time({app="web"} | json | __error__!="" [5m]))` counts the lines
+that are not JSON, by what was wrong. Loki 3.7.11 also counts them for `sum(count_over_time({…} | json
+[5m]))`, which mentions neither; viz refuses that, as Loki's documentation says of metric queries.
+
+## Rows between two windows
+
+With a step longer than the range (`[30s]` every five minutes) most rows lie in no window. They are
+not part of the query: their pipeline does not run, and a line that would fail there fails nothing.
+Before 2026-12-24 such a line failed the whole query, but not the same query cut in two at a step
+(found by `split_range_concatenates`, whose seed is kept in `tests/props.proptest-regressions`). Loki
+3.7.11 answers these queries too.
+
+## Rows given one at a time
+
+`Feed` is the evaluation of `query_range` and `query_instant` with the selecting turned around: the
+caller says which stream comes next, asks whether a row's time is wanted, and gives the row. Rows may
+come in any order, each once, and the answer is the same text. A log query keeps the best `limit`
+entries at any time (and up to twice as many between two sorts); once it has them, `settled()` names
+the time of the last: no row beyond it can change the answer, so the caller can stop reading.
 
 ## Reuse of viz-promql
 
@@ -183,7 +253,7 @@ Cloudflare, on 2026-11-19.
 `engine/goregex` with it, section (g)), `tests/api.rs` (9; the ninth, regex group names,
 section (h)),
 `tests/semantics.rs` (10, rules observed in Loki), `tests/limits.rs` (5, pathological
-nesting), `tests/conformance.rs` (1; it reports itself skipped unless
+nesting), `tests/feed.rs` (10, section (i)), `tests/conformance.rs` (1; it reports itself skipped unless
 `tools/oracle/fetch.sh` was run), `tests/props.rs` (8 properties) and
 the doc test. The differential exporters in `tests/differential.rs` are `#[ignore]`d; the
 oracle fetch, the Loki harness and the mutation run are explicit commands (below).
@@ -267,7 +337,7 @@ Every difference is classified; none is unexplained. The classes (each a rule in
 | class | kind | what |
 |---|---|---|
 | `oracle-merged-streams-unsorted`, `oracle-merged-streams` | oracle artifact | `drop`/`keep` merges source streams into one label set; Loki's `NewMockQuerier` concatenates their entries (or returns one source) instead of merging by time as the HTTP API documents, and applies the limit in that order. Detected from the data. |
-| `loki-sum-ignores-parser-errors` | Loki inconsistency | under `sum` (observed without grouping, and in one shape with `by`), Loki counts samples that carry parser or `line_format` errors instead of failing; the same range aggregation alone fails. viz fails, as the documentation says. |
+| `loki-sum-ignores-parser-errors` | Loki inconsistency | under `sum` (observed without grouping, and in one shape with `by`), Loki counts samples that carry parser or `line_format` errors instead of failing; the same range aggregation alone fails. viz fails, as the documentation says, unless the query names `__error__` (since 2026-12-24, "Lines that did not parse", which has the exact rule). |
 | `loki-empty-labels-without-label_replace` | Loki bug | series with empty-valued labels (from `--keep-empty` or absent parser parameters) through `without (…)` or `label_replace`: Loki groups with the empty labels but outputs without them, so its result holds duplicate label sets (observed: `sum without (app)` returns two `{y="1"}` series). |
 | `loki-topk-ties-nondeterministic` | Loki nondeterminism | `topk`/`bottomk` under another operation with tied values: the same query on the same data gave 8 distinct results in 10 runs of Loki. |
 
@@ -475,15 +545,34 @@ the final code against the code before (commit e32d27f, scratch copies, same mac
 | WASM (`wasm-check`, final code) | | 0 imports; `limits.mjs` 12 refused, 12 evaluated, no trap; module 2,443,459 bytes (no build of the code before was made to compare) |
 | Mutants 31–33 (`tools/mutate.py --only 31,32,33 --suites unit,api,semantics,limits,props`, scratch copies) | | **3 of 3 caught**, each by `api` only: 31, the `regexp` stage reports such a name as a parse error; 32, `label_replace`'s regex checked without names (the name passes the parser); 33, matchers keep names (`compile_anchored` in `engine/goregex` refuses `(?P<1>…)`) |
 
+### (i) Fewer series, unparsed lines, gaps, `Feed` (2026-12-24)
+
+The rules of the four sections above were settled by asking Loki 3.7.11 (the released binary, run as
+a separate program): what `sum(rate(…))` prints, which queries count lines that did not parse (about
+200 forms), queries with a line that fails before, in and between their windows, the order of instant
+answers (six requests of each query), a bad regular expression in each kind of filter, 11,000 and
+11,001 steps. `tests/feed.rs` holds the answers as expectations, and compares
+
+- 23,873 queries, each as a range and as an instant query, with and without series made for the
+  aggregation above them: the same text (for `topk` and `bottomk` the same values: which of several
+  equal series they take is open);
+- a seventh of them, and six log queries in both directions at five limits, given to a `Feed` in a
+  random order, with `query_range` and `query_instant` over a source: the same text.
+
 ## Differences from Loki (by design or undecidable)
 
 - **Equal timestamps.** Across streams, entries that share a timestamp go to the smaller
   label set first in both directions (as observed in Loki); within a stream, arrival order
-  (reversed for backward), which `contracts/LOGS.md` fixes as `(ts, line)`. Within a metric
+  (reversed for backward), or, with `Options::ties_by_line`, the order of the lines, which is
+  what `contracts/LOGS.md` fixes and viz's query service asks for: its answer then does not depend
+  on which file a row lies in. Within a metric
   series, samples that share a timestamp are ordered by value, so sums and `first`/`last`
   do not depend on arrival order; Loki uses arrival order there.
 - **Streams merged by `drop`/`keep`** are merged by time (the API's documented order).
-- **Parser errors under `sum`** fail the query (see the differential class).
+- **Parser errors under `sum`** fail the query unless it names `__error__` ("Lines that did not parse").
+- **The order of an instant answer** is that of its labels, whatever it was made of, and under `sort`
+  and `sort_desc` by value with equal values by label: Loki's order too, but for equal values under
+  `sort`, which change places there from one request to the next (3.7.11, observed).
 - **`topk`/`bottomk` ties** are broken by label set (viz-promql); Loki's choice varies.
 - **Empty-valued labels** stay in series labels through `without` and `label_replace`.
 - **Error wording.** `__error_details__` reproduces Loki's wording for the error shapes
@@ -499,9 +588,10 @@ the final code against the code before (commit e32d27f, scratch copies, same mac
 
 - Details learned by observing v3.7.10 (error wording, filter ordering, `rate_counter`,
   sanitising) can change in later Loki versions; the differential run is how to notice.
-- Memory: a metric query holds every selected sample (16 bytes plus the series label set),
-  and a log query buffers up to twice `limit` entries; there is no byte or sample budget in
-  this crate, so the query Worker must bound input (`selectors()` gives the ranges).
+- Memory: a metric query over unwrapped values holds every selected sample (16 bytes, and the
+  series' label sets); a count, a rate or a size holds at most two numbers a point and series; a log
+  query buffers up to twice `limit` entries. `Options::max_bytes` bounds what is held; how much is
+  read is the caller's to bound (`selectors()` gives the ranges).
 - Templates: execution is bounded (1,000,000 steps, `repeat` output 1 MiB) but slow.
 - A panic or stack overflow aborts a WASM isolate. Every recursion over input is bounded
   (section "Nesting limits"); the token-soup and deep-nesting properties are random testing,
@@ -548,8 +638,10 @@ src/logfmt.rs, pattern.rs, ip.rs  logfmt scanner, pattern parser and filter, ip(
 src/text.rs                       Go strings/durations/byte sizes/floats (Go regexes: engine/goregex)
 src/template/                     text/template subset, functions, Go fmt, Go time layouts
 src/eval.rs                       log queries, range aggregations, translation to viz-promql
+src/feed.rs                       the same evaluation, given rows one at a time
 src/source.rs, output.rs, lib.rs  LogSource and MemSource, Loki JSON, public API
-tests/                            api, conformance (oracle), props, differential exporter, gen
+tests/                            api, feed, limits, semantics, conformance (oracle), props, differential
+                                  exporter, gen
 tools/lokidiff/                   differential harness (AGPL, test-only) and compare.py
 tools/oracle/                     fetch and extract Loki's test tables (git-ignored output)
 tools/mutate.py                   mutation checks on a scratch copy

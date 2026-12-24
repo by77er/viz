@@ -12,6 +12,13 @@ use viz_logql::{Direction, LogRow, LogSource, MatchOp, Matcher, Options, SelectR
 use viz_query::QueryError;
 
 /// A LogQL error as the binding types it (`viz_logql::Error::error_type`).
+/// The way out of a metric query with too many series.
+macro_rules! fewer_series {
+    () => {
+        "A parser (json, logfmt, regexp) makes a label of every field and so a series of nearly every line: put sum by (<labels>) directly around the range, or add | keep <labels> to the query, with only the labels the chart needs."
+    };
+}
+
 pub(crate) fn lq_err(e: viz_logql::Error) -> Fail {
     let m = e.to_string();
     Fail::Query(match e.error_type() {
@@ -310,7 +317,9 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
     let fit = usize::try_from(mem.left() / steps.saturating_mul(METRIC_POINT_BYTES)).unwrap_or(usize::MAX).max(1);
     // What the evaluation makes beyond the rows (label sets, samples, points, the vector
     // operations' series) is charged as it is made against what is left (ABI 8; review r2 R2-M2).
-    let opts = Options { limit, direction, max_steps, max_series: max_series.min(fit), now_ns: None, max_bytes: mem.left() };
+    // `rows` gives entries of one time and stream in line order: said here, so that the order is
+    // the engine's and not a habit of the source.
+    let opts = Options { limit, direction, max_steps, max_series: max_series.min(fit), max_bytes: mem.left(), ties_by_line: true, ..Options::default() };
     let out = if kind == 1 { viz_logql::query_instant(&src, q, start, &opts) } else { viz_logql::query_range(&src, q, start, end, step, &opts) }.map_err(|e| {
         if let viz_logql::Error::Memory { what, used, .. } = e {
             mem.stage = match what {
@@ -321,15 +330,17 @@ pub(crate) fn do_lq_query(mut r: Req<'_>) -> Res<Vec<u8>> {
                 "points" => "the points of its series",
                 _ => "the series of its vector operations",
             };
-            mem.help = "Narrow the time range, select fewer streams, group by fewer labels, use a longer step, or lower limit; stages that make a label per line (regexp, label_format, json, logfmt) make a series per distinct value.";
+            mem.help = concat!("Narrow the time range, select fewer streams, use a longer step, or lower limit. ", fewer_series!());
             mem.refusal(mem.used.saturating_add(used))
         } else if fit < max_series && e.to_string().contains("maximum of series") {
             Fail::Limit(
                 "max_decoded_bytes",
                 mem.max,
                 mem.used.saturating_add((fit as u64 + 1).saturating_mul(steps).saturating_mul(METRIC_POINT_BYTES)),
-                format!("query exceeded limit max_decoded_bytes: more than {fit} series of {steps} steps do not fit what the limit ({} bytes) leaves once the rows are held. Narrow the time range, use a longer step, or group by fewer labels.", mem.max),
+                format!("query exceeded limit max_decoded_bytes: more than {fit} series of {steps} steps do not fit what the limit ({} bytes) leaves once the rows are held. Narrow the time range or use a longer step. {}", mem.max, fewer_series!()),
             )
+        } else if e.to_string().contains("maximum of series") {
+            Fail::Query(QueryError::execution(format!("{e}. {}", fewer_series!())))
         } else {
             lq_err(e)
         }

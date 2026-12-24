@@ -7,9 +7,11 @@ use crate::error::Error;
 use crate::lexer::{lex, parse_error, Tok, Token};
 use crate::text::{parse_bytes, parse_go_duration};
 
-pub fn parse(src: &str) -> Result<Expr, Error> {
+/// `compile`: also compile the regular expressions of line filters, which Loki's parser takes as
+/// they are and its engine refuses (`crate::checked`).
+pub fn parse(src: &str, compile: bool) -> Result<Expr, Error> {
     let toks = lex(src)?;
-    let mut p = Parser { src, toks, i: 0, depth: 0 };
+    let mut p = Parser { src, toks, i: 0, depth: 0, compile };
     let e = p.expr(0)?;
     if p.peek() != &Tok::Eof {
         return Err(p.err_here(format!("syntax error: unexpected {}", p.peek().describe())));
@@ -41,6 +43,7 @@ struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     depth: usize,
+    compile: bool,
 }
 
 /// Words the grammar reserves, refused as label names in selectors and label filters.
@@ -629,9 +632,10 @@ impl<'a> Parser<'a> {
         }
         let s = self.string()?;
         match op {
-            // Line-filter regexes are compiled when the query runs (Loki's parser accepts
-            // `|~ "error\\"` and fails at execution).
-            LineFilterOp::Match | LineFilterOp::NotMatch => {}
+            // Loki's parser accepts `|~ "error\\"`; the query then fails with 400.
+            LineFilterOp::Match | LineFilterOp::NotMatch if self.compile => {
+                crate::goregex::compile_unanchored(&s, true).map_err(|e| self.err_at(pos, format!("invalid regex {s:?}: {e}")))?;
+            }
             LineFilterOp::Pattern | LineFilterOp::NotPattern => {
                 crate::pattern::Pattern::parse(&s, false).map_err(|e| self.err_at(pos, e))?;
             }

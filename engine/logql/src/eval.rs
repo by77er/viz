@@ -8,9 +8,9 @@ use viz_promql::{EvalHooks, EvalOptions, SeriesV};
 
 use crate::ast::*;
 use crate::error::Error;
-use crate::labels::{label_string, LabelSet, ERROR, ERR_SAMPLE};
+use crate::labels::{label_string, LabelSet, ERROR, ERR_JSON, ERR_LOGFMT, ERR_SAMPLE};
 use crate::pipeline::{unwrap_value, Pipeline, PostFilters};
-use crate::source::{LogSource, SelectRequest};
+use crate::source::{LogRow, LogSource, SelectRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -37,11 +37,19 @@ pub struct Options {
     /// as each is made ([`Meter`]); past it `Error::Memory`, before the thing is built.
     /// Default: no limit.
     pub max_bytes: u64,
+    /// Entries of a log query that share a timestamp and labels are ordered by their line instead
+    /// of by arrival: for a store whose rows have no order of arrival, so that the answer does not
+    /// depend on where they lie. Default false (arrival).
+    pub ties_by_line: bool,
+    /// Make the series of a range aggregation for the aggregation directly above it where that
+    /// changes nothing ([`merges`]). Default true; false makes every series first (for tests that
+    /// compare the two).
+    pub merge: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { limit: 100, direction: Direction::Backward, max_steps: 11_000, now_ns: None, max_series: 500_000, max_bytes: u64::MAX }
+        Options { limit: 100, direction: Direction::Backward, max_steps: 11_000, now_ns: None, max_series: 500_000, max_bytes: u64::MAX, ties_by_line: false, merge: true }
     }
 }
 
@@ -189,161 +197,254 @@ pub(crate) fn required_clauses(stages: &[Stage]) -> Vec<Vec<String>> {
     out
 }
 
-pub(crate) fn eval_logs(src: &dyn LogSource, e: &LogExpr, start: i64, end: i64, opts: &Options) -> Result<QueryResult, Error> {
-    let mut pipeline = Pipeline::compile(&e.stages)?;
-    pipeline.now_ns = opts.now_ns;
-    let required = required_clauses(&e.stages);
-    let mut stats = Stats { selects: 1, ..Stats::default() };
-    let limit = opts.limit as usize;
-    // What is held beyond the source's rows: every distinct label set an entry was made for
-    // (twice: the map's key and the list), and the entries kept (each line a copy).
-    let mut meter = Meter::new(opts.max_bytes);
-    // Entries: (ts, seq, stream index, line). Kept bounded to about 2 x limit.
-    let mut keys: HashMap<Vec<(String, String)>, usize> = HashMap::new();
-    let mut key_list: Vec<Vec<(String, String)>> = Vec::new();
-    let mut entries: Vec<(i64, u64, usize, String)> = Vec::new();
-    let mut seq: u64 = 0;
-    let fwd = opts.direction == Direction::Forward;
-    let ms = crate::source::compile_matchers(&e.matchers)?;
-    let mut err: Option<Error> = None;
-    let req = SelectRequest { matchers: &e.matchers, start_ns: start, end_ns: end, required: &required };
-    // Entries that share a timestamp are ordered by their stream's labels (ascending in both
-    // directions, as observed in Loki), then by arrival (reversed for backward), so that the
-    // limit does not depend on the order streams are read in. Entries cut off are released, and
-    // so are the label sets no kept entry refers to (structured metadata such as a trace id makes
-    // one per line: they were held to the end before, uncounted, 30,000 rows' worth); a label set
-    // seen again is made again. Returns whether slots moved (the stream cache is then stale).
-    let trim = |entries: &mut Vec<(i64, u64, usize, String)>, keys: &mut HashMap<Vec<(String, String)>, usize>, key_list: &mut Vec<Vec<(String, String)>>, meter: &mut Meter| -> bool {
-        entries.sort_by(|a, b| {
-            if fwd {
-                a.0.cmp(&b.0).then_with(|| key_list[a.2].cmp(&key_list[b.2])).then(a.1.cmp(&b.1))
-            } else {
-                b.0.cmp(&a.0).then_with(|| key_list[a.2].cmp(&key_list[b.2])).then(b.1.cmp(&a.1))
-            }
-        });
-        if entries.len() > limit {
-            meter.release(entries[limit..].iter().map(|x| ENTRY + x.3.len() as u64).sum());
+type Labels = Vec<(String, String)>;
+
+struct Entry {
+    ts: i64,
+    seq: u64,
+    slot: usize,
+    line: String,
+}
+
+/// A log query's answer while rows are given to it, in any order: the best `limit` entries so far.
+///
+/// The order of entries is total: by time in the query's direction; entries that share a timestamp
+/// by their stream's labels (ascending in both directions, as observed in Loki), then by arrival or
+/// by line (`Options::ties_by_line`), reversed for backward. So the limit does not depend on the
+/// order streams are read in.
+pub(crate) struct Lines {
+    pipeline: Pipeline,
+    line_only: bool,
+    ms: Vec<crate::pipeline::StrMatcher>,
+    start: i64,
+    end: i64,
+    limit: usize,
+    fwd: bool,
+    by_line: bool,
+    /// Pass over rows that cannot be among the best (`Feed`); their pipeline is then not run.
+    skip: bool,
+    /// What is held beyond the source's rows: every distinct label set an entry was made for
+    /// (twice: the map's key and the list), and the entries kept (each line a copy), about
+    /// 2 x limit of them at most.
+    keys: HashMap<Labels, usize>,
+    key_list: Vec<Labels>,
+    entries: Vec<Entry>,
+    seq: u64,
+    /// Whether the current stream's labels match, and its slot once an entry took them unchanged.
+    matched: bool,
+    slot: Option<usize>,
+    /// The timestamp of the last of the best, once `limit` entries are kept.
+    worst: Option<i64>,
+}
+
+impl Lines {
+    pub fn new(e: &LogExpr, start: i64, end: i64, opts: &Options, skip: bool) -> Result<Lines, Error> {
+        let mut pipeline = Pipeline::compile(&e.stages)?;
+        pipeline.now_ns = opts.now_ns;
+        Ok(Lines {
+            line_only: pipeline.line_only(),
+            pipeline,
+            ms: crate::source::compile_matchers(&e.matchers)?,
+            start,
+            end,
+            limit: opts.limit as usize,
+            fwd: opts.direction == Direction::Forward,
+            by_line: opts.ties_by_line,
+            skip,
+            keys: HashMap::new(),
+            key_list: Vec::new(),
+            entries: Vec::new(),
+            seq: 0,
+            matched: false,
+            slot: None,
+            worst: None,
+        })
+    }
+
+    /// The stream of the rows given next.
+    pub fn stream(&mut self, labels: &[(String, String)]) {
+        self.matched = crate::source::stream_matches(&self.ms, labels);
+        self.slot = None;
+    }
+
+    pub fn reads(&self, ts: i64) -> bool {
+        self.matched && ts >= self.start && ts < self.end
+    }
+
+    /// Whether a row at `ts` comes after every entry of a full answer.
+    fn beyond(&self, ts: i64) -> bool {
+        self.worst.is_some_and(|w| if self.fwd { ts > w } else { ts < w })
+    }
+
+    /// One row of the current stream, whose labels are `labels`.
+    pub fn row(&mut self, labels: &[(String, String)], row: &LogRow, meter: &mut Meter, stats: &mut Stats) -> Result<(), Error> {
+        if !self.reads(row.ts_ns) {
+            return Ok(());
         }
-        entries.truncate(limit);
-        let mut used = vec![false; key_list.len()];
-        for x in entries.iter() {
-            used[x.2] = true;
+        stats.lines_processed += 1;
+        stats.bytes_processed += row.line.len() as u64;
+        if self.skip && self.beyond(row.ts_ns) {
+            return Ok(());
+        }
+        let (slot, line) = if self.line_only && row.metadata.is_empty() {
+            // Labels pass through unchanged: the stream's slot is computed once.
+            if !self.pipeline.keep_line(&row.line) {
+                return Ok(());
+            }
+            stats.entries_after_pipeline += 1;
+            if self.limit == 0 {
+                return Ok(());
+            }
+            let slot = match self.slot {
+                Some(i) => i,
+                None => self.slot_of(labels.to_vec(), meter)?,
+            };
+            self.slot = Some(slot);
+            (slot, row.line.clone())
+        } else {
+            let mut ls = LabelSet::new(labels, &row.metadata);
+            let Some(line) = self.pipeline.process(row.ts_ns, &row.line, &mut ls) else { return Ok(()) };
+            stats.entries_after_pipeline += 1;
+            if self.limit == 0 {
+                return Ok(());
+            }
+            let line = line.into_owned();
+            (self.slot_of(ls.sorted(), meter)?, line)
+        };
+        meter.charge(ENTRY + line.len() as u64, "entries")?;
+        self.seq += 1;
+        self.entries.push(Entry { ts: row.ts_ns, seq: self.seq, slot, line });
+        if self.entries.len() >= self.limit.saturating_mul(2).max(1024) {
+            self.trim(meter);
+        }
+        Ok(())
+    }
+
+    /// The slot of a label set, charged when it is first held.
+    fn slot_of(&mut self, key: Labels, meter: &mut Meter) -> Result<usize, Error> {
+        if let Some(i) = self.keys.get(&key) {
+            return Ok(*i);
+        }
+        meter.charge(SLOT + 2 * labels_bytes(&key), "stream label sets")?;
+        let i = self.key_list.len();
+        self.keys.insert(key.clone(), i);
+        self.key_list.push(key);
+        Ok(i)
+    }
+
+    /// Keep the best `limit` entries. Entries cut off are released, and so are the label sets no
+    /// kept entry refers to (structured metadata such as a trace id makes one per line: they were
+    /// held to the end before, uncounted, 30,000 rows' worth); a label set seen again is made again.
+    pub fn trim(&mut self, meter: &mut Meter) {
+        let (fwd, by_line, keys) = (self.fwd, self.by_line, &self.key_list);
+        let way = |o: std::cmp::Ordering| if fwd { o } else { o.reverse() };
+        self.entries.sort_by(|a, b| {
+            way(a.ts.cmp(&b.ts))
+                .then_with(|| if a.slot == b.slot { std::cmp::Ordering::Equal } else { keys[a.slot].cmp(&keys[b.slot]) })
+                .then_with(|| way(if by_line { a.line.cmp(&b.line) } else { a.seq.cmp(&b.seq) }))
+        });
+        if self.entries.len() > self.limit {
+            meter.release(self.entries[self.limit..].iter().map(|x| ENTRY + x.line.len() as u64).sum());
+        }
+        self.entries.truncate(self.limit);
+        self.worst = self.entries.last().filter(|_| self.entries.len() == self.limit).map(|x| x.ts);
+        let mut used = vec![false; self.key_list.len()];
+        for x in self.entries.iter() {
+            used[x.slot] = true;
         }
         if used.iter().all(|u| *u) {
-            return false;
+            return;
         }
-        let mut slot = vec![usize::MAX; key_list.len()];
-        keys.clear();
-        for (i, k) in std::mem::take(key_list).into_iter().enumerate() {
+        let mut slot = vec![usize::MAX; self.key_list.len()];
+        self.keys.clear();
+        for (i, k) in std::mem::take(&mut self.key_list).into_iter().enumerate() {
             if used[i] {
-                slot[i] = key_list.len();
-                keys.insert(k.clone(), key_list.len());
-                key_list.push(k);
+                slot[i] = self.key_list.len();
+                self.keys.insert(k.clone(), self.key_list.len());
+                self.key_list.push(k);
             } else {
                 meter.release(SLOT + 2 * labels_bytes(&k));
             }
         }
-        for x in entries.iter_mut() {
-            x.2 = slot[x.2];
+        for x in self.entries.iter_mut() {
+            x.slot = slot[x.slot];
         }
-        true
-    };
-    // The slot of a label set, charged when it is first held.
-    let slot_of = |key: Vec<(String, String)>, keys: &mut HashMap<Vec<(String, String)>, usize>, key_list: &mut Vec<Vec<(String, String)>>, meter: &mut Meter| -> Result<usize, Error> {
-        if let Some(i) = keys.get(&key) {
-            return Ok(*i);
-        }
-        meter.charge(SLOT + 2 * labels_bytes(&key), "stream label sets")?;
-        let i = key_list.len();
-        keys.insert(key.clone(), i);
-        key_list.push(key);
-        Ok(i)
-    };
-    let line_only = pipeline.line_only();
-    let mut cache: (*const (String, String), usize, bool, Option<usize>) = (std::ptr::null(), 0, false, None);
-    src.select(&req, &mut |labels, row| {
-        if err.is_some() || row.ts_ns < start || row.ts_ns >= end {
-            return;
-        }
-        if (labels.as_ptr(), labels.len()) != (cache.0, cache.1) {
-            cache = (labels.as_ptr(), labels.len(), crate::source::stream_matches(&ms, labels), None);
-        }
-        if !cache.2 {
-            return;
-        }
-        stats.lines_processed += 1;
-        stats.bytes_processed += row.line.len() as u64;
-        let (idx, line) = if line_only && row.metadata.is_empty() {
-            // Labels pass through unchanged: the stream's slot is computed once.
-            if !pipeline.keep_line(&row.line) {
-                return;
-            }
-            stats.entries_after_pipeline += 1;
-            if limit == 0 {
-                return;
-            }
-            let idx = match cache.3 {
-                Some(i) => i,
-                None => match slot_of(labels.to_vec(), &mut keys, &mut key_list, &mut meter) {
-                    Ok(i) => {
-                        cache.3 = Some(i);
-                        i
-                    }
-                    Err(e) => {
-                        err = Some(e);
-                        return;
-                    }
-                },
-            };
-            (idx, std::borrow::Cow::Borrowed(row.line.as_str()))
-        } else {
-            let mut ls = LabelSet::new(labels, &row.metadata);
-            let Some(line) = pipeline.process(row.ts_ns, &row.line, &mut ls) else { return };
-            stats.entries_after_pipeline += 1;
-            if limit == 0 {
-                return;
-            }
-            match slot_of(ls.sorted(), &mut keys, &mut key_list, &mut meter) {
-                Ok(i) => (i, std::borrow::Cow::Owned(line.into_owned())),
-                Err(e) => {
-                    err = Some(e);
-                    return;
+        // Slots moved: the current stream's is looked up again.
+        self.slot = None;
+    }
+
+    /// The timestamp of the last entry of a full answer: no row strictly beyond it can change it.
+    pub fn settled(&mut self, meter: &mut Meter) -> Option<i64> {
+        self.trim(meter);
+        self.worst
+    }
+
+    pub fn finish(mut self, meter: &mut Meter) -> Result<Vec<StreamOut>, Error> {
+        self.trim(meter);
+        self.keys = HashMap::new();
+        let mut streams: Vec<StreamOut> = Vec::new();
+        let mut slot: HashMap<usize, usize> = HashMap::new();
+        for x in self.entries {
+            let s = match slot.get(&x.slot) {
+                Some(s) => *s,
+                None => {
+                    // An output stream's labels: a copy, charged before it is made.
+                    let labels = &self.key_list[x.slot];
+                    meter.charge(SLOT + labels_bytes(labels), "streams")?;
+                    streams.push(StreamOut { labels: labels.clone(), entries: Vec::new() });
+                    slot.insert(x.slot, streams.len() - 1);
+                    streams.len() - 1
                 }
-            }
-        };
-        if let Err(e) = meter.charge(ENTRY + line.len() as u64, "entries") {
-            err = Some(e);
+            };
+            streams[s].entries.push((x.ts, x.line));
+        }
+        streams.sort_by(|a, b| a.labels.cmp(&b.labels));
+        Ok(streams)
+    }
+}
+
+/// The result of a log query's streams.
+pub(crate) fn lines_result(streams: Vec<StreamOut>, mut stats: Stats, meter: &Meter) -> QueryResult {
+    stats.returned = streams.iter().map(|s| s.entries.len() as u64).sum();
+    QueryResult { data: Data::Streams(streams), stats, held_bytes: meter.used }
+}
+
+/// Every row `src` has for `req`, stream by stream, to `row`; `stream` when the stream changes.
+fn select_into<A>(
+    src: &dyn LogSource,
+    req: &SelectRequest<'_>,
+    acc: &mut A,
+    stream: impl Fn(&mut A, &[(String, String)]),
+    mut row: impl FnMut(&mut A, &[(String, String)], &LogRow) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut err: Option<Error> = None;
+    // Rows of one stream arrive together, by the same slice (`LogSource`).
+    let mut last: (*const (String, String), usize) = (std::ptr::null(), 0);
+    let mut first = true;
+    src.select(req, &mut |labels, r| {
+        if err.is_some() {
             return;
         }
-        seq += 1;
-        entries.push((row.ts_ns, seq, idx, line.into_owned()));
-        if entries.len() >= limit.saturating_mul(2).max(1024) && trim(&mut entries, &mut keys, &mut key_list, &mut meter) {
-            cache.3 = None;
+        if first || (labels.as_ptr(), labels.len()) != last {
+            (first, last) = (false, (labels.as_ptr(), labels.len()));
+            stream(acc, labels);
+        }
+        if let Err(e) = row(acc, labels, r) {
+            err = Some(e);
         }
     })?;
-    if let Some(e) = err.take() {
-        return Err(e);
-    }
-    trim(&mut entries, &mut keys, &mut key_list, &mut meter);
-    drop(keys);
-    let mut streams: Vec<StreamOut> = Vec::new();
-    let mut slot: HashMap<usize, usize> = HashMap::new();
-    for (ts, _, idx, line) in entries {
-        let s = match slot.get(&idx) {
-            Some(s) => *s,
-            None => {
-                // An output stream's labels: a copy, charged before it is made.
-                meter.charge(SLOT + labels_bytes(&key_list[idx]), "streams")?;
-                streams.push(StreamOut { labels: key_list[idx].clone(), entries: Vec::new() });
-                slot.insert(idx, streams.len() - 1);
-                streams.len() - 1
-            }
-        };
-        streams[s].entries.push((ts, line));
-    }
-    streams.sort_by(|a, b| a.labels.cmp(&b.labels));
-    stats.returned = streams.iter().map(|s| s.entries.len() as u64).sum();
-    Ok(QueryResult { data: Data::Streams(streams), stats, held_bytes: meter.used })
+    err.map_or(Ok(()), Err)
+}
+
+pub(crate) fn eval_logs(src: &dyn LogSource, e: &LogExpr, start: i64, end: i64, opts: &Options) -> Result<QueryResult, Error> {
+    let mut lines = Lines::new(e, start, end, opts, false)?;
+    let required = required_clauses(&e.stages);
+    let mut stats = Stats { selects: 1, ..Stats::default() };
+    let mut meter = Meter::new(opts.max_bytes);
+    let req = SelectRequest { matchers: &e.matchers, start_ns: start, end_ns: end, required: &required };
+    select_into(src, &req, &mut lines, |l, labels| l.stream(labels), |l, labels, r| l.row(labels, r, &mut meter, &mut stats))?;
+    let streams = lines.finish(&mut meter)?;
+    Ok(lines_result(streams, stats, &meter))
 }
 
 // ---------- range aggregations ----------
@@ -353,14 +454,6 @@ pub(crate) fn range_bounds(r: &LogRange, grid: &Grid) -> (i64, i64) {
     let lo = grid.start.saturating_sub(r.offset_ns).saturating_sub(r.range_ns).saturating_add(1);
     let hi = grid.last().saturating_sub(r.offset_ns).saturating_add(1);
     (lo, hi)
-}
-
-fn group_labels(labels: Vec<(String, String)>, g: &Option<Grouping>) -> Vec<(String, String)> {
-    match g {
-        None => labels,
-        Some(Grouping { without: false, labels: keep }) => labels.into_iter().filter(|(n, _)| keep.contains(n)).collect(),
-        Some(Grouping { without: true, labels: drop }) => labels.into_iter().filter(|(n, _)| !drop.contains(n)).collect(),
-    }
 }
 
 pub(crate) fn pipeline_error(labels: &[(String, String)]) -> Error {
@@ -459,107 +552,196 @@ fn aggregate(op: RangeOp, param: Option<f64>, w: &[(i64, f64)], r: &LogRange, un
     }
 }
 
-pub(crate) struct RangeCtx<'a> {
-    pub src: &'a dyn LogSource,
-    pub grid: Grid,
-    pub opts: &'a Options,
-    pub stats: Stats,
-    pub meter: Meter,
+/// Whether `vec` directly over `range` is unchanged when the samples of every series it would put
+/// into one group are aggregated as one series, so that the group can be made instead of the series:
+///
+/// * a sum of counts, bytes, sums or rates of disjoint sets of samples is that of their union
+///   (for a rate, the union's number divided once: what Loki prints, `sum(rate(…))` of 0.1 and 0.2
+///   being 0.3);
+/// * the least of the least, and the greatest of the greatest.
+///
+/// Not an average, a deviation or a count (they weigh or count the series), not `topk`, `bottomk`
+/// or `sort` (their answer is the series), nor any aggregation over an average, a deviation, a
+/// quantile, a first or last value or `rate_counter` (each is a series' own).
+fn merges(vec: VecOp, range: RangeOp) -> bool {
+    match vec {
+        VecOp::Sum => matches!(range, RangeOp::CountOverTime | RangeOp::Rate | RangeOp::BytesOverTime | RangeOp::BytesRate | RangeOp::SumOverTime),
+        VecOp::Min => range == RangeOp::MinOverTime,
+        VecOp::Max => range == RangeOp::MaxOverTime,
+        _ => false,
+    }
 }
 
-pub(crate) fn eval_range(
-    ctx: &mut RangeCtx<'_>,
+/// Whether a line that did not parse (`JSONParserErr`, `LogfmtParserErr`) is refused or counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unparsed {
+    /// Any error of the pipeline refuses the query.
+    Refuse,
+    /// It is counted when a label filter on `__error__` has let it pass.
+    IfAsked,
+    /// It is counted: the sum is by `__error__`.
+    Count,
+}
+
+/// As Loki answers (v3.7.11, observed): `sum`, by labels or of everything, directly over a count or
+/// rate of lines or bytes, counts lines that did not parse when the query names `__error__` in its
+/// grouping or in a label filter. An error of a label filter or a template still refuses: which
+/// lines the query means is then not known.
+fn unparsed(above: Option<(VecOp, &Option<Grouping>)>, op: RangeOp, r: &LogRange) -> Unparsed {
+    let Some((VecOp::Sum, g)) = above else { return Unparsed::Refuse };
+    if r.unwrap.is_some() || !matches!(op, RangeOp::CountOverTime | RangeOp::Rate | RangeOp::BytesOverTime | RangeOp::BytesRate) {
+        return Unparsed::Refuse;
+    }
+    match g {
+        Some(g) if g.without => Unparsed::Refuse,
+        Some(g) if g.labels.iter().any(|l| l == ERROR) => Unparsed::Count,
+        _ => Unparsed::IfAsked,
+    }
+}
+
+/// A series' samples: each of them, or, when they are whole numbers to add up (lines, bytes) and
+/// there are many, what every point of the grid gains and loses with them: a sample lies in the
+/// windows of consecutive points, so it is added at the first and taken away after the last. That
+/// takes the same room however many lines there are, and gives the same numbers.
+enum Samples {
+    Each(Vec<(i64, f64)>),
+    Points { lines: Vec<i64>, bytes: Vec<i64> },
+}
+
+/// A range aggregation while rows are given to it, in any order.
+pub(crate) struct RangeAcc {
     op: RangeOp,
     param: Option<f64>,
-    r: &LogRange,
-    grouping: &Option<Grouping>,
-) -> Result<Vec<SeriesV>, Error> {
-    let grid = ctx.grid;
-    let mut pipeline = Pipeline::compile(&r.log.stages)?;
-    pipeline.now_ns = ctx.opts.now_ns;
-    let post = match &r.unwrap {
-        Some(u) => Some(PostFilters::compile(&u.post_filters)?),
-        None => None,
-    };
-    let required = required_clauses(&r.log.stages);
-    let (lo, hi) = range_bounds(r, &grid);
-    let ms = crate::source::compile_matchers(&r.log.matchers)?;
-    // Series by label set; `index` maps a label set to its slot. Every label set (the map's
-    // key and the series' copy) and every sample is charged before it is held: a pipeline that
-    // makes a label set per line (`regexp`, `label_format`) is refused as it grows, not after.
-    let mut index: HashMap<Vec<(String, String)>, usize> = HashMap::new();
-    let mut series: Vec<(Vec<(String, String)>, Vec<(i64, f64)>)> = Vec::new();
-    let mut err: Option<Error> = None;
-    let mut meter = ctx.meter;
-    let mut key_bytes = 0u64;
-    // Per-stream cache: rows of one stream arrive together, so the stream's match and (for
-    // pipelines that leave labels alone) its series slot are computed once.
-    let line_only = pipeline.line_only() && r.unwrap.is_none();
-    let mut cache: (*const (String, String), usize, bool, Option<usize>) = (std::ptr::null(), 0, false, None);
-    let mut stats = ctx.stats;
-    stats.selects += 1;
-    let max_series = ctx.opts.max_series;
-    let req = SelectRequest { matchers: &r.log.matchers, start_ns: lo, end_ns: hi, required: &required };
-    let unwrapped = r.unwrap.is_some();
-    let mut slot = |key: Vec<(String, String)>, series: &mut Vec<(Vec<(String, String)>, Vec<(i64, f64)>)>, meter: &mut Meter| -> Result<usize, Error> {
-        if let Some(i) = index.get(&key) {
-            return Ok(*i);
+    range: LogRange,
+    /// The groupings that decide which labels a series keeps: the range aggregation's own, then
+    /// that of the aggregation above it where [`merges`] says the series may be made for it.
+    /// So a label that ends in no answer (a trace id beside every line, what a parser found)
+    /// makes no series.
+    keep: Vec<Grouping>,
+    unparsed: Unparsed,
+    grid: Grid,
+    lo: i64,
+    hi: i64,
+    pipeline: Pipeline,
+    post: Option<PostFilters>,
+    ms: Vec<crate::pipeline::StrMatcher>,
+    line_only: bool,
+    max_series: usize,
+    /// Series by label set; `index` maps a label set to its slot. Every label set (the map's key
+    /// and the series' copy) and every sample is charged before it is held: a pipeline that makes
+    /// a label set per line (`regexp`, `label_format`) is refused as it grows, not after.
+    index: HashMap<Labels, usize>,
+    series: Vec<(Labels, Samples)>,
+    key_bytes: u64,
+    /// The current stream: whether its labels match, the metadata names it shadows, and the slot
+    /// of the series its own labels make.
+    matched: bool,
+    slot: Option<usize>,
+}
+
+impl RangeAcc {
+    pub fn new(op: RangeOp, param: Option<f64>, r: &LogRange, own: &Option<Grouping>, above: Option<(VecOp, &Option<Grouping>)>, grid: Grid, opts: &Options) -> Result<RangeAcc, Error> {
+        let mut pipeline = Pipeline::compile(&r.log.stages)?;
+        pipeline.now_ns = opts.now_ns;
+        let nothing = Grouping { without: false, labels: Vec::new() };
+        let mut keep: Vec<Grouping> = own.iter().cloned().collect();
+        if op == RangeOp::AbsentOverTime {
+            // Only whether there is a sample counts; its series has the selector's labels.
+            keep = vec![nothing];
+        } else if let Some((_, g)) = above.filter(|a| opts.merge && merges(a.0, op)) {
+            keep.push(g.clone().unwrap_or(nothing));
         }
-        if series.len() >= max_series {
-            return Err(Error::Limit(format!("maximum of series ({max_series}) reached for a single query")));
+        let (lo, hi) = range_bounds(r, &grid);
+        Ok(RangeAcc {
+            op,
+            param,
+            keep,
+            unparsed: unparsed(above, op, r),
+            grid,
+            lo,
+            hi,
+            line_only: pipeline.line_only() && r.unwrap.is_none(),
+            pipeline,
+            post: r.unwrap.as_ref().map(|u| PostFilters::compile(&u.post_filters)).transpose()?,
+            ms: crate::source::compile_matchers(&r.log.matchers)?,
+            max_series: opts.max_series,
+            range: r.clone(),
+            index: HashMap::new(),
+            series: Vec::new(),
+            key_bytes: 0,
+            matched: false,
+            slot: None,
+        })
+    }
+
+    /// The rows it reads: the selector's matchers, `[start, end)`.
+    pub fn bounds(&self) -> (i64, i64) {
+        (self.lo, self.hi)
+    }
+
+    /// The stream of the rows given next.
+    pub fn stream(&mut self, labels: &[(String, String)]) {
+        self.matched = crate::source::stream_matches(&self.ms, labels);
+        self.slot = None;
+    }
+
+    /// Whether a row of the current stream at `ts` counts: the window of some step holds it. A row
+    /// between two windows (a step longer than the range) is no part of the query: a line that
+    /// does not parse there fails nothing, as in Loki, and the answer is the same however a caller
+    /// cuts the range.
+    pub fn reads(&self, ts: i64) -> bool {
+        self.matched && ts >= self.lo && ts < self.hi && {
+            let (first, end) = self.windows(ts);
+            first < end
         }
-        let b = labels_bytes(&key);
-        meter.charge(SLOT + 2 * b, "series label sets")?;
-        key_bytes += b;
-        index.insert(key.clone(), series.len());
-        series.push((key, Vec::new()));
-        Ok(series.len() - 1)
-    };
-    ctx.src.select(&req, &mut |labels, row| {
-        if err.is_some() || row.ts_ns < lo || row.ts_ns >= hi {
-            return;
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        self.keep.iter().all(|g| g.labels.iter().any(|l| l == name) != g.without)
+    }
+
+    /// The points of the grid whose window `(t - range, t]` (shifted by `offset`) holds `ts`:
+    /// `first..end`, empty when none does.
+    fn windows(&self, ts: i64) -> (usize, usize) {
+        let step = self.grid.step.max(1) as i128;
+        let after = ts as i128 + self.range.offset_ns as i128 - self.grid.start as i128;
+        let ceil = |x: i128| (x.div_euclid(step) + (x.rem_euclid(step) != 0) as i128).clamp(0, self.grid.n as i128) as usize;
+        (ceil(after), ceil(after + self.range.range_ns as i128))
+    }
+
+    /// One row of the current stream, whose labels are `labels`.
+    pub fn row(&mut self, labels: &[(String, String)], row: &LogRow, meter: &mut Meter, stats: &mut Stats) -> Result<(), Error> {
+        if !self.reads(row.ts_ns) {
+            return Ok(());
         }
-        if (labels.as_ptr(), labels.len()) != (cache.0, cache.1) {
-            cache = (labels.as_ptr(), labels.len(), crate::source::stream_matches(&ms, labels), None);
-        }
-        if !cache.2 {
-            return;
-        }
+        let at = self.windows(row.ts_ns);
         stats.lines_processed += 1;
         stats.bytes_processed += row.line.len() as u64;
-        if line_only && row.metadata.is_empty() {
-            if !pipeline.keep_line(&row.line) {
-                return;
+        let bytes = matches!(self.op, RangeOp::BytesOverTime | RangeOp::BytesRate);
+        // Labels pass through unchanged, and no label beside the line is kept: the series is the
+        // stream's own, looked up once.
+        if self.line_only && row.metadata.iter().all(|(n, _)| n != ERROR && (!self.keeps(n) || labels.iter().any(|(l, _)| l == n))) {
+            if !self.pipeline.keep_line(&row.line) {
+                return Ok(());
             }
             stats.entries_after_pipeline += 1;
-            let i = match cache.3 {
+            let slot = match self.slot {
                 Some(i) => i,
-                None => match slot(group_labels(labels.to_vec(), grouping), &mut series, &mut meter) {
-                    Ok(i) => {
-                        cache.3 = Some(i);
-                        i
-                    }
-                    Err(e) => {
-                        err = Some(e);
-                        return;
-                    }
-                },
+                None => {
+                    let key = labels.iter().filter(|(n, _)| self.keeps(n)).cloned().collect();
+                    self.slot_of(key, meter)?
+                }
             };
-            if let Err(e) = meter.charge(SAMPLE, "samples") {
-                err = Some(e);
-                return;
-            }
-            let value = if matches!(op, RangeOp::BytesOverTime | RangeOp::BytesRate) { row.line.len() as f64 } else { 1.0 };
-            series[i].1.push((row.ts_ns, value));
-            return;
+            self.slot = Some(slot);
+            return self.add(slot, row.ts_ns, if bytes { row.line.len() as f64 } else { 1.0 }, at, meter);
         }
         let mut ls = LabelSet::new(labels, &row.metadata);
-        let Some(line) = pipeline.process(row.ts_ns, &row.line, &mut ls) else { return };
-        let value = match (&r.unwrap, op) {
-            (None, RangeOp::BytesOverTime | RangeOp::BytesRate) => line.len() as f64,
-            (None, _) => 1.0,
-            (Some(u), _) => {
-                let Some(raw) = ls.get(&u.label).map(str::to_string) else { return };
+        let Some(line) = self.pipeline.process(row.ts_ns, &row.line, &mut ls) else { return Ok(()) };
+        let value = match &self.range.unwrap {
+            None if bytes => line.len() as f64,
+            None => 1.0,
+            Some(u) => {
+                let Some(raw) = ls.get(&u.label).map(str::to_string) else { return Ok(()) };
                 match unwrap_value(&raw, u.conv) {
                     Ok(v) => {
                         ls.remove(&u.label);
@@ -572,84 +754,167 @@ pub(crate) fn eval_range(
                 }
             }
         };
-        if let Some(p) = &post {
+        if let Some(p) = &self.post {
             if !p.keep(&mut ls) {
-                return;
+                return Ok(());
             }
         }
-        if ls.has_error() {
-            err = Some(pipeline_error(&ls.sorted()));
-            return;
+        if let Some(e) = ls.get(ERROR) {
+            let counted = matches!(e, ERR_JSON | ERR_LOGFMT)
+                && match self.unparsed {
+                    Unparsed::Refuse => false,
+                    Unparsed::IfAsked => ls.error_asked(),
+                    Unparsed::Count => true,
+                };
+            if !counted {
+                return Err(pipeline_error(&ls.sorted()));
+            }
         }
         stats.entries_after_pipeline += 1;
-        match slot(group_labels(ls.sorted(), grouping), &mut series, &mut meter).and_then(|i| meter.charge(SAMPLE, "samples").map(|_| i)) {
-            Ok(i) => series[i].1.push((row.ts_ns, value)),
-            Err(e) => err = Some(e),
-        }
-    })?;
-    ctx.stats = stats;
-    if let Some(e) = err {
-        return Err(e);
+        let slot = self.slot_of(ls.sorted_where(|n| self.keeps(n)), meter)?;
+        self.add(slot, row.ts_ns, value, at, meter)
     }
-    // The index's copies of the label sets are let go.
-    drop(index);
-    meter.release(key_bytes);
-    let mut out = Vec::new();
-    if op == RangeOp::AbsentOverTime {
-        let total: u64 = series.iter().map(|v| v.1.len() as u64).sum();
-        meter.charge(8 * total + POINT * grid.n as u64 + SLOT, "points")?;
-        ctx.meter = meter;
-        let mut all: Vec<i64> = series.iter().flat_map(|v| v.1.iter().map(|x| x.0)).collect();
-        all.sort_unstable();
+
+    fn slot_of(&mut self, key: Labels, meter: &mut Meter) -> Result<usize, Error> {
+        if let Some(i) = self.index.get(&key) {
+            return Ok(*i);
+        }
+        if self.series.len() >= self.max_series {
+            return Err(Error::Limit(format!("maximum of series ({}) reached for a single query", self.max_series)));
+        }
+        let b = labels_bytes(&key);
+        meter.charge(SLOT + 2 * b, "series label sets")?;
+        self.key_bytes += b;
+        self.index.insert(key.clone(), self.series.len());
+        self.series.push((key, Samples::Each(Vec::new())));
+        Ok(self.series.len() - 1)
+    }
+
+    /// The bytes [`Samples::Points`] takes, for an aggregation that adds up whole numbers.
+    fn points_bytes(&self) -> Option<u64> {
+        let kinds = match self.op {
+            RangeOp::CountOverTime | RangeOp::AbsentOverTime => 1,
+            RangeOp::Rate if self.range.unwrap.is_none() => 1,
+            RangeOp::BytesOverTime | RangeOp::BytesRate => 2,
+            _ => return None,
+        };
+        Some(8 * kinds * (self.grid.n as u64 + 1))
+    }
+
+    fn add(&mut self, slot: usize, ts: i64, value: f64, at: (usize, usize), meter: &mut Meter) -> Result<(), Error> {
+        let count = |lines: &mut [i64], bytes: &mut [i64], at: (usize, usize), value: f64| {
+            lines[at.0] += 1;
+            lines[at.1] -= 1;
+            if !bytes.is_empty() {
+                bytes[at.0] += value as i64;
+                bytes[at.1] -= value as i64;
+            }
+        };
+        let fold = self.points_bytes();
+        match &mut self.series[slot].1 {
+            Samples::Points { lines, bytes } => {
+                count(lines, bytes, at, value);
+                return Ok(());
+            }
+            Samples::Each(v) => {
+                meter.charge(SAMPLE, "samples")?;
+                v.push((ts, value));
+                if fold.is_none_or(|b| SAMPLE * (v.len() as u64) < b) {
+                    return Ok(());
+                }
+            }
+        }
+        // The samples take the room the points would: they become the points.
+        meter.charge(fold.unwrap_or(0), "points")?;
+        let n = self.grid.n + 1;
+        let (mut lines, mut bytes) = (vec![0i64; n], vec![0i64; if matches!(self.op, RangeOp::BytesOverTime | RangeOp::BytesRate) { n } else { 0 }]);
+        let Samples::Each(v) = std::mem::replace(&mut self.series[slot].1, Samples::Each(Vec::new())) else { return Ok(()) };
+        for (ts, value) in &v {
+            count(&mut lines, &mut bytes, self.windows(*ts), *value);
+        }
+        meter.release(SAMPLE * v.len() as u64);
+        self.series[slot].1 = Samples::Points { lines, bytes };
+        Ok(())
+    }
+
+    /// The value of every point of the grid with a sample in its window.
+    fn values(&self, samples: Samples) -> Vec<Option<f64>> {
+        let (grid, r) = (&self.grid, &self.range);
+        let secs = r.range_ns as f64 / 1e9;
         let mut vals = vec![None; grid.n];
-        for (i, slot) in vals.iter_mut().enumerate() {
-            let t = grid.t(i).saturating_sub(r.offset_ns);
-            let a = all.partition_point(|x| *x <= t.saturating_sub(r.range_ns));
-            let b = all.partition_point(|x| *x <= t);
-            if a >= b {
-                *slot = Some(1.0);
+        match samples {
+            Samples::Points { lines, bytes } => {
+                let (mut n, mut b) = (0i64, 0i64);
+                for (i, slot) in vals.iter_mut().enumerate() {
+                    n += lines[i];
+                    b += bytes.get(i).copied().unwrap_or(0);
+                    if n > 0 {
+                        *slot = Some(match self.op {
+                            RangeOp::Rate => n as f64 / secs,
+                            RangeOp::BytesOverTime => b as f64,
+                            RangeOp::BytesRate => b as f64 / secs,
+                            _ => n as f64,
+                        });
+                    }
+                }
+            }
+            Samples::Each(mut samples) => {
+                // By time; samples that share a timestamp in a fixed order (by value), so that
+                // sums and first/last do not depend on the order rows arrive in.
+                samples.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                for (i, slot) in vals.iter_mut().enumerate() {
+                    let t = grid.t(i).saturating_sub(r.offset_ns);
+                    let a = samples.partition_point(|x| x.0 <= t.saturating_sub(r.range_ns));
+                    let b = samples.partition_point(|x| x.0 <= t);
+                    if a < b {
+                        *slot = Some(aggregate(self.op, self.param, &samples[a..b], r, r.unwrap.is_some()));
+                    }
+                }
             }
         }
-        let mut labels: Vec<(String, String)> = Vec::new();
-        for m in &r.log.matchers {
-            if m.op == MatchOp::Eq && !labels.iter().any(|(n, _)| *n == m.name) {
-                labels.push((m.name.clone(), m.value.clone()));
-            }
-        }
-        labels.sort();
-        if vals.iter().any(|v| v.is_some()) {
-            out.push(SeriesV { labels: Arc::new(labels), drop_name: false, vals });
-        }
-        return Ok(out);
+        vals
     }
-    let mut keys = series;
-    keys.sort_by(|a, b| a.0.cmp(&b.0));
-    for (labels, mut samples) in keys {
-        // The series' points, charged before they are made; its samples are let go after.
-        meter.charge(POINT * grid.n as u64, "points")?;
-        // By time; samples that share a timestamp in a fixed order (by value), so that sums
-        // and first/last do not depend on the order rows arrive in.
-        samples.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut vals = vec![None; grid.n];
-        let mut any = false;
-        for (i, slot) in vals.iter_mut().enumerate() {
-            let t = grid.t(i).saturating_sub(r.offset_ns);
-            let a = samples.partition_point(|x| x.0 <= t.saturating_sub(r.range_ns));
-            let b = samples.partition_point(|x| x.0 <= t);
-            if a < b {
-                *slot = Some(aggregate(op, param, &samples[a..b], r, unwrapped));
-                any = true;
+
+    /// The series, sorted by labels.
+    pub fn finish(mut self, meter: &mut Meter) -> Result<Vec<SeriesV>, Error> {
+        // The index's copies of the label sets are let go.
+        self.index = HashMap::new();
+        meter.release(self.key_bytes);
+        let points = POINT * self.grid.n as u64;
+        let mut series = std::mem::take(&mut self.series);
+        if self.op == RangeOp::AbsentOverTime {
+            meter.charge(points + SLOT, "points")?;
+            let some = series.pop().map_or_else(|| vec![None; self.grid.n], |(_, s)| self.values(s));
+            let vals: Vec<Option<f64>> = some.into_iter().map(|v| if v.is_none() { Some(1.0) } else { None }).collect();
+            let mut labels: Labels = Vec::new();
+            for m in &self.range.log.matchers {
+                if m.op == MatchOp::Eq && !labels.iter().any(|(n, _)| *n == m.name) {
+                    labels.push((m.name.clone(), m.value.clone()));
+                }
+            }
+            labels.sort();
+            let any = vals.iter().any(|v| v.is_some());
+            return Ok(if any { vec![SeriesV { labels: Arc::new(labels), drop_name: false, vals }] } else { Vec::new() });
+        }
+        series.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = Vec::new();
+        for (labels, samples) in series {
+            // The series' points, charged before they are made; its samples are let go after.
+            meter.charge(points, "points")?;
+            let held = match &samples {
+                Samples::Each(v) => SAMPLE * v.len() as u64,
+                Samples::Points { .. } => self.points_bytes().unwrap_or(0),
+            };
+            let vals = self.values(samples);
+            meter.release(held);
+            if vals.iter().any(|v| v.is_some()) {
+                out.push(SeriesV { labels: Arc::new(labels), drop_name: false, vals });
+            } else {
+                meter.release(points + SLOT + labels_bytes(&labels));
             }
         }
-        meter.release(SAMPLE * samples.len() as u64);
-        if any {
-            out.push(SeriesV { labels: Arc::new(labels), drop_name: false, vals });
-        } else {
-            meter.release(POINT * grid.n as u64 + SLOT + labels_bytes(&labels));
-        }
+        Ok(out)
     }
-    ctx.meter = meter;
-    Ok(out)
 }
 
 // ---------- vector operations through viz-promql ----------
@@ -754,17 +1019,40 @@ impl EvalHooks for Hooks {
     }
 }
 
-pub(crate) fn eval_metric(src: &dyn LogSource, e: &MetricExpr, grid: Grid, instant: bool, opts: &Options) -> Result<QueryResult, Error> {
-    let mut ranges: Vec<&MetricExpr> = Vec::new();
-    collect_ranges(e, &mut ranges);
-    let mut ctx = RangeCtx { src, grid, opts, stats: Stats::default(), meter: Meter::new(opts.max_bytes) };
-    let mut values = Vec::with_capacity(ranges.len());
-    for r in &ranges {
+/// A range aggregation of a query, with the vector aggregation directly above it.
+pub(crate) type RangeAt<'a> = (&'a MetricExpr, Option<(VecOp, &'a Option<Grouping>)>);
+
+/// The accumulator of each range aggregation of `e`, in source order.
+pub(crate) fn range_accs(e: &MetricExpr, grid: Grid, opts: &Options) -> Result<Vec<RangeAcc>, Error> {
+    let mut ranges: Vec<RangeAt<'_>> = Vec::new();
+    collect_ranges(e, None, &mut ranges);
+    let mut out = Vec::with_capacity(ranges.len());
+    for (r, above) in ranges {
         if let MetricExpr::Range { op, param, range, grouping } = r {
-            values.push(eval_range(&mut ctx, *op, *param, range, grouping)?);
+            out.push(RangeAcc::new(*op, *param, range, grouping, above, grid, opts)?);
         }
     }
-    let mut meter = ctx.meter;
+    Ok(out)
+}
+
+pub(crate) fn eval_metric(src: &dyn LogSource, e: &MetricExpr, grid: Grid, instant: bool, opts: &Options) -> Result<QueryResult, Error> {
+    let mut meter = Meter::new(opts.max_bytes);
+    let mut stats = Stats::default();
+    let mut values = Vec::new();
+    for mut acc in range_accs(e, grid, opts)? {
+        stats.selects += 1;
+        let log = acc.range.log.clone();
+        let required = required_clauses(&log.stages);
+        let (start_ns, end_ns) = acc.bounds();
+        let req = SelectRequest { matchers: &log.matchers, start_ns, end_ns, required: &required };
+        select_into(src, &req, &mut acc, |a, labels| a.stream(labels), |a, labels, r| a.row(labels, r, &mut meter, &mut stats))?;
+        values.push(acc.finish(&mut meter)?);
+    }
+    metric_result(e, values, grid, instant, stats, meter)
+}
+
+/// The answer of a metric query from the series of its range aggregations, in source order.
+pub(crate) fn metric_result(e: &MetricExpr, values: Vec<Vec<SeriesV>>, grid: Grid, instant: bool, mut stats: Stats, mut meter: Meter) -> Result<QueryResult, Error> {
     // The vector operations run on viz-promql, which this meter cannot see into. Charged before
     // they run: the range results' points once more (each is handed over as a copy), and for
     // every operation above them what its inputs hold (an aggregation, a binary operation or
@@ -781,11 +1069,11 @@ pub(crate) fn eval_metric(src: &dyn LogSource, e: &MetricExpr, grid: Grid, insta
     let hooks = Hooks { values };
     let popts = EvalOptions { max_steps: grid.n + 1, ..EvalOptions::default() };
     let empty = viz_promql::MemSource::new();
-    let mut stats = ctx.stats;
     let data = if instant {
         match viz_promql::query_instant_expr(&empty, &expr, 0, &popts, Some(&hooks))? {
             viz_promql::Value::Vector(v) => {
-                let out: Vec<_> = v.into_iter().map(|s| (s.metric, grid.start, s.value)).collect();
+                let mut out: Vec<_> = v.into_iter().map(|s| (s.metric, grid.start, s.value)).collect();
+                in_order(&mut out, matches!(e, MetricExpr::Vector { op: VecOp::Sort | VecOp::SortDesc, .. }));
                 stats.returned = out.len() as u64;
                 Data::Vector(out)
             }
@@ -816,6 +1104,15 @@ pub(crate) fn eval_metric(src: &dyn LogSource, e: &MetricExpr, grid: Grid, insta
     Ok(QueryResult { data, stats, held_bytes: meter.used })
 }
 
+/// An instant answer's elements by their labels, as Loki returns them, whatever the order they
+/// were made in; under a `sort` only those with equal values (`by_value`: it is in that order).
+fn in_order(v: &mut [(Vec<(String, String)>, i64, f64)], by_value: bool) {
+    let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
+    for tied in v.chunk_by_mut(|a, b| !by_value || same(a.2, b.2)) {
+        tied.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+}
+
 /// The vector operations above a query's range aggregations (each holds a result while its
 /// parent is evaluated); `label_replace` counts twice.
 fn vector_ops(e: &MetricExpr) -> u64 {
@@ -827,13 +1124,14 @@ fn vector_ops(e: &MetricExpr) -> u64 {
     }
 }
 
-pub(crate) fn collect_ranges<'a>(e: &'a MetricExpr, out: &mut Vec<&'a MetricExpr>) {
+pub(crate) fn collect_ranges<'a>(e: &'a MetricExpr, above: Option<(VecOp, &'a Option<Grouping>)>, out: &mut Vec<RangeAt<'a>>) {
     match e {
-        MetricExpr::Range { .. } => out.push(e),
-        MetricExpr::Vector { inner, .. } | MetricExpr::LabelReplace { inner, .. } => collect_ranges(inner, out),
+        MetricExpr::Range { .. } => out.push((e, above)),
+        MetricExpr::Vector { op, inner, grouping, .. } => collect_ranges(inner, Some((*op, grouping)), out),
+        MetricExpr::LabelReplace { inner, .. } => collect_ranges(inner, None, out),
         MetricExpr::Binary { lhs, rhs, .. } => {
-            collect_ranges(lhs, out);
-            collect_ranges(rhs, out);
+            collect_ranges(lhs, None, out);
+            collect_ranges(rhs, None, out);
         }
         MetricExpr::Literal(_) | MetricExpr::VectorLit(_) => {}
     }
