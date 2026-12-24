@@ -17,6 +17,8 @@ import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
 import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
 import { TENANT_SCHEMA } from './schema'
+import { askForStreams, oweStreams, retryStreams, streamsDue } from './streams'
+import type { TenantPool, TenantStreamsRpc } from '../../contracts/ingest'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
 import { randomId } from './util'
 
@@ -29,6 +31,12 @@ export interface TenantEnv extends OAuthEnv {
    * is applied by the tenant's next run, whatever causes it (before D89, always so).
    */
   MAINT_QUEUE?: Queue<MaintenanceRequest>
+  /**
+   * viz-ingest's `TenantStreams` entrypoint (contracts/ingest.ts): a tenant's streams are registered
+   * through it before its senders write (D111, src/streams.ts). Absent: each stream registers when it
+   * is first written to, and that write is refused once.
+   */
+  STREAMS?: TenantStreamsRpc
   CONTROL_CAPS?: string
   LIMIT_CEILINGS?: string
   DEFAULT_POOL?: string
@@ -118,13 +126,15 @@ const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unk
  * - A mutation, its audit row and its KV outbox rows commit in one transaction. KV is
  *   written only afterwards, from the outbox, in order.
  * - One alarm, at the earliest of: a proposal expiring, a deleted dashboard due for
- *   purging, an unpublished outbox row. Absent when there is none.
+ *   purging, an unpublished outbox row, streams still to be registered. Absent when there is none.
  */
 export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc, TenantOAuthRpc {
   /** Replaceable in tests to make KV fail. Never state. */
   kv: KVNamespace
   /** Replaceable in tests to watch or fail the maintenance requests (D89). Never state. */
   maint: Queue<MaintenanceRequest> | undefined
+  /** Replaceable in tests to watch, fail or delay the registration of the tenant's streams (D111). Never state. */
+  streams: TenantStreamsRpc | undefined
   caps: Caps
   /** The tenant this object belongs to, from SQLite; '' until it is provisioned. */
   tenant = ''
@@ -145,6 +155,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     super(ctx, env)
     this.kv = env.CONFIG
     this.maint = env.MAINT_QUEUE
+    this.streams = env.STREAMS
     this.caps = capsFrom(env.CONTROL_CAPS)
     // Versioned storage: migrate, or refuse storage a newer release wrote (contracts/COMPATIBILITY.md §2).
     // Local SQLite only, so holding off other events for it is allowed (AGENTS.md).
@@ -281,6 +292,8 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     if (d !== null) deadlines.push(d)
     const o = this.one<{ m: number | null }>('SELECT MIN(created_at) AS m FROM outbox WHERE tenant = ?', t)!.m
     if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines.push(Date.now() + OUTBOX_RETRY_MS)
+    const s = streamsDue(this)
+    if (s !== null) deadlines.push(s)
     deadlines.push(...oauthDeadlines(this, Date.now()))
     return deadlines.length ? this.ctx.storage.setAlarm(Math.min(...deadlines)) : this.ctx.storage.deleteAlarm()
   }
@@ -403,7 +416,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     this.run('DELETE FROM tenant_meta WHERE tenant = ? AND k = ? AND v = ?', this.tenant, MAINT_OWED, owed.v)
   }
 
-  /** Idempotent and safe to run at any time: expire proposals, purge old deleted dashboards, republish. */
+  /** Idempotent and safe to run at any time: expire proposals, purge old deleted dashboards, republish, ask again for streams still to be registered. */
   override async alarm(): Promise<void> {
     const refused = this.refusal()
     if (refused) {
@@ -420,7 +433,22 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       sweepOAuth(this, now)
     })
     await this.drain()
+    await retryStreams(this) // after the drain: a key's change never waits for viz-ingest
     await this.schedule()
+  }
+
+  /**
+   * Register the streams of the pool map this change would publish, before it is made (D111). The map
+   * comes from a trial of the change itself (a dry run: the same code, rolled back), so what is
+   * registered is what the change stores. Returns that map as stored text when all its streams are
+   * registered: the change then compares it with what it really stores (`put`, ops-settings.ts), since another
+   * request may have changed the setting meanwhile, and leaves a note for the alarm if they differ.
+   * Throws the refusal the change itself would (an invalid map); a map that changes nothing asks nothing.
+   */
+  private async registerAhead(c: Ctx, op: Op): Promise<string | null> {
+    const { result } = this.mutate({ ...c, dryRun: true }, op)
+    const { outcome, value } = result.body as { outcome: string; value: TenantPool }
+    return outcome === 'applied' && (await askForStreams(this.streams, this.tenant, value)) ? JSON.stringify(value) : null
   }
 
   // ---- RPC ----
@@ -440,12 +468,20 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     if (refused) throw new SchemaTooNewError(refused)
     if (!TENANT_ID.test(tenant)) throw new Error('tenant id must match [A-Za-z0-9_-]{1,64}')
     if (this.tenant !== '' && this.tenant !== tenant) throw new Error('this object belongs to another tenant')
+    const mustBeNew = () => {
+      if (this.one('SELECT id FROM keys WHERE tenant = ? LIMIT 1', tenant)) throw new Error('tenant already provisioned; create further keys through the API')
+    }
+    mustBeNew()
+    // The streams its senders will write to, registered before anybody holds a key (D111, src/streams.ts).
+    // Before the commit, so that an object lost meanwhile leaves no tenant whose only key nobody saw.
+    const registered = await askForStreams(this.streams, tenant, null)
     const now = Date.now()
     const actor: Actor = { subject: 'system:provision', kind: 'system', name: null }
     const out = this.ctx.storage.transactionSync(() => {
       this.run("INSERT OR IGNORE INTO tenant_meta (tenant, k, v) VALUES (?, 'bound', ?)", tenant, String(now))
       this.tenant = tenant
-      if (this.one('SELECT id FROM keys WHERE tenant = ? LIMIT 1', tenant)) throw new Error('tenant already provisioned; create further keys through the API')
+      mustBeNew() // again: another call may have made it meanwhile
+      if (!registered) oweStreams(this, now)
       const k = newKey(this, actor, now, { name: keyName, scopes: ['admin'], kind: 'key', expiresAt: null })
       this.audit(actor, now, 'tenant.provision', 'tenant', tenant, null, { firstKey: k.view })
       return k
@@ -588,33 +624,46 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
     return introspect(this, token, resource, Date.now())
   }
 
+  /** The identity as this object's own keys have it now, allowed to run `op`; throws the refusal otherwise. */
+  private async admit(id: Identity, op: OpName): Promise<Identity> {
+    if (this.tenant === '' || id.tenant !== this.tenant) throw new Problem(401, 'unauthenticated', 'The credential is not usable.', 'Use a key of a provisioned tenant.')
+    // The only identity there is today is an API key (`identify`), and it is checked here, against
+    // this object's own keys, whatever the caller says about it. An identity without a key is
+    // refused until sign-in gives a way to check a person too: a holder of this binding cannot
+    // make one up (review of D44, M-1).
+    if (typeof id.keyId !== 'string') throw new Problem(401, 'unauthenticated', 'Only an API key is accepted here.', 'Send "Authorization: Bearer viz_<keyId>_<secret>".')
+    // The key must still be live here, whatever KV or a cache said a moment ago.
+    const live = await this.resolveKey(id.tenant, id.keyId)
+    if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')
+    if ('status' in live) throw schemaProblem(live)
+    const identity: Identity = { ...id, ...live }
+    const { scopes } = routeOf(op)
+    if (!scopes.some((s) => identity.scopes.includes(s))) {
+      throw new Problem(403, 'missing-scope', `This needs one of the scopes: ${scopes.join(', ')}.`, `Use a key that has one of: ${scopes.join(', ')}. This key has: ${identity.scopes.join(', ') || 'none'}.`, { required: scopes })
+    }
+    return identity
+  }
+
   /** Run one operation of the HTTP API for an identity the Worker has established. */
   async invoke(id: Identity, op: OpName, input: OpInput): Promise<OpResult> {
     try {
       const refused = this.refusal()
       if (refused) throw schemaProblem(refused)
       const now = Date.now()
-      if (this.tenant === '' || id.tenant !== this.tenant) throw new Problem(401, 'unauthenticated', 'The credential is not usable.', 'Use a key of a provisioned tenant.')
-      // The only identity there is today is an API key (`identify`), and it is checked here, against
-      // this object's own keys, whatever the caller says about it. An identity without a key is
-      // refused until sign-in gives a way to check a person too: a holder of this binding cannot
-      // make one up (review of D44, M-1).
-      if (typeof id.keyId !== 'string') throw new Problem(401, 'unauthenticated', 'Only an API key is accepted here.', 'Send "Authorization: Bearer viz_<keyId>_<secret>".')
-      // The key must still be live here, whatever KV or a cache said a moment ago.
-      const live = await this.resolveKey(id.tenant, id.keyId)
-      if (!live) throw new Problem(401, 'unauthenticated', 'The API key is disabled, expired or deleted.', 'Use a key that is enabled and not expired.')
-      if ('status' in live) throw schemaProblem(live)
-      const identity: Identity = { ...id, ...live }
+      const identity = await this.admit(id, op)
       const route = routeOf(op)
-      if (!route.scopes.some((s) => identity.scopes.includes(s))) {
-        throw new Problem(403, 'missing-scope', `This needs one of the scopes: ${route.scopes.join(', ')}.`, `Use a key that has one of: ${route.scopes.join(', ')}. This key has: ${identity.scopes.join(', ') || 'none'}.`, { required: route.scopes })
-      }
       const body = input.body as { dryRun?: unknown } | undefined | null
       const dryRun = route.mutation && (body?.dryRun === true || input.query.dryRun?.[0] === 'true')
       const c: Ctx = { id: identity, actor: { subject: identity.subject, kind: identity.kind, name: identity.name ?? null }, input, now, dryRun }
       const prepare = PREPARE[op]
       if (prepare) c.prepared = await prepare(this, input)
       if (!route.mutation) return OPS[op](this, c)
+      if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {
+        c.prepared = await this.registerAhead(c, OPS[op])
+        // That took up to seconds: the key may have been disabled meanwhile, and the change is made now.
+        await this.admit(id, op)
+        c.now = Date.now()
+      }
 
       const { result, committed, queued } = this.mutate(c, OPS[op])
       if (!committed) return result
