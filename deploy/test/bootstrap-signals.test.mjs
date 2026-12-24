@@ -167,6 +167,17 @@ test('a second Ctrl-C ends a deletion that takes too long at once, and says what
   assert.match(w.log, new RegExp(`SIGINT again: ended at once\\. The secret VIZ_BOOTSTRAP may still be set on ${GATEWAY}: delete it with "npx wrangler secret delete VIZ_BOOTSTRAP --name ${GATEWAY}"; the gateway refuses its token from \\d\\d:\\d\\d:\\d\\d UTC on in any case\\.\\n$`))
 })
 
+test('a second Ctrl-C while wrangler still sets the secret: the last line says that it may be set', async () => {
+  const w = await run({ at: async (what, w) => {
+    if (what !== 'wrangler/put/begin') return
+    void sendAndWait(w, 'SIGINT').then(() => setTimeout(() => w.send('SIGINT'), 1_300))
+    await sleep(6_000) // the put takes longer than that
+  } })
+  assert.equal(w.signal, 'SIGINT')
+  assert.ok(w.tookMs < 5_000, `ended ${w.tookMs} ms after the first signal`)
+  assert.match(w.log, new RegExp(`SIGINT again: ended at once\\. The secret VIZ_BOOTSTRAP may still be set on ${GATEWAY}: delete it with .*\\n$`))
+})
+
 test('a terminal that is gone: what cannot be written any more does not keep the secret from being deleted', async () => {
   const w = await run({ at: (what, w) => {
     if (what !== 'POST /api/v1/bootstrap') return

@@ -82,6 +82,8 @@ const MUTANTS = [
   ['a stage somebody else made is destroyed', E, " && needs.suites.outputs.not_ours != 'true'", '', workflow],
   ['a stage is destroyed although this run built nothing', E, "needs.suites.result != 'skipped' && ", '', workflow],
   ['a run that could not look at the name destroys what stands there', E, "needs.check.result == 'success' && ", '', workflow],
+  ['the deletion of the stage has five minutes', E, "    timeout-minutes: 45\n", "    timeout-minutes: 5\n", workflow],
+  ['the results of a failed end-to-end run are not kept', E, "        if: ${{ always() }}\n        uses: actions/upload-artifact", "        uses: actions/upload-artifact", workflow],
   ['the stage is deployed without a look at the name first', E, '    needs: [check, build]\n', '    needs: build\n', workflow],
   ['the keys are kept with the results', E, 'path: ${{ runner.temp }}/e2e-results', 'path: ${{ runner.temp }}/e2e-*', workflow],
   ['a second run cancels the first, and its teardown', E, 'cancel-in-progress: false', 'cancel-in-progress: true', workflow],

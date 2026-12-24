@@ -458,6 +458,20 @@ test('the secret is removed even when setting it fails or handing over the first
   }
 })
 
+test('the one-time secret expires ten minutes after it was made; where wrangler cannot delete it, the API does', async () => {
+  const w = fakeWorld()
+  const made = w.deps.now()
+  const deleted = []
+  let set
+  const wrangler = async (args, { input }) => {
+    if (args[1] === 'put') set = JSON.parse(input)
+    if (args[1] === 'delete') throw new Error('wrangler secret delete exited 1')
+  }
+  await bootstrap({ tenant: 't1' }, { ...w.deps, wrangler, deleteSecret: async (...a) => void deleted.push(a) })
+  assert.equal(set.expiresAt - made, 10 * 60_000)
+  assert.deepEqual(deleted, [['viz-gw', 'VIZ_BOOTSTRAP']])
+})
+
 test('a run that provisions nothing leaves no empty key file behind', async () => {
   const d = dir()
   const keyFile = join(d, 'owner.key')

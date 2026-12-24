@@ -559,6 +559,11 @@ test('e2e.yml: by hand only; what it deployed is destroyed after a failure and a
   assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.check)[1], { inputs: { only_destroy: true } }), false)
   assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.check)[1], { inputs: { only_destroy: false } }), true)
   assert.match(jobs.suites, /not_ours: \$\{\{ steps\.up\.outputs\.not_ours \}\}/)
+  // The results are kept of a run that failed too, and the deletion has the time for a bucket the suites have filled (one object at a time).
+  const kept = stepsOf(jobs.suites).filter((st) => /actions\/upload-artifact@/.test(st))
+  assert.equal(kept.length, 1)
+  assert.match(kept[0], /^\s+if: \$\{\{ always\(\) \}\}$/m)
+  assert.ok(Number(/^ {4}timeout-minutes: (\d+)$/m.exec(jobs.destroy)[1]) >= 45)
   // The steps are e2e.sh's, on one stage; what is kept is the results, never the state directory with the keys.
   assert.deepEqual([...yml.matchAll(/run: (deploy\/e2e\.sh .*)$/gm)].map((m) => m[1]), [
     'deploy/e2e.sh check --stage e2e',
