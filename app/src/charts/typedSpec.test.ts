@@ -30,8 +30,8 @@ describe('toSpec, typed', () => {
       })
       const unit = (['none', 'seconds', 'percentunit', 'bytes', 'bytes/s', 'rps'] as const)[Math.floor(r() * 6)]!
       const data = alignSeries(series, start, end, step)
-      const first = toSpec({ data, start, step, unit, query: 'q' })
-      const typed = toSpec({ data, start, step, unit, query: 'q', typed: true })
+      const first = toSpec({ data, start, step, unit, query: 'q', shiftMs: 3600000 })
+      const typed = toSpec({ data, start, step, unit, query: 'q', shiftMs: 3600000, typed: true })
       expect(typed.unit).toEqual(first.unit)
       expect({ ...typed.spec, series: [] }).toEqual({ ...first.spec, series: [] })
       expect(typed.spec.series.length).toBe(first.spec.series.length)

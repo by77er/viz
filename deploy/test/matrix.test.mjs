@@ -97,7 +97,7 @@ test('every directory a component installs from is imported by one of its tests 
   assert.match(readFileSync(join(REPO_ROOT, 'edge/scripts/otel-corpus.mjs'), 'utf8'), /from 'protobufjs'/)
 })
 
-test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (CI has none)', () => {
+test('app/, design-system/ and docs/ are checked by commands that exist, and by none that needs a browser (those are deploy/ci/browsers.mjs\'s)', () => {
   const root = fakeCheckout([...TS.map((c) => c.dir), 'contracts'])
   try {
     const m = matrix(root)
@@ -130,7 +130,7 @@ test('app/, design-system/ and docs/ are checked by commands that exist, and by 
   const dsScripts = JSON.parse(readFileSync(join(REPO_ROOT, 'design-system/package.json'), 'utf8')).scripts
   assert.match(dsScripts.test, /^node --test /)
   assert.match(readFileSync(join(REPO_ROOT, 'docs/lib/hooks.mjs'), 'utf8'), /@modelcontextprotocol\\\/server/)
-  // Nothing CI runs for these launches a browser: no package depends on one.
+  // Nothing these jobs run launches a browser: no package depends on one (Playwright is deploy/ci/browsers/'s alone).
   for (const d of ['app', 'design-system', 'docs']) {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, d, 'package.json'), 'utf8'))
     assert.ok(!Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((n) => /playwright|puppeteer/.test(n)), d)
