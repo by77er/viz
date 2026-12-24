@@ -180,6 +180,11 @@ test('the weekly run: every functional suite in Firefox and WebKit, the suites t
   assert.match(yml, new RegExp(`options: \\[all, firefox, webkit, chromium\\]`))
   assert.equal([...yml.matchAll(/- cron: '([^']+)'/g)].length, 1)
   assert.match(yml, /- cron: '\d+ \d+ \* \* [0-6]'/, 'weekly, not more')
+  // Firefox and WebKit are tried before a merge in one case: when the version that brings their builds changes.
+  const push = /\n {2}push:\n {4}branches: \['claude\/\*\*'\]\n {4}paths: \[(.+)\]\n/.exec(yml)?.[1] ?? ''
+  assert.deepEqual(push.split(', ').sort(), ["'.github/workflows/browsers.yml'", "'deploy/ci/browsers/**'"])
+  assert.ok(existsSync(join(REPO_ROOT, 'deploy/ci/browsers/package-lock.json')))
+  assert.doesNotMatch(yml, /^ {2}pull_request/m)
   // The fixed time is in the year of the app's fixtures, or every dated row would show a year.
   assert.match(NOW, /^2026-/)
 })

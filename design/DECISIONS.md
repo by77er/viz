@@ -6792,7 +6792,8 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 - **In Chromium, at 2026-12-16T10:24Z** for the suite, the mock and every page. Upper limits on how long something
   took are printed there and not judged: a shared runner's speed is not the reference machine's.
 - **Weekly, or by hand, and unable to stop a merge** (`browsers.yml`): the same suites in Firefox and WebKit, in
-  Chromium at the times of day that have broken tests, and the design system's audit at every width.
+  Chromium at the times of day that have broken tests, and the design system's audit at every width. Also on a branch
+  that changes Playwright's version, since that brings new builds of all three browsers.
 - **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
   browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
 - **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something

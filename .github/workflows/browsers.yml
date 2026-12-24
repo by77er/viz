@@ -1,8 +1,9 @@
 # The web app's suites as no pull request runs them: in Firefox and WebKit, at times that break a test which takes today for
 # granted (the runner's own, a minute into a year, across a midnight), and the design system's audit at every width.
 #
-# Once a week on main, and by hand on any branch (Actions, "Browsers", "Run workflow"; or
-# `gh api -X POST repos/<owner>/<repo>/actions/workflows/browsers.yml/dispatches -f ref=<branch> -f 'inputs[engine]=webkit'`).
+# Once a week on main; by hand on any branch (Actions, "Browsers", "Run workflow"; or
+# `gh api -X POST repos/<owner>/<repo>/actions/workflows/browsers.yml/dispatches -f ref=<branch> -f 'inputs[engine]=webkit'`); and on a
+# branch that changes Playwright's version, which brings new builds of all three browsers, or this file.
 # It blocks nothing: a failure here is a finding to look at, not a check of a pull request. ci.yml runs the required ones.
 # Cost: nothing on this public repository's standard runners; about 28 jobs of a few minutes each.
 name: Browsers
@@ -11,6 +12,9 @@ on:
   schedule:
     # Mondays, at a minute of no importance (the start of an hour is when GitHub's queue is longest).
     - cron: '23 4 * * 1'
+  push:
+    branches: ['claude/**']
+    paths: ['deploy/ci/browsers/**', '.github/workflows/browsers.yml']
   workflow_dispatch:
     inputs:
       engine:

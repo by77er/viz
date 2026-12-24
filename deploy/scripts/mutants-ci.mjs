@@ -17,6 +17,7 @@ const S = 'deploy/e2e.sh'
 const CI = '.github/workflows/ci.yml'
 const E = '.github/workflows/e2e.yml'
 const SUITES = '.github/workflows/browser-suites.yml'
+const WEEKLY = '.github/workflows/browsers.yml'
 const [browsers, workflow, stage] = ['deploy/test/browsers.test.mjs', 'deploy/test/workflow.test.mjs', 'deploy/test/e2e-stage.test.mjs']
 
 const MUTANTS = [
@@ -33,6 +34,7 @@ const MUTANTS = [
   ['files that cannot be listed are no files', B, "  if (r.status !== 0) throw new Error(`the files", "  if (r.status !== 0) return []\n  if (false) throw new Error(`the files", browsers],
   ['a push runs every browser suite', B, "  if (which === 'none') return []\n", "  if (which === 'none') return JOBS\n", browsers],
   ['the weekly run leaves WebKit out', B, "...['firefox', 'webkit'].flatMap(", "...['firefox'].flatMap(", browsers],
+  ['a new version of Playwright is tried in Chromium only before it is merged', WEEKLY, "paths: ['deploy/ci/browsers/**', ", 'paths: [', browsers],
   // What a run says
   ['a job passes when one of its commands did', B, 'return rows.every((r) => r.code === 0) ? 0 : 1', 'return rows.some((r) => r.code === 0) ? 0 : 1', browsers],
   ['a suite that was killed passed', B, 'done(code ?? `killed: ${signal}`)', 'done(code ?? 0)', browsers],
