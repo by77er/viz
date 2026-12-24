@@ -70,7 +70,7 @@ OAuth access tokens are not credentials for this API: their audience is the agen
 
 | Operation | Notes |
 |---|---|
-| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique; every character of it can be seen: control, format and blank characters are a 422 that names the first, joiners inside emoji and scripts included; variation selectors are let through; a name an earlier release stored stays as it is and usable), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
+| `POST /keys` | Returns `viz_<keyId>_<secret>` once. `keyId` is 16 and the secret 40 random base62 characters. Only the SHA-256 of the secret is stored, in SQLite and in KV. Name (unique; every character of it can be seen: what shows as nothing or turns the text around it (`contracts/text.ts`) and blank characters are a 422 that names the first, joiners inside emoji and scripts included; the sixteen variation selectors that signs are written with are let through; a name an earlier release stored stays as it is and usable), scopes, kind, optional `expiresAt` (at least 5 minutes away, and no later than the earlier of 3650 days away and a week before 2038-01-19T03:14:07Z, else 422; D88) |
 | `GET /keys`, `GET /keys/{key}` | Name, kind, scopes, `prefix` (`viz_<keyId>`), created by/at, expiry, disabled, last rotation, `lastUsedAt`, `samples24h`. No secret and no hash |
 | `POST /keys/{key}/disable`, `/enable` | |
 | `POST /keys/{key}/rotate` | New `keyId` and secret. `overlapSeconds` (default 0; otherwise 60 to 604,800) keeps the old secret valid that long. An expired key is refused (409 `key-expired`); a disabled key rotates, its new secret working once it is enabled |
@@ -561,6 +561,9 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   `withheld` and named. Nothing in common: 403 `nothing-to-grant`.
 - The handle is checked again in full (it is not trusted from the page): signature, age of an
   unbound registration (24 h), exact redirect URI, resource, scopes.
+- A wider dashboards scope includes the narrower ones (`OAUTH_SCOPE_INCLUDES` in `contracts/oauth.ts`, held to the routes here and to mcp's
+  checks by a test in each): `dashboards:write` also reads, `dashboards:apply` also reads and proposes. The page says so beside the scope, a warning
+  names what is included without having been granted by name, and `withheld` never lists it: leaving `dashboards:read` out while `dashboards:write` is granted withholds nothing.
 - `dryRun: true` is the consent preview: the grant exactly as it would be, `redirect: null`,
   nothing stored.
 - Approval stores the client in the tenant (first time), the grant, the grant's key
@@ -572,11 +575,15 @@ their own key: `{ "request": "<handle from the page>", "scopes"?: [...] }`.
   null) and `warnings`, in the
   page's order: approve only a connection you started yourself, since anyone can make an
   authorization link and send it (said for every redirect, review of D44, m-5); the client's name
-  is the one it gives itself, unchecked; where the description was read and what that shows; for a
+  is the one it gives itself, unchecked (the name is in `grant.client.name` and in no sentence); where the description was read and what that shows; for a
   copy past its freshness, the page's two stale sentences (design review round 2, R2-1); where
   the approval code goes (for a loopback callback, a program on the computer that opens the link,
-  which any program listening on that port can be); what was withheld (`contracts/oauth.ts`
+  which any program listening on that port can be); what a granted scope includes; what was withheld (`contracts/oauth.ts`
   `OAuthApproveAnswer`; the design review of the page, C3). The authorize page says the same.
+- An application's name is shown as one line (`displayName`): the characters that show as nothing or change direction (`contracts/text.ts`) and
+  runs of white space become one space, a letter has at most three marks, it is cut between letters at 100 characters, and a name of which nothing
+  shows is "unnamed application". It is cleaned when it is signed or stored and again when it is read, so names from earlier releases are too. Letters of
+  different scripts that look alike are not told apart.
 - Bounds per tenant: 20 approvals in any hour (429 with `Retry-After`), 50 clients, 50 live
   grants, and each grant's key counts against the 200-key cap. At 50 clients, a client with no live
   grant is deleted in the approving transaction and named in its audit entry
@@ -1175,7 +1182,7 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
 
 2026-12-24, who may apply, what a body, a patch and a name may be, and edge's shorter caches (D29, D114): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the whole suite:
 421 of 421 in 33 files; `tsc` clean. `dashboard/` 322 in 9 files, `mcp/` 251 in 13, both `tsc` clean. New: `test/bodies.test.ts` (nesting, on every route that writes; copies and depth of a patch, written or proposed;
-the copies of all changes together), `test/names.test.ts` (keys and owners, 17 characters, names in several scripts, a name stored before), and the case of another agent in `proposals.test.ts`.
+the copies of all changes together), `test/names.test.ts` (keys and owners, 20 characters, names in several scripts, a name stored before), and the case of another agent in `proposals.test.ts`.
 Measured here (node): 50 changes of a proposal evaluated against a document of 270 KB take about 1.8 s of CPU, most of it validation; that is the largest a stored dashboard and the largest number of changes make.
 
 | Mutant (`scripts/mutants.mjs`, on a copy) | Killed by |
@@ -1189,6 +1196,12 @@ Measured here (node): 50 changes of a proposal evaluated against a document of 2
 | D114 names: any character is taken | names (1) |
 | D114 names: only control characters are refused | names (1) |
 | D114 names: a dashboard's owner may be any text | names (1) |
+
+2026-12-24, the name of an application and what a scope includes: whole suite as below, 425 of 425 in 32 files, `tsc` clean; `mcp/` 251 of 251 in 13 files, `tsc` clean. New:
+`test/client-names.test.ts` (the characters by number, scripts that must stay whole, the cut, names an earlier release signed or stored) and a case each in `oauth.test.ts`,
+`scopes.test.ts` and `mcp/test/oauth.test.ts`. Against the source before the change all eight tests of the new file and the case in `oauth.test.ts` fail; the
+two that hold `OAUTH_SCOPE_INCLUDES` to the services' own rules cannot fail there, because the rules did not change. Mutants, on a copy, `names:` and `includes:` in `scripts/mutants.mjs`: 6 of 6 killed,
+five of them at once; `names: one that an earlier release signed` survived the first run and is killed since the test asks `verifyClientId` itself. Not run: the end-to-end suite on a stage.
 
 2026-12-24, what the OAuth endpoints answer in and what a request is counted as: `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath` over the
 whole suite: 416 of 416 in 31 files; `tsc` clean. New: `test/oauth-answers.test.ts` (a refusal is a sentence of viz's own and names nothing of the request but one scope that looks like one; each use of
@@ -1912,7 +1925,7 @@ victim is served. The file also binds `OAUTH_RL_CLIENT` as the reviewed release 
 
 `test/ratelimit.test.ts`, 19 tests:
 - **Source**:
-  - Register and authorize (GET and HEAD) share one budget per network. The sixth counted request
+  - Register and authorize (GET and HEAD) have a budget each per network. The sixth counted request of one
     is 429 with `Retry-After: 60`, JSON, `no-store`, CORS and `too_many_requests`, and a plain-text
     page at `/oauth/authorize` with no request handle. Another network is served.
   - Not counted: the metadata, an `OPTIONS` at each of the four endpoints, `GET /oauth/register` and
