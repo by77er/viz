@@ -64,9 +64,10 @@
 .vz-text-data-strong { font: var(--text-data-strong); }
 .vz-text-code { font: var(--text-code); }
 .vz-text-micro { font: var(--text-micro); }
-/* viz components, v8. Source of project/components/bundle.css. Every value is a token; lint: tools/check.mjs.
+/* viz components, v10. Source of project/components/bundle.css. Every value is a token; lint: tools/check.mjs.
    Media and container conditions cannot read custom properties: they write the breakpoint tokens (breakpoint-narrow 640px,
-   breakpoint-wide 1200px) as 639px and 1199px maximums, and check.mjs fails any other width in a condition. */
+   breakpoint-wide 1200px, and for the bar breakpoint-bar 380px) as 639px, 1199px and 379px maximums, and check.mjs fails any other width
+   in a condition. */
 
 .vz {
   font: var(--text-ui);
@@ -91,9 +92,11 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
 .vz-phrase { white-space: nowrap; } /* words that must not break apart: "for 5 min" */
 
 .vz-num { font: var(--text-data); word-spacing: calc(-1 * var(--space-1)); } /* the space before a unit is thin, in cells as in sentences */
-/* A number with its unit inside a sentence: mono figures scaled to the sentence (never below data size) on the sentence's own line height,
-   and a space that cannot break and is tightened so no gap opens. */
-.vz-qty { font-family: var(--font-mono); font-size: max(var(--text-data-size), calc(100% * var(--qty-scale))); font-weight: var(--text-data-weight); line-height: 1; white-space: nowrap; letter-spacing: normal; word-spacing: calc(-1 * var(--space-1)); } /* line-height 1: the mono's taller metrics would otherwise open the line by 2px */
+/* A number with its unit inside a sentence: the sentence's own face and weight, never broken from its unit. The mono is for figures that
+   stand under each other (vz-num), for code, axes and readouts. */
+.vz-qty { white-space: nowrap; }
+/* A query, an address, a name of the data or a server's words inside a sentence or alone: it wraps where it must, and is never cut. */
+.vz-code { font-family: var(--font-mono); font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: anywhere; }
 .vz-label { font: var(--text-label); color: var(--ink-secondary); }
 .vz-link { color: inherit; text-decoration: underline; text-underline-offset: var(--space-half); text-decoration-thickness: var(--hairline); }
 .vz-link:hover { text-decoration-thickness: var(--stroke); }
@@ -116,9 +119,9 @@ html.vz > body { margin: 0; } /* a page that is the system's alone (the docs) ha
   height: var(--control-md); padding: 0 var(--space-3);
   font: var(--text-ui); white-space: nowrap; cursor: pointer; text-decoration: none;
   color: var(--ink); background: var(--ground);
-  border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2);
+  border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); /* its word or its icon says that it is there (v10); a field, which has none, keeps rule-control */
 }
-.vz-button:hover { background: var(--hover); border-color: var(--ink-secondary); }
+.vz-button:hover { background: var(--hover); border-color: var(--rule-control); }
 .vz-button:active, .vz-button[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* a press is painted in the next frame, never eased */
 .vz-button[data-size="sm"] { height: var(--control-sm); padding: 0 var(--space-2); font: var(--text-small); }
 .vz-button[data-tone] { border-color: transparent; font-weight: var(--text-ui-strong-weight); } /* weight belongs to the toned action, so it outranks the tools beside it */
@@ -185,18 +188,20 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); min-width: 0; container-type: inline-size; }
 @container (max-width: 639px) { .vz-range { grid-template-columns: minmax(0, 1fr); } }
 
-/* Segmented control: choosing a view. The chosen segment is marked, not inverted, so it never outranks the primary action. */
-.vz-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: var(--hairline) solid var(--rule-control); border-radius: var(--radius-2); background: var(--ground); } /* wider than its room (320 px), its segments wrap rather than widen the page */
-.vz-segmented button {
+/* Segmented control: choosing a view. The chosen segment is marked, not inverted, so it never outranks the primary action. Its segments are
+   buttons, or links where each is an address of its own. */
+.vz-segmented a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.vz-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); background: var(--ground); } /* wider than its room (320 px), its segments wrap rather than widen the page */
+.vz-segmented :is(button, a) {
   position: relative; flex: 1 0 auto; height: calc(var(--control-md) - 2 * var(--hairline)); padding: 0 var(--space-3); font: var(--text-ui); color: var(--ink-secondary);
   background: transparent; border: 0; border-left: var(--hairline) solid var(--rule); cursor: pointer; white-space: nowrap;
 }
-.vz-segmented button:first-child { border-left: 0; border-radius: var(--radius-1) 0 0 var(--radius-1); }
-.vz-segmented button:last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
-.vz-segmented button:hover { background: var(--hover); color: var(--ink); }
-.vz-segmented button[aria-pressed="true"] { background: var(--rule); color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
-.vz-segmented button:active, .vz-segmented button[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* after the chosen fill: pressing the chosen segment shows a press too (v7: the rendered press guard found the chosen fill winning) */
-.vz-segmented button:focus-visible { outline-offset: var(--hairline); z-index: var(--layer-raised); }
+.vz-segmented :is(button, a):first-child { border-left: 0; border-radius: var(--radius-1) 0 0 var(--radius-1); }
+.vz-segmented :is(button, a):last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
+.vz-segmented :is(button, a):hover { background: var(--hover); color: var(--ink); }
+.vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current] { background: var(--rule); color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
+.vz-segmented :is(button, a):active, .vz-segmented :is(button, a)[data-pressed] { transition-duration: 0s; background: var(--pressed); } /* after the chosen fill: pressing the chosen segment shows a press too (v7: the rendered press guard found the chosen fill winning) */
+.vz-segmented :is(button, a):focus-visible { outline-offset: var(--hairline); z-index: var(--layer-raised); }
 
 /* Tabs */
 .vz-tabs { display: flex; gap: var(--space-6); border-bottom: var(--hairline) solid var(--rule); overflow-x: auto; scrollbar-width: none; }
@@ -224,7 +229,9 @@ textarea.vz-input { height: auto; min-height: calc(3 * var(--text-ui-lh) + 2 * v
 .vz-table .vz-right { text-align: right; }
 .vz-table .vz-right + :not(.vz-right) { padding-left: var(--space-6); } /* a gutter after a right-aligned column, so its figures do not run into the words beside them */
 .vz-table td[data-key] { font: var(--text-ui-strong); }
-.vz-table td .vz-cut { max-width: min(100%, calc(var(--measure) / 2)); vertical-align: bottom; } /* a long identifier in a cell is capped and cut in the middle, so the figures beside it stay on screen */
+.vz-table[data-fit] { width: auto; max-width: 100%; } /* a list of short facts is as wide as they are, so a name and its value stay together (v10) */
+.vz-table[data-fit] :is(th, td):not(:last-child) { padding-right: var(--space-6); }
+.vz-table td .vz-cut { max-width: min(100%, var(--name-max)); vertical-align: bottom; } /* a long identifier in a cell is capped and cut in the middle, so the figures beside it stay on screen */
 .vz-table td[data-key]:not(:first-child) { position: relative; }
 .vz-table td[data-key] .vz-link::after { content: ""; position: absolute; inset: 0; } /* the key link fills its cell */
 .vz-table td:has(> .vz-link:active), .vz-table td:has(> .vz-link[data-pressed]) { background: var(--pressed); }
@@ -259,7 +266,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] tr { display: flex; flex-wrap: wrap; align-items: baseline; border-bottom: var(--hairline) solid var(--rule); }
   .vz-table[data-fold] tbody tr { padding-block: var(--space-1); }
   .vz-table[data-fold] thead tr { align-items: center; background: var(--sunken); }
-  .vz-table[data-fold] th, .vz-table[data-fold] td { display: block; position: static; z-index: auto; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
+  .vz-table[data-fold] th, .vz-table[data-fold] td { display: block; position: static; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
   .vz-table[data-fold] td { padding-block: var(--space-1); }
   .vz-table[data-fold] th:first-child, .vz-table[data-fold] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold] tbody tr { position: relative; }
@@ -271,7 +278,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold] th:not(:first-child):not([data-priority="1"]), .vz-table[data-fold] td:empty { display: none; }
   .vz-table[data-fold] td:not([data-key]):not([data-priority="1"]) { order: 2; font: var(--text-small); color: var(--ink); padding-top: 0; }
   .vz-table[data-fold] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); }
-  .vz-table[data-fold] td[data-label]:not([data-priority="1"])::before { content: attr(data-label); margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
+  .vz-table[data-fold] td[data-label]:not([data-priority="1"])::before { content: attr(data-label) " "; margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
   .vz-table[data-fold] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold] tbody tr { background: var(--ground); }
   .vz-table[data-fold] tbody tr:hover { background: var(--hover); }
@@ -287,7 +294,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] tr { display: flex; flex-wrap: wrap; align-items: baseline; border-bottom: var(--hairline) solid var(--rule); }
   .vz-table[data-fold="wide"] tbody tr { padding-block: var(--space-1); }
   .vz-table[data-fold="wide"] thead tr { align-items: center; background: var(--sunken); }
-  .vz-table[data-fold="wide"] th, .vz-table[data-fold="wide"] td { display: block; position: static; z-index: auto; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
+  .vz-table[data-fold="wide"] th, .vz-table[data-fold="wide"] td { display: block; position: static; height: auto; min-width: 0; border-bottom: 0; box-shadow: none; white-space: normal; padding-left: var(--space-2); }
   .vz-table[data-fold="wide"] td { padding-block: var(--space-1); }
   .vz-table[data-fold="wide"] th:first-child, .vz-table[data-fold="wide"] td[data-key] { flex: 1 1 0; min-width: var(--key-min); position: relative; }
   .vz-table[data-fold="wide"] tbody tr { position: relative; }
@@ -299,7 +306,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
   .vz-table[data-fold="wide"] th:not(:first-child):not([data-priority="1"]), .vz-table[data-fold="wide"] td:empty { display: none; }
   .vz-table[data-fold="wide"] td:not([data-key]):not([data-priority="1"]) { order: 2; font: var(--text-small); color: var(--ink); padding-top: 0; }
   .vz-table[data-fold="wide"] td.vz-num:not([data-key]):not([data-priority="1"]) { font-family: var(--font-mono); }
-  .vz-table[data-fold="wide"] td[data-label]:not([data-priority="1"])::before { content: attr(data-label); margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
+  .vz-table[data-fold="wide"] td[data-label]:not([data-priority="1"])::before { content: attr(data-label) " "; margin-right: var(--space-1); font: var(--text-small); word-spacing: normal; color: var(--ink-muted); }
   .vz-table[data-fold="wide"] tbody tr::after { content: ""; order: 1; flex: 0 0 100%; }
   .vz-table[data-fold="wide"] tbody tr { background: var(--ground); }
   .vz-table[data-fold="wide"] tbody tr:hover { background: var(--hover); }
@@ -325,7 +332,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 }
 
 /* Status: a mark with its own shape, then a word. Shape and word carry the state; colour reinforces it. */
-.vz-status { display: inline-flex; align-items: flex-start; gap: var(--space-2); color: var(--ink); } /* its words wrap when there is no room (a long state at 320 px, a folded table's kept column), and the mark stays centred on the first line; in a table cell that does not fold they stay on one line, as the cell's words do */
+.vz-status { display: inline-flex; align-items: baseline; gap: var(--space-2); color: var(--ink); } /* its words wrap when there is no room (a long state at 320 px, a folded table's kept column), and the mark stays centred on the first line; in a table cell that does not fold they stay on one line, as the cell's words do */
 .vz-status::before, .vz-mark { content: ""; display: inline-block; flex: none; width: var(--mark-size); height: var(--stroke); background: var(--ink-muted); } /* unknown: a dash */
 .vz-status[data-state="critical"]::before, .vz-mark[data-state="critical"] { height: var(--mark-size); background: var(--status-critical); } /* solid square */
 .vz-status[data-state="warn"]::before, .vz-mark[data-state="warn"] { width: calc(var(--mark-size) - var(--space-half)); height: calc(var(--mark-size) - var(--space-half)); margin-inline: var(--hairline); background: var(--status-warn); transform: rotate(var(--diagonal)); box-shadow: inset 0 0 0 var(--hairline) var(--status-warn-edge); } /* diamond */
@@ -335,9 +342,11 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-status[data-state="ack"]::before, .vz-mark[data-state="ack"] { height: var(--mark-size); background: transparent; border: var(--hairline) solid var(--ink-secondary); border-left-width: calc(var(--mark-size) / 2); } /* half-filled square: someone has it */
 .vz-status[data-state="silenced"]::before, .vz-mark[data-state="silenced"] { height: var(--mark-size); background: transparent; border: 0 solid var(--ink-secondary); border-inline-width: var(--stroke); } /* two bars: paused */
 .vz-status[data-state="ruled-out"]::before, .vz-mark[data-state="ruled-out"] { width: calc(var(--mark-size) + var(--stroke)); margin-inline: calc(var(--stroke) / -2); background: var(--ink-muted); transform: rotate(calc(-1 * var(--diagonal))); } /* slash: struck out */
+/* Blind: a monitor that cannot be evaluated, so nobody will be told and nobody chose that. The warning diamond with the dash of "unknown" cut out of it. */
+.vz-status[data-state="blind"]::before, .vz-mark[data-state="blind"] { height: var(--mark-size); background: var(--status-warn-edge); clip-path: polygon(50% 0, 100% calc(50% - var(--hairline)), 0 calc(50% - var(--hairline)), 50% 0, 50% 100%, 0 calc(50% + var(--hairline)), 100% calc(50% + var(--hairline)), 50% 100%); }
 .vz-mark[data-state="agent"] { width: var(--stroke); height: 1lh; background: var(--ink-muted); } /* the agent's rule, as the mark of a line an agent wrote (Timeline) */
-.vz-status::before { margin-top: calc((1lh - var(--stroke)) / 2); } /* the dash and the slash */
-.vz-status:is([data-state="critical"], [data-state="ok"], [data-state="ack"], [data-state="silenced"])::before { margin-top: calc((1lh - var(--mark-size)) / 2); }
+.vz-status::before { align-self: flex-start; margin-top: calc((1lh - var(--stroke)) / 2); } /* the dash and the slash. The words alone are on the baseline: a state in a cell stands on its row's line (v10: it was 1 to 2 px low) */
+.vz-status:is([data-state="critical"], [data-state="blind"], [data-state="ok"], [data-state="ack"], [data-state="silenced"])::before { margin-top: calc((1lh - var(--mark-size)) / 2); }
 .vz-status[data-state="warn"]::before { margin-top: calc((1lh - var(--mark-size) + var(--space-half)) / 2); }
 .vz-status[data-state="info"]::before { margin-top: calc((1lh - var(--space-1)) / 2); }
 
@@ -345,14 +354,20 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-dashboard { container-type: inline-size; }
 .vz-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--space-6); }
 .vz-grid > * { grid-column: span 6; min-width: 0; }
+.vz-grid > [data-span="2"] { grid-column: span 2; }
 .vz-grid > [data-span="3"] { grid-column: span 3; }
 .vz-grid > [data-span="4"] { grid-column: span 4; }
+.vz-grid > [data-span="5"] { grid-column: span 5; }
+.vz-grid > [data-span="7"] { grid-column: span 7; }
+.vz-grid > [data-span="8"] { grid-column: span 8; }
+.vz-grid > [data-span="9"] { grid-column: span 9; }
+.vz-grid > [data-span="10"] { grid-column: span 10; }
 .vz-grid > [data-span="12"] { grid-column: span 12; }
-@container (max-width: 1199px) { .vz-grid > [data-span="3"], .vz-grid > [data-span="4"] { grid-column: span 6; } }
+@container (max-width: 1199px) { .vz-grid > :is([data-span="2"], [data-span="3"], [data-span="4"], [data-span="5"]) { grid-column: span 6; } .vz-grid > :is([data-span="7"], [data-span="8"], [data-span="9"], [data-span="10"]) { grid-column: span 12; } }
 @container (max-width: 639px) { .vz-grid { gap: var(--space-4); } .vz-grid > * , .vz-grid > [data-span] { grid-column: span 12; } }
 
 /* Panel */
-.vz-panel { border-top: var(--hairline) solid var(--ink); padding-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.vz-panel { border-top: var(--hairline) solid var(--ink); padding-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .vz-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .vz-panel-title { font: var(--text-ui-strong); margin: 0; }
 .vz-panel-meta { font: var(--text-small); color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
@@ -527,9 +542,10 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-docs-list { margin: 0; padding-left: var(--space-6); max-width: var(--measure); display: flex; flex-direction: column; gap: var(--space-1); }
 .vz-docs-list .vz-docs-list { margin-top: var(--space-1); }
 .vz-docs-page :not(pre) > code { font-family: var(--font-mono); font-size: var(--text-code-size); padding: 0 var(--space-half); background: var(--sunken); border-radius: var(--radius-1); overflow-wrap: break-word; }
-.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
+.vz-docs-code { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); width: fit-content; min-width: min(100%, var(--measure-steps)); max-width: 100%; } /* as wide as its code, so Copy stays near what it copies (R10) */
 .vz-docs-code-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
 .vz-docs-code pre { margin: 0; font: var(--text-code); padding: var(--space-2) var(--space-3); background: var(--sunken); color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; animation: vz-docs-code-edge linear both; animation-timeline: scroll(self inline); }
+.vz-docs-code pre code { font: inherit; }
 @keyframes vz-docs-code-edge { from { box-shadow: inset calc(-1 * var(--stroke)) 0 0 var(--rule-control); } to { box-shadow: inset calc(-1 * var(--stroke)) 0 0 transparent; } } /* the strip's edge (Table), inside the block's hairline: shown while there is more to the right (R3) */
 .vz-docs-fold > summary { font: var(--text-ui); color: var(--ink); gap: var(--space-2); list-style: none; } /* a disclosure drawn as one: the contents' chevron, its words an action (review 2, N5) */
 .vz-docs-fold > summary::-webkit-details-marker { display: none; }
@@ -596,6 +612,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 }
 @media (pointer: coarse) and (max-width: 639px) {
   .vz-menu-anchor > .vz-menu, .vz-menu-anchor > .vz-menu[data-align="end"], .vz-menu-anchor > .vz-menu[data-flip] { position: fixed; left: 0; right: 0; top: auto; bottom: 0; padding: var(--space-2) var(--space-2) var(--space-4); border-radius: var(--radius-3) var(--radius-3) 0 0; } /* whatever side it would anchor to: the sheet is the screen's width */
+  .vz-menu-anchor > .vz-range-panel { width: auto; max-width: none; }
 }
 .vz-tooltip { display: inline-block; font: var(--text-small); padding: var(--space-1) var(--space-2); max-width: var(--overlay-min); background: var(--ink); color: var(--ground); border-radius: var(--radius-2); }
 
@@ -789,8 +806,8 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 .vz-notice[data-floating] { position: fixed; left: var(--space-4); bottom: var(--space-4); z-index: var(--layer-notice); width: var(--dialog); max-width: calc(100% - 2 * var(--space-4)); margin: 0; padding: var(--space-3) var(--space-4); background: var(--raised); border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); }
 
 /* First run: no data yet, and how to send some. */
-.vz-start { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--measure); min-width: 0; }
-.vz-start > p { margin: 0; color: var(--ink-secondary); }
+.vz-start { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--measure-steps); min-width: 0; }
+.vz-start > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
 .vz-steps { list-style: none; margin: 0; padding: 0; counter-reset: step; display: flex; flex-direction: column; gap: var(--space-4); }
 .vz-steps > li { counter-increment: step; display: grid; grid-template-columns: var(--space-6) minmax(0, 1fr); row-gap: var(--space-2); }
 .vz-steps > li::before { content: counter(step); font: var(--text-data); color: var(--ink-muted); }
@@ -798,6 +815,13 @@ dialog.vz-dialog { max-width: calc(100% - 2 * var(--space-4)); max-height: calc(
 
 /* Query well */
 .vz-query { font: var(--text-code); padding: var(--space-1) var(--space-3); background: var(--sunken); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); overflow-x: auto; white-space: pre; min-width: 0; }
+.vz-query[data-edit] { background: var(--ground); border-color: var(--rule-control); } /* a query that is typed is a field, and has a field's line; one that is only shown is text on sunken */
+.vz-query[data-edit]:hover { border-color: var(--ink-secondary); }
+.vz-query[data-wrap] { min-height: var(--control-md); max-height: calc(6 * var(--text-code-lh) + var(--space-3)); padding-block: calc((var(--control-md) - var(--text-code-lh)) / 2 - var(--hairline)); white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; } /* one line to six, then it scrolls */
+.vz-query[aria-invalid="true"] { border-color: var(--status-critical); }
+.vz-query[aria-invalid="true"] .vz-query-error { text-decoration: underline wavy var(--status-critical); text-decoration-skip-ink: none; text-underline-offset: var(--space-half); }
+.vz-query-word { color: var(--ink-secondary); } /* structure by weight and ink, never by colour: what a query reads is strong, what it does to it is quiet */
+.vz-query-hint { color: var(--ink-muted); }
 textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink); }
 
 /* Progress: measured work. The bar exists only when its length is a real fraction. */
@@ -809,15 +833,227 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
 .vz-progress-text > :first-child { flex: 1; min-width: 0; }
 .vz-progress-action { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: var(--space-half); position: relative; }
 
+/* ---- The parts of a view (v10). project/views.md says which part stands where, what each holds and what leaves first on a narrow screen. ---- */
+
+/* Icon: 16 px, one line in the colour of the words beside it. The drawings are src/icons.svg, one sprite a page holds once; an icon is
+   <svg class="vz-icon" aria-hidden="true"><use href="#i-search"/></svg>. Its name is the control's (aria-label), never the icon's. */
+.vz-icon { display: block; flex: none; width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+.vz-link > .vz-icon { display: inline-block; vertical-align: text-bottom; }
+.vz-logo { stroke-width: var(--stroke); } /* the product's mark */
+.vz-button[data-icon] { width: var(--control-md); padding: 0; }
+.vz-button[data-icon][data-size="sm"] { width: var(--control-sm); }
+.vz-button[data-icon][data-quiet] { color: var(--ink-secondary); }
+.vz-button[data-icon][data-quiet]:hover { color: var(--ink); }
+.vz-button > .vz-icon:last-child:not(:only-child) { margin-right: calc(-1 * var(--space-1)); } /* a chevron at the end of a button's words stands in from the edge as far as the words do, optically */
+.vz-button-name { color: var(--ink-secondary); } /* "Step 6 min", "Service checkout-api": what it sets, then to what */
+/* A button whose word changes keeps the box of its widest word: the word is laid out, unseen, over the one that shows. */
+.vz-button[data-widest] { flex-direction: column; gap: 0; }
+.vz-button[data-widest]::before { content: attr(data-widest); height: 0; overflow: hidden; visibility: hidden; }
+/* The tooltip of an icon button, in the browser's top layer: the control's name again, and its shortcut. Placed by script. */
+.vz-tooltip[popover] { position: fixed; inset: auto; margin: 0; border: 0; }
+.vz-tooltip:not(:popover-open)[popover] { display: none; }
+
+/* Bar: one row at every width. The product, its three sections with what fires, the search, the tenant. */
+.vz-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-6); min-height: calc(var(--control-md) + var(--space-4) + var(--hairline)); padding-inline: var(--space-6); border-bottom: var(--hairline) solid var(--rule); }
+.vz-bar a { position: relative; display: inline-flex; align-items: center; align-self: stretch; gap: var(--space-2); padding-inline: var(--space-1); margin-inline: calc(-1 * var(--space-1)); color: var(--ink-secondary); text-decoration: none; white-space: nowrap; }
+.vz-bar a:hover { color: var(--ink); }
+.vz-bar a:active, .vz-bar a[data-pressed] { background: var(--pressed); color: var(--ink); }
+.vz-bar a:focus-visible { outline-offset: calc(-1 * var(--stroke)); }
+.vz-bar .vz-bar-home { min-height: calc(var(--control-md) + var(--space-4)); color: var(--ink); font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-bar-nav { display: flex; align-self: stretch; gap: var(--space-6); min-height: calc(var(--control-md) + var(--space-4)); }
+.vz-bar-nav > a[aria-current] { color: var(--ink); font: var(--text-ui-strong); box-shadow: inset 0 calc(-1 * var(--stroke)) 0 var(--ink); }
+.vz-bar-count { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink); }
+.vz-bar-end { display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
+.vz-bar-search { position: relative; display: inline-flex; flex: 0 1 var(--search-field); align-items: center; gap: var(--space-2); height: var(--control-md); min-width: var(--control-md); padding: 0 var(--space-2); font: var(--text-ui); color: var(--ink-secondary); text-align: left; white-space: nowrap; background: var(--sunken); border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); cursor: pointer; }
+.vz-bar-search:hover { color: var(--ink); background: var(--hover); }
+.vz-bar-search:active, .vz-bar-search[data-pressed] { color: var(--ink); background: var(--pressed); }
+.vz-bar-search > .vz-kbd { margin-left: auto; }
+.vz-bar-end > .vz-menu-anchor { flex: none; }
+@media (max-width: 1199px) { .vz-bar-search > .vz-kbd { display: none; } }
+@media (min-width: 640px) { .vz-bar-end .vz-bar-narrow { display: none; } }
+@media (max-width: 639px) {
+  .vz-bar { gap: 0 var(--space-4); padding-inline: var(--space-4) var(--space-1); }
+  .vz-bar-nav { gap: var(--space-4); }
+  .vz-bar-home > :not(.vz-icon), .vz-bar-search > :not(.vz-icon), .vz-bar-wide { display: none; }
+  .vz-bar-end { gap: 0; }
+  .vz-bar-search { flex: none; justify-content: center; width: var(--control-md); padding: 0; background: transparent; border-color: transparent; }
+}
+@media (max-width: 379px) {
+  .vz-bar { gap: 0 var(--space-2); padding-inline: var(--space-3) 0; }
+  .vz-bar .vz-bar-home { display: none; }
+  .vz-bar-nav { gap: var(--space-3); }
+  .vz-bar-nav > a { gap: var(--space-1); font: var(--text-small); }
+  .vz-bar-nav > a[aria-current] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
+}
+
+/* View: a page in v10's form. Its head is a title, what is true now, and one row of acts; then the answer. */
+.vz-view { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-3) var(--space-6) var(--space-6); min-width: 0; container-type: inline-size; }
+@media (max-width: 639px) { .vz-view { gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); } }
+.vz-head { display: grid; grid-template-columns: minmax(min(100%, var(--overlay-min)), 1fr) auto; align-items: center; gap: var(--space-1) var(--space-6); min-width: 0; }
+.vz-head-title { margin: 0; font: var(--text-title); letter-spacing: var(--text-title-track); overflow-wrap: anywhere; }
+.vz-head-state { --mark-size: var(--space-3); grid-column: 1 / -1; margin: 0; font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-head-line { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 var(--space-4); min-height: 1lh; margin: 0; color: var(--ink-secondary); } /* always there, so nothing under the head moves when something fires: what the view is for, or what is wrong */
+.vz-head-line > * { min-width: 0; }
+:is(.vz-head-state, .vz-head-line, .vz-answer) .vz-mark { margin-right: var(--space-2); vertical-align: middle; }
+.vz-head-line b, .vz-head-line .vz-link { color: var(--ink); }
+.vz-head-acts { grid-area: 1 / 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3) var(--space-2); min-width: 0; }
+.vz-head-age { margin-right: var(--space-1); font: var(--text-small); color: var(--ink-muted); white-space: nowrap; }
+@container (max-width: 639px) {
+  .vz-wide { display: none; } /* what a narrow view keeps in its menu instead */
+  .vz-head { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .vz-head-title { font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+  .vz-head-acts { grid-area: auto; justify-content: flex-start; }
+  .vz-head-acts > :is(.vz-range-control, .vz-input, .vz-button[data-tone]) { flex: 1 1 0; }
+}
+@container (min-width: 640px) { .vz-narrow { display: none; } }
+
+/* Range control: the range in words, which opens the panel, and an arrow each way. The arrows stand after the words, so pressing one again
+   and again never moves it: the control ends where it ended, and its words grow to the left. */
+.vz-range-control { display: inline-flex; min-width: 0; border: var(--hairline) solid var(--rule); border-radius: var(--radius-2); }
+.vz-range-control > .vz-menu-anchor { flex: 1 1 auto; min-width: 0; }
+.vz-range-control .vz-button { height: calc(var(--control-md) - 2 * var(--hairline)); border: 0; border-radius: var(--radius-1); }
+.vz-range-control > .vz-button { border-left: var(--hairline) solid var(--rule); border-radius: 0; }
+.vz-range-control > .vz-button:last-child { border-radius: 0 var(--radius-1) var(--radius-1) 0; }
+.vz-range-control > .vz-menu-anchor > .vz-button { width: 100%; }
+.vz-range-words { overflow: hidden; text-overflow: ellipsis; }
+.vz-range-panel { display: flex; flex-direction: column; gap: var(--space-3); width: var(--range-panel); max-width: calc(var(--viewport-inline) - 2 * var(--space-4)); padding: var(--space-3); white-space: normal; }
+.vz-range-panel > p { margin: 0; }
+.vz-range-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--space-2); }
+.vz-range-typed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); padding-top: var(--space-3); border-top: var(--hairline) solid var(--rule); }
+.vz-range-typed > :not(.vz-field) { grid-column: 1 / -1; }
+/* A choice in a panel or a menu that is not a command: a row with room for its tick. */
+.vz-choice { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--row); padding: 0 var(--space-2); font: var(--text-ui); color: var(--ink); text-align: left; white-space: nowrap; background: transparent; border: 0; border-radius: var(--radius-2); cursor: pointer; }
+.vz-choice:hover { background: var(--hover); }
+.vz-choice:active, .vz-choice[data-pressed] { background: var(--pressed); }
+
+/* Panel in one row: what it measures, its unit, at the right what differs from the page, and the menu that holds the rest. */
+.vz-panel-row { display: flex; align-items: baseline; gap: var(--space-2); min-height: var(--control-sm); }
+.vz-panel-row > .vz-panel-title { min-width: 0; padding-block: calc((var(--control-sm) - var(--text-ui-lh)) / 2); overflow-wrap: anywhere; }
+.vz-panel-unit { flex: none; font: var(--text-small); color: var(--ink-muted); }
+.vz-panel-acts { display: flex; flex: none; align-items: center; align-self: flex-start; gap: var(--space-2); min-height: var(--control-sm); margin-left: auto; font: var(--text-small); color: var(--ink-secondary); }
+.vz-panel-acts > .vz-status { font: var(--text-small); }
+.vz-panel-missing { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); min-height: var(--plot); padding-left: var(--axis); } /* in the plot's place, at its height: what happened, and the act that helps */
+.vz-panel-missing > p { margin: 0; max-width: var(--measure); color: var(--ink-secondary); }
+.vz-group { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.vz-group-title { margin: 0; font: var(--text-label); color: var(--ink-secondary); }
+
+/* Number: the figure with its unit, its line beside it while there is room, and one line that says its state. */
+.vz-number { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); height: var(--text-display-lh); overflow: hidden; } /* a sparkline with no room beside the figure wraps out of sight: the figure is the answer */
+.vz-number > .vz-stat-value { flex: none; white-space: nowrap; }
+.vz-spark { display: block; flex: 1 1 calc(var(--spark) / 2); min-width: calc(var(--spark) / 2); max-width: var(--spark); height: var(--spark-height); overflow: visible; }
+@container (max-width: 639px) { .vz-grid > .vz-panel:has(> .vz-number) { grid-column: span 6; } } /* numbers stand two to a row on a phone */
+.vz-number-state { margin: 0; min-height: 1lh; font: var(--text-small); color: var(--ink-secondary); }
+
+/* The line under a query or a chart's title: how many, the answer in a sentence, and at its right what can be done with it. */
+.vz-answer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: var(--control-md); }
+.vz-answer > p { flex: 1 1 var(--overlay-min); min-width: 0; margin: 0; }
+.vz-beside { display: grid; grid-template-columns: minmax(0, 1fr) var(--aside); align-items: start; gap: var(--space-4) var(--space-6); min-width: 0; }
+.vz-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--space-6); min-width: 0; }
+.vz-beside > *, .vz-columns > * { min-width: 0; }
+@container (max-width: 1199px) { .vz-beside { grid-template-columns: minmax(0, 1fr); } .vz-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 639px) { .vz-columns { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); } }
+
+.vz-explore-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); min-width: 0; } /* what to look at, and when: the head of Explore, whose title is in its address and its tab */
+.vz-list-detail { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: var(--space-6); min-width: 0; } /* a list, and what is open from it. Narrower than breakpoint-wide one of the two shows */
+.vz-list-detail > * { min-width: 0; }
+@container (min-width: 1200px) { .vz-list-detail .vz-detail-back { display: none; } }
+@container (max-width: 1199px) { .vz-list-detail { grid-template-columns: minmax(0, 1fr); } .vz-list-detail:not([data-open]) > :last-child, .vz-list-detail[data-open] > :first-child { display: none; } }
+@container (max-width: 639px) { .vz-explore-row > .vz-head-acts { flex: 1 1 100%; } }
+
+/* Search: finds things before it runs commands. A dialog at one place under the bar, so typing never moves it; its list grows downward. */
+.vz-search { display: flex; flex-direction: column; background: var(--raised); color: var(--ink); }
+dialog.vz-search { width: var(--search); max-width: calc(100% - 2 * var(--space-4)); max-height: calc(100% - 2 * (var(--control-md) + var(--space-4) + var(--space-6))); margin: calc(var(--control-md) + var(--space-4) + var(--space-6)) auto auto; padding: 0; border: 0; border-radius: var(--radius-3); box-shadow: var(--shadow-overlay); overflow: hidden; }
+dialog.vz-search:not([open]) { display: none; }
+dialog.vz-search::backdrop { background: var(--scrim); }
+.vz-search-head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: var(--hairline) solid var(--rule); color: var(--ink-secondary); }
+.vz-search-head > .vz-input { flex: 1 1 0; border-color: transparent; background: transparent; font: var(--text-body); }
+.vz-search-list { flex: 0 1 auto; min-height: 0; padding: var(--space-1); overflow-y: auto; }
+.vz-search-group { margin: 0; padding: var(--space-2) var(--space-2) var(--space-1); font: var(--text-label); color: var(--ink-secondary); }
+.vz-search-list [role="option"] { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row); padding: 0 var(--space-2); border-radius: var(--radius-2); cursor: pointer; }
+.vz-search-list [role="option"]:hover { background: var(--hover); }
+.vz-search-list [role="option"][aria-selected="true"] { background: var(--rule); box-shadow: inset var(--stroke) 0 0 var(--ink); }
+.vz-search-list [role="option"]:active, .vz-search-list [role="option"][data-pressed] { background: var(--pressed); }
+.vz-search-list [role="option"] > .vz-mark, .vz-search-list [role="option"] > .vz-icon { flex: none; margin-inline: calc((var(--icon) - var(--mark-size)) / 2); }
+.vz-search-list [role="option"] > .vz-icon { margin-inline: 0; color: var(--ink-secondary); }
+.vz-search-gap { flex: none; width: var(--icon); }
+.vz-search-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vz-search-why { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-small); color: var(--ink-secondary); }
+.vz-search-close { margin-right: calc(-1 * var(--space-2)); }
+@media (min-width: 640px) { .vz-search-close { display: none; } } /* with a keyboard Escape closes it, and a press beside it; full screen, there is no beside */
+.vz-search-foot { flex: none; margin: 0; padding: var(--space-2) var(--space-3); border-top: var(--hairline) solid var(--rule); font: var(--text-small); color: var(--ink-secondary); }
+@media (max-width: 639px) {
+  dialog.vz-search { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; border-radius: 0; box-shadow: none; }
+  .vz-search-foot { display: none; }
+  .vz-search-list [role="option"] { flex-wrap: wrap; padding-block: var(--space-1); }
+  .vz-search-list [role="option"] > .vz-search-why { flex: 1 0 100%; margin-left: calc(var(--icon) + var(--space-2)); }
+}
+
+/* First page: what stands before a person has shown a key. One column with the way in, and from breakpoint-wide an example at its right. */
+.vz-entry { display: grid; grid-template-columns: minmax(0, 1fr); min-height: var(--viewport-block); }
+.vz-entry-main { display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: calc(var(--entry-content) + 2 * var(--space-4)); min-width: 0; padding: var(--space-6) var(--space-4); }
+.vz-entry-home { display: inline-flex; align-items: center; align-self: flex-start; gap: var(--space-2); font: var(--text-heading); letter-spacing: var(--text-heading-track); }
+.vz-entry-title { margin: var(--space-12) 0 0; font: var(--text-display); letter-spacing: var(--text-display-track); }
+.vz-entry-main > p { margin: 0; }
+.vz-entry-main > .vz-stack > .vz-button { width: 100%; }
+.vz-entry-foot { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); margin-top: auto; }
+.vz-entry-example { display: none; }
+.vz-input-group { position: relative; display: flex; min-width: 0; } /* a field with one act inside it: Show */
+.vz-input-group > .vz-input { padding-right: calc(2 * var(--control-md)); }
+.vz-input-group > .vz-button { position: absolute; top: calc((100% - var(--control-sm)) / 2); right: var(--space-1); }
+@media (max-width: 639px) { .vz-entry-title { margin-top: var(--space-6); font: var(--text-title); letter-spacing: var(--text-title-track); } }
+@media (min-width: 1200px) {
+  .vz-entry { grid-template-columns: var(--entry) minmax(0, 1fr); }
+  .vz-entry-main { max-width: none; padding: var(--space-8) calc((var(--entry) - var(--entry-content)) / 2) var(--space-8); }
+  .vz-entry-title { margin-top: calc(2 * var(--space-12)); }
+  .vz-entry-example { display: flex; flex-direction: column; justify-content: center; gap: var(--space-4); min-width: 0; padding: var(--space-12); background: var(--sunken); }
+}
+
+/* Wall screen: a dashboard read from across a room. No bar, no controls, no pointer. Its sizes are multiples of wall-unit, so the picture is
+   the same on every screen. What does not fit is on the next page of it, never below. */
+.vz-wall-frame { container-type: size; aspect-ratio: 16 / 9; overflow: hidden; border: var(--hairline) solid var(--rule); } /* a wall shown as a picture: in a preview, or where a person chooses what the wall shows */
+.vz-wall-frame > .vz-wall { height: 100%; }
+.vz-wall { display: flex; flex-direction: column; gap: calc(3 * var(--wall-space)); height: var(--viewport-block); padding: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); overflow: hidden; font-size: var(--wall-label); line-height: var(--wall-leading); }
+.vz-wall-head { display: flex; align-items: baseline; justify-content: space-between; gap: calc(4 * var(--wall-space)); }
+.vz-wall-title, .vz-wall-clock { margin: 0; font-size: var(--wall-title); font-weight: var(--text-display-weight); letter-spacing: var(--text-display-track); }
+.vz-wall-band { --mark-size: calc(2 * var(--wall-space)); display: flex; align-items: center; gap: calc(2 * var(--wall-space)) calc(5 * var(--wall-space)); min-height: var(--wall-band); padding-inline: calc(3 * var(--wall-space)); font-size: var(--wall-words); background: var(--sunken); border: var(--hairline) solid var(--rule); }
+.vz-wall-band > * { margin: 0; }
+.vz-wall-band > :last-child:not(:first-child) { margin-left: auto; }
+.vz-wall-band .vz-mark { margin-right: calc(2 * var(--wall-space)); vertical-align: middle; }
+.vz-wall-band[data-state="critical"] { color: var(--on-critical); background: var(--critical-fill); border-color: transparent; }
+.vz-wall-band[data-state="critical"] .vz-mark[data-state="critical"] { background: currentColor; }
+.vz-wall-numbers, .vz-wall-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(3 * var(--wall-space)) calc(5 * var(--wall-space)); min-height: 0; }
+.vz-wall-charts { flex: 1 1 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.vz-wall-panel { --mark-size: calc(3 * var(--wall-space) / 2); display: flex; flex-direction: column; gap: var(--wall-space); min-width: 0; min-height: 0; padding-top: var(--wall-space); border-top: var(--hairline) solid var(--ink); }
+.vz-wall-panel > * { margin: 0; }
+.vz-wall-panel > h2 { font: inherit; font-weight: var(--text-ui-strong-weight); }
+.vz-wall-panel > h2 > span { font-weight: var(--text-ui-weight); color: var(--ink-secondary); }
+.vz-wall-figure { font-size: var(--wall-figure); line-height: 1; letter-spacing: var(--text-display-track); white-space: nowrap; }
+.vz-wall-figure > span { margin-left: var(--wall-space); font-size: var(--wall-words); letter-spacing: normal; color: var(--ink-secondary); }
+.vz-wall-panel .vz-status { gap: calc(3 * var(--wall-space) / 2); }
+.vz-wall-chart { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr) var(--wall-names); gap: calc(3 * var(--wall-space)); min-height: 0; }
+.vz-wall-names { display: flex; flex-direction: column; gap: var(--wall-space); margin: 0; padding: 0; list-style: none; }
+.vz-wall-names > li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--wall-space); }
+.vz-wall-names > li > :last-child { grid-column: 2; font-weight: var(--text-ui-strong-weight); color: var(--ink); }
+.vz-wall-names > li { color: var(--ink-secondary); }
+.vz-wall-foot { display: flex; justify-content: space-between; gap: calc(4 * var(--wall-space)); margin: 0; font-size: var(--wall-axis); color: var(--ink-secondary); }
+
+/* Forced colours: the system's own palette replaces ours, so what carries a meaning by its fill keeps it (series keys, state marks), and what is
+   chosen takes the system's word for chosen. */
+@media (forced-colors: active) {
+  .vz-swatch, .vz-mark, .vz-status::before, .vz-plot { forced-color-adjust: none; }
+  .vz-segmented button:is([aria-pressed="true"], [aria-checked="true"]), .vz-segmented a[aria-current], .vz-search-list [role="option"][aria-selected="true"], .vz-table tbody tr[aria-selected="true"] td { color: HighlightText; background: Highlight; forced-color-adjust: none; } /* token-lint-ignore: the system's own colours for what is chosen, only while it replaces ours */
+  .vz-bar-nav > a[aria-current] { outline: var(--hairline) solid; }
+}
+
 /* Touch: a 44px hit area on every control without changing how it is drawn, except where a hit area cannot reach past its own box. */
 @media (pointer: coarse) {
   .vz { --strip: var(--control-touch); }
   .vz-chart { --chart-foot: var(--control-touch); --legend-head: calc(var(--control-touch) + var(--hairline)); --legend-row: calc(var(--control-touch) + var(--hairline)); }
-  .vz-button::after, .vz-segmented button::after, .vz-tabs button::after, .vz-nav a::after, .vz-progress-action::after {
+  .vz-button::after, .vz-segmented button::after, .vz-segmented a::after, .vz-tabs button::after, .vz-nav a::after, .vz-progress-action::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--control-touch)); height: var(--control-touch); transform: translate(-50%, -50%);
   }
   .vz-check { min-height: var(--control-touch); } /* real height: a checkbox in a form stack cannot overlap its neighbours */
-  .vz-button, .vz-segmented button, .vz-nav a { min-width: var(--control-touch); justify-content: center; }
+  .vz-button, .vz-segmented :is(button, a), .vz-nav a { min-width: var(--control-touch); justify-content: center; }
   .vz-done { min-height: var(--control-touch); }
   /* A link that stands alone is a control. A link inside running text (a paragraph, a list item, a help line, prose) is text and keeps its
      line; it is never the main path (v5 review, m1). In a list of links and in a timeline line, a link that is the item's own child stands
@@ -836,10 +1072,20 @@ textarea.vz-query { display: block; width: 100%; resize: none; color: var(--ink)
   .vz-tabs button, .vz-nav a { padding-block: var(--space-3); } /* a scrolling strip clips overflow, so the hit area has to be real height */
   .vz-segmented { row-gap: calc(var(--control-touch) - var(--control-md) + 2 * var(--hairline)); } /* a segmented control that wraps (320 px) keeps its segments' 44 px hit areas apart by space between its rows; they are drawn at their own height (v7 review, m3) */
   .vz-menu [role^="menuitem"] { height: var(--control-touch); }
+  .vz-choice { height: var(--control-touch); }
+  .vz-search-list [role="option"] { min-height: var(--control-touch); }
+  .vz-bar-search::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--control-touch)); height: var(--control-touch); transform: translate(-50%, -50%); }
+  .vz-bar-search { min-width: var(--control-touch); }
+  .vz-bar a { min-width: var(--control-touch); justify-content: center; }
+  .vz-bar .vz-bar-home { justify-content: flex-start; }
+  .vz-range-control .vz-button { height: calc(var(--control-touch) - 2 * var(--hairline)); }
+  .vz-panel-acts { min-width: var(--control-touch); justify-content: flex-end; }
+  .vz-panel-acts .vz-button[data-icon]::after { top: auto; bottom: calc(-1 * var(--space-1)); transform: translateX(-50%); } /* the menu's 44 px reach upward, over the space between panels, so they never take a touch meant for the plot */
+  .vz-panel-acts .vz-button[data-icon] { min-width: 0; }
   .vz-details > summary { min-height: var(--control-touch); }
-  .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-body-size); }
+  .vz-input, .vz-select, .vz-input[data-mono] { height: var(--control-touch); font-size: var(--text-touch); }
   .vz-filters { min-height: calc(var(--text-label-lh) + var(--space-1) + var(--control-touch)); } /* its fields are control-touch tall with a finger: the row reserves that */
   textarea.vz-input { height: auto; }
-  .vz-query { display: flex; align-items: center; min-height: var(--control-touch); font-size: var(--text-body-size); } /* an editor inside it inherits the size */
+  .vz-query { display: flex; align-items: center; min-height: var(--control-touch); font-size: var(--text-touch); } /* an editor inside it inherits the size */
   .vz-query > * { flex: 1; min-width: 0; font-size: inherit; }
 }

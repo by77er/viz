@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Payments webhook errors · viz</title>
+<!-- Written by reviews/system-v10/compose.mjs. Do not edit: change the script and run it. -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">
+<link rel="stylesheet" href="../../../dist/viz.css">
+<script src="../../../dist/viz-press.js" defer></script>
+<style>html{background:var(--ground)}body{margin:0}</style></head>
+<body class="vz">
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
+<a class="vz-button vz-skip" href="#main">Skip to content</a>
+<header class="vz-bar">
+  <a class="vz-bar-home" href="dashboards.html" aria-label="viz, home"><svg class="vz-icon vz-logo" aria-hidden="true"><use href="#i-viz"/></svg><span>viz</span></a>
+  <nav class="vz-bar-nav" aria-label="Sections"><a href="explore.html">Explore</a><a href="dashboards.html">Dashboards</a><a href="monitors.html" aria-current="page" aria-label="Monitors: 2 firing, 1 that nobody has">Monitors<span class="vz-bar-count"><span class="vz-mark" data-state="critical"></span>2</span></a></nav>
+  <div class="vz-bar-end">
+    <button class="vz-bar-search" aria-haspopup="dialog" aria-label="Search"><svg class="vz-icon" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span><kbd class="vz-kbd">Ctrl K</kbd></button>
+    <span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-1" class="vz-button" data-quiet aria-label="acme-prod: your key, settings and help"><span class="vz-bar-wide">acme-prod</span><svg class="vz-icon vz-bar-wide" aria-hidden="true"><use href="#i-chevron-down"/></svg><svg class="vz-icon vz-bar-narrow" aria-hidden="true"><use href="#i-person"/></svg></button><div class="vz-menu" role="menu" id="v-menu-1" aria-label="acme-prod" data-align="end"><p class="vz-menu-note">You are in acme-prod, with the key dana-laptop. It may read, write and administer.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Settings</button><button role="menuitem" tabindex="-1">Keys</button><button role="menuitem" tabindex="-1">Help</button><button role="menuitem" tabindex="-1">Documentation</button><div role="separator"></div><button role="menuitemradio" tabindex="-1" aria-checked="true">System theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Light theme</button><button role="menuitemradio" tabindex="-1" aria-checked="false">Dark theme</button><div role="separator"></div><button role="menuitem" tabindex="-1">Sign out</button></div></span>
+  </div>
+</header>
+<main class="vz-view" id="main">
+  <header class="vz-head">
+    <h1 class="vz-head-title">Payments webhook errors</h1>
+    <p class="vz-head-state"><span class="vz-mark" data-state="blind"></span>Not watching: unknown function <code class="vz-code">rate_over_time</code></p>
+    <p class="vz-head-line"><b>Nobody is told whatever the value is</b>, since Ari changed the query on 17 Nov 16:40.</p>
+    <div class="vz-head-acts"><span class="vz-head-age vz-wide">Tried <span class="vz-qty">20 s</span> ago</span><a class="vz-button" data-tone="blue" href="explore.html">Open the query in Explore</a><span class="vz-menu-anchor"><button aria-haspopup="menu" aria-expanded="false" aria-controls="v-menu-4" class="vz-button" data-icon data-tip aria-label="More about this monitor"><svg class="vz-icon" aria-hidden="true"><use href="#i-more"/></svg></button><div class="vz-menu" role="menu" id="v-menu-4" aria-label="This monitor" data-align="end"><p class="vz-menu-note">Checkout is slower than its objective. Start with the traces of the slowest route.</p><div role="separator"></div><button role="menuitem" tabindex="-1">Check now <kbd class="vz-kbd">R</kbd></button><button role="menuitem" tabindex="-1">Show the graph as text</button><button role="menuitem" tabindex="-1">Copy for an agent</button><button role="menuitem" tabindex="-1">Copy link</button></div></span></div>
+  </header>
+  <section class="vz-section"><h2 class="vz-section-title">The query viz cannot run</h2><div class="vz-query" data-wrap aria-invalid="true"><div>sum(<span class="vz-query-error">rate_over_time</span>(<b>webhook_errors_total</b>{service="payments"}[5m]))</div></div><p class="vz-help" data-error>There is no function <code class="vz-code">rate_over_time</code>. Did you mean <code class="vz-code">rate</code>?</p></section>
+  <div class="vz-columns"><section class="vz-section"><h2 class="vz-section-title">What happened</h2><ol class="vz-timeline"><li><time class="vz-qty">17 Nov 16:41</time><span class="vz-mark" data-state="blind"></span><p>Stopped watching: the query has an unknown function. The owner, payments, was not told.</p></li><li><time class="vz-qty">17 Nov 16:40</time><span class="vz-mark" data-state="info"></span><p>Ari changed the query.</p></li><li><time class="vz-qty">4 Nov 11:20</time><span class="vz-mark" data-state="ok"></span><p>Quiet again after <span class="vz-qty">12 min</span>.</p></li></ol></section>
+    <section class="vz-section"><h2 class="vz-section-title">What it should watch</h2><dl class="vz-kv"><dt>Fires when</dt><dd>errors are above <span class="vz-qty">1 per second</span> for <span class="vz-qty">10 min</span></dd><dt>Tells</dt><dd>payments-oncall, again every <span class="vz-qty">4 h</span></dd><dt>Owner</dt><dd>payments</dd></dl></section></div>
+</main>
+<script src="../../../src/parts-demo.js"></script>
+</body></html>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · viz</title>
+<!-- Written by reviews/system-v10/compose.mjs. Do not edit: change the script and run it. -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../dist/fonts/SchibstedGrotesk-Variable.woff2">
+<link rel="stylesheet" href="../../../dist/viz.css">
+<link rel="stylesheet" href="../stand-in.css">
+<script src="../../../dist/viz-press.js" defer></script>
+<style>html{background:var(--ground)}body{margin:0}</style></head>
+<body class="vz">
+<svg xmlns="http://www.w3.org/2000/svg" class="vz-icons" aria-hidden="true" hidden>
+  <symbol id="i-viz" viewBox="0 0 16 16"><path d="M1 12 5 5l3 4 3-6 4 9"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.75"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.1 9.1A5.25 5.25 0 1 1 12 4.6M12.5 1.75V5H9.25"/></symbol>
+  <symbol id="i-full-screen" viewBox="0 0 16 16"><path d="M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M8 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1M12.5 7.5a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6.5 3.25H2.75v10h10V9.5M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.5c.5-2.9 2.6-4.25 5.25-4.25s4.75 1.35 5.25 4.25"/></symbol>
+</svg>
+<div class="vz-entry"><main class="vz-entry-main" id="main">
+  <span class="vz-entry-home"><svg class="vz-icon vz-logo" aria-hidden="true"><use href="#i-viz"/></svg>viz</span>
+  <h1 class="vz-entry-title">See what your services are doing</h1>
+  <p>Metrics, logs and traces on one page, and a monitor that tells you when to look.</p>
+  <form class="vz-stack"><div class="vz-field"><label class="vz-label" for="v-key-1">Your key</label><div class="vz-input-group"><input class="vz-input" id="v-key-1" type="password" data-mono value="" autocomplete="current-password" spellcheck="false"><button class="vz-button" type="button" data-size="sm" data-quiet aria-pressed="false" aria-label="Show the key">Show</button></div></div>
+    <label class="vz-check"><input type="checkbox"><span>Stay signed in on this device for <span class="vz-qty">30 d</span></span></label>
+    <button class="vz-button" data-tone="blue" type="submit">Sign in</button></form>
+  <p class="vz-secondary">No key? An administrator of your viz makes one in Settings. It needs the scope <code class="vz-code">read</code>.</p>
+  <nav class="vz-entry-foot" aria-label="Documentation"><a class="vz-link" href="#">Getting started</a><a class="vz-link" href="#">Connect an agent</a><a class="vz-link" href="#">Documentation</a></nav>
+</main>
+<section class="vz-entry-example" aria-label="An example"><div class="vz-stack"><p class="vz-secondary">An example: a deploy at 09:41, a database that slows at 12:58, and the monitor that tells Dana at 13:07.</p><section class="vz-panel" data-span="12" aria-label="A shop's checkout, p99 by route">
+      <div class="vz-panel-row"><h2 class="vz-panel-title">A shop's checkout, p99 by route</h2><span class="vz-panel-unit">ms</span><div class="vz-panel-acts"> </div></div>
+      <div class="vz-chart" data-size="sm" data-chart="latency" data-view="v10-entry" data-plot="watch" data-legend="line" data-watch></div>
+    </section><p><a class="vz-link" href="#">Look around this example</a> without a key.</p></div></section></div>
+<script src="../../../dist/viz-chart.js"></script><script src="../../../flows/fixture.js"></script><script src="../stand-in.js"></script><script src="../../../src/parts-demo.js"></script>
+</body></html>
