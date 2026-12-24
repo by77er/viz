@@ -162,14 +162,18 @@ describe('the incident schedule', () => {
     expect(latestWindow('payments', w.end + 30 * MINUTE)).toEqual(w)
   })
 
-  it('severity is 0 outside a window, near its peak in the middle, and ramps at the edges', () => {
+  it('severity is 0 outside a window, near its peak in the middle, and builds up and lets go at the edges', () => {
     const w = bad('payments')
     expect(severity('payments', w.start - MINUTE)).toBe(0)
     expect(severity('payments', w.end)).toBe(0)
     expect(severity('payments', middle(w))).toBeGreaterThan(0.8 * w.peak)
     expect(severity('payments', middle(w))).toBeLessThanOrEqual(w.peak)
     expect(severity('payments', w.start + MINUTE)).toBeGreaterThan(0)
-    expect(severity('payments', w.start + MINUTE)).toBeLessThan(severity('payments', middle(w)))
+    for (const one of windowsBetween(DAY - 60 * 24 * HOUR, DAY + 24 * HOUR)) {
+      expect(severity(one.kind, one.start)).toBe(0) // the first sample is still healthy
+      expect(severity(one.kind, one.start + 15_000)).toBeLessThan(0.1 * one.peak) // the next is a tenth of the way at most
+      expect(severity(one.kind, one.end - 15_000)).toBeLessThan(0.2 * one.peak) // and the last nearly over
+    }
   })
 
   it('the metrics carry it: checkouts failing, charges slow, orders waiting, the Postgres pool full', () => {
