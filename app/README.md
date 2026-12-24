@@ -2511,6 +2511,8 @@ later source changes are a series' name and a reserved line, in neither a mutant
 | | A spec is drawn without the model's validation | unit and e2e (stops: the page never says the spec is invalid) |
 | | A panel that is not drawn does not say so | e2e (two checks) |
 | Served | `/dashboards` is not in `serve.json` | unit (`lists every route of the router as a document`) and `e2e/prod.cjs` |
+| Reload (D109, 2026-12-24: 2 of 2 killed) | A failed panel does not keep the place of its text form, so what is under it moves up when the failure comes | e2e (`[reload]`: the layout shift of a reload at 400 px) |
+| | A figure waits one line tall, whatever its words take | e2e (`[reload]`: the same, over two days) |
 
 What the run showed about the checks themselves: three mutants were first caught by
 `e2e/dashboards.cjs` *stopping* on an element that was not there, not by a named check; the
@@ -3187,10 +3189,72 @@ serves the build is D74 (with D75 for the hostnames).
   coarse-then-refine loading.
 - The `X-Viz-*` cost of a query is kept and shown nowhere, and the app does not ask
   `/api/v1/plan` what a query would cost before running it.
-- Not run against: a deployed (Cloudflare) viz; Grafana-style clients; Safari and Firefox;
-  real touch hardware; a screen reader by ear; 200% zoom beyond the one image.
+- Not run against: a deployed (Cloudflare) viz; Grafana-style clients; Safari itself (the suites run in
+  Playwright's WebKit and Firefox builds since D109: "In Firefox and WebKit"); real touch hardware; a screen reader
+  by ear; 200% zoom beyond the one image.
 
 ## Verification
+
+### In Firefox and WebKit (2026-12-24, D109)
+
+The suites run in the builds of Firefox (155) and WebKit (26.6) that Playwright 1.63.0 brings, as they do in Chromium
+(153): `VIZ_E2E_BROWSER=firefox node e2e/app.cjs`, or as CI does it,
+`node deploy/ci/browsers.mjs run app --engine webkit` from the repository's root. GitHub runs them so every Monday, and
+nothing there can stop a merge (`deploy/README.md`, "In a browser").
+
+**What a person notices of this change**, in any browser unless it says otherwise:
+
+- With a finger, "Actions…" in a row that a narrow screen has folded opens its menu again. Since the design system's layers
+  became tokens a tap on it opened the row instead (320 and 400 px).
+- A dashboard's panel whose query fails stays as tall as it was while it waited, and a figure waits as tall as the words
+  under it will stand. What is below them no longer moves when the answer comes.
+- In WebKit, Explore stays where it was scrolled to when the chart becomes a table, and when the first answer comes
+  (`src/lib/HeldBody.tsx`). WebKit lays the page out in the middle of such a change, with the old form gone and the new one
+  still without a height, and moved a page that was scrolled beyond that shorter end up: on a phone from 484 px to 212.
+  Two checks of `e2e/app.cjs` found it. With the panel's height held only from the change on, the second still failed (a page
+  wheeled to 250 px was left at 120): the height has to be laid out before the old form goes.
+
+**Speed of that repair**, which adds a layout to each change of form (`tools/speed.mjs` of the design system, before and
+after in turns on one GitHub runner, 20 runs each, Chromium, medians in ms; not the reference machine, so the difference
+is what counts):
+
+| | Desktop, 4 series | Desktop, 200 | Phone, 4 series | Phone, 200 |
+|---|---|---|---|---|
+| Chart to table (limit 100) | 26 → 28 | 49 → 49 | 42 → 44 | 65 → 75 |
+| Table to text (100) | 16 → 18 | 20 → 22 | 38 → 38 | 40 → 38 |
+| Text to chart (100) | 18 → 21 | 19 → 20 | 37 → 37 | 37 → 36 |
+| Response to paint (100) | 34 → 33 | 68 → 72 | 30 → 31 | 129 → 128 |
+| Press on "Run query" to the pressed frame (50) | 9 → 9 | 9 → 9 | 16 → 19 | 16 → 18 |
+| Layout shift while a query runs (0.05) | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+
+The one value over its limit, 200 series painted on the phone layout, is over it on that runner without the repair too.
+
+| Checks made, all passed (runs 51505873297 and, for Chromium's `layers.cjs`, 51505876841 on GitHub) | Chromium | Firefox | WebKit |
+|---|---|---|---|
+| `app.cjs` | 159 | 156 | 156 |
+| `dashboards.cjs` | 130 | 129 | 129 |
+| `monitors.cjs` | 88 | 88 | 88 |
+| `keys.cjs` | 135 | 135 | 135 |
+| `layers.cjs` | 212 | 212 | 212 |
+| `errors.cjs` | 14 | 14 | 14 |
+| `prod.cjs` | 24 | 24 | 24 |
+| `spacing.cjs` | 479 | 479 | 479 |
+
+**What differs, and where the suites allow for it:**
+
+- *Not made outside Chromium*, and printed as SKIP with the reason: a finger dragged across the plot (only Chromium can be
+  sent one), and the reload that must land where the page was scrolled to, with a coarse pointer (Firefox and WebKit have no
+  switch for one; with a fine pointer they make it).
+- *Firefox* takes taps on 43.5 to 44 px of a small button's 44 px, depending on where the button lies between two pixels:
+  it snaps the far edge of an area that a transform centres to a whole pixel. The check lets half a pixel pass there and
+  nowhere else (`hitAreas` in `e2e/lib.cjs`).
+- *WebKit* reports a request that a navigation cut off as an uncaught error of the page. For the suites' own two servers
+  that is left out; any other uncaught error still fails the suite.
+- *WebKit* has no idle callbacks. The app draws a chart that is far off screen after a timeout there, as it always did where
+  there are none.
+
+**Not implemented, not tested:** Safari itself, on a Mac or an iPhone (this is its engine as built for Linux); a finger's
+drag in Firefox and WebKit; any speed in them: the budgets are Chromium's.
 
 ### The release switch, with the legend change (2026-11-28 evening)
 
@@ -3945,8 +4009,8 @@ The shell's script is 146.0 kB compressed (the limit is 200 kB): 10.6 kB less th
   300 ms keeps the form on screen and writes it into the entry Back went to.
 - `e2e/measurements/` still holds the earlier changes' files (`fixes-*`, `rapi-*`, `cand-*`,
   `tune-*`, `fingerprint-*`, `mutants*.txt`): their tables are under "Earlier changes".
-- Not tested: Safari and Firefox, real touch hardware, a screen reader by ear, enlarged text
-  as distinct from zoom, a deployed viz, a clock change inside the window.
+- Not tested: Safari itself ("In Firefox and WebKit" says what its engine does), real touch hardware, a screen
+  reader by ear, enlarged text as distinct from zoom, a deployed viz, a clock change inside the window.
 
 ## Earlier changes: their verification and speed (2026-11-19, before v9)
 
@@ -4970,8 +5034,9 @@ module cache of its own per run.
   checkout incident at minute 40 of every third hour UTC (00:40, 03:40, 06:40 …) and the alert fires
   7 minutes later; for roughly the next half hour the firing span on the 3 h chart is too narrow for
   "Firing since hh:mm" and the chart keeps "Firing", so the check fails (06:48 and 07:00 here) and
-  passes later in the window (85 of 85 at 07:29 and 07:34, the span then 42 and 47 minutes wide). Not this round's code; the check should take the
-  span's width into account or the mock's clock should be fixed.
+  passes later in the window (85 of 85 at 07:29 and 07:34, the span then 42 and 47 minutes wide). Not this round's code.
+  **No longer so since D109**: the check asks for the words that fit the span's age, and `VIZ_E2E_NOW` runs any suite at a
+  chosen time (`deploy/README.md`, "How it was verified").
 - **A panel waits for every timeseries panel above it, of any label group** (the review asked only
   for the same group). Stricter than needed: a pods panel below a slow services panel is drawn
   provisionally and coloured again, which the services' answer cannot change. Its cost is a redraw

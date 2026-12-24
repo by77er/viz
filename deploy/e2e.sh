@@ -20,7 +20,7 @@
 # --state holds the tenants' owner keys, the receiver's secrets and the stage's address, in files of mode 0600. It is never part of
 # the results. `all` keeps its own in a temporary directory and removes it.
 #
-# Cost: spikes/s25-ci-stage/README.md (measured), and at the top of the workflow (the worst case).
+# Cost: US$0.02 to 0.08 a run, modelled from what two runs used (spikes/s25-ci-stage/README.md); the worst case is at the top of the workflow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -13,8 +13,8 @@
 # force-cancelled), run this again with `only_destroy`; until then the stage's ruler and the receiver stop by themselves three hours
 # after the deploy.
 #
-# Cost: under US$0.05 a run (modelled; spikes/s25-ci-stage/README.md has the measured parts). At worst US$2: the time limit
-# spent sending as fast as one runner can, and the stage left for a day. Nothing on GitHub's side: standard runners, public repository.
+# Cost: US$0.02 to 0.08 a run, modelled from what two runs used (spikes/s25-ci-stage/README.md). At worst US$2, modelled too: the time
+# limit spent sending as fast as one runner can, and the stage left for a day. Nothing on GitHub's side: standard runners, public repository.
 #
 # Where the secrets are: as in deploy.yml. The three jobs that hold the Cloudflare credentials refuse any ref but main as their first
 # step, get them only in the steps that call Cloudflare, and run no package's code beside them: the web app and the engines are

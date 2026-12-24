@@ -6796,9 +6796,12 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
   request that changes Playwright's version, since that brings new builds of all three browsers.
 - **Playwright comes from a lockfile of its own** (`deploy/ci/browsers/`), without install scripts. It fetches the
   browser builds its version names and checks no hash of them, so those jobs hold no secret and a read-only token.
+- **A suite passes when it exits with 0, says FAIL nowhere and made at least the number of checks its entry names.**
+  A suite that stopped half-way or was emptied by a change exits with 0 too.
 - **"CI passed" is the one check to require.** It waits for every other job and fails unless each that had something
   to do ran and passed (`deploy/ci/passed.mjs`).
-- **The suites of `e2e/` run by hand only**, from `main` only, in the `production` environment (`e2e.yml`): they need
+- **The suites of `e2e/` run by hand only**, from `main` only, with the secrets of the `production` environment
+  (`e2e.yml`; `deployment: false`, so no deployment to production is recorded for a test stage): they need
   a deployment, so they need the account's credentials and cost money. Every step is `deploy/e2e.sh`, so a person can
   run and debug the same thing against a stage; it deletes what it made whatever happened, and refuses a stage it did
   not make.
@@ -6814,7 +6817,9 @@ pending for ever, so none of it could be required. (c) Playwright's container im
 the browsers' bytes too: every job would then pull all three engines with their libraries to use one. (d) Firefox and
 WebKit on each pull request: three times the work for differences that are rare and mostly the engine's. (e) The
 end-to-end suites on pull requests or on a schedule: the first hands Cloudflare's credentials to code nobody merged, the
-second spends money and holds them when nobody looks.
+second spends money and holds them when nobody looks. (f) An environment of their own for the end-to-end suites: a rule
+set on `production` (a reviewer, a waiting time) would then not hold back the job that deletes the stage; but the owner
+would have to copy two secrets into it and keep them in step.
 
 **Would change if.** A browser job fails now and then without a cause in the change (then it leaves the required set
 until it is mended); Playwright publishes hashes of its builds (check them), or something in these jobs becomes worth
