@@ -84,7 +84,7 @@ New modules; the metrics code and its outputs are untouched (the golden files of
 |---|---|
 | `otel::decode_spans`, `otel::decode_logs`, `otel::encode_spans`, `otel::encode_logs`, `otel::stream_id` | `VZB1` signals 2 and 3 (`src/otel.rs`). Decode borrows, validates every rule of the contract (header, 8-byte alignment and zero padding, offsets, UTF-8, attribute lists sorted and unique with known types, ids, kinds, statuses, times, the label-name rule, every size limit) and never panics; for every input that decodes, encode gives the same bytes. `stream_id` is `batch::series_id`. |
 | `encode_spans(batches)` | Flush of span batches (`src/spans.rs`): one `spans` file per hour of start time (`SignalFile.hour`), then one `trace_index` file per day of the fragments' first start. Later row wins on `(trace_id, span_id)`. Sorted by `service_name` (nulls first), `span_name`, `start`, `trace_id`, `span_id`; promoted columns and typed residual maps; events and links as lists of structs; bloom filter on `trace_id`; page index on the sorted and pruned columns; the index fragment of `TRACES.md`. |
-| `encode_logs(batches)` | Flush of log batches (`src/logs.rs`): one `logs` file per day; sorted by `service_name`, `stream_id`, `ts`, `line`, `metadata`; rows equal on the row key are one (the later supplies the other columns); `line` pages at most 1 MiB; bloom filter on `trace_id`; the fragment of `LOGS.md` §5 with its bounded `streams` list. |
+| `encode_logs(batches)` | Flush of log batches (`src/logs.rs`): one `logs` file per day; sorted by `service_name`, `stream_id`, `ts`, `line`, `metadata`; rows equal on the row key are one (the later supplies the other columns); `line` pages at most 1 MiB, data pages of the metadata's values at most 256 KiB and one row (D116, `LOGS.md` §4); bloom filter on `trace_id`; the fragment of `LOGS.md` §5 with its bounded `streams` list. |
 | `*_with(…, &SignalWriteOptions)` | Smaller row groups and pages for tests. Row groups are cut at 100,000 rows or 16 MiB as the contracts count bytes. |
 | `read_spans`, `read_trace_index`, `read_logs`, `read_logs_row_groups` | Whole-file (or chosen row groups) readers through the `parquet` crate's record API (`src/otelread.rs`), rebuilding the logical view: promoted columns and residual maps merged into one sorted typed list. For tests and tools; not the query path. |
 | `merge_fragments` | `trace_index` fragments of one trace merged as `TRACES.md` says. |
@@ -412,7 +412,8 @@ the same rows split differently give the same bytes; per-batch `trace_index` fra
 into the fragment of the whole. Fixed tests: each decoder rule refused with its message, every
 proper prefix refused, maximal values accepted and read back (8,192-byte names, a 1,024-byte
 key with a 65,536-byte value, 128 events and links, a 256 KiB line, 128 metadata entries of 64
-KiB, 32 labels with an 8,192-byte value), promotion exactly as `TRACES.md` says, the file layout
+KiB, and one metadata value of 65,535 bytes since D116, 32 labels with an 8,192-byte value),
+promotion exactly as `TRACES.md` says, the file layout
 (compression, offset index, page index, bloom filters, dictionaries, statistics, sorting
 columns), `line` pages at most 1 MiB with lines up to 256 KiB, both row-group caps, hour and day
 boundaries (including 1970-01-01 and 2262-04-11), the bounded `streams` list, and `stream_id`
@@ -447,6 +448,36 @@ So about 5 µs a span and 2 µs a log line natively, and Parquet at 27% (spans) 
 of the batch bytes. The WASM speed of these encoders was not measured (no binding exports
 them yet). A single cold 20,000-span segment took 10.9 s per million spans; the table is the
 steady state over 50 segments.
+
+### Longer metadata values (D116, 2026-12-24)
+
+One structured metadata value may be 65,535 bytes long, where a stream label's limit of 8,192 bytes held before
+(`contracts/BATCH.md`, "Longer metadata values"). The Parquet writer looks at a page's size only between the pieces it is
+handed, so the metadata's values go to it in pieces of whole rows, at most 64 KiB or one row: a data page is at most 256 KiB
+and one piece. Handed a row group at once, a page had reached 996,366 bytes in the first form of the test
+`a_metadata_value_may_take_its_rows_whole_64_kib` (`tests/otel.rs`), which measures every page.
+
+`cargo test`: everything passes here and in `engine/wasm-query` (41) and `engine/wasm` (7). **Memory**, measured here in
+Node with the engine of `main` (c98a86f1) and with this one, on batches that `edge`'s own encoder made; the last column is
+the largest merge that compaction starts (8 files or 16 MiB). `main` could already hold a row's 64 KiB in eight values, so that
+is what the long ones are compared with: they need no more.
+
+| Rows | Engine | Flush of 4 MiB, peak MiB | Merge of 8 flushed files: MiB in, out, peak | The largest merge compaction starts: files, MiB in, out, peak |
+|---|---|---|---|---|
+| usual rows | main | 15.8 | 7.4, 13.1, **59.3** | 4: 13.1, 13.1, **51.1** |
+| usual rows | new | 15.8 | 7.4, 13.1, **58.4** | 4: 13.1, 13.1, **53.3** |
+| a trace of 64,000 bytes in 8 values | main | 15.3 | 7.9, 7.9, **67.3** | 8: 15.9, 15.9, **70.0** |
+| a trace of 64,000 bytes in 8 values | new | 15.3 | 7.9, 8.0, **63.4** | 7: 14.0, 13.9, **58.7** |
+| random text of 64,000 bytes in 8 values | main | 20.2 | 30.3, 30.5, **106.7** | 4: 15.1, 15.3, **58.8** |
+| random text of 64,000 bytes in 8 values | new | 19.1 | 30.3, 30.5, **106.0** | 4: 15.1, 15.3, **59.6** |
+| the same 50 values of 8,000 bytes | main | 9.5 | 0.8, 0.4, **12.2** | 8: 3.3, 1.7, **15.1** |
+| the same 50 values of 8,000 bytes | new | 9.5 | 0.8, 0.4, **12.2** | 8: 3.3, 1.7, **15.0** |
+| one value of 65,000 bytes, a trace | new | 15.4 | 8.1, 8.1, **66.1** | 8: 8.1, 8.1, **66.1** |
+| one value of 65,000 bytes, random | new | 19.3 | 30.7, 30.8, **105.9** | 4: 15.4, 15.4, **57.8** |
+
+**Not run yet on this change** (2026-12-24): the four mutants (`python3 tools/mutants.py 'metadata value refused' 'label value
+accepted' 'whole row group at a time' 'may end inside a row'`), and the independent readers above over a corpus with such
+values (`edge/scripts/otel-corpus.mjs` draws them).
 
 ## Compaction of spans and logs (2026-11-19)
 
@@ -583,6 +614,10 @@ the output written in chunks (a growing `Vec` doubled past the inputs' size); 2 
 Smaller groups than 2 MiB were not measured below; 4 MiB left spans at 75 MB in WASM.
 
 ## Known risks
+
+- **Pages of a span's attribute values are bounded by their row group only** (2 MiB of data in a merged file, a 4 MiB
+  segment in a flushed one), where the metadata of logs has pages of at most 256 KiB and one row since D116. `src/spans.rs` writes
+  a row group's values at once.
 
 - **Compaction memory is near an isolate's at the step budget** for logs whose lines carry unique
   ids (81 MB of WASM memory at 16 MB in, 22 MB out with the filter; with the JS side about
