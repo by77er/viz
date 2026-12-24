@@ -170,7 +170,7 @@ describe('an answer without a result says why', () => {
     expect(e.status).toBe(200)
     expect(e.structured).toMatchObject({ resultType: 'traces', found: 0, complete: true })
     const { trusted, data } = parts(e)
-    expect(trusted).toContain('no trace matched. The query names 2 things this range has no data for; near names are below.')
+    expect(trusted).toContain('no trace matched. The query names 2 things this range has no data for; near names are below. A condition that needs one of them finds nothing.')
     expect(data).toContain('no data of a service named "paymants"; near: payments\n')
     expect(data).toContain('no span has the attribute span.http.response.status; near: span.http.response.status_code\n')
     expect(data).toContain('services with data: inventory, payments, web\n')
@@ -190,7 +190,7 @@ describe('an answer without a result says why', () => {
   it('names that all exist: the conditions do not meet', async () => {
     h.prom.signals.set(t.tenant, { spans: SPANS.map(({ error: _e, ...x }) => x), lines: LINES })
     const r = await traceql('{ resource.service.name = "web" && status = error }')
-    expect(parts(r).trusted).toContain('Every service and attribute it names exists; no span meets all the conditions together. Drop one condition at a time.')
+    expect(parts(r).trusted).toContain('What it names has data, as far as was looked up; nothing meets all its conditions together. Drop one condition at a time.')
   })
 
   it('a range without any trace, or any line', async () => {
@@ -205,8 +205,8 @@ describe('an answer without a result says why', () => {
     expect(parts(label).data).toContain('labels of the streams: env, service_name\n')
     const value = await logql('{service_name="pay"}')
     expect(parts(value).data).toContain('no data of a service named "pay"; near: payments\n')
-    expect(parts(await logql('{service_name="web", env="staging"}')).trusted).toContain('The labels in the braces match no stream together, though each value exists.')
-    expect(parts(await logql('{service_name="payments"} |= "nothing says this"')).trusted).toContain('The labels in the braces match 2 stream(s); no line passes the filters after them.')
+    expect(parts(await logql('{service_name="web", env="staging"}')).trusted).toContain('The labels in the braces match no stream.')
+    expect(parts(await logql('{service_name="payments"} |= "nothing says this"')).trusted).toContain('The labels in the braces match 2 streams: what follows them leaves nothing over.')
   })
 
   it('numbers without a series say it too', async () => {
@@ -327,11 +327,19 @@ describe('validate_query', () => {
     expect(parts(r).data).toMatch(/error syntax: .*\nup\n\^\n/)
   })
 
-  it('names that have no data: it would find nothing', async () => {
+  it('names that have no data: which, and what is near, and no guess at what the query finds', async () => {
     const r = await ask('validate_query', { lang: 'logql', expr: '{service_name="pay"}' })
     expect(r.structured.valid).toBe(true)
-    expect(parts(r).trusted).toContain('It would find nothing.')
+    expect(parts(r).trusted).toContain('The query names something this range has no data for; near names are below. A condition that needs it finds nothing.\n')
     expect(r.structured.data.names.findings).toEqual([{ code: 'unknown-value', name: 'service_name', value: 'pay', near: ['payments'] }])
+    // A label no stream has, in a condition that also holds without it: the query finds what `web` has.
+    const has = await ask('validate_query', { lang: 'logql', expr: '{service_name="web", nosuch=~".*"}' })
+    expect(parts(has).trusted).toContain('names something this range has no data for')
+    expect(has.structured.data.names).toMatchObject({ findings: [{ code: 'unknown-label', name: 'nosuch' }] })
+    expect(parts(await ask('validate_query', { lang: 'logql', expr: '{service_name="web", env="staging"}' })).trusted).toContain('it returns log lines. The labels in the braces match no stream.\n')
+    const early = { from: NOW - 90_000, to: NOW - 86_400 }
+    expect(parts(await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}', ...early })).trusted).toContain('it returns log lines. There are no logs at all in this range: widen it, or check that this signal is sent.\n')
+    expect(parts(await ask('validate_query', { lang: 'logql', expr: '{service_name="web"}' })).trusted).toContain('it returns log lines.\nPlan over ')
   })
 
   it('a refusal it foresees comes with a range that should fit', async () => {

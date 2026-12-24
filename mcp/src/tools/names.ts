@@ -1,7 +1,7 @@
 import type { TempoTagScopes } from '../../../contracts/engine'
 import type { WindowNs } from '../clients'
 import { mapBounded, type Session } from '../session'
-import { type SignalLang, bare } from '../signals'
+import { type SignalLang, bare, plural } from '../signals'
 import { didYouMean } from '../suggest'
 import { cell, clean, MAX, quoted } from '../untrusted'
 import { spanText, type TimeRange } from './common'
@@ -118,10 +118,11 @@ async function logNames(s: Session, expr: string, r: TimeRange): Promise<Names> 
       if (x.name === n && x.op === '=' && x.value !== '' && !have.includes(x.value) && !findings.some((f) => f.name === n && f.value === x.value)) findings.push({ code: 'unknown-value', name: n, value: x.value, near: near(x.value, have) })
     }
   })
-  // Streams are counted only for selectors whose names all exist: another matches none.
-  let streams: number | null = findings.length ? 0 : null
+  // Whether the braces match anything is asked and not concluded: a label no stream has still matches
+  // when its condition holds for an empty value, and one of two selectors may find what the other does not.
+  let streams: number | null = null
   const whole = selectors.filter((l) => l.length > 0).map(matcherText)
-  if (!findings.length && whole.length) {
+  if (whole.length) {
     const st = await ask(s, (o) => s.query.logStreams(whole, windowNs(w), o))
     if (st.ok && Array.isArray(st.data)) streams = st.data.length
   }
@@ -232,15 +233,33 @@ export const namesData = (n: Names): Record<string, unknown> => ({
 })
 
 /**
+ * What is certain about the names of a query, for one that was not run: a sentence, or none. It does
+ * not say what the query would find. A name without data may stand in a condition that must not hold,
+ * on one side of an `or`, or in a `by`, and only the engine knows where it stands.
+ */
+export function namesSay(n: Names, lang: SignalLang): string {
+  const within = n.shortened ? ` (looked at its most recent part, ${spanText(n.shortened)})` : ''
+  if (n.problem) return ''
+  if (n.nothing) {
+    const what = lang === 'logql' ? 'logs' : 'traces'
+    return n.shortened
+      ? `There are no ${what} in the most recent ${spanText(n.shortened)} of this range, which is what was looked at: ask for an earlier part, or check that this signal is sent.`
+      : `There are no ${what} at all in this range: widen it, or check that this signal is sent.`
+  }
+  if (n.findings.length) return `The query names ${n.findings.length === 1 ? 'something' : `${n.findings.length} things`} this range has no data for${within}; near names are below. A condition that needs ${n.findings.length === 1 ? 'it' : 'one of them'} finds nothing.`
+  if (n.streams === 0) return `The labels in the braces match no stream${within}.`
+  return ''
+}
+
+/**
  * One trusted sentence on why the query found nothing, from what was looked up. It quotes no name:
  * those are in the data block.
  */
 export function emptyReason(n: Names, lang: SignalLang): string {
   const within = n.shortened ? ` (looked at its most recent part, ${spanText(n.shortened)})` : ''
   if (n.problem) return ''
-  if (n.nothing) return `There are no ${lang === 'logql' ? 'logs' : 'traces'} at all in this range${within}: widen it, or check that this signal is sent.`
-  if (n.findings.length) return `The query names ${n.findings.length === 1 ? 'something' : `${n.findings.length} things`} this range has no data for${within}; near names are below.`
-  if (n.streams === 0) return `The labels in the braces match no stream together${within}, though each value exists.`
-  if (n.streams !== null) return `The labels in the braces match ${n.streams} stream(s)${within}; no line passes the filters after them.`
-  return `Every service and attribute it names exists${within}; no span meets all the conditions together. Drop one condition at a time.`
+  const said = namesSay(n, lang)
+  if (said) return said
+  if (n.streams !== null) return `The labels in the braces match ${plural(n.streams, 'stream')}${within}: what follows them leaves nothing over.`
+  return `What it names has data${within}, as far as was looked up; nothing meets all its conditions together. Drop one condition at a time.`
 }

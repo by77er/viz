@@ -10,7 +10,7 @@ import { LANG_NAME, type SignalLang, bytesText, countText, otherLanguage, plural
 import { type CursorState } from '../page'
 import type { ToolResult } from '../tool'
 import { type TimeRange, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
-import { checkNames, emptyReason, namesData, namesText } from './names'
+import { checkNames, namesSay, namesData, namesText } from './names'
 import { aboutExpression, ask, caretAt, languageHint, placeOf, promError, refusalText, signalError } from './upstream'
 
 export const EXPR_ARG = { type: 'string', minLength: 1, maxLength: 10000, description: 'The query expression.' } as const
@@ -276,9 +276,7 @@ async function validateSignal(q: SignalCheck): Promise<ToolResult> {
   const shorter = plan.refusal ? shorterRange(plan.refusal.error, r) : null
   const atMost = plan.rowsAtMost !== null && plan.rowsAtMost > plan.rowsAtLeast ? ` to ${countText(plan.rowsAtMost)}` : ''
   const header =
-    `validate_query: valid ${name}; it returns ${returns}. ${names.findings.length ? `${names.findings.length} warning(s). ` : ''}` +
-    (names.findings.length || names.streams === 0 || (names.services && names.services.length === 0) ? `It would find nothing. ${emptyReason(names, lang)}` : '') +
-    '\n' +
+    `validate_query: valid ${name}; it returns ${returns}. ${namesSay(names, lang)}`.trimEnd() + '\n' +
     `Plan over ${spanText(r)} (from the file list; what is not in files yet is not counted): ${countText(plan.filesToRead)} of ${plural(plan.filesListed, 'file')} to read, ${bytesText(plan.bytesToRead)}, ${plan.partial ? 'at least ' : ''}${countText(plan.rowsAtLeast)}${atMost} ${rows}s to hold${plan.partial ? ', and the spans its traces have outside the range' : ''}. ` +
     (plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}.` : ''}\n` : 'Within the limits.\n')
   return answer(
