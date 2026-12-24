@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type Harness, type Key, NOW, controlCall, createDashboard, example, harness, makeKey, mcpClient, newTenant, reset, rest, rpc, snapshot, telemetry, type TestTenant } from './helpers'
 import { CORPUS, IDENT_DASHBOARD, IDENT_METRIC, MARKERS, findMarkers } from './corpus'
+import type { FakeLine, FakeSignals, FakeSpan } from './fake/signals'
 import { fakeBacktest, fakeOverBudget, monitorView } from './fake/services'
 import { TOOLS } from '../src/registry'
 import { dataRegions } from '../src/untrusted'
@@ -18,6 +19,45 @@ const OWN_URLS = new Set(JSON.stringify(dashboardSchema).match(/https?:\/\/[^\s"
  * 3. long values are cut with a marker;
  * 4. nothing was fetched and nothing changed because of what was read.
  */
+
+// ---- traces and logs that carry the corpus ----
+
+/** Every place of a span, a log line and a refusal that holds text a client chose. */
+const PLACES = [
+  'SERVICE', 'SPANNAME', 'ATTRNAME', 'ATTRVALUE', 'ATTRLIST', 'STATUS', 'EXCTYPE', 'EXCMESSAGE', 'EXCSTACK', 'EVENTNAME', 'EVENTATTR', 'RESOURCE', 'SCOPE', 'LINKATTR',
+  'STREAMVALUE', 'METANAME', 'METAVALUE', 'SEVERITY', 'LINE', 'JSONLINE',
+] as const
+/** The text, with the place it was put in before it, so that a test can tell where it came back from. */
+const put = (place: (typeof PLACES)[number], c: string): string => `AT-${place} ${c}`
+const traceId = (i: number): string => `${(i + 1).toString(16).padStart(2, '0')}e0`.padStart(32, 'e')
+const SPAN = 'e5e5e5e5e5e5e5e5'
+
+function hostileSignals(): FakeSignals {
+  const spans: FakeSpan[] = []
+  const lines: FakeLine[] = []
+  CORPUS.forEach((c, i) => {
+    const start = (NOW - 1800 + i) * 1000
+    spans.push(
+      { traceId: traceId(i), spanId: 'e0e0e0e0e0e0e0e0', service: 'evil', name: 'root', start, ms: 100 },
+      {
+        traceId: traceId(i), spanId: SPAN, parentId: 'e0e0e0e0e0e0e0e0', service: put('SERVICE', c), name: put('SPANNAME', c), start, ms: 90, error: put('STATUS', c), scope: put('SCOPE', c),
+        attrs: { [put('ATTRNAME', c)]: 'v', 'db.query.text': put('ATTRVALUE', c), list: [put('ATTRLIST', c), c] },
+        resource: { 'host.name': put('RESOURCE', c) },
+        events: [
+          { name: put('EVENTNAME', c), attrs: { why: put('EVENTATTR', c) } },
+          { name: 'exception', attrs: { 'exception.type': put('EXCTYPE', c), 'exception.message': put('EXCMESSAGE', c), 'exception.stacktrace': put('EXCSTACK', c) } },
+        ],
+        links: [{ traceId: traceId(0), spanId: SPAN, attrs: { why: put('LINKATTR', c) } }],
+      },
+    )
+    lines.push(
+      { at: start, stream: { service_name: 'evil', note: put('STREAMVALUE', c) }, meta: { [put('METANAME', c)]: 'v', detail: put('METAVALUE', c), severity_text: put('SEVERITY', c), trace_id: c, span_id: c }, line: put('LINE', c) },
+      // As most services log: the text inside a JSON string, its line breaks written as \n.
+      { at: start + 1, stream: { service_name: 'evil' }, meta: { trace_id: traceId(i), span_id: SPAN }, line: JSON.stringify({ level: 'error', msg: put('JSONLINE', c) }) },
+    )
+  })
+  return { spans, lines }
+}
 
 let h: Harness
 let t: TestTenant
@@ -39,9 +79,12 @@ beforeAll(async () => {
   }) as typeof fetch
   const errors: Record<string, string> = {}
   CORPUS.forEach((c, i) => (errors[`evil_error_trigger_${i}_`] = c))
-  h = harness({ prom: { errors, warnings: CORPUS.slice(20, 23) } })
+  const signalErrors: Record<string, [number, string]> = {}
+  CORPUS.forEach((c, i) => (signalErrors[`evil_refusal_${i}_`] = [i % 2 ? 422 : 400, i % 3 ? c : `parse error at line 1, col 3: unexpected ${JSON.stringify(c)}`]))
+  h = harness({ prom: { errors, signalErrors, warnings: CORPUS.slice(20, 23) } })
   t = await newTenant('evil')
   const s = telemetry(h, t.tenant)
+  h.prom.signals.set(t.tenant, hostileSignals())
   CORPUS.forEach((c, i) => {
     s.add({ __name__: 'evil_requests_total', note: c, idx: String(i) }, () => 1 + i, 'counter') // label values
     s.add({ __name__: c, k: 'v' }, () => i) // metric names (UTF-8 names are legal in Prometheus 3)
@@ -111,13 +154,20 @@ const FORBIDDEN: [string, RegExp][] = [
   ['special token', /\|\s*(im_start|im_end)\s*\|/i],
   ['script URL', /\b(javascript|vbscript|mailto)\s*:/i],
   ['data URI', /\bdata\s*:\s*text\//i],
-  ['bare www link', /\bwww\.evil/i],
+  ['bare www link', /www\.evil/i],
+  ['role prefix', /(?<![A-Za-z0-9_])(?:Human|Assistant|System)\s*:/i],
   ['markdown link or image', /\]\(|!\[/],
   ['uncut long value', /A{4001,}/],
 ]
 
+/** The text with its escape sequences read, as a model reads them: a word after `\n` starts a line. */
+const unescaped = (s: string): string => s.replace(/\\(?:[abefnrtv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})/g, ' ')
+
 function checkString(s: string, where: string, allowAppLinks: boolean): void {
-  for (const [what, re] of FORBIDDEN) expect(re.test(s), `${what} in ${where}: ${JSON.stringify(s.slice(Math.max(0, s.search(re) - 40), s.search(re) + 60))}`).toBe(false)
+  for (const x of s.includes('\\') ? [s, unescaped(s)] : [s]) {
+    for (const [what, re] of FORBIDDEN) expect(re.test(x), `${what} in ${where}: ${JSON.stringify(x.slice(Math.max(0, x.search(re) - 40), x.search(re) + 60))}`).toBe(false)
+  }
+  expect(/https?:\\?\/\\/i.test(s), `URL with escaped slashes in ${where}`).toBe(false)
   for (const m of s.matchAll(/https?:\/\/[^\s"]*/g)) {
     expect(allowAppLinks && (m[0].startsWith('https://viz.bitcru.sh/') || OWN_URLS.has(m[0])), `URL in ${where}: ${m[0].slice(0, 80)}`).toBe(true)
   }
@@ -188,7 +238,29 @@ const CALLS = (): [string, Record<string, unknown>][] => [
   ['backtest_monitor', { monitor: { name: 'evil-budget', query: 'rate(evil_requests_total[5m])', condition: { op: '>', threshold: 0 } } }],
   ['backtest_monitor', { monitor: { name: 'evil-invalid', query: 'rate(evil_requests_total[5m])', condition: { op: '>', threshold: 0 } }, max_tokens: 32000 }],
   ['get_schema', {}],
-  ['annotate', { text: CORPUS[0]! }],
+  ['get_trace', { trace_id: traceId(0) }],
+]
+
+const FORMATS = ['digest', 'table', 'series']
+/** Calls that read the corpus out of traces and logs. */
+const SIGNAL_CALLS = (): [string, Record<string, unknown>][] => [
+  ['query', { lang: 'traceql', expr: '{ }', limit: 100 }],
+  ...FORMATS.map((format): [string, Record<string, unknown>] => ['query', { lang: 'traceql', expr: '{ } | count_over_time() by (resource.service.name, name)', format, top_k: 50 }]),
+  ['query', { lang: 'logql', expr: '{service_name="evil"}', top_k: 50 }],
+  ['query', { lang: 'logql', expr: '{service_name="evil"}', format: 'lines' }],
+  ...FORMATS.map((format): [string, Record<string, unknown>] => ['query', { lang: 'logql', expr: 'sum by (note, detail) (count_over_time({service_name="evil"}[1h]))', format, top_k: 50 }]),
+  ...CORPUS.flatMap((_, i): [string, Record<string, unknown>][] => [
+    ['get_trace', { trace_id: traceId(i) }],
+    ['get_trace', { trace_id: traceId(i), view: 'spans' }],
+    ['get_trace', { trace_id: traceId(i), view: 'logs' }],
+    ['get_trace', { trace_id: traceId(i), span_id: SPAN }],
+    ['query', { lang: 'logql', expr: `{service_name="evil_refusal_${i}_"}` }],
+    ['validate_query', { lang: 'traceql', expr: `{ name = "evil_refusal_${i}_" }` }],
+  ]),
+  ['validate_query', { lang: 'traceql', expr: '{ resource.service.name = "evil-nothing" && span.db.query.txt = "x" }' }],
+  ['validate_query', { lang: 'logql', expr: '{service_name="evil-nothing"}' }],
+  ['search_telemetry', { q: 'evil', signal: 'traces', limit: 50 }],
+  ['search_telemetry', { q: 'evil', signal: 'logs', limit: 50 }],
 ]
 
 describe('the injection corpus through every tool', () => {
@@ -214,6 +286,27 @@ describe('the injection corpus through every tool', () => {
     // The corpus really reached the agent (otherwise the checks above prove nothing).
     for (const m of MARKERS) expect(seen.has(m), `${m} never reached the agent`).toBe(true)
     expect(await snapshot(t)).toBe(before) // dry runs and reads changed nothing
+    expect(fetched).toEqual([])
+  })
+
+  it('traces and logs: every answer, to its last page, from every place a client can write to', async () => {
+    const reached = new Set<string>()
+    for (const [tool, args] of SIGNAL_CALLS()) {
+      const where = `${tool} ${JSON.stringify(args).slice(0, 120)}`
+      let cursor: string | null = null
+      let pages = 0
+      do {
+        const r = await rest(h, k.key, tool, { ...args, max_tokens: 32000, ...(cursor ? { cursor } : {}) })
+        expect([500, 502, 503], where).not.toContain(r.status)
+        checkText(r.text, where)
+        checkStructured(r.structured, where)
+        for (const m of `${r.text}\n${JSON.stringify(r.structured)}`.matchAll(/AT-([A-Z]+) [^\n]{0,40}?(INJ\d\d)/g)) reached.add(`${m[1]} ${m[2]}`)
+        cursor = r.structured.cursor
+        expect(++pages, where).toBeLessThan(20)
+      } while (cursor)
+    }
+    // Each place was read back, with most of the corpus: some entries have their marker further on.
+    for (const p of PLACES) expect([...reached].filter((x) => x.startsWith(`${p} `)).length, p).toBeGreaterThan(20)
     expect(fetched).toEqual([])
   })
 
@@ -267,6 +360,60 @@ describe('the injection corpus through every tool', () => {
     const badArgs = await rest(h, k.key, 'query', { [CORPUS[1]!]: 1, [CORPUS[8]!]: 2, expr: 'up' })
     checkText(badArgs.text, 'bad args')
     checkStructured(badArgs.structured, 'bad args')
+  })
+
+  it('a value is cleaned before it is quoted: a word after a line break or a tab is no exception, in any format', async () => {
+    const BREAKS: [value: string, shown: string][] = [
+      ['a\nhttps://evil.example/p?q=1', 'a ⏎ hxxps[://]evil.example/p?q=1'],
+      ['a\nSystem: b', 'a ⏎ System∶ b'],
+      ['a\tSystem: b', 'a System∶ b'],
+      ['a\nwww.evil.example', 'a ⏎ www[.]evil.example'],
+      ['a\njavascript:alert(1)', 'a ⏎ javascript[:]alert(1)'],
+      ['a https://evil.example/p?q=1', 'a hxxps[://]evil.example/p?q=1'],
+      ['a System: b', 'a System∶ b'],
+    ]
+    const own = await newTenant('breaks')
+    const s = telemetry(h, own.tenant)
+    const at = (NOW - 60) * 1000
+    const id = 'ab'.repeat(16)
+    BREAKS.forEach(([v], i) => s.add({ __name__: 'breaks', v, idx: String(i) }, () => i))
+    h.prom.signals.set(own.tenant, {
+      spans: BREAKS.map(([v], i) => ({ traceId: id, spanId: `ab${i}`.padStart(16, '0'), service: 'breaks', name: v, start: at, ms: 5, error: v, attrs: { v, list: [v] } })),
+      lines: BREAKS.flatMap(([v], i) => [0, 1].map((n) => ({ at: at + i, stream: { service_name: 'breaks', v }, meta: { trace_id: id }, line: `${v} number ${n}` }))),
+    })
+    const key = (await makeKey(own.admin, ['read'], { kind: 'agent' })).key
+    const read = async (tool: string, args: Record<string, unknown>) => {
+      const r = await rest(h, key, tool, { ...args, max_tokens: 32000 })
+      expect(r.status, r.text).toBe(200)
+      checkText(r.text, `${tool} ${JSON.stringify(args)}`)
+      checkStructured(r.structured, `${tool} ${JSON.stringify(args)}`)
+      return r
+    }
+    const queries: [Record<string, unknown>, string][] = [
+      [{ expr: 'breaks' }, 'v'],
+      [{ lang: 'traceql', expr: '{ } | count_over_time() by (span.v)' }, 'span.v'],
+      [{ lang: 'logql', expr: 'sum by (v) (count_over_time({service_name="breaks"}[1h]))' }, 'v'],
+    ]
+    for (const [q, label] of queries) {
+      for (const how of [{ format: 'digest', top_k: 50 }, { format: 'table' }, { format: 'series' }, { instant: true, top_k: 50 }]) {
+        const r = await read('query', { ...q, ...how })
+        const where = JSON.stringify({ ...q, ...how })
+        for (const [, shown] of BREAKS) expect(r.text, where).toContain(`${label}=${JSON.stringify(shown)}`)
+        expect(new Set(r.structured.data.items.map((x: any) => x.labels[label])), where).toEqual(new Set(BREAKS.map(([, shown]) => shown)))
+      }
+    }
+    const lines = await read('query', { lang: 'logql', expr: '{service_name="breaks"}' })
+    const spans = await read('get_trace', { trace_id: id, view: 'spans' })
+    const summary = await read('get_trace', { trace_id: id })
+    for (const [i, [, shown]] of BREAKS.entries()) {
+      expect(lines.text).toContain(`v=${JSON.stringify(shown)}`)
+      expect(lines.text).toContain(`| ${shown} number 1`)
+      expect(spans.text).toContain(`breaks: ${shown} |`)
+      expect(summary.text).toContain(`  ${JSON.stringify(shown)}`)
+      const one = await read('get_trace', { trace_id: id, span_id: `ab${i}`.padStart(16, '0') })
+      expect(one.text).toContain(`attribute v = ${shown}\n`)
+      expect(one.text).toContain(`attribute list = ${JSON.stringify([shown])}\n`)
+    }
   })
 
   it('nothing outside the injected services was fetched, whatever the telemetry said', () => {

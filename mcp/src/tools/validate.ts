@@ -5,19 +5,20 @@ import { COUNTER_FUNCTIONS, FUNCTIONS, type Node, PromQLSyntaxError, parsePromQL
 import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, MAX } from '../untrusted'
-import { cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText } from './common'
+import { cell, clean, MAX, quoted } from '../untrusted'
+import { LANG_NAME, type SignalLang, bytesText, countText, otherLanguage, plural, rangeArgs, selectsNoMetric, shorterRange, costText } from '../signals'
+import { type CursorState } from '../page'
+import type { ToolResult } from '../tool'
+import { type TimeRange, cursorOf, looksLikeCounter, pinRange, rangeOf, rangeText, spanText } from './common'
+import { checkNames, emptyReason, namesData, namesText } from './names'
+import { ask, caretAt, languageHint, placeOf, refusalText, signalError } from './upstream'
 
 export const EXPR_ARG = { type: 'string', minLength: 1, maxLength: 10000, description: 'The query expression.' } as const
-export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], default: 'promql', description: 'Query language. Only PromQL is available yet.' } as const
+export const LANG_ARG = { type: 'string', enum: ['promql', 'traceql', 'logql'], default: 'promql', description: 'The language of expr: promql for metrics (default), traceql for traces, logql for logs.' } as const
 
 /** Assumed sample spacing for the scan estimate when nothing better is known. */
 export const ASSUMED_SCRAPE_SECONDS = 15
 const LOOKBACK_SECONDS = 300
-
-export function notAvailable(lang: unknown): ToolError {
-  return new ToolError('not-available-yet', `${lang === 'traceql' ? 'TraceQL' : 'LogQL'} is not available yet: this deployment has no engine for it.`, 'Use PromQL (lang "promql") over metrics.', { status: 501 })
-}
 
 /** A caret under the error position, one line of context, all of it cleaned (the expression is untrusted). */
 export function caretText(expr: string, e: PromQLSyntaxError): string {
@@ -44,7 +45,7 @@ export const validateQuery: ToolDef = {
   name: 'validate_query',
   title: 'Validate a query',
   description:
-    'Check a query without running it: syntax with the position of each error (offset, line, column) and a caret, value types, metric and label names checked against this tenant\'s own names with did-you-mean suggestions, common mistakes (rate() on a gauge, histogram_quantile without le), and a cost estimate from series counts over the range (default the last hour): series touched per selector, output points, samples to read. Only PromQL is available yet.',
+    'Check a query without running it: syntax with the position of each error and a caret, the names it uses checked against this tenant\'s own with did-you-mean suggestions, and what it would cost over the range (default the last hour), with the refusal it would get. PromQL: also value types, common mistakes (rate() on a gauge, histogram_quantile without le) and series counts per selector. TraceQL and LogQL (say which with lang): also what the query returns (traces, log lines or numbers), the services that have data, and the files, bytes and rows to read, with a shorter range when it is too much.',
   scopes: ['read'],
   defaultTokens: 800,
   readOnly: true,
@@ -67,9 +68,9 @@ export const validateQuery: ToolDef = {
   },
   async run(s, args) {
     const c = cursorOf(this.name, args)
-    if ((args.lang ?? 'promql') !== 'promql') throw notAvailable(args.lang)
     const expr = String(args.expr)
     const r = rangeOf(s, args, c)
+    if (args.lang === 'traceql' || args.lang === 'logql') return validateSignal({ tool: this.name, s, args, c, lang: args.lang, expr, r, maxTokens: budgetOf(args.max_tokens, this.defaultTokens) })
     const findings: Finding[] = []
     let ast: Node | null = null
     let type: string | null = null
@@ -81,6 +82,8 @@ export const validateQuery: ToolDef = {
       if (!(e instanceof PromQLSyntaxError)) throw e
       const near = e.unknown?.kind === 'function' ? didYouMean(e.unknown.name, Object.keys(FUNCTIONS), 3) : []
       findings.push({ severity: 'error', code: 'syntax', message: `${e.position.line}:${e.position.column}: parse error: ${e.message}`, caret: caretText(expr, e), position: e.position, ...(near.length ? { suggestion: near } : {}) })
+      const other = otherLanguage(expr)
+      if (other) findings.push({ severity: 'info', code: 'other-language', message: `This looks like ${LANG_NAME[other]}: call again with "lang": "${other}".` })
     }
 
     const estimate: { selector: string; series: number | null; note?: string }[] = []
@@ -90,6 +93,7 @@ export const validateQuery: ToolDef = {
     if (ast) {
       if (type === 'matrix') findings.push({ severity: 'warning', code: 'range-vector', message: 'The result is a range vector: it can be queried only as an instant query, not over a range.' })
       if (type === 'string') findings.push({ severity: 'warning', code: 'string-result', message: 'The result is a string literal.' })
+      if (selectsNoMetric(expr)) findings.push({ severity: 'info', code: 'other-language', message: 'The selector names no metric. For log lines, call again with "lang": "logql".' })
       const names = new Set(await s.metricNames())
       const sels = selectorsOf(ast)
       const metas = await (async () => {
@@ -113,21 +117,21 @@ export const validateQuery: ToolDef = {
         const n = node.name
         if (n !== undefined && !names.has(n)) {
           const near = didYouMean(n, names, 3)
-          findings.push({ severity: 'warning', code: 'unknown-metric', message: `No metric named ${JSON.stringify(n)} has data in this tenant; the query will return nothing.`, ...(near.length ? { suggestion: near } : {}) })
+          findings.push({ severity: 'warning', code: 'unknown-metric', message: `No metric named ${quoted(n, MAX.name)} has data in this tenant; the query will return nothing.`, ...(near.length ? { suggestion: near } : {}) })
         }
         const labels = n !== undefined ? labelsOf.get(n) : undefined
         if (labels) {
           for (const m of node.matchers) {
             if (!labels.has(m.name) && !(m.op === '=' && m.value === '') && !(m.op === '!=' || m.op === '!~')) {
               const near = didYouMean(m.name, labels, 3)
-              findings.push({ severity: 'warning', code: 'unknown-label', message: `Metric ${JSON.stringify(n)} has no label ${JSON.stringify(m.name)}; this matcher matches nothing.`, ...(near.length ? { suggestion: near } : {}) })
+              findings.push({ severity: 'warning', code: 'unknown-label', message: `Metric ${quoted(n, MAX.name)} has no label ${quoted(m.name, MAX.name)}; this matcher matches nothing.`, ...(near.length ? { suggestion: near } : {}) })
             }
           }
         }
         if (fn && COUNTER_FUNCTIONS.has(fn) && n !== undefined) {
           const t = metas[n]?.[0]?.type
           if ((t && t !== 'counter' && t !== 'histogram' && t !== 'summary') || (!t && !looksLikeCounter(n))) {
-            findings.push({ severity: 'warning', code: 'rate-on-gauge', message: `${fn}() expects a counter, and ${JSON.stringify(n)} looks like a gauge (${t ? `metadata says ${t}` : 'its name has no _total, _count, _sum or _bucket'}). For a gauge use deriv(), delta() or avg_over_time().` })
+            findings.push({ severity: 'warning', code: 'rate-on-gauge', message: `${fn}() expects a counter, and ${quoted(n, MAX.name)} looks like a gauge (${t ? `metadata says ${t}` : 'its name has no _total, _count, _sum or _bucket'}). For a gauge use deriv(), delta() or avg_over_time().` })
           }
         }
       }
@@ -151,7 +155,7 @@ export const validateQuery: ToolDef = {
       })
       toCount.forEach(({ node }, i) => {
         const x = counts[i]!
-        const sel = clean(selectorText(node), { kind: 'expr', max: MAX.text })
+        const sel = clean(selectorText(node, quoted), { kind: 'expr', max: MAX.text })
         if (!x.ok) estimate.push({ selector: sel, series: null, note: 'not counted: the call reached its deadline' })
         else if (!x.value.ok) estimate.push({ selector: sel, series: null, note: `not counted: ${clean(x.value.error, { max: MAX.error })}` })
         else estimate.push({ selector: sel, series: x.value.data.length })
@@ -224,4 +228,67 @@ export const validateQuery: ToolDef = {
       },
     })
   },
+}
+
+// ---- TraceQL and LogQL ----
+
+interface SignalCheck {
+  tool: string
+  s: Session
+  args: Record<string, unknown>
+  c: CursorState | null
+  lang: SignalLang
+  expr: string
+  r: TimeRange
+  maxTokens: number
+}
+
+/**
+ * The query service's own plan (its parser, its file plan, its limits; D110) and the names of the
+ * query against those of the range. Nothing is run, and no expression is parsed here: a second
+ * parser would disagree with the first one some day.
+ */
+async function validateSignal(q: SignalCheck): Promise<ToolResult> {
+  const { s, r, expr, lang } = q
+  const name = LANG_NAME[lang]
+  const res = await ask(s, (o) => s.query.signalPlan(lang, expr, r, r.step, o))
+  const meta = { lang, range: { start: r.start, end: r.end, step: r.step } }
+  const answer = (header: string, prelude: string, more: Record<string, unknown>, data: Record<string, unknown> = {}, items: Item[] = []): ToolResult =>
+    pagedResult({ tool: q.tool, s, args: q.args, maxTokens: q.maxTokens, header, items, offset: q.c?.o ?? 0, pinned: pinRange(r), prelude, footer: () => costText(s.usage), meta: { ...meta, ...more }, data })
+  if (!res.ok) {
+    const syntax = res.errorType === 'bad_data' || (res.errorType === 'unsupported' && !/^this deployment/.test(res.error))
+    if (!syntax) throw signalError(res, { lang, expr, r })
+    const at = placeOf(res.error)
+    const e = signalError(res, { lang, expr, r })
+    return answer(
+      `validate_query: invalid ${name}; 1 error(s). ${languageHint(expr, lang)}\n${e.fix}\n`,
+      `error ${res.errorType === 'unsupported' ? 'unsupported' : 'syntax'}: ${refusalText(res)}\n${at ? caretAt(expr, at) : ''}`,
+      { valid: false, resultType: null },
+      { error: { code: res.errorType === 'unsupported' ? 'unsupported' : 'syntax', message: refusalText(res), ...(at ? { position: at } : {}) } },
+    )
+  }
+  const plan = res.data
+  if (plan.returns !== 'traces' && plan.returns !== 'lines' && plan.returns !== 'numbers') throw new ToolError('not-available', `This deployment does not plan ${name} queries.`, 'Run it with query: a query over the limits is refused before anything is read.', { status: 501 })
+  const names = await checkNames(s, lang, expr, r)
+  const returns = plan.returns === 'traces' ? 'traces (read one with get_trace)' : plan.returns === 'lines' ? 'log lines' : 'numbers'
+  const rows = lang === 'logql' ? 'line' : 'span'
+  const shorter = plan.refusal ? shorterRange(plan.refusal.error, r) : null
+  const atMost = plan.rowsAtMost !== null && plan.rowsAtMost > plan.rowsAtLeast ? ` to ${countText(plan.rowsAtMost)}` : ''
+  const header =
+    `validate_query: valid ${name}; it returns ${returns}. ${names.findings.length ? `${names.findings.length} warning(s). ` : ''}` +
+    (names.findings.length || names.streams === 0 || (names.services && names.services.length === 0) ? `It would find nothing. ${emptyReason(names, lang)}` : '') +
+    '\n' +
+    `Plan over ${spanText(r)} (from the file list; what is not in files yet is not counted): ${countText(plan.filesToRead)} of ${plural(plan.filesListed, 'file')} to read, ${bytesText(plan.bytesToRead)}, ${plan.partial ? 'at least ' : ''}${countText(plan.rowsAtLeast)}${atMost} ${rows}s to hold${plan.partial ? ', and the spans its traces have outside the range' : ''}. ` +
+    (plan.refusal ? `It would be refused, before anything is read.${shorter ? ` A range that should fit: ${rangeArgs(shorter)}.` : ''}\n` : 'Within the limits.\n')
+  return answer(
+    header,
+    (plan.refusal ? `refusal: ${clean(plan.refusal.error, { max: MAX.long })}\n` : '') + namesText(names),
+    {
+      valid: true,
+      resultType: plan.returns === 'lines' ? 'logs' : plan.returns,
+      estimate: { ran: false, plan: { filesListed: plan.filesListed, filesSkipped: plan.filesSkipped, filesToRead: plan.filesToRead, bytesToRead: plan.bytesToRead, rowsAtLeast: plan.rowsAtLeast, rowsAtMost: plan.rowsAtMost, partial: plan.partial, refused: plan.refusal ? plan.refusal.errorType : null } },
+      ...(shorter ? { suggestedRange: { from: shorter.start, to: shorter.end } } : {}),
+    },
+    { ...(plan.refusal ? { refusal: clean(plan.refusal.error, { max: MAX.long }) } : {}), names: namesData(names) },
+  )
 }

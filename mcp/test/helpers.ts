@@ -121,9 +121,12 @@ export async function rest(h: Harness, key: string, tool: string, args: unknown 
   return { status: res.status, text: text ?? '', structured, isError: body.ok === false }
 }
 
-/** An official MCP client (SDK v2, 2026-07-28 era) connected to the harness in-process. */
+/**
+ * An official MCP client (SDK v2) connected to the harness in-process, speaking revision 2026-07-28 and
+ * no other: without the pin that client speaks a 2025 revision, which the tests of SDK v1 cover.
+ */
 export async function mcpClient(h: Harness, key: string | null, opts: { headers?: Record<string, string> } = {}): Promise<Client> {
-  const client = new Client({ name: 'viz-mcp-tests', version: '1.0.0' })
+  const client = new Client({ name: 'viz-mcp-tests', version: '1.0.0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } })
   const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
     fetch: (u, i) => {
       const req = new Request(u, i)

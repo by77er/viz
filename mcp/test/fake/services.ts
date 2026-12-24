@@ -11,11 +11,12 @@ import type { Fetcher, MonitorView } from '../../src/clients'
 import { matchLabels, parseSelector, PromQLError, queryInstant, queryRange } from './promql'
 import type { FakeStorage } from './data'
 import { fakeStorage } from './data'
+import { type FakeSignals, type SignalOptions, answerSignal, isSignalPath } from './signals'
 
 const ok = (data: unknown, warnings?: string[]) => ({ status: 200, body: { status: 'success', data, ...(warnings?.length ? { warnings } : {}) } })
 const fail = (status: number, errorType: string, error: string) => ({ status, body: { status: 'error', errorType, error } })
 
-export interface PromOptions {
+export interface PromOptions extends SignalOptions {
   /** Return this error (HTTP 422, execution) for a query whose text contains the key. */
   errors?: Record<string, string>
   /** `/api/v1/plan`: refuse (in `refusal`, as the query service does before fetching) a query whose text contains the key. */
@@ -31,6 +32,8 @@ export interface PromOptions {
 export interface FakeProm {
   fetcher: Fetcher
   storages: Map<string, FakeStorage>
+  /** Traces and logs per tenant (signals.ts). */
+  signals: Map<string, FakeSignals>
   /** Every request: path, the tenant the credential resolved to, the expression if any. */
   calls: { path: string; tenant: string | null; expr?: string }[]
   inFlight: number
@@ -58,8 +61,10 @@ function stepOf(v: string | null): number {
 
 export function fakeProm(kv: () => KVNamespace, nowSec: number, options: PromOptions = {}): FakeProm {
   const storages = new Map<string, FakeStorage>()
+  const signals = new Map<string, FakeSignals>()
   const state: FakeProm = {
     storages,
+    signals,
     calls: [],
     inFlight: 0,
     maxInFlight: 0,
@@ -77,13 +82,14 @@ export function fakeProm(kv: () => KVNamespace, nowSec: number, options: PromOpt
           if (e instanceof HttpError) return Response.json(fail(e.status, e.status === 401 ? 'unauthorized' : 'forbidden', e.message).body, { status: e.status })
           throw e
         }
-        const expr = params.get('query') ?? undefined
+        const expr = params.get('query') ?? params.get('q') ?? undefined
         state.calls.push({ path: url.pathname, tenant, ...(expr !== undefined ? { expr } : {}) })
         const storage = storages.get(tenant) ?? fakeStorage()
         state.inFlight++
         state.maxInFlight = Math.max(state.maxInFlight, state.inFlight)
         try {
-          const delay = typeof state.options.delayMs === 'number' ? state.options.delayMs : Object.entries(state.options.delayMs ?? {}).find(([k]) => expr?.includes(k))?.[1] ?? 0
+          const signal = isSignalPath(url.pathname, params)
+          const delay = signal && state.options.signalDelayMs ? state.options.signalDelayMs : typeof state.options.delayMs === 'number' ? state.options.delayMs : Object.entries(state.options.delayMs ?? {}).find(([k]) => expr?.includes(k))?.[1] ?? 0
           if (delay > 0) {
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(resolve, delay)
@@ -93,6 +99,7 @@ export function fakeProm(kv: () => KVNamespace, nowSec: number, options: PromOpt
               })
             })
           }
+          if (signal) return answerSignal(url.pathname, params, signals.get(tenant) ?? { spans: [], lines: [] }, nowSec, state.options)
           const res = answer(url.pathname, params, storage, nowSec, state.options)
           return Response.json(res.body, { status: res.status })
         } finally {

@@ -55,12 +55,6 @@ describe('search_telemetry', () => {
     ok(r)
     expect(r.structured.data.didYouMean).toContain('http_server_requests_total')
   })
-
-  it('traces and logs are not available yet', async () => {
-    const r = await rest(h, agent.key, 'search_telemetry', { q: 'x', signal: 'traces' })
-    expect(r.status).toBe(501)
-    expect(r.structured.error.code).toBe('not-available-yet')
-  })
 })
 
 describe('describe_metric', () => {
@@ -165,13 +159,6 @@ describe('validate_query', () => {
       expect(r.text).toMatch(/^Plan: the query service's plan is not available/m)
     } finally {
       delete h.prom.options.noPlan
-    }
-  })
-
-  it('TraceQL and LogQL are not available yet', async () => {
-    for (const lang of ['traceql', 'logql']) {
-      const r = await rest(h, agent.key, 'validate_query', { expr: '{ }', lang })
-      expect(r.structured.error.code).toBe('not-available-yet')
     }
   })
 })
@@ -347,13 +334,15 @@ describe('monitors', () => {
   })
 })
 
-describe('annotate', () => {
-  it('is not available yet and writes nothing', async () => {
+describe('annotate, listed until D110 and always refused', () => {
+  it('is no longer a tool; a call from an old tool list is told what to do instead, and nothing is asked or written', async () => {
     const before = h.prom.calls.length
     const r = await rest(h, agent.key, 'annotate', { text: 'deploy 42' })
-    expect(r.status).toBe(501)
-    expect(r.structured.error.code).toBe('not-available-yet')
+    expect(r.status).toBe(404)
+    expect(r.structured.error.code).toBe('unknown-tool')
+    expect(r.structured.error.message).toMatch(/annotate is gone/)
     expect(h.prom.calls.length).toBe(before)
+    expect((await mcp(h, agent.key, 'annotate', { text: 'deploy 42' }).catch((e: Error) => e)) instanceof Error).toBe(true)
   })
 })
 

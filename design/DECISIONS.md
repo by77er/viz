@@ -6795,36 +6795,45 @@ it, one trace, its logs, and back.
 2. **What each returns.** `query` answers by what the expression returns. Numbers (PromQL, TraceQL
    metrics, LogQL metric queries): the same digest, table and series as before. Traces (a TraceQL
    search): one row a trace, with its id, start, duration, root, spans and errors by service.
-   Log lines (a LogQL log query): exact counts by level and over time, the lines grouped into
-   patterns, and the newest few; `format: "lines"` lists every line. `get_trace` has three views:
-   `summary` (errors with their messages, the critical path, then the tree with like spans grouped),
-   `spans` (every span) and `logs` (what was logged in the trace); `span_id` shows one span whole.
+   Log lines (a LogQL log query): exact counts by level and over time, then the lines grouped into
+   patterns, errors first, each with one line as it was sent and with the filter that finds the
+   others (twenty lines or fewer are listed as they are); `format: "lines"` lists every line.
+   `get_trace` has three views: `summary` (errors with their messages, the critical path, then the
+   tree with like spans grouped), `spans` (every span) and `logs` (what was logged in the trace);
+   `span_id` shows one span whole. `read_dashboard` runs trace and log panels that return numbers;
+   one that lists traces or lines is marked `NOT NUMBERS`, with the `query` call that shows it.
 3. **How it is kept small.** Every answer fits `max_tokens` and pages without loss, as before. The
-   summary of a trace expands at most 60 spans and counts the others in groups under their parents,
-   so a trace of 5,000 spans is the same size as one of 200. Log lines page by time, not by an
-   offset into a list, so a page does not depend on how many lines came before it and lines that
-   arrive late do not shift it.
+   summary of a trace shows at most 60 spans one by one (the roots, where errors start, the critical
+   path, the longest; three of many alike, none that took under half a percent of the time) and
+   counts the others in groups under their parents, so a trace of 5,000 spans is the same size as
+   one of 200. Log lines page by time, not by an offset into a list, so a page does not depend on
+   how many lines came before it and lines that arrive late do not shift it.
 4. **How an answer leads to the next call.** A last line outside the data block names the next call
    with its arguments. It holds only what cannot carry a sentence: hexadecimal ids, times, numbers
    and this server's own words. Trace ids are always 32 digits, the same in a trace row, a log line
    and `get_trace`. An empty answer says which services have data in the range, and near spellings.
 5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
    (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
-   would get. After: `usage` in every answer says the bytes and the rows read. A query over a limit
-   is refused whole, and the refusal names a shorter range that should fit. Names are different: to
-   list the services of a busy tenant, `search_telemetry` reads a shorter, more recent range than it
-   was asked for, and says which.
+   would get. Its verdict on the expression is the engine's too; this server's own PromQL parser only
+   finds the place of an error and what to suggest. After: `usage` in every answer says the bytes and
+   the rows read. A query over a limit is refused whole, and the refusal names a shorter range that
+   should fit. Names are different: to list the services of a busy tenant, `search_telemetry` reads a
+   shorter, more recent range than it was asked for, and says which.
 6. **Text that came from logs and spans is data.** It appears only inside `viz-data` blocks and
-   under `data`, cleaned as every other tenant string. What stands outside is derived, never quoted:
-   a level is one of seven words (an unknown one is counted as `other`), a language or a kind is
-   this server's word for it.
+   under `data`. Every value is cleaned first and quoted after that, so that quoting never hides
+   from the cleaning what it has to see, and text without an end of its own (a message, a log line)
+   is the last thing of its row. What stands outside is derived, never quoted: a level is one of
+   seven words (an unknown one is counted as `other`), a language or a kind is this server's word
+   for it.
 7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
    `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
    worked before gives the same answer. `resultType` gains `traces` and `logs`.
 8. **Scopes are unchanged**: `read`, because the same key already reads both signals from the Tempo
    and Loki APIs. What a person approves says so: the consent text for `read` names traces and logs.
 9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
-   and says instead how long a list may be kept (`ttlMs`, five minutes, `private`).
+   and says instead how long a list may be kept (`ttlMs`, five minutes, `private`). A
+   `subscriptions/listen` request is acknowledged with an empty set and ended at once with its
+   result: there is nothing to wait for, and an open request costs as long as it is open.
 
 Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
 have been written by a stranger is what the marking is for, and it was already true of a label.
@@ -6834,9 +6843,10 @@ it gave. The guidance on tools for agents asks for few tools that do not overlap
 signal first, limits that say how to go on, and errors that say what to do (Anthropic, "Writing
 effective tools for agents"; Microsoft's guide for MCP servers suggests at most about fifteen tools;
 `research/08` §5.4). Two languages are not a reason for two more tools; a trace is, because no query
-returns its shape: 5,000 spans are about 6 MB of OTLP JSON, and what matters is which span failed
-and where the time went. MCP 2026-07-28 asks a server that declares `listChanged` to send the
-notification, and allows `ttlMs` without it (server/tools; server/utilities/caching).
+returns its shape: 5,000 spans are 1.5 to 2.4 MB of OTLP JSON (290 to 474 bytes a span in this
+repository's test data), and what matters is which span failed and where the time went. MCP
+2026-07-28 asks a server that declares `listChanged` to send the notification, and allows `ttlMs`
+without it (server/tools; server/utilities/caching).
 
 **Alternatives.** (a) `search_traces` and `search_logs` with arguments for service, status, duration
 and text: their names are clearer and need no query language. But the second question (group, parse,

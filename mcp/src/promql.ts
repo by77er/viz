@@ -12,6 +12,8 @@
  * offset, a line and a column (both 1-based, as Prometheus prints them).
  */
 
+import { quoted } from './untrusted'
+
 export type ValueType = 'scalar' | 'vector' | 'matrix' | 'string'
 
 export interface Position {
@@ -195,7 +197,7 @@ function lex(src: string): Tok[] {
           } else if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(j + 2, j + 6))) {
             value += String.fromCharCode(parseInt(src.slice(j + 2, j + 6), 16))
             j += 6
-          } else fail(j, `unknown escape sequence ${JSON.stringify('\\' + n)}`, 2)
+          } else fail(j, `unknown escape sequence ${quoted('\\' + n)}`, 2)
         } else {
           if (src[j] === '\n' && c !== '`') fail(i, 'unterminated quoted string', j - i)
           value += src[j]
@@ -217,7 +219,7 @@ function lex(src: string): Tok[] {
     m = NUM_RE.exec(rest)
     if (m) {
       const after = rest.slice(m[0].length)
-      if (/^[a-zA-Z_]/.test(after) && !/^[eE]/.test(after)) fail(i, `bad number or duration syntax: ${JSON.stringify(rest.slice(0, m[0].length + 1))}`, m[0].length + 1)
+      if (/^[a-zA-Z_]/.test(after) && !/^[eE]/.test(after)) fail(i, `bad number or duration syntax: ${quoted(rest.slice(0, m[0].length + 1))}`, m[0].length + 1)
       toks.push({ type: 'num', text: m[0], num: Number(m[0].replace(/_/g, '')), pos: i, end: i + m[0].length })
       i += m[0].length
       continue
@@ -231,7 +233,7 @@ function lex(src: string): Tok[] {
       continue
     }
     const op = OPS.find((o) => rest.startsWith(o))
-    if (!op) fail(i, `unexpected character: ${JSON.stringify(c)}`)
+    if (!op) fail(i, `unexpected character: ${quoted(c)}`)
     toks.push({ type: 'op', text: op!, pos: i, end: i + op!.length })
     i += op!.length
   }
@@ -277,11 +279,11 @@ class Parser {
   }
   private describe(t: Tok): string {
     if (t.type === 'eof') return 'end of input'
-    if (t.type === 'id') return `identifier ${JSON.stringify(t.text)}`
-    if (t.type === 'str') return `string ${t.text}`
-    if (t.type === 'num') return `number ${JSON.stringify(t.text)}`
-    if (t.type === 'dur') return `duration ${JSON.stringify(t.text)}`
-    return JSON.stringify(t.text)
+    if (t.type === 'id') return `identifier ${quoted(t.text)}`
+    if (t.type === 'str') return `string ${quoted(t.str ?? '')}`
+    if (t.type === 'num') return `number ${quoted(t.text)}`
+    if (t.type === 'dur') return `duration ${quoted(t.text)}`
+    return quoted(t.text)
   }
   fail(t: Tok | number, msg: string, len?: number, unknown?: PromQLSyntaxError['unknown']): never {
     const pos = typeof t === 'number' ? t : t.pos
@@ -509,7 +511,7 @@ class Parser {
   private call(t: Tok): Node {
     const name = t.text
     const sig = FUNCTIONS[name]
-    if (!sig) this.fail(t, `unknown function with name ${JSON.stringify(name)}`, t.end - t.pos, { kind: 'function', name })
+    if (!sig) this.fail(t, `unknown function with name ${quoted(name)}`, t.end - t.pos, { kind: 'function', name })
     this.expect('(', 'function call')
     const args: Node[] = []
     while (!this.isOp(')')) {
@@ -540,7 +542,7 @@ class Parser {
           const v = this.next()
           if (v.type !== 'str') this.fail(v, `unexpected ${this.describe(v)} in label matching, expected string`)
           if (label === '__name__' && op.text === '=') {
-            if (metric !== undefined && metric !== v.str) this.fail(l, `metric name must not be set twice: ${JSON.stringify(metric)} or ${JSON.stringify(v.str)}`)
+            if (metric !== undefined && metric !== v.str) this.fail(l, `metric name must not be set twice: ${quoted(metric)} or ${quoted(v.str)}`)
             metric = v.str
           } else matchers.push({ name: label, op: op.text as Matcher['op'], value: v.str! })
         }
@@ -612,12 +614,12 @@ function check(src: string, n: Node): void {
       const min = sig.optionalFrom ?? sig.args.length
       const max = sig.variadic ? Infinity : sig.args.length
       if (n.args.length < min || n.args.length > max) {
-        fail(n, `expected ${min === max ? min : max === Infinity ? `at least ${min}` : `${min} to ${max}`} argument(s) in call to ${JSON.stringify(n.fn)}, got ${n.args.length}`)
+        fail(n, `expected ${min === max ? min : max === Infinity ? `at least ${min}` : `${min} to ${max}`} argument(s) in call to ${quoted(n.fn)}, got ${n.args.length}`)
       }
       n.args.forEach((a, i) => {
         check(src, a)
         const t = sig.args[Math.min(i, sig.args.length - 1)]!
-        want(a, [t], `call to function ${JSON.stringify(n.fn)}`)
+        want(a, [t], `call to function ${quoted(n.fn)}`)
       })
       return
     }
@@ -704,10 +706,13 @@ export function selectorsOf(ast: Node): { node: SelectorNode; fn: string | null 
   return out
 }
 
-/** A selector as `match[]` text for the series API. Values are re-quoted, so the text is exact. */
-export function selectorText(s: SelectorNode): string {
+/**
+ * A selector as `match[]` text for the series API. Values are re-quoted, so the text is exact. To show
+ * the selector to anyone, pass `quoted` instead: it cleans each value first.
+ */
+export function selectorText(s: SelectorNode, quote: (text: string) => string = JSON.stringify): string {
   const parts: string[] = []
-  if (s.name !== undefined) parts.push(`__name__=${JSON.stringify(s.name)}`)
-  for (const m of s.matchers) parts.push(`${/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(m.name) ? m.name : JSON.stringify(m.name)}${m.op}${JSON.stringify(m.value)}`)
+  if (s.name !== undefined) parts.push(`__name__=${quote(s.name)}`)
+  for (const m of s.matchers) parts.push(`${/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(m.name) ? m.name : quote(m.name)}${m.op}${quote(m.value)}`)
   return `{${parts.join(',')}}`
 }

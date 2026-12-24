@@ -1,6 +1,7 @@
 import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { type Harness, type Key, controlCall, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
+import { type Harness, type Key, NOW_MS, controlCall, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
+import type { FakeLine, FakeSpan } from './fake/signals'
 import { type Item, MIN_TOKENS, page } from '../src/page'
 import { dataRegions } from '../src/untrusted'
 
@@ -53,6 +54,7 @@ beforeAll(async () => {
   k = await makeKey(t.admin, ['read', 'dashboards:read', 'dashboards:write'], { kind: 'agent' })
   await createDashboard(t.admin, example('service_red'))
   await createDashboard(t.admin, example('viz_ingest_pipeline'))
+  h.prom.signals.set(t.tenant, signals())
   // Some history to page through.
   for (let i = 0; i < 6; i++) {
     const base = (await controlCall(t.admin, 'GET', '/dashboards/viz_ingest_pipeline')).body.revision
@@ -60,12 +62,25 @@ beforeAll(async () => {
   }
 })
 
+const id = (n: number, digits: number): string => n.toString(16).padStart(digits, 'a')
+/** Forty small traces and one of 150 spans, a third of them failed; 400 lines, some at one time, of fifteen kinds. */
+function signals(): { spans: FakeSpan[]; lines: FakeLine[] } {
+  const spans: FakeSpan[] = []
+  for (let i = 0; i < 40; i++) spans.push({ traceId: id(i + 1, 32), spanId: id(1, 16), service: `svc-${i % 7}`, name: `GET /${i % 5}`, start: NOW_MS - (i + 1) * 60_000, ms: 10 + i, ...(i % 3 ? {} : { error: `failed ${i}` }), attrs: { 'http.route': `/${i % 5}`, 'user.id': String(i) } })
+  for (let i = 0; i < 150; i++) spans.push({ traceId: BIG, spanId: id(i + 1, 16), ...(i ? { parentId: id(((i - 1) >> 1) + 1, 16) } : {}), service: `svc-${i % 7}`, name: `step ${i % 40}`, start: NOW_MS - 1_800_000 + i, ms: 500 - i, ...(i % 3 ? {} : { error: `failed ${i}` }) })
+  const KINDS = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'my', 'ny', 'xi', 'omikron']
+  const lines: FakeLine[] = Array.from({ length: 400 }, (_, i) => ({ at: NOW_MS - 3_000_000 + (i >> 2) * 5000, stream: { service_name: `svc-${i % 7}` }, meta: { severity_text: i % 9 ? 'INFO' : 'ERROR', ...(i % 4 ? {} : { trace_id: BIG }) }, line: `${KINDS[i % 15]} worker finished ${KINDS[(i + 1) % 15]} batch number ${i} of today` }))
+  return { spans, lines }
+}
+const BIG = 'b16'.padEnd(32, '0')
+
 /** Identity of an item in each tool's structured output. */
 const idOf: Record<string, (x: any) => string> = {
-  search_telemetry: (x) => x.name,
+  search_telemetry: (x) => x.name ?? JSON.stringify([x.service ?? x.label, x.operation ?? x.value]),
   describe_metric: (x) => x.label,
   validate_query: (x) => `${x.code ?? 'sel'}:${x.message ?? x.selector}`,
-  query: (x) => JSON.stringify([x.labels, x.series ?? null, x.from ?? null, x.more ?? null]),
+  query: (x) => x.traceId && x.spans ? x.traceId : x.timeUnixNano ? `${x.timeUnixNano} ${x.line}` : (x.pattern ?? JSON.stringify([x.labels, x.series ?? null, x.from ?? null, x.more ?? null])),
+  get_trace: (x) => JSON.stringify(x), // a group of spans says which span it is counted under
   get_dashboard: (x) => x.path ?? x.id,
   list_revisions: (x) => String(x.number),
   get_schema: (x) => String(x.part),
@@ -83,6 +98,16 @@ const CALLS: [string, Record<string, unknown>][] = [
   ['get_dashboard', { id: 'viz_ingest_pipeline', view: 'resolved' }],
   ['list_revisions', { id: 'viz_ingest_pipeline', limit: 3 }],
   ['get_schema', { kind: 'dashboard' }],
+  ['search_telemetry', { q: 'step', signal: 'traces', limit: 50 }],
+  ['search_telemetry', { q: 'svc', signal: 'logs', limit: 50 }],
+  ['query', { lang: 'traceql', expr: '{ }', limit: 41 }],
+  ['query', { lang: 'traceql', expr: '{ } | count_over_time() by (name)', instant: true, top_k: 50 }],
+  ['query', { lang: 'logql', expr: '{service_name=~"svc-.*"}', top_k: 50 }],
+  ['query', { lang: 'logql', expr: '{service_name=~"svc-.*"}', format: 'lines' }],
+  ['get_trace', { trace_id: BIG }],
+  ['get_trace', { trace_id: BIG, view: 'spans' }],
+  ['get_trace', { trace_id: BIG, view: 'logs' }],
+  ['get_trace', { trace_id: BIG, span_id: id(1, 16) }],
 ]
 
 async function all(tool: string, args: Record<string, unknown>, budgets: number[]): Promise<{ ids: string[]; pages: number }> {

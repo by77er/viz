@@ -1,11 +1,12 @@
-import type { PromMatrix, PromScalar, PromString, PromVector } from '../../contracts/engine'
+import type { LokiData, OtlpTrace, PromMatrix, PromScalar, PromString, PromVector, SignalPlan, TempoMetricsResponse, TempoSearchResponse, TempoTagScopes, TempoTagValues } from '../../contracts/engine'
 
 /**
  * The three services the agent surface reads and writes through. Each is reached with the
  * CALLER'S OWN credential, so each enforces tenancy itself: this Worker holds no credential
  * of its own and never names a tenant to anyone.
  *
- * - `QueryClient`: the Prometheus HTTP API served by `query/` (being finished elsewhere).
+ * - `QueryClient`: the query service (`query/`): the Prometheus HTTP API for metrics, Tempo's for
+ *   traces and Loki's for logs.
  * - `ControlClient`: the tenant control plane's HTTP API, `/api/v1/control/…` (`control/`).
  * - `MonitorsClient`: the ruler's `/api/v1/monitors`, and its `/api/v1/monitors/backtest` (read-only).
  *
@@ -55,7 +56,19 @@ export interface QueryPlanView {
   refusal: { errorType: string; error: string } | null
 }
 
-/** The Prometheus HTTP API. Times are Unix seconds, as in that API. */
+/** A half-open or closed range, as each API reads it, in Unix seconds. */
+export interface Window {
+  start: number
+  end: number
+}
+
+/** A range in Unix nanoseconds, start included and end excluded: how Loki's API reads one. */
+export interface WindowNs {
+  start: bigint
+  end: bigint
+}
+
+/** The query service's three APIs. Times of the Prometheus API are Unix seconds, as in that API. */
 export interface QueryClient {
   instant(expr: string, time: number, opts?: QueryOptions): Promise<Result<PromData>>
   range(expr: string, start: number, end: number, step: number, opts?: QueryOptions): Promise<Result<PromMatrix>>
@@ -65,16 +78,41 @@ export interface QueryClient {
   metadata(metric?: string, opts?: QueryOptions): Promise<Result<Record<string, { type: string; help: string; unit: string }[]>>>
   /** `/api/v1/plan` over a range (seconds), as `query_range` would run it. */
   plan(expr: string, start: number, end: number, step: number, opts?: QueryOptions): Promise<Result<QueryPlanView>>
+
+  /** `/api/v1/plan` of a TraceQL or LogQL query over a range: what it returns, what it would read, whether a limit refuses it (D110). */
+  signalPlan(lang: SignalPlan['lang'], expr: string, w: Window, step: number, opts?: QueryOptions): Promise<Result<SignalPlan>>
+
+  /** Tempo's `/api/search`: traces with a span that matches, most recent first. `spans` is how many matching spans each lists. */
+  searchTraces(q: string, w: Window, limit: number, spans: number, opts?: QueryOptions): Promise<Result<TempoSearchResponse>>
+  /** Tempo's `/api/metrics/query_range`, or with `step` null `/api/metrics/query`: one value over the whole range. */
+  traceMetrics(q: string, w: Window, step: number | null, opts?: QueryOptions): Promise<Result<TempoMetricsResponse>>
+  /** Tempo's `/api/v2/traces/<id>`: the trace, of the pieces near `hint` when one is given. `not_found` when there is none. */
+  trace(id: string, hint: Window | null, opts?: QueryOptions): Promise<Result<OtlpTrace>>
+  /** Tempo's `/api/v2/search/tags`: attribute names by scope. */
+  traceTags(w: Window, opts?: QueryOptions): Promise<Result<TempoTagScopes>>
+  /** Tempo's `/api/v2/search/tag/<tag>/values`. `tag` is scoped, e.g. `resource.service.name`. */
+  traceTagValues(tag: string, w: Window, opts?: QueryOptions): Promise<Result<TempoTagValues>>
+
+  /** Loki's `/loki/api/v1/query_range`: lines (`limit`, `direction`) or, for a metric query, numbers at `step` nanoseconds. */
+  logs(expr: string, w: WindowNs, how: { limit?: number; direction?: 'forward' | 'backward'; step?: bigint }, opts?: QueryOptions): Promise<Result<LokiData>>
+  /** Loki's `/loki/api/v1/query`: a metric query at one time (Unix nanoseconds). */
+  logsAt(expr: string, time: bigint, opts?: QueryOptions): Promise<Result<LokiData>>
+  /** Loki's `/loki/api/v1/labels`: names of stream labels, of the streams `selector` matches when given. */
+  logLabels(w: WindowNs, selector?: string, opts?: QueryOptions): Promise<Result<string[]>>
+  logLabelValues(name: string, w: WindowNs, selector?: string, opts?: QueryOptions): Promise<Result<string[]>>
+  /** Loki's `/loki/api/v1/series`: the label sets of the matching streams. */
+  logStreams(selectors: string[], w: WindowNs, opts?: QueryOptions): Promise<Result<Record<string, string>[]>>
 }
 
 /** Bytes of a downstream response this Worker will read before giving up. */
 export const MAX_RESPONSE_BYTES = 16 << 20
 
-async function readJson(res: Response): Promise<unknown> {
+/** The body as text, at most `MAX_RESPONSE_BYTES` of it. */
+async function readText(res: Response): Promise<string> {
   const declared = Number(res.headers.get('Content-Length') ?? '0')
   if (declared > MAX_RESPONSE_BYTES) throw new TooLarge()
   const reader = res.body?.getReader()
-  if (!reader) return null
+  if (!reader) return ''
   const chunks: Uint8Array[] = []
   let n = 0
   for (;;) {
@@ -93,9 +131,36 @@ async function readJson(res: Response): Promise<unknown> {
     bytes.set(c, at)
     at += c.byteLength
   }
-  const text = new TextDecoder().decode(bytes)
+  return new TextDecoder().decode(bytes)
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const text = await readText(res)
   return text ? (JSON.parse(text) as unknown) : null
 }
+
+/** The query service's cost headers. */
+function costHeaders(res: Response): Record<string, string> {
+  const headers: Record<string, string> = {}
+  res.headers.forEach((v, k) => {
+    if (k.startsWith('x-viz-')) headers[k] = v
+  })
+  return headers
+}
+
+/**
+ * The kind of a plain-text refusal of the Tempo and Loki APIs, which send no error type
+ * (query/src/index.ts `STATUS`): 422 is a limit or something the engines do not support, and a 404
+ * is a trace that is not stored, or, in any other words, a deployment that does not have the API.
+ */
+const plainKind = (status: number, error: string): string =>
+  status === 400 ? 'bad_data'
+  : status === 401 ? 'unauthorized'
+  : status === 403 ? 'forbidden'
+  : status === 404 ? (error.startsWith('trace not found') ? 'not_found' : 'no_api')
+  : status === 422 ? (error.startsWith('unsupported') || /^this deployment does not|\bis not supported\b/.test(error) ? 'unsupported' : 'execution')
+  : status === 503 ? (error.startsWith('query timed out') ? 'timeout' : 'unavailable')
+  : 'error'
 
 class TooLarge extends Error {}
 
@@ -124,10 +189,7 @@ export function httpQueryClient(fetcher: Fetcher, authorization: string, base = 
     } catch (e) {
       return unreachable('query service', e)
     }
-    const headers: Record<string, string> = {}
-    res.headers.forEach((v, k) => {
-      if (k.startsWith('x-viz-')) headers[k] = v
-    })
+    const headers = costHeaders(res)
     const env = body as { status?: string; data?: T; warnings?: unknown; errorType?: unknown; error?: unknown } | null
     if (res.ok && env?.status === 'success') {
       return { ok: true, data: env.data as T, warnings: Array.isArray(env.warnings) ? env.warnings.map(String) : [], headers }
@@ -139,6 +201,37 @@ export function httpQueryClient(fetcher: Fetcher, authorization: string, base = 
       error: typeof env?.error === 'string' ? env.error : `The query service answered ${res.status}.`,
     }
   }
+  /** Tempo's and Loki's APIs: a JSON answer (Loki's in the Prometheus envelope), errors as plain text. */
+  async function signalCall<T>(method: 'GET' | 'POST', path: string, params: URLSearchParams, opts: QueryOptions | undefined, pick: (body: unknown) => T | undefined): Promise<Result<T>> {
+    if (opts?.timeout !== undefined) params.set('timeout', String(Number(Math.max(0.001, opts.timeout).toFixed(3))))
+    const qs = params.toString()
+    const init: RequestInit = { method, headers: { Authorization: authorization, Accept: 'application/json' }, signal: opts?.signal ?? null }
+    if (method === 'POST') {
+      init.body = qs
+      ;(init.headers as Record<string, string>)['Content-Type'] = 'application/x-www-form-urlencoded'
+    }
+    try {
+      const res = await fetcher.fetch(new Request(method === 'GET' ? `${base}${path}?${qs}` : `${base}${path}`, init))
+      if (!res.ok) {
+        const error = (await readText(res)).trim().slice(0, 4000)
+        return { ok: false, status: res.status, errorType: plainKind(res.status, error), error: error || `The query service answered ${res.status}.` }
+      }
+      const data = pick(await readJson(res))
+      if (data === undefined || data === null) return { ok: false, status: 502, errorType: 'error', error: 'The query service sent an answer this server does not know.' }
+      return { ok: true, data, warnings: [], headers: costHeaders(res) }
+    } catch (e) {
+      return unreachable('query service', e)
+    }
+  }
+  const whole = <T>(b: unknown): T => b as T
+  const envelope = <T>(b: unknown): T | undefined => ((b as { status?: unknown } | null)?.status === 'success' ? (b as { data: T }).data : undefined)
+  /** Whole seconds, widened to hold the window: all Tempo's search takes. */
+  const seconds = (w: Window, p: Record<string, string> = {}) => new URLSearchParams({ ...p, start: String(Math.floor(w.start)), end: String(Math.ceil(w.end)) })
+  /** Nanoseconds: Loki's and Tempo's metrics API read long integers as such. */
+  const ns = (w: WindowNs, p: Record<string, string> = {}) => new URLSearchParams({ ...p, start: String(w.start), end: String(w.end) })
+  const toNs = (sec: number): bigint => BigInt(Math.round(sec * 1000)) * 1_000_000n
+  const stepText = (sec: number): string => `${Math.max(1, Math.round(sec * 1000))}ms`
+
   const range = (p: URLSearchParams, o?: RangeOptions) => {
     if (o?.start !== undefined) p.set('start', String(o.start))
     if (o?.end !== undefined) p.set('end', String(o.end))
@@ -157,6 +250,35 @@ export function httpQueryClient(fetcher: Fetcher, authorization: string, base = 
     series: (match, opts) => call('GET', '/api/v1/series', range(matches(match), opts), opts),
     metadata: (metric, opts) => call('GET', '/api/v1/metadata', new URLSearchParams(metric ? { metric } : {}), opts),
     plan: (expr, start, end, step, opts) => call('POST', '/api/v1/plan', new URLSearchParams({ query: expr, start: String(start), end: String(end), step: String(step) }), opts),
+    signalPlan: (lang, expr, w, step, opts) => call('POST', '/api/v1/plan', ns({ start: toNs(w.start), end: toNs(w.end) }, { lang, query: expr, step: stepText(step) }), opts),
+
+    searchTraces: (q, w, limit, spans, opts) => signalCall('GET', '/api/search', seconds(w, { q, limit: String(limit), spss: String(spans) }), opts, whole<TempoSearchResponse>),
+    traceMetrics: (q, w, step, opts) =>
+      signalCall('GET', step === null ? '/api/metrics/query' : '/api/metrics/query_range', ns({ start: toNs(w.start), end: toNs(w.end) }, { q, ...(step === null ? {} : { step: stepText(step) }) }), opts, whole<TempoMetricsResponse>),
+    trace: (id, hint, opts) => signalCall('GET', `/api/v2/traces/${encodeURIComponent(id)}`, hint ? seconds(hint) : new URLSearchParams(), opts, (b) => (b as { trace?: OtlpTrace } | null)?.trace),
+    traceTags: (w, opts) => signalCall('GET', '/api/v2/search/tags', seconds(w), opts, whole<TempoTagScopes>),
+    traceTagValues: (tag, w, opts) => signalCall('GET', `/api/v2/search/tag/${encodeURIComponent(tag)}/values`, seconds(w), opts, whole<TempoTagValues>),
+
+    logs: (expr, w, how, opts) =>
+      signalCall('POST', '/loki/api/v1/query_range', ns(w, { query: expr, ...(how.limit !== undefined ? { limit: String(how.limit) } : {}), ...(how.direction ? { direction: how.direction } : {}), ...(how.step !== undefined ? { step: `${how.step / 1_000_000n}ms` } : {}) }), opts, envelope<LokiData>),
+    logsAt: (expr, time, opts) => signalCall('POST', '/loki/api/v1/query', new URLSearchParams({ query: expr, time: String(time) }), opts, envelope<LokiData>),
+    logLabels: (w, selector, opts) => signalCall('GET', '/loki/api/v1/labels', ns(w, selector ? { query: selector } : {}), opts, envelope<string[]>),
+    logLabelValues: (name, w, selector, opts) => signalCall('GET', `/loki/api/v1/label/${encodeURIComponent(name)}/values`, ns(w, selector ? { query: selector } : {}), opts, envelope<string[]>),
+    logStreams: (selectors, w, opts) => {
+      const p = ns(w)
+      for (const m of selectors) p.append('match[]', m)
+      return signalCall('POST', '/loki/api/v1/series', p, opts, envelope<Record<string, string>[]>)
+    },
+  }
+}
+
+/** A query service that is not connected: every call answers the same. */
+export function noQueryClient(error: string): QueryClient {
+  const no = async () => ({ ok: false as const, status: 503, errorType: 'unavailable', error })
+  return {
+    instant: no, range: no, labelNames: no, labelValues: no, series: no, metadata: no, plan: no, signalPlan: no,
+    searchTraces: no, traceMetrics: no, trace: no, traceTags: no, traceTagValues: no,
+    logs: no, logsAt: no, logLabels: no, logLabelValues: no, logStreams: no,
   }
 }
 

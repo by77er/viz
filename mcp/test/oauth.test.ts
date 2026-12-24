@@ -400,7 +400,7 @@ describe('review of D44 (design/reviews/d44-d52-d53-d60.md): what the agent surf
     const c = await connect(await personKey(t.admin), 'read dashboards:apply')
     const tools = await listTools(c.access)
     expect(tools).toEqual(expect.arrayContaining(['apply_dashboard_change', 'preview_dashboard_change', 'search_dashboards', 'get_dashboard']))
-    for (const [name, args] of [['search_dashboards', {}], ['annotate', { text: 'x', at: NOW }]] as const) {
+    for (const [name, args] of [['search_dashboards', {}], ['get_dashboard', { id: 'no_such_board' }]] as const) {
       const r = await callTool(c.access, name, args)
       expect(r.status, name).toBe(200)
       expect(r.headers.get('WWW-Authenticate'), name).toBeNull()

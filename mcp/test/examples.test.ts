@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { type Harness, type Key, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
+import { type Harness, type Key, NOW_MS, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import { dataRegions } from '../src/untrusted'
 
 /**
@@ -51,11 +51,15 @@ describe('read_dashboard on the examples', () => {
     })
   }
 
-  it('service_red: the error ratio is CRIT, TraceQL is not available, unsupported PromQL says so', async () => {
+  it('service_red: the error ratio is CRIT, and the TraceQL panel is evaluated beside the PromQL ones', async () => {
+    const at = NOW_MS - 10 * 60_000
+    h.prom.signals.set(t.tenant, { lines: [], spans: [2500, 3000].map((ms, i) => ({ traceId: String(i + 1).padStart(32, 'a'), spanId: String(i + 1).padStart(16, 'b'), service: 'checkout', name: 'POST /checkout', start: at + i, ms })) })
     const r = await rest(h, agent.key, 'read_dashboard', { id: 'service_red', max_tokens: 8000 })
+    h.prom.signals.delete(t.tenant)
     const byId = Object.fromEntries((r.structured.data.panels as any[]).map((p) => [p.id, p]))
     expect(byId.error_ratio.badge).toBe('CRIT')
-    expect(byId.slow_spans.badge).toBe('NOT AVAILABLE')
+    expect(byId.slow_spans.badge).toBe('') // evaluated; it has no threshold to be in a state of
+    expect(byId.slow_spans.series.map((x: any) => [x.labels, x.last])).toEqual([[{ name: 'POST /checkout' }, 2]])
     expect(byId.error_ratio.link).toMatch(/^https:\/\/viz\.bitcru\.sh\/explore\?q=/)
     expect(r.structured.complete).toBe(true)
   })
@@ -78,7 +82,8 @@ describe('read_dashboard on the examples', () => {
   })
 
   it('the deadline marks what was not evaluated and the result as partial', async () => {
-    const slow = harness({ prom: { delayMs: { viz_shard_flush: 3000 } }, deps: { limits: { deadlineMs: 300 } } })
+    // The dashboard has a panel of log lines, so it has the time a call may take that reads them.
+    const slow = harness({ prom: { delayMs: { viz_shard_flush: 3000 } }, deps: { limits: { deadlineMs: 10, signalDeadlineMs: 300 } } })
     telemetry(slow, t.tenant)
     const t0 = Date.now()
     const r = await rest(slow, agent.key, 'read_dashboard', { id: 'viz_ingest_pipeline', max_tokens: 8000 })
@@ -89,6 +94,15 @@ describe('read_dashboard on the examples', () => {
     expect(r.structured.counts.notEvaluated).toBeGreaterThan(0)
     const flush = (r.structured.data.panels as any[]).find((p) => p.id === 'flush_time')
     expect(flush.badge).toBe('NOT EVALUATED')
+  })
+
+  it('a dashboard of metrics alone does not get the longer time of traces and logs', async () => {
+    const slow = harness({ prom: { delayMs: 3000 }, deps: { limits: { deadlineMs: 300 } } })
+    telemetry(slow, t.tenant)
+    const t0 = Date.now()
+    const r = await rest(slow, agent.key, 'read_dashboard', { id: 'k8s_node_overview', max_tokens: 8000 })
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(r.structured.counts.notEvaluated).toBe(r.structured.panelsTotal)
   })
 
   it('never more than the parallel limit in flight, and identical queries run once', async () => {

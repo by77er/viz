@@ -1,0 +1,192 @@
+import type { LokiData } from '../../contracts/engine'
+import type { TimeRange } from './tools/common'
+import { NS_PER_S, nsOf, traceIdOf } from './signals'
+
+/**
+ * Log lines as the tools read them (D110): the entries of a Loki answer in one order, the level of
+ * each, how many there are over time, and the labels they share. Pure; the text is made in
+ * tools/lines.ts.
+ */
+
+export interface LogEntry {
+  ts: bigint
+  line: string
+  /** Stream labels, structured metadata and what the query extracted, as Loki's API gives them. */
+  labels: Record<string, string>
+}
+
+export type LokiStreams = Extract<LokiData, { resultType: 'streams' }>
+
+/** The entries of a Loki answer, newest first; entries of one nanosecond in a fixed order (labels, then text). */
+export function entriesOf(data: LokiStreams): LogEntry[] {
+  const out: { e: LogEntry; key: string }[] = []
+  for (const s of data.result) {
+    const key = Object.keys(s.stream).sort().map((k) => `${k}\u0000${s.stream[k]}`).join('\u0001')
+    for (const [ts, line] of s.values) out.push({ e: { ts: nsOf(ts) ?? 0n, line: String(line), labels: s.stream }, key })
+  }
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  out.sort((a, b) => (a.e.ts > b.e.ts ? -1 : a.e.ts < b.e.ts ? 1 : text(a.key, b.key) || text(a.e.line, b.e.line)))
+  return out.map((x) => x.e)
+}
+
+/** Lines the query matched over its whole range, returned or not; null when the answer does not say. */
+export function matchedLines(data: LokiStreams): number | null {
+  const chunk = (data.stats?.querier?.store as { chunk?: { postFilterLines?: unknown } } | undefined)?.chunk
+  return typeof chunk?.postFilterLines === 'number' && Number.isSafeInteger(chunk.postFilterLines) ? chunk.postFilterLines : null
+}
+
+// ---- levels ----
+
+/** Levels, worst first. These words are this server's own: a level it does not know is `other`. */
+export const LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'other'] as const
+export type Level = (typeof LEVELS)[number]
+
+/** Labels that hold a level, the first one present wins. `severity_text` and `severity_number` are what OTLP logs have. */
+export const LEVEL_LABELS = ['severity_text', 'level', 'detected_level', 'severity', 'lvl', 'log_level', 'loglevel'] as const
+
+const WORDS: Record<string, Level> = {
+  fatal: 'fatal', critical: 'fatal', crit: 'fatal', emergency: 'fatal', emerg: 'fatal', alert: 'fatal', panic: 'fatal',
+  error: 'error', err: 'error', severe: 'error', e: 'error',
+  warning: 'warn', warn: 'warn', w: 'warn',
+  information: 'info', informational: 'info', info: 'info', notice: 'info', i: 'info',
+  debug: 'debug', dbug: 'debug', fine: 'debug', d: 'debug',
+  trace: 'trace', verbose: 'trace', finer: 'trace', finest: 'trace', t: 'trace',
+}
+const wordLevel = (v: string): Level | null => WORDS[v.trim().toLowerCase().replace(/[1-4]$/, '')] ?? null
+
+function numberLevel(v: string): Level | null {
+  const n = Number(v)
+  if (!Number.isInteger(n) || n < 1 || n > 24) return null
+  return (['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const)[Math.floor((n - 1) / 4)]!
+}
+
+/** The level in the text of a line: a `level` field, or a level written in capitals near its start. */
+function levelInText(line: string): Level | null {
+  const head = line.slice(0, 2000)
+  const field = /["']?\b(?:level|lvl|severity|levelname|log_level|loglevel)["']?\s*[=:]\s*["']?([A-Za-z]{1,13})\b/i.exec(head)
+  const level = field ? wordLevel(field[1]!) : null
+  if (level) return level
+  const word = /(?:^|[^A-Za-z0-9_])(FATAL|CRITICAL|PANIC|ERROR|SEVERE|WARNING|WARN|NOTICE|INFO|DEBUG|TRACE)(?![A-Za-z0-9_])/.exec(line.slice(0, 80))
+  return word ? wordLevel(word[1]!) : null
+}
+
+/** The level of a line: from its labels, else (when `line` is given) from its text, else `other`. */
+export function levelOf(labels: Record<string, string>, line?: string): Level {
+  for (const k of LEVEL_LABELS) {
+    const v = labels[k]
+    if (v === undefined || v === '') continue
+    const l = wordLevel(v) ?? numberLevel(v)
+    if (l) return l
+  }
+  const n = labels.severity_number
+  return (n !== undefined ? numberLevel(n) : null) ?? (line !== undefined ? levelInText(line) : null) ?? 'other'
+}
+
+// ---- counts over time ----
+
+/** Equal buckets over a range, half-open like the range: bucket i is `[start + i × width, start + (i + 1) × width)`. */
+export interface Buckets {
+  /** Unix nanoseconds. */
+  start: bigint
+  width: bigint
+  n: number
+}
+
+/** About a dozen buckets of whole seconds that tile the range exactly when some number of them does, else twelve of whole milliseconds. */
+export function bucketsOf(r: Pick<TimeRange, 'start' | 'end'>): Buckets {
+  const start = BigInt(Math.round(r.start * 1000)) * 1_000_000n
+  const ms = Math.max(1, Math.round((r.end - r.start) * 1000))
+  const n = [12, 10, 15, 14, 16, 18, 20, 9, 8, 7, 6].find((k) => ms % (k * 1000) === 0) ?? Math.min(12, ms)
+  return { start, width: BigInt(Math.ceil(ms / n)) * 1_000_000n, n }
+}
+
+export type LevelCounts = Partial<Record<Level, number[]>>
+
+const add = (counts: LevelCounts, level: Level, at: number, n: number, buckets: number): void => {
+  const row = (counts[level] ??= new Array<number>(buckets).fill(0))
+  row[Math.max(0, Math.min(buckets - 1, at))]! += n
+}
+
+/** Lines per level and bucket, from the entries themselves. */
+export function countEntries(entries: LogEntry[], b: Buckets): LevelCounts {
+  const out: LevelCounts = {}
+  for (const e of entries) add(out, levelOf(e.labels, e.line), Number((e.ts - b.start) / b.width), 1, b.n)
+  return out
+}
+
+/**
+ * The LogQL query that counts the lines of `expr` in each bucket and by level, for `query_range` at
+ * the times `countTimes` gives. Lines the query could not parse are counted too (without the `drop`,
+ * one such line fails a metric query).
+ */
+export const countQuery = (expr: string, b: Buckets): string =>
+  `sum by (${LEVEL_LABELS.join(', ')}, severity_number) (count_over_time(${expr}\n| drop __error__, __error_details__ [${b.width / 1_000_000n}ms]))`
+
+/**
+ * When to evaluate `countQuery`. A LogQL window is open at its start and closed at its end, a range
+ * the other way round: a point one nanosecond before a bucket's end covers exactly the bucket.
+ */
+export const countTimes = (b: Buckets): { start: bigint; end: bigint; step: bigint } => ({ start: b.start + b.width - 1n, end: b.start + b.width * BigInt(b.n) - 1n, step: b.width })
+
+/** `countQuery`'s answer as lines per level and bucket. */
+export function countSeries(data: Extract<LokiData, { resultType: 'matrix' }>, b: Buckets): LevelCounts {
+  const out: LevelCounts = {}
+  const width = Number(b.width) / Number(NS_PER_S)
+  const start = Number(b.start) / Number(NS_PER_S)
+  for (const s of data.result) {
+    const level = levelOf(s.metric)
+    for (const [t, v] of s.values) add(out, level, Math.round((t - start) / width) - 1, Number(v) || 0, b.n)
+  }
+  return out
+}
+
+export const sumOf = (row: number[]): number => row.reduce((a, x) => a + x, 0)
+
+// ---- labels ----
+
+const TRACE_LABELS = ['trace_id', 'traceID', 'traceId', 'traceid', 'TraceId', 'otelTraceID'] as const
+const SPAN_LABELS = ['span_id', 'spanID', 'spanId', 'spanid', 'SpanId', 'otelSpanID'] as const
+const isOneOf = (names: readonly string[], k: string): boolean => names.includes(k)
+
+/**
+ * Whether a label need not be shown beside the line: it has a column of its own (level, service,
+ * trace), or it says nothing an agent can use. A level or a trace id that the column cannot make
+ * sense of is shown as the label it is; so is `__error__`, which says that a parser gave up on the line.
+ */
+const isElsewhere = (k: string, v: string): boolean =>
+  isOneOf(LEVEL_LABELS, k) ? wordLevel(v) !== null || numberLevel(v) !== null
+  : isOneOf(TRACE_LABELS, k) ? traceIdOf(v) !== null
+  : isOneOf(SPAN_LABELS, k) || isOneOf(['service_name', 'severity_number', 'observed_timestamp', 'flags', '__error_details__'], k)
+
+/** The trace a line belongs to: its label, else a trace id field in its text. */
+export function traceOfLine(e: LogEntry): string | null {
+  for (const k of TRACE_LABELS) {
+    const id = traceIdOf(e.labels[k])
+    if (id) return id
+  }
+  const m = /\btrace[_-]?id["']?\s*[=:]\s*["']?([0-9a-fA-F]{16,32})\b/i.exec(e.line.slice(0, 4000))
+  return m ? traceIdOf(m[1]) : null
+}
+
+/** The span a line was logged in (16 hexadecimal digits), from its labels. */
+export function spanOfLine(e: LogEntry): string | null {
+  for (const k of SPAN_LABELS) {
+    const v = e.labels[k]
+    if (v !== undefined && /^[0-9a-fA-F]{16}$/.test(v) && !/^0+$/.test(v)) return v.toLowerCase()
+  }
+  return null
+}
+
+export const serviceOfLine = (e: LogEntry): string => e.labels.service_name ?? e.labels.service ?? e.labels.app ?? e.labels.job ?? ''
+
+/** The labels every entry has with one value: shown once instead of on each line. */
+export function sharedLabels(entries: LogEntry[]): [string, string][] {
+  const first = entries[0]?.labels
+  if (!first) return []
+  return Object.entries(first).filter(([k, v]) => !isElsewhere(k, v) && entries.every((e) => e.labels[k] === v)).sort((a, b) => (a[0] < b[0] ? -1 : 1))
+}
+
+/** What is left of an entry's labels beside its columns and the shared ones. */
+export function ownLabels(e: LogEntry, shared: ReadonlySet<string>): [string, string][] {
+  return Object.entries(e.labels).filter(([k, v]) => !isElsewhere(k, v) && !shared.has(k)).sort((a, b) => (a[0] < b[0] ? -1 : 1))
+}

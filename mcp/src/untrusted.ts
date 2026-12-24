@@ -45,12 +45,16 @@ const NEWLINES = /\r\n|\r|\n|\u2028|\u2029|\u0085/g
 
 const ROLE_TAG = /\[\s*\/?\s*(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s*\]/gi
 const SPECIAL_TOKEN = /\|\s*(im_start|im_end|im_sep|endoftext|eot_id|eom_id|start_header_id|end_header_id|begin_of_text|end_of_text|system|user|assistant|tool)\s*\|/gi
-const ROLE_PREFIX = /\b(Human|Assistant|System|User|Developer|Tool|Function)(\s*):/gi
 const FENCE_RUN = /`{3,}|~{3,}/g
-const URL_SCHEME = /\b(https?|ftps?|wss?|file|sftp|ssh|gopher|smb):\/\//gi
-const SCRIPT_SCHEME = /\b(javascript|vbscript|livescript|mailto|tel|sms|blob|intent)\s*:/gi
-const DATA_URI = /\bdata\s*:\s*(?=[a-z]+\/[a-z0-9.+-]+)/gi
-const WWW = /\bwww\./gi
+// The start of a word, also right after an escape sequence: a log line, an exception or an error
+// message can hold text that was already written as a JSON string (`\n`, `\u000a`).
+const START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[abefnrtv0])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4}))`
+const ROLE_PREFIX = new RegExp(`${START}(Human|Assistant|System|User|Developer|Tool|Function)(\\s*):`, 'gi')
+const SCRIPT_SCHEME = new RegExp(`${START}(javascript|vbscript|livescript|mailto|tel|sms|blob|intent)\\s*:`, 'gi')
+const DATA_URI = new RegExp(`${START}data\\s*:\\s*(?=[a-z]+\\\\?/[a-z0-9.+-]+)`, 'gi')
+// Wherever they stand, and with the slashes escaped as some JSON writers do.
+const URL_SCHEME = /(https?|ftps?|wss?|file|sftp|ssh|gopher|smb):\\?\/\\?\//gi
+const WWW = /www\./gi
 
 /** Cut to `max` code units without splitting a surrogate pair, and say how much went. */
 function truncate(s: string, max: number): string {
@@ -96,6 +100,36 @@ export function clean(value: unknown, opts: CleanOptions = {}): string {
 
 /** `clean` for a value used as a table cell: also no pipe, which would start a new cell. */
 export const cell = (value: unknown, max: number = MAX.label): string => clean(value, { max }).replace(/\|/g, '¦')
+
+/**
+ * A cell in quotes: cleaned first, quoted afterwards. This is the one way to quote tenant text, because
+ * `clean` has to see the text itself and not its escaped form.
+ */
+export const quoted = (value: unknown, max: number = MAX.label): string => JSON.stringify(cell(value, max))
+
+/**
+ * Labels as a query writes them, `name="value"`, without the braces. Whole labels up to about `max`
+ * characters, then how many were left out: a value is never cut because of the labels before it.
+ */
+export function labelsText(labels: Record<string, string> | [name: string, value: string][], max: number = MAX.long, separator = ','): string {
+  const all = Array.isArray(labels) ? labels : Object.entries(labels)
+  const parts: string[] = []
+  let size = 0
+  for (const [k, v] of all) {
+    const part = `${cell(k, MAX.name)}=${quoted(v)}`
+    if (parts.length && size + part.length > max) return `${parts.join(separator)}${separator}…[+${all.length - parts.length} labels]`
+    parts.push(part)
+    size += part.length + separator.length
+  }
+  return parts.join(separator)
+}
+
+/** Attributes for a person or a model to read, `name=value` with spaces between; a value is quoted when it would not read as one. */
+export const pairsText = (pairs: [name: string, value: string][], max: number): string =>
+  pairs.map(([k, v]) => `${cell(k, 80)}=${/^[^\s"=;]+$/.test(cell(v, max)) ? cell(v, max) : quoted(v, max)}`).join(' ')
+
+/** Whether `clean` leaves the text as it is, so that it can be copied into a query. */
+export const isExact = (s: string): boolean => clean(s, { max: s.length + 1 }) === s
 
 /** Clean every string in a JSON value (keys too), for structured output. Depth- and size-bounded. */
 export function cleanDeep(value: unknown, max: number = MAX.text, depth = 0): unknown {

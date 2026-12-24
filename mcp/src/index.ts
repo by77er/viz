@@ -1,5 +1,5 @@
 import { AuthError, type Caller, type Identity, hasScopes, identify, identifyOAuth, presentedOAuth } from './auth'
-import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient } from './clients'
+import { type ControlClient, type MonitorsClient, type QueryClient, type Fetcher, httpControlClient, httpMonitorsClient, httpQueryClient, noQueryClient } from './clients'
 import type { OAuthIntrospectionRpc } from '../../contracts/oauth'
 import { serveMcp } from './mcp'
 import { PRM_PATH, PRM_ROOT, type ResourceConfig, challenge401, challenge403, resourceConfig, servePrm, serveRootPrm } from './oauth'
@@ -46,13 +46,8 @@ export interface Deps {
   limits?: Partial<Limits>
 }
 
-const unavailableQuery = (): QueryClient => {
-  const no = async () => ({ ok: false as const, status: 503, errorType: 'unavailable', error: 'The query service is not connected to this deployment.' })
-  return { instant: no, range: no, labelNames: no, labelValues: no, series: no, metadata: no, plan: no }
-}
-
 const defaults: Required<Pick<Deps, 'query' | 'control' | 'monitors'>> = {
-  query: (env, auth) => (env.QUERY ? httpQueryClient(env.QUERY, auth) : unavailableQuery()),
+  query: (env, auth) => (env.QUERY ? httpQueryClient(env.QUERY, auth) : noQueryClient('The query service is not connected to this deployment.')),
   control: (env, auth) => (env.CONTROL ? httpControlClient(env.CONTROL, auth) : null),
   monitors: (env, auth) => (env.RULER ? httpMonitorsClient(env.RULER, auth) : null),
 }
@@ -201,12 +196,14 @@ export function createWorker(deps: Deps = {}): ExportedHandler<Env> {
         const limits = { ...limitsFrom(env.MCP_LIMITS), ...(deps.limits ?? {}) }
         const now = deps.now?.() ?? Date.now()
         const usage = newUsage()
+        const started = performance.now()
         const partial = { id, query: make.query(env, authorization), limits, now, usage }
         session = {
           ...partial,
           control,
           monitors: make.monitors(env, authorization),
-          deadline: performance.now() + limits.deadlineMs,
+          started,
+          deadline: started + limits.deadlineMs,
           appUrl: env.APP_URL ?? 'https://viz.bitcru.sh',
           metricNames: namesLoader(partial),
         }

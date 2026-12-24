@@ -779,7 +779,10 @@ Bytes to scan and shards touched are known after planning. They are returned wit
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
 what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+refusal it would get) from one ledger read, touching no shard, leaf or R2 object. With `lang`
+it plans a TraceQL or LogQL query the same way (D110): what the query returns (traces, lines or
+numbers), the files, bytes and rows of each table it reads, and the refusal, from the file lists
+of its range. That is a lower bound: what only the files themselves show is judged when it runs.
 
 ## 7. Monitors
 
@@ -922,12 +925,17 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   never one another script of the account binds), and will not put control's OAuth key on a version
   without them (D70's gate). Until a sign-in
   exists the consent step is a call to the control API, and only an API key may approve.
-  Fourteen tools: search telemetry, describe a metric, validate a query (with the query
-  service's own plan: files, bytes, scan bound, refusal), run a query,
-  search / get / read dashboards, the dashboard schema, write a dashboard, list revisions,
+  Sixteen tools, which follow an investigation from an alert to a metric, to the traces behind
+  it, to the logs of one trace and back (D110): search telemetry (metrics, the operations of
+  traces, the sources of logs), describe a metric, validate a query in any of the three languages
+  (names against the tenant's own, and the query service's plan: files, bytes, rows, refusal), run
+  a query (numbers as digests, traces as rows, log lines as counts and patterns), read one trace
+  (where its errors start, where its time went, its spans, its logs),
+  search / get / read dashboards, the dashboard schema, preview, propose and apply a dashboard
+  change, list revisions,
   list and get monitors, backtest a monitor (when it would have fired and resolved, read-only,
-  under the ruler's budgets, refusals passed through with their numbers), annotate (refused
-  until an annotation store exists). Results are
+  under the ruler's budgets, refusals passed through with their numbers). A tool that could only
+  refuse is not listed. Every answer names the call that leads on, with its arguments. Results are
   compact text within a token budget, with tenant text fenced as data, and the same page as
   structured content; each result returns its usage counters, and budgets per identity are
   the caller's to keep (D28). A JSON API (`/api/v1/agent/…`) serves the same tools through

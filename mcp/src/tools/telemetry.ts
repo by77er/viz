@@ -3,8 +3,9 @@ import { budgetOf, type Item } from '../page'
 import { didYouMean } from '../suggest'
 import { mapBounded, type Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, MAX } from '../untrusted'
+import { cell, clean, labelsText, MAX, quoted } from '../untrusted'
 import { cursorOf, inferType, inferUnit, rangeOf, rangeText } from './common'
+import { discoverLogs, discoverTraces } from './discover'
 
 /** Labels whose values name things an agent asks about by name: services, jobs, nodes. */
 const ENTITY_LABELS = ['service', 'job', 'app', 'application', 'namespace', 'component', 'cluster', 'node', 'cell', 'pod', 'instance', 'peer_service', 'env', 'environment']
@@ -44,7 +45,7 @@ export const searchTelemetry: ToolDef = {
   name: 'search_telemetry',
   title: 'Search telemetry',
   description:
-    'Find metrics by name, help text or the things they describe (a service, job, node or cluster name). Returns per metric: type (counter, gauge, histogram; inferred from the name when the store has no metadata), unit, help, series count in the last hour, and label names with their number of distinct values. Also lists entity label values that match (e.g. service="checkout") with the metrics that carry them. Metrics only: traces and logs are not available yet. Start here, then describe_metric.',
+    'Find what there is to query, by words: a service, an operation, a metric name. Start here. signal "metrics" (default) returns per metric its type (counter, gauge, histogram; inferred from the name when the store has no metadata), unit, help, series count and labels with their number of distinct values, and the entities that match (e.g. service="checkout") with the metrics that carry them; then describe_metric. signal "traces" returns services and their operations with spans, errors and p95 duration, and attribute names. signal "logs" returns what writes logs, with streams, lines by level and labels. Both give an example query. When nothing matches the words, what there is is listed.',
   scopes: ['read'],
   defaultTokens: 1000,
   readOnly: true,
@@ -57,17 +58,18 @@ export const searchTelemetry: ToolDef = {
     required: ['q'],
     properties: {
       q: { type: 'string', minLength: 1, maxLength: 200, description: 'Words to look for, e.g. "checkout errors" or "http request duration".' },
-      signal: { type: 'string', enum: ['metrics', 'traces', 'logs'], default: 'metrics', description: 'Which signal to search. Only "metrics" is available yet.' },
-      limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: 'Most metrics to return in all pages.' },
+      signal: { type: 'string', enum: ['metrics', 'traces', 'logs'], default: 'metrics', description: 'Which signal to search.' },
+      limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: 'Most metrics, operations or log sources to return in all pages.' },
+      from: TIME_ARG('Traces and logs: start of the range to look in. A busy range is shortened to its most recent part, and the answer says so. Metrics are always those of the last day, counted over the last hour', 'now-1h'),
+      to: TIME_ARG('Traces and logs: end of that range', 'now'),
       max_tokens: MAX_TOKENS_ARG(1000),
       cursor: CURSOR_ARG,
     },
   },
   async run(s, args) {
     const c = cursorOf(this.name, args)
-    if ((args.signal ?? 'metrics') !== 'metrics') {
-      throw new ToolError('not-available-yet', `Searching ${String(args.signal)} is not available yet; only metrics are.`, 'Search with signal "metrics".', { status: 501 })
-    }
+    if (args.signal === 'traces') return discoverTraces(this.name, s, args, c, this.defaultTokens)
+    if (args.signal === 'logs') return discoverLogs(this.name, s, args, c, this.defaultTokens)
     const q = String(args.q)
     const limit = (args.limit as number | undefined) ?? 20
     const words = q.toLowerCase().split(/[\s_.:{}(),"'=]+/).filter((w) => w.length > 0)
@@ -233,13 +235,13 @@ export const describeMetric: ToolDef = {
     const top = (args.top_values as number | undefined) ?? 5
     const labels = [...st.values.entries()].sort((a, b) => a[1].size - b[1].size || a[0].localeCompare(b[0]))
     const examples = exampleQueries(name, t.type, labels.map(([k]) => k))
-    const sample = res.data.slice(0, 3).map((x) => Object.entries(x).filter(([k]) => k !== '__name__').map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`).join(','))
+    const sample = res.data.slice(0, 3).map((x) => labelsText(Object.entries(x).filter(([k]) => k !== '__name__')))
 
     const items: Item[] = labels.map(([k, vals]) => {
       const sorted = [...vals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       return {
         key: k,
-        text: `label ${cell(k, MAX.name)}: ${vals.size} value(s); top: ${sorted.slice(0, top).map(([v, n]) => `${JSON.stringify(cell(v))} (${n})`).join(', ')}${vals.size > top ? ', …' : ''}\n`,
+        text: `label ${cell(k, MAX.name)}: ${vals.size} value(s); top: ${sorted.slice(0, top).map(([v, n]) => `${quoted(v)} (${n})`).join(', ')}${vals.size > top ? ', …' : ''}\n`,
         data: { label: clean(k, { max: MAX.name }), distinct: vals.size, top: sorted.slice(0, top).map(([v, n]) => ({ value: clean(v, { max: MAX.label }), series: n })) },
       }
     })

@@ -41,6 +41,11 @@ export interface PageSpec {
   /** Encodes the cursor for a next offset. */
   cursorFor: (next: number) => string
   /**
+   * `items` is a window of a longer list (log lines, read by time): how many of the list come before
+   * the first item here, and how many there are in all. Without it, `items` is the whole list.
+   */
+  of?: { before: number; total: number }
+  /**
    * A result that must not be paged (a writer's: calling again would write again, review A6): the
    * line shown instead of the cursor when items are left out, and no cursor is issued.
    */
@@ -62,24 +67,27 @@ const continueLine = (cursor: string, left: number, total: number): string =>
 
 /** Lay out one page of items within the character budget. */
 export function page(spec: PageSpec): Page {
-  const total = spec.items.length
-  const offset = Math.max(0, Math.min(spec.offset, total))
+  // Items of the list from the first one here on: more than there are in `items` when it is a window.
+  const total = spec.of ? Math.max(spec.items.length, spec.of.total - spec.of.before) : spec.items.length
+  const all = spec.of ? spec.of.before + total : total
+  const offset = Math.max(0, Math.min(spec.offset, spec.items.length))
   const header = spec.header.endsWith('\n') ? spec.header : spec.header + '\n'
   const notice = DATA_NOTICE + '\n'
   const prelude = spec.prelude ?? ''
   // The footer is reserved at its largest: with a cursor for the last possible offset.
-  const worstCursor = spec.cursorFor(total)
-  const stopLine = (next: number) => (spec.unpaged ? spec.unpaged(total - next, total) : continueLine(spec.cursorFor(next), total - next, total))
+  const worstCursor = spec.cursorFor(spec.items.length)
+  const stopLine = (next: number) => (spec.unpaged ? spec.unpaged(total - next, all) : continueLine(spec.cursorFor(next), total - next, all))
   const footerFor = (next: number | null, shown: number) =>
     (next !== null ? stopLine(next) : '') + (spec.footer?.({ next, shown, total }) ?? '')
-  const reserve = Math.max(footerFor(null, 0).length, (spec.unpaged ? spec.unpaged(total, total) : continueLine(worstCursor, total, total)).length + (spec.footer?.({ next: total, shown: 0, total }) ?? '').length)
-  let room = spec.budgetChars - header.length - notice.length - FENCE_OVERHEAD - reserve - prelude.length
+  const reserve = Math.max(footerFor(null, 0).length, (spec.unpaged ? spec.unpaged(total, all) : continueLine(worstCursor, total, all)).length + (spec.footer?.({ next: total, shown: 0, total }) ?? '').length)
+  // A cursor by time can be a little longer in the middle of the items than after the last one.
+  let room = spec.budgetChars - header.length - notice.length - FENCE_OVERHEAD - reserve - (spec.of ? 12 : 0) - prelude.length
 
   const shown: Item[] = []
   let body = prelude
   let cut = false
   let i = offset
-  for (; i < total; i++) {
+  for (; i < spec.items.length; i++) {
     const it = spec.items[i]!
     if (it.text.length <= room) {
       body += it.text

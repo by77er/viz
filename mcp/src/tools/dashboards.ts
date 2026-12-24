@@ -259,7 +259,7 @@ export const readDashboard: ToolDef = {
   name: 'read_dashboard',
   title: 'Read a dashboard',
   description:
-    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, are TraceQL or LogQL (not available yet), or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s. Annotations are not available yet. Per-panel Explore links are in the structured result.',
+    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs. Per-panel Explore links are in the structured result.',
   scopes: ['dashboards:read', 'read'],
   defaultTokens: READ_DEFAULT_TOKENS,
   readOnly: true,
@@ -304,12 +304,12 @@ export const readDashboard: ToolDef = {
     for (const pid of overLimit) runs.push({ id: pid, digest: { id: pid, kind: resolved.panels[pid]!.kind, title: resolved.panels[pid]!.title, seriesCount: 0, series: [], omitted: { count: 0, crit: 0, warn: 0, outliers: 0 }, state: null, worst: null, outliers: 0, noData: true }, problem: { kind: 'limit', text: `not evaluated: more than ${s.limits.maxPanels} panels` }, unknownMetrics: [] })
     const ms = Math.round(performance.now() - t0)
 
-    // Clean every tenant string; mark incomplete panels in their description so the text says why.
+    // Clean every tenant string; a panel without its numbers says why.
     const problems = new Map(runs.filter((x) => x.problem).map((x) => [x.id, x.problem!]))
     const panels: PanelDigest[] = runs.map((x) => {
       const d = cleanDigest(x.digest)
       const pr = x.problem
-      return pr ? { ...d, description: `⚠ ${badgeOf(x.digest, pr)}: ${clean(pr.text, { max: MAX.error })}${d.description ? ` — ${d.description}` : ''}` } : d
+      return pr ? { ...d, unread: { badge: badgeOf(x.digest, pr), why: clean(pr.text, { max: MAX.error }) } } : d
     })
     const digest: DashboardDigest = {
       id: clean(spec.metadata.id, { max: 48 }),
@@ -323,19 +323,22 @@ export const readDashboard: ToolDef = {
     if (vars.length) digest.variables = Object.fromEntries(vars.map(([k, v]) => [clean(k, { max: MAX.name }), v.all ? '*' : v.values.map((x) => clean(x, { max: 80 })).join('|')]))
 
     const counts = { crit: 0, warn: 0, info: 0, noData: 0, failed: 0, notEvaluated: 0, outliers: 0 }
+    const lists = runs.filter((x) => x.problem?.kind === 'list').length
     for (const x of runs) {
       if (x.problem?.kind === 'error' || x.problem?.kind === 'substitution') counts.failed++
-      else if (x.problem && x.problem.kind !== 'unsupported') counts.notEvaluated++
+      else if (x.problem && x.problem.kind !== 'list') counts.notEvaluated++
       if (x.digest.state === 'crit') counts.crit++
       else if (x.digest.state === 'warn') counts.warn++
       else if (x.digest.state === 'info') counts.info++
-      if (x.digest.noData) counts.noData++
+      if (x.digest.noData && !x.problem) counts.noData++
       if (x.digest.outliers) counts.outliers++
     }
     const complete = counts.failed === 0 && counts.notEvaluated === 0
+    // Only what there is, in the words of the badges.
+    const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outliers, 'with outliers'], [counts.noData, 'no data'], [counts.failed, 'failed'], [counts.notEvaluated, 'not evaluated'], [lists, 'not numbers']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(', ') || 'none breaching, with outliers or empty'
     const budget = charsFor(budgetOf(args.max_tokens, this.defaultTokens))
     const header =
-      `read_dashboard: revision ${n} (${revision.slice(0, 12)}); ${rangeText(r)}; ${runs.length} panel(s): ${counts.crit} crit, ${counts.warn} warn, ${counts.outliers} with outliers, ${counts.noData} no data, ${counts.failed} failed, ${counts.notEvaluated} not evaluated; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first. Annotations: not available yet.\n`
+      `read_dashboard: revision ${n} (${revision.slice(0, 12)}); ${rangeText(r)}; ${runs.length} panel(s): ${found}; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first.\n`
     const hash = argsHash(args)
     const cursorFor = (o: number) => encodeCursor({ t: this.name, a: hash, o, p: { ...pinRange(r), n } })
     const footerReserve = `Truncated: ${runs.length} of ${runs.length} panels not shown in full. Call again with cursor "${cursorFor(runs.length)}" to continue.\n`.length
@@ -385,7 +388,6 @@ export const readDashboard: ToolDef = {
         offset,
         counts,
         complete,
-        annotations: 'not available yet',
         data: { dashboard: { id: digest.id, title: digest.title, intent: digest.intent, variables: digest.variables ?? {} }, panels: shown },
       },
     }

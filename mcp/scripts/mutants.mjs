@@ -6,6 +6,10 @@
  *
  *   node scripts/mutants.mjs          all mutants
  *   node scripts/mutants.mjs 3 7      only these
+ *   node scripts/mutants.mjs --bail   stop each run at its first failing test: quicker, and the table names that one
+ *   node scripts/mutants.mjs --check  run nothing: does every mutant still find its text?
+ *
+ * Each run has a module cache of its own: with a shared one vitest may serve the last mutant's code.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -15,14 +19,15 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
+const check = process.argv.includes('--check')
 // It edits sources in place: run it in a copy outside any git work tree (AGENTS.md: a mutant
 // caught in a commit ships). The copy needs mcp/ (with node_modules), control/{src,openapi.json},
 // dashboard/{src,examples,schema,package.json}, edge/src, shard/src, ledger/src, contracts/ and
 // ruler/openapi.json, which the tests import (directly or through control/src and edge/src).
 try {
   execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' })
-  console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
-  process.exit(2)
+  if (!check) console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see above).')
+  if (!check) process.exit(2)
 } catch {
   // Not a work tree (or no git): a copy. Go on.
 }
@@ -220,9 +225,91 @@ const MUTANTS = [
     name: 'D70: the 429 carries no Retry-After',
     changes: [['src/index.ts', "  if (e.retryAfterS !== undefined) headers['Retry-After'] = String(e.retryAfterS)\n", '']],
   },
+  // D110: traces and logs. First what marks text from telemetry.
+  {
+    name: 'D110: tenant text is quoted first and cleaned after that',
+    changes: [['src/untrusted.ts', 'JSON.stringify(cell(value, max))', "cell(JSON.stringify(typeof value === 'string' ? value : String(value ?? '')), max)"]],
+  },
+  {
+    name: 'D110: a trace id is taken from telemetry as it is (it is also written outside the data block)',
+    changes: [['src/signals.ts', "if (typeof v !== 'string' || !/^[0-9a-fA-F]{1,32}$/.test(v)) return null", "if (typeof v !== 'string' || v === '') return null"]],
+  },
+  {
+    name: 'D110: a log line comes before the columns this server writes, so that its text can pose as them',
+    changes: [['src/tools/lines.ts', "row: (e) => `${first.of(e)}${labels", "row: (e) => `${clean(e.line, { max: LINE_CHARS })} | ${first.of(e)}${labels"]],
+  },
+  // Limits
+  {
+    name: 'D110: a refused trace search is answered as one that found nothing',
+    changes: [['src/tools/query.ts', "if (!res.ok) throw signalError(res, { lang: 'traceql', expr, r })", "if (!res.ok) return nothing(q, 'traceql', 'traces', '')"]],
+  },
+  {
+    name: 'D110: a refusal over a limit does not name a range that should fit',
+    changes: [['src/tools/upstream.ts', 'const w = shorterRange(res.error, q.r)\n    const other', 'const w = null as ReturnType<typeof shorterRange>\n    const other']],
+  },
+  {
+    name: 'D110: search_telemetry reads a shorter range without saying so',
+    changes: [['src/tools/discover.ts', '(w.start === r.start && w.end === r.end ? spanText(w)', '(r.end > 0 ? spanText(w)']],
+  },
+  {
+    name: 'D110: a trace search that reached its limit says that these are all',
+    changes: [['src/tools/found.ts', 'const full = rows.length >= q.limit', 'const full = false']],
+  },
+  {
+    name: 'D110: the lines read are taken for all the lines that matched',
+    changes: [['src/tools/lines.ts', 'const matched = Math.max(matchedLines(data) ?? entries.length, entries.length)\n', 'const matched = entries.length\n']],
+  },
+  {
+    name: 'D110: counts by level are of the lines read, not of the range',
+    changes: [['src/tools/lines.ts', 'const counts = all ? countEntries(entries, b) : first ? await countAll(q, b) : null', 'const counts = all || first ? countEntries(entries, b) : null']],
+  },
+  {
+    name: 'D110: a page of lines starts after the last time shown, not after the last line',
+    changes: [['src/tools/lines.ts', 'end: at.ts + 1n < w.end ? at.ts + 1n : w.end', 'end: at.ts']],
+  },
+  {
+    name: 'D110: the summary of a trace has no bound on the spans it shows one by one',
+    changes: [['src/tools/trace.ts', 'outline(t, MAX_TREE_SPANS, {', 'outline(t, Infinity, {']],
+  },
+  {
+    name: 'D110: spans that are not shown are not counted either',
+    changes: [['src/traces.ts', '      have.spans++\n      have.total += d', '      have.total += d']],
+  },
+  {
+    name: 'D110: a trace or log query is started when the call has no time left',
+    changes: [['src/tools/upstream.ts', 'if (left < REPLY_MS) return', 'if (left < -Infinity) return']],
+  },
+  {
+    name: 'D110: a panel that was not run is reported as one without data',
+    changes: [['src/tools/dashboards.ts', 'return pr ? { ...d, unread: { badge: badgeOf(x.digest, pr), why: clean(pr.text, { max: MAX.error }) } } : d', 'return d']],
+  },
+  // Scopes, and what the server says about itself
+  {
+    name: 'D110: get_trace needs no scope',
+    changes: [['src/tools/trace.ts', "scopes: ['read'],", 'scopes: [],']],
+  },
+  {
+    name: 'D110: read_dashboard needs dashboards:read alone, though it runs queries',
+    changes: [['src/tools/dashboards.ts', "scopes: ['dashboards:read', 'read'],", "scopes: ['dashboards:read'],"]],
+  },
+  {
+    name: 'D110: the server promises to say when its list of tools changes, and keeps the request open',
+    changes: [['src/mcp.ts', 'tools: { listChanged: false }', 'tools: { listChanged: true }']],
+  },
+  {
+    name: 'D110: an event stream is held back until it ends',
+    changes: [['src/mcp.ts', "          const lines = (rest + chunk).split('\\n')\n          rest = lines.pop()!\n", "          const lines: string[] = []\n          rest += chunk\n"]],
+  },
 ]
 
-const only = process.argv.slice(2).map(Number)
+if (check) {
+  const lost = MUTANTS.flatMap((m, i) => m.changes.filter(([file, from]) => readFileSync(join(root, file), 'utf8').split(from).length !== 2).map(([file, from]) => `${i + 1}: ${file}: ${from}`))
+  console.log(lost.length ? `These texts do not occur exactly once:\n${lost.join('\n')}` : `All ${MUTANTS.length} mutants find their text.`)
+  process.exit(lost.length ? 1 : 0)
+}
+
+const bail = process.argv.includes('--bail')
+const only = process.argv.slice(2).filter((a) => !a.startsWith('--')).map(Number)
 const out = mkdtempSync(join(tmpdir(), 'viz-mcp-mutants-'))
 const rows = []
 for (const [i, m] of MUTANTS.entries()) {
@@ -237,14 +324,16 @@ for (const [i, m] of MUTANTS.entries()) {
       const current = readFileSync(path, 'utf8')
       const count = current.split(from).length - 1
       if (count !== 1) throw new Error(`mutant ${n}: expected exactly one occurrence in ${file}, found ${count}: ${from}`)
-      writeFileSync(path, current.replace(from, to))
+      writeFileSync(path, current.replace(from, () => to))
     }
     const report = join(out, `m${n}.json`)
+    const cache = join(out, `cache${n}`)
     try {
-      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--reporter=json', `--outputFile=${report}`], { cwd: root, stdio: 'ignore', timeout: 600_000 })
+      execFileSync('npx', ['vitest', 'run', '--maxWorkers=2', '--fsModuleCachePath', cache, '--reporter=json', `--outputFile=${report}`, ...(bail ? ['--bail=1'] : [])], { cwd: root, stdio: 'ignore', timeout: 600_000 })
     } catch {
       /* a failing suite is what we want */
     }
+    rmSync(cache, { recursive: true, force: true })
     let r
     let noResult = false
     try {
@@ -256,6 +345,7 @@ for (const [i, m] of MUTANTS.entries()) {
     }
     const failedFiles = r.testResults.filter((f) => f.status === 'failed').map((f) => f.name.replace(/^.*\/test\//, '').replace('.test.ts', ''))
     const failedTests = r.numFailedTests
+    if (bail) for (const f of r.testResults) for (const t of f.assertionResults ?? []) if (t.status === 'failed') console.log(`\t${t.fullName}`)
     rows.push({ n, name: m.name, killed: failedTests > 0, noResult, failedTests, by: failedFiles.join(', ') })
     console.log(`${n}\t${failedTests > 0 ? 'KILLED' : noResult ? 'NO RESULT (rerun)' : 'SURVIVED'}\t${failedTests} failing\t${failedFiles.join(', ')}\t${m.name}`)
   } finally {

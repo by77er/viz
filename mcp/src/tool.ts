@@ -106,6 +106,12 @@ export interface PagedSpec {
   offset: number
   /** What later pages must reuse (absolute range, revision, ...). */
   pinned?: Record<string, unknown>
+  /**
+   * For items read by time instead of by place in a list: the cursor's place after the first `next`
+   * items, and `of` (see `page`), what the list holds in all.
+   */
+  cursorAt?: (next: number) => { o: number; p: Record<string, unknown> }
+  of?: { before: number; total: number }
   prelude?: string
   footer?: (p: { next: number | null; shown: number; total: number }) => string
   /** Server-written fields of the structured result. */
@@ -118,8 +124,8 @@ export interface PagedSpec {
 
 export function pagedResult(p: PagedSpec): ToolResult {
   const hash = argsHash(p.args)
-  const cursorFor = (o: number) => encodeCursor({ t: p.tool, a: hash, o, ...(p.pinned ? { p: p.pinned } : {}) })
-  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor, unpaged: p.unpaged })
+  const cursorFor = (o: number) => encodeCursor({ t: p.tool, a: hash, ...(p.cursorAt ? p.cursorAt(o) : { o, ...(p.pinned ? { p: p.pinned } : {}) }) })
+  const pg = page({ header: p.header, items: p.items, offset: p.offset, budgetChars: charsFor(p.maxTokens), prelude: p.prelude, footer: p.footer, cursorFor, of: p.of, unpaged: p.unpaged })
   return {
     text: pg.text,
     isError: false,
@@ -133,8 +139,8 @@ export function pagedResult(p: PagedSpec): ToolResult {
       shown: pg.shown.length,
       /** An item larger than the whole page was shown cut; raise max_tokens to see it whole. */
       cut: pg.cut,
-      total: p.items.length,
-      offset: Math.min(p.offset, p.items.length),
+      total: p.of ? Math.max(p.of.total, p.of.before + p.items.length) : p.items.length,
+      offset: p.of ? p.of.before : Math.min(p.offset, p.items.length),
       ...(p.meta ?? {}),
       data: { ...(p.data ?? {}), items: pg.shown.map((i) => i.data) },
     },

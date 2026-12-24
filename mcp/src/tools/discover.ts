@@ -1,0 +1,269 @@
+import type { TempoTagScopes } from '../../../contracts/engine'
+import { LEVELS, type Level, LEVEL_LABELS, levelOf } from '../logs'
+import { type CursorState, type Item, budgetOf } from '../page'
+import type { Session } from '../session'
+import { costText, countText, durationText, plural } from '../signals'
+import { type ToolResult, pagedResult } from '../tool'
+import { matrixOf } from '../traces'
+import { cell, clean, isExact, MAX, quoted } from '../untrusted'
+import { type TimeRange, pinRange, rangeOf, spanText } from './common'
+import { windowNs } from './names'
+import { ask, fitting, refusalText, signalError } from './upstream'
+
+/**
+ * What there is to query of traces and logs (D110): `search_telemetry` with `signal` "traces" or
+ * "logs". Names only, so when the limits do not allow the whole range it reads a shorter, more recent
+ * one and says which; it never does that for a query.
+ */
+
+interface Search {
+  tool: string
+  s: Session
+  args: Record<string, unknown>
+  c: CursorState | null
+  words: string[]
+  limit: number
+  maxTokens: number
+}
+
+const searchOf = (tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Search => ({
+  tool,
+  s,
+  args,
+  c,
+  words: wordsOf(String(args.q)),
+  limit: (args.limit as number | undefined) ?? 20,
+  maxTokens: budgetOf(args.max_tokens, fallbackTokens),
+})
+
+export const wordsOf = (q: string): string[] => q.toLowerCase().split(/[\s_.:{}(),"'=/]+/).filter((w) => w.length > 0)
+
+/** Words that ask for what failed rather than for a name. */
+const FAILED = /^(?:errors?|fail(?:s|ed|ing|ures?)?|exceptions?|broken)$/
+
+/** How well names answer the words: a whole part of a name counts most. */
+function score(words: string[], texts: string[], failed: boolean): number {
+  let n = 0
+  for (const w of words) {
+    if (FAILED.test(w)) {
+      if (failed) n += 1
+      continue
+    }
+    let best = 0
+    for (const t of texts) {
+      const l = t.toLowerCase()
+      if (l.split(/[^a-z0-9]+/).includes(w)) best = Math.max(best, 3)
+      else if (l.includes(w)) best = Math.max(best, 2)
+    }
+    n += best
+  }
+  return n
+}
+
+/** Whether the example query can name it: a name that is shown changed, or cut, would find nothing. */
+const canCopy = (name: string): boolean => name.length <= 100 && !name.includes('|') && isExact(name)
+
+const within = (r: TimeRange, w: TimeRange): string => (w.start === r.start && w.end === r.end ? spanText(w) : `${spanText(w)} (the most recent part of ${spanText(r)}: all of it is more than one query may read)`)
+
+// ---- traces ----
+
+/** Attribute names listed when none matches the words. */
+const SHOWN_ATTRIBUTES = 30
+
+interface Operation {
+  service: string
+  name: string
+  spans: number
+  errors: number
+  /** Seconds. */
+  p95: number | null
+}
+
+export async function discoverTraces(tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Promise<ToolResult> {
+  const q = searchOf(tool, s, args, c, fallbackTokens)
+  const r = rangeOf(s, args, c)
+  const counted = await fitting(s, r, (x, o) => s.query.traceMetrics('{ } | count_over_time() by (resource.service.name, name, status)', x, null, o), { query: true })
+  if (!counted.res.ok) throw signalError(counted.res, { lang: 'traceql', expr: '', r: counted.w, what: 'the search' })
+  const w = counted.w
+  const [slow, tags] = await Promise.all([
+    ask(s, (o) => s.query.traceMetrics('{ } | quantile_over_time(duration, 0.95) by (resource.service.name, name)', w, null, o), { query: true }),
+    ask(s, (o) => s.query.traceTags(w, o)),
+  ])
+  const ops = new Map<string, Operation>()
+  const at = (m: Record<string, string>): Operation => {
+    const service = m['resource.service.name'] ?? ''
+    const name = m.name ?? ''
+    const key = `${service}\u0000${name}`
+    let op = ops.get(key)
+    if (!op) ops.set(key, (op = { service, name, spans: 0, errors: 0, p95: null }))
+    return op
+  }
+  for (const x of matrixOf(counted.res.data).result) {
+    const op = at(x.metric)
+    const n = Number(x.values[x.values.length - 1]?.[1] ?? 0) || 0
+    op.spans += n
+    if (x.metric.status === 'error') op.errors += n
+  }
+  if (slow.ok) for (const x of matrixOf(slow.data).result) at(x.metric).p95 = Number(x.values[x.values.length - 1]?.[1] ?? NaN)
+  const all = [...ops.values()].filter((x) => x.spans > 0)
+  const scored = all.map((op) => ({ op, score: score(q.words, [op.service, op.name], op.errors > 0) }))
+  const hits = scored.filter((x) => x.score > 0)
+  // Nothing matched: what there is, is the better answer.
+  const rows = (hits.length ? hits : scored).sort((a, b) => b.score - a.score || b.op.errors - a.op.errors || b.op.spans - a.op.spans || (a.op.name < b.op.name ? -1 : 1)).map((x) => x.op)
+  const services = new Map<string, { spans: number; errors: number; operations: number }>()
+  for (const op of all) {
+    const v = services.get(op.service) ?? { spans: 0, errors: 0, operations: 0 }
+    services.set(op.service, { spans: v.spans + op.spans, errors: v.errors + op.errors, operations: v.operations + 1 })
+  }
+  const byService = [...services].sort((a, b) => b[1].errors - a[1].errors || b[1].spans - a[1].spans)
+  const attributes = tags.ok ? ((tags.data as TempoTagScopes).scopes ?? []).filter((x) => x.name !== 'intrinsic').flatMap((x) => (x.tags ?? []).map((t) => `${x.name}.${t}`)) : []
+  const named = attributes.filter((a) => score(q.words, [a], false) > 0)
+
+  const items = rows.slice(0, q.limit).map((op, i): Item => ({
+    key: `o${i}`,
+    text: `${cell(op.service, 80) || '(no service)'} | ${cell(op.name, 160) || '(no name)'} | ${countText(op.spans)} | ${countText(op.errors)} | ${op.p95 === null || !Number.isFinite(op.p95) ? '-' : durationText(op.p95 * 1e9)}\n`,
+    data: { service: clean(op.service, { max: MAX.label }) || null, operation: clean(op.name, { max: MAX.label }), spans: op.spans, errors: op.errors, p95Ms: op.p95 === null || !Number.isFinite(op.p95) ? null : op.p95 * 1000 },
+  }))
+  const first = rows.find((x) => canCopy(x.service) && canCopy(x.name))
+  const example = first ? `{ resource.service.name = ${quoted(first.service)}${first.name ? ` && name = ${quoted(first.name)}` : ''}${first.errors ? ' && status = error' : ''} }` : null
+  const total = all.reduce((a, x) => a + x.spans, 0)
+  const errors = all.reduce((a, x) => a + x.errors, 0)
+  const prelude =
+    `services: ${byService.slice(0, 20).map(([name, x]) => `${cell(name, 80) || '(no service)'} ${plural(x.spans, 'span')}${x.errors ? `, ${plural(x.errors, 'error')}` : ''}`).join('; ') || 'none'}${byService.length > 20 ? `; ${byService.length - 20} more` : ''}\n` +
+    (tags.ok ? `attributes${named.length ? ' that match' : ''}: ${(named.length ? named : attributes).slice(0, SHOWN_ATTRIBUTES).map((x) => cell(x, 80)).join(', ') || 'none'}${(named.length ? named : attributes).length > SHOWN_ATTRIBUTES ? ', …' : ''}\n` : `attributes could not be listed: ${refusalText(tags)}\n`) +
+    (example ? `example: ${clean(example, { kind: 'expr', max: MAX.text })}\n` : '') +
+    (items.length ? 'operations:\n' : '')
+  return pagedResult({
+    tool,
+    s,
+    args,
+    maxTokens: q.maxTokens,
+    header:
+      `search_telemetry: traces over ${within(r, w)}: ${plural(services.size, 'service')}, ${plural(all.length, 'operation')}, ${plural(total, 'span')}, ${countText(errors)} failed. ` +
+      (all.length === 0 ? 'There are no traces in this range: widen it, or check that traces are sent.\n' : `${hits.length ? `${plural(hits.length, 'operation')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No operation has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most spans, are` : 'all are'} listed`}.\nColumns: service | operation (span name) | spans | errors | p95 duration\n`),
+    items,
+    offset: c?.o ?? 0,
+    pinned: pinRange(w),
+    prelude: (c?.o ?? 0) === 0 ? prelude : '',
+    footer: () => (example ? 'Next: query with "lang": "traceql", for example with the example above; get_trace reads one trace it finds.\n' : '') + costText(s.usage),
+    meta: { signal: 'traces', matches: hits.length, range: { start: w.start, end: w.end }, shortened: w !== r },
+    data: {
+      services: byService.slice(0, 100).map(([name, x]) => ({ service: clean(name, { max: MAX.label }) || null, ...x })),
+      attributes: (named.length ? named : attributes).slice(0, 200).map((x) => clean(x, { max: MAX.name })),
+      example: example ? clean(example, { kind: 'expr', max: MAX.text }) : null,
+    },
+  })
+}
+
+// ---- logs ----
+
+/** Labels that name what wrote a line, where a stream has no `service_name` (Loki's push API sends its own labels). */
+const SOURCE_LABELS = ['service', 'app', 'job', 'container', 'container_name', 'k8s_container_name', 'k8s_deployment_name', 'namespace', 'host', 'filename'] as const
+
+interface Source {
+  label: string
+  value: string
+  streams: number
+  lines: number
+  levels: Partial<Record<Level, number>>
+  /** The label and value that failed lines say their level with, for the example. */
+  failed: [string, string] | null
+  labels: Map<string, Set<string>>
+}
+
+export async function discoverLogs(tool: string, s: Session, args: Record<string, unknown>, c: CursorState | null, fallbackTokens: number): Promise<ToolResult> {
+  const q = searchOf(tool, s, args, c, fallbackTokens)
+  const r = rangeOf(s, args, c)
+  const named = await fitting(s, r, (x, o) => s.query.logLabels(windowNs(x), undefined, o))
+  if (!named.res.ok) throw signalError(named.res, { lang: 'logql', expr: '', r: named.w, what: 'the search' })
+  const labels = (Array.isArray(named.res.data) ? named.res.data : []).filter((x) => typeof x === 'string')
+  // Which labels say where a line is from: service_name, and others only for streams without it.
+  const by = ['service_name', ...SOURCE_LABELS].filter((l) => labels.includes(l)).slice(0, 5)
+  const sources = new Map<string, Source>()
+  const sourceOf = (m: Record<string, string>): Source | null => {
+    const label = by.find((l) => m[l])
+    if (!label) return null
+    const key = `${label}\u0000${m[label]}`
+    let x = sources.get(key)
+    if (!x) sources.set(key, (x = { label, value: m[label]!, streams: 0, lines: 0, levels: {}, failed: null, labels: new Map() }))
+    return x
+  }
+  let w = named.w
+  let problem = ''
+  if (by.length) {
+    const streams = await ask(s, (o) => s.query.logStreams(by.map((l) => `{${l}=~".+"}`), windowNs(w), o))
+    if (!streams.ok) throw signalError(streams, { lang: 'logql', expr: '', r: w, what: 'the search' })
+    for (const m of streams.data) {
+      const x = sourceOf(m)
+      if (!x) continue
+      x.streams++
+      for (const [k, v] of Object.entries(m)) {
+        const set = x.labels.get(k)
+        if (set) set.add(v)
+        else x.labels.set(k, new Set([v]))
+      }
+    }
+    // Lines are counted where the limits allow it: the same lines a query would have to hold.
+    const groups = [...new Set([...by, ...LEVEL_LABELS, 'severity_number'])].join(', ')
+    const count = (l: string, i: number, over: TimeRange) =>
+      fitting(s, over, (x, o) => s.query.logsAt(`sum by (${groups}) (count_over_time({${l}=~".+"${i ? `, ${by[0]}=""` : ''}}[${Math.max(1, Math.round((x.end - x.start) * 1000))}ms]))`, windowNs(x).end - 1n, o), { query: true, tries: 4 })
+    let counts = await Promise.all(by.slice(0, 2).map((l, i) => count(l, i, w)))
+    // One range for every count: the shortest that was read.
+    for (const n of counts) if (n.res.ok && n.w.start > w.start) w = n.w
+    counts = await Promise.all(counts.map((n, i) => (n.res.ok && n.w.start < w.start ? count(by[i]!, i, w) : n)))
+    for (const n of counts) {
+      if (!n.res.ok) {
+        problem = refusalText(n.res)
+        continue
+      }
+      if (n.res.data.resultType !== 'vector') continue
+      for (const x of n.res.data.result) {
+        const src = sourceOf(x.metric)
+        if (!src) continue
+        const lines = Number(x.value[1]) || 0
+        const level = levelOf(x.metric)
+        src.lines += lines
+        src.levels[level] = (src.levels[level] ?? 0) + lines
+        const said = LEVEL_LABELS.find((l) => x.metric[l])
+        if (said && (level === 'error' || (level === 'fatal' && !src.failed))) src.failed = [said, x.metric[said]!]
+      }
+    }
+  }
+  const all = [...sources.values()]
+  const bad = (x: Source): number => (x.levels.fatal ?? 0) + (x.levels.error ?? 0)
+  const scored = all.map((x) => ({ x, score: score(q.words, [x.value, ...[...x.labels].flatMap(([k, v]) => [k, ...[...v].slice(0, 20)])], bad(x) > 0) }))
+  const hits = scored.filter((x) => x.score > 0)
+  const rows = (hits.length ? hits : scored).sort((a, b) => b.score - a.score || bad(b.x) - bad(a.x) || b.x.lines - a.x.lines || (a.x.value < b.x.value ? -1 : 1)).map((x) => x.x)
+  const items = rows.slice(0, q.limit).map((x, i): Item => {
+    const own = [...x.labels].filter(([k]) => k !== x.label).sort((a, b) => a[1].size - b[1].size || (a[0] < b[0] ? -1 : 1))
+    return {
+      key: `s${i}`,
+      text: `${cell(x.label, 80)}=${quoted(x.value, 120)} | ${countText(x.streams)} | ${problem ? '-' : countText(x.lines)} | ${LEVELS.filter((l) => x.levels[l]).map((l) => `${l === 'other' ? 'no level' : l} ${countText(x.levels[l]!)}`).join(', ') || '-'} | ${own.slice(0, 10).map(([k, v]) => (v.size === 1 ? `${cell(k, 60)}=${cell([...v][0]!, 60)}` : `${cell(k, 60)}(${v.size})`)).join(' ')}${own.length > 10 ? ' …' : ''}\n`,
+      data: { label: clean(x.label, { max: MAX.name }), value: clean(x.value, { max: MAX.label }), streams: x.streams, lines: problem ? null : x.lines, levels: x.levels, labels: Object.fromEntries(own.slice(0, 50).map(([k, v]) => [clean(k, { max: MAX.name }), v.size === 1 ? clean([...v][0]!, { max: MAX.label }) : v.size])) },
+    }
+  })
+  const first = rows.find((x) => canCopy(x.value))
+  const example = first ? `{${first.label}=${quoted(first.value)}}${first.failed && canCopy(first.failed[1]) ? ` | ${first.failed[0]}=${quoted(first.failed[1])}` : ' |= "text to find"'}` : null
+  const total = all.reduce((a, x) => a + x.lines, 0)
+  const prelude =
+    `labels: ${labels.slice(0, 40).map((x) => cell(x, 80)).join(', ') || 'none'}${labels.length > 40 ? ', …' : ''}\n` +
+    (problem ? `lines could not be counted: ${problem}\n` : '') +
+    (example ? `example: ${clean(example, { kind: 'expr', max: MAX.text })}\n` : '') +
+    (items.length ? 'sources:\n' : '')
+  return pagedResult({
+    tool,
+    s,
+    args,
+    maxTokens: q.maxTokens,
+    header:
+      `search_telemetry: logs over ${within(r, w)}: ${plural(all.length, 'source')}, ${plural(all.reduce((a, x) => a + x.streams, 0), 'stream')}${problem ? '' : `, ${plural(total, 'line')}`}. ` +
+      (all.length === 0 ? 'There are no logs in this range: widen it, or check that logs are sent.\n' : `${hits.length ? `${plural(hits.length, 'source')} match${hits.length === 1 ? 'es' : ''} the words${hits.length > q.limit ? `, the best ${q.limit} listed` : ''}` : `No source has these words; ${rows.length > q.limit ? `the ${q.limit} with most errors, then most lines, are` : 'all are'} listed`}.\nColumns: source | streams | lines | lines by level | labels (value, or how many)\n`),
+    items,
+    offset: c?.o ?? 0,
+    pinned: pinRange(w),
+    prelude: (c?.o ?? 0) === 0 ? prelude : '',
+    footer: () => (example ? 'Next: query with "lang": "logql", for example with the example above. Fields inside a line (JSON, key=value) are read with | json or | logfmt.\n' : '') + costText(s.usage),
+    meta: { signal: 'logs', matches: hits.length, range: { start: w.start, end: w.end }, shortened: w !== r },
+    data: { labels: labels.slice(0, 200).map((x) => clean(x, { max: MAX.name })), example: example ? clean(example, { kind: 'expr', max: MAX.text }) : null },
+  })
+}

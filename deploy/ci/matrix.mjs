@@ -55,7 +55,8 @@ export const TS = [
   // ruler: one test holds the app mock's copy of the annotation rendering (app/mock/render.ts) to the ruler's own.
   { dir: 'ruler', optional: [{ file: 'test/app-mock-render.test.ts', needs: 'app/mock/render.ts', imports: 'app/mock/render', why: "holds the app mock's copy of the annotation rendering to the ruler's" }] },
   { dir: 'publisher' },
-  { dir: 'mcp' },
+  // mcp's test/real runs the tools against the real query service and write path in one workerd.
+  { dir: 'mcp', wasm: true },
   { dir: 'engine/wasm', wasm: true, install: ['bench'] },
   { dir: 'deploy' },
   // The web app. Its sources import the design system's generated dist/ (git-ignored), which

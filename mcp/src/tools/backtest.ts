@@ -4,7 +4,7 @@ import { budgetOf, type Item } from '../page'
 import { durationSeconds } from '../promql'
 import type { Session } from '../session'
 import { type ToolDef, ToolError, pagedResult } from '../tool'
-import { cell, clean, cleanLabels, MAX } from '../untrusted'
+import { cell, clean, cleanLabels, labelsText, MAX } from '../untrusted'
 import { cursorOf } from './common'
 import { needRuler } from './misc'
 
@@ -275,13 +275,9 @@ function explanation(a: Record<string, string>): string {
   return parts.join(' ; ')
 }
 
-function labelsText(labels: Record<string, string>): string {
-  const body = Object.entries(labels)
-    .filter(([k]) => k !== 'alertname')
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${cell(k, MAX.name)}=${JSON.stringify(cell(v))}`)
-    .join(',')
-  return `{${clean(body, { max: 400 })}}`
+function alertLabels(labels: Record<string, string>): string {
+  const own = Object.entries(labels).filter(([k]) => k !== 'alertname').sort((a, b) => a[0].localeCompare(b[0]))
+  return `{${labelsText(own, 400)}}`
 }
 
 function itemOf(i: Interval, n: number): Item {
@@ -292,7 +288,7 @@ function itemOf(i: Interval, n: number): Item {
   const why = i.outcome === 'fired' ? '' : explanation(i.annotations ?? {})
   return {
     key: `i${n}`,
-    text: `${i.state}${i.noData ? ' (no data)' : ''} ${iso(i.startMs)} → ${end} (${durText(i.endMs - i.startMs)}${still})${outcome} ${labelsText(i.labels)}${why ? ` | ${why}` : ''}\n`,
+    text: `${i.state}${i.noData ? ' (no data)' : ''} ${iso(i.startMs)} → ${end} (${durText(i.endMs - i.startMs)}${still})${outcome} ${alertLabels(i.labels)}${why ? ` | ${why}` : ''}\n`,
     data: {
       state: i.state,
       startMs: i.startMs,
