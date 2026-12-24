@@ -175,12 +175,18 @@ Cloudflare counted the shards whole and sampled the ledgers (1.5 to 1). In worke
 `stack/test/gateway/cost.e2e.test.ts` counts the same creation, and finds 6 rows a stream in the shards: 3 written by
 statements and 3 for alarms that were set, which Cloudflare's row figure does not seem to include.
 
-**Still to measure:** the same two lines with the repairs in. Expected (modelled): the same rows, and one or two
-alarms and questions a stream more, because the shard now asks every 250 ms in the first second instead of doubling
-its pause.
+**Still to measure:** the lines of the ledgers and of the new shards with the repairs in. In workerd, with an R2 whose
+PUT takes 0.4 s, the repaired code writes 145 rows for the six streams where the code before wrote 163, and asks
+about six times a stream, because the shard now asks every 250 ms in the first second instead of doubling its pause.
 
 ### Created and deleted
 
 Created: the resources of the stage named in the plan, on 24 December from 02:20 to 02:33 UTC, and the probe Worker.
 Releases served: A from 02:32, B 03:37, A again 03:54, C 04:12, B again 04:36. 206 tenants `reg-…`, about 61,000
-requests stored. Its deletion is recorded below once it is done.
+requests stored.
+
+**Deleted on 24 December, 04:48 to 04:55 UTC**: the probe Worker, then everything else of the stage. Cloudflare's API
+refuses more than 1,200 calls in five minutes (429) and the bucket held some thousands of objects, so a Worker
+`viz-reg-purge`, bound to that bucket only, emptied it (4,222 objects in one request) and was deleted at once.
+`resources.mjs leftovers --stage reg` then found nothing, and the account's inventory names no `viz-reg-` resource
+that was not there before. The tenants' keys and the probe's are removed from the scratch area.
