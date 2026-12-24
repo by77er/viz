@@ -1,7 +1,7 @@
 import type { LokiData } from '../../../contracts/engine'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, parseTime, ArgError } from '../args'
 import type { Result } from '../clients'
-import { type LogEntry, type LokiStreams, entriesOf, levelOf, matchedLines, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
+import { type LogEntry, type LokiStreams, SOURCE_LABELS, entriesOf, levelOf, matchedLines, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
 import { type CursorState, type Item, budgetOf, lazyItem } from '../page'
 import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
@@ -337,8 +337,8 @@ const LOG_QUERIES = {
   text: (sel: string, id: string) => `${sel} |~ "(?i)${id.replace(/^0+/, '')}"`,
 } as const
 type LogQuery = keyof typeof LOG_QUERIES
-/** Labels that streams without `service_name` commonly have. */
-const OTHER_LABELS = ['service', 'app', 'job', 'container', 'container_name', 'k8s_container_name', 'namespace', 'k8s_namespace_name', 'host', 'filename']
+/** Labels that streams without a `service_name` are looked for by. */
+const OTHER_LABELS = SOURCE_LABELS.filter((l) => l !== 'service_name')
 
 async function traceLogs(q: Call): Promise<ToolResult> {
   const { s, t, id } = q
@@ -354,6 +354,8 @@ async function traceLogs(q: Call): Promise<ToolResult> {
   let margin = LOG_MARGINS.find((m) => m === p?.m) ?? LOG_MARGINS[0]!
   let kind: LogQuery = p?.k === 'text' ? 'text' : 'label'
   let label = typeof p?.l === 'string' ? (OTHER_LABELS.find((l) => l === p.l) ?? null) : null
+  /** Streams that could not be searched: the label they have, and why. */
+  let unread: { label: string; why: string } | null = null
   let res = await read(kind, label ? `{${label}=~".+"}` : own, margin)
   if (!q.c) {
     for (const m of LOG_MARGINS.slice(1)) {
@@ -368,10 +370,11 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     if (none(res)) {
       // Lines pushed with labels of their own have no service_name to select them by.
       const labels = await ask(s, (o) => s.query.logLabels(window(margin), undefined, o))
-      label = labels.ok && Array.isArray(labels.data) ? (OTHER_LABELS.find((l) => labels.data.includes(l)) ?? null) : null
-      if (label) {
-        const more = await read(kind, `{${label}=~".+"}`, margin)
-        if (more.ok) res = more
+      const other = labels.ok && Array.isArray(labels.data) ? OTHER_LABELS.find((l) => labels.data.includes(l)) : undefined
+      if (other) {
+        const more = await read(kind, `{${other}=~".+"}`, margin)
+        if (more.ok) [res, label] = [more, other]
+        else unread = { label: other, why: isLimit(more) ? 'that is more than one query may read' : 'the query service did not answer' }
       }
     }
   }
@@ -388,7 +391,9 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     lazyItem(`l${i}`, () => rows.row(e), () => ({ time: isoNs(e.ts), offsetMs: Number(e.ts - t.start) / 1e6, level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, spanId: spanOfLine(e), line: clean(e.line, { max: MAX.long }), labels: cleanLabels(e.labels) })),
   )
   const services = names.length
-  const where = `from ${margin ? `${margin} s before the trace to ${margin} s after it` : 'the time of the trace itself'}, ${label ? 'in every stream' : `in the logs of ${names.length > MAX_SERVICES ? `${MAX_SERVICES} of its ${names.length} services` : 'its services'}`}`
+  // An agent ends an investigation with "there are no log lines", so it is said which streams that is about.
+  const when = `from ${margin ? `${margin} s before the trace to ${margin} s after it` : 'the time of the trace itself'}`
+  const ownLogs = `in the logs of ${names.length > MAX_SERVICES ? `${MAX_SERVICES} of its ${names.length} services` : 'its services'}`
   return pagedResult({
     tool: q.tool,
     s,
@@ -397,8 +402,10 @@ async function traceLogs(q: Call): Promise<ToolResult> {
     header:
       `${q.note}get_trace: ${id}: ${about(q, services, errorOrigins(t).length)}` +
       (entries.length
-        ? `${plural(matched, 'log line')} ${matched === 1 ? 'has' : 'have'} its trace id${kind === 'text' ? ' in the text' : ''} (${where})${matched > entries.length ? `; the first ${countText(entries.length)} are here, query has the rest` : ''}, oldest first. Columns: ${rows.columns}\n`
-        : `No log line has its trace id, as a label or in its text (looked ${where}). The services may not put the trace id in their logs: query them by time instead, with "lang": "logql".\n`),
+        ? `${plural(matched, 'log line')} ${matched === 1 ? 'has' : 'have'} its trace id${kind === 'text' ? ' in the text' : ''} (${when}, ${label ? `in the streams with the label ${label}` : ownLogs})${matched > entries.length ? `; the first ${countText(entries.length)} are here, query has the rest` : ''}, oldest first. Columns: ${rows.columns}\n`
+        : `No line ${ownLogs} has its trace id, as a label or in its text${label ? `, and none in the streams with the label ${label} has it in its text` : ''} (${when}). ` +
+          (unread ? `The streams with the label ${unread.label} were not searched: ${unread.why}. ` : '') +
+          'The services may not put the trace id in their logs: query them by time instead, with "lang": "logql".\n'),
     items,
     offset: q.c?.o ?? 0,
     pinned: { ...pinned(q), m: margin, k: kind, ...(label ? { l: label } : {}) },
