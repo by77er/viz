@@ -882,8 +882,14 @@ export interface RouteInput {
   routes?: RouteInput[]
 }
 
+/** A field that is not listed here is refused: viz would not use it, and it may hold a credential. */
 export interface WebhookConfig {
-  /** https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be a credential, so every read shows it shortened. */
+  /**
+   * https and a public host name: the rule is `webhook.ts` (D112). Its path or query can be the
+   * credential, so every read shows where it points and a mark: `https://hooks.example.com/…#7f3a9c21`.
+   * The mark is random and says nothing about the address; it is the same wherever the same address
+   * stands, so two on one host can be told apart. Sent back in that form it means the stored address.
+   */
   url: string
   /** Default true. */
   send_resolved?: boolean
@@ -906,8 +912,9 @@ export interface WebhookConfig {
  */
 export const CONTROL_RECEIVER = 'viz:default'
 
+/** A field that is not listed here is refused, as in `WebhookConfig`. */
 export interface SlackConfig {
-  /** A Slack-compatible incoming-webhook URL, under the rule for a webhook's `url`. */
+  /** A Slack-compatible incoming-webhook URL: the rule and the shown form of a webhook's `url`. */
   api_url: string
   channel?: string
   /** Default false, as in Alertmanager. */

@@ -19,7 +19,7 @@
  *      `releaseGroup` (shard moves), `saveGroups` unchanged.
  *   5. Notifier RPC: acknowledge / unacknowledge, alert-scoped silences with undo, a bounded
  *      notification log per monitor, `describe` (who is notified, acknowledged, silenced),
- *      `getConfig` (secrets redacted).
+ *      `getConfig` (secrets redacted), `checkConfig` (a dry run of `setConfig`).
  *   6. `WebhookConfig.secret`: outbound requests are signed (`SIGNATURE_HEADER`).
  *   7. `AlertUpdate.generator` names the monitor so the notifier can key its log by it.
  *   8. `RulerIndexRpc`: the registry of ruler objects the cron sweeper walks.
@@ -564,7 +564,8 @@ export type SilenceAlertsResult =
 export interface WebhookConfigV2 extends WebhookConfig {
   /**
    * Shared secret for `SIGNATURE_HEADER`. Write-only: no RPC or HTTP response returns it.
-   * Omitted on a later `setConfig`, the secret stored for the same receiver and URL is kept;
+   * Omitted on a later `setConfig`, the secret stored for the same receiver and URL is kept, and
+   * an address in its shown form brings its secret along, whatever its receiver is called now;
    * an empty string removes it.
    */
   secret?: string
@@ -589,8 +590,10 @@ export interface NotifierRpcV2 extends NotifierRpc {
   undoSilence(tenant: string, undoToken: string, by: string, dryRun?: boolean): Promise<{ status: 'ok'; removed: string[] } | { status: 'not_found' } | { status: 'expired'; undoUntil: number } | Refused>
   describe(tenant: string, items: DescribeItem[]): Promise<{ status: 'ok'; results: DescribeResult[]; configured: boolean } | Refused>
   notificationLog(tenant: string, monitorId: string): Promise<({ status: 'ok' } & Timeline) | Refused>
-  /** The stored config with every secret and secret-bearing URL redacted. */
+  /** The stored config with every secret and address redacted (`WebhookConfig.url`), and a field viz does not know shown as `…`. */
   getConfig(tenant: string): Promise<{ status: 'ok'; config: unknown | null; receivers: ReceiverSummary[] } | Refused>
+  /** ADDED. What `setConfig` would answer, with the receivers there would be. Changes nothing. */
+  checkConfig(tenant: string, config: unknown): Promise<{ status: 'ok'; receivers: ReceiverSummary[] } | { status: 'invalid'; errors: ValidationError[] } | Refused>
   dropLogs(tenant: string, monitorIds: string[]): Promise<{ status: 'ok' } | Refused>
 }
 
