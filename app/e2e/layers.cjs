@@ -26,7 +26,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { spawn } = require('node:child_process')
 const lib = require('./lib.cjs')
-const { chromium, makeChecker, T0, T1, Q_RATE, Q_MANY } = lib
+const { makeChecker, T0, T1, Q_RATE, Q_MANY } = lib
 const { check, failed, results } = makeChecker()
 const only = (process.env.VIZ_ONLY || '').split(',').filter(Boolean)
 const want = (name) => only.length === 0 || only.includes(name)
@@ -217,7 +217,7 @@ async function inContexts(browser, fn) {
   stops.push(await lib.startMock(MOCK_PORT))
   stops.push(await preview(APP_PORT, MOCK, DIST))
   if (want('keys')) { stops.push(await lib.startMock(KEYS_MOCK_PORT, ['--require-token', READ, '--admin-token', OWNER])); stops.push(await preview(KEYS_APP_PORT, KEYS_MOCK, DIST)) }
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   console.log(`build: ${DIST}`)
   try {
     await inContexts(browser, async (page, c) => {

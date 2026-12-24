@@ -11,7 +11,7 @@
 // which the seed writes sample for sample, is read the same from the real API as from the mock;
 // and that the owner key bootstrap hands over (D83) signs in and manages keys in Settings.
 const lib = require('./lib.cjs')
-const { chromium, T0, T1, Q_RATE, Q_CPU, Q_MANY, Q_BAD, makeChecker } = lib
+const { T0, T1, Q_RATE, Q_CPU, Q_MANY, Q_BAD, makeChecker } = lib
 const { check, failed, results } = makeChecker()
 const PORT = Number(process.env.VIZ_REAL_APP_PORT || 18960)
 
@@ -35,7 +35,7 @@ async function main() {
   const stopMock = await lib.startMock(PORT + 2)
   const stopReal = await lib.startPreview(PORT, lib.REAL)
   const stopOnMock = await lib.startPreview(PORT + 1, `http://127.0.0.1:${PORT + 2}`)
-  const browser = await chromium.launch()
+  const browser = await lib.launch()
   const at = (origin, q, extra = '') => `${origin}/explore?q=${encodeURIComponent(q)}&from=${T0}&to=${T1}${extra}`
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })

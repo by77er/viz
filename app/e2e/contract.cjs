@@ -400,6 +400,7 @@ function compareValues(a, b) {
 }
 
 async function main() {
+  lib.machineClockOnly()
   const started = []
   const { check, failed, results } = lib.makeChecker()
   // ---- the real stack
