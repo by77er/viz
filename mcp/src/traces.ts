@@ -192,8 +192,10 @@ export interface Segment {
 /**
  * Where the time of `root` went: the stretches of time, in order and without a gap, each with the
  * span that was being waited for. From the end backwards: at any moment the span waited for is the
- * child that finished last before it, and what no child covers is the span's own time. The lengths
- * add up to the root's duration. A child that outlives its parent counts up to the parent's end.
+ * child that was the last to finish, and only what no child covers is the span's own time. Of children
+ * that overlap, the one that finishes later counts back to its own start, and before that the other,
+ * though it was still running then. The lengths add up to the root's duration. A child that outlives
+ * its parent counts up to the parent's end.
  */
 export function criticalPath(t: Trace, root: number): Segment[] {
   const out: Segment[] = []
@@ -207,6 +209,7 @@ export function criticalPath(t: Trace, root: number): Segment[] {
     at: bigint
     /** Children that overlap the frame, last to finish first. */
     kids: { i: number; start: bigint; end: bigint }[]
+    /** The children before this one are accounted for: they start at `at` or later. */
     k: number
   }
   const frame = (span: number, lo: bigint, hi: bigint): Frame => {
@@ -226,8 +229,8 @@ export function criticalPath(t: Trace, root: number): Segment[] {
     let next: Frame['kids'][number] | undefined
     while (f.k < f.kids.length && !next) {
       const c = f.kids[f.k++]!
-      // One still running at that moment was not waited for.
-      if (c.end <= f.at) next = c
+      // One that ran on beside the later one is waited for up to where that one started.
+      if (c.start < f.at) next = c.end <= f.at ? c : { ...c, end: f.at }
     }
     if (!next) {
       add(f.span, f.lo, f.at)

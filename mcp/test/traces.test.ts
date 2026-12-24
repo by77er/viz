@@ -72,6 +72,8 @@ describe('any trace a client can send', () => {
           expect(s.to > s.from).toBe(true)
           const x = t.spans[s.span]!
           expect(x.start <= s.from && x.end >= s.to && below.has(x.i)).toBe(true)
+          // A span's own time is only what none of its children covers.
+          for (const c of x.children) expect(t.spans[c]!.start < s.to && t.spans[c]!.end > s.from).toBe(false)
           at = s.to
         }
         expect(at).toBe(root.end)
@@ -79,6 +81,18 @@ describe('any trace a client can send', () => {
       }),
       { numRuns: 500 },
     )
+  })
+
+  it('of calls that overlap, the later one counts from its start, and the one before it up to there', () => {
+    // A fan-out whose calls start a little apart: name, start and end in milliseconds, all under `root`.
+    const over = (...calls: [string, number, number][]): Record<string, number> => {
+      const t = traceOf(otlpTrace([{ traceId: TRACE, spanId: hex(1, 16), service: 's', name: 'root', start: START, ms: 1000 }, ...calls.map(([name, a, b], i): FakeSpan => ({ traceId: TRACE, spanId: hex(i + 2, 16), parentId: hex(1, 16), service: 's', name, start: START + a, ms: b - a }))]))
+      return Object.fromEntries([...pathTime(criticalPath(t, mainRoot(t)!))].map(([i, ns]) => [t.spans[i]!.name, ns / 1e6]))
+    }
+    expect(over(['slow query', 0, 900], ['short', 800, 1000])).toEqual({ 'slow query': 800, short: 200 })
+    expect(over(['a', 700, 900], ['b', 50, 850], ['c', 800, 950])).toEqual({ root: 100, b: 650, a: 100, c: 150 })
+    // One within another one's time adds nothing, and what nobody covers is the root's own.
+    expect(over(['long', 100, 900], ['within', 200, 300])).toEqual({ root: 200, long: 800 })
   })
 
   it('every failed span is above a place where an error starts, or is one', () => {
