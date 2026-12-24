@@ -1,11 +1,11 @@
 // The rendered page audit: what only shows when a page is laid out, at every width a person uses.
 //   node tools/audit.mjs [--root <copy of design-system>] [--quick] [--json out.json] [page.html …]
 // Pages (default): every component preview as a page of its own (dist/preview/, built by tools/reference.mjs), dist/reference.html,
-// dist/fixture/index.html, the compositions of the latest review that has them (reviews/system-vN/compositions/, the highest N), and, read
-// only and reported apart, the flow
+// dist/fixture/index.html, the composed screens of the last two versions (reviews/system-vN/compositions/, the two highest N that have them:
+// the newest is what is built next, the one before it what the application still draws), and, read only and reported apart, the flow
 // screens (flows/dist/). Configurations: a fine pointer at 320, 400, 560, 640, 800, 1024, 1280 and 1500 px; a coarse pointer with touch at
 // 320, 400 and 768 px; 200% zoom of 1280, 1440 and 1500 px windows (640, 720 and 750 CSS px at twice the scale). --quick: 320, 400 coarse,
-// 720 at 200% and 1500. The coarse pointer is DevTools touch emulation (hasTouch) everywhere but in the reload pass, where it is made coarse
+// 720 at 200% and 1500. A wall screen (compositions/wall….html) is read at 1920 by 1080 and 2560 by 1440 px only. The coarse pointer is DevTools touch emulation (hasTouch) everywhere but in the reload pass, where it is made coarse
 // in Blink by a command-line switch, with no touch emulation, because touch emulation does not survive a navigation (reload-shift, below).
 // Each page in each configuration fails on:
 //   overflow      the page scrolls sideways (the elements that stick out are named);
@@ -43,7 +43,10 @@
 //   focus         a focused control's ring: stroke wide in the theme's focus, offset by stroke (or drawn inside where its box clips, and then
 //                 a hairline clear of the ink of its words: v9, the v8 review's V10), 3:1 on what is behind it, cut by no ancestor; also with a
 //                 mouse over it; a legend row's and a waterfall span's ring drawn by cells;
-//   contrast      a control's border (buttons, inputs, selects, segmented controls, checkboxes) under 3:1 on what is behind it, as painted;
+//   contrast      the border of a field, a tick or a query that is typed under 3:1 on what is behind it, as painted, and an icon that is all a
+//                 control shows under 3:1 (v10: the line round a button and a segment names nothing, and may be quieter);
+//   name          a control that shows only an icon at this width without a name for a screen reader, or without data-tip, so that nobody
+//                 who sees it is told its name (v10);
 //   hit-area      a control whose hit area, found by hit testing 21 px around its centre, is under 44 px or covered, or part of what it
 //                 draws (nine points of each box it draws) taken by another control's hit area (every coarse width);
 //   press         a press by a real pointer (a finger at the coarse width, a mouse at the fine one) that does not paint the press token;
@@ -56,6 +59,11 @@
 //                 anything that moves;
 //   token         a colour, length, duration, weight or curve that does not move when every token is moved, an opacity other than 1, a
 //                 font-variation-settings, and a token whose value on an element is not its theme's (redefined below the theme).
+// On the composed screens of a view (vz-view, vz-wall), as a person opens them: 1440 by 900 px with a mouse, 400 by 800 px with a finger, a wall
+// at 1920 by 1080 px (v10; counted and judged by tools/lib/first-screen.mjs, the numbers in --json):
+//   first-screen  too little data on the first screen of a view of results, no plot, figure or row whole on it, the answer in its lower
+//                 half, or more rows of controls above the answer than its kind of view needs;
+//   once          an act offered twice, or a line that stands more than twice, on one view.
 // And, on the compositions at 1500 px:
 //   figure        an element marked data-figure="<chart id>|<series label value>|last|min|max" that does not show what that chart's model
 //                 holds for that series, or elements marked data-same="<name>" that show different numbers;
@@ -472,9 +480,9 @@ function perturbedCss(tokenCss, t) {
 async function pointerPress(page, how) {
   const out = [], rgb = (v) => { v = String(v).trim(); if (!v.startsWith('#')) return v.replace(/\s*,\s*/g, ', '); const h = v.slice(1); return `rgb(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)})` }
   const cdp = how === 'touch' ? await page.context().newCDPSession(page) : null
-  const n = await page.evaluate(() => { const kinds = ['.vz-button:not([data-tone]):not([data-quiet])', '.vz-button[data-quiet]', '.vz-button[data-tone]', '.vz-segmented button[aria-pressed="true"]', '.vz-segmented button:not([aria-pressed="true"])', '.vz-segmented a[aria-current]', '.vz-segmented a:not([aria-current])', '.vz-segmented [aria-checked="true"]', '.vz-menu [role^="menuitem"]', '.vz-choice', '.vz-bar a', '.vz-bar-search', '.vz-search-list [role="option"]', '.vz-sort', '.vz-tree-toggle', '.vz-legend-table tbody tr[data-key] .vz-series'] // a chosen segment too: its press must outrank its chosen fill
+  const n = await page.evaluate(() => { const kinds = ['.vz-button:not([data-tone]):not([data-quiet])', '.vz-button[data-quiet]', '.vz-button[data-tone]', '.vz-segmented button:is([aria-pressed="true"], [aria-checked="true"])', '.vz-segmented button:not([aria-pressed="true"], [aria-checked="true"])', '.vz-segmented a[aria-current]', '.vz-segmented a:not([aria-current])', '.vz-menu [role^="menuitem"]', '.vz-choice', '.vz-bar a', '.vz-bar-search', '.vz-search-list [role="option"]', '.vz-sort', '.vz-tree-toggle', '.vz-log-open', '.vz-legend-table tbody tr[data-key] .vz-series'] // a chosen segment too: its press must outrank its chosen fill
     const modal = document.querySelector('dialog:modal'); let i = 0; for (const e of document.querySelectorAll('[data-vz-probe]')) e.removeAttribute('data-vz-probe')
-    for (const k of kinds) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (el.disabled || el.closest('[inert], [aria-busy="true"], [hidden], .vz-sr') || (modal && !modal.contains(el)) || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' || (el.checkVisibility && !el.checkVisibility())) continue; el.dataset.vzProbe = String(i++); c++ } }
+    for (const k of kinds) { let c = 0; for (const el of document.querySelectorAll(k)) { if (c >= 2) break; if (el.dataset.vzProbe || el.disabled || el.closest('[inert], [aria-busy="true"], [hidden], .vz-sr') || (modal && !modal.contains(el)) || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' || (el.checkVisibility && !el.checkVisibility())) continue; el.dataset.vzProbe = String(i++); c++ } }
     return i })
   const paint = (i) => page.evaluate((i) => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.querySelector(`[data-vz-probe="${i}"]`), p = el.matches('.vz-series') ? el.closest('tr').querySelector('td') : el; done(getComputedStyle(p).backgroundColor) }))), i)
   for (let i = 0; i < n; i++) {

@@ -32,10 +32,10 @@
     el('path', { d: v.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join('') }, svg); el('circle', { cx: x(v.length - 1), cy: y(v.at(-1)).toFixed(1), r: 2.5 }, svg) }
 
   // the legend on one line: what is not named is counted
-  function legend(chart, line) { const all = chart.vz.figures(), vary = (f) => f.names.filter((n) => !all.every((g) => g.names.includes(n))), named = all.filter((f) => f.slot), rest = all.length - named.length + (chart.vz.otherKeys?.().length ?? 0)
+  function legend(chart, line) { const all = chart.vz.figures(), kinds = all[0].names.map((_, i) => new Set(all.map((f) => f.names[i])).size), tells = kinds.indexOf(Math.max(...kinds)), named = all.filter((f) => f.slot), rest = all.length - named.length + (chart.vz.otherKeys?.().length ?? 0)
     const total = named.length + (all.some((f) => !f.slot) ? all.length - named.length : 0) + (rest && all.every((f) => f.slot) ? chart.vz.otherKeys().length : 0)
     const write = (n) => { line.replaceChildren(); const add = (html, cls) => { const s = document.createElement('span'); if (cls) s.className = cls; s.innerHTML = html; line.append(s) }
-      add('Last', 'vz-legend-when'); for (const f of named.slice(0, n)) add(`<span class="vz-swatch" data-series="${f.slot}"></span>${vary(f)[0] ?? f.names[0]} <b>${f.last}</b>`); if (total > n) add(`and ${total - n} more`) }
+      add('Last', 'vz-legend-when'); for (const f of named.slice(0, n)) add(`<span class="vz-swatch" data-series="${f.slot}"></span>${f.names[tells]} <b>${f.last}</b>`); if (total > n) add(`and ${total - n} more`) }
     let n = Math.min(named.length, named.length > 6 ? 4 : 6); write(n); while (n > 1 && line.scrollWidth > line.clientWidth) write(--n) }
 
   // what is past the threshold, the highest point, and the state under the axis
@@ -53,6 +53,7 @@
       if (!c.getClientRects().length) { if (!c.waits) { c.waits = true; addEventListener('resize', () => requestAnimationFrame(draw)) } continue } // not on this width of the page: drawn when it is shown
       c.dataset.ready = ''; const spec = charts[c.dataset.chart]()
       if (c.dataset.shade === 'none') spec.spans = []
+      if (c.dataset.marks === 'none') spec.markers = [] // another day
       if (c.dataset.scale) { const fit = () => { c.style.zoom = String(+c.dataset.scale * Math.min(innerWidth / 1920, innerHeight / 1080)) }; fit(); addEventListener('resize', fit) }
       const states = c.querySelector('.vz-states'); c.vz = window.vzChart(c, spec); const over = () => { if (c.dataset.watch != null) watch(c, spec) }
       const line = c.dataset.legend === 'line' ? document.createElement('div') : null; if (line) { line.className = 'vz-legend-line'; line.setAttribute('aria-hidden', 'true'); c.append(line) } if (states) c.insertBefore(states, line)

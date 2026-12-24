@@ -57,8 +57,8 @@ export function bar({ at = '', firing = 2, nobody = 1, blind = 0, tenant = 'acme
   <a class="vz-bar-home" href="dashboards.html" aria-label="viz, home">${icon('viz', 'vz-logo')}<span>viz</span></a>
   <nav class="vz-bar-nav" aria-label="Sections"><a href="explore.html"${here('Explore')}>Explore</a><a href="dashboards.html"${here('Dashboards')}>Dashboards</a><a href="monitors.html"${here('Monitors')}${says ? ` aria-label="${says}"` : ''}>Monitors${count}</a></nav>
   <div class="vz-bar-end">
-    <button class="vz-bar-search" aria-haspopup="dialog" aria-label="Search">${icon('search')}<span>Search</span><kbd class="vz-kbd">Ctrl K</kbd></button>
-    ${menu(`<button class="vz-button" data-quiet aria-label="${tenant}: your key, settings and help"><span class="vz-bar-wide">${tenant}</span>${icon('chevron-down', 'vz-bar-wide')}${icon('person', 'vz-bar-narrow')}</button>`, tenant, [
+    <button class="vz-bar-search" aria-haspopup="dialog" data-tip aria-label="Search">${icon('search')}<span>Search</span><kbd class="vz-kbd">Ctrl K</kbd></button>
+    ${menu(`<button class="vz-button" data-quiet data-tip aria-label="${tenant}: your key, settings and help"><span class="vz-bar-wide">${tenant}</span>${icon('chevron-down', 'vz-bar-wide')}${icon('person', 'vz-bar-narrow')}</button>`, tenant, [
       [`You are in ${tenant}, with the key dana-laptop. It may read, write and administer.`, 'note'], ['-'], ['Settings'], ['Keys'], ['Help'], ['Documentation'], ['-'], ['System theme', 'radio', true], ['Light theme', 'radio'], ['Dark theme', 'radio'], ['-'], ['Sign out']], { open })}
   </div>
 </header>`
@@ -98,23 +98,23 @@ export const reading = (age = 'Updated just now', old = false) => `${age ? `<spa
 
 // ---- panels ----
 /** note: what differs from the view, [state, words]; desc and facts: what its menu says; acts: what its menu does; control: what stands in the menu's
-    place; strip: what can be done with it while its dashboard is changed; attrs: data-moving, data-drop. */
-export function panel({ title, unit = '', span = 6, body = '', note = null, desc = '', facts = '', acts = [], level = 2, open = false, control = '', strip = '', attrs = '' }) {
+    place; aside: an act beside the menu (the way back from a panel that is open alone); strip: what can be done with it while its dashboard is changed; attrs: data-moving, data-drop. */
+export function panel({ title, unit = '', span = 6, body = '', note = null, desc = '', facts = '', acts = [], level = 2, open = false, control = '', aside = '', strip = '', attrs = '' }) {
   const items = [...(desc ? [[desc, 'note']] : []), ...(facts ? [[facts, 'note']] : []), ...(desc || facts ? [['-']] : []), ...(acts.length ? acts : [['Open in Explore'], ['Open alone'], ['Show as a table'], ['Show as text'], ['Copy link']])]
   const right = control || menu(`<button class="vz-button" data-icon data-size="sm" data-quiet data-tip aria-label="More about ${esc(plain(title))}">${icon('more')}</button>`, title, items, { open })
   return `<section class="vz-panel" data-span="${span}" aria-label="${esc(plain(title))}"${attrs ? ' ' + attrs : ''}>
-      ${strip ? `<div class="vz-panel-strip" role="group" aria-label="Change ${esc(plain(title))}">${strip}</div>\n      ` : ''}<div class="vz-panel-row"><h${level} class="vz-panel-title">${title}</h${level}>${unit ? `<span class="vz-panel-unit">${unit}</span>` : ''}<div class="vz-panel-acts">${note ? (note[0] ? status(note[0], note[1]) : `<span role="status">${note[1]}</span>`) : ''}${right}</div></div>
+      ${strip ? `<div class="vz-panel-strip" role="group" aria-label="Change ${esc(plain(title))}">${strip}</div>\n      ` : ''}<div class="vz-panel-row"><h${level} class="vz-panel-title">${title}</h${level}>${unit ? `<span class="vz-panel-unit">${unit}</span>` : ''}<div class="vz-panel-acts">${note ? (note[0] ? status(note[0], note[1]) : `<span role="status">${note[1]}</span>`) : ''}${aside}${right}</div></div>
       ${body}
     </section>`
 }
 /** In a plot's place, at its height: what happened, and the act that helps. */
 export const missing = (words, buttons = button('Try again', 'data-size="sm"'), alert = true) => `<div class="vz-panel-missing"${alert ? ' role="alert"' : ''}><p>${words}</p>${buttons ? `<div class="vz-controls">${buttons}</div>` : ''}</div>`
 /** The figure that is the answer: its unit, its line (a path drawn in 136 by 32, or a name that the composed screens' script draws), and one line
-    that says its state, and since when or how old it is. Its title is one line, so its menu begins with the whole name. */
-export const number = ({ title, value, unit = '', spark = '', line = '', state = '', says = '', span = 3, desc = '', facts = '' }) => panel({ title, span, desc: `<b>${title}.</b> ${desc}`, facts, body: `<p class="vz-number"><span class="vz-stat-value">${value}${unit ? `<span class="vz-stat-unit">${unit === '%' ? '' : '&nbsp;'}${unit}</span>` : ''}</span>${spark ? `<svg class="vz-spark" data-spark="${spark}" aria-hidden="true"></svg>` : line ? `<svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="${line}"/></svg>` : ''}</p>
+    that says its state, and since when or how old it is. Its title is one line, so its menu begins with the whole name. The rest is panel()'s. */
+export const number = ({ title, value, unit = '', spark = '', line = '', state = '', says = '', span = 3, desc = '', ...rest }) => panel({ title, span, desc: `<b>${title}.</b> ${desc}`, ...rest, body: `<p class="vz-number"><span class="vz-stat-value">${value}${unit ? `<span class="vz-stat-unit">${unit === '%' ? '' : '&nbsp;'}${unit}</span>` : ''}</span>${spark ? `<svg class="vz-spark" data-spark="${spark}" aria-hidden="true"></svg>` : line ? `<svg class="vz-spark" viewBox="0 0 136 32" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path d="${line}"/></svg>` : ''}</p>
       <p class="vz-number-state">${state ? status(state, says) : says}</p>` })
 /** A chart of the composed screens: reviews/system-v10/stand-in.js draws it. */
-export const chart = (name, { plot = 'panel', legend = 'line', watch = false, states = '', view = name, scale = '', shade = '' } = {}) => `<div class="vz-chart" data-size="sm" data-chart="${name}" data-view="v10-${view}" data-plot="${plot}" data-legend="${legend}"${watch ? ' data-watch' : ''}${scale ? ` data-scale="${scale}"` : ''}${shade ? ` data-shade="${shade}"` : ''}>${states}</div>`
+export const chart = (name, { plot = 'panel', legend = 'line', watch = false, states = '', view = name, scale = '', shade = '', marks = true } = {}) => `<div class="vz-chart" data-size="sm" data-chart="${name}" data-view="v10-${view}" data-plot="${plot}" data-legend="${legend}"${watch ? ' data-watch' : ''}${scale ? ` data-scale="${scale}"` : ''}${shade ? ` data-shade="${shade}"` : ''}${marks ? '' : ' data-marks="none"'}>${states}</div>`
 
 // ---- search ----
 /** One thing found: its mark or icon, its name with what matched in strong, and the reason to choose it. */
@@ -125,7 +125,7 @@ const KEYS = '<kbd class="vz-kbd">↑</kbd> <kbd class="vz-kbd">↓</kbd> choose
 export function searchBox({ typed = '', body, foot = KEYS, dialog = true }) {
   const list = id('found'), first = /id="([^"]+)" aria-selected="true"/.exec(body)?.[1]
   return `<${dialog ? 'dialog class="vz-search" data-open-modal' : 'div class="vz-search" role="group"'} aria-label="Search">
-    <div class="vz-search-head">${icon('search')}<input class="vz-input" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="${list}"${first ? ` aria-activedescendant="${first}"` : ''} aria-label="Search" placeholder="Monitor, dashboard, metric, label or command" value="${esc(typed)}"${dialog ? ' autofocus' : ''} autocomplete="off" spellcheck="false">${dialog ? '<button class="vz-button vz-search-close" data-quiet>Cancel</button>' : ''}</div>
+    <div class="vz-search-head">${icon('search')}<input class="vz-input" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="${list}"${first ? ` aria-activedescendant="${first}"` : ''} aria-label="Search" placeholder="Monitors, dashboards, metrics" value="${esc(typed)}"${dialog ? ' autofocus' : ''} autocomplete="off" spellcheck="false">${dialog ? '<button class="vz-button vz-search-close" data-quiet>Cancel</button>' : ''}</div>
     <div class="vz-search-list" id="${list}" role="listbox" aria-label="Found">${body}</div>
     <p class="vz-search-foot">${foot}</p>
   </${dialog ? 'dialog' : 'div'}>`

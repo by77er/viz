@@ -5,11 +5,12 @@
 // one is seen at 400 px (tools/audit.mjs, tools/shots.mjs).
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { sprite, bar, range, head, statement, panel, number, menuRows, icon, act, button, menu, mark, status, q, link, searchBox, found, entry, wall, wallNumber, wallChart, missing, reading, fresh, ICONS } from '../src/parts.mjs'
+import { sprite, bar, range, head, statement, panel, number, menuRows, icon, act, button, menu, segments, mark, status, q, code, link, searchBox, found, entry, wall, wallNumber, wallChart, missing, reading, fresh, ICONS } from '../src/parts.mjs'
 const args = process.argv.slice(2), root = resolve(args.includes('--root') ? args[args.indexOf('--root') + 1] : new URL('..', import.meta.url).pathname) + '/', check = args.includes('--check')
 
+const PAD = 'body{padding:var(--space-6)}@media (max-width:639px){body{padding:var(--space-4)}}' // token-lint-ignore: a page's own padding; a media query cannot read breakpoint-narrow from a token
 const doc = (group, height, body, { pad = true, style = '' } = {}) => `<!-- @dsCard group="${group}" height=${height} -->
-<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}${pad ? 'body{padding:var(--space-6)}' : ''}${style}</style></head><body class="vz">
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}${pad ? PAD : ''}${style}</style></head><body class="vz">
 <!-- Written by tools/previews.mjs from src/parts.mjs. Do not edit. -->
 ${/href="#i-/.test(body) ? sprite + '\n' : ''}${body}
 </body></html>
@@ -33,15 +34,21 @@ const dashActs = (age, old) => `${reading(age, old)}${range()}<span class="vz-wi
 const firing = statement(`${mark('critical')}Firing: ${link('checkout p99 latency')} is ${q('912 ms')}, above ${q('500 ms')} since 13:02. Nobody has it.`) + ' ' + statement(`${mark('ack')}${link('ingest lag')} is ${q('4 min 10 s')}. Sam has it.`)
 const monitorMenu = () => menu(act('more', 'More about this monitor'), 'This monitor', [['Check now', '', 'R'], ['Copy link']])
 const variable = (name, value, options) => menu(button(`<span class="vz-button-name">${name}</span>${value}${icon('chevron-down')}`), name, options.map((o) => [o, 'radio', o === value]), { cls: 'vz-wide' })
-add('View', () => doc('Navigation', 760, [
+// Explore has no name on the screen: its question stands in the head's place
+const ask = (query, says = '') => `<div class="vz-ask"><div class="vz-explore-row"><nav class="vz-segmented" aria-label="What to explore"><a href="#" aria-current="page">Metrics</a><a href="#">Logs</a><a href="#">Traces</a></nav><div class="vz-head-acts">${menu(button(`<span class="vz-button-name">Step</span>${q('6 min')}${icon('chevron-down')}`), 'Step', [['Automatic, 6 min here', 'radio', true], ['1 min', 'radio'], ['1 h', 'radio']], { cls: 'vz-wide' })}${range({ shares: true })}</div></div>
+<div class="vz-explore-row"><div class="vz-field"><div class="vz-query" data-wrap data-edit role="textbox" aria-multiline="true" tabindex="0" aria-label="Query"${says ? ' aria-invalid="true"' : ''}><div>${query}</div></div>${says}</div><div class="vz-head-acts">${button('Run query', 'data-tone="blue" data-lead')}${menu(act('more', 'More about this query'), 'This query', [['Show as chart', 'radio', true, 'vz-narrow'], ['Show as table', 'radio', false, 'vz-narrow'], ['-', '', '', 'vz-narrow'], ['Step and unit…', '', '', 'vz-narrow'], ['-', '', '', 'vz-narrow'], ['Copy link'], ['Copy for an agent']])}</div></div></div>`
+const answer = (words) => `<div class="vz-answer"><p role="status">${words}</p><span class="vz-wide">${segments('Show as', ['Chart', 'Table', 'Text', 'JSON'], 'Chart')}</span>${button('Add to dashboard', '', 'vz-wide')}</div>`
+add('View', () => doc('Navigation', 960, [
   view(head({ title: 'Checkout overview', line: 'Is checkout healthy, and if not, is it traffic, errors, latency or a dependency?', acts: dashActs() })),
   view(head({ title: 'Checkout overview', line: firing, acts: dashActs() })),
-  view(head({ title: 'Checkout overview', vars: variable('Environment', 'prod', ['prod', 'staging', 'dev']) + variable('Service', 'checkout-api', ['checkout-api', 'cart', 'catalog']) + menu(button(`prod, checkout-api${icon('chevron-down')}`), 'What the dashboard shows', [['Environment', 'note'], ['prod', 'radio', true], ['staging', 'radio'], ['dev', 'radio'], ['-'], ['Service', 'note'], ['checkout-api', 'radio', true], ['cart', 'radio'], ['catalog', 'radio']], { cls: 'vz-narrow' }), line: 'Is checkout healthy, and if not, is it traffic, errors, latency or a dependency?', acts: dashActs() })),
+  view(head({ title: 'Checkout overview', vars: variable('Environment', 'prod', ['prod', 'staging', 'dev']) + variable('Region', 'eu-west-1', ['all', 'eu-west-1', 'us-east-1']) + menu(button(`prod, eu-west-1${icon('chevron-down')}`), 'What the dashboard shows', [['Environment', 'note'], ['prod', 'radio', true], ['staging', 'radio'], ['dev', 'radio'], ['-'], ['Region', 'note'], ['all', 'radio'], ['eu-west-1', 'radio', true], ['us-east-1', 'radio']], { cls: 'vz-narrow' }), line: 'Is checkout healthy, and if not, is it traffic, errors, latency or a dependency?', acts: dashActs() })),
   view(head({ title: 'Checkout overview', line: `viz did not answer in ${q('10 s')}. What is on screen stays, and it is read again every ${q('30 s')}.`, acts: dashActs(`Not updated for ${q('5 min')}`, true) })),
   view(head({ title: 'Checkout overview', line: `<span role="status">Showing 09:16 to 15:16, the previous range. 7 of 11 panels answered.</span>${button('Cancel', 'data-size="sm"')}`, acts: dashActs('') })),
   view(head({ title: 'checkout p99 latency', state: `${mark('critical')}POST /v2/orders is ${q('912 ms')}, above ${q('500 ms')}`, line: `Firing for ${q('2 h 9 min')}, since 13:07. <b>Nobody has it yet.</b> payments-oncall is told again at 17:07.`, acts: `${button('Acknowledge', 'data-tone="blue" data-lead')}${button('Silence…')}${monitorMenu()}` })),
   view(head({ title: 'checkout p99 latency', state: `${mark('ack')}POST /v2/orders is ${q('912 ms')}, above ${q('500 ms')}`, line: `Firing for ${q('2 h 9 min')}, since 13:07. <b>You have it since 15:16.</b> Nobody is told again while you do.`, acts: `${button('Remove acknowledgement', 'data-lead')}${button('Silence…')}${monitorMenu()}` })),
   view(head({ title: 'checkout p99 latency', state: `${mark('critical')}POST /v2/orders is ${q('912 ms')}, above ${q('500 ms')}`, line: `<span role="alert">${mark('critical')}<b>Not acknowledged:</b> viz did not answer in ${q('10 s')}. Notifications go on.</span>${button('Try again', 'data-size="sm"')}`, acts: `${button('Acknowledge', 'data-tone="blue" data-lead')}${button('Silence…')}${monitorMenu()}` })),
+  view(ask('<span class="vz-query-word">sum by</span> (route) (<span class="vz-query-word">rate</span>(<b>http_requests_total</b>{service="checkout-api"}[5m]))'), answer(`3 series. Highest: GET /v2/cart/{id}, ${q('861 req/s')} at 11:40.`)),
+  view(ask('<span class="vz-query-word">sum by</span> (route) (<span class="vz-query-error">rat</span>(<b>http_requests_total</b>{service="checkout-api"}[5m]))', `<p class="vz-help" data-error role="alert">There is no function ${code('rat')}.${button('Use rate', 'data-size="sm"')}</p>`), answer("<b>The previous query's result.</b> 3 series, read at 15:14.")),
 ].join('\n'), { pad: false }))
 
 add('Range', () => doc('Inputs', 560, `<div class="vz-stack">
@@ -88,10 +95,9 @@ ${number({ title: 'Orders today', value: '18,402', says: 'Since 00:00, UTC', des
 
 // what stands on a dashboard, and in a list, while somebody changes it
 const strip = (width) => `${button('Move', 'data-size="sm" data-quiet')}${menu(button(`${width}${icon('chevron-down')}`, 'data-size="sm" data-quiet'), 'Width', ['Quarter', 'Third', 'Half', 'Full'].map((w) => [w, 'radio', w === width]), { end: false })}${button('Edit', 'data-size="sm" data-quiet')}${button('Remove', 'data-size="sm" data-quiet')}`
-const drawn = (...lines) => `<div class="vz-chart" data-size="sm">${still(...lines)}</div>`
-add('Arrange', () => doc('Data', 900, `<div class="vz-dashboard vz-stack">
-${head({ title: 'Checkout overview', line: 'Nobody else sees what you change until you save it.', acts: `<span class="vz-wide">${button('3 changes')}</span><span class="vz-wide">${act('undo', 'Undo: Error budget left removed')}</span><span class="vz-wide">${act('redo', 'Redo: nothing to redo', 'disabled')}</span><span class="vz-wide">${button('Discard')}</span>${button('Save', 'data-tone="blue" data-lead')}` })}
-<div class="vz-grid">
+const drawn = (...lines) => `<div style="--chart-plot:var(--plot-sm)">${still(...lines)}</div>` // a plot alone: it has no legend whose room a chart would keep
+add('Arrange', () => doc('Data', 900, view(`${head({ title: 'Checkout overview', line: 'Nobody else sees what you change until you save it.', acts: `<span class="vz-wide">${button('3 changes')}</span><span class="vz-wide">${act('undo', 'Undo: Error budget left removed')}</span><span class="vz-wide">${act('redo', 'Redo: nothing to redo', 'disabled')}</span><span class="vz-wide">${button('Discard')}</span>${button('Save', 'data-tone="blue" data-lead')}` })}
+<div class="vz-dashboard vz-stack"><div class="vz-grid">
 ${panel({ title: 'Latency by route, p99', unit: 'ms', note: ['', 'Changed'], strip: strip('Half'), body: drawn(LAT_ROSE, LAT_FLAT) })}
 ${panel({ title: 'Errors by route', unit: '% of requests', strip: strip('Half'), attrs: 'data-moving', body: drawn(ERR_ROSE) })}
 ${panel({ title: 'Queue depth', note: ['', 'New'], strip: strip('Half'), attrs: 'data-drop="after"', body: drawn(LAT_FLAT) })}
@@ -101,8 +107,7 @@ ${panel({ title: 'Dependencies, p99', unit: 'ms', strip: strip('Half'), body: dr
   <tr role="row"><td role="cell" data-key>payments</td><td role="cell">payments-oncall</td></tr>
   <tr role="row" data-drop="after"><td role="cell" data-key>platform</td><td role="cell">platform-oncall</td></tr>
   <tr role="row" data-moving><td role="cell" data-key>storefront</td><td role="cell">storefront-oncall</td></tr>
-</tbody></table></div>
-</div>`))
+</tbody></table></div></div>`), { pad: false }))
 
 const rows = found, box = (typed, body) => searchBox({ typed, body, dialog: false })
 add('Search', () => doc('Overlays', 720, `<div class="vz-dashboard"><div class="vz-grid">
