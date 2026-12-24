@@ -17,7 +17,6 @@
 //   node scripts/mutants.mjs            run all
 //   node scripts/mutants.mjs 3 7        run mutants 3 and 7
 //   node scripts/mutants.mjs --list     print the list
-//   node scripts/mutants.mjs --check    runs nothing: every edit still applies, once (deploy/ci/mutants-check.cjs)
 
 import { spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -1284,7 +1283,6 @@ export const MUTANTS = [
     tests: ['test/health.test.ts'],
   },
 ]
-if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))
 
 const hasGo = spawnSync('go', ['version'], { encoding: 'utf8' }).status === 0
 

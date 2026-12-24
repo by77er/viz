@@ -14,15 +14,20 @@
  *   400 bad_data, 422 execution (other)       the query or a parameter is wrong
  *   500 internal                              the API failed
  *   0 (no response)                           the network
+ *   404 not_recorded, 405 read_only, 410 recording_ended
+ *                                             a recording (contracts/public.ts): not a fault
  */
-import { PromApiError } from './client'
+import { isRecordingRefusal, PromApiError } from './client'
+import { isFrozen, now, recordingStart } from '../lib/clock'
+import { momentText } from '../lib/timeInput'
 
-export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response'
+export type ErrorKind = 'auth' | 'scope' | 'busy' | 'timeout' | 'limit' | 'resolution' | 'unsupported' | 'query' | 'server' | 'network' | 'response' | 'recording'
 
 export function errorKind(error: unknown): ErrorKind {
   if (!(error instanceof PromApiError)) return 'response'
   const { status, errorType, message } = error
   if (errorType === 'network' || status === 0) return 'network'
+  if (isRecordingRefusal(error)) return 'recording'
   if (status === 401) return 'auth'
   if (status === 403) return 'scope'
   if (errorType === 'timeout') return 'timeout'
@@ -135,6 +140,8 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
     case 'scope':
       return 'The key this tab signed in with cannot read metrics. Sign in again with a key that has the read scope.'
     case 'busy':
+      // The only thing that is ever busy on a recording is its limit per address, which names its own wait.
+      if (isFrozen() && error instanceof PromApiError && error.status === 429) return `Run the query again in ${seconds(error.retryAfterMs ?? 60_000)}.`
       return tries > 1
         ? `The API stayed busy: the query was sent ${tries} times over ${seconds(elapsedMs)}. Run it again in a moment.`
         : 'The API was busy. Run the query again in a moment.'
@@ -157,5 +164,17 @@ export function errorAdvice(error: unknown, tries: number, elapsedMs: number, mo
       return 'The answer was not an API response: something between this page and the API answered in its place. Run the query again.'
     case 'query':
       return `Change the query and press ${mod} Enter to run it again.`
+    case 'recording':
+      return recordingAdvice(error)
   }
+}
+
+/** A recording's refusal, in its terms: nothing failed. */
+export function recordingAdvice(error: unknown): string {
+  const type = error instanceof PromApiError ? error.errorType : ''
+  if (type === 'recording_ended') return 'This demo was a recording, and it has ended: it no longer answers.'
+  if (type === 'read_only') return 'This demo is a recording: nothing in it can be changed.'
+  const from = recordingStart()
+  const since = from === null ? '' : ` from ${momentText(from / 1000, now())} on`
+  return `This demo is a recording of one instant, and it holds no answer for this request. Nothing failed. It answers any metric query${since}, the dashboards, and the monitors as they stood.`
 }

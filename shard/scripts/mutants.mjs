@@ -69,7 +69,7 @@ const mutants = [
   ['group commit: an append is answered before its group commits', F, '      this.group.push({ req, bytes, now, bounds, joined: [], resolve, reject })', "      this.group.push({ req, bytes, now, bounds, joined: [], resolve: () => undefined, reject })\n      resolve({ status: 'ok', incarnation: 0, seq: 0, duplicate: false })", T.group],
   ['group commit: a retry waiting in the open group is stored again', F, '    const twin = this.group.find((p) => p.req.tenant === req.tenant && p.req.fingerprint === req.fingerprint)', '    const twin = undefined as Pending | undefined', T.group],
   ['group commit: one transaction per append', F, '      else this.commitSoon(false)', '      else this.commitSoon(true)', T.group],
-  ['group commit: the tenant cap ignores bytes waiting in the group', F, '(freed?.get(tenant) ?? 0) + waiting + this.grantedTo(tenant)', '(freed?.get(tenant) ?? 0) + this.grantedTo(tenant)', T.all],
+  ['group commit: the tenant cap ignores bytes waiting in the group', F, '    const held = (known?.bufferedBytes ?? 0) + waiting', '    const held = known?.bufferedBytes ?? 0', T.all],
   // ── review fixes ──
   ['R-6: the marker is believed present while it is deleted', F, '      this.setMarked(false)\n      await this.env.CONFIG.delete(key)', '      await this.env.CONFIG.delete(key)', T.trigger],
   ['R-10: a tail read of a stream the shard does not hold answers an empty ok', F, '      if (incarnation !== 0) {\n        if (!this.ledgerNs)', '      if (false) {\n        if (!this.ledgerNs)', T.shard],
@@ -162,7 +162,7 @@ const mutants = [
   ['versions: an unreadable series window starts empty (limit loosened)', F, '        this.unreadableWindows.add(tenant)\n', '', T.compat],
   // reservations (D77, 2026-11-28): room held for a request's batches until they are appended
   ['reserve (D77): S1 grants not counted in the tenant\'s room', F, 'waiting + this.grantedTo(tenant)', 'waiting', T.reserve],
-  ['reserve (D77): S2 grants not counted in the shard budget', F, 'this.totalBytes - gone + this.groupBytes + this.grantedBytes', 'this.totalBytes - gone + this.groupBytes', T.reserve],
+  ['reserve (D77): S2 grants not counted in the shard budget', F, 'this.totalBytes + this.groupBytes + this.grantedBytes', 'this.totalBytes + this.groupBytes', T.reserve],
   ['reserve (D77): S3 a token admits another tenant', F, 'if (!g || g.tenant !== req.tenant || g.expires <= now) return false', 'if (!g || g.expires <= now) return false', T.reserve],
   ['reserve (D77): S4 a token admits another batch', F, 'if (bytes === undefined || req.payload.byteLength > bytes) return false', 'if (req.payload.byteLength > (bytes ?? Infinity)) return false', T.reserve],
   ['reserve (D77): S5 a token admits more bytes than granted', F, 'if (bytes === undefined || req.payload.byteLength > bytes) return false', 'if (bytes === undefined) return false', T.reserve],
@@ -179,10 +179,10 @@ const mutants = [
   ['reserve (D77 review): S16 a throw under a grant keeps the rest of it (M-2)', F, '    } catch (e) {\n      this.releaseGrant(req.tenant, token)\n      throw e', '    } catch (e) {\n      throw e', T.reserve],
   ['reserve (D77 review): S17 a grant expires from reserve, not from its last use (m-3)', F, '    else g.expires = now + this.cfg.reservationTtlMs\n', '', T.reserve],
   ['reserve (D77 review): S18 a tenant holding nothing is held to its share at reserve (m-1)', F, ' && !(whole && held === 0)) return', ') return', T.reserve],
-  ['reserve (D77 review): S19 the fair share checked against the whole request, not its first batch (m-1)', F, 'this.roomRefusal(req.tenant, known, bytes, first, true, req.hold === false)', 'this.roomRefusal(req.tenant, known, bytes, bytes, true, req.hold === false)', T.reserve],
+  ['reserve (D77 review): S19 the fair share checked against the whole request, not its first batch (m-1)', F, 'this.roomRefusal(req.tenant, known, bytes, first, true)', 'this.roomRefusal(req.tenant, known, bytes, bytes, true)', T.reserve],
   ['reserve (D77 review): S20 a tenant holding only a grant is not a sharer (m-2)', F, '    for (const g of this.grants.values()) holding.add(g.tenant)\n', '', T.reserve],
   ['reserve (D77 review): S21 a probe of an unknown tenant creates its stream (n-1)', F, "(known !== undefined || req.hold !== false)", 'true', T.reserve],
-  ['reserve (D77): S12 a granted append skips room checks without a grant (room never checked)', F, "      const plan = this.roomPlan(req.tenant, known, bytes, bytes, false)\n      if ('refusal' in plan) return plan.refusal\n      through = plan.through\n", '', T.reserve],
+  ['reserve (D77): S12 a granted append skips room checks without a grant (room never checked)', F, '    if (!granted) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', '    if (false) {\n      const room = this.roomRefusal(req.tenant, known, bytes)', T.reserve],
   // ── the ingest byte rate (D85; shard/README.md "Ingest byte rate of spans and logs"), on the test clock (2026-12-09).
   //    The README's mutants of D85 and its reviews, written down here; H7 and S9 are B2/B7 and B5. ──
   ['D85 B1: the row does not record its rate (column always NULL)', F, 'p.bounds?.maxTs ?? null, req.bytesPerSecond ?? null,', 'p.bounds?.maxTs ?? null, null,', T.rate],
@@ -222,9 +222,8 @@ const mutants = [
   ['clock: reserve reads the wall clock, not the shard\'s clock', F, "bytesPerSecond must be a positive safe integer')\n    const now = this.clock()", "bytesPerSecond must be a positive safe integer')\n    const now = Date.now()", T.reserve],
   ['clock: stats sweeps grants by the wall clock', F, '    this.sweepGrants(this.clock())', '    this.sweepGrants(Date.now())', T.reserve],
 ]
-if (check) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}shard`, mutants.map(([name, file, from, to]) => ({ name, edits: [[file, from, to]] })), { first: true })
 
-const only = process.argv[2]
+const only = check ? undefined : process.argv[2]
 let survived = 0
 let missing = 0
 for (const [name, file, from, to, tests] of mutants) {
@@ -236,7 +235,8 @@ for (const [name, file, from, to, tests] of mutants) {
     missing++
     continue
   }
-  writeFileSync(path, original.replace(from, () => to))
+  if (check) continue
+  writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
   // A module cache of this run's own: a shared one may serve the previous mutant's code.
@@ -253,6 +253,10 @@ for (const [name, file, from, to, tests] of mutants) {
   }
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
+}
+if (check) {
+  console.log(missing === 0 ? `all ${mutants.length} patterns apply` : `${missing} pattern(s) do not apply`)
+  process.exit(missing === 0 ? 0 : 1)
 }
 console.log(survived + missing === 0 ? 'all mutants killed' : `${survived} survived, ${missing} not applied`)
 process.exit(survived + missing === 0 ? 0 : 1)

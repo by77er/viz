@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { recording, type Recording } from '../lib/recording'
 import { useBackendInfo } from './AppShell'
+import { instantText } from './RecordingBanner'
 import { useSession } from './session'
 import { useTheme, type ThemePref } from './theme'
 
@@ -36,12 +38,34 @@ const THEMES: [ThemePref, string][] = [
   ['dark', 'Dark'],
 ]
 
+/** In place of the tab's key on a recording, which has none: whose data it shows, and from when until when. */
+function RecordedAccess({ recorded }: { recorded: Recording }) {
+  const instant = (ms: number) => (
+    <time className="vz-qty" dateTime={new Date(ms).toISOString()}>
+      {instantText(ms, Date.now())}
+    </time>
+  )
+  return (
+    <dl className="vz-kv">
+      <dt>Tenant</dt>
+      <dd className="vz-num">{recorded.tenant}</dd>
+      <dt>Key</dt>
+      <dd>none (a recording, read-only)</dd>
+      <dt>Recorded</dt>
+      <dd>{instant(recorded.frozenAt)}</dd>
+      <dt>Shown until</dt>
+      <dd>{instant(recorded.expiresAt)}</dd>
+    </dl>
+  )
+}
+
 /** What this browser holds for viz: the key it is signed in with, and the theme; and, for a key with the admin scope, the tenant's keys (their dialogs are the page's only ones). */
 export function SettingsPage() {
   const { session, keyLabel, signOut } = useSession()
   const { pref, setPref } = useTheme()
   const info = useBackendInfo()
   const keysNow = useAfterFirstPaint()
+  const recorded = recording()
   useEffect(() => {
     document.title = 'Settings · viz'
   }, [])
@@ -56,9 +80,11 @@ export function SettingsPage() {
       <div className="vz-sections">
         <section className="vz-section" aria-labelledby="set-key" data-testid="settings-key">
           <h2 className="vz-section-title" id="set-key">
-            This tab&apos;s key
+            {recorded ? 'Access' : <>This tab&apos;s key</>}
           </h2>
-          {session.status === 'in' && identity ? (
+          {recorded ? (
+            <RecordedAccess recorded={recorded} />
+          ) : session.status === 'in' && identity ? (
             <>
               <dl className="vz-kv">
                 <dt>Tenant</dt>
@@ -136,8 +162,8 @@ export function SettingsPage() {
             </dd>
           </dl>
         </section>
-        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. */}
-        {session.status === 'in' && keysNow && (
+        {/* Last: its height is known only once the list has arrived, and nothing above it moves when it does. A recording has no keys. */}
+        {session.status === 'in' && keysNow && !recorded && (
           <Suspense fallback={null}>
             <KeysSection />
           </Suspense>
