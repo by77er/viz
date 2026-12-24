@@ -311,13 +311,13 @@ const run = (tests = TESTS) => {
   }
 }
 
-const only = process.argv[2]
-const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new RegExp(only.slice(3)).test(name) : name.includes(only)))
-const base = run([...new Set(chosen.flatMap(([, , , , tests]) => tests ?? TESTS))])
+const base = run()
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(2)
+  process.exit(1)
 }
+const only = process.argv[2]
+const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new RegExp(only.slice(3)).test(name) : name.includes(only)))
 let killed = 0
 for (const [name, file, from, to, tests] of chosen) {
   const path = join(DEPLOY_DIR, file)

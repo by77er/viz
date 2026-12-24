@@ -10,7 +10,6 @@ import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
 import { useWaiting } from '../explore/waiting'
 import { alignSeries } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import { useCommands } from '../shell/commands'
 import { useSession } from '../shell/session'
 import { NoMonitorPermission } from './MonitorsListPage'
@@ -762,21 +761,17 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
     const d = result.data
     if (!d || d.series.length === 0) return null
     const aligned = alignSeries(d.series, d.window.start, d.window.end, d.window.step)
-    const shiftMs = zoneShiftMs(LOCAL, d.window.end * 1000)
-    const { spec, unit: u } = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit, query: monitor.name, shiftMs })
+    const { spec, unit: u } = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit, query: monitor.name })
     const nowMs = Date.now()
     const markers = [
-      ...(activeAt !== null ? [{ t: activeAt + shiftMs, label: `Above ${when(activeAt, nowMs)}` }] : []),
-      ...(firingSince !== null ? [{ t: firingSince + shiftMs, label: `Fired ${when(firingSince, nowMs)}` }] : []),
+      ...(activeAt !== null ? [{ t: activeAt, label: `Above ${when(activeAt, nowMs)}` }] : []),
+      ...(firingSince !== null ? [{ t: firingSince, label: `Fired ${when(firingSince, nowMs)}` }] : []),
     ]
     return {
-      spec: {
-        ...spec,
-        ...(threshold !== null ? { threshold: { value: threshold * u.scale, label: thresholdLabel } } : {}),
-        ...(firingSince !== null ? { spans: [{ from: firingSince + shiftMs, to: d.window.end * 1000 + shiftMs, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
-        markers,
-      },
-      shiftMs,
+      ...spec,
+      ...(threshold !== null ? { threshold: { value: threshold * u.scale, label: thresholdLabel } } : {}),
+      ...(firingSince !== null ? { spans: [{ from: firingSince, to: d.window.end * 1000, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
+      markers,
     }
   }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, thresholdLabel])
   const stale = result.isPlaceholderData
@@ -832,7 +827,7 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
             <p>{answerLine(failed)} The ruler runs the same query, which is why the monitor cannot be evaluated.</p>
           </div>
         ) : drawn ? (
-          <Chart spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.data!.window.step)} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? { title: 'The latest query failed', node: <p>{failed.message}</p> } : null} parked={false} />
+          <Chart spec={drawn} view={`monitor:${monitor.id}`} textFormId="monitor-chart-text" error={failed ? { title: 'The latest query failed', node: <p>{failed.message}</p> } : null} parked={false} />
         ) : result.data ? (
           <div className="vz-empty" role="status" data-testid="chart-empty">
             <p className="vz-empty-title">The query returned no series</p>

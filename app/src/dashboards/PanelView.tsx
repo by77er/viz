@@ -8,7 +8,6 @@ import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
@@ -110,7 +109,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 
   let body: ReactNode
   if (failed && !state.waiting) body = <PanelError error={error} halted={halted} kind={panel.kind} retryId={`${titleId}-retry`} onRetry={() => store.reload(id)} onSignIn={onSignIn} />
-  else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} colours={colours} range={rangeNow} />
+  else if (!result) body = <Reserved panel={current} view={viewName(resolved, id)} agent={agent} colours={colours} />
   else if (!drawn) body = <NotDrawn panel={panel} digest={digest} result={result} now={now} level={level} agent={agent} />
   else if (empty) body = <Empty result={result} now={now} chart={panel.kind === 'timeseries'} />
   else if (panel.kind === 'timeseries' && aligned) body = <DeferredChart id={id} result={result} panel={panel} colours={colours} place={sectionRef} aligned={aligned} query={query} />
@@ -174,8 +173,8 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
         {progress}
         {body}
       </div>
-      {/* Its place is kept before the first answer and beside a failure (not seen, not reachable), so the panel is as tall waiting, answered and failed. */}
-      {drawn && (failed || !result) && (
+      {/* Its place is kept before the first answer (not seen, not reachable), so the panel is as tall waiting as answered. */}
+      {drawn && !failed && !result && (
         <div className="vz-details is-reserved" aria-hidden="true">
           <summary>Text form</summary>
         </div>
@@ -209,7 +208,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 export const viewName = (resolved: ResolvedDashboard, id: string) => `dashboard:${resolved.metadata.id}:${id}`
 
 /** A panel's place before its first answer: the height its body will have, with nothing drawn in it. */
-function Reserved({ panel, view, agent, colours, range }: { panel: ResolvedPanel; view: string; agent: AgentName; colours: DashboardColours; range: string }) {
+function Reserved({ panel, view, agent, colours }: { panel: ResolvedPanel; view: string; agent: AgentName; colours: DashboardColours }) {
   if (panel.kind === 'timeseries')
     return (
       <>
@@ -218,20 +217,12 @@ function Reserved({ panel, view, agent, colours, range }: { panel: ResolvedPanel
       </>
     )
   if (panel.kind === 'stat')
-    // The figure's place, its words at their length (on a phone they take two lines when the range names a year), and the thresholds'
-    // line (the spec's, so known before the answer): the panel is as tall waiting as answered.
+    // The figure's place, and the thresholds' line (the spec's, so known before the answer): the panel is as tall waiting as answered.
     return (
       <div className="vz-stack" data-testid="panel-reserved">
         <div className="vz-stat is-reserved" aria-hidden="true">
           <span className="vz-stat-value">0</span>
-          <span className="vz-stat-context">
-            {reducerWords(panel.options?.reduce)} of {range}.{' '}
-            {thresholdWords(panel) && (
-              <span className="vz-status" data-state="ok">
-                <span>{STATE.ok!.words}</span>
-              </span>
-            )}
-          </span>
+          <span className="vz-stat-context">Last value</span>
         </div>
         <Thresholds panel={panel} agent={agent} />
       </div>
@@ -314,11 +305,10 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   const view = state.slice(0, state.lastIndexOf('\n'))
   const others = Number(state.slice(state.lastIndexOf('\n') + 1))
   const drawn = useMemo(() => {
-    const shiftMs = zoneShiftMs(LOCAL, result.window.end * 1000)
     let max = 0
     if (panel.kind === 'timeseries' && panel.unit === 'bytes/s') for (const s of aligned.series) for (let i = 0; i < s.values.length; i++) if (Math.abs(s.values[i]!) > max) max = Math.abs(s.values[i]!)
     const unit = chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined, max)
-    return { ...toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query, shiftMs }), shiftMs }
+    return toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query }).spec
   }, [result, panel, aligned, query])
   // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
   // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
@@ -328,7 +318,7 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   }, [drawn, view, base, colours])
   return (
     <>
-      <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
+      <Chart key={view} spec={drawn} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
       <ColourNote others={others} />
     </>
   )
@@ -350,7 +340,6 @@ function ColourNote({ others }: { others: number }) {
 }
 
 const REDUCER_WORDS: Record<string, string> = { last: 'Last value', mean: 'Mean', min: 'Lowest value', max: 'Highest value', sum: 'Sum' }
-const reducerWords = (reduce: string | undefined): string => REDUCER_WORDS[reduce ?? 'last'] ?? 'Last value'
 const STATE: Record<string, { state: string; words: string }> = {
   ok: { state: 'ok', words: 'Within its thresholds' },
   info: { state: 'info', words: 'Past its information threshold' },
@@ -368,7 +357,7 @@ function figure(unit: Parameters<typeof chartUnitOf>[0], v: number | null): { te
 function StatBody({ digest, panel, result, now, agent }: { digest: PanelDigest; panel: ResolvedPanel; result: PanelResult; now: number; agent: AgentName }) {
   if (panel.kind !== 'stat') return null
   const shown = digest.series.slice(0, STAT_FIGURES)
-  const reducer = reducerWords(panel.options?.reduce)
+  const reducer = REDUCER_WORDS[panel.options?.reduce ?? 'last'] ?? 'Last value'
   const w = result.window
   return (
     <div className="vz-stack" data-testid="panel-stat">
