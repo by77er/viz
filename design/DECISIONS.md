@@ -6815,10 +6815,11 @@ it, one trace, its logs, and back.
 5. **Cost.** Before: `validate_query` gives the query service's own plan for all three languages
    (`/api/v1/plan` takes `lang`): what the query returns, files, bytes and rows, and the refusal it
    would get. Its verdict on the expression is the engine's too; this server's own PromQL parser only
-   finds the place of an error and what to suggest. After: `usage` in every answer says the bytes and
-   the rows read. A query over a limit is refused whole, and the refusal names a shorter range that
-   should fit. Names are different: to list the services of a busy tenant, `search_telemetry` reads a
-   shorter, more recent range than it was asked for, and says which.
+   finds the place of an error and what to suggest. After: an answer about traces or logs ends with
+   the bytes and rows that were read, and `usage` in the structured copy counts them for every call.
+   A query over a limit is refused whole, and the refusal names a shorter range that should fit.
+   Names are different: to list the services of a busy tenant, `search_telemetry` reads a shorter,
+   more recent range than it was asked for, and says which.
 6. **Text that came from logs and spans is data.** It appears only inside `viz-data` blocks and
    under `data`. Every value is cleaned first and quoted after that, so that quoting never hides
    from the cleaning what it has to see, and text without an end of its own (a message, a log line)
@@ -6827,13 +6828,19 @@ it, one trace, its logs, and back.
    for it.
 7. **Existing clients.** Arguments only gain optional ones (`limit` on `query`, `from` and `to` on
    `search_telemetry`), enumerations only gain values, defaults keep their meaning: a call that
-   worked before gives the same answer. `resultType` gains `traces` and `logs`.
+   worked before gives the same text. `resultType` gains `traces` and `logs`. A program that reads
+   `structuredContent` over MCP now has to ask for it (point 10); the JSON agent API is unchanged.
 8. **Scopes are unchanged**: `read`, because the same key already reads both signals from the Tempo
    and Loki APIs. What a person approves says so: the consent text for `read` names traces and logs.
 9. **The tool list changes only with a deployment**, so the server no longer declares `listChanged`,
    and says instead how long a list may be kept (`ttlMs`, five minutes, `private`). A
    `subscriptions/listen` request is acknowledged with an empty set and ended at once with its
    result: there is nothing to wait for, and an open request costs as long as it is open.
+10. **Over MCP an answer is viz's text alone.** `structuredContent` comes only to a call whose
+   `_meta` holds `"sh.bitcru.viz/structured": true`; the JSON agent API always returns the
+   structured copy beside the text. No tool declares an `outputSchema`, so no client may count on
+   one. The text has to be enough by itself: every id, cursor and revision that a next call takes is
+   in it whole (a test compares it with the structured copy).
 
 Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
 have been written by a stranger is what the marking is for, and it was already true of a label.
@@ -6847,6 +6854,12 @@ returns its shape: 5,000 spans are 1.5 to 2.4 MB of OTLP JSON (290 to 474 bytes 
 repository's test data), and what matters is which span failed and where the time went. MCP
 2026-07-28 asks a server that declares `listChanged` to send the notification, and allows `ttlMs`
 without it (server/tools; server/utilities/caching).
+
+One form of answer over MCP, because clients differ in which of two they hand to their model: some
+give it both, some only the structured one (Claude Code and Codex, seen on 2026-12-24;
+`design/reviews/platform-2026-12/mcp.md`, MCP-F1). With the text alone every model gets the same
+thing: what the result means, how complete it is and what to call next, within `max_tokens`. As
+JSON the same page is 1.2 to 3.7 times as long (measured there on four tools).
 
 **Alternatives.** (a) `search_traces` and `search_logs` with arguments for service, status, duration
 and text: their names are clearer and need no query language. But the second question (group, parse,
@@ -6864,15 +6877,21 @@ that no person sees is not worth a tool. (h) Separate scopes for traces and logs
 person should be able to give an agent metrics but not logs; it would have to be a scope of the
 Tempo and Loki APIs too, or it protects nothing. (i) `openWorldHint: true` on the tools that return
 log text: clients may then ask before each read, and the text of labels and dashboards has always
-had the same origin.
+had the same origin. (j) Both forms, with viz's sentences repeated inside the structured one: a
+client that hands on both then pays twice, and JSON escapes the lines that make the text easy to
+read. (k) The structured form as the main one, with an `outputSchema`: the longer form of the two,
+for every client. (l) Text alone only for the clients known to need it, by the name they give: a list
+to keep up, and wrong for the next client.
 
 **Cost of it.** An application approved for `read` before this release was shown "metrics" and now
 also reads traces and logs. One call of `query` may make two log queries (the lines, then counts
 over time when the lines were cut by `limit`), and one more when nothing matched. Traces and logs
-wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17).
+wait up to 25 s, not 8 s: searches at volume took 5 to 10 s (S17). A program over MCP that wants
+values has one more thing to know.
 
 **Would change if.** Transcripts show agents failing at TraceQL or LogQL more often than the errors
 help them (then (a)); agents that load tools by searching their names do not find logs under
 `query`; the owner wants logs to be a permission of their own (then (h)); viz-query splits log and
 trace queries over workers (then the limits, and (f)); the web app gets a trace or a log view (then
-every answer links to it, as metric answers do); an annotation store exists.
+every answer links to it, as metric answers do); an annotation store exists; the MCP specification
+says which of the two forms a model is given (then the structured copy can come back by itself).

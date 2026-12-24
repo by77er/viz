@@ -234,7 +234,7 @@ export const listRevisions: ToolDef = {
     const items: Item[] = (r.body.items as any[]).map((v) => ({
       key: String(v.number),
       text:
-        `#${Number(v.number)} ${String(v.revision).slice(0, 12).replace(/[^0-9a-f]/g, '')} | ${cell(v.at, 30)} | ${actorText(v.by)} | ${cell(v.kind, 10)}` +
+        `#${Number(v.number)} ${String(v.revision).replace(/[^0-9a-f]/g, '')} | ${cell(v.at, 30)} | ${actorText(v.by)} | ${cell(v.kind, 10)}` +
         (v.proposal ? ` | proposal ${cell(v.proposal, 40)} by ${actorText(v.proposedBy)}` : '') +
         (v.revertedTo ? ` | reverted to #${Number(v.revertedTo)}` : '') +
         ` | ${cell(v.message, 200)} | ${(v.summary as unknown[]).slice(0, 6).map((x) => cell(x, 160)).join(' ; ')}${(v.summary as unknown[]).length > 6 ? ' ; …' : ''}\n`,
@@ -242,7 +242,7 @@ export const listRevisions: ToolDef = {
     }))
     const skip = typeof c?.p?.k === 'number' ? (c.p.k as number) : 0
     const hash = argsHash(args)
-    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number hash | at | by | kind | message | changes\n`, items, offset: skip, meta: { current: Number(r.body.current) } })
+    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number revision | at | by | kind | message | changes\n`, items, offset: skip, meta: { current: Number(r.body.current) } })
     const shownTo = skip + (res.structured.shown as number)
     let cursor: string | null = null
     if (shownTo < items.length) cursor = encodeCursor({ t: this.name, a: hash, o: shownTo, p: { ...(remote ? { rc: remote } : {}), k: shownTo } })
@@ -259,7 +259,7 @@ export const readDashboard: ToolDef = {
   name: 'read_dashboard',
   title: 'Read a dashboard',
   description:
-    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs. Per-panel Explore links are in the structured result.',
+    'Look at a dashboard with its data: runs every panel\'s queries over the range (default the dashboard\'s own time range) and returns one digest per panel — threshold state (CRIT, WARN, ok), value, min, max, mean, trend, outliers, gaps, "no data" — breaching and anomalous panels first, then the rest in layout order, within max_tokens (default 2,000). Panels whose queries failed, list traces or log lines instead of numbers, or were not reached before the deadline say so. At most 40 panels and 6 queries at a time; a call stops starting queries after 10 s, or 25 s when a panel reads traces or logs.',
   scopes: ['dashboards:read', 'read'],
   defaultTokens: READ_DEFAULT_TOKENS,
   readOnly: true,
@@ -338,7 +338,7 @@ export const readDashboard: ToolDef = {
     const found = ([[counts.crit, 'crit'], [counts.warn, 'warn'], [counts.outliers, 'with outliers'], [counts.noData, 'no data'], [counts.failed, 'failed'], [counts.notEvaluated, 'not evaluated'], [lists, 'not numbers']] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(', ') || 'none breaching, with outliers or empty'
     const budget = charsFor(budgetOf(args.max_tokens, this.defaultTokens))
     const header =
-      `read_dashboard: revision ${n} (${revision.slice(0, 12)}); ${rangeText(r)}; ${runs.length} panel(s): ${found}; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first.\n`
+      `read_dashboard: revision ${n} (${revision.replace(/[^0-9a-f]/g, '')}); ${rangeText(r)}; ${runs.length} panel(s): ${found}; ${complete ? 'complete' : 'partial'}; ${s.usage.queries} queries in ${ms} ms. Breaching and anomalous panels come first.\n`
     const hash = argsHash(args)
     const cursorFor = (o: number) => encodeCursor({ t: this.name, a: hash, o, p: { ...pinRange(r), n } })
     const footerReserve = `Truncated: ${runs.length} of ${runs.length} panels not shown in full. Call again with cursor "${cursorFor(runs.length)}" to continue.\n`.length

@@ -936,10 +936,11 @@ of its range. That is a lower bound: what only the files themselves show is judg
   list and get monitors, backtest a monitor (when it would have fired and resolved, read-only,
   under the ruler's budgets, refusals passed through with their numbers). A tool that could only
   refuse is not listed. Every answer names the call that leads on, with its arguments. Results are
-  compact text within a token budget, with tenant text fenced as data, and the same page as
-  structured content; each result returns its usage counters, and budgets per identity are
-  the caller's to keep (D28). A JSON API (`/api/v1/agent/…`) serves the same tools through
-  the same dispatcher (D27); the in-app assistant, not built yet, is to call them too. Writes
+  compact text within a token budget, with tenant text fenced as data. A JSON API
+  (`/api/v1/agent/…`) serves the same tools through the same dispatcher (D27) and returns the same
+  page as values beside the text, with usage counters; over MCP a call gets those only when it asks
+  (D110). Budgets per identity are the caller's to keep (D28); the in-app assistant, not built
+  yet, is to call them too. Writes
   by agents are previews and proposals, for a new dashboard or a change to one; a person
   applies them (D29), unless the tenant lets agents apply. Each effect is its own tool
   (preview, propose, apply), and every tool says truthfully in its MCP annotations whether it

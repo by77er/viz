@@ -282,7 +282,7 @@ describe('search_dashboards, get_dashboard, list_revisions', () => {
     ok(r)
     expect(r.structured.current).toBe(2)
     expect(r.structured.data.items[0]).toMatchObject({ number: 2, kind: 'patch', message: 'Shorter title' })
-    expect(r.text).toMatch(/#2 [0-9a-f]{12} \|/)
+    expect(r.text).toMatch(/#2 [0-9a-f]{32} \|/)
   })
 })
 

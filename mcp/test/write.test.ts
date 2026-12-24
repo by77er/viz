@@ -165,7 +165,7 @@ describe('propose', () => {
     const applied = await controlCall(person.key, 'POST', `/proposals/${pid}/apply`)
     expect(applied.status).toBe(200)
     const revs = await rest(h, agent.key, 'list_revisions', { id: 'k8s_proposed' })
-    expect(revs.text).toMatch(/#1 [0-9a-f]{12} \| .* \| key Dana \| apply \| proposal p_[A-Za-z0-9]{22} by agent writer agent/)
+    expect(revs.text).toMatch(/#1 [0-9a-f]{32} \| .* \| key Dana \| apply \| proposal p_[A-Za-z0-9]{22} by agent writer agent/)
   })
 })
 

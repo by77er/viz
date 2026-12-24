@@ -6,6 +6,7 @@ import k8s from '../../dashboard/examples/k8s-node-overview.json'
 import red from '../../dashboard/examples/service-red.json'
 import ingest from '../../dashboard/examples/viz-ingest-pipeline.json'
 import { type Deps, createWorker, clearAuthCache, clearNamesCache } from '../src/index'
+import { STRUCTURED_META } from '../src/mcp'
 import { httpControlClient, httpMonitorsClient, httpQueryClient, type Fetcher } from '../src/clients'
 import { NOW, NOW_MS, standardTelemetry } from './fake/data'
 import { type FakeProm, type FakeRuler, type PromOptions, fakeProm, fakeRuler } from './fake/services'
@@ -140,11 +141,11 @@ export async function mcpClient(h: Harness, key: string | null, opts: { headers?
   return client
 }
 
-/** Call a tool through MCP with the official client. */
+/** Call a tool through MCP with the official client, asking for the structured copy as well: for comparing it with the JSON API's. */
 export async function mcp(h: Harness, key: string, tool: string, args: Record<string, unknown> = {}): Promise<CallResult> {
   const client = await mcpClient(h, key)
   try {
-    const r = (await client.callTool({ name: tool, arguments: args })) as any
+    const r = (await client.callTool({ name: tool, arguments: args, _meta: { [STRUCTURED_META]: true } })) as any
     return { status: 200, text: r.content?.[0]?.text ?? '', structured: r.structuredContent, isError: r.isError === true }
   } finally {
     await client.close()

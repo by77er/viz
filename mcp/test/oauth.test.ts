@@ -280,7 +280,7 @@ describe('scopes, audience and tenancy at the resource', () => {
     expect((await callTool(ca.access, 'search_telemetry', { q: 'http' })).status).toBe(200)
     expect(h.prom.calls.every((x) => x.tenant === a.tenant)).toBe(true)
     // A tenant header or argument changes nothing, as for keys
-    expect((await callTool(ca.access, 'search_telemetry', { q: 'http', tenant: b.tenant })).body.result.structuredContent.error.code).toBe('invalid-arguments')
+    expect((await callTool(ca.access, 'search_telemetry', { q: 'http', tenant: b.tenant })).body.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('/tenant is not accepted: the tenant is always the one your credential belongs to') }] })
     const hdr = await callTool(ca.access, 'search_telemetry', { q: 'http' }, { 'X-Viz-Tenant': b.tenant })
     expect(hdr.status).toBe(200)
     expect(h.prom.calls.every((x) => x.tenant === a.tenant)).toBe(true)

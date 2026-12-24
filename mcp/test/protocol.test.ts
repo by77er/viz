@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { BASE, type Harness, harness, makeKey, mcpClient, newTenant, reset, rpc, telemetry, createDashboard, example, type TestTenant } from './helpers'
+import { STRUCTURED_META } from '../src/mcp'
 import { TOOLS } from '../src/registry'
 
 /**
@@ -76,28 +77,34 @@ describe('2025-era (stateless legacy) over raw JSON-RPC', () => {
     }
   })
 
-  it('tools/call returns text content and structured content', async () => {
-    const r = await rpc(h, key, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_schema', arguments: { kind: 'stat', max_tokens: 400 } } }, legacyHeaders())
+  it('tools/call returns viz\'s text alone; the structured copy only when the call asks for it', async () => {
+    const call = (_meta?: Record<string, unknown>) => rpc(h, key, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_schema', arguments: { kind: 'stat', max_tokens: 400 }, ...(_meta ? { _meta } : {}) } }, legacyHeaders())
+    const r = await call()
     expect(r.status).toBe(200)
     const res = r.body.result
+    expect(Object.keys(res).sort()).toEqual(['content', 'isError'])
     expect(res.isError).toBe(false)
-    expect(res.content[0].type).toBe('text')
+    expect(res.content.map((x: any) => x.type)).toEqual(['text'])
     expect(res.content[0].text.length).toBeLessThanOrEqual(1600)
-    expect(res.structuredContent.tool).toBe('get_schema')
-    expect(res.structuredContent.truncated).toBe(true)
-    expect(typeof res.structuredContent.cursor).toBe('string')
+    // Only true asks for it.
+    for (const v of ['true', 1, false, null]) expect((await call({ [STRUCTURED_META]: v })).body.result, String(v)).not.toHaveProperty('structuredContent')
+    const both = (await call({ [STRUCTURED_META]: true })).body.result
+    expect(both.content).toEqual(res.content)
+    expect(both.structuredContent).toMatchObject({ tool: 'get_schema', truncated: true, cursor: expect.any(String) })
+    // The cursor is in the text too.
+    expect(res.content[0].text).toContain(both.structuredContent.cursor)
   })
 
   it('a tool error is a result with isError, not a protocol error', async () => {
     const r = await rpc(h, key, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'describe_metric', arguments: { name: 'no_such_metric_total' } } }, legacyHeaders())
     expect(r.body.result.isError).toBe(true)
-    expect(r.body.result.structuredContent.error.code).toBe('unknown-metric')
+    expect(r.body.result).not.toHaveProperty('structuredContent')
+    expect(r.body.result.content[0].text).toMatch(/^Error unknown-metric: [\s\S]*\nFix: [\s\S]*no_such_metric_total/)
   })
 
   it('bad arguments come back as a tool error naming each argument, with a suggestion', async () => {
     const r = await rpc(h, key, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'query', arguments: { exprr: 'up' } } }, legacyHeaders())
     expect(r.body.result.isError).toBe(true)
-    expect(r.body.result.structuredContent.error.code).toBe('invalid-arguments')
     expect(r.body.result.content[0].text).toMatch(/\/exprr is not a known argument \(did you mean "expr"\?\)/)
     expect(r.body.result.content[0].text).toMatch(/\/expr is required/)
   })
@@ -306,7 +313,8 @@ describe('2026-07-28 with the official SDK v2 client (2.4.0)', () => {
     expect(tools.tools.map((x) => x.name)).toContain('read_dashboard')
     const r = (await client.callTool({ name: 'validate_query', arguments: { expr: 'sum(rate(http_server_requests_total[5m]))' } })) as any
     expect(r.isError).toBe(false)
-    expect(r.structuredContent.valid).toBe(true)
+    expect(r.structuredContent).toBeUndefined()
+    expect(r.content[0].text).toMatch(/^validate_query: valid PromQL/)
     const res = await client.listResources()
     expect(res.resources.map((x) => x.uri)).toContain('viz://catalog/panels')
     const read = await client.readResource({ uri: 'viz://docs/promql' })

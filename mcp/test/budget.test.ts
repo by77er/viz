@@ -130,6 +130,30 @@ async function all(tool: string, args: Record<string, unknown>, budgets: number[
   return { ids, pages }
 }
 
+describe('the text alone', () => {
+  it('names every id, revision and cursor of the answer: a model gets nothing else over MCP', async () => {
+    let checked = 0
+    for (const [tool, args] of [...CALLS, ['search_dashboards', {}], ['get_dashboard', { id: 'service_red' }], ['read_dashboard', { id: 'service_red', max_tokens: 400 }]] as [string, Record<string, unknown>][]) {
+      const r = await rest(h, k.key, tool, { max_tokens: 8000, ...args })
+      expect(r.status, r.text).toBe(200)
+      const wanted: string[] = []
+      const walk = (v: unknown, name: string): void => {
+        if (Array.isArray(v)) v.forEach((x) => walk(x, name))
+        else if (typeof v === 'object' && v !== null) {
+          // Spans of a trace's tree are told apart by name and time; their ids are in the view "spans".
+          if (tool === 'get_trace' && !args.view && !args.span_id && (v as { row?: string }).row === 'span') return
+          for (const [n, x] of Object.entries(v)) walk(x, n)
+        } else if (tool === 'search_dashboards' && name === 'revision') return // Its number is there; the hash a change is written against comes from get_dashboard.
+        else if (['id', 'revision', 'cursor', 'traceId', 'spanId'].includes(name) && typeof v === 'string') wanted.push(v)
+      }
+      walk(r.structured, '')
+      for (const x of wanted) expect(r.text, `${tool} ${JSON.stringify(args)}: ${x}`).toContain(x)
+      checked += wanted.length
+    }
+    expect(checked).toBeGreaterThan(300)
+  })
+})
+
 describe('every pageable tool, end to end', () => {
   it('length ≤ budget on every page; following the cursor yields exactly the full result', async () => {
     const full = new Map<string, string[]>()

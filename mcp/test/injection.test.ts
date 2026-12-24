@@ -4,6 +4,7 @@ import { CORPUS, IDENT_DASHBOARD, IDENT_METRIC, MARKERS, findMarkers } from './c
 import type { FakeLine, FakeSignals, FakeSpan } from './fake/signals'
 import { fakeBacktest, fakeOverBudget, monitorView } from './fake/services'
 import { TOOLS } from '../src/registry'
+import { STRUCTURED_META } from '../src/mcp'
 import { dataRegions } from '../src/untrusted'
 import { dashboardSchema } from '../../dashboard/src/index.ts'
 
@@ -314,7 +315,7 @@ describe('the injection corpus through every tool', () => {
     const client = await mcpClient(h, k.key)
     // apply_dashboard_change is not listed to this key (no dashboards:apply), so the client does not call it.
     for (const [tool, args] of CALLS().filter(([tool], i) => i % 3 === 0 && tool !== 'apply_dashboard_change')) {
-      const r = (await client.callTool({ name: tool, arguments: args })) as any
+      const r = (await client.callTool({ name: tool, arguments: args, _meta: { [STRUCTURED_META]: true } })) as any
       const where = `mcp ${tool}`
       for (const c of r.content) if (c.type === 'text') checkText(c.text, where)
       checkStructured(r.structuredContent, where)

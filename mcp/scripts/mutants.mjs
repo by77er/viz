@@ -300,6 +300,14 @@ const MUTANTS = [
     name: 'D110: an event stream is held back until it ends',
     changes: [['src/mcp.ts', "          const lines = (rest + chunk).split('\\n')\n          rest = lines.pop()!\n", "          const lines: string[] = []\n          rest += chunk\n"]],
   },
+  {
+    name: 'D110: the structured copy is sent over MCP to calls that did not ask for it',
+    changes: [['src/mcp.ts', "const both = ctx.mcpReq._meta?.[STRUCTURED_META] === true", 'const both = true']],
+  },
+  {
+    name: 'D110: a revision is cut in the text, which is all a model gets',
+    changes: [['src/tools/dashboards.ts', "`#${Number(v.number)} ${String(v.revision).replace(/[^0-9a-f]/g, '')}", "`#${Number(v.number)} ${String(v.revision).slice(0, 12).replace(/[^0-9a-f]/g, '')}"]],
+  },
 ]
 
 if (check) {

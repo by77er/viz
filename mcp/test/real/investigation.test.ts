@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { STRUCTURED_META } from '../../src/mcp'
 import { isoNs } from '../../src/signals'
 import { clean, dataRegions } from '../../src/untrusted'
 import { type CallResult, makeKey, mcpClient, newTenant, rest } from '../helpers'
@@ -34,8 +35,9 @@ beforeAll(async () => {
 })
 afterAll(() => client.close())
 
+/** A call as an agent makes it, and the structured copy to compare with what was sent. The next call is read from the text. */
 async function call(name: string, args: Record<string, unknown>): Promise<CallResult> {
-  const r = (await client.callTool({ name, arguments: args })) as any
+  const r = (await client.callTool({ name, arguments: args, _meta: { [STRUCTURED_META]: true } })) as any
   const out = { status: 200, text: r.content[0].text as string, structured: r.structuredContent, isError: r.isError === true }
   expect(out.isError, out.text).toBe(false)
   return out
