@@ -2373,9 +2373,6 @@ stops being a window of values on the grid.
 
 ## D61. Registration before writes: a shard accepts a new stream only once its registration is LOGGED, derived by the ledger from its outbox; registration runs in the background; reads and the janitor re-register a lost stream
 
-(Switched on in production by D111, which also has a new tenant's streams, and those of a changed pool
-map, registered ahead of senders: the m-4 of "Would change if" below.)
-
 **Decision.** Variant R2 of spec/README.md "Proposed fixes", with the F16 fix and the changes
 of the adversarial review (`design/reviews/registration-before-writes.md`, verdict "build R2
 with changes"). A shard in registration mode `logged` accepts no write to a NEW stream (first
@@ -6267,6 +6264,54 @@ others are new. The second review (`review-2.md`, approve with changes: N1, N2 m
 The first entry's numbers stand as measured then: a waiting monitor head grew 20 px at 1440 px when it
 arrived instead of 104 px; now 0 px at 1440 px, 20 px at 400 and 360 px (the free-length sub-line) and 98 px at 320 px (the row above).
 
+## D93. Public read mode in the gateway, for a live public demo: considered, not adopted (D97 is what the demo is)
+
+(Considered 2026-12-09. Nothing on `main` implements it.)
+
+**What was considered.** The owner asked for a demo that anyone can read without a key. The first
+answer was a *public read mode* of a live stage: the gateway would lend the authorization of one
+read-only key to a request that carries no credential, for an allowlist of read paths. A limit for
+each client address, and one budget for all of them (per minute, and in total), would refuse a
+request before any backend was reached, and the mode would end with the stage. It was built on the
+branch `claude/cloudflare-observability-platform-ibaqya-demo` and ran there on a stage for about an
+hour and a half.
+
+**Why it was not adopted.** It is a new way into the gateway for a request without a credential, and
+its security review was stopped before it reported. A live stage costs money for as long as it
+stands: seven Workers, Durable Objects, R2 and a feeder every minute, about US$1.85 a week measured on
+Cloudflare that day, against a stated worst case of US$8.70. Its visitors would have met the limits
+as failures at load and in panels. And what a demo has to show, an incident with its monitors
+firing, one recorded instant shows as well. The owner's decision the same day: "Frozen demo is fine."
+
+**What is left of it.** The code stays on that branch (`deploy/gateway/src/public.ts`, its tests, and
+the support for it in `deploy/`). None of it may reach `main` without the review it did not have. On
+`main`, a request to a tenant's data without a credential is refused, in production and on every stage.
+
+**Would change if.** Anonymous reading of live data is wanted (then this design with its security
+review, or an anonymous identity that control issues and can revoke, which production would need).
+
+## D94. The public demo has one hostname, `demo.viz.bitcru.sh`, a Workers Custom Domain of `viz-demo-frozen` and of nothing else
+
+(Owner decision, 2026-12-09.)
+
+**Decision.** `demo.viz.bitcru.sh` belongs to the Worker of the public demo (D97). It is a Workers
+Custom Domain set by that Worker's own generated configuration (`demo/frozen/scripts/frozen.mjs config
+--domain`), so Cloudflare makes and renews its DNS record and its certificate: no record is made by
+hand, and no other hostname of the zone is touched. It is the one exception to the rule that only
+production has hostnames (`AGENTS.md`). `deploy/` does not know it: a stage is still served on
+workers.dev only, and a production deploy neither reads nor changes it (`deploy/lib/domains.mjs`
+refuses to take a hostname that another Worker holds, and detaches only what the gateway itself
+holds). It ends with the Worker: `frozen.mjs destroy` detaches it, which deletes its DNS record, and
+deletes the Worker. Each deploy compares the account's custom domains before and after
+(`demo/README.md`, "Deploy").
+
+**Alternatives.** workers.dev only (the account's subdomain in a public address, and a long,
+unfamiliar name); a path under `viz.bitcru.sh` (the demo inside production's Worker and its
+release); `viz-demo.bitcru.sh` (accepted by the owner as a fallback, and not needed).
+
+**Would change if.** The demo is deleted (then only production has hostnames again), or another
+deployment outside production needs one (then the owner decides again).
+
 ## D95. A rule's health is stored when it changes, in the tick's transaction, a chunk of a group's rules per row; its evaluation time is restored from the heartbeat cursor
 
 (Written 2026-12-09 from a bug reported on a live stage. D92–D94 were taken on other branches when
@@ -6442,6 +6487,57 @@ full-window element); the app gains an overlay that must be over a floating noti
 (then a layer between them, placed in the order and in `project/README.md`, Layers); a screen reader
 is found to read the body-placed list out of order (then the list moves back beside the editor, in
 a box that does not clip, alternative (a) without the well's clip).
+
+## D97. The public demo is a recording of one instant: one Worker with the web app and a read-only API that answers as of it, metrics through the real query engine, everything else as a stage answered
+
+(Owner decision, 2026-12-09: "Frozen demo is fine". Made instead of D93.)
+
+**Decision.** The public demo, `viz-demo-frozen` (`demo/frozen/`), is one Worker with the web app's
+build as static files and a small handler. It has no Durable Object, R2, KV, queue, cron or secret. It
+answers as of one instant T, in the middle of an incident of a synthetic shop.
+
+- **Metrics** are answered by the query engine itself (`engine/wasm-query`, the module viz-query runs)
+  over Parquet files bundled into the Worker: the 25 hours up to T. The shop's generator makes them
+  again from the feeder's seed, through the code a stage's data goes through (Remote Write body, edge's
+  decoder and collector, the storage engine's `encodeSegment`). So any PromQL over those hours works, in
+  Explore and on every dashboard. The snapshot is held to the stage: metric reads the stage answered
+  after T are compared with the Worker's, byte for byte.
+- **Everything else is what a stage answered at T**: dashboards, monitors with their histories, rules,
+  alerts, and a list of trace and log reads. The list is `demo/frozen/requests.mjs`, one entry for each
+  request a view makes; a new view is recorded by adding its requests there.
+- **What it cannot answer, it says** (`contracts/public.ts`): 404 `not_recorded` for a read it has no
+  answer to, 405 `read_only` for a write, and after its end 410 `recording_ended` on every path: as JSON
+  from the API, as a small page elsewhere.
+- **The document says that it is a recording.** The Worker adds one `meta` element, `viz-recording`,
+  to the head of the app's document, with the instant, where the metrics begin, the notice, the page to
+  open and a few queries that Explore offers to begin with. That is all that makes the app behave as
+  one: it reads the element before it draws, and asks nothing for it. A deployment without the element
+  (production, every stage) gets the app exactly as it is, with no request more.
+- **The app on a recording** takes T as now (`app/src/lib/clock.ts`), so a range ends at T and starts no
+  earlier than the metrics do. It says "A recording of the synthetic demo shop as of" T under the bar
+  on every page. It shows ages against T ("8 min before the recording", "as recorded"), refreshes
+  nothing, offers no action that would write, no sign-in and no key, and shows a refusal of the
+  recording as an empty state ("Not in this recording") with a way back, never as a fault to retry.
+- **It ends by itself** at `EXPIRES_AT`, 2027-03-31T00:00:00Z, and its cost is bounded: requests and
+  CPU only, one second of CPU at most for a request, and 120 engine queries a minute for an address.
+
+**Alternatives.**
+
+1. *A live stage, readable without a key* (D93). Live monitors, but a running cost, a new way into the
+   gateway to review, and limits for visitors to understand.
+2. *Recorded answers only.* Smaller, but Explore would answer nothing but the recorded queries, and
+   every other time range would be "not in this recording". The engine fits a Worker, so metrics did not
+   need it; traces and logs have it, until the app has views of them.
+3. *The stage's own files as the snapshot.* The same bytes in principle, but it reads the stage's
+   storage with the account's credentials, and a stage holds only the hours it was fed. The generator
+   is deterministic, so its output, held to the stage's answers, is the simpler source.
+4. *The app asks `GET /api/v1/public` at start* (as the first version did). One request before every
+   page, in production too, to learn what the document can say.
+
+**Would change if.** The demo should be live again (then D93, with its review); the recording should
+be of another instant, or the app reads something that was not recorded (then it is recorded again:
+`demo/README.md`); engine queries come to cost something (then a lower limit, or stored answers, which
+never change).
 
 ## D98. Public documentation and the agents' way in: generated from the code, served by viz-gateway from one bundled file
 
@@ -6785,73 +6881,3 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-## D111. Registration before writes is on in production, and control has a tenant's streams registered before anybody can write to them
-
-**Decision.** Three parts, one release.
-1. **The switch.** viz-ingest runs with `SHARD_REGISTRATION: "logged"` (`stack/wrangler.jsonc`), and so
-   does every local and test configuration that puts edge, shards and ledger together. A shard takes the
-   first write of a stream only once the tenant's ledger has logged the stream's registration (D61).
-2. **Registered ahead.** viz-ingest exports a second named entrypoint, `TenantStreams`
-   (`contracts/ingest.ts`; edge/README.md). `register(tenant, pool)` has every shard edge would route the
-   tenant to under that map register the stream (`ensureStream`), in the metrics pool, `{pool}/traces` and
-   `{pool}/logs`, six calls at a time, and asks again until each is logged or four seconds have passed.
-   Control calls it before it hands out a new tenant's first key and before it publishes a changed pool map.
-   Whatever goes wrong there holds back neither: control notes in the tenant's storage that the streams are
-   owed, and its one alarm asks again, 2 s to 15 minutes apart, 20 calls in all.
-3. **The rollback floor.** `registration-before-writes` in `deploy/workers.json`: with the switch on, a
-   release or rollback that puts viz-ingest below shard schema 3 is refused. That is the first release whose
-   edge answers the shard's refusal 503; the ones before answered 429, after which Prometheus drops the
-   samples unless told to retry.
-
-**What a sender still sees.** One 503 with `Retry-After: 2` ("a new stream is being registered"), and success
-after it, on a stream that nobody registered ahead: a slot that a tenant from before this release never used,
-a shard that lost its storage, a change of the deployment's `DEFAULT_POOL`, a tenant made while viz-ingest was
-down or an older release. A stream that holds rows is never refused, whatever state its registration is in. A
-recorded sample that meets the refusal is written again within the ruler's tick; if the registration takes
-longer than the tick's retries (two to three seconds), that tick's sample is missing.
-
-**Alternatives.**
-- *The switch alone.* Every stream of every new tenant refuses its first write once.
-- *Edge holds the refused write and asks the shard again.* Keeps the decoded request in the isolate's memory
-  for as long as a ledger takes, once for every sender of a new tenant at the same time, and hides a ledger
-  that cannot log behind slow writes. The refusal is what senders already repeat.
-- *Control binds the Shard class.* Another Worker's Durable Object class, which the repository's rule
-  forbids: control would have to know pools, slots and signals, and a change of the shard's methods would
-  be a change of two Workers.
-- *The entrypoint reads the map from KV.* The map to register for is the one not yet published, and KV may
-  answer with an older one for a minute after it is. So the map is an argument.
-- *Refuse a pool change until its streams are registered* (what `shard/README.md` first asked for). One 503
-  for a sender is less than an operator who cannot move a tenant while a ledger is down.
-- *Publish the map, then register.* Leaves the window this decision closes, for every sender at once.
-- *Only the signals a tenant uses.* Nothing records which those are, and the first span would be refused.
-- *No repeat after a failure.* A tenant made during a release of viz-ingest would meet the refusal on every
-  stream instead of on those it writes to in the first seconds.
-
-**Why now.** F6(b) (`spec/README.md`) is a silent wrong answer: a query that plans before a stream's first
-flush can miss rows that are safe in a file, if the shard then loses its storage. Edge has answered the
-refusal 503 on every way in since `375e9ba` (2026-11-28); production has run that code for four weeks, and
-no release on `main` above shard schema 1 answers it otherwise.
-
-**A cost nobody had recorded, and its fix.** Registering ahead gives every tenant a stream in span and log
-shards it may never write to. After every group commit a shard asked SQLite two or three questions about
-*each* of its streams, so appends of all tenants of a shared shard slowed with the number of tenants: from
-1 ms to 8 ms beside 500 streams that hold nothing and to 34 ms beside 2,500 (measured here,
-`shard/bench/results/manystreams.txt`). The shard now passes over streams that never held a batch, and the
-same appends take 1 ms beside 2,500. Streams that did hold rows still cost it (shard/README.md, "Known
-risks").
-
-**What it costs.** Counted in workerd on the real control, edge, shard and ledger code
-(`stack/test/gateway/cost.e2e.test.ts`): a new tenant's six streams write 127 rows more at its creation (36 in
-the shards, 91 in its ledger, alarms included) and 2 objects to R2. A tenant that writes to all six pays for the
-same registrations at its first flushes without this; one that never uses a signal pays for streams it does not
-need. The figures from Cloudflare, before and after, are in `spikes/s27-registration/README.md`.
-
-**Where shards live.** A Durable Object is made near its first caller and stays there. For a pool of a
-tenant's own, that caller is now control's object of the tenant, not the tenant's first sender. The shared
-pool's shards exist already.
-
-**Would change if.** The refusal on slots older tenants never used is seen to matter (then register all
-tenants' streams once, from control's list); pools with thousands of tenants (then a stream that never
-held a batch should not be loaded with the shard: about 10 ms for a thousand, measured here); tenants with
-pools of their own write from another continent than they are managed from (then a location hint in the
-map); stream retirement is built (D61, m-3), which must also undo a registration nobody used.

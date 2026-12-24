@@ -16,8 +16,6 @@ import { enabledSignals } from '../../shard/src/pool'
 export { Shard } from '../../shard/src/shard'
 // The ruler's recorded samples, over a service binding (contracts/ingest.ts).
 export { RecordedSamples } from './recorded'
-// A tenant's streams, registered before its senders write, for control (contracts/ingest.ts, D111).
-export { TenantStreams } from './streams'
 
 export interface Env extends RouteEnv {
   /** JSON overriding any of `Limits` (src/limits.ts). */
@@ -307,7 +305,6 @@ function refusal(
     return render(429, 'ingest buffer is full; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   if (outcome.status === 'overloaded') {
-    if (outcome.registering) return render(503, 'a new stream is being registered; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
     return render(503, 'ingest shard is overloaded; retry the whole request', { 'Retry-After': retryAfter(outcome.retryAfterMs) })
   }
   return render(503, `${outcome.reason}; retry the whole request`, { 'Retry-After': retryAfter(outcome.retryAfterMs ?? 1000) })

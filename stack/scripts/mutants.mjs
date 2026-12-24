@@ -6,7 +6,7 @@
 //     whose pattern does not occur in its file (NOT APPLIED) or occurs more than once (only the
 //     first is mutated); applies nothing, runs no test, writes nothing, so it may run in the
 //     checkout. Exits 1 if any pattern does not apply.
-// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway, registration. Paths are
+// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway. Paths are
 // relative to the root of the tree the script sits in.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
@@ -14,9 +14,7 @@
 // refuses to run in a git checkout. Copy the components it touches (and their siblings' sources
 // and node_modules links) elsewhere and run this file from the copy.
 import { execSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -51,28 +49,9 @@ const T = {
   janitorPub: ['janitor', `npx vitest run ${W} test/publication.test.ts`],
   stackPub: ['stack', `npx vitest run ${W} test/publisher.test.ts`],
   gatewayE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W}`],
-  registration: ['stack', `npx vitest run ${W} test/registration.test.ts`],
-  registrationE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W} test/gateway/registration.e2e.test.ts`],
 }
 
 const mutants = [
-  // ── Registration before writes, from sender to shard (D61, D111) ──
-  ['registration', 'a shard takes a new stream\'s first write unregistered', 'shard/src/shard.ts', T.registration,
-    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", 'return true'],
-  ['registration', 'a stream that holds rows waits for its registration too (a tenant of the mode before is refused)', 'shard/src/shard.ts', T.registration,
-    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", "return this.mode() === 'lazy' || s.registered"],
-  ['registration', 'edge answers a registering refusal 429', 'edge/src/route.ts', T.registration,
-    "if (scope === 'overload' || scope === 'registering')", "if (scope === 'overload')"],
-  ['registration', 'streams registered ahead for metrics only', 'edge/src/streams.ts', T.registration,
-    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
-  ['registration', 'streams registered ahead for metrics only (from the bootstrap on)', 'edge/src/streams.ts', T.registrationE2E,
-    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
-  ['registration', 'control does not ask for a new tenant', 'control/src/tenant.ts', T.registrationE2E,
-    'const registered = await askForStreams(this.streams, tenant, null)', 'const registered = true'],
-  ['registration', 'a tenant is not made when viz-ingest has no such entrypoint', 'control/src/streams.ts', T.registrationE2E,
-    '  } catch {\n    return false\n  } finally {', '  } finally {'],
-  ['registration', 'control does not ask before it publishes a changed map', 'control/src/tenant.ts', T.registrationE2E,
-    "if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {", 'if (false) {'],
   // ── Part 1: flush triggering ──
   ['trigger', 'a seal writes no notification', 'shard/src/shard.ts', T.shardTrigger,
     "    sql.exec(`INSERT INTO notify (tenant, due) VALUES (?, ?) ON CONFLICT (tenant) DO UPDATE SET due = excluded.due`, tenant, now)\n", ''],
@@ -422,10 +401,8 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
   writeFileSync(path, original.replace(from, to))
   let failed = false
   let detail = ''
-  // A module cache of the run's own, or it could be served the mutant before it (AGENTS.md, "Shared machine").
-  const cache = mkdtempSync(join(tmpdir(), 'viz-stack-mutant-'))
   try {
-    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1', VITEST_FS_MODULE_CACHE_PATH: cache } })
+    execSync(cmd, { cwd: ROOT + cwd, stdio: 'pipe', shell: '/bin/bash', env: { ...process.env, NO_COLOR: '1' } })
   } catch (e) {
     failed = true
     const out = String(e.stdout) + String(e.stderr)
@@ -434,7 +411,6 @@ for (const [p, name, file, [cwd, cmd], from, to] of mutants) {
       (out.match(/error(\[E\d+\])?: .*|Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
-    rmSync(cache, { recursive: true, force: true })
   }
   if (!failed) survived++
   tally[p][failed ? 'killed' : 'survived']++

@@ -9,48 +9,15 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  wasm:
-    name: WASM engines
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            engine/wasm/target
-            engine/wasm-query/target
-          key: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('engine/wasm/Cargo.lock', 'engine/wasm-query/Cargo.lock', 'engine/storage/**/*.rs', 'engine/query/**/*.rs', 'engine/promql/**/*.rs', 'engine/wasm/src/**', 'engine/wasm-query/src/**') }}
-          restore-keys: wasm-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Build
-        run: |
-          engine/wasm/build.sh
-          engine/wasm-query/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-engines
-          path: |
-            engine/wasm/js/viz_engine.wasm
-            engine/wasm-query/js/viz_query.wasm
-          if-no-files-found: error
-          retention-days: 30
-
   run:
     name: ${{ matrix.name }}
-    needs: wasm
+
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "rev-reg mutants shard a", "install": "shard stack bench", "wasm": true, "run": "mkdir -p \"$(dirname '/tmp/m/mut.py')\" && echo H4sIAE6XLGsC/31VwXLbNhC98ys27gGALcHSdJJO6aqtx3WmntpuxpZzoTUdigQj1CTIAUBbGlXfkQ/Kj3UXNGUpTssDtAQWu+/tvqW+e3PcOns81+ZYmUdoVn5Rm++jg4ODG/Wo1ZOyzEHV+tR4J8mQzQp+KrUj4+cYru6mp9fTW5hAwnU+gKxMdTWAQpdqAHWJO0Y9DSDJKjSllDMxOwGVZgvI6qpKTQ62NQ60Ad9aA63xuoTaKChSXTrgD7osVS4kAop01dTWg8XIrp03ts6Uc2ivcPGqarqkXlcqwpATWG8itVQZrxtlOHrJ1H56TMYzIa1Kcy4QmxNRrgrCwBGhiCPAJ0N4Cu/3MWX1kJPNG6sKvZywx2zIRHD15IYJJS2827O494JPUuyEzVO3YANgwwxXTIUQmjLNFGe/np2e/X6OuwUbDgt3Vedtqc4IwofUL2Ad0GyYmOG9tMEqqb/q1jetn0xtS3zVsjO77HiG+a10PifzqDOVtR02FcpsZWdkdU5tav1glwUMwYeyUA+0+cTR4bk0TilDvZ6Ft6K2UFLvrJLImFt2vxzP75NkNPzxZHZYEWEW4gvpmlJ7jKYcf45FT0VYscCpzxZ03R3yX+L3pxeX/3z5LO7dEZeHAiOUYntDF3iJdFNhJ5N4/MNoBqb2hILAxWGVaYM9z/mLj9ilTy7RPM0x+Qh/neooEZ2KAhmXsGdhs1m8pZrRWZW8ncW7aLI+PQWKw9qnz0S0vRdOOxDZc8lJo0F5HbjGauN5we6uKff0/Df0nKxttoG1i+Wo2DgUw4aEUrZusdNyBGEzeINkXoB1wdi9YfLvWhu+20qsCBYEEBm+JcPx29EonokT6CoyjjAemjENllRL7fm441HtDvjudKOe3X/UzSGyCYQJLPq5CwckIzyUWY0zzzHWloshKuOvqRRsjfk38OF0Oj2/uYa12QTNhsTrYhNjcQjaVwXasjrBDw5+XEyrujEJiFCfT0zIJ6u94oSmn8qem3gec7t6wbNtKdF+2f6/1u7I5VWn+sekRGayN3SvnPZr8cfF5SXKhPf6EH0N7k3wnq9IMagB/AywXggsHA1hvQwnxGYZmkf5k/gdKuMIOGOhFQGTKnFCumvXf8L0/HYK16dX5zFQ3CChd6QgSoIRxWuB7j5z1MDDdpdC75din+Ht3c3Hi4/IcZ9YWnhlYV2q8Nl2YtP/m7hvjEehTVqWOw38du9FtNU7SkZE/wKULOJFGgcAAA== | base64 -d | gunzip > '/tmp/m/mut.py'\nmkdir -p \"$(dirname '/tmp/m/list.py')\" && echo H4sIAE6XLGsC/61U226bQBB95yumfghYIVhN+mq1xLbkhySqjKM8tJGywgNeAbvO7uKLkvx7ZrnUoEaxVBUJCeay55w5A9EcxuDqNVOrkVbxqHoKjHad0CbiFVQRODsDsdnDlhvUBlQp4OKiYPsHqTJUenwFPybhZD4Dmx4pTLk2ihkuRWAjdGCb0ai22AZd5/pfUFxn0rYZFmen2i5PknOd6akD4+YtSJnBHTsEsRQJT62yT8Ca4j4oXmJ/Km1VLCnYyZIJNzdE7Ffow7UPEx+mj87t/TK8W0Y27IDnLqKvrg+uWSOwnKkCuAYhDWg0kEgFDLrYVBrNqRzoslmPVFiFIBMwa64DKtbBluUlam84hFWJBHTLzDoouPDo1QcVMDP8bY9y6SaGQ78mcmlDDKrBqKLCs2wy3BjgAgospDqAFPmhoTGA6qqAY7MPtJGKpRjo5zzAPcbe0/3PabickSsKWQHRbNmoQYUrIvYdHuazhZ21YMJUgfBuSmAxU6ImQLEnvxvxm+pekPTUXKoJHAGMKnHQzOvDZH8CV80EWJ6TKkYOMJ5TbYa40cDJ764ZoHNpuo68QcIF9R7gpeXTmJIj07jANKIOryH75jYT/KCNJ+DlMk0J+/WVHMuZNjOlyPHxmBb9KMOvluVAy1KXu8NPIQc9ud9qufVHXUtSmJQaNa2dwF3r246btSyN/biU4SL9axL9fWhUZzzOPIXPQe3XH4tqdV+qGhbHtF3a07SrL8eCdqdkKUilVWNZrRb13+f8fNDB+h+H1TN5dN4B878y304FAAA= | base64 -d | gunzip > '/tmp/m/list.py'\nexport VITEST_FS_MODULE_CACHE=1; mkdir -p /tmp/m && python3 /tmp/m/mut.py /tmp/m/list.py", "minutes": 80, "artifact": "rev-reg-mutants-shard-a"}, {"name": "rev-reg mutants shard b", "install": "shard stack bench", "wasm": true, "run": "mkdir -p \"$(dirname '/tmp/m/mut.py')\" && echo H4sIAE6XLGsC/31VwXLbNhC98ys27gGALcHSdJJO6aqtx3WmntpuxpZzoTUdigQj1CTIAUBbGlXfkQ/Kj3UXNGUpTssDtAQWu+/tvqW+e3PcOns81+ZYmUdoVn5Rm++jg4ODG/Wo1ZOyzEHV+tR4J8mQzQp+KrUj4+cYru6mp9fTW5hAwnU+gKxMdTWAQpdqAHWJO0Y9DSDJKjSllDMxOwGVZgvI6qpKTQ62NQ60Ad9aA63xuoTaKChSXTrgD7osVS4kAop01dTWg8XIrp03ts6Uc2ivcPGqarqkXlcqwpATWG8itVQZrxtlOHrJ1H56TMYzIa1Kcy4QmxNRrgrCwBGhiCPAJ0N4Cu/3MWX1kJPNG6sKvZywx2zIRHD15IYJJS2827O494JPUuyEzVO3YANgwwxXTIUQmjLNFGe/np2e/X6OuwUbDgt3Vedtqc4IwofUL2Ad0GyYmOG9tMEqqb/q1jetn0xtS3zVsjO77HiG+a10PifzqDOVtR02FcpsZWdkdU5tav1glwUMwYeyUA+0+cTR4bk0TilDvZ6Ft6K2UFLvrJLImFt2vxzP75NkNPzxZHZYEWEW4gvpmlJ7jKYcf45FT0VYscCpzxZ03R3yX+L3pxeX/3z5LO7dEZeHAiOUYntDF3iJdFNhJ5N4/MNoBqb2hILAxWGVaYM9z/mLj9ilTy7RPM0x+Qh/neooEZ2KAhmXsGdhs1m8pZrRWZW8ncW7aLI+PQWKw9qnz0S0vRdOOxDZc8lJo0F5HbjGauN5we6uKff0/Df0nKxttoG1i+Wo2DgUw4aEUrZusdNyBGEzeINkXoB1wdi9YfLvWhu+20qsCBYEEBm+JcPx29EonokT6CoyjjAemjENllRL7fm441HtDvjudKOe3X/UzSGyCYQJLPq5CwckIzyUWY0zzzHWloshKuOvqRRsjfk38OF0Oj2/uYa12QTNhsTrYhNjcQjaVwXasjrBDw5+XEyrujEJiFCfT0zIJ6u94oSmn8qem3gec7t6wbNtKdF+2f6/1u7I5VWn+sekRGayN3SvnPZr8cfF5SXKhPf6EH0N7k3wnq9IMagB/AywXggsHA1hvQwnxGYZmkf5k/gdKuMIOGOhFQGTKnFCumvXf8L0/HYK16dX5zFQ3CChd6QgSoIRxWuB7j5z1MDDdpdC75din+Ht3c3Hi4/IcZ9YWnhlYV2q8Nl2YtP/m7hvjEehTVqWOw38du9FtNU7SkZE/wKULOJFGgcAAA== | base64 -d | gunzip > '/tmp/m/mut.py'\nmkdir -p \"$(dirname '/tmp/m/list.py')\" && echo H4sIAE6XLGsC/51STW+bQBC98yvGOQRQbaymUj8OtPVHpRziHmpXPTQ5bGCAlWHXmV2CrebHdxZMiyWrlopkyfP13ps3u76FGHxTCEqnhpJp+y+yxvdmrpCk0Gbg+hrUbg/P0qKxQLWCyaQS+x+atkgmfgOfF7PF7Rdw5SlhLo0lYaVWkcswYF8xSM/YJ31v/j8svrfox6xItpfGbi6K873lJcDkGEW5sNiIQ5RolcncbfYPsmPzKSne4KkrfVeiOTmo8hHu7ljYz9kY5mNYjGH54K2+b2ZfN2uX9iDwv63f+mPwBSSiLEEqyEqZFxYKYUBpSFGkpVQIOgPJfLpR3L6+5RHgjyJhGWnJAiKlmyCEV2ALaaIky6NONNJGVqhruzLninP2S2fZytw7YJ9/rDkcd9LeHaU5q6jCFIY+OK8PrEgxKIJJCkzrEofqZAZBS8hjJsrRBhaVUDb8FEmVCFIdThzHMIhD+DuTYokW+7FzEt+7lBOQk653LLWqpIVUo7PPgjBbELlgX5sCuY06sZZQVFCJAzwiNCQtM4DVQ/Hd51YYGXh5gVGrSiQJ7qwJTBjCL/9Ma5ceCPzQCywxzVt+PplQpuHXBo20BQgoNUeToSdIpAmkcQuw75kL+PwNH5oqQVsuqHS4C7cSqrp6ROJ+h8snZ2C9lSrvLDhud3Vymm785Dow4oO0O5s/z4Qx23io0bXRSaZtUbi3a3xqy69dquVpzxMZXWEQ7EKIP8KOwZ+ijrN9A0f6kBexNal7dTW89oP3G1zhZUXsBAAA | base64 -d | gunzip > '/tmp/m/list.py'\nexport VITEST_FS_MODULE_CACHE=1; mkdir -p /tmp/m && python3 /tmp/m/mut.py /tmp/m/list.py", "minutes": 80, "artifact": "rev-reg-mutants-shard-b"}, {"name": "rev-reg mutants edge control", "install": "edge control stack bench", "wasm": true, "run": "mkdir -p \"$(dirname '/tmp/m/mut.py')\" && echo H4sIAE6XLGsC/31VwXLbNhC98ys27gGALcHSdJJO6aqtx3WmntpuxpZzoTUdigQj1CTIAUBbGlXfkQ/Kj3UXNGUpTssDtAQWu+/tvqW+e3PcOns81+ZYmUdoVn5Rm++jg4ODG/Wo1ZOyzEHV+tR4J8mQzQp+KrUj4+cYru6mp9fTW5hAwnU+gKxMdTWAQpdqAHWJO0Y9DSDJKjSllDMxOwGVZgvI6qpKTQ62NQ60Ad9aA63xuoTaKChSXTrgD7osVS4kAop01dTWg8XIrp03ts6Uc2ivcPGqarqkXlcqwpATWG8itVQZrxtlOHrJ1H56TMYzIa1Kcy4QmxNRrgrCwBGhiCPAJ0N4Cu/3MWX1kJPNG6sKvZywx2zIRHD15IYJJS2827O494JPUuyEzVO3YANgwwxXTIUQmjLNFGe/np2e/X6OuwUbDgt3Vedtqc4IwofUL2Ad0GyYmOG9tMEqqb/q1jetn0xtS3zVsjO77HiG+a10PifzqDOVtR02FcpsZWdkdU5tav1glwUMwYeyUA+0+cTR4bk0TilDvZ6Ft6K2UFLvrJLImFt2vxzP75NkNPzxZHZYEWEW4gvpmlJ7jKYcf45FT0VYscCpzxZ03R3yX+L3pxeX/3z5LO7dEZeHAiOUYntDF3iJdFNhJ5N4/MNoBqb2hILAxWGVaYM9z/mLj9ilTy7RPM0x+Qh/neooEZ2KAhmXsGdhs1m8pZrRWZW8ncW7aLI+PQWKw9qnz0S0vRdOOxDZc8lJo0F5HbjGauN5we6uKff0/Df0nKxttoG1i+Wo2DgUw4aEUrZusdNyBGEzeINkXoB1wdi9YfLvWhu+20qsCBYEEBm+JcPx29EonokT6CoyjjAemjENllRL7fm441HtDvjudKOe3X/UzSGyCYQJLPq5CwckIzyUWY0zzzHWloshKuOvqRRsjfk38OF0Oj2/uYa12QTNhsTrYhNjcQjaVwXasjrBDw5+XEyrujEJiFCfT0zIJ6u94oSmn8qem3gec7t6wbNtKdF+2f6/1u7I5VWn+sekRGayN3SvnPZr8cfF5SXKhPf6EH0N7k3wnq9IMagB/AywXggsHA1hvQwnxGYZmkf5k/gdKuMIOGOhFQGTKnFCumvXf8L0/HYK16dX5zFQ3CChd6QgSoIRxWuB7j5z1MDDdpdC75din+Ht3c3Hi4/IcZ9YWnhlYV2q8Nl2YtP/m7hvjEehTVqWOw38du9FtNU7SkZE/wKULOJFGgcAAA== | base64 -d | gunzip > '/tmp/m/mut.py'\nmkdir -p \"$(dirname '/tmp/m/list.py')\" && echo H4sIAE6XLGsC/6VUTU/bQBC951dMOWAbGUPCrWpQUUjVSzgQKlQhVA32OF5h77q7a0wk+t87u3Yg4bvlECn7dvbNmzczng5hDEGaAWULgu1tkPUt3AhLxoJuJOzuVnh7rvQ1aTM+gK+To8n3KbjrPWM1YWUSd0is6UB1Q7pUmK3QYDAd/UeGYDBZCUuVtFqVH9LGdD2bsZhev8U12uDStBDMh1Yo+UB4/BZh2p+SBVpqcZlwIblYOKdeSdYHbyalEW26vIpKFYNrt8Fg9uPs6ORszuIuBhAGp9NhEENgCtSZAUncHUBzTRlcUYqNIbAF/0RF0KKBpma7G2k5BjoFpClzDK55e0anD84aB4scwsrAlzHsw90dfAqxRWHX3p4LWwgZcs7Qi4hiqEwURVBSbpO6MUWPr7EdMhkb+jGyi+kwhukohkkMx5dR3LkxcmmQKX83vlGUswdsxhJsq2BlE1ZkvDElcpATEYNUtoOUXPDTDU+0aix1jmytFmBmuAcztEXCvQ4f0Bh0osnq5VHONbnzMNpisuffPY19sbQDJ0nJcull5kKzdF9UqXhsVA4IFdaAmtYcBSwIMwiR50oiN97U2gFODVRKU/RK81lao6VjNUleop1hHYZVBOPDLilXwID722HO3RP2NqxiH8CdexeNKUVK4X4Mo+h9lM8aNHGbsOW8wRJ15dbAQK60t8sRsRu1UmVgoC+za3oXonhV2EO/Ld4pDlOtV+2613+knjGpm2FO9k3peXcT2uQ+A2+tp4t97jlZK+QitFHijtE/Ecim9C8uJsNHlfupd9K5HoJM8XS7ygwufXVtIdLCDwcnEl71y/XwYBj+Jn1+rLfH4c9G0L4/P1V0sFJU+4/QFdmWSPp59X2517jQqn1d0On07PTnr9kcdmAEOzsQWi348S7vSrR+/8Say8FfmAC+2v0GAAA= | base64 -d | gunzip > '/tmp/m/list.py'\nexport VITEST_FS_MODULE_CACHE=1; mkdir -p /tmp/m && python3 /tmp/m/mut.py /tmp/m/list.py", "minutes": 80, "artifact": "rev-reg-mutants-edge-control"}]
+        include: [{"name": "app mutants notice", "install": "app design-system", "wasm": false, "run": "(cd app && node scripts/ensure-design-system.mjs) && C=\"$(mktemp -d)\" && mkdir \"$RUNNER_TEMP/nm\" && mv app/node_modules \"$RUNNER_TEMP/nm/\" && cp -a app dashboard design-system \"$C/\" && cp -a --parents ruler/openapi.json \"$C/\" && ln -s \"$RUNNER_TEMP/nm/node_modules\" \"$C/app/node_modules\" && cd \"$C/app\"\nrc=0\nnode scripts/recording-mutants.mjs \"notice:\" | tee -a \"$OUT/mutants.log\" || rc=1\nexit $rc\n", "minutes": 40, "artifact": "app-mutants-notice"}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
