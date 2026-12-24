@@ -880,8 +880,9 @@ these tests cover who is asked, how often and for how long; that a stream is reg
 what a sender then sees on each path, is tested with the real ledger in `stack/test/registration.test.ts`
 and through control in `stack/test/gateway/registration.e2e.test.ts`.
 
-**Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a copy outside git, a fresh module
-cache each, the unmutated file green in the copy first): **17 of 17 killed.**
+**Mutants** (`node scripts/mutants.mjs 'streams (D111)'` and `'D61: a'`, on a GitHub runner, in a full copy of the
+checkout without `.git` in which the whole unmutated suite passed first, a fresh module cache each): **17 of 17
+killed.**
 
 | Mutant (`src/streams.ts` unless named) | Caught by |
 |---|---|

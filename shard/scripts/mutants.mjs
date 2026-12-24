@@ -8,7 +8,9 @@
 //   node scripts/mutants.mjs --check                             only check that every pattern applies
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
-// a git checkout. Copy `contracts/` and `shard/` (with a link to `shard/node_modules`) elsewhere.
+// a git checkout. Copy the repository without `.git` elsewhere (`shard/node_modules` may be a link): the
+// tests import from the directories named in NEEDS. Without one of them no test starts, and every mutant would
+// be reported as killed. For the same reason run the unmutated tests in the copy first.
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +21,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const check = process.argv[2] === '--check'
 if (!check && existsSync(`${ROOT}.git`)) {
   console.error(`mutants: ${ROOT} is a git checkout. Run this on a copy in a scratch directory (AGENTS.md, Evidence).`)
+  process.exit(2)
+}
+const NEEDS = ['contracts', 'edge/src', 'engine/wasm/js', 'engine/wasm/test', 'ledger/src', 'ledger/bench/prereg']
+const absent = NEEDS.filter((d) => !existsSync(ROOT + d))
+if (!check && absent.length) {
+  console.error(`mutants: this copy lacks ${absent.join(', ')}, which the tests import from: none would start, and every mutant would look killed.`)
   process.exit(2)
 }
 
