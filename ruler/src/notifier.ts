@@ -206,6 +206,13 @@ export const CONTROL_REFRESH_MS = 60_000
  */
 export const UNUSABLE_CONFIG_RETRY_MS = 15 * 60_000
 
+/**
+ * An alarm that failed comes back after this long, doubling to the cap. Whatever failed (storage,
+ * a row that cannot be written) may fail again, and an alarm at once would do so without a pause.
+ */
+const ALARM_RETRY_BASE_MS = 1_000
+const ALARM_RETRY_MAX_MS = 60_000
+
 /** What a monitor's history says of a notification whose destination was taken out of the settings while it waited. */
 export const DESTINATION_REMOVED = 'the destination was removed before this could be delivered'
 
@@ -237,6 +244,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private control: ControlCopy | null = null
   /** When control was last asked (memory only: after an eviction it is asked again, which is harmless). */
   private controlAskedAt = -Infinity
+  /** Alarms in a row that failed (memory only: after an eviction the back-off starts again). */
+  private alarmFailures = 0
   private counters = { sqlRowsWritten: 0, alarmsSet: 0, delivered: 0, attempts: 0 }
 
   constructor(ctx: DurableObjectState, env: NotifierEnv) {
@@ -265,7 +274,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /** Fault-injection point for crash tests. Does nothing in production. */
-  protected fault(_point: 'flush-commit' | 'flush-committed' | 'sent' | 'ack-commit'): void {}
+  protected fault(_point: 'control-commit' | 'flush-commit' | 'flush-committed' | 'sent' | 'ack-commit'): void {}
 
   /** The tenant's default destination, from its control plane. Rejects when there is no binding or it cannot be reached. */
   protected controlTarget(): Promise<NotificationTargetResult> {
@@ -425,6 +434,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         for (const key of bodies.keys()) if (!this.groups.has(key)) this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, this.tenant, key)
         for (const a of this.alerts.values()) if (a.status === 'firing') this.joinGroups(a, now)
         this.settleAll(before, now)
+        this.fault('control-commit')
       })
     } catch (e) {
       this.reset()
@@ -808,19 +818,23 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       return
     }
     const now = this.now()
-    await this.refreshControl(now)
+    let failed = true
     try {
+      await this.refreshControl(now)
       this.expire(now)
       this.flush(now)
       this.fault('flush-committed')
       await this.drain(now)
+      failed = false
     } finally {
-      await this.rearm(now)
+      // What committed is durable and the rest is decided again, so coming back is safe; just not at once.
+      this.alarmFailures = failed ? this.alarmFailures + 1 : 0
+      await this.rearm(now, failed ? now + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`) : undefined)
     }
   }
 
-  /** One alarm at the earliest time anything can change; none when nothing can. */
-  private async rearm(now: number): Promise<void> {
+  /** One alarm at the earliest time anything can change, but not before `notBefore`; none when nothing can. */
+  private async rearm(now: number, notBefore = -Infinity): Promise<void> {
     let at = Infinity
     const pending = this.exec<{ next: number | null }>(`SELECT MIN(next_attempt_at) AS next FROM outbox WHERE tenant = ? AND status = 'pending'`, this.tenant)[0]?.next
     // `drain` takes whatever is due, except under a config this release cannot use: never arm for a time it would pass over.
@@ -860,6 +874,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       }
       for (const b of boundaries) at = Math.min(at, this.tickAtOrAfter(g, b))
     }
+    at = Math.max(at, notBefore)
     const cur = await this.ctx.storage.getAlarm()
     if (at === Infinity) {
       if (cur !== null) await this.ctx.storage.deleteAlarm()

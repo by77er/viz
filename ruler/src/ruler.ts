@@ -173,6 +173,8 @@ const SINK_ATTEMPTS = 3
 /** The longest a retry waits for an overloaded ingest's hint; the group's time budget bounds it too. */
 const SINK_MAX_WAIT_MS = 5_000
 const MAX_TICK_RETRIES = 5
+/** The longest wait between two tries of a tick that died. */
+const TICK_RETRY_MAX_MS = 30_000
 
 /** A rule's health and last evaluation: in memory exactly what `rule_health` holds, apart from the times (`health.ts`). */
 type RuleRt = RuleHealth
@@ -680,11 +682,16 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
     if (cur === null || at < cur) await this.setAlarm(at)
   }
 
-  /** After a tick: one alarm at the earliest deadline, or none when there is nothing to do. */
-  private async reschedule(now: number): Promise<void> {
+  /**
+   * After a tick: one alarm at the earliest deadline, or none when there is nothing to do. Hand-off
+   * rows that wait are due at once (a tick sends the next `HANDOFF_ROWS_PER_TICK`), unless the
+   * notifier refused them (`handoffRetryAt`), or the tick died and may not have come to them: then
+   * not before `handoffFrom`, or a tick that dies every time would run without a pause.
+   */
+  private async reschedule(now: number, handoffFrom = now): Promise<void> {
     let at = Infinity
     for (const g of this.groups.values()) at = Math.min(at, this.nextDue(g, now))
-    if (this.handoffDepth > 0) at = Math.min(at, this.handoffRetryAt ?? now)
+    if (this.handoffDepth > 0) at = Math.min(at, this.handoffRetryAt ?? handoffFrom)
     if (at === Infinity) await this.ctx.storage.deleteAlarm()
     else await this.setAlarm(at)
   }
@@ -739,8 +746,8 @@ export class Ruler extends DurableObject<RulerEnv> implements RulerRpc {
       // platform's alarm retry alone: come back shortly, a bounded number of times, and
       // after that on the normal schedule (the missed evaluations are then counted).
       this.ticking = false
-      if (++this.tickFailures <= MAX_TICK_RETRIES) await this.setAlarm(now + backoffMs(this.tickFailures, 1000, 30_000, `${this.tenant}/${this.shard}/tick`))
-      else await this.reschedule(now)
+      if (++this.tickFailures <= MAX_TICK_RETRIES) await this.setAlarm(now + backoffMs(this.tickFailures, 1000, TICK_RETRY_MAX_MS, `${this.tenant}/${this.shard}/tick`))
+      else await this.reschedule(now, now + TICK_RETRY_MAX_MS)
       throw e
     }
     this.ticking = false

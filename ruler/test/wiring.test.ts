@@ -353,6 +353,25 @@ describe('notifications to the destination set in control', () => {
     expect(ok(await s.notifier.health(s.tenant))).toMatchObject({ outboxDepth: 0, deadLetters: 0 })
   })
 
+  it('a change in control that cannot be stored: the old destination stays, the alarm stays armed, and the change is taken up later', async () => {
+    const s = await withDestination('unstored', { webhookUrl: HOOK, webhookFormat: 'json' })
+    for (let i = 0; i < 3 && s.w.received.length === 0; i++) await tick(s)
+    const next = 'https://second.receiver.test/h'
+    expect((await s.invoke('settings.put', { params: { section: 'notifications' }, body: { value: { webhookUrl: next, webhookFormat: 'json' } } })).status).toBe(200)
+    world.now = ok(await s.notifier.health(s.tenant)).alarmAtMs as number // the repeat
+    s.w.faults.add('notifier:control-commit')
+    expect(await runDurableObjectAlarm(s.notifier).then(() => 'ok', (e) => String(e))).toContain('injected crash')
+    expect(ok(await s.notifier.health(s.tenant)).alarmAtMs).toBeGreaterThan(world.now)
+    expect(s.w.received.map((r) => r.url)).toEqual([HOOK])
+    // The repeat is still due: it leaves at the next try, a second later, before control is asked again.
+    await runNotifierUntil(s.notifier, s.tenant, world.now + 1000)
+    expect(s.w.received.map((r) => r.url)).toEqual([HOOK, HOOK])
+    world.now += CONTROL_REFRESH_MS
+    s.w.evaluate = () => vec()
+    for (let i = 0; i < 8 && s.w.received.length < 3; i++) await tick(s) // within the group's 5 minutes
+    expect(s.w.received.map((r) => [r.url, (r.body as any).status])).toEqual([[HOOK, 'firing'], [HOOK, 'firing'], [next, 'resolved']])
+  })
+
   it('the notifier learns of a change by any hand-off, also one that brings nothing new, and acts on it then', async () => {
     const s = await withDestination('told', { webhookUrl: HOOK, webhookFormat: 'json' })
     const put = async (webhookUrl: string | null) => {

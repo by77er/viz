@@ -1333,6 +1333,27 @@ export const MUTANTS = [
     edits: one('src/notifier.ts', "if (!row || (!this.unusable && this.destinationOf(row, null) === null)) return { status: 'not_found' as const }", "if (!row) return { status: 'not_found' as const }"),
     tests: ['test/destinations.test.ts'],
   },
+  // ───────────── alarms that fail (README part 18) ─────────────
+  {
+    name: 'alarms: a notifier alarm that failed is set again without a pause',
+    edits: one('src/notifier.ts', 'await this.rearm(now, failed ? now + backoffMs(this.alarmFailures, ALARM_RETRY_BASE_MS, ALARM_RETRY_MAX_MS, `${this.tenant}/alarm`) : undefined)', 'await this.rearm(now)'),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  {
+    name: 'alarms: an alarm that worked does not start the count of failures again',
+    edits: one('src/notifier.ts', 'this.alarmFailures = failed ? this.alarmFailures + 1 : 0', 'this.alarmFailures += failed ? 1 : 0'),
+    tests: ['test/exactly-once.test.ts'],
+  },
+  {
+    name: 'alarms: the notifier asks control before it is sure to set the next alarm',
+    edits: one('src/notifier.ts', '    try {\n      await this.refreshControl(now)\n      this.expire(now)\n', '    await this.refreshControl(now)\n    try {\n      this.expire(now)\n'),
+    tests: ['test/wiring.test.ts'],
+  },
+  {
+    name: 'alarms: after a tick that died, hand-off rows are due at once',
+    edits: one('src/ruler.ts', 'else await this.reschedule(now, now + TICK_RETRY_MAX_MS)', 'else await this.reschedule(now)'),
+    tests: ['test/exactly-once.test.ts'],
+  },
 ]
 
 const hasGo = spawnSync('go', ['version'], { encoding: 'utf8' }).status === 0

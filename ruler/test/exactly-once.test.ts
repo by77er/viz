@@ -157,6 +157,31 @@ describe('crashes in the ruler', () => {
     expect(e.w.received.length).toBe(1)
   })
 
+  it('a tick that dies every time pauses between tries, also with a hand-off waiting; the transitions arrive once it does not', async () => {
+    const e = await env()
+    e.w.evaluate = () => down('a')
+    e.w.notifierDown = true
+    await pump(e, e.first)
+    expect(ok(await e.ruler.health(e.tenant)).outboxDepth).toBe(1)
+    // After a restart nothing in memory says that the notifier refused, and each tick dies before it asks again.
+    await evictDurableObject(e.ruler)
+    e.w.evaluate = () => down('a', 'b')
+    world.now = e.first + MIN
+    const pauses: number[] = []
+    for (let i = 0; i < 12; i++) {
+      e.w.faults.add('ruler:commit')
+      expect(await alarm(e.ruler)).toBe('crashed')
+      const at = ok(await e.ruler.health(e.tenant)).alarmAtMs as number
+      pauses.push(at - world.now)
+      world.now = at
+    }
+    expect(pauses.filter((p) => p <= 0)).toEqual([])
+    e.w.notifierDown = false
+    await pump(e, world.now + 2 * MIN)
+    expect(ok(await e.ruler.health(e.tenant)).outboxDepth).toBe(0)
+    expect(e.w.ingestCalls.flat().map((u) => [u.labels.instance, u.status])).toEqual([['a', 'firing'], ['b', 'firing']])
+  })
+
   it('notifier unreachable for a while: transitions queue in order and arrive once it is back', async () => {
     const e = await env()
     let series = down('a')
@@ -194,6 +219,43 @@ describe('crashes and failures in the notifier', () => {
     await pump(e, e.first + 30 * SEC)
     expect(summary(processed(e.w))).toEqual(['firing:a=firing'])
     expect(e.w.received.length).toBe(1)
+  })
+
+  it('an alarm that fails every time comes back after a pause that doubles up to a minute; what it failed at is sent once it does not', async () => {
+    const e = await env()
+    e.w.evaluate = () => down('a')
+    world.now = e.first
+    expect(await alarm(e.ruler)).toBe('ok')
+    const failing = async (times: number) => {
+      const pauses: number[] = []
+      for (let i = 0; i < times; i++) {
+        e.w.faults.add('notifier:flush-commit')
+        expect(await alarm(e.notifier)).toBe('crashed')
+        const at = ok(await e.notifier.health(e.tenant)).alarmAtMs as number
+        pauses.push(at - world.now)
+        world.now = at
+      }
+      return pauses
+    }
+    // Seeded jitter: each pause is in [0.5, 1) of its step.
+    ;(await failing(9)).forEach((pause, i) => {
+      const step = Math.min(60, 2 ** i) * SEC
+      expect(pause, `pause ${i}`).toBeGreaterThanOrEqual(step / 2)
+      expect(pause, `pause ${i}`).toBeLessThan(step)
+    })
+    expect(e.w.received).toEqual([])
+    await pump(e, world.now)
+    expect(summary(processed(e.w))).toEqual(['firing:a=firing'])
+    expect(e.w.received.length).toBe(1)
+    // One that worked starts the count again.
+    e.w.evaluate = () => down('a', 'b')
+    await pump(e, world.now + 55 * SEC)
+    while (e.w.ingestCalls.length < 2) {
+      world.now = ok(await e.ruler.health(e.tenant)).alarmAtMs as number
+      expect(await alarm(e.ruler)).toBe('ok')
+    }
+    world.now = ok(await e.notifier.health(e.tenant)).alarmAtMs as number
+    expect((await failing(1))[0]).toBeLessThan(SEC)
   })
 
   it('crash after the decision committed, before the outbox was drained: sent once after restart', async () => {
