@@ -357,6 +357,12 @@ export interface SignalPlan {
   /** Rows of every row group to read: the query holds at most these and the unflushed ones. Null when `partial`. */
   rowsAtMost: number | null
   /**
+   * How many rows one query may hold: `max_spans` or `max_log_rows` as it is for this tenant. A query with
+   * `rowsAtLeast` above it is refused; one with `rowsAtMost` up to it is within it as far as its data is in
+   * files; between the two, or without a `rowsAtMost`, it is known when the query reads.
+   */
+  rowsLimit: number
+  /**
    * True for a query that needs whole traces (a search, and metrics that are not span-local). Which
    * span files it reads depends on the traces it finds, so the numbers cover the trace index around
    * the range and the span files of the range; what its traces have outside the range comes on top.
