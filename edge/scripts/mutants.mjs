@@ -6,8 +6,9 @@
 // tests cannot start would kill every mutant. When it does not pass, the script exits with 2.
 //
 // AGENTS.md (Evidence): mutants are applied to a COPY in a scratch area, never in place in the
-// shared checkout. The script refuses to run inside a git checkout: copy `contracts/`,
-// `shard/` and `edge/` (with links to their node_modules) elsewhere and run it there.
+// shared checkout. The script refuses to run inside a git checkout: copy the repository without
+// `.git` elsewhere, with a link to `edge/node_modules`, and run it there. Of the others, the tests
+// need `contracts/`, `shard/src/` and `ledger/src/`.
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'

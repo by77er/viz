@@ -11,8 +11,9 @@
 // a copy whose tests cannot start would kill every mutant. When they do not pass, it exits with 2.
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
-// a git checkout. Copy `contracts/`, `ledger/` (a test drives it) and `shard/`, with links to the
-// two `node_modules`, elsewhere.
+// a git checkout. Copy the repository without `.git` elsewhere, with a link to `shard/node_modules`.
+// Of the others, the tests need `contracts/`, `ledger/src/`, `ledger/bench/`, `edge/src/`,
+// `engine/wasm/js/` (with the built engine, which git does not hold) and `engine/wasm/test/`.
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

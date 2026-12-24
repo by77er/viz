@@ -125,8 +125,8 @@ const MUTANTS = [
 
 // It edits gateway/src/index.ts in place: run it in a copy outside any git work tree
 // (AGENTS.md: a mutant caught in a commit ships). The copy needs deploy/ (with node_modules),
-// control/{src,openapi.json}, edge/src, dashboard/src and contracts/, which the tests import, and
-// app/serve.json, which the tests and vitest.config.ts read.
+// control/{src,openapi.json}, edge/src, shard/src, dashboard/src and contracts/, which the tests import,
+// and app/serve.json and docs/site.json, which the tests, the sources and vitest.config.ts read.
 const FILES = ['index.ts', SITE]
 const originals = Object.fromEntries(FILES.map((f) => [f, readFileSync(join(SRC_DIR, f), 'utf8')]))
 // Every mutant's text must be in its file exactly once, before anything runs: a mutant that no longer applies is reported, never skipped.

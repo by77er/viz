@@ -9,7 +9,7 @@
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
 // a git checkout. Copy `contracts/`, `janitor/`, `shard/`, `ledger/`, `flush/`, `compact/`,
-// `publisher/` and `engine/wasm/` (each with a link to its node_modules) elsewhere.
+// `publisher/`, `control/test/` and `engine/wasm/` (each with a link to its node_modules) elsewhere.
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
