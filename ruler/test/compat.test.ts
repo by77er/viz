@@ -319,7 +319,8 @@ describe('versioned storage: upgrade to version 2 (anomaly rules), 3 (SLO rules,
       if (at !== last) [seen, last] = [seen + 1, at]
     }
     const rows = await runInDurableObject(stub, (_i, s) => s.storage.sql.exec('SELECT part, block, body FROM slo_state WHERE tenant = ? ORDER BY part, block', tenant).toArray())
-    expect(rows.map((r) => r.part)).toEqual(['coarse', 'fine', 'head'])
+    // (Two blocks of `fine` when the first tick is just after the hour: it reads the two buckets before its own as well.)
+    expect([...new Set(rows.map((r) => r.part))]).toEqual(['coarse', 'fine', 'head'])
     await evictDurableObject(stub)
     expect(await runInDurableObject(stub, (_i, s) => openSchema(s.storage, RULER_SCHEMA))).toMatchObject({ status: 'ok', migrated: [] })
     expect((await slo()).slo).toMatchObject({ stateSeries: 1, warmup: { status: 'done' } })

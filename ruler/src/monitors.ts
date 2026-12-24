@@ -318,6 +318,8 @@ function monitorState(snap: RuleSnapshot, alerts: MonitorAlertView[]): MonitorSt
   if (snap.health === 'err') return 'error'
   if (alerts.length > 0) return 'pending'
   if (snap.health === 'unknown') return 'unknown'
+  // Nor is an SLO with nothing to judge: no alert can come of it (contracts/rules.ts `SloEvalStatus`).
+  if (snap.slo?.status === 'no_data') return 'no_data'
   // An anomaly monitor whose detector has scored nothing yet is not "ok": it is not watching yet.
   if (snap.anomaly?.status === 'warming' || snap.slo?.status === 'warming') return 'warming'
   return 'ok'

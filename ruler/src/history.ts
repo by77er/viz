@@ -11,7 +11,10 @@
  *   - cost: each range query (cut into pieces of at most 11,000 steps, the engine's limit) is
  *     planned first (`HistoryPlanner`, viz-query's `/api/v1/plan`), the plans are summed, and the
  *     whole read is refused when the sum is over the budget or the engine's plan refuses a piece.
- * Nothing is fetched in part: a refusal comes before the first window.
+ * Nothing is fetched in part: a refusal comes before the first window. One bound of the engine cannot be
+ * told beforehand, the step points of a selector (its series times the evaluations of the query's
+ * innermost step), because only the engine knows the series. A query it refuses for that is cut into
+ * as many as it takes, planned and counted against the budget first (`fetched`).
  *
  * Every run over history feeds the points, in time order, through the function a live tick calls
  * (`evalAnomaly`, `evalSlo`, then `evalAlertingRule`), never through a second implementation, so
@@ -22,8 +25,9 @@ import type { AlertingRuleV2, AnomalyRuleV2, BacktestResult, HistoryBudget, Hist
 import { cpuStateBytes, evalAnomaly, newAnomalyRt, serializeAnomaly, type AnomalyLimits, type AnomalyRt } from './anomaly'
 import type { AnomalyWrite } from './anomalystore'
 import { INTERVALS_MAX_BYTES, IntervalTracker, resultOf } from './backtest'
+import { errorText } from './evaluator'
 import type { CompiledAlertRule } from './rules'
-import { bucketsOf, coarseExprOf, evalSlo, newSeries, newSloRt, residue, sloGeometry, type SloRt } from './slo'
+import { bucketsOf, coarseExprOf, evalSlo, newSeries, newSloRt, residue, sloGeometry, tickExpr, type SloRt } from './slo'
 import type { AlertEvalOptions, Series } from './statemachine'
 import { formatDuration, parseSampleValue } from './util'
 
@@ -295,6 +299,12 @@ interface Window {
 
 const keyOf = (r: Read) => `${r.stepMs} ${r.fromMs} ${r.toMs} ${r.promql}`
 
+/** The queries a read takes that the engine refused as too many step points; null for any other error. */
+export function piecesFor(e: unknown): number | null {
+  const m = /exceeded limit max_step_points: (\d+) .*the limit is (\d+)/.exec(errorText(e))
+  return m ? Math.max(2, Math.ceil((1.1 * Number(m[1])) / Number(m[2]))) : null
+}
+
 /**
  * Plan, count, plan the windows, then fetch and feed window after window, stream after stream, in
  * time order. A read whose windows at the rule's series bound would cut it finer than the engine's
@@ -373,6 +383,34 @@ export async function streamHistory(planner: HistoryPlanner, range: RangeEvaluat
   const windows: Window[][] = []
   const total: PlanSum = { scanSamples: 0, bytesToRead: 0, queries: 0 }
   let grouped = false
+  /** One planned read, or what stops the run: in one query, or cut into as many as the engine's bound on step points takes. */
+  const fetched = async (r: Read): Promise<PromMatrix | string> => {
+    let cut: number | null
+    try {
+      const m = await range.range(r.promql, r.fromMs, r.toMs, r.stepMs)
+      if (m.resultType !== 'matrix') throw new Error('the range evaluation did not return a matrix')
+      return m
+    } catch (e) {
+      cut = piecesFor(e)
+      if (cut === null || stepsOf(r) < 2) throw e
+    }
+    const parts = pieces(r, Math.max(1, Math.floor(stepsOf(r) / cut)))
+    for (const p of parts) {
+      const plan = await planOf(p)
+      if (typeof plan === 'string') return plan
+      add(total, plan)
+    }
+    if (over(total) || total.queries > MAX_HISTORY_QUERIES) {
+      return `over budget: the engine evaluates at most a bounded number of points a query, and in queries of ${stepsOf(parts[0]!)} steps the read would scan ${total.scanSamples} samples and ${total.bytesToRead} bytes in ${total.queries} queries; the budget is ${budget.scanSamples} samples, ${budget.bytesToRead} bytes and ${MAX_HISTORY_QUERIES} queries`
+    }
+    const out: PromMatrix = { resultType: 'matrix', result: [] }
+    for (const p of parts) {
+      const m = await fetched(p)
+      if (typeof m === 'string') return m
+      for (const x of m.result) out.result.push(x)
+    }
+    return out
+  }
   for (const [i, s] of streams.entries()) {
     if (!counted[i]) {
       // Its windows are the engine's pieces: planned as fetched (a companion clipped to each).
@@ -391,9 +429,9 @@ export async function streamHistory(planner: HistoryPlanner, range: RangeEvaluat
     const perStep = new Map<number, number>()
     const bounds = readsOf(s).map((r) => r.seriesBound)
     for (const { j, read: cr } of countReads[i]!) {
-      const m = await range.range(cr.promql, cr.fromMs, cr.toMs, cr.stepMs)
-      if (m.resultType !== 'matrix') throw new Error('the range evaluation did not return a matrix')
       add(total, plans.get(keyOf(cr))!)
+      const m = await fetched(cr)
+      if (typeof m === 'string') return { ok: false, failed: m }
       let pts = 0
       for (const x of m.result) {
         for (const [sec, text] of x.values) {
@@ -513,10 +551,14 @@ export async function streamHistory(planner: HistoryPlanner, range: RangeEvaluat
   for (const [i, s] of streams.entries()) {
     for (const win of windows[i]!) {
       const w = win.read
-      const main = await range.range(w.promql, w.fromMs, w.toMs, w.stepMs)
-      if (main.resultType !== 'matrix') throw new Error('the range evaluation did not return a matrix')
+      const main = await fetched(w)
+      if (typeof main === 'string') return { ok: false, failed: main }
       const comps: (PromMatrix | null)[] = []
-      for (const cw of win.companions) comps.push(cw ? await range.range(cw.promql, cw.fromMs, cw.toMs, cw.stepMs) : null)
+      for (const cw of win.companions) {
+        const c = cw ? await fetched(cw) : null
+        if (typeof c === 'string') return { ok: false, failed: c }
+        comps.push(c)
+      }
       const mainPts = pointsOf(main)
       const held = mainPts + comps.reduce((n, m) => n + pointsOf(m), 0)
       // The model sized the window for its count, or for the rule's bound: a window holding more is not evaluated.
@@ -629,7 +671,8 @@ export async function warmAnomaly(rule: AnomalyRuleV2, read: Read, limits: Anoma
 /**
  * What warming an SLO rule reads to have its state at `endTs`: the fine buckets of the longest
  * window (from the start of the coarse bucket it begins in), and the compliance window before
- * that as coarse buckets, each read with `$window` set to its own bucket width.
+ * that as coarse buckets, each read with `$window` set to its own bucket width. The fine read is the
+ * expression a tick evaluates (`tickExpr`), so a bucket is the same whichever way it came.
  */
 export function sloWarmReads(rule: SloRuleV2, intervalMs: number, endTs: number): { fine: Read; coarse: Read | null } {
   const g = sloGeometry(rule.slo, intervalMs)
@@ -640,13 +683,12 @@ export function sloWarmReads(rule: SloRuleV2, intervalMs: number, endTs: number)
   const nFirst = (kFirst - 1) * m + 1
   const kEnd = Math.ceil(nEnd / m)
   const kFrom = kEnd - g.coarseBuckets + 1
-  const fine: Read = { promql: rule.expr, fromMs: origin + nFirst * intervalMs, toMs: endTs, stepMs: intervalMs }
-  const coarse: Read | null = kFrom <= kFirst - 1 ? { promql: coarseExpr(rule, g.coarseMs), fromMs: origin + kFrom * g.coarseMs, toMs: origin + (kFirst - 1) * g.coarseMs, stepMs: g.coarseMs } : null
+  const { sli } = rule.slo
+  const fine: Read = { promql: tickExpr(sli, intervalMs, endTs), fromMs: origin + nFirst * intervalMs, toMs: endTs, stepMs: intervalMs }
+  const coarseFrom = origin + kFrom * g.coarseMs
+  const coarse: Read | null = kFrom <= kFirst - 1 ? { promql: coarseExprOf(sli, g.coarseMs, coarseFrom), fromMs: coarseFrom, toMs: origin + (kFirst - 1) * g.coarseMs, stepMs: g.coarseMs } : null
   return { fine, coarse }
 }
-
-/** The per-tick expression with `$window` set to the coarse bucket width instead of the interval (rebuilt from the SLI, never by editing the derived text). */
-export const coarseExpr = (rule: SloRuleV2, coarseMs: number): string => coarseExprOf(rule.slo.sli, coarseMs)
 
 /** In-memory bytes of one SLO rule's state, modelled: both rings of every series as Float64Arrays, their caches, labels and last outcome. */
 export function sloStateBytes(rule: SloRuleV2, intervalMs: number): number {

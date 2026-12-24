@@ -6782,3 +6782,48 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
+## D117. A monitor fires when it should, keeps firing while the trouble lasts, and is on time
+
+An end-to-end review of the deployed product found monitors that said `ok` through an outage, sent
+"resolved" because somebody edited them, or came late because another group was busy. These are the choices
+made in repairing the half of `ruler/` that evaluates.
+
+### D117a. An SLO's bucket is the difference of a counter's values at its two ends
+
+**Decision.** Each `increase(<selector>[$window])` or `rate(…)` of an SLI is evaluated as the sum of the
+counter's increments between cells of at most 15 s, each cell's value being the last sample up to five
+minutes back (`sum_over_time(irate(last_over_time(x[5m])[30s:15s])[1m:15s]) * 15`), shifted so that the
+bucket ends at the evaluation time. A tick reads its own bucket and again those that ended in the last two
+minutes, or as far back as evaluations were skipped or late samples still turn up (at most 60), and
+corrects what it had. `min_coverage` is rounded down to whole buckets. A rule with no events to judge has the
+status `no_data` (contract version 6): no series, no value over the shortest alert window, no event over
+the longest, or silence more than twice as long as the series ever paused. Buckets of ten minutes and more, for
+the compliance window, are read with plain `increase`. Every SLO rule is warmed from history once more when this
+release first loads it. The stored rule and the stored state keep their form.
+
+**Why.** Buckets are added up, so each event has to be in exactly one of them. `increase` over one interval
+looks only at the samples inside it: with one sample a minute, the default of Prometheus and of the
+OpenTelemetry SDKs, a one-minute bucket was always empty and the monitor said `ok` while every request failed. With more samples
+it was a few percent off in nearly every bucket. Counted this way the buckets of 42 cases (intervals of 10 s
+to 5 min, samples from a twelfth of the interval to twice the interval apart, missed ones, restarts) add up to
+the true count, 100.0% in 41 and 99.5% in one; `increase` gave nothing in 24 of them (measured here, viz's engine and
+Prometheus 3.8.0 over the same samples, which agree exactly; `ruler/README.md`, part 19). The live state, the
+state after an eviction, a warm-up from history and a backtest ask the same expression and give the same buckets.
+
+**Cost** (measured here). Samples evaluated a tick: 8 times as many (two more buckets and five minutes of look-back: 32,000
+instead of 4,000 for 1,000 series at 15 s), 3.5 ms instead of 2.0; a warm-up scans the same samples and
+takes about three times the engine's time (207 ms instead of 75 for 50 series over three days). Rows: three a tick as before, and a
+fourth when a late sample changes a bucket of the block before, at most twice an hour.
+
+**Alternatives.** (a) A wider `$window`, divided by its width: every event is counted, but smeared over several buckets, and
+every bucket is wrong (94.4–104.6% in total). (b) The wide window minus what earlier buckets were credited: needs a
+query of its own per bucket, and a mistake in one is carried into the next. (c) The difference of two `last_over_time` selectors:
+exact, but loses what was counted before a restart (93.1–99.7%), selects each series four times (3.5 times the samples),
+and its `or` cannot be split over the engine's leaves. (d) PromQL's `anchored` modifier, made for this: not in viz's parser, and
+experimental in Prometheus. (e) Keep the counters' raw values in the ruler and take the difference there: exact, but
+state per input series instead of per output series, unbounded by `max_series`. (f) Evaluate every SLO two minutes late:
+no corrections needed, but pages two minutes later. (g) Refuse an SLO whose scrape interval is not much shorter than its group's: the ruler cannot
+know it, and it is most people's.
+
+**Would change if.** The engine gets `anchored` (then the expression becomes that), or a sample's lateness is known to the
+query service (then a tick re-reads only what has changed).
