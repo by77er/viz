@@ -550,7 +550,7 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     for (const r of attempts) expect(await verifySignature(SECRET, r.signature!, r.key!, r.raw!, r.at)).toBe(true)
   })
 
-  it('no API response and no RPC returns the secret or the Slack URL; saving again without the secret keeps it; an empty secret removes it', async () => {
+  it('no API response and no RPC returns the secret or an address; saving again without the secret keeps it; an empty secret removes it', async () => {
     const s = await scene()
     const id = (await call(s.key.auth, 'POST', '/api/v1/monitors', { ...checkout, for: '0s' })).json.id as string
     s.w.evaluate = () => vec([{ service: 'checkout-api' }, 900])
@@ -566,8 +566,8 @@ describe('outbound webhook authentication: a per-route secret, never returned', 
     const shown = (await call(s.key.auth, 'GET', '/api/v1/monitors/notifier')).json
     expect(shown.config.receivers[1]).toEqual({
       name: 'payments-oncall',
-      webhook_configs: [{ url: 'https://pager.example.com/hook?…', has_secret: true }],
-      slack_configs: [{ api_url: 'https://hooks.slack.example.com/…', channel: '#payments-alerts', send_resolved: true }],
+      webhook_configs: [{ url: expect.stringMatching(/^https:\/\/pager\.example\.com\/…#/), has_secret: true }],
+      slack_configs: [{ api_url: expect.stringMatching(/^https:\/\/hooks\.slack\.example\.com\/…#/), channel: '#payments-alerts', send_resolved: true }],
     })
     expect(shown.receivers[1]).toEqual({ name: 'payments-oncall', integrations: [{ kind: 'webhook', channel: null, signed: true, problem: null }, { kind: 'slack', channel: '#payments-alerts', signed: false, problem: null }] })
 

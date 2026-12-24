@@ -291,7 +291,7 @@ export const MUTANTS = [
   },
   {
     name: 'the webhook secret is returned by the API (redaction removed)',
-    edits: one('src/amconfig.ts', '      delete w.secret\n      w.has_secret = had\n', '      w.has_secret = had\n'),
+    edits: one('src/amconfig.ts', '...known(w, WEBHOOK_FIELDS), url:', '...known({ ...w, secret }, WEBHOOK_FIELDS), url:'),
     tests: ['test/monitors.test.ts'],
   },
   {
@@ -1378,12 +1378,12 @@ export const MUTANTS = [
   // ───────────── where a webhook may point (README part 17, D112) ─────────────
   {
     name: 'addresses: a saved config is not held to the rule',
-    edits: one('src/amconfig.ts', 'if (problem && !c.stored) c.err(path, problem.message, problem.fix)', 'void path'),
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.fix)', 'void path'),
     tests: ['test/destinations.test.ts'],
   },
   {
     name: 'addresses: a stored config is held to the rule when it is loaded (one old address takes every notification with it)',
-    edits: one('src/amconfig.ts', 'if (problem && !c.stored) c.err(path, problem.message, problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
+    edits: one('src/amconfig.ts', 'if (problem) c.late(path, problem.message, problem.fix)', 'if (problem) c.err(path, problem.message, problem.fix)'),
     tests: ['test/destinations.test.ts'],
   },
   {
@@ -1415,6 +1415,67 @@ export const MUTANTS = [
     name: 'addresses: a redirect is tried again and again',
     edits: one('src/notifier.ts', 'permanent = res.status < 500 && res.status !== 408', 'permanent = res.status >= 400 && res.status < 500 && res.status !== 408'),
     tests: ['test/destinations.test.ts'],
+  },
+  // ───────────── what a read shows of the config, and what is sent back (README part 17) ─────────────
+  {
+    name: 'shown: the path of an address is in the answer',
+    edits: one('src/amconfig.ts', '`${new URL(url).origin}/`', '`${new URL(url).origin}${new URL(url).pathname}`'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: the outbox RPC returns the address itself',
+    edits: one('src/notifier.ts', 'url: shownAddress(r.url, marks)', 'url: r.url'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: no marks (two addresses on one host look the same, and one sent back takes the first)',
+    edits: one('src/amconfig.ts', "${mark === undefined ? '' : `#${mark}`}", ''),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a mark is made anew at every read',
+    edits: one('src/notifier.ts', 'marks.set(url, old.get(url) ?? fresh())', 'marks.set(url, fresh())'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a mark is computed from the address (it can be tried against a guess)',
+    edits: one('src/notifier.ts', 'const mark = crypto.randomUUID().slice(0, 8)', "const mark = taken.size.toString(16).padStart(8, '0')"),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: the value of a field viz does not use is in the answer',
+    edits: one('src/amconfig.ts', 'typeof v === fields[k] ? v : SHORTENED', 'typeof v === fields[k] || !(k in fields) ? v : SHORTENED'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'shown: a known field of another type is in the answer',
+    edits: one('src/amconfig.ts', 'typeof v === fields[k] ? v : SHORTENED', 'k in fields ? v : SHORTENED'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a shown address is not put back',
+    edits: one('src/amconfig.ts', '      if (url !== undefined) w.url = url\n', ''),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: an address moved to another receiver loses its secret',
+    edits: one('src/amconfig.ts', 'own.find((h) => h.at === at) ?? own[0] ?? (url === undefined ? undefined : same[0])', 'own.find((h) => h.at === at) ?? own[0]'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: the secret goes with the place in the list',
+    edits: one('src/amconfig.ts', 'const same = held.filter((h) => h.url === w.url)', 'const same = held.filter((h) => h.at === at)'),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a field viz does not use is accepted in silence',
+    edits: one('src/amconfig.ts', 'if (!(k in fields)) c.late(', 'if (k === null) c.late('),
+    tests: ['test/shown.test.ts'],
+  },
+  {
+    name: 'sent back: a dry run does not know the stored addresses',
+    edits: one('src/notifier.ts', 'const compiled = compileConfig(this.completed(config), this.control?.target ?? null)', 'const compiled = compileConfig(config, this.control?.target ?? null)'),
+    tests: ['test/shown.test.ts'],
   },
   {
     name: 'the rule: an IPv4 address is a host name like another',

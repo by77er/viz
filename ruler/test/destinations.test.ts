@@ -38,7 +38,7 @@ const config = (webhooks: Record<string, unknown>[], extra: Record<string, unkno
 
 /** Each integration's `problem`, receiver by receiver, as a read shows them. (Part of the answer is `unknown`, which the stub's types make `never`.) */
 const problemsOf = async (stub: ReturnType<typeof notifierStub>, tenant: string) =>
-  ok((await stub.getConfig(tenant)) as { status: 'ok'; receivers: ReceiverSummary[] }).receivers.map((r) => [r.name, r.integrations.map((i) => i.problem)])
+  ok((await stub.getConfig(tenant)) as unknown as { status: 'ok'; receivers: ReceiverSummary[] }).receivers.map((r) => [r.name, r.integrations.map((i) => i.problem)])
 
 const down = (at: number, monitor = 'm_1', labels: Record<string, string> = { alertname: 'Down' }): AlertUpdate => ({
   fingerprint: fingerprint(labels), labels, annotations: {}, status: 'firing', startsAt: at, endsAt: null, value: 1, at,
@@ -56,7 +56,8 @@ async function waiting(cfg: unknown) {
   await runNotifierUntil(stub, tenant, world.now)
   const before = w.received.length
   expect(before).toBeGreaterThan(0)
-  const outbox = async () => ok(await stub.outbox(tenant)).entries.map((e) => ({ status: e.status, attempts: e.attempts, url: e.url, integration: e.integration, lastError: e.lastError }))
+  /** The stored rows, with the address in full, which no RPC shows. */
+  const outbox = () => runInDurableObject(stub, (_i, st) => st.storage.sql.exec(`SELECT status, attempts, url, integration, last_error AS lastError FROM outbox WHERE tenant = ? ORDER BY id`, tenant).toArray())
   const history = async (monitor = 'm_1') => ok(await stub.notificationLog(tenant, monitor)).entries.filter((e) => e.kind === 'notified').map((e) => ({ integration: e.integration, delivered: e.deliveredAt !== null, failed: e.failed }))
   /** Requests since the setup. */
   const sent = () => w.received.slice(before)
@@ -99,7 +100,7 @@ describe('a notification still waiting when the configuration changes', () => {
   it('its address was replaced: it goes to the new one, signed, with all its attempts, and never again to the old one', async () => {
     const s = await waiting(config([{ url: hook('old'), secret: SECRET }]))
     await s.until(T0 + 5 * SEC)
-    const tried = (await s.outbox())[0]!.attempts
+    const tried = (await s.outbox())[0]!.attempts as number
     expect(tried).toBeGreaterThan(1)
     const at = world.now
     ok(await s.stub.setConfig(s.tenant, config([{ url: hook('new'), secret: SECRET }])))

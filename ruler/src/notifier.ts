@@ -15,6 +15,7 @@ import {
   type NotifierHealth,
   type NotifierRpcV2 as NotifierRpc,
   type OutboxEntry,
+  type ReceiverSummary,
   type Silence,
   type SilenceAlertsResult,
   type SilenceInput,
@@ -24,6 +25,7 @@ import {
 } from '../contracts-proposal/rules.v2'
 import { CONTROL_SERVICE_VERSION, type NotificationTarget, type NotificationTargetResult, type TenantServiceRpc } from '../../contracts/control'
 import {
+  addressesOf,
   compileConfig,
   compileSilenceMatchers,
   effectiveConfig,
@@ -34,12 +36,14 @@ import {
   matchRoutes,
   receiverSummary,
   redactConfig,
+  shownAddress,
   silencedBy,
   unsendable,
   validateSilence,
   type CompiledConfig,
   type CompiledSilence,
   type Integration,
+  type Marks,
   type Route,
 } from './amconfig'
 import { jsonPayload, slackPayload, webhookPayload, type PayloadAlert } from './payload'
@@ -903,11 +907,56 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
 
   // ───────────────────────── RPC ─────────────────────────
 
+  /** The config as it was saved, null when the tenant has none of its own. */
+  private storedConfig(): unknown {
+    const row = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'config'`, this.tenant)[0]
+    return row ? JSON.parse(row.v) : null
+  }
+
+  /**
+   * The mark of every address in `config` (contracts/rules.ts `WebhookConfig.url`). Random, so it
+   * says nothing about the address, and stored, so an address keeps it for as long as the config
+   * holds it. One saved by an earlier release gets its marks when it is first shown.
+   */
+  private marks(config: unknown): Marks {
+    const row = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'marks'`, this.tenant)[0]
+    const old = new Map<string, string>(row ? JSON.parse(row.v) : [])
+    const taken = new Set(old.values())
+    const fresh = (): string => {
+      const mark = crypto.randomUUID().slice(0, 8)
+      if (taken.has(mark)) return fresh()
+      taken.add(mark)
+      return mark
+    }
+    const marks = new Map<string, string>()
+    for (const url of new Set(addressesOf(config))) marks.set(url, old.get(url) ?? fresh())
+    if (marks.size !== old.size || [...marks.keys()].some((url) => !old.has(url))) {
+      this.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, 'marks', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v`, this.tenant, JSON.stringify([...marks]))
+    }
+    return marks
+  }
+
+  /** A config somebody sent, with what a read had cut out of it put back. */
+  private completed(config: unknown): unknown {
+    const stored = this.storedConfig()
+    return keepSecrets(config, stored, this.marks(stored))
+  }
+
+  async checkConfig(tenant: string, config: unknown) {
+    const bad = this.wrongTenant(tenant)
+    if (bad) return bad
+    const compiled = compileConfig(this.completed(config), this.control?.target ?? null)
+    return compiled.ok ? { status: 'ok' as const, receivers: this.summaries(compiled.config) } : { status: 'invalid' as const, errors: compiled.errors }
+  }
+
+  private summaries(cfg: CompiledConfig): ReceiverSummary[] {
+    return [...cfg.receivers.keys()].map((name) => receiverSummary(cfg, name))
+  }
+
   async setConfig(tenant: string, config: unknown) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
-    const stored = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'config'`, this.tenant)[0]
-    config = keepSecrets(config, stored ? JSON.parse(stored.v) : null)
+    config = this.completed(config)
     const compiled = compileConfig(config, this.control?.target ?? null)
     if (!compiled.ok) return { status: 'invalid' as const, errors: compiled.errors }
     const now = this.now()
@@ -916,6 +965,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
       this.ctx.storage.transactionSync(() => {
       this.exec(`INSERT OR IGNORE INTO self (one, name) VALUES (1, ?)`, this.tenant)
       this.exec(`INSERT INTO meta (tenant, k, v) VALUES (?, 'config', ?) ON CONFLICT (tenant, k) DO UPDATE SET v = excluded.v`, this.tenant, JSON.stringify(config))
+      this.marks(config)
       const before = this.cfg
       this.cfg = compiled.config
       this.unusable = false
@@ -1221,9 +1271,8 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   async getConfig(tenant: string) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
-    const stored = this.exec<{ v: string }>(`SELECT v FROM meta WHERE tenant = ? AND k = 'config'`, this.tenant)[0]
-    const cfg = this.cfg
-    return { status: 'ok' as const, config: stored ? redactConfig(JSON.parse(stored.v)) : null, receivers: cfg ? [...cfg.receivers.keys()].map((name) => receiverSummary(cfg, name)) : [] }
+    const stored = this.storedConfig()
+    return { status: 'ok' as const, config: redactConfig(stored, this.marks(stored)), receivers: this.cfg ? this.summaries(this.cfg) : [] }
   }
 
   async listSilences(tenant: string) {
@@ -1260,8 +1309,9 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   async outbox(tenant: string) {
     const bad = this.wrongTenant(tenant)
     if (bad) return bad
+    const marks = this.marks(this.storedConfig())
     const entries: OutboxEntry[] = this.exec<OutboxRow>(`SELECT * FROM outbox WHERE tenant = ? ORDER BY id LIMIT 1000`, this.tenant).map((r) => ({
-      id: r.id, groupKey: r.gkey, receiver: r.receiver, integration: r.integration, url: r.url, idempotencyKey: r.idem_key,
+      id: r.id, groupKey: r.gkey, receiver: r.receiver, integration: r.integration, url: shownAddress(r.url, marks), idempotencyKey: r.idem_key,
       status: r.status as 'pending' | 'dead', attempts: r.attempts, createdAt: r.created_at, nextAttemptAt: r.next_attempt_at, lastError: r.last_error,
     }))
     return { status: 'ok' as const, entries }

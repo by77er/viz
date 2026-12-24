@@ -614,11 +614,10 @@ async function putNotifier(c: Call): Promise<Response> {
   const dryRun = c.dryRun(body)
   const { dryRun: _d, ...config } = body
   if (dryRun) {
-    // Validation only: compile it the way the notifier would, without the stored secrets.
-    const { compileConfig } = await import('./amconfig')
-    const compiled = compileConfig(config)
-    if (!compiled.ok) throw invalid(compiled.errors)
-    return json(200, { dryRun: true, receivers: [...compiled.config.receivers.keys()] })
+    // The notifier's own answer: only it knows what an address in its shown form stands for.
+    const r = ok(await c.notifier().checkConfig(c.tenant, config))
+    if (r.status === 'invalid') throw invalid(r.errors)
+    return json(200, { dryRun: true, receivers: r.receivers.map((x) => x.name) })
   }
   const r = ok(await c.notifier().setConfig(c.tenant, config))
   if (r.status === 'invalid') throw invalid(r.errors)

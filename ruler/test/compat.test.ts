@@ -103,6 +103,10 @@ describe('versioned storage: storage written by the pre-versioning release', () 
       notifier: await runInDurableObject(notifier, (_i, s) => look(s)),
       index: await runInDurableObject(index, (_i, s) => look(s)),
     }
+    // One row is new: `outbox` above showed the receiver's address, and an address gets its mark when it is first shown.
+    const meta = seen.notifier.dump.rows.meta!
+    expect(meta.filter((r) => r.k === 'marks')).toHaveLength(1)
+    seen.notifier.dump.rows.meta = meta.filter((r) => r.k !== 'marks')
     // Adopted as version 1, then migrated to the latest: every later migration is additive
     // (`compat` stays 1, so the pre-versioning-era release 1 may still open it) and adds only
     // empty tables; no row the old release wrote changes.

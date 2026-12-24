@@ -718,6 +718,7 @@
    "get": {
     "operationId": "getNotifierConfig",
     "summary": "The notifier config (Alertmanager shape) with every secret redacted",
+    "description": "A webhook's `secret` is shown as `has_secret`. An address is shown as where it points and a mark, `https://hooks.example.com/…#7f3a9c21`: its path or query can be a credential. The mark is random, and the same wherever the same address stands. A field viz does not use (a config saved by an earlier release can hold one) is shown as `…`.",
     "tags": [
      "notifier"
     ],
@@ -764,7 +765,7 @@
    "put": {
     "operationId": "putNotifierConfig",
     "summary": "Replace the notifier config. A webhook `secret` is write-only: omitted, the stored one is kept; empty, it is removed",
-    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery. A notification still waiting follows its destination: it goes to the address that replaced the one it was for, and is given up on, with the reason in the monitor's history, when that was removed.",
+    "description": "A webhook's `url` and a Slack receiver's `api_url` must be https and name a public host: not an IP address, not a name that exists only inside a network, no user name or password. Redirects are not followed: a 3xx is a failed delivery. An address in the form `GET` shows it stands for the stored one, and keeps its secret; one that stands for none is refused. So is a field viz does not use. A notification still waiting follows its destination: it goes to the address that replaced the one it was for, and is given up on, with the reason in the monitor's history, when that was removed.",
     "tags": [
      "notifier"
     ],

@@ -266,10 +266,8 @@ shard.
 **Signed webhooks.** A webhook config may carry `secret` (≥ 16 characters). Each attempt is
 sent with `X-Viz-Signature: t=<unix s>,v1=hex(HMAC-SHA256(secret, "<t>.<Idempotency-Key>.<body>"))`;
 `t` is the attempt's time, so a retry is re-signed under the same key. The secret is read
-from the config at send time, never copied into the outbox, and never returned: the config
-comes back with `has_secret`, URLs with their query or token path cut; sending the shown
-config back keeps the stored secret and URLs; `secret: ""` removes it.
-`verifySignature` (exported) is the receiver's side.
+from the config at send time, never copied into the outbox, and never returned (part 17,
+"What a read shows"). `verifySignature` (exported) is the receiver's side.
 
 ### 7. Validator
 
@@ -635,7 +633,8 @@ destination changes, groups are re-derived as on `setConfig`, and waiting notifi
 - **No secret in what is stored or shown.** A delivery error is stored (`last_error`, the
   monitors' history, the outbox RPC) as the error's kind and message with every URL cut out
   (`<url>`): a runtime's network error may quote the URL, and a URL can carry a credential.
-  Nothing in the ruler or the notifier logs a URL, a key or a secret.
+  Nothing in the ruler or the notifier logs a URL, a key or a secret. How the config's own
+  addresses are shown is in part 17.
 
 **Health.** `GET /healthz` (and `HEAD`), outside the API and without a credential, as the other
 viz Workers serve it: 200 `ok` with `CONFIG`, `RULER`, `NOTIFIER`, `RULER_INDEX`, `TENANT`,
@@ -1111,6 +1110,26 @@ accepted (`compileConfig`, `stored`), and the address keeps its place in the lis
 Both are named wherever a receiver is shown (`integrations[].problem`: the notifier's config, a
 monitor's page), and so is an address set in control before the rule.
 
+**What a read shows** (`redactConfig`, `shownAddress`). For many services the path of a webhook's
+address is the credential: whoever has it can post there. So no read holds one, whatever the key: the
+config, the outbox RPC, a refusal and a dry run show where an address points and a mark,
+`https://hooks.example.com/…#7f3a9c21`; a signing secret is `has_secret`. The mark is random and
+stored (`meta`, k `marks`), so it says nothing about the address, and it is the same wherever the same
+address stands: whoever may write the config can tell two on one host apart. It lasts as long as the
+config holds the address; one saved by an earlier release gets its mark when it is first shown.
+
+**What is sent back** (`keepSecrets`). An address in its shown form stands for the stored one, wherever
+in the config it has moved to and whatever its receiver is called now, and it brings its secret along.
+One that stands for no stored address is a 422, never a guess. A full address without `secret` keeps
+the secret its receiver has for it, and `secret: ""` removes one. `PUT …/notifier?dryRun=true` asks the
+notifier (`checkConfig`), because only it knows what a shown form stands for: it answers as the save
+would.
+
+**Fields viz does not use** are refused in a webhook, a Slack entry, an inhibition rule and `delivery`
+(Alertmanager has more, `http_config` for one, and silence about them said that they worked). A config
+saved before that keeps its notifications: such a field is not used, and is shown as `…`, because it
+may hold a credential.
+
 **A notification that waits follows its destination.** An outbox row keeps the address it was
 decided for, and can wait there for minutes or hours while a receiver is down. Whatever changes
 the configuration (`setConfig`, or another destination in control) settles every waiting row in
@@ -1380,6 +1399,7 @@ in the module cache here, plus one fetched from the Go proxy for `go mod tidy`).
 | `anomaly.test.ts` | 28 | part 8: alert content against the library run on its own; NaN and pruning; the series cap, state limits per series, rule and object, rows per tick; state across evictions, a replayed tick, a crash in the commit, a newer release's rows and detector names, another tenant's rows; edits, intervals, rule files, `/api/v1/rules`; the monitors API: defaults, errors and warnings, the detectors guide and its evidence kinds, authorisation, tenant isolation, documented schemas; the defaults across the 2026-11-19 change (D33): rules stored by the release before (`test/fixtures/anomaly/`) evaluate as stored (EWMA, the MAD) after the upgrade, saved again they keep their stored defaults, key and state, a renamed monitor stays EWMA, a new rule gets robust z, the 4,000-point configuration nameable, within the per-series limit as ring blocks (22 series) and refused under a lower one with what fits, `PREVIOUS_DEFAULTS` pinned to the fixture, the default window's longest-printing state under the per-series limit |
 | `anomalystore.test.ts` | 25 | part 8, `store.anomaly-state` v2, readers first: this release (the gate as shipped) writes v1, the next (the gate on) reads it and writes v2, and rolled back to this release v2 is read and rewritten as v1, alerts and state as a run that never changed; the suite's gate switch takes effect; Float64 through base64 bit for bit (−0 as 0, not Float32); the library's robust z and seasonal states (six configurations, gaps, missing values, points off the grid) written and read back equal what JSON gives back; the ruler's evaluation from v2 rows equals it from v1 rows at every tick of 700–2,200 (gaps, evictions, replays), two rows a steady tick; one series gone quiet keeps no other's old entries, within the estimates; the caps in effect follow the version written (18 now, 55 with v2; the 4,000-point window within the limit with v2) and the CPU and memory models price robust z by its JSON size either way (D51 unchanged, 4,000 points 921 µs); through the Ruler object, the anomaly fixtures and today's defaults over 1,700 random ticks with evictions and replays: the same alerts, annotations and state as an object writing v1; two rows a tick at 18 and at 100 series;  v3 rows refused, kept and moved; a move carrying v2 rows, continued off the grid (explicit pairs); rows renumbered by a release without v2 read and rewritten whole; **after the review of D60 (m-12), 5 more**: the head lists the blocks the rows hold and their entries in all, and intact rows read whole (240 points); a missing block row (first, middle, last) refused naming it; a partial block (one series' entry gone), an entry cut short, a block the head does not list, a head without the list, and a list naming absurdly many blocks, each refused; 400 incremental ticks with a global gap, a series pruned and returning, every write's rows read back without an error; through the Ruler object (gate on), a block row deleted or cut to one series after 130 ticks: `state_unreadable` with the reason, and the rows kept exactly as they were |
 | `health.test.ts` | 27 | part 16 (D95): the reported bug through HTTP (monitors list, each monitor, `/api/v1/rules`: the same after `evictDurableObject`, and the next tick agrees); rows written per tick (0 steady, 1 for a change of health, of the error text or of the no-data flag, 3 for an outage across a 450-rule group and 3 for its end); a restored time the later of the row's and the cursor's (both directions); exact durations and no-data with `heartbeatMs: 0`; errors cut to 500 characters alike in memory and storage; an alarm replayed before and after eviction writing nothing; a crash inside the commit (nothing stored, memory not ahead) and after it (stored, back without a re-run); storage at version 3 migrated with every rule `unknown` until the next tick, the old cursor replaced at that tick; rows under a cursor without `ruleHealth` (a roll forward) not trusted; a row of another version read as nothing and rewritten; an entry for a rule the group no longer has ignored; another tenant's row neither read nor touched; a rule added since the last tick `unknown`; a removed and re-added rule `unknown`; a deleted group's rows gone; a save keeping a recording rule's and a failing rule's health; a moved group keeping health, and an older bundle `unknown`; the review of D95: the reviewer's F1 (two groups, a roll forward, only the fast group due), F2 and F4 (a rule over its limit: 0 rows a tick), a group reordered under rows a writer did not move, orphan and past-the-end rows deleted at load, release and the dead-man's switch (off, and an interval change), a save under a gone group's name; round 2: the reviewer's mask probes (HTTP 429 → 400, 10.0.0.1 → 10.0.0.2: each a change, shown after a restart), `errorKey` on each of the ruler's own messages, another tenant's row surviving the roll-forward delete, a raised flag (`ruleHealth: 2`) read as a flag |
+| `shown.test.ts` | 9 | part 17, what a read shows and what is sent back: no path, query or secret in 13 answers over HTTP, to a writer's and a reader's key, and 6 RPCs; marks the same for one address, different for two on a host, kept across reads, saves and an eviction, and other for another tenant; a shown config saved as it is, reordered, with an entry taken out, with its receiver renamed (every address and secret stays with its entry); a secret not passed on to another address in the same place; four shown forms that stand for nothing, one of them another tenant's, refused by save and dry run; a dry run and a save agreeing; unknown fields refused with their paths, and in a stored config named without their values |
 | `destinations.test.ts` | 12 | part 17, a notification still waiting when the configuration changes: its receiver removed (given up on in the same transaction, the reason in the history, nothing more sent, not retried); its address replaced (sent to the new one at once, signed, same key, attempts afresh); one of two webhooks removed (the other keeps its own notification and gets no second one); a change while a request is out, which then fails, is accepted, or fails for good; rows an earlier release left behind (address replaced; destination gone); a stored config this release cannot use: kept, looked at every 15 minutes, sent once it can; a stored config with addresses the rule refuses: compiled, http and a password still sent to, an IP address failed at once with the reason and not retried, each named in the receiver, refused with its path when saved again; the same for control's destination; the five redirects: not followed, failed at the first, the reason without the address |
 | `webhook.test.ts` | 7 | part 17, the rule for addresses itself (`contracts/webhook.ts`): what may be saved; IP addresses in 22 spellings and 300 random mixes of octal, decimal and hexadecimal parts; reserved, private, single-label and malformed names; http, user names and passwords and length told apart from what cannot be reached; values that are no address; no answer quotes the address |
 

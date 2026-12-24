@@ -6798,6 +6798,11 @@ point. The ruler applies it to every receiver of a notifier config, control to t
    where nothing can arrive (an IP address, a name that is not public) is not tried: each
    notification for it fails at once, with the reason in the monitor's history. Both are named
    wherever a receiver is shown (`integrations[].problem`).
+4. **A read shows where an address points and a mark, never its path** or query, which for many
+   services are the credential: `https://hooks.example.com/…#7f3a9c21`. The mark is random, stored
+   beside the config and the same wherever the same address stands. An address sent back in that form
+   means the stored one; one that means none is refused. A field viz does not use is refused, and in a
+   config stored before that it is shown without its value.
 
 **Why.** viz sends these requests from its own network to an address somebody typed, and the body holds
 the tenant's labels and annotations. Over http anyone on the way can read them, or answer in the
@@ -6820,8 +6825,16 @@ pin. (b) A list of allowed receivers: the narrowest rule, and most webhooks are 
 tenant never named, and an address that moved is a setting to correct. (d) Refuse every stored address
 that breaks the rule from the deploy on: working alert channels would stop without anybody having
 changed anything. (e) Rewrite a stored `http:` to `https:`: the receiver may not listen there, and viz
-would be changing what the tenant wrote.
+would be changing what the tenant wrote. For what a read shows: the host alone, as Slack's addresses
+were shown (two on one host look the same, and one sent back can only be matched by its place in the
+list, which is wrong after a deletion); the last characters of the address (a part of the
+credential); a hash of it (a short or guessable path can be tried against it).
 
 **Would change if.** A Worker can see or pin the address it connects to (then private addresses are
 refused at delivery too); a tenant needs a receiver inside a private network (then a tunnel, as a
 feature of its own, not an exception to the rule).
+
+**Storage.** The marks are a new row of the notifier's `meta` (k `marks`), which earlier releases do
+not read. After a rollback a config is shown as that release did, and an address sent to it in the new
+shown form would be saved as it stands; this release then names it as a problem and fails its
+notifications with the reason.
