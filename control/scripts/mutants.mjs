@@ -301,6 +301,9 @@ const mutants = [
   ['D114 body: each change of a proposal has a count of its own for what it copies', [['src/ops-proposals.ts', 'applyOps(doc, ch.ops, copies)', 'applyOps(doc, ch.ops)']]],
   ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
   ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
+  ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
+  ['D114 names: only control characters are refused', [['src/util.ts', String.raw`/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u`, String.raw`/[\p{Cc}]/u`]]],
+  ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
 ]
 
 const only = process.argv[2]

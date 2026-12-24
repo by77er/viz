@@ -43,6 +43,23 @@ export function str(v: unknown, field: string, { min = 1, max = 200, optional = 
   return s
 }
 
+/** Control characters (a line break, NUL), ones without a width or that draw a blank letter, ones that turn the text around them, and halves of a pair. Variation selectors are let through: signs are written with them. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u
+
+/**
+ * `str` for a text that names somebody or something: every character of it can be seen, and none changes how
+ * its neighbours are shown (U+202E): lists and the audit log tell keys and people apart by it.
+ */
+export function nameStr(v: unknown, field: string, limits: { min?: number; max?: number; optional?: boolean } = {}): string | undefined {
+  const s = str(v, field, limits)
+  const unseen = s === undefined ? null : UNSEEN.exec(s)
+  if (unseen) {
+    const point = unseen[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')
+    throw invalid(`"${field}" has a character that is not shown, or that changes how the text around it is shown: U+${point}.`, `Leave it out: "${field}" may have letters, digits, punctuation, symbols and spaces of any script.`, { field })
+  }
+  return s
+}
+
 export function int(v: unknown, field: string, min: number, max: number): number {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
     throw invalid(`"${field}" must be an integer from ${min} to ${max}.`, `Send "${field}" as a whole number in that range.`, { field })

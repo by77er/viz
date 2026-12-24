@@ -39,7 +39,7 @@ curl -sS https://viz.bitcru.sh/api/v1/control/keys \
   -d '{"name": "claude-readonly", "kind": "agent", "scopes": ["read", "dashboards:read", "monitors:read"]}'
 ```
 
-The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) makes a key that stops working by itself.
+The answer holds the key once. `expiresAt` (RFC 3339, at least 5 minutes away) makes a key that stops working by itself. A name has up to 80 characters of any script; line breaks and characters that are not shown, or that change the direction of the text, are refused (422).
 
 ## Rotate, disable, delete {#lifecycle}
 
