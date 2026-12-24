@@ -36,6 +36,8 @@ const SLICE = 30 * 60
 
 async function main() {
   const keys = JSON.parse(readFileSync(KEYS, 'utf8')) as { write: string; admin?: string }
+  if (!keys.admin) throw new Error('the keys file has no admin key: start the stack again (node real/stack.mjs stop; node real/stack.mjs start)')
+  await keepTheWindow(keys.admin)
   const mock = syntheticStorage().all()
   let requests = 0
   let samples = 0
@@ -63,10 +65,10 @@ async function main() {
     console.log(`wrote ${new Date(from * 1000).toISOString().slice(11, 16)}..${new Date(to * 1000).toISOString().slice(11, 16)}: ${series.length} series, ${n} samples, ${body.length} bytes -> ${res!.status}`)
   }
   console.log(`seed: ${requests} Remote Write requests, ${samples} samples`)
-  await seedDashboards(keys)
+  await seedDashboards(keys.admin)
 }
 
-type Answer = { status: number; json: { code?: string; detail?: string; lint?: unknown[]; key?: { id: string }; secret?: string } | null }
+type Answer = { status: number; json: { code?: string; detail?: string; kv?: string; lint?: unknown[]; key?: { id: string }; secret?: string } | null }
 
 async function control(method: string, route: string, key: string, body: unknown): Promise<Answer> {
   const res = await fetch(`${BASE}/api/v1/control${route}`, {
@@ -83,6 +85,16 @@ async function mustControl(method: string, route: string, key: string, body: unk
 }
 
 /**
+ * The window is a fixed day and this stack's clock is the machine's, so the tenant keeps its samples as long as control allows
+ * (ten years). With the default, 30 days, its maintenance deletes each file as soon as it is flushed once the day is older than
+ * that, and queries answer from what is not flushed yet: correct, and not what the mock says.
+ */
+async function keepTheWindow(admin: string) {
+  const r = await mustControl('PUT', '/settings/retention', admin, { value: { metric_samples_days: 3650 } })
+  if (r.json?.kv !== 'published') throw new Error(`the retention was stored and is not published (kv: ${r.json?.kv}): start the stack again`)
+}
+
+/**
  * The mock's dashboards (mock/dashboards.ts), created in the real control plane through its own
  * API (`POST /api/v1/control/dashboards`, which validates each spec with the dashboard model),
  * so the same read requests can be sent to both and the answers compared (e2e/contract.cjs,
@@ -91,9 +103,7 @@ async function mustControl(method: string, route: string, key: string, body: unk
  * say so, and that setting and the agent's key are put back when the dashboards are there.
  * A dashboard that is already there (the seed was run before) is left as it is.
  */
-async function seedDashboards(keys: { admin?: string }) {
-  const admin = keys.admin
-  if (!admin) throw new Error('the keys file has no admin key: start the stack again (node real/stack.mjs stop; node real/stack.mjs start)')
+async function seedDashboards(admin: string) {
   let created = 0
   const create = async (d: (typeof SEED_DASHBOARDS)[number], key: string) => {
     const { status, json } = await control('POST', '/dashboards', key, { spec: d.spec, message: d.message, ...(d.owner !== null ? { owner: d.owner } : {}) })
