@@ -956,6 +956,13 @@ const MUTANTS = [
     find: 'rowsAtLeast: rows?.certain ?? 0,',
     replace: 'rowsAtLeast: rows?.rows ?? 0,',
   },
+  {
+    name: "D110: the plan gives the other signal's limit on rows",
+    tests: ['test/sigplan.test.ts'],
+    file: 'src/signals.ts',
+    find: "rowsLimit: q.lang === 'logql' ? c.limits.maxLogRows : c.limits.maxSpans,",
+    replace: "rowsLimit: q.lang === 'logql' ? c.limits.maxSpans : c.limits.maxLogRows,",
+  },
 ]
 
 function run(cmd, args, opts = {}) {

@@ -977,6 +977,7 @@ export async function signalPlan(c: Context, q: PlanRequest): Promise<SignalPlan
       bytesToRead: rounds.reduce((a, r) => a + r.bytes, 0),
       rowsAtLeast: rows?.certain ?? 0,
       rowsAtMost: partial ? null : (rows?.rows ?? 0),
+      rowsLimit: q.lang === 'logql' ? c.limits.maxLogRows : c.limits.maxSpans,
       partial,
       refusal,
     }

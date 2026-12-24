@@ -940,8 +940,8 @@ times per shard at most, then 503; never an empty or partial tail). One place ev
 
 `/api/v1/plan` with `lang=traceql` or `lang=logql` (the parameter `query`; `start`, `end`, `step`, or `time` for a LogQL
 metric query at one time; times as Loki's API reads them; GET and POST) answers `SignalPlan` (`contracts/engine.ts`): what
-the query returns (`traces`, `lines` or `numbers`), the files and bytes it would read, how many rows it is sure to hold and
-at most would hold, and the refusal its limits would give. `signalPlan` (`src/signals.ts`) uses the engine's parser, the
+the query returns (`traces`, `lines` or `numbers`), the files and bytes it would read, how many rows it is sure to hold, at
+most would hold and may hold, and the refusal its limits would give. `signalPlan` (`src/signals.ts`) uses the engine's parser, the
 file plans and the checks before fetching that the query itself uses, under the limits of the query's own signal (D85), and
 stops there: one ledger call for each table (two for a search, asked again while the ledger changes between them), no
 shard, no leaf and no R2 object.

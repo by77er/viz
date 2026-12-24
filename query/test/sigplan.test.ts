@@ -206,6 +206,18 @@ describe('the refusal is the one the query gets', () => {
     await limits(w.a, { trace_query_max_spans: 1 })
     expect([(await planOf(w.a.key, trace)).refusal?.errorType, (await planOf(w.a.key, log)).refusal]).toEqual(['execution', null])
   })
+
+  it('says how many rows one query may hold: up to that many are answered, one more is refused', async () => {
+    const [trace, search, log] = ['metrics/0', 'search/0/1', 'loki/0/forward'].map((id) => byId(id).params)
+    await limits(w.a, { log_query_max_rows: 700, trace_query_max_spans: 2500 })
+    expect([(await planOf(w.a.key, trace!)).rowsLimit, (await planOf(w.a.key, search!)).rowsLimit, (await planOf(w.a.key, log!)).rowsLimit]).toEqual([2500, 2500, 700])
+    const { params } = asPlan(LINES)
+    for (const [most, status] of [[40, 200], [39, 422]] as const) {
+      await limits(one, { log_query_max_rows: most })
+      const p = await planOf(one.key, params)
+      expect([p.rowsAtMost, p.rowsLimit, (await run(one.key, LINES)).status]).toEqual([40, most, status])
+    }
+  })
 })
 
 describe('whose data, and which queries', () => {
