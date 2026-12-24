@@ -227,6 +227,9 @@ const mutants = [
   ['value (D116): a stream label may be as long as a metadata value', 'src/logs.ts', 'pairs(raw, LOG.maxValueBytes, LogReject.labelName', 'pairs(raw, this.maxMetadataValueBytes, LogReject.labelName'],
   ['value (D116): the refusal names 8,192 bytes whatever the deployment allows', 'src/logs.ts', 'this.mdValueReason = metadataValueReason(maxMetadataValueBytes)', 'this.mdValueReason = LogReject.mdValue'],
   ['value (D116): a record is written whole before its metadata is found too large', 'src/logs.ts', "      if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n    }\n", "    }\n    if (total > LOG.maxMetadataBytes) return undo(LogReject.mdTooLarge)\n"],
+  // Remote Write at the path of Mimir and Cortex (D116)
+  ['push (D116): /api/v1/push is not served', 'src/index.ts', "new Set(['/api/v1/write', '/api/v1/push'])", "new Set(['/api/v1/write'])"],
+  ['push (D116): /api/v1/push is taken for OTLP', 'src/index.ts', "path === '/v1/metrics' ? otlpMetrics(req, env)", "path !== '/api/v1/write' ? otlpMetrics(req, env)"],
   // the status decides whether the data survives (D116; README "What senders do with each status")
   ['status (D116): a full buffer answered 429, which Prometheus drops', 'src/index.ts', "return render(503, 'ingest buffer is full;", "return render(429, 'ingest buffer is full;"],
   ['status (D116): an unforeseen error answered 500, which OpenTelemetry senders drop', 'src/index.ts', "return render(503, 'ingest failed;", "return render(500, 'ingest failed;"],

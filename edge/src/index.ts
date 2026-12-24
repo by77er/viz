@@ -297,6 +297,9 @@ async function lokiPush(req: Request, env: Env, limits: Limits): Promise<Respons
   return new Response(null, { status: 204 })
 }
 
+/** Where Remote Write is taken: Prometheus's path, and the one a sender to Mimir or Cortex has in its configuration. One endpoint: nothing differs but the address. */
+const REMOTE_WRITE_PATHS: ReadonlySet<string> = new Set(['/api/v1/write', '/api/v1/push'])
+
 /** An answer in the form the path's senders read: plain text, or a `Status` for OTLP. */
 type Render = (status: number, message: string, headers: Record<string, string>) => Response
 
@@ -334,7 +337,7 @@ export default {
       if (path === '/healthz') {
         return req.method === 'GET' || req.method === 'HEAD' ? text(200, 'ok\n') : text(405, 'method not allowed', { Allow: 'GET' })
       }
-      if (path === '/api/v1/write' || path === '/v1/metrics') {
+      if (path === '/v1/metrics' || REMOTE_WRITE_PATHS.has(path)) {
         if (req.method !== 'POST') return text(405, 'method not allowed', { Allow: 'POST' })
         return await (path === '/v1/metrics' ? otlpMetrics(req, env) : remoteWrite(req, env, limitsFrom(env.INGEST_LIMITS)))
       }
