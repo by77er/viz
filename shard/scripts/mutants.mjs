@@ -8,7 +8,9 @@
 //   node scripts/mutants.mjs --check                             only check that every pattern applies
 //
 // AGENTS.md (Evidence): never in place in the shared checkout; the script refuses to run inside
-// a git checkout. Copy `contracts/` and `shard/` (with a link to `shard/node_modules`) elsewhere.
+// a git checkout. Copy the repository without `.git` elsewhere (`shard/node_modules` may be a link): the
+// tests import from the directories named in NEEDS. Without one of them no test starts, and every mutant would
+// be reported as killed. For the same reason run the unmutated tests in the copy first.
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +21,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const check = process.argv[2] === '--check'
 if (!check && existsSync(`${ROOT}.git`)) {
   console.error(`mutants: ${ROOT} is a git checkout. Run this on a copy in a scratch directory (AGENTS.md, Evidence).`)
+  process.exit(2)
+}
+const NEEDS = ['contracts', 'edge/src', 'engine/wasm/js', 'engine/wasm/test', 'ledger/src', 'ledger/bench/prereg']
+const absent = NEEDS.filter((d) => !existsSync(ROOT + d))
+if (!check && absent.length) {
+  console.error(`mutants: this copy lacks ${absent.join(', ')}, which the tests import from: none would start, and every mutant would look killed.`)
   process.exit(2)
 }
 
@@ -95,8 +103,10 @@ const mutants = [
   //    and janitor/ as well: shard/README.md, "Mutation checks" (run over a copy of the tree). ──
   ['D61: acknowledge before logged (a committed registration is taken as logged)', F, '        logged = answer.logged === true', '        logged = true', T.registration],
   ['D61: acknowledge before logged (a new stream is accepted unregistered)', F, "    return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", '    return true', T.registration],
-  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal()', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal() }', T.registration],
-  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: ms + Math.floor(Math.random() * ms) }", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: ms + Math.floor(Math.random() * ms) }", T.registration],
+  ['D61: an append parks on the registration instead of being refused', F, '        if (!this.accepts(s)) return this.registeringRefusal(req.tenant)', '        if (!this.accepts(s)) { await this.register(req.tenant); if (!this.accepts(s)) return this.registeringRefusal(req.tenant) }', T.registration],
+  ['D61: 429 instead of a retryable scope (refused as `tenant`)', F, "    return { status: 'backpressure', scope: 'registering', retryAfterMs: Math.max(", "    return { status: 'backpressure', scope: 'tenant', retryAfterMs: Math.max(", T.registration],
+  ['D111: a first refusal says to come back before a registration can be done', F, 'Math.max(ms, usual - gone)', 'ms', T.registration],
+  ['D111: every refusal says to wait for a whole registration', F, 'Math.max(ms, usual - gone)', 'usual', T.registration],
   ['D61: a read naming a lost stream does not start and register a fresh one', F, '        const fresh = this.createStream(tenant, 0, incarnation)', "        if (Date.now() > 0) return { status: 'incarnation_mismatch', incarnation: 0 }\n        const fresh = this.createStream(tenant, 0, incarnation)", T.registration],
   ['D61: an answer without `logged` (an older ledger) is taken as logged', F, '        logged = answer.logged === true', '        logged = answer.logged !== false', T.registration],
   ['D61: no single-flight', F, '    if (r.inFlight) return r.inFlight\n', '', T.registration],
@@ -104,6 +114,12 @@ const mutants = [
   ['D61: S5 is not healed (m-7)', F, '    if (!s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1) return', '    return', T.registration],
   ['D61: the alarm does not retry registrations', F, '    const due = [...this.regs].filter(([, r]) => r.inFlight === null && r.at <= now)', '    const due = [...this.regs].filter(() => false)', T.registration],
   ["D61: a new stream's registration is not rebuilt from storage", F, '        if (!s.registered && s.nextSeq === 1 && !this.regs.has(tenant)) this.regs.set(tenant, this.newRegistration(s.incarnation, at))', '', T.registration],
+  // ── streams registered ahead of their senders (D111) ──
+  ['D111: an append looks into every stream that holds nothing', F, '    for (const [tenant, s] of this.streams) {\n      if (holdsNothing(s)) continue\n      const unsent', '    for (const [tenant, s] of this.streams) {\n      const unsent', T.registration],
+  ['D111: the look for pending segments goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', '      if (this.ctx.storage.sql.exec(`SELECT 1 AS x FROM segment', T.registration],
+  ["D111: the cron's question goes into every stream that holds nothing", F, '      if (holdsNothing(s)) continue\n      const r = sql.exec(`SELECT COUNT(*)', '      const r = sql.exec(`SELECT COUNT(*)', T.registration],
+  ['D111: the alarm goes into every stream that holds nothing', F, '      if (holdsNothing(s)) continue\n      // 1. Seal streams', '      // 1. Seal streams', T.registration],
+  ['D111: a stream with one batch is taken for one that holds nothing', F, 'const holdsNothing = (s: Stream): boolean => s.nextSeq === 1', 'const holdsNothing = (s: Stream): boolean => s.nextSeq <= 2', T.registration],
   // ── time bounds of span and log batches (D72; review m-3 of design/reviews/signals-end-to-end.md) ──
   ['D72: hull lower edge off by one (a batch whose last start is exactly minTs is skipped)', TT, SKIP, SKIP.replace('t.max_ts < ?', 't.max_ts <= ?'), T.bounds],
   ['D72: hull upper edge off by one (a batch whose first start is exactly maxTs is skipped)', TT, SKIP, SKIP.replace('t.min_ts > ?', 't.min_ts >= ?'), T.bounds],

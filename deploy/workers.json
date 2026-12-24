@@ -86,6 +86,20 @@
           "why": "D70 after its two reviews: the first viz-control whose credentials carry their expiry (an older one mints credentials the Worker can never refuse as expired, and keys the token endpoint per presented client_id: B-1), asks a tenant's fuse only after the credential's own limit (R2-M1), and lists credentials found dead (R2-M2: an older one lets a stock of refresh tokens trip the token fuse for 30 days, revocation included), and never lists a rotated refresh token of a live grant (round 3, R3-B1: LISTED exists from round 3 on; a viz-control with round 2 alone would let a thief stop reuse detection)"
         }
       }
+    },
+    {
+      "name": "registration-before-writes",
+      "writer": "viz-ingest",
+      "var": "SHARD_REGISTRATION",
+      "why": "with it, a shard refuses the first writes of a stream its tenant's ledger has not logged (scope registering: D61, switched on by D111), and the edge beside it must answer senders 503 with Retry-After. During a promotion or a rollback an edge of one version calls shards of the other. Turning it off leaves streams registered, which every release reads",
+      "$comment": "any value counts as on, lazy too (the check fails closed); the floor has been serving since 2026-11-28, so neither value keeps a release out",
+      "floors": {
+        "viz-ingest": {
+          "schema": "shard.Shard",
+          "at_least": 3,
+          "why": "D61: the first released edge that answers a shard's registering refusal 503 with Retry-After shipped with the shard's migration 3 (375e9ba, 2026-11-28; edge/src/route.ts). An older edge answers it 429, which Prometheus does not retry unless told to: the samples of that request are dropped by the sender"
+        }
+      }
     }
   ],
   "workers": [

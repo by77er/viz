@@ -244,7 +244,6 @@ vitest 5 · fast-check 4 · axe-core 4.14.
 | `e2e/spacing.cjs`, `mutants-spacing.cjs`, `spacing-shots.cjs` | The page layout rule as rendered on every page and state (gutter, regions `space-6` apart, head lines, loads that do not move, the same heights across pages and between the two lists); its mutants on a copy; the page-spacing review's images |
 | `e2e/measure-review2.cjs` | One timing of "Show 50 more" and "Copy link" at both layouts (the second review's fixes) |
 | `src/lib/scrollKeeper.ts` | A reload lands where the page was scrolled to |
-| `src/lib/recording.ts`, `clock.ts`, `src/shell/Recording*.tsx`, `scripts/recording-mutants.mjs` | A recording, the public demo (D97): whether this is one, the app's "now", what it says and how it refuses; its mutants on a copy |
 | `src/keys/`, `src/api/keys.ts` | Settings, Keys (a chunk of its own): the list and its dialogs; `model.ts` (scopes in words, this tab's key, the last admin key, states, the text form); control's key routes |
 | `mock/keys.ts` | control's key routes over keys kept in memory (the mock's own keys and those made through it), with test hooks (`/__mock/keys`) |
 | `e2e/keys.cjs`, `measure-keys.cjs`, `mutants-keys.cjs`, `keys-shots.cjs` | Keys end to end; their speed; their mutants on a copy; their review images |
@@ -268,111 +267,6 @@ There is no logs or traces view and no editing of dashboards or monitors ("Not i
 `/dashboards`, `/monitors`, `/help`, `/settings`.
 In this version `/dashboards` and `/monitors` are unlisted: they open at their address, but the
 navigation, the palette and Help do not name them ("Released in this version").
-
-## A recording: the public demo (D97)
-
-The public demo (`demo/frozen/`) serves this app, unchanged, over answers recorded at one instant. The app
-behaves as a recording's when the document it starts from says so: a `meta` element `viz-recording`
-holding the descriptor of `contracts/public.ts`. **Without that element nothing here applies**: the app
-makes the same requests, draws the same pages and says the same words as if this section did not exist.
-The gateway never writes the element.
-
-### What is implemented (recording)
-
-- **What it is** (`src/lib/recording.ts`): the descriptor is read from the document once, before anything
-  is drawn, and nothing is asked for. A descriptor that cannot be read counts as none. The page it names
-  for `/` is taken only when it is a path of this app.
-- **The clock** (`src/lib/clock.ts`): `now()` is the recording's instant, and `Date.now()` on every other
-  deployment. Every range that ends "now" and every age goes through it. Code that shows data uses `now()`;
-  code that measures how long something took uses the real clock.
-- **Who is in** (`src/shell/session.tsx`): every tab, as the recording's tenant, with the scopes to read
-  and no others. `whoami` is not asked, and a key the tab held is forgotten. So no page offers signing in or
-  out, acknowledging or silencing.
-- **What it says** (`src/shell/RecordingBanner.tsx`): "A recording of the synthetic demo shop as of 24 Dec
-  10:15 UTC." under the bar on every page, in the reader's zone. Help opens with "This demo" and leaves out
-  keys and actions; Settings shows when it was recorded and until when it is shown, in place of the key.
-- **Time ranges**: "Show later" stops at the instant, "Show earlier" where the metrics begin, and no preset
-  is longer than the recording. A link may still ask for more: the range is drawn with what there is, and
-  its line says from when to when the recording goes. Nothing refreshes, and there is no Refresh.
-- **Where to begin** (`src/explore/ExplorePage.tsx`): before the first query, Explore lists the queries the
-  recording offers, as it lists the mock's. A live deployment's data is not known to the app, so it lists none.
-- **Refusals** (`src/shell/RecordingRefusal.tsx`): `not_recorded`, `read_only` and `recording_ended` are an
-  empty state with a way back ("Not in this recording"), never a fault, and never asked again.
-- **The limit for each address** (`src/dashboards/store.ts`, `LoadSummary.tsx`): when it refuses a
-  dashboard's panels, the page says so once with the seconds left, and asks for those panels again by itself.
-  On any other deployment a 429 is one panel's error with its own Retry, as before.
-
-A new view works in the demo when it takes the time from `now()`, shows `RecordingRefusal` for an error
-whose kind is `recording`, and has its requests recorded (`demo/README.md`, "Add a view's answers").
-
-### Not implemented (recording)
-
-- The app cannot tell which queries were recorded: it asks, and the recording refuses.
-- One recording for each deployment. There is no choosing between instants.
-
-### Verification (recording)
-
-Main is c98a86f1, the commit this was built on. Both trees were run the same way on GitHub's runners (Ubuntu
-24.04, 4 cores, Chromium of Playwright 1.63), on 2026-12-24, each with its own production build.
-
-**A page that is not a recording is main's page.**
-
-- *The same pages.* Main's build and this one were served behind one address over the same mock, at the same
-  instant, and 25 pages (sign-in, every view, an empty, a wrong and an outdated query, a dashboard and a monitor
-  that do not exist, each dashboard and four monitors) were opened in each, at 1440 and 400 px, light and
-  dark: **all 100 have the same pixels, the same words and the same requests**. A pair that differed was taken again,
-  twice at most, because the mock's own clock may pass a minute between two loads and because a rounded
-  corner's pixel is now and then one step off; a real difference stays. It found two: a sentence that a
-  recording leaves out had become a text node of its own, on Help and in Explore's empty state, and moved the
-  letters beside it by a fraction of a pixel. Both are one string again.
-- *The same suites.*
-
-  | Suite | main | this change |
-  |---|---|---|
-  | `npm test` | 297 of 297 | 317 of 317 (20 new) |
-  | `e2e/app.cjs` | 158 of 159 | 158 of 159 |
-  | `e2e/errors.cjs` | 14 of 14 | 14 of 14 |
-  | `e2e/dashboards.cjs` | 125 of 129 | 125 of 129 |
-  | `e2e/monitors.cjs` | 87 of 88 | 88 of 88, 88 and 87 (three runs) |
-  | `e2e/keys.cjs` | 135 of 135 | 135 of 135 |
-  | `e2e/prod.cjs` | 22 of 23 | 22 of 23 |
-  | `e2e/spacing.cjs` | 479 of 479 | 479 of 479 |
-  | `e2e/layers.cjs` | 212 of 212 | 212 of 212 |
-
-  The checks that fail are the same on both, with the same words. `app.cjs` expects Help's sections without
-  "Documentation", and `prod.cjs` the document without its links to the documentation: both are main's since the
-  public docs. In `dashboards.cjs` three expect a 43 px column that is 44 px wide on that runner, and one a
-  reload without a shift; all four pass on the machine this was written on (129 of 129, main). In `monitors.cjs` the
-  check that a monitor's page shows the list's values "at once" failed in main's one run there and in one of this
-  change's three; on the machine this was written on, main passes it (88 of 88). `layers.cjs` needs
-  `VIZ_E2E_MOCK_PORT` set apart from `VIZ_E2E_APP_PORT`: on neighbouring ports it takes one of its own twice.
-
-**A recording.** `src/lib/recording.test.ts`, `src/shell/recording.test.ts` and `src/dashboards/store.test.ts` hold
-the rules above; `demo/frozen/e2e/tour.mjs` opens every page of the demo in a browser (`demo/README.md`).
-`scripts/recording-mutants.mjs` breaks the rules one at a time on a copy, after the unmutated suite has passed there:
-**44 of 44 are caught**. The first four are ways in which a page that is no recording would change.
-
-| What is broken | Mutants | Caught by |
-|---|---|---|
-| a live page: a 429 asked again by itself, or with the recording's words; any error read as a refusal; `/` opening elsewhere | 4 | `store.test.ts`, `shell/recording.test.ts` |
-| the clock: "now" is the browser's; nothing is a recording | 2 | `lib/recording.test.ts`, `store.test.ts` |
-| the descriptor: no examples, or half ones; a page to open that is not this app's; an instant that is not one; not read-only; metrics that begin after the instant | 6 | `lib/recording.test.ts` |
-| landing, session, who is in: Explore, empty; a key that was held is kept; nothing shown until `whoami`; may acknowledge | 4 | `shell/recording.test.ts` |
-| the notice: without its instant; the zone on the next line; an alert | 3 | `shell/recording.test.ts` |
-| refusals: read as faults, in the API's words, with a critical mark, guessing why, without the count | 7 | `shell/recording.test.ts` |
-| ages and facts: "updated just now", "… ago", "all answered", "Not acknowledged" | 4 | `shell/recording.test.ts` |
-| time ranges: "(now)", 7 d, past either end, a range before the recording | 9 | `shell/recording.test.ts` |
-| the limit for each address: never asked again, asked too soon, said in every panel, as a small line, with a mark | 5 | `store.test.ts`, `shell/recording.test.ts` |
-
-Not done: the browser suites do not know recordings (no mock serves one); the tour takes their place.
-
-### Known risks (recording)
-
-- `RECORDING_META` and the descriptor's shape are written twice: in `contracts/public.ts` and in
-  `src/lib/recording.ts`, because the app's build does not take `contracts/`. The demo's tests read what
-  its Worker serves with the app's own reader, so a difference fails there, not here.
-- A view that reads `Date.now()` where it should read `now()` shows ages of weeks on the demo. The unit
-  tests hold the views that exist; the demo's tour looks for such words on every page.
 
 ## Layers: the editor's suggestions and every overlay (D96)
 

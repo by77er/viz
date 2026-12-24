@@ -471,7 +471,7 @@ describe('configuration values (re-check of D72, r2-m-3)', () => {
     // Listed here independently of the source: which fields 0 is meaningless for.
     const positive = new Set(['maxBatchBytes', 'sealBytes', 'tenantMaxBytes', 'shardMaxBytes', 'seriesWindowMs', 'seriesExactMax', 'maxGroupBytes', 'tailScanMaxBatches', 'registerTimeoutMs', 'maxRegistrations', 'rateWindowMs'])
     const fields = Object.keys(DEFAULT_CONFIG) as (keyof ShardConfig)[]
-    expect(fields).toHaveLength(28)
+    expect(fields).toHaveLength(29)
     let refused = 0
     for (const k of fields) {
       if (k === 'registration') {
@@ -491,7 +491,7 @@ describe('configuration values (re-check of D72, r2-m-3)', () => {
         refused++
       }
     }
-    expect(refused).toBe(27 * BAD_NUMBERS.length + 11 + 7)
+    expect(refused).toBe(28 * BAD_NUMBERS.length + 11 + 7)
     // Nothing of all that was applied or stored.
     expect(await s.configure({})).toEqual(DEFAULT_CONFIG)
     expect(await show(s, tenant, inc, HOUR0)).toEqual(WHOLE)
