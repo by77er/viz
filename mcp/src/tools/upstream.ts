@@ -33,6 +33,9 @@ export async function ask<T>(s: Session, call: (o: QueryOptions) => Promise<Resu
 /** Whether the query service refused for the size of what it would read or hold: a shorter range may pass. */
 export const isLimit = (r: Result<unknown>): r is Extract<Result<unknown>, { ok: false }> => !r.ok && r.errorType === 'execution' && limitName(r.error) !== null
 
+/** Whether an engine refused for the number of series the query makes, in the words of either. */
+const tooManySeries = (r: { errorType: string; error: string }): boolean => r.errorType === 'execution' && /\bmore than \d+ series\b|\bmaximum of series\b/.test(r.error)
+
 /**
  * `call` over `r`, or, when that is more than the limits allow, over a shorter range at the end of
  * `r`. For lists of names only: a query is refused, never answered for a range nobody asked for.
@@ -149,7 +152,7 @@ export function signalError(res: Extract<Result<unknown>, { ok: false }>, q: { l
       ...(w ? { meta: { suggestedRange: { from: w.start, to: w.end } } } : {}),
     })
   }
-  if (/\bseries\b/.test(res.error) && res.errorType === 'execution') return new ToolError('query-failed', 'The query gives more series than one query may.', 'Group by fewer labels, or keep the largest with topk().', { status: 422, detail })
+  if (tooManySeries(res)) return new ToolError('query-failed', 'The query gives more series than one query may.', `Group by fewer labels, or select less: a series counts before topk() or a comparison leaves it out.${q.lang === 'logql' ? ' After | json or | logfmt every field is a label: name the ones to group by.' : ''}`, { status: 422, detail })
   if (res.errorType === 'timeout') {
     const w = shorterRange('', q.r)
     return new ToolError('query-failed', `${what[0]!.toUpperCase()}${what.slice(1)} did not finish in time; nothing was answered in part.`, `${w ? `Ask for a shorter range, for example ${rangeArgs(w)}, or ask` : 'Ask'} again: a second run can be faster.`, { status: 502, detail })

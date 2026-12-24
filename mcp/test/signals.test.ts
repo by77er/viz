@@ -264,11 +264,18 @@ describe('a refusal says what to do next', () => {
     expect(promql.text).toContain('call again with "lang": "logql"')
   })
 
-  it('too many series', async () => {
-    const many = other({ prom: { signalErrors: { '/loki/api/v1/query_range': [422, 'maximum of series (500) reached for a single query'] } } })
-    const r = await logql('sum by (service_name) (count_over_time({service_name=~".+"} [1m]))', {}, many)
-    expect(r.status).toBe(422)
-    expect(r.text).toContain('Group by fewer labels')
+  it('too many series, and a line that cannot be parsed, are told apart: both name series', async () => {
+    const said = async (path: string, words: string, f: typeof logql, expr: string) => f(expr, {}, other({ prom: { signalErrors: { [path]: [422, words] } } }))
+    const lines = await said('/loki/api/v1/query_range', 'limit exceeded: maximum of series (500) reached for a single query', logql, 'sum by (path) (count_over_time({service_name=~".+"} | json [1m]))')
+    const spans = await said('/api/metrics/query_range', 'evaluation error: the query produces more than 10000 series', traceql, '{ } | rate() by (name)')
+    for (const r of [lines, spans]) {
+      expect([r.status, r.structured.error.code]).toEqual([422, 'query-failed'])
+      expect(parts(r).trusted).toContain('The query gives more series than one query may.\nFix: Group by fewer labels, or select less')
+    }
+    const json = await said('/loki/api/v1/query_range', `pipeline error: 'JSONParserErr' for series: '{service_name="web"}'.\nUse a label filter to intentionally skip this error.`, logql, 'sum(count_over_time({service_name="web"} | json [1m]))')
+    expect(json.status).toBe(422)
+    expect(parts(json).trusted).toContain('add | __error__="" before the aggregation')
+    expect(parts(json).trusted).not.toContain('more series')
   })
 
   it('a deployment without traces and logs says so, for every tool', async () => {
