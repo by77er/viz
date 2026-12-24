@@ -843,6 +843,13 @@ One /48 then spends at most 120 of the 1,200, and blocking takes 10 distinct /48
 - The gateway and deploy suites were not rerun.
 - The docs merge was read only for auth paths.
 
+## The answers and the counts of the OAuth endpoints (2026-12-24)
+
+Two findings of the security review of a new approval page, which is still being built, concerned `main` as well and were repaired there first, in pull
+request #38: what an answer may repeat of a request, and what a request is counted as (D70, "A network's requests are counted for each use"). The report
+itself is published with that page. The review of the pull request turned down a part of the first version, a count for each kind of sender: taken out,
+with a test that no header a sender writes gives it another count.
+
 ## Design review of the OAuth consent page (security review A7, 2026-12-10)
 
 An expert design review of the consent page's wording at `4e8abf2`, by a reviewer who did not write

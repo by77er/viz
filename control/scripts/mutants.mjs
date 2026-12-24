@@ -1,5 +1,6 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
 //   node scripts/mutants.mjs [substring of a mutant's name]
+//   node scripts/mutants.mjs --check   runs nothing: every replacement still applies, once (deploy/ci/mutants-check.cjs)
 //   MUTANT_TESTS='test/keys.test.ts' MUTANT_TIMEOUT_S=120 node scripts/mutants.mjs D88
 // Each mutant runs with a module cache of its own (AGENTS.md: a shared cache can serve the previous
 // mutant's code). A run that outlives MUTANT_TIMEOUT_S (default 900) is "killed (timeout)": the
@@ -9,21 +10,23 @@
 //
 // It edits the sources in place (here and in ../contracts), so run it from control/ in a COPY
 // of the repository outside any git work tree (AGENTS.md: a mutant caught in a commit ships).
-// The copy needs control/ (with node_modules), contracts/, edge/src, shard/src, ruler/src,
-// mcp/src and dashboard/{src,examples,schema,package.json}, and janitor/src, compact/src and
-// flush/src (test/settings.test.ts reads retention with the janitor's own parser). It refuses to
-// run in a work tree.
+// The copy needs control/ with node_modules, and most of the other components, whose own code the
+// tests drive (the ruler, the MCP server, the janitor's parser of a retention record): leave out only
+// `.git`. It refuses to run in a work tree.
 import { execSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-try {
-  execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
-  console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see the header of this file).')
-  process.exit(2)
-} catch {
-  // Not a work tree (or no git): a copy. Go on.
+const CHECK = process.argv.includes('--check')
+if (!CHECK) {
+  try {
+    execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
+    console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see the header of this file).')
+    process.exit(2)
+  } catch {
+    // Not a work tree (or no git): a copy. Go on.
+  }
 }
 
 const INVOKE_TENANT_CHECK = "if (this.tenant === '' || id.tenant !== this.tenant) throw new Problem(401, 'unauthenticated', 'The credential is not usable.', 'Use a key of a provisioned tenant.')"
@@ -65,11 +68,11 @@ const mutants = [
     ['src/ops-dashboards.ts', "  t.audit(c.actor, c.now, 'dashboard.owner', 'dashboard', dash.id, { owner: dash.owner }, { owner })\n", ''],
   ]],
   ['disabled key still accepted by the Tenant object', [['src/tenant.ts', 'WHERE s.tenant = ? AND s.key_id = ? AND k.disabled = 0', 'WHERE s.tenant = ? AND s.key_id = ?']]],
-  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }\n    t.publish', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }\n    t.publish']]],
+  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }']]],
   ['old secret kept in KV after a rotation without overlap', [['src/ops-keys.ts', "t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation", "[] as { key_id: string }[]) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation"]]],
   ['revocation generation not bumped on disable', [['src/ops-keys.ts', '    if (disabled) bumpRevocation(t, c.now)\n', '']]],
   ['key deleted without its name as confirmation', [['src/ops-keys.ts', 'if (confirm !== row.name) {', 'if (false) {']]],
-  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', 'if (others.length === 0) {', 'if (false) {']]],
+  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', "  if (!rule) return\n  throw new Problem(409, 'last-admin-key', `Cannot ${verb}", "  if (!rule || now > 0) return\n  throw new Problem(409, 'last-admin-key', `Cannot ${verb}"]]],
   ['usage accepted for another tenant', [['src/tenant.ts', "if (this.tenant === '' || tenant !== this.tenant) return { accepted: 0, unknown: batch.length }", '']]],
   ['rebase check ignores edits made underneath (only failing ops count)', [['src/ops-proposals.ts', 'const conflicts = [...new Set(underneath.filter((u) => mine.some((m) => overlaps(m, u.prefix))).map((u) => u.path))]', 'const conflicts: string[] = []']]],
   ['expired proposal can still be applied', [['src/ops-proposals.ts', "(row.status === 'open' && row.expires_at <= now ? 'expired' : row.status)", '(now > 0 ? row.status : row.status)']]],
@@ -133,13 +136,13 @@ const mutants = [
   ['oauth: code reuse refused but what it issued not revoked', [['src/ops-oauth.ts', "      if (g) revokeGrant(t, g, SYSTEM, now, 'code-reuse')\n", '']]],
   ['oauth: refresh tokens not rotated (a used one stays valid)', [['src/ops-oauth.ts', "    t.run('UPDATE oauth_tokens SET rotated_at = ? WHERE tenant = ? AND hash = ?', now, t.tenant, hash)\n", '']]],
   ['oauth: refresh token reuse refused but the grant not revoked', [['src/ops-oauth.ts', "      if (g) revokeGrant(t, g, SYSTEM, now, 'refresh-reuse')\n", '']]],
-  ['oauth: redirect URI matched as a prefix at /oauth/authorize (open redirect)', [['src/oauth-http.ts', 'if (redirectUri === null || !reg.uris.includes(redirectUri))', 'if (redirectUri === null || !reg.uris.some((u) => redirectUri.startsWith(u)))']]],
+  ['oauth: redirect URI matched as a prefix at /oauth/authorize (open redirect)', [['src/oauth-http.ts', '|| !redirectUriMatches(reg.uris, redirectUri)) {', '|| !reg.uris.some((u) => redirectUri.startsWith(u))) {']]],
   ['oauth: redirect URI not checked at the token endpoint', [['src/ops-oauth.ts', "    if (req.redirect_uri !== row.redirect_uri) return", '    if (false) return']]],
   ['oauth: an error is redirected to the client\'s callback automatically (302)', [['src/oauth-http.ts', "  return page(400, `viz: the application asked for something this server does not grant.", "  return Response.redirect(link, 302) ?? page(400, `viz: the application asked for something this server does not grant."]]],
   ['oauth: the client id\'s signature is not checked (tampered or forged registrations accepted)', [['src/oauth.ts', "  const ok = await crypto.subtle.verify('HMAC', await hmacKey(secret, 'verify'), mac, utf8(m[1]!))", '  const ok = mac.length === 32']]],
-  ['oauth: an unapproved registration never expires', [['src/ops-oauth.ts', '    if (c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {', '    if (false) {']]],
+  ['oauth: an unapproved registration never expires', [['src/ops-oauth.ts', '    if (!byDocument && c.now - reg.iat * 1000 > OAUTH_LIFETIMES.unboundRegistrationSeconds * 1000) {', '    if (false) {']]],
   ['oauth: an expired access token is accepted', [['src/ops-oauth.ts', "  if (row.expires_at <= now) return inactive('expired')", '']]],
-  ['oauth: the audience is not checked (a token for another resource is accepted)', [['src/ops-oauth.ts', "  if (!sameResource(resource, g.resource)) return inactive('audience')", '']]],
+  ['oauth: the audience is not checked (a token for another resource is accepted)', [['src/ops-oauth.ts', "  if (!sameResource(resource, g.resource) || !grantServed(t.oauth, g)) return inactive('audience')", "  if (!grantServed(t.oauth, g)) return inactive('audience')"]]],
   ['oauth: revoking a grant leaves its tokens', [['src/ops-oauth.ts', "  t.run('DELETE FROM oauth_tokens WHERE tenant = ? AND grant_id = ?', t.tenant, g.id)\n", '']]],
   ['oauth: revoking a grant leaves its key (live in KV for the data path)', [['src/ops-oauth.ts', '  if (keyOf(t, g)) dropKey(t, g.key!, now)\n', '']]],
   ['oauth: a suspended grant (its key disabled) still works at the resource', [['src/ops-oauth.ts', "  if (k.disabled === 1 || a === 'disabled') return inactive('suspended')", "  if (a === 'disabled') return inactive('suspended')"]]],
@@ -174,8 +177,8 @@ const mutants = [
   ['review m-1: an approver key\'s expiry is no alarm deadline', [['src/ops-oauth.ts', '    if (expires !== null) out.push(expires)\n', '']]],
   ['review m-2: a body without Content-Length is read whole before its size is checked', [['src/oauth-http.ts', '    if (size > max) {\n      await reader.cancel().catch(() => {})\n      return null\n    }\n    parts.push(value)', '    parts.push(value)'], ['src/oauth-http.ts', '  const out = new Uint8Array(size)\n', '  if (size > max) return null\n  const out = new Uint8Array(size)\n']]],
   ['review m-3: a redirect URI may carry non-ASCII (bidirectional, invisible) characters', [['src/oauth.ts', "  if (/[^\\x20-\\x7e]/.test(u)) return 'must be ASCII", "  if (false) return 'must be ASCII"]]],
-  ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', '  warnings.push(`Approve only a connection you started yourself,', '  if (isLoopback(req.redirect_uri)) warnings.push(`Approve only a connection you started yourself,']]],
-  ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    '              Approve only a connection you started yourself, in the application you mean to connect:',\n    '              anyone can make a link to this page and send it to you.',", "    ...(isLoopback(redirectUri) ? ['              Approve only a connection you started yourself, in the application you mean to connect:', '              anyone can make a link to this page and send it to you.'] : []),"]]],
+  ['review m-5: the approval warns to approve only what one started for loopback redirects only', [['src/ops-oauth.ts', '  const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]\n', '  const warnings: string[] = isLoopback(req.redirect_uri) ? [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`] : []\n']]],
+  ['review m-5: the authorize page warns for loopback redirects only', [['src/oauth-http.ts', "    'Approve only a connection you started yourself, in the application you mean to connect.',\n    'Anyone can make a link to this page and send it to you.',\n", "    ...(isLoopback(redirectUri) ? ['Approve only a connection you started yourself, in the application you mean to connect.', 'Anyone can make a link to this page and send it to you.'] : []),\n"]]],
   // ---- rate limits in front of OAuth (D70): src/ratelimit.ts, src/oauth-http.ts, src/introspection.ts, the per-grant refresh limit in src/ops-oauth.ts ----
   // ---- D70 (as rewritten after its review, design/reviews/d70-rate-limits.md, from here to the per-grant ones); the review's further ones are at the end ----
   ["rate limit (D70): registration and the authorization page do not ask the source limit", [["src/oauth-http.ts", "    if (SOURCE_FIRST[path]?.includes(req.method)) {\n", "    if (false) {\n"]]],
@@ -232,6 +235,14 @@ const mutants = [
   ["rate limit (D70) M-2: an absent limiter is logged on every request", [["src/ratelimit.ts", "  if (logged.has(what)) return\n", ""]]],
   ["rate limit (D70) M-2: an absent limiter is not logged", [["src/ratelimit.ts", "  logOnce(`${name}:absent`, ", "  void (`${name}:absent`, "]]],
   ["rate limit (D70) M-2: /healthz does not report the limiters", [["src/index.ts", "...LIMITERS.map((n) => `${n}: ${limits[n]}`), ", ""]]],
+  // ---- D70, answers and counts (24 December 2026); tests: test/oauth-answers.test.ts, test/ratelimit.test.ts ----
+  ["rate limit (D70) answers and counts: one count for every use of a network", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, key]"]]],
+  ["rate limit (D70) answers and counts: a count for each sender a request claims", [["src/ratelimit.ts", "[name, `${use}|${key}`]", "[name, `${use}.${req.headers.get('Sec-Fetch-Site')}|${key}`]"]]],
+  ["rate limit (D70) answers and counts: what nobody sees is served and counted", [["src/oauth-http.ts", "if (authorizes && unseen(req)) return", "if (false) return"]]],
+  ["rate limit (D70) answers and counts: a window of another site is refused too", [["src/oauth-http.ts", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') && !(", "/^(cross-site|same-site)$/.test(req.headers.get('Sec-Fetch-Site') ?? '') || ("]]],
+  ["rate limit (D70) answers and counts: every scope that is not offered is named", [["src/oauth.ts", "unknown.find((w) => SCOPE_SHAPED.test(w)) ?? null", "unknown.join(' ')"]]],
+  ["rate limit (D70) answers and counts: error_description keeps every character", [["src/oauth-http.ts", "description.replace(/[^\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]/g, '')", "description"]]],
+  ["rate limit (D70) answers and counts: a repeated parameter is named whatever it is called", [["src/oauth-http.ts", "FORM_PARAMS.has(k) ? `The parameter ${k}` : 'A parameter'", "`The parameter ${k}`"]]],
   // ---- the second review of D70 (design/reviews/d70-rate-limits-r2.md): the cascade, the share, m-2, and the list of dead credentials ----
   ["rate limit (D70) R2-M1: a wider key is asked after a narrower one was skipped (the fuse alone counts a dead credential again)", [["src/ratelimit.ts", "    if (verdict === 'unchecked') return null\n", ""]]],
   ["rate limit (D70) R2 m-2: an expired refresh token or code is counted against its network again", [["src/oauth-http.ts", "  if (credentialExpired(presented)) return unknownGrant()\n", "  if (credentialExpired(presented)) return refusedHere(req, env, unknownGrant())\n"]]],
@@ -296,12 +307,34 @@ const mutants = [
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
 ]
+if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
+
+/** The suite's error, with its output, if it failed, or null. */
+const failure = () => {
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
+  try {
+    // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+    // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+    execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    return null
+  } catch (e) {
+    return Object.assign(e, { out: String(e.stdout ?? '') + String(e.stderr ?? '') })
+  } finally {
+    rmSync(cache, { recursive: true, force: true })
+  }
+}
 
 const only = process.argv[2]
+const chosen = mutants.filter(([name]) => !only || name.includes(only))
+// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
+const unmutated = failure()
+if (unmutated) {
+  console.error(`the unmutated tests fail (${process.env.MUTANT_TESTS ?? 'the whole suite'}):\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800) || unmutated.message}`)
+  process.exit(2)
+}
 let survived = 0
 let n = 0
-for (const [name, edits] of mutants) {
-  if (only && !name.includes(only)) continue
+for (const [name, edits] of chosen) {
   n++
   const originals = new Map()
   let applied = true
@@ -311,23 +344,21 @@ for (const [name, edits] of mutants) {
       applied = false
       break
     }
-    writeFileSync(file, current.replace(from, to))
+    writeFileSync(file, current.replace(from, () => to))
   }
   let failed = false
   let noResult = false
   let timedOut = false
   let detail = ''
-  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
-      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
-      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+      const e = failure()
+      if (e) throw e
     } catch (e) {
       if (e.status === 124 || e.status === 137) timedOut = true
-      const out = String(e.stdout ?? '') + String(e.stderr ?? '')
+      const out = e.out ?? ''
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
       // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
@@ -342,7 +373,6 @@ for (const [name, edits] of mutants) {
       } else noResult = true
     }
   }
-  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {
