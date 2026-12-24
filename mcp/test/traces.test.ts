@@ -387,6 +387,40 @@ describe('get_trace: what it cannot answer', () => {
     expect(trusted(r)).toContain('Note: the trace did not run within two hours of "at"')
   })
 
+  it('a trace that goes on after what one read around "at" covers is read whole, on every page, or says that it is not', async () => {
+    const HOUR = 3_600_000
+    const night = START - 7 * HOUR
+    const job = (n: number, name: string, start: number, ms: number, more: Partial<FakeSpan> = {}): FakeSpan => ({ traceId: TRACE, spanId: hex(n, 16), ...(n > 1 ? { parentId: hex(1, 16) } : {}), service: 'reports', name, start: night + start, ms, ...more })
+    const NIGHTLY = [job(1, 'nightly', 0, 6 * HOUR), job(2, 'step one', 1000, 5000), ...Array.from({ length: 200 }, (_, i) => job(i + 3, `part ${i}`, 60_000 + i * 60_000, 50_000)), job(300, 'step last', 6 * HOUR - 9000, 8000, { error: 'the disk is full' })]
+    has(NIGHTLY)
+    const at = new Date(night).toISOString()
+    const r = await trace({ at })
+    expect(trusted(r)).toContain('203 spans of 1 service over 6h from ')
+    expect(trusted(r)).toContain('1 failed, the errors start in 1.')
+    expect(items(r).find((x) => x.row === 'error')).toMatchObject({ name: 'step last', message: 'the disk is full' })
+    expect(r.text).not.toContain('Note:')
+    // Later pages do not go back to a part of it.
+    let all = 0
+    for (let args: Record<string, unknown> | null = { view: 'spans', at, max_tokens: 2000 }; args; ) {
+      const page = await trace(args)
+      expect(page.status).toBe(200)
+      expect(page.text).not.toMatch(/Note:|rows can repeat/)
+      expect(page.structured.spans).toBe(203)
+      all += items(page).length
+      args = page.structured.cursor ? { ...args, cursor: page.structured.cursor } : null
+    }
+    expect(all).toBe(203)
+    // From the middle of it, as a log line gives the time: the root started before what is read.
+    const mid = await trace({ at: new Date(night + 3 * HOUR).toISOString() })
+    expect(trusted(mid)).toMatch(/spans name a parent that is not here \(not sent, still to come, or started more than two hours before "at": without "at" every part is looked for\)/)
+    // Too much to look through without the time: what was read, and that it is not all.
+    const many = harness({ prom: { signalNoTraceIndex: true } })
+    many.prom.signals.set(t.tenant, { spans: NIGHTLY, lines: [] })
+    const part = await rest(many, k.key, 'get_trace', { trace_id: TRACE, at })
+    expect(trusted(part)).toMatch(/^Note: only the spans that started within two hours of "at" were read, and the trace goes on after them\. For the rest give a later time as "at"\.\n/)
+    expect(part.structured.spans).toBeLessThan(203)
+  })
+
   it('a trace that is more than the limits allow is refused with a way to go on', async () => {
     const big = harness({ prom: { signalErrors: { '/api/v2/traces/': [422, 'query exceeded limit max_spans: it would hold more than 30000 spans, the limit is 30000. The trace has more spans than one query may hold.'] } } })
     big.prom.signals.set(t.tenant, { spans: FAILED, lines: [] })

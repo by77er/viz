@@ -51,6 +51,8 @@ export interface SignalOptions {
   signalDelayMs?: number
   /** A range longer than this many seconds is refused as holding too many rows. */
   signalMaxSeconds?: number
+  /** A trace asked for without a time is refused: too many index files. */
+  signalNoTraceIndex?: boolean
   /** `/api/v1/plan` with `lang` answers this refusal. */
   signalPlanRefusal?: string
   /** Rows one query may hold, as the plan says it (30,000). */
@@ -239,8 +241,10 @@ export function answerSignal(path: string, params: URLSearchParams, data: FakeSi
     const id = one[1]!.padStart(32, '0')
     const spans = data.spans.filter((s) => s.traceId === id)
     const hint = params.get('start')
-    if (!spans.length || (hint !== null && Math.abs(spans[0]!.start / 1000 - Number(hint)) > 7200)) return text(404, 'trace not found')
-    return json(path.startsWith('/api/v2/') ? { trace: otlpTrace(spans) } : otlpTrace(spans))
+    if (hint === null && o.signalNoTraceIndex) return text(422, 'query exceeded limit max_files: 900 data files to read, the limit is 500. Send start and end')
+    const near = hint === null ? spans : spans.filter((s) => Math.abs(s.start / 1000 - Number(hint)) <= 7200)
+    if (!near.length) return text(404, 'trace not found')
+    return json(path.startsWith('/api/v2/') ? { trace: otlpTrace(near) } : otlpTrace(near))
   }
   if (logs) {
     const lines = data.lines

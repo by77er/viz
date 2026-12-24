@@ -34,6 +34,8 @@ export const MAX_TRACE_LINES = 1000
 const LOG_MARGINS = [60, 5, 0]
 /** Services a log query names. */
 const MAX_SERVICES = 50
+/** With a time the query service reads the spans that started within this of it (`traceMarginMs`, D62), in nanoseconds. */
+const AT_MARGIN_NS = 2n * 3_600_000_000_000n
 
 interface Call {
   tool: string
@@ -44,6 +46,10 @@ interface Call {
   t: Trace
   maxTokens: number
   note: string
+  /** Read around the time given, and not from every index: a parent can have started before that. */
+  near: boolean
+  /** "at" does not reach the whole trace: its later pages read it without. */
+  whole: boolean
 }
 
 // ---- spans as text ----
@@ -137,7 +143,7 @@ function about(q: Call, services: number, origins: number): string {
     `${plural(t.spans.length, 'span')} of ${plural(services, 'service')} over ${durationText(Number(t.end - t.start))} from ${isoNs(t.start)}; ` +
     (failed ? `${countText(failed)} failed, the errors start in ${countText(origins)}` : 'none failed') +
     (t.roots.length > 1 ? `; ${countText(t.roots.length)} roots` : '') +
-    (t.orphans ? `; ${plural(t.orphans, 'span names', 'spans name')} a parent that is not here (not sent, or still to come)` : '') +
+    (t.orphans ? `; ${plural(t.orphans, 'span names', 'spans name')} a parent that is not here (not sent, ${q.near ? 'still to come, or started more than two hours before "at": without "at" every part is looked for' : 'or still to come'})` : '') +
     '.\n'
   )
 }
@@ -155,7 +161,7 @@ const metaOf = (q: Call, view: string, services: number): Record<string, unknown
 })
 
 /** What every page after the first repeats: the number of spans, so that a trace that grew meanwhile is said to have. */
-const pinned = (q: Call, more: Record<string, unknown> = {}): Record<string, unknown> => ({ n: (q.c?.p?.n as number | undefined) ?? q.t.spans.length, ...more })
+const pinned = (q: Call, more: Record<string, unknown> = {}): Record<string, unknown> => ({ n: (q.c?.p?.n as number | undefined) ?? q.t.spans.length, ...(q.whole ? { w: true } : {}), ...more })
 const grown = (q: Call): string => {
   const n = q.c?.p?.n
   return typeof n === 'number' && n !== q.t.spans.length ? `The trace has ${countText(q.t.spans.length)} spans now and had ${countText(n)} on the first page: rows can repeat or be missing. Start again without "cursor".\n` : ''
@@ -457,14 +463,24 @@ export const getTrace: ToolDef = {
       }
     }
     const read = (hint: number | null) => ask(s, (o) => s.query.trace(id, hint === null ? null : { start: hint, end: hint }, o), { query: true })
-    let res = await read(at)
+    let whole = at === null || c?.p?.w === true
+    let res = await read(whole ? null : at)
     let note = ''
-    if (!res.ok && res.errorType === 'not_found' && at !== null) {
+    if (!res.ok && res.errorType === 'not_found' && !whole) {
       res = await read(null)
+      whole = true
       if (res.ok) note = 'Note: the trace did not run within two hours of "at"; it was found without it.\n'
       else if (isLimit(res)) throw new ToolError('not-found', `No trace ${id} ran within two hours of "at", and looking through every stored trace index is more than one query may read.`, 'Check the time: the answer that named the trace gives it.', { status: 404 })
     }
-    const t = res.ok ? traceOf(res.data) : null
+    let t = res.ok ? traceOf(res.data) : null
+    if (t?.spans.length && !whole && t.end > BigInt(Math.round(at! * 1000)) * 1_000_000n + AT_MARGIN_NS) {
+      // It goes on after the last span that was read can have started. What came later is often the end of the story.
+      const all = await read(null)
+      if (all.ok) {
+        t = traceOf(all.data)
+        whole = true
+      } else note = 'Note: only the spans that started within two hours of "at" were read, and the trace goes on after them. For the rest give a later time as "at".\n'
+    }
     if ((!res.ok && res.errorType === 'not_found') || (t && t.spans.length === 0)) {
       throw new ToolError('not-found', `No trace ${id} is stored.`, `Check the id. Spans can take some seconds to arrive, and a trace is gone when its retention has passed. Lines logged with this id: query with "lang": "logql" and {service_name=~".+"} | trace_id="${id}".`, { status: 404 })
     }
@@ -479,7 +495,7 @@ export const getTrace: ToolDef = {
       throw new ToolError(e.code, e.message, fix, { status: e.opts.status, detail: e.opts.detail })
     }
     s.usage.series += 1
-    const q: Call = { tool: this.name, s, args, c, id, t: t!, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), note }
+    const q: Call = { tool: this.name, s, args, c, id, t: t!, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), note, near: !whole, whole: whole && at !== null }
     if (args.span_id !== undefined) return oneSpan(q, String(args.span_id).toLowerCase())
     const view = (args.view as (typeof TRACE_VIEWS)[number] | undefined) ?? 'summary'
     return view === 'spans' ? everySpan(q) : view === 'logs' ? traceLogs(q) : summary(q)
