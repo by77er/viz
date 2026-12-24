@@ -268,9 +268,14 @@ fn intrinsic<'a, 't: 'a>(intr: Intrinsic, ctx: &mut TraceCtx<'t>, i: usize, b: B
             let s = &trace.summary;
             Val::Duration(i64::try_from(s.end_unix_nano.saturating_sub(s.start_unix_nano)).unwrap_or(i64::MAX))
         }
-        // A trace whose root span has not arrived has empty names, which compare and group.
-        Intrinsic::TraceRootName => Val::Str(Cow::Borrowed(trace.summary.root.as_ref().map_or("", |(_, n)| n))),
-        Intrinsic::TraceRootService => Val::Str(Cow::Borrowed(trace.summary.root.as_ref().and_then(|(s, _)| s.as_deref()).unwrap_or(""))),
+        Intrinsic::TraceRootName => match &trace.summary.root {
+            Some((_, n)) => Val::Str(Cow::Borrowed(n)),
+            None => Val::Nil,
+        },
+        Intrinsic::TraceRootService => match &trace.summary.root {
+            Some((s, _)) => Val::Str(Cow::Borrowed(s.as_deref().unwrap_or(""))),
+            None => Val::Nil,
+        },
         Intrinsic::TraceId => Val::Str(Cow::Owned(hex(&trace.trace_id))),
         Intrinsic::EventName => b.event.map_or(Val::Nil, |e| Val::Str(Cow::Borrowed(&e.name))),
         Intrinsic::EventTimeSinceStart => b.event.map_or(Val::Nil, |e| {
@@ -280,8 +285,6 @@ fn intrinsic<'a, 't: 'a>(intr: Intrinsic, ctx: &mut TraceCtx<'t>, i: usize, b: B
         Intrinsic::LinkTraceId => b.link.map_or(Val::Nil, |l| Val::Str(Cow::Owned(hex_trimmed(&l.trace_id)))),
         Intrinsic::InstrumentationName => Val::Str(Cow::Borrowed(&span.scope_name)),
         Intrinsic::InstrumentationVersion => Val::Str(Cow::Borrowed(&span.scope_version)),
-        // Only told apart from the others (`FieldExpr::root_test`): every other span is 0.
-        Intrinsic::NestedSetParent => Val::Int(if span.parent_span_id.is_none() { -1 } else { 0 }),
         Intrinsic::NestedSet => Val::Nil,
     }
 }
@@ -667,7 +670,6 @@ pub fn intrinsic_text(i: Intrinsic) -> &'static str {
         Intrinsic::LinkTraceId => "link:traceID",
         Intrinsic::InstrumentationName => "instrumentation:name",
         Intrinsic::InstrumentationVersion => "instrumentation:version",
-        Intrinsic::NestedSetParent => "nestedSetParent",
         Intrinsic::NestedSet => "nestedSet",
     }
 }
@@ -725,7 +727,6 @@ pub fn echo_key(e: &FieldExpr) -> Option<String> {
             Intrinsic::LinkTraceId => Some("link:traceID".into()),
             Intrinsic::InstrumentationName => Some("instrumentation:name".into()),
             Intrinsic::InstrumentationVersion => Some("instrumentation:version".into()),
-            Intrinsic::NestedSetParent => Some("nestedSetParent".into()),
             _ => None,
         },
         _ => None,

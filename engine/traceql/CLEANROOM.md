@@ -145,21 +145,6 @@ checked against Go's documentation and Go run as a black box (`engine/goregex/CL
 For a conformance run, Tempo's `test_examples.yaml` was fetched by `tools/fetch_tempo_tests.sh`
 into a scratch copy of this crate, used as an accept/reject oracle, and deleted with the copy.
 
-### Follow-up of 2026-12-24: instant answers, nil, root spans
-
-The same rules held (one engineer, an AI agent, Claude). Tempo's source was not read. The released
-Tempo v3.1.2 binary ran as a separate program outside the repository; viz's own generator sent it
-spans over OTLP, and its HTTP API was asked. No documentation was consulted beyond the sources
-above. What was observed, and shaped the code:
-
-- `/api/metrics/query` for each metrics function, one and several series, no data, a comparison
-  that keeps nothing, NaN: one `value` a series, no `samples`, no series without a number
-  (`README.md`, "Metrics JSON").
-- 29 intrinsics and attributes against `nil`; literals and arithmetic against `nil`.
-- `nestedSetParent`, `rootName` and `rootServiceName` of a whole trace, one without its root span,
-  one with an orphan, one with two roots, one without a service name (`README.md`, "Semantics
-  settled by observing Tempo").
-
 ## Statement
 
 I followed the rules above for the whole of this work: I did not read Tempo's

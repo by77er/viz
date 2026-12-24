@@ -63,12 +63,8 @@ pub enum Intrinsic {
     LinkTraceId,
     InstrumentationName,
     InstrumentationVersion,
-    /// `nestedSetParent`, undocumented in Tempo: the number of the span's parent in Tempo's
-    /// numbering of a trace's tree, -1 for a span that has none. Accepted only where the answer
-    /// is whether the span is a root ([`FieldExpr::root_test`]).
-    NestedSetParent,
-    /// Undocumented in Tempo (`nestedSetLeft`, `nestedSetRight`): type-checked as integers, then
-    /// reported unsupported.
+    /// Undocumented in Tempo (`nestedSetLeft`, `nestedSetRight`, `nestedSetParent`): type-checked
+    /// as integers, then reported unsupported.
     NestedSet,
 }
 
@@ -111,7 +107,7 @@ impl Intrinsic {
             Intrinsic::Status => Type::Status,
             Intrinsic::Kind => Type::Kind,
             Intrinsic::Duration | Intrinsic::TraceDuration | Intrinsic::EventTimeSinceStart => Type::Duration,
-            Intrinsic::ChildCount | Intrinsic::NestedSetParent | Intrinsic::NestedSet => Type::Int,
+            Intrinsic::ChildCount | Intrinsic::NestedSet => Type::Int,
         }
     }
     /// Whether evaluating it needs every span of the trace (or `trace_index`).
@@ -149,16 +145,6 @@ impl BinOp {
     }
     pub fn is_cmp(self) -> bool {
         matches!(self, BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte)
-    }
-    /// The comparison with its sides exchanged: `a < b` is `b > a`.
-    pub fn flipped(self) -> BinOp {
-        match self {
-            BinOp::Lt => BinOp::Gt,
-            BinOp::Lte => BinOp::Gte,
-            BinOp::Gt => BinOp::Lt,
-            BinOp::Gte => BinOp::Lte,
-            op => op,
-        }
     }
     pub fn text(self) -> &'static str {
         match self {
@@ -224,30 +210,6 @@ impl FieldExpr {
             FieldExpr::Regex { lhs, .. } => lhs.references_span(),
         }
     }
-    /// Whether this compares `nestedSetParent` in a way that only asks if the span is a root:
-    /// the numbers of other spans, which are Tempo's own, are all 0 or more and compare alike.
-    /// `{ nestedSetParent < 0 }` is how Grafana asks for root spans.
-    pub fn root_test(&self) -> bool {
-        let FieldExpr::Binary(op, a, b) = self else { return false };
-        let is = |e: &FieldExpr| matches!(e, FieldExpr::Intrinsic(Intrinsic::NestedSetParent, _));
-        let (op, v) = match (&**a, &**b) {
-            (a, FieldExpr::Static(v)) if is(a) => (*op, v),
-            (FieldExpr::Static(v), b) if is(b) => (op.flipped(), v),
-            _ => return false,
-        };
-        let v = match v {
-            Static::Nil => return op == BinOp::Neq,
-            Static::Int(v) => *v as f64,
-            Static::Float(v) => *v,
-            _ => return false,
-        };
-        match op {
-            BinOp::Lt | BinOp::Gte => v <= 0.0,
-            BinOp::Lte | BinOp::Gt | BinOp::Eq | BinOp::Neq => v < 0.0,
-            _ => false,
-        }
-    }
-
     pub fn visit(&self, f: &mut dyn FnMut(&FieldExpr)) {
         f(self);
         match self {

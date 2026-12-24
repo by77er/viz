@@ -877,7 +877,7 @@ Nothing ran on Cloudflare.
 | `GET /api/search` | `q` (TraceQL; default `{ }`), `limit` (20), `spss` (3), `start`/`end` (seconds; default the last hour) | `tags`, `minDuration`, `maxDuration` (tag-based search) |
 | `GET /api/search/tags`, `/api/v2/search/tags` | `scope` (`resource`, `span`, `intrinsic`, `event`, `link`, `instrumentation`), `start`/`end`, `limit` per scope | `maxStaleValues` (ignored), `q` on v2 tags (ignored) |
 | `GET /api/search/tag/<tag>/values`, `/api/v2/search/tag/<tag>/values` | v1: string values of a span or resource attribute; v2: TraceQL identifiers (`.k`, `span.k`, `resource.k`, `event.k`, `link.k`, `instrumentation.k`, `name`, `status`, `kind`, `statusMessage`) with types, and `q` (a filter that does not parse filters nothing, as Tempo documents) | other intrinsics as tags (400), `maxStaleValues` (ignored) |
-| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it; `query_range` answers `samples`, `query` one `value` a series (since 2026-12-24; before, `samples` too, which a Tempo client reads as 0) | `exemplars` (ignored; none are returned) |
+| `GET /api/metrics/query_range`, `/api/metrics/query` | `q`, `start`/`end` (seconds, nanoseconds of 13 or more digits, or RFC 3339) or `since` (default 1 h), `step` (Go or Prometheus durations; default the range over 250 points), aligned as Tempo's frontend aligns it | `exemplars` (ignored; none are returned) |
 | `GET /api/echo` | `echo` (`text/plain`), as Tempo documents it; behind the key like every path, so a data source's test also checks its key (since 2026-11-19, review m-4) | |
 | `GET|POST /loki/api/v1/query_range` | `query`, `start`/`end`/`since` (an integer of ten or fewer digits is seconds, a longer one nanoseconds, a float seconds, or RFC 3339; default the last hour), `step` (default as above), `limit` (100, at most 100,000), `direction` | `interval` |
 | `GET|POST /loki/api/v1/query` | `query` (metric queries; a log query is 400 as in Loki), `time` (default now), `limit`, `direction` | |
@@ -1400,7 +1400,9 @@ Deleting the first file again (mutant T1 below) reproduces the CI failure every 
 elsewhere", R2 item 2): `fence.test.ts` "registration before writes (D61)": spec F6(b) (shards in
 mode `logged`; flushed and logged after the plan, then the shards lose their storage: the exact
 answer, `Plan-Attempts` 2) and the F6 liveness trace (never flushed, storage lost: 200 without the
-rows in two attempts, then one), both against the real coordinator.
+rows in two attempts, then one), both against the real coordinator. Since D111 the whole suite runs its
+shards in mode `logged` by the Worker's variable, as production does (`test/wrangler.jsonc`), with each
+tenant's streams registered through viz-ingest's `TenantStreams` before it writes (`test/world.ts`).
 
 **Mutants (on a scratch tree, `node tools/mutants.mjs 74 75 76 77 78 79 80`)**: 7 of 7 killed,
 after two findings ("Mutation check", rows 74 to 80). With the review of D54 ported, 74 to 76
@@ -1776,7 +1778,7 @@ both tenants. Plus 10 label-endpoint calls per tenant.
 
 | Property | Test | Result |
 |---|---|---|
-| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed, the ledgers knowing no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
+| **Invariance.** Every query and label call, both tenants, over HTTP, at three moments: (1) everything in shard tails, one sealed and unflushed segment and one unsealed; tenant a's streams registered before it wrote, as control does it (D111), so its ledger names them at sequence 0; tenant b's written in the registration mode production ran before, so its ledger knows no stream; (2) the first segment flushed: lake + tail, the tail overlapping the lake in time and rewriting samples that are in it; (3) everything flushed and discarded by the shards: all lake | `invariance.test.ts` | 79 calls x 2 tenants x 3 moments = **474 responses, every one equal to the reference** (parsed JSON; values are strings, so exact), error type, message and HTTP status included; and the response **bytes are identical** across the three moments |
 | The same from the Cache API only | `invariance.test.ts` | identical; every file a cache hit, 0 R2 GETs |
 | The same table with the lake in 15 flush units per shard (one per metric name, then slices of time; up to 60 files), read in rounds on a pool of 8 leaves, with pruning in force; and the first 15 queries with every file read in 700-byte ranges | `leaves.test.ts` | identical |
 | **Tenant isolation.** Two tenants sharing both shard objects (asserted), the bucket, the leaves and the cache. 14 calls covering every endpoint, each tenant, at the three moments: the other tenant's metric name, label name, label value and owner never appear, and the tenant's own do | `isolation.test.ts` | no leak. The series with identical labels returns `120` to one tenant and `1120` to the other at every moment |
@@ -1890,6 +1892,14 @@ previous run's last mutant); fixed, and the whole set rerun.
 | 18 | R2-M2: search results not charged as they are made | `r2_m2_tag_names_search_answers…` |
 | 19 | R2-M2: a search answer charged after it is written | `r2_m2_tag_names_search_answers…` |
 | 20 | R2-M2: the lines a log query keeps not charged | `r2_m2_tag_names_search_answers…` |
+
+**Registration before writes, seen through a query (D61, D111; 2026-12-24, mutants 118 and 119 of
+`tools/mutants.mjs`, scratch tree, the unmutated suite passing first):** **2 of 2 killed**, on a GitHub runner.
+
+| # | Mutant (in `shard/src/shard.ts`) | Killed by |
+|---|---|---|
+| 118 | spec F6(b): the shards take a new stream's first write before it is registered, whatever `SHARD_REGISTRATION` says | `test/fence.test.ts`: "spec F6(b): flushed and logged after the plan, then the shards lose their storage…" and "spec F6 liveness: registered and logged, never flushed…" |
+| 119 | spec F6 liveness: a read that names a stream the shard lost is refused without starting a new one | the same two |
 
 *TypeScript*, mutants 111 to 117 of `tools/mutants.mjs` (`node tools/mutants.mjs 111 … 117`, scratch
 tree, 2026-11-26): **7 of 7 killed**, the unmutated suite passing first, the shared tree's files

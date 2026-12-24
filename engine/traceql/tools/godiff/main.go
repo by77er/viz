@@ -372,9 +372,6 @@ func runCase(ctx context.Context, b *block, c *Case) Output {
 		}
 		if c.Kind == "search" {
 			target = &tempopb.SearchResponse{}
-		} else if c.Kind == "instant" {
-			// What /api/metrics/query sends: one value a series, not samples.
-			target = &tempopb.QueryInstantResponse{}
 		} else {
 			target = &tempopb.QueryRangeResponse{}
 		}
