@@ -1,0 +1,60 @@
+before, capture 1: light, 1440 px done (18 states so far)
+before, capture 1: dark, 1440 px done (36 states so far)
+before, capture 1: light, 400 px done (54 states so far)
+before, capture 1: dark, 400 px done (72 states so far)
+after, capture 1: light, 1440 px done (18 states so far)
+after, capture 1: dark, 1440 px done (36 states so far)
+after, capture 1: light, 400 px done (54 states so far)
+after, capture 1: dark, 400 px done (72 states so far)
+before, capture 2: light, 1440 px done (18 states so far)
+before, capture 2: dark, 1440 px done (36 states so far)
+before, capture 2: light, 400 px done (54 states so far)
+before, capture 2: dark, 400 px done (72 states so far)
+after, capture 2: light, 1440 px done (18 states so far)
+after, capture 2: dark, 1440 px done (36 states so far)
+after, capture 2: light, 400 px done (54 states so far)
+after, capture 2: dark, 400 px done (72 states so far)
+72 states per build, 2 builds; every light image differs from its dark one: true
+before: 2 captures; states whose captures were not all the same image: 0; states whose markup changed between captures: 0
+after: 2 captures; states whose captures were not all the same image: 0; states whose markup changed between captures: 0
+before vs after: 72 states differ
+  page dashboards?id=checkout_path, light, 1440 px, rest: accessible name
+  page dashboards?id=checkout_path, light, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=pod_capacity, light, 1440 px, rest: accessible name
+  page dashboards?id=pod_capacity, light, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=service_red, light, 1440 px, rest: accessible name
+  page dashboards?id=service_red, light, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=services_overview, light, 1440 px, rest: accessible name
+  page dashboards?id=services_overview, light, 1440 px, readout by keyboard on every chart: accessible name
+  page monitors?id=mon_a5ddb2fb094988ad, light, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_a5ddb2fb094988ad, light, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_592cc996f7f825ce, light, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_592cc996f7f825ce, light, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_8284183f0b412475, light, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_8284183f0b412475, light, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_e29de05f6a56719b, light, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_e29de05f6a56719b, light, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_0c5d2b4f11d65713, light, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_0c5d2b4f11d65713, light, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page dashboards?id=checkout_path, dark, 1440 px, rest: accessible name
+  page dashboards?id=checkout_path, dark, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=pod_capacity, dark, 1440 px, rest: accessible name
+  page dashboards?id=pod_capacity, dark, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=service_red, dark, 1440 px, rest: accessible name
+  page dashboards?id=service_red, dark, 1440 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=services_overview, dark, 1440 px, rest: accessible name
+  page dashboards?id=services_overview, dark, 1440 px, readout by keyboard on every chart: accessible name
+  page monitors?id=mon_a5ddb2fb094988ad, dark, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_a5ddb2fb094988ad, dark, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_592cc996f7f825ce, dark, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_592cc996f7f825ce, dark, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_8284183f0b412475, dark, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_8284183f0b412475, dark, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_e29de05f6a56719b, dark, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_e29de05f6a56719b, dark, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page monitors?id=mon_0c5d2b4f11d65713, dark, 1440 px, rest: accessible name, text form
+  page monitors?id=mon_0c5d2b4f11d65713, dark, 1440 px, readout by keyboard on every chart: accessible name, text form
+  page dashboards?id=checkout_path, light, 400 px, rest: accessible name
+  page dashboards?id=checkout_path, light, 400 px, readout by keyboard on every chart: accessible name
+  page dashboards?id=pod_capacity, light, 400 px, rest: accessible name
+  page dashboards?id=pod_capacity, light, 400 px, readout by keyboard on every chart: accessible name
