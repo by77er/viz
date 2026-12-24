@@ -25,7 +25,8 @@
  *   redirect URI   matched exactly against the client's registered or published ones, except that a
  *                  registered loopback URI matches the same URI with any port (`redirectUriMatches`,
  *                  RFC 8252 §7.3; D100).
- *   grant          what a person approved: one client, scopes, one resource (audience: one of
+ *   grant          what a person approved: one client, scopes and the wording they were shown in
+ *                  (`OAUTH_WORDS_VERSION`), one resource (audience: one of
  *                  `oauthResources`, the agent surface's `/mcp` on the public origin or on a host
  *                  alias, D102), an
  *                  absolute expiry. Backed by an ordinary agent API key named `oauth:<grantId>`
@@ -81,6 +82,16 @@ export const OAUTH_SCOPE_WORDS: Readonly<Record<OAuthScope, string>> = {
   'dashboards:apply': 'change dashboards without asking, if this tenant allows it',
   'monitors:read': 'read monitors and their alerts',
 }
+
+/**
+ * Which wording of `OAUTH_SCOPE_WORDS` this release shows. Raised with the words whenever a grant approved under the old ones would
+ * otherwise reach more than they said: nobody's approval grows behind their back. A grant keeps the version it was approved
+ * under, through all its renewals, and the agent surface is told it with every token (`IntrospectionResult.wordsVersion`) and serves
+ * no more than those words said. Approving the application again makes a grant under the current version.
+ *
+ *   1  (2026-11) `read` is metrics.
+ */
+export const OAUTH_WORDS_VERSION = 1
 
 /**
  * What a scope includes: whoever holds it can do these too, whether they are named or not (`control/src/routes.ts` and
@@ -537,6 +548,11 @@ export interface OAuthRequestView {
   }
   /** Asked for, in the order of the request. An approval may grant fewer and never more. */
   scopes: OAuthScope[]
+  /**
+   * `OAUTH_SCOPE_WORDS` of the control that made `request`, for every scope. `request` carries their version, so the page shows these and
+   * none of its own: what the grant records is then what the person read, also while the app and control are of different releases.
+   */
+  words: Readonly<Record<OAuthScope, string>>
   /** The one address a token of this request works at. */
   resource: string
   /** Control's clock at this answer. Ages and the time left are counted from it, never from the browser's clock. */
@@ -723,6 +739,11 @@ export type IntrospectionResult =
       /** The key's name, `oauth:<grantId>`. */
       name: string
       scopes: OAuthScope[]
+      /**
+       * The `OAUTH_WORDS_VERSION` a person approved the grant under. Absent from objects of releases before 2026-12-24: read as 1.
+       * Added within version 1 (a new response field, COMPATIBILITY.md §4).
+       */
+      wordsVersion?: number
       /** As `whoami`'s: whether direct dashboard writes take effect for this identity. */
       mayApply: boolean
       /** The access token's expiry, Unix ms. */
