@@ -20,7 +20,7 @@ import { after, before, test } from 'node:test'
 // Before the deploy modules load: generated/ is this test's own.
 const tmp = mkdtempSync(join(tmpdir(), 'viz-app-serve-'))
 process.env.VIZ_GENERATED_DIR = join(tmp, 'generated')
-const { APP_VAR, appSummary, assetsConfig, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
+const { APP_VAR, appSummary, assetsConfig, documentHeaders, readServe, underApiRoot, underSiteRoot } = await import('../lib/app.mjs')
 const { DEPLOY_DIR, REPO_ROOT } = await import('../lib/common.mjs')
 const { WRANGLER } = await import('../lib/wrangler.mjs')
 const { APP_FIXTURE, appBuilt } = await import('./fake-account.mjs')
@@ -87,11 +87,11 @@ after(async () => {
 const isJson404 = (r) => r.status === 404 && r.headers['content-type'] === 'application/json; charset=utf-8' && r.headers['cache-control'] === 'no-store' && r.headers['x-viz-route'] === 'gateway' && JSON.parse(r.body.toString()).errorType === 'not_found'
 const lower = (h) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]))
 
-test('smoke.mjs step 5 (D98) against this gateway: the docs, their Markdown, / as Markdown, llms.txt and openapi.json pass; /mcp has no backend here', async () => {
+test('smoke.mjs step 5 (D98) against this gateway: the docs, their Markdown, / as Markdown, llms.txt and openapi.json pass; /mcp and /oauth/authorize have no backend here', async () => {
   const docs = await checkDocs(`http://127.0.0.1:${PORT}`)
-  // No backend is bound, so /mcp is the gateway's own 502; everything else is the gateway's, and passes.
-  assert.deepEqual(docs.problems, ['POST /mcp without a credential: 502, not 401'])
-  assert.equal(docs.checked, 6)
+  // No backend is bound, so /mcp and /oauth/authorize are the gateway's own 502; everything else is the gateway's, and passes.
+  assert.deepEqual(docs.problems, ['POST /mcp without a credential: 502, not 401', 'GET /oauth/authorize (Accept: text/html): 502, not 200'])
+  assert.equal(docs.checked, 7)
 })
 
 test('the staged directory holds the build\'s files and _headers, and never index.html', () => {
@@ -131,7 +131,8 @@ test('every document: 200 from the Worker with the document\'s headers; never an
     const r = await raw(path, { headers: { 'Accept-Encoding': 'identity' } })
     assert.equal(r.status, 200, path)
     assert.equal(r.headers['x-viz-route'], 'app')
-    for (const [name, value] of Object.entries(lower(SERVE.headers.document))) assert.equal(r.headers[name], value, `${path} ${name}`)
+    for (const [name, value] of Object.entries(lower(documentHeaders(SERVE, path)))) assert.equal(r.headers[name], value, `${path} ${name}`)
+    assert.equal('cross-origin-opener-policy' in r.headers, !SERVE.keepsOpener.includes(path), `${path}: the opener policy (D107)`)
     assert.equal(r.body.toString(), DOCUMENT)
     assert.doesNotMatch(r.headers['cache-control'], /immutable|max-age/)
     const head = await raw(path, { method: 'HEAD' })

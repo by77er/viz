@@ -86,6 +86,12 @@ const MUTANTS = [
   ['app: any If-None-Match gets 304 (a page holding another build is told it is current)', "    return tag === '*' || tag === etag || tag === `W/${etag}`", '    return true'],
   ['app: a revalidation never gets 304', "  if (matchesEtag(req.headers.get('If-None-Match'), app.etag)) return new Response(null, { status: 304, headers })\n", ''],
   ['app: a weakened entity tag (a compressing proxy) is not recognised', "    return tag === '*' || tag === etag || tag === `W/${etag}`", "    return tag === '*' || tag === etag"],
+  // D107: a document another site may open in a window and wait for.
+  ['app: the approval page carries the opener policy (a client that waits for its window is cut off)', "  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')\n", ''],
+  ['app: every document goes without the opener policy', '  if (app.keepsOpener.has(path)) headers.delete(', '  if (app.documents.has(path)) headers.delete('],
+  ['app: the approval page loses its policy with the opener policy', "  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')\n", "  if (app.keepsOpener.has(path)) for (const h of ['Cross-Origin-Opener-Policy', 'Content-Security-Policy']) headers.delete(h)\n"],
+  ['app: the approval page may be framed', "  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')\n", "  if (app.keepsOpener.has(path)) for (const h of ['Cross-Origin-Opener-Policy', 'X-Frame-Options']) headers.delete(h)\n"],
+  ['app: a VIZ_APP whose opener list names something else is taken', '    if (!Array.isArray(keepsOpener) || !keepsOpener.every((p) => (v.documents as unknown[]).includes(p))) return null\n', ''],
   ['app: the document carries no entity tag', "  headers.set('ETag', app.etag)\n", ''],
   ['app: documents answer without x-viz-route', "  headers.set('x-viz-route', 'app')\n", ''],
   // The public site (D98), in gateway/src/site.ts unless it says index.ts. G1-G8 are the first review's; the rest came with the

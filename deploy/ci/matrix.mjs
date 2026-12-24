@@ -73,7 +73,8 @@ export const TS = [
     dir: 'app',
     // dashboard: the dashboards views import the viz.dashboard/v1 model from dashboard/src by
     // relative path (no package of its own is needed for that: nothing is installed there).
-    needs: ['design-system', 'dashboard'],
+    // contracts: the approval page imports the OAuth contract (its path, its media type, the scopes' words; D107).
+    needs: ['design-system', 'dashboard', 'contracts'],
     install: ['design-system'],
     prepare: ['node scripts/ensure-design-system.mjs'],
     commands: ['npm run check:tokens', `node ../deploy/app.mjs handover --release ci-export --out "${APP_EXPORT}"`, `node ../deploy/ci/app-build.mjs "${APP_EXPORT}/dist"`],

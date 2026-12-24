@@ -10,6 +10,7 @@
 // - a rollback says which build, or none, the restored viz-gateway serves.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -71,8 +72,9 @@ const serveWith = (change) => {
 test('app/serve.json is read as the specification; workers.json names it, and the app as built from app/ and design-system/', () => {
   const found = A.appWorker(PLAN)
   assert.equal(found.worker.name, 'viz-gateway')
-  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path.
-  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src']])
+  // dashboard/src: the app's dashboards views import the viz.dashboard/v1 model from it by relative path; contracts: the approval
+  // page imports the OAuth contract (D107).
+  assert.deepEqual([found.app.dir, found.app.serve, found.app.needs], ['app', 'app/serve.json', ['design-system', 'dashboard/src', 'contracts']])
   // Everything the app imports from outside app/ lies in a directory the build exports: an import
   // of another one builds in the checkout and fails in the export (it did, for dashboard/, on 2026-11-27).
   const outside = new Set()
@@ -89,7 +91,7 @@ test('app/serve.json is read as the specification; workers.json names it, and th
   }
   scan(join(REPO_ROOT, 'app', 'src'))
   for (const target of outside) assert.ok(found.app.needs.some((d) => target.startsWith(`${d}/`)), `app/src imports ${target}, which is in none of ${found.app.needs.join(', ')} (deploy/workers.json app.needs): the release's build would not have it`)
-  assert.ok([...outside].some((t) => t.startsWith('dashboard/src/')) && [...outside].some((t) => t.startsWith('design-system/')), [...outside].join(' '))
+  for (const d of ['dashboard/src/', 'design-system/', 'contracts/']) assert.ok([...outside].some((t) => t.startsWith(d)), `${d}: ${[...outside].join(' ')}`)
   assert.deepEqual(SERVE.documents, RAW.documents)
   assert.equal(SERVE.assetsPrefix, RAW.assetsPrefix)
   assert.deepEqual(SERVE.headers, RAW.headers)
@@ -125,6 +127,12 @@ test('serve.json: a rule this code does not serve by is refused, not ignored', (
     [(v) => delete v.headers.asset['Cache-Control'], /headers\.asset must carry a Cache-Control/],
     [(v) => (v.headers.asset['Content-Type'] = 'text/javascript'), /comes from "contentTypes"/],
     [(v) => delete v.headers.file, /headers\.file must be an object/],
+    // D107: a list of documents, never of anything else, and never a way to change another header.
+    [(v) => (v.keepsOpener = []), /non-empty/],
+    [(v) => (v.keepsOpener = '/connect'), /non-empty/],
+    [(v) => v.keepsOpener.push('/connect'), /distinct/],
+    [(v) => v.keepsOpener.push('/nowhere'), /"keepsOpener": \/nowhere is not one of the documents/],
+    [(v) => (v.keepsOpener = { '/connect': { 'Content-Security-Policy': 'none' } }), /non-empty/],
   ]
   for (const [change, why] of refused) assert.throws(() => A.readServe(serveWith(change)), why)
   assert.throws(() => A.readServe(join(tmp, 'nowhere', 'serve.json')), /not found/)
@@ -248,8 +256,8 @@ test('staging: the build\'s files and _headers, never index.html; the document g
   assert.equal(readFileSync(join(out, 'assets', 'index-OLD00001.js'), 'utf8'), 'old')
 
   const v = JSON.parse(A.appVar(SERVE, b))
-  assert.deepEqual(Object.keys(v).sort(), ['build', 'document', 'documents', 'etag', 'headers', 'v'])
-  assert.deepEqual([v.v, v.build, v.documents, v.headers, v.document], [1, b.hash, SERVE.documents, SERVE.headers.document, b.document])
+  assert.deepEqual(Object.keys(v).sort(), ['build', 'document', 'documents', 'etag', 'headers', 'keepsOpener', 'v'])
+  assert.deepEqual([v.v, v.build, v.documents, v.keepsOpener, v.headers, v.document], [1, b.hash, SERVE.documents, SERVE.keepsOpener, SERVE.headers.document, b.document])
   assert.equal(v.etag, A.documentEtag(b.documentSha256, SERVE))
   assert.match(v.etag, /^"[0-9a-f]{32}"$/)
   // m-3: the entity tag and the build hash cover the document's headers. A release that only
@@ -263,6 +271,19 @@ test('staging: the build\'s files and _headers, never index.html; the document g
   for (const change of [(x) => (x.headers.asset['Cache-Control'] = 'public, max-age=600'), (x) => (x.headers.file['Cache-Control'] = 'no-cache'), (x) => (x.contentTypes['.svg'] = 'image/svg+xml; charset=utf-8'), (x) => x.documents.push('/another')]) {
     assert.notEqual(A.readBuild(APP_FIXTURE, A.readServe(serveWith(change))).hash, b.hash, 'a rule a browser can tell apart is part of the build')
   }
+  // D107: a document that keeps its opener is served with other headers, so the tag, the build and the stage's evidence all change
+  // with the list; a serve.json without one hashes as it did before there was a list.
+  const none = A.readServe(serveWith((x) => delete x.keepsOpener))
+  assert.deepEqual(none.keepsOpener, [])
+  assert.equal('keepsOpener' in JSON.parse(A.appVar(none, A.readBuild(APP_FIXTURE, none))), false)
+  assert.equal(A.documentEtag(b.documentSha256, none), `"${createHash('sha256').update(`${b.documentSha256}\0${JSON.stringify(Object.entries(none.headers.document))}`).digest('hex').slice(0, 32)}"`)
+  assert.notEqual(A.documentEtag(b.documentSha256, none), v.etag)
+  assert.notEqual(A.readBuild(APP_FIXTURE, none).hash, b.hash)
+  assert.deepEqual(A.documentHeaders(SERVE, '/explore'), SERVE.headers.document)
+  const { 'Cross-Origin-Opener-Policy': coop, ...rest } = SERVE.headers.document
+  assert.equal(coop, 'same-origin')
+  assert.deepEqual(A.documentHeaders(SERVE, '/connect'), rest)
+  assert.deepEqual(A.documentHeaders(none, '/connect'), SERVE.headers.document)
   // Only the comment changed: the same rules, the same build, the same tag.
   const commented = A.readServe(serveWith((x) => (x.comment = 'another comment')))
   assert.notEqual(commented.sha256, SERVE.sha256)
@@ -1211,6 +1232,7 @@ test('M-2: what counts as a stage that went before: a complete entry for this re
   changed('an asset header', () => {}, null, A.readServe(serveWith((v) => (v.headers.asset['Cache-Control'] = 'public, max-age=600'))))
   changed('a content type', () => {}, null, A.readServe(serveWith((v) => (v.contentTypes['.svg'] = 'image/svg+xml; charset=utf-8'))))
   changed('the document\'s policy', () => {}, null, A.readServe(serveWith((v) => (v.headers.document['Content-Security-Policy'] += '; object-src \'none\''))))
+  changed('which documents keep their opener (D107)', () => {}, null, A.readServe(serveWith((v) => v.keepsOpener.push('/explore'))))
   // What does not: another document path (data in a variable, served by the same code), a comment.
   assert.equal(fp(A.readServe(serveWith((v) => (v.documents.push('/another'), (v.comment = 'x'))))).fingerprint, base.fingerprint)
   // This checkout's own: it names the real gateway and the pinned wrangler.

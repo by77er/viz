@@ -85,9 +85,9 @@ export interface Env {
   VIZ_HOST_ALIASES?: string
   /**
    * The web app this version serves, set by deploy/configure.mjs from app/serve.json and the build
-   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "documents":
-   * ["/", …], "headers": { … }, "document": "<!doctype html>…" }`. Without it there is no app and
-   * every such path is the ordinary 404.
+   * (deploy/lib/app.mjs `appVar`): JSON `{ "v": 1, "build": "<hash>", "etag": "\"…\"", "keepsOpener":
+   * ["/connect"], "documents": ["/", …], "headers": { … }, "document": "<!doctype html>…" }`
+   * (`keepsOpener` may be absent). Without it there is no app and every such path is the ordinary 404.
    */
   VIZ_APP?: string
 }
@@ -100,6 +100,8 @@ export interface App {
   build: string
   etag: string
   documents: ReadonlySet<string>
+  /** Documents served without Cross-Origin-Opener-Policy, so that a page of another site that opened one in a window keeps hold of it (D107). Nothing else differs between documents. */
+  keepsOpener: ReadonlySet<string>
   headers: Readonly<Record<string, string>>
   document: string
 }
@@ -445,10 +447,12 @@ async function onAlias(req: Request, env: Env, url: URL, alias: HostAlias, origi
 export function parseApp(raw: string | undefined): App | null {
   if (!raw) return null
   try {
-    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
+    const v = JSON.parse(raw) as { v?: unknown; build?: unknown; etag?: unknown; keepsOpener?: unknown; documents?: unknown; headers?: unknown; document?: unknown }
     if (v.v !== 1 || typeof v.build !== 'string' || typeof v.document !== 'string' || v.document === '') return null
     if (typeof v.etag !== 'string' || !/^"[0-9a-f]{8,64}"$/.test(v.etag)) return null
     if (!Array.isArray(v.documents) || v.documents.length === 0 || !v.documents.every((p) => typeof p === 'string' && p.startsWith('/') && !underApiRoot(p) && !underSiteRoot(p) && routeOf(p) === null)) return null
+    const keepsOpener = v.keepsOpener ?? []
+    if (!Array.isArray(keepsOpener) || !keepsOpener.every((p) => (v.documents as unknown[]).includes(p))) return null
     if (typeof v.headers !== 'object' || v.headers === null || Array.isArray(v.headers)) return null
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(v.headers)) {
@@ -458,7 +462,7 @@ export function parseApp(raw: string | undefined): App | null {
     const lower = new Map(Object.entries(headers).map(([k, x]) => [k.toLowerCase(), x]))
     // A document without its policy, or one a cache may keep, is not served at all.
     if (!lower.get('content-security-policy') || !/^text\/html\b/.test(lower.get('content-type') ?? '') || !/\bno-cache\b|\bno-store\b/.test(lower.get('cache-control') ?? '')) return null
-    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), headers, document: v.document }
+    return { build: v.build, etag: v.etag, documents: new Set(v.documents as string[]), keepsOpener: new Set(keepsOpener as string[]), headers, document: v.document }
   } catch {
     return null
   }
@@ -485,7 +489,7 @@ function matchesEtag(header: string | null, etag: string): boolean {
 
 /**
  * A document of the web app: 200 with the build's document and exactly the headers app/serve.json
- * gives a document, for GET and HEAD of a listed path; null for everything else (the caller
+ * gives a document (less the opener policy where it says so, D107), for GET and HEAD of a listed path; null for everything else (the caller
  * answers 404). The path is compared exactly, as the URL parser gives it: `/explore/`, `/Explore`,
  * `/%65xplore` and `/index.html` are not documents. That parser has already removed dot segments
  * (also percent-encoded ones), so `/assets/..` and `/api/v1/%2e%2e/%2e%2e/explore` arrive here as
@@ -498,6 +502,7 @@ function appDocument(req: Request, env: Env, path: string): Response | null {
   if (app === null || !app.documents.has(path)) return null
   if (req.method !== 'GET' && req.method !== 'HEAD') return null
   const headers = new Headers(app.headers)
+  if (app.keepsOpener.has(path)) headers.delete('Cross-Origin-Opener-Policy')
   headers.set('ETag', app.etag)
   headers.set('x-viz-route', 'app')
   if (matchesEtag(req.headers.get('If-None-Match'), app.etag)) return new Response(null, { status: 304, headers })

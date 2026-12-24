@@ -50,8 +50,10 @@ test('a checkout without app/ and design-system/ skips them; query excludes only
   }
 })
 
-test('with app/ and design-system/ present, and the benchmark fixtures, nothing is excluded; app needs design-system', () => {
-  const root = fakeCheckout(TS.map((c) => c.dir))
+test('with app/ and what it needs present, and the benchmark fixtures, nothing is excluded; without any one of its needs app is skipped', () => {
+  // contracts/ is no component of its own: nothing is installed or tested there.
+  const all = [...TS.map((c) => c.dir), 'contracts']
+  const root = fakeCheckout(all)
   mkdirSync(join(root, 'app/src/api'), { recursive: true })
   writeFileSync(join(root, 'app/src/api/client.ts'), '')
   try {
@@ -65,11 +67,13 @@ test('with app/ and design-system/ present, and the benchmark fixtures, nothing 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-  const noDs = fakeCheckout(TS.map((c) => c.dir).filter((d) => d !== 'design-system'))
-  try {
-    assert.ok(!matrix(noDs).ts.some((t) => t.dir === 'app'))
-  } finally {
-    rmSync(noDs, { recursive: true, force: true })
+  for (const need of ['design-system', 'dashboard', 'contracts']) {
+    const without = fakeCheckout(all.filter((d) => d !== need))
+    try {
+      assert.ok(!matrix(without).ts.some((t) => t.dir === 'app'), need)
+    } finally {
+      rmSync(without, { recursive: true, force: true })
+    }
   }
 })
 
