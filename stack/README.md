@@ -150,8 +150,8 @@ publisher/README.md "Needed changes" 1 and 3, design/DECISIONS.md D34 and D15.
   with a publisher bound it deletes only what the ledger AND the publisher release. Tombstones
   waiting only for the publisher (`PurgeResult.unpublished`) make the tenant due again after
   `PUBLICATION_RECHECK_MS` (6 h; `publicationRecheckMs`) instead of every delete grace (1 h): a
-  release comes at the earliest a day after the removal is published (a snapshot is kept 24 h,
-  and at least until a newer commit). A publisher that could not be asked: due within the grace.
+  release comes a day after the removal is published at the earliest (a snapshot is kept for 24 h after a
+  newer one has replaced it). A publisher that could not be asked: due within the grace.
 
 | Test (`test/publisher.test.ts`, `test/triggers.test.ts`) | What it shows |
 |---|---|
@@ -459,9 +459,6 @@ review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh
 - **The ledger ↔ shard-map epoch**, rollups. (The publisher is wired in: above.) No rollup table is
   written, so the 5-minute and 1-hour tiers control stores (`metric_5m_days`, `metric_1h_days`) have
   nothing to expire and are not read by anything (S20).
-- **A cell whose tables are no longer committed** keeps the files its newest commit removed until a
-  later commit (the publisher keeps two snapshots per table; `janitor/README.md`); the tenant's run
-  looks again every `PUBLICATION_RECHECK_MS`. S20 forced that later commit with a write.
 - **The compaction Workflow is not started from here**; the maintenance consumer calls the
   step function (see `compact/README.md`).
 - **Alerting** on dead letters; they are written to R2 and to the error log only. Nor on merges that fail:

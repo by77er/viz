@@ -207,11 +207,9 @@ Not measured on Cloudflare; the experiment is a deployed purge of 10,000 keys
 
 ## Not implemented
 
-- **Releasing files whose last snapshot never expires.** The publisher keeps at least two
-  snapshots per table, so a file removed by the newest commit of a cell's table is released
-  only after a later commit to that table (by any tenant of the cell) and a day. In a cell where
-  nothing more is published it waits for ever (storage, not correctness), and its tenant's
-  maintenance looks again every `PUBLICATION_RECHECK_MS` (6 h, `stack/src/maintain.ts`).
+- **Deleting a file as soon as the publisher releases it.** It is released a day after its removal was
+  published, and the grace later, whether the table commits again or not (D113); the tenant's
+  maintenance looks every `PUBLICATION_RECHECK_MS` (6 h, `stack/src/maintain.ts`).
 - **Removals the publisher never saw.** Files removed before the publisher first read a
   tenant's log, or across a publisher storage loss, are never released (publisher/README.md,
   "Not implemented"): their objects stay (nothing is deleted early).

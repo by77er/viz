@@ -71,7 +71,7 @@ import {
  *                   before it publishes (a lease: an invocation cut off keeps its deadline)
  *   sweep           metadata objects may be unreferenced: a commit or a failed attempt happened
  *                   (`orphanGraceMs` later), or the last sweep marked objects (their grace end)
- *   expire:<table>  every snapshot beyond the newest `minSnapshots` will be outside the window
+ *   expire:<table>  the newest snapshot will have been the newest for `snapshotWindowMs`: the others go
  */
 type Job = 'publish' | 'sweep' | `expire:${LedgerTable}`
 
@@ -100,9 +100,8 @@ export interface PublisherEnv {
 export interface PublisherConfig {
   /** Prefix of every absolute URI written into metadata: `{locationPrefix}/{r2 key}`. */
   locationPrefix: string
-  /** Snapshots are kept this long (and never fewer than `minSnapshots`, at least 2). */
+  /** A snapshot is kept this long after a newer one has taken its place. */
   snapshotWindowMs: number
-  minSnapshots: number
   /** Merge small manifests when a commit would leave more than this many. */
   maxManifests: number
   /** Entries per manifest written by an append or a merge. */
@@ -145,7 +144,6 @@ export interface PublisherConfig {
 
 const DEFAULTS: Omit<PublisherConfig, 'locationPrefix'> = {
   snapshotWindowMs: 24 * 3_600_000,
-  minSnapshots: 2,
   maxManifests: 16,
   manifestTargetEntries: 10_000,
   orphanGraceMs: 3_600_000,
@@ -177,7 +175,6 @@ const least = (min: number) => (name: string, v: unknown) => wholeNumber(name, v
 const CONFIG_FIELDS: Fields<PublisherConfig> = {
   locationPrefix: location,
   snapshotWindowMs: least(0),
-  minSnapshots: least(2),
   maxManifests: least(1),
   manifestTargetEntries: least(1),
   orphanGraceMs: least(0),
@@ -1798,7 +1795,7 @@ export class Publisher extends DurableObject<PublisherEnv> {
   // ───────────────────────────── commit ─────────────────────────────
 
   private retention(cfg: PublisherConfig): Retention {
-    return { snapshotWindowMs: cfg.snapshotWindowMs, minSnapshots: cfg.minSnapshots, metadataLogMax: cfg.metadataLogMax }
+    return { snapshotWindowMs: cfg.snapshotWindowMs, metadataLogMax: cfg.metadataLogMax }
   }
 
   /**

@@ -817,8 +817,9 @@ is not recorded, the run marks the tenant due an hour later, so the hourly cron 
 and it nudges again. The publisher's one alarm serves every deadline it has, kept as rows of
 `due` (storage migration 2, additive): `publish` (and its retry after a hole, a refusal or a
 backlog, `retryMs`), `sweep` (an orphan grace period after a commit or a failed attempt, then
-the grace end of what it marked) and `expire:<table>` (when every snapshot beyond the newest
-two has left the window, so one expiry drops them all). The alarm is set at the earliest
+the grace end of what it marked) and `expire:<table>` (when the newest snapshot has been the newest
+for the window, so one expiry drops all the others; until D113 the newest two were kept whatever
+their age). The alarm is set at the earliest
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
@@ -827,8 +828,7 @@ exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
 6 h, not every delete grace (1 h): a release comes at the earliest a day after the removal is
-published, and in a cell that publishes nothing more it never comes (its objects stay). Would
-change if the publisher told the janitor when it releases a tenant's keys.
+published (since D113 also in a cell that publishes nothing more). Would change if the publisher told the janitor when it releases a tenant's keys.
 
 **Alternatives.** (a) The ledger's drain nudges after writing a segment: the exact moment a
 change becomes readable, but it puts a publisher call on the drain, which shards wait on for
@@ -7830,6 +7830,13 @@ entry records what keeps them going when a part of them fails.
    default; anything else that is not what the setting takes throws and names it. A ledger with such a
    limit does not start, a batch with such a `FLUSH` or `MAINTENANCE` fails and is delivered again, a
    publisher with such a prefix refuses every call: all of it retryable, and over with the next deploy.
+12. **A snapshot goes a day after another took its place, in a quiet table too.** The publisher kept every
+   snapshot for 24 hours and the newest two whatever their age. The second newest names the files that
+   the newest removed, so in a table that commits nothing more, files past their retention stayed in R2
+   for good. A snapshot is now kept while it is the newest and for 24 hours after it was replaced
+   (`snapshotWindowMs`; `minSnapshots` is gone). The alarm that expires snapshots is the one there was, at
+   most one metadata commit after a table's last one. A reader gets more by it, not less: a snapshot older
+   than a day that was replaced only now used to go with the next commit, and is now kept for a day.
 
 **Alternatives.**
 
@@ -7902,6 +7909,10 @@ entry records what keeps them going when a part of them fails.
   operator believes to have changed; a limit that was set because it was needed is not there.
 - *Check them only when viz is deployed.* `deploy/configure.mjs` could, but a stage, a test or another way to
   deploy would not have it, and the code would still compare with a value that is no number.
+
+- *An empty commit once a day while removed files wait.* It ends the wait by the old rule: a second commit
+  for each table and day that the new rule does not need, and a snapshot that changes nothing for readers
+  that follow the table.
 
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting

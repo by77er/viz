@@ -74,7 +74,7 @@ deleted when there is none:
 |---|---|---|
 | `publish` | `notify`; a publish that left tenants pending (a hole, a refusal, a backlog larger than one publish reads): `retryMs` (1 min); one that stopped at a per-publish cap: `continueMs` (1 s); the alarm itself just before it publishes, `retryMs` ahead (a lease: "Bounded work per publish") | publishes the pending tenants, within the per-publish caps (whenever the alarm runs) |
 | `sweep` | a commit, or an attempt that failed: `orphanGraceMs` (1 h) later, unless one is due sooner; after a sweep that marked objects: their grace end | the orphan sweep of every table |
-| `expire:<table>` | every commit: the time at which every snapshot beyond the newest `max(2, minSnapshots)` is outside the window | a metadata-only commit that drops them all at once (none if a publish already did) |
+| `expire:<table>` | every commit: the time at which the newest snapshot will have been the newest for the window (`snapshotWindowMs`, 24 h) | a metadata-only commit that drops all the others at once (none if a publish already did) |
 
 Each job reads what is due from SQLite and is idempotent, so a repeated or early alarm is
 harmless. `publish(tenants?)`, `maintain()` and `sweep()` still run on demand (with no
@@ -435,9 +435,11 @@ does not reach it leaves only unreferenced objects.
 - When a commit would leave more than `maxManifests` (16) manifests, the untouched
   manifests with fewer than 5,000 live files are merged into manifests ordered by
   `(tenant, day, key)`, entries EXISTING.
-- Snapshots older than `snapshotWindowMs` (24 h) are dropped by each commit, but never
-  below `minSnapshots` (2; a lower setting is refused); when no commit comes, by the alarm's
-  `expire` deadline. `metadata-log` keeps 20 entries.
+- A snapshot is dropped once it has not been the newest for `snapshotWindowMs` (24 h): by the
+  commit that finds it so, or, when no commit comes, by the alarm's `expire` deadline, which leaves
+  the newest alone (D113). So a reader that has just found the current snapshot has a day to read it,
+  and a table that commits nothing more lets go of what only its older snapshots name. `metadata-log`
+  keeps 20 entries.
 - The snapshot summary has the standard counts and `viz.ledger-cursors`, the URI of the
   cursor object. The map is not inline.
 
@@ -632,10 +634,9 @@ contract change; see "Contract issues").
   segment or an inconsistent change is retried every `retryMs` (1 min) for as long as it lasts.
 - **Managed catalog.** Only the R2-native implementation exists. The catalog interface of
   D4 has not been extracted; a REST catalog commit would be a second implementation.
-- **A release for the newest snapshot's removals in a quiet cell.** `minSnapshots` is 2, so a
-  file removed by a table's newest commit is released only after a later commit to that table
-  and the window; if the cell publishes nothing more, it is never released (its object stays;
-  the janitor looks again every 6 h). The deleter is the janitor's purge (`janitor/README.md`).
+- **Telling the janitor when a file is released.** The janitor's purge (`janitor/README.md`) is the
+  deleter, and looks again every 6 h while a file waits for the publisher only: it is gone 25 to 31
+  hours after its removal was published.
 - **Publication lag.** Cursors are available (`cursors(table)`); no lag metric or alert.
 - **Removed files across a state loss.** After the publisher loses its storage, files
   removed before the loss are not reported by `safeToDelete` (they leak; nothing is

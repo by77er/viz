@@ -525,7 +525,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
-  from R2 only after the snapshot that still named them had expired.
+  from R2 only after the snapshot that still named them had expired. A snapshot expires 24 h after a
+  newer one has replaced it, also in a table that commits nothing more (D113): an expired file is gone
+  from R2 about 25 to 31 hours after queries stopped answering from it.
 - **Index fragments.** Each file's row-group offsets, key statistics and page-index
   locations are stored with its ledger row. Compaction consolidates the fragments of a
   partition into one content-addressed index object. Planning never issues one footer read

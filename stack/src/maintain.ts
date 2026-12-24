@@ -79,10 +79,10 @@ export const STALLED_AFTER_MS = 7 * 24 * 3_600_000
 
 /**
  * How soon a run looks again when its only waiting tombstones are ones the ledger would delete
- * but the publisher has not released. The publisher releases a file at the earliest its delete
- * grace (1 h) after the last snapshot referencing it expired, and a snapshot is kept at least
- * 24 h and until a newer commit replaces it, so looking every grace (1 h) would mostly find
- * nothing. Bounded so that what it releases is deleted the same day.
+ * but the publisher has not released. The publisher releases a file its delete grace (1 h) after
+ * the last snapshot referencing it expired, and a snapshot expires 24 h after a newer one has
+ * replaced it, so looking every grace (1 h) would mostly find nothing. Bounded so that what it
+ * releases is deleted the same day.
  */
 export const PUBLICATION_RECHECK_MS = 6 * 3_600_000
 
