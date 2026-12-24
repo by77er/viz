@@ -16,7 +16,8 @@ const at = (...p) => join(tree, ...p)
 
 before(() => {
   tree = mkdtempSync(join(tmpdir(), 'viz-e2e-sh-'))
-  for (const d of ['deploy/lib', 'deploy/generated/stage-try', 'bin', 'tmp']) mkdirSync(at(d), { recursive: true })
+  for (const d of ['deploy/lib', 'deploy/generated/stage-try', 'e2e', 'bin', 'tmp']) mkdirSync(at(d), { recursive: true })
+  writeFileSync(at('e2e/run.mjs'), '// never run: `node` is a stub\n')
   writeFileSync(at('deploy/e2e.sh'), readFileSync(join(REPO_ROOT, 'deploy/e2e.sh')), { mode: 0o755 })
   writeFileSync(at('deploy/lib/cf.mjs'), "export const workersSubdomain = async () => 'the-account'\n")
   writeFileSync(at('deploy/smoke.mjs'), "export const publicUrl = async (stage) => `https://viz-${stage}-gateway.the-account.workers.dev`\n")
@@ -39,7 +40,8 @@ ${held}
 call="$*"; echo "$call [$held]" >> "$CALLS"
 case "$call" in
   *leftovers*) echo "\${LEFT:-$NOTHING_THERE}" ;;
-  *sink-down*) sleep "\${DOWN_TAKES:-0}" ;;
+  # As the real one: Node, which a Ctrl-C ends even where the shell that started it ignores it.
+  *sink-down*) "${process.execPath}" -e 'setTimeout(() => {}, 1000 * process.env.DOWN_TAKES)' || exit 130 ;;
   *destroy*) echo "deleted what was there" ;;
   *run.mjs*)
     if [ -n "\${HANG:-}" ]; then sleep 30; fi
@@ -58,7 +60,7 @@ const RESULTS = JSON.stringify({ passed: 2, failed: 0, todo: 1, fixed: 0, skippe
 function environment(extra = {}) {
   const calls = at(`calls-${Math.random().toString(36).slice(2)}`)
   writeFileSync(calls, '')
-  return { PATH: `${at('bin')}:${process.env.PATH}`, HOME: tree, TMPDIR: at('tmp'), CALLS: calls, NOTHING_THERE: NOTHING, FAIL: '', RESULTS, VIZ_E2E_DOWN_PAUSE_S: '0', CLOUDFLARE_API_TOKEN: DUMMY, CLOUDFLARE_ACCOUNT_ID: DUMMY, ...extra }
+  return { PATH: `${at('bin')}:${process.env.PATH}`, HOME: tree, TMPDIR: at('tmp'), CALLS: calls, NOTHING_THERE: NOTHING, FAIL: '', DOWN_TAKES: '0', RESULTS, VIZ_E2E_DOWN_PAUSE_S: '0', CLOUDFLARE_API_TOKEN: DUMMY, CLOUDFLARE_ACCOUNT_ID: DUMMY, ...extra }
 }
 const calls = (env) => readFileSync(env.CALLS, 'utf8').split('\n').filter(Boolean)
 const words = (env) => calls(env).map((l) => l.replace(/^deploy\//, '').split(' ').slice(0, l.startsWith('deploy/configure') || l.startsWith('deploy/bootstrap') || l.startsWith('e2e/') || l.startsWith('deploy.sh') ? 1 : 2).join(' '))
@@ -121,7 +123,7 @@ test('it is destroyed when a suite fails, when the deploy fails half way, when a
   assert.deepEqual(readdirSync(at('tmp')), [], 'no key is left behind')
 })
 
-test('nobody reads any more (a closed terminal, whose SIGHUP can come twice; a `| tee` that the same Ctrl-C ended): the stage is destroyed all the same', async () => {
+test('a second Ctrl-C or hang-up does not cut the deletion off, and nobody need read it (a closed terminal; a `| tee` that the same Ctrl-C ended)', async () => {
   for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130]]) {
     const out = at(`out-${signal}`)
     const env = environment({ HANG: '1', DOWN_TAKES: '1' })
@@ -161,6 +163,28 @@ test('a stage that is already there is somebody\'s: nothing is deployed into it,
   assert.equal(readFileSync(output, 'utf8'), 'not_ours=true\n', 'said only when it is so')
 })
 
+test('without suites in the checkout nothing is deployed, and it says why; `check` looks at that and at the name, and changes nothing', () => {
+  const output = at('github-output-check')
+  writeFileSync(output, '')
+  const free = run(['check', '--stage', 'try'], { GITHUB_OUTPUT: output })
+  assert.deepEqual([free.status, free.words], [0, ['resources.mjs leftovers']], free.text)
+  const taken = run(['check', '--stage', 'try'], { LEFT: JSON.stringify({ ...JSON.parse(NOTHING), workers: ['viz-try-gateway'] }) })
+  assert.deepEqual([taken.status, taken.words], [4, ['resources.mjs leftovers']])
+  const unknown = run(['check', '--stage', 'try'], { FAIL: 'leftovers' })
+  assert.notEqual(unknown.status, 0, 'Cloudflare could not be asked')
+  assert.equal(run(['check']).status, 2)
+  rmSync(at('e2e/run.mjs'))
+  try {
+    for (const args of [['all', '--out', at('out7')], ['up', '--state', at('state7')], ['check']]) {
+      const r = run([...args, '--stage', 'try'])
+      assert.deepEqual([r.status, r.words], [1, []], args[0])
+      assert.match(r.stderr, /::error::e2e\/run\.mjs is not in this checkout: .* Nothing was deployed\./)
+    }
+  } finally {
+    writeFileSync(at('e2e/run.mjs'), '')
+  }
+})
+
 test('down asks again, both parts each time, and fails when something is still there', () => {
   const again = run(['down', '--stage', 'try'], { FAIL: 'destroy:1' })
   assert.deepEqual([again.status, again.words], [0, ['trial/trial2.mjs sink-down', 'resources.mjs destroy', 'trial/trial2.mjs sink-down', 'resources.mjs destroy']])
@@ -191,7 +215,7 @@ test('a run that left no results, or in which no test ran, is a failure whatever
 })
 
 test('in the workflow, whose logs anyone can read, the account\'s workers.dev name is masked before anything else is printed', () => {
-  for (const args of [['up', '--stage', 'try', '--state', at('state6')], ['down', '--stage', 'try']]) {
+  for (const args of [['check', '--stage', 'try'], ['up', '--stage', 'try', '--state', at('state6')], ['down', '--stage', 'try']]) {
     const r = run(args, { GITHUB_ACTIONS: 'true' })
     assert.equal(r.status, 0, r.text)
     assert.equal(r.stdout.split('\n')[0], '::add-mask::the-account')

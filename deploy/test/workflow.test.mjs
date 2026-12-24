@@ -429,7 +429,8 @@ test('secrets: two workflows have any; there, a job that holds one is in the pro
         continue
       }
       ;(holders[name] ??= {})[job.name] = holding.map(nameOf)
-      assert.match(settingsOf(text), /environment:\n\s+name: production/, `${name}, ${job.name}`)
+      // e2e.yml deploys a stage: it uses the environment's secrets without a deployment to "production" being recorded.
+      assert.match(settingsOf(text), name === 'e2e.yml' ? /environment:\n\s+name: production\n\s+deployment: false\n/ : /environment:\n\s+name: production\n(?!\s+deployment:)/, `${name}, ${job.name}`)
       const gate = runOf(steps[0])
       const at = (ref) => spawnSync('bash', ['-c', gate], { env: { PATH: process.env.PATH, GITHUB_REF: ref } }).status
       assert.equal(at('refs/heads/main'), 0, `${name}, ${job.name}: main passes the first step`)
@@ -443,6 +444,7 @@ test('secrets: two workflows have any; there, a job that holds one is in the pro
   }
   assert.deepEqual(Object.keys(holders), ['deploy.yml', 'e2e.yml'])
   assert.deepEqual(holders['e2e.yml'], {
+    check: ['There are suites, and nothing is deployed under the stage\'s name'],
     suites: ['Deploy the stage, two tenants, the webhook receiver'],
     destroy: ['Delete the stage and the receiver, and check that nothing is left'],
   })
@@ -541,18 +543,25 @@ test('e2e.yml: by hand only; what it deployed is destroyed after a failure and a
   assert.deepEqual(eventsOf(yml), ['workflow_dispatch'])
   assert.match(yml, /concurrency:\n(\s+#.*\n)*\s+group: e2e-stage\n\s+cancel-in-progress: false/)
   const jobs = Object.fromEntries(jobsOf(yml).map((j) => [j.name, j.text]))
-  assert.deepEqual(Object.keys(jobs), ['build', 'suites', 'destroy'])
-  assert.match(jobs.destroy, /^ {4}needs: suites$/m)
+  assert.deepEqual(Object.keys(jobs), ['check', 'build', 'suites', 'destroy'])
+  // Everything waits for the look at the name: a run that could not look deploys nothing and deletes nothing.
+  const needs = Object.fromEntries(Object.entries(jobs).map(([name, text]) => [name, /^ {4}needs: (.*)$/m.exec(text)?.[1]]))
+  assert.deepEqual(needs, { check: undefined, build: 'check', suites: '[check, build]', destroy: '[check, suites]' })
+  for (const name of ['build', 'suites']) assert.doesNotMatch(jobs[name], /^ {4}if: /m, `${name} is skipped when what it needs did not succeed: no condition of its own says otherwise`)
   const condition = /^ {4}if: (.*)$/m.exec(jobs.destroy)[1]
-  const destroys = (result, { not_ours = '', only_destroy = false } = {}) => evaluated(condition, { always: () => true, inputs: { only_destroy }, needs: { suites: { result, outputs: { not_ours } } } })
+  const destroys = (result, { check = 'success', not_ours = '', only_destroy = false } = {}) => evaluated(condition, { always: () => true, inputs: { only_destroy }, needs: { check: { result: check }, suites: { result, outputs: { not_ours } } } })
   for (const result of ['success', 'failure', 'cancelled']) assert.equal(destroys(result), true, result)
   assert.equal(destroys('skipped'), false, 'the build failed: nothing was deployed, and a stage of that name is not this run\'s')
-  assert.equal(destroys('failure', { not_ours: 'true' }), false, 'the name was taken')
-  assert.equal(destroys('skipped', { only_destroy: true }), true)
-  assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.build)[1], { inputs: { only_destroy: true } }), false)
+  assert.equal(destroys('failure', { not_ours: 'true' }), false, 'the name was taken meanwhile')
+  // The name was taken, could not be looked up, or the run was cancelled before that: GitHub calls `suites` skipped or cancelled.
+  for (const check of ['failure', 'cancelled']) for (const result of ['skipped', 'cancelled']) assert.equal(destroys(result, { check }), false, `check: ${check}, suites: ${result}`)
+  assert.equal(destroys('skipped', { check: 'skipped', only_destroy: true }), true)
+  assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.check)[1], { inputs: { only_destroy: true } }), false)
+  assert.equal(evaluated(/^ {4}if: (.*)$/m.exec(jobs.check)[1], { inputs: { only_destroy: false } }), true)
   assert.match(jobs.suites, /not_ours: \$\{\{ steps\.up\.outputs\.not_ours \}\}/)
   // The steps are e2e.sh's, on one stage; what is kept is the results, never the state directory with the keys.
   assert.deepEqual([...yml.matchAll(/run: (deploy\/e2e\.sh .*)$/gm)].map((m) => m[1]), [
+    'deploy/e2e.sh check --stage e2e',
     'deploy/e2e.sh up --stage e2e --state "$RUNNER_TEMP/e2e-state"',
     'deploy/e2e.sh suites --state "$RUNNER_TEMP/e2e-state" --out "$RUNNER_TEMP/e2e-results" --only "$ONLY"',
     'deploy/e2e.sh down --stage e2e',
