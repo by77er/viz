@@ -2,8 +2,7 @@ import type { LokiData } from '../../../contracts/engine'
 import { formatDuration } from '../args'
 import type { WindowNs } from '../clients'
 import { type Buckets, LEVELS, type Level, type LevelCounts, type LogEntry, type LokiStreams, bucketsOf, countEntries, countQuery, countSeries, countTimes, entriesOf, levelOf, matchedLines, ownLabels, serviceOfLine, sharedLabels, spanOfLine, sumOf, traceOfLine } from '../logs'
-import type { CursorState, Item } from '../page'
-import { charsFor } from '../page'
+import { type CursorState, type Item, charsFor, lazyItem } from '../page'
 import { type Pattern, patternText, patternsOf } from '../patterns'
 import type { Session } from '../session'
 import { NS_PER_S, costText, countText, isoNs, plural } from '../signals'
@@ -195,7 +194,7 @@ export async function linesDigest(q: LinesSpec, data: LokiStreams): Promise<Tool
   const shared = sharedText(entries)
   const rows = rowsText(entries, shared.names, TIMED, !shared.trace)
   const listed = few
-    ? entries.map((e, i): Item => ({ key: `l${i}`, text: rows.row(e), data: lineData(e) }))
+    ? entries.map((e, i): Item => lazyItem(`l${i}`, () => rows.row(e), () => lineData(e)))
     : (() => {
         const found = patternsOf(entries.map((e) => e.line)).map((p) => rowOf(p, entries))
         found.sort((x, y) => RANK[x.level] - RANK[y.level] || y.p.lines.length - x.p.lines.length || (x.text < y.text ? -1 : 1))
@@ -294,7 +293,7 @@ export async function linesList(q: LinesSpec): Promise<ToolResult | Exclude<Loki
   const shown = rest.slice(0, total - seen)
   const shared = sharedText(shown)
   const rows = rowsText(shown, shared.names, TIMED, !shared.trace)
-  const items = shown.map((e, i): Item => ({ key: `l${seen + i}`, text: rows.row(e), data: lineData(e) }))
+  const items = shown.map((e, i): Item => lazyItem(`l${seen + i}`, () => rows.row(e), () => lineData(e)))
   const header =
     (q.note ?? '') +
     `query: log lines (LogQL), newest first, over ${spanText(q.r)}: ${plural(matched, 'line')} matched${total < matched ? `, at most ${countText(total)} listed ("limit")` : ''}${seen ? `; from line ${countText(seen + 1)} on` : ''}.\n` +

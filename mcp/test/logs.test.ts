@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { dataRegions } from '../src/untrusted'
 import { bucketsOf, countTimes, levelOf } from '../src/logs'
 import type { FakeLine } from './fake/signals'
-import { type CallResult, type Harness, type Key, type TestTenant, NOW, NOW_MS, harness, makeKey, mcp, newTenant, reset, rest } from './helpers'
+import { type CallResult, type Harness, type Key, type TestTenant, NOW, NOW_MS, elapsed, harness, makeKey, mcp, newTenant, reset, rest } from './helpers'
 
 /**
  * Log lines for an agent (D110): how many there are over time, their patterns, and every line page by
@@ -135,6 +135,21 @@ describe('the digest', () => {
     expect([['CRITICAL', 'fatal'], ['Error', 'error'], ['WARN2', 'warn'], ['notice', 'info'], ['17', 'error'], ['24', 'fatal'], ['nonsense', 'other']].map(([v]) => levelOf({ level: v! }))).toEqual(['fatal', 'error', 'warn', 'info', 'error', 'fatal', 'other'])
     expect(levelOf({ severity_number: '13' })).toBe('warn')
     expect(levelOf({ service_name: 'x' }, '{"time":1,"severity":"warning"}')).toBe('warn')
+  })
+})
+
+describe('long lines of any text', () => {
+  it('cost what the page shows of them, not what was read; the digest too answers in time', async () => {
+    const texts = ['\n'.repeat(8000), `[${' '.repeat(8000)}`, 'a1 '.repeat(2700), `{"msg":"${'a='.repeat(4000)}`]
+    has(Array.from({ length: 1000 }, (_, i) => line(START + i * 1000, `${texts[i % texts.length]}${i}`)))
+    let r: CallResult
+    // A line is cleaned only when the page has room for it, so the time is that of what is shown.
+    expect(await elapsed(async () => (r = await query({ format: 'lines', max_tokens: 32000 })))).toBeLessThan(4000)
+    expect(r!.status, r!.text.slice(0, 300)).toBe(200)
+    expect(r!.structured).toMatchObject({ matched: 1000, truncated: true })
+    expect(items(r!).length).toBeGreaterThan(50)
+    expect(await elapsed(async () => (r = await query()))).toBeLessThan(4000)
+    expect(r!.structured).toMatchObject({ matched: 1000, read: 1000, format: 'digest' })
   })
 })
 

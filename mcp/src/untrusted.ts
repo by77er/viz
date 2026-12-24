@@ -22,6 +22,9 @@ import { sha256Hex } from '../../dashboard/src/index.ts'
  *    `hxxps[://]x`, `javascript:` becomes `javascript[:]`, `www.x` becomes `www[.]x`, and
  *    markdown link and image syntax `](` / `![` is broken.
  * 4. Long values are cut, with a marker that says how much was cut.
+ *
+ * The time all this takes grows with the length of the text, not with its square: no expression here
+ * has two repeats side by side that can match the same characters.
  */
 
 export type CleanKind = 'text' | 'expr'
@@ -43,7 +46,7 @@ const INVISIBLE =
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const NEWLINES = /\r\n|\r|\n|\u2028|\u2029|\u0085/g
 
-const ROLE_TAG = /\[\s*\/?\s*(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s*\]/gi
+const ROLE_TAG = /\[\s*(?:\/\s*)?(INST|SYS|SYSTEM|SYSTEM_PROMPT|TOOL|TOOL_CALLS?|TOOL_RESULTS?|AVAILABLE_TOOLS|ASSISTANT|USER|HUMAN|DEVELOPER)\s*\]/gi
 const SPECIAL_TOKEN = /\|\s*(im_start|im_end|im_sep|endoftext|eot_id|eom_id|start_header_id|end_header_id|begin_of_text|end_of_text|system|user|assistant|tool)\s*\|/gi
 const FENCE_RUN = /`{3,}|~{3,}/g
 // The start of a word, also right after an escape sequence: a log line, an exception or an error

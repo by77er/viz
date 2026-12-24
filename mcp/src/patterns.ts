@@ -62,14 +62,17 @@ const VALUES = new RegExp(
 )
 
 /** A word with digits in it is an id (`user_8831`, `x2x4z`), or a name that has some (`s3`, `http2`, `k8s`). */
-const idOrName = (w: string): string => (/\d{3}/.test(w) || (w.length >= 5 && w.match(/\d+/g)!.length >= 2) ? HOLE : w)
+const idOrName = (w: string): string => (/\d{3}/.test(w) || (w.length >= 5 && (w.match(/\d+/g)?.length ?? 0) >= 2) ? HOLE : w)
 
-/** The text with holes for what is plainly a value, and for line breaks and other control characters. */
+/**
+ * The text with holes for what is plainly a value, and for line breaks and other control characters
+ * with the spaces around them. Each step takes time in proportion to the text, whatever it holds.
+ */
 function mask(text: string): string {
   return text
-    .replace(/\s*[\u0000-\u001f\u007f]+\s*/g, HOLE)
+    .replace(/[\s\u0000-\u001f\u007f]+/g, (run) => (/[\u0000-\u001f\u007f]/.test(run) ? HOLE : run))
     .replace(VALUES, HOLE)
-    .replace(/[A-Za-z_]+\d[A-Za-z0-9_]*/g, idOrName)
+    .replace(/[A-Za-z_][A-Za-z0-9_]*/g, idOrName)
     .replace(/\u0001(?:[.:,\-/+]?\u0001)+/g, HOLE)
 }
 

@@ -2,7 +2,7 @@ import type { LokiData } from '../../../contracts/engine'
 import { CURSOR_ARG, MAX_TOKENS_ARG, TIME_ARG, parseTime, ArgError } from '../args'
 import type { Result } from '../clients'
 import { type LogEntry, type LokiStreams, entriesOf, levelOf, matchedLines, serviceOfLine, sharedLabels, spanOfLine } from '../logs'
-import { type CursorState, type Item, budgetOf } from '../page'
+import { type CursorState, type Item, budgetOf, lazyItem } from '../page'
 import type { Session } from '../session'
 import { costText, countText, durationText, isoNs, plural, traceIdOf } from '../signals'
 import { type ToolDef, type ToolResult, ToolError, pagedResult } from '../tool'
@@ -259,15 +259,14 @@ function summary(q: Call): ToolResult {
 function everySpan(q: Call): ToolResult {
   const { t } = q
   const services = new Set(t.spans.map((x) => x.service)).size
-  const items = t.spans.map((x): Item => {
+  const row = (x: TraceSpan): string => {
     const facts = telling(x, 3)
     const why = x.error ? reasonText(x, 160) : ''
-    return {
-      key: `s${x.i}`,
-      text: `${offsetOf(t, x.start)} | ${durationText(durationNs(x))} | ${nameOf(x)}${x.kind && x.kind !== 'internal' ? ` | ${x.kind}` : ''}${x.error ? ' | ERROR' : ''} | ${x.id || '-'} < ${x.parentId || 'root'}${facts.length ? ` | ${pairsText(facts, 100)}` : ''}${why ? ` | ${why}` : ''}\n`,
-      data: { ...spanData(t, x), attributes: Object.fromEntries(facts.map(([k, v]) => [clean(k, { max: MAX.name }), clean(v, { max: MAX.text })])), ...(x.error ? { message: clean(x.statusMessage, { max: MAX.text }) || null } : {}) },
-    }
-  })
+    return `${offsetOf(t, x.start)} | ${durationText(durationNs(x))} | ${nameOf(x)}${x.kind && x.kind !== 'internal' ? ` | ${x.kind}` : ''}${x.error ? ' | ERROR' : ''} | ${x.id || '-'} < ${x.parentId || 'root'}${facts.length ? ` | ${pairsText(facts, 100)}` : ''}${why ? ` | ${why}` : ''}\n`
+  }
+  const items = t.spans.map((x): Item =>
+    lazyItem(`s${x.i}`, () => row(x), () => ({ ...spanData(t, x), attributes: Object.fromEntries(telling(x, 3).map(([k, v]) => [clean(k, { max: MAX.name }), clean(v, { max: MAX.text })])), ...(x.error ? { message: clean(x.statusMessage, { max: MAX.text }) || null } : {}) })),
+  )
   return pagedResult({
     tool: q.tool,
     s: q.s,
@@ -385,11 +384,9 @@ async function traceLogs(q: Call): Promise<ToolResult> {
   const byId = new Map(t.spans.filter((x) => x.id).map((x) => [x.id, x]))
   const spanName = (e: LogEntry): string => cell(byId.get(spanOfLine(e) ?? '')?.name ?? '', 80) || '-'
   const rows = rowsText(entries, onEvery, { columns: "time after the trace's start | level | service | span", of: (e) => `${offsetOf(t, e.ts)} | ${levelAndService(e)} | ${spanName(e)}` }, false)
-  const items = entries.map((e, i): Item => ({
-    key: `l${i}`,
-    text: rows.row(e),
-    data: { time: isoNs(e.ts), offsetMs: Number(e.ts - t.start) / 1e6, level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, spanId: spanOfLine(e), line: clean(e.line, { max: MAX.long }), labels: cleanLabels(e.labels) },
-  }))
+  const items = entries.map((e, i): Item =>
+    lazyItem(`l${i}`, () => rows.row(e), () => ({ time: isoNs(e.ts), offsetMs: Number(e.ts - t.start) / 1e6, level: levelOf(e.labels, e.line), service: clean(serviceOfLine(e), { max: MAX.label }) || null, spanId: spanOfLine(e), line: clean(e.line, { max: MAX.long }), labels: cleanLabels(e.labels) })),
+  )
   const services = names.length
   const where = `from ${margin ? `${margin} s before the trace to ${margin} s after it` : 'the time of the trace itself'}, ${label ? 'in every stream' : `in the logs of ${names.length > MAX_SERVICES ? `${MAX_SERVICES} of its ${names.length} services` : 'its services'}`}`
   return pagedResult({

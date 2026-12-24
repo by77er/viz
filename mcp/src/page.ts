@@ -27,6 +27,20 @@ export interface Item {
   data: unknown
 }
 
+/**
+ * An item whose text and data are made when a page takes it, and not before: a call can read a
+ * thousand log lines or many thousand spans for a page that shows ten.
+ */
+export const lazyItem = (key: string, text: () => string, data: () => unknown): Item => ({
+  key,
+  get text() {
+    return text()
+  },
+  get data() {
+    return data()
+  },
+})
+
 export interface PageSpec {
   /** Trusted, server-written lines above the data block. */
   header: string
@@ -89,9 +103,10 @@ export function page(spec: PageSpec): Page {
   let i = offset
   for (; i < spec.items.length; i++) {
     const it = spec.items[i]!
-    if (it.text.length <= room) {
-      body += it.text
-      room -= it.text.length
+    const text = it.text
+    if (text.length <= room) {
+      body += text
+      room -= text.length
       shown.push(it)
       continue
     }
@@ -99,7 +114,7 @@ export function page(spec: PageSpec): Page {
       // Always make progress: show the first item cut to what is left.
       const marker = '…[item cut to fit max_tokens]\n'
       const keep = Math.max(0, room - marker.length)
-      body += it.text.slice(0, keep).replace(/[\uD800-\uDBFF]$/, '') + marker
+      body += text.slice(0, keep).replace(/[\uD800-\uDBFF]$/, '') + marker
       shown.push(it)
       cut = true
       i++
