@@ -138,6 +138,7 @@ export async function cleanup() {
   if (failed.length) throw new Error(`not cleaned up: ${failed.join('; ')}`)
 }
 
+let nextKeyDeletion = 0
 /**
  * Makes a key through the control plane with the owner key (or `by`), waits until the deployment
  * accepts it, and deletes it at the end. Resolves to `{ id, key, name, scopes }`.
@@ -146,7 +147,13 @@ export async function mint(scopes, { name = `e2e ${runId} ${scopes.join('+')} ${
   const made = ok(await http('POST', '/api/v1/control/keys', { key: by, json: { name, kind, scopes, ...rest } }), 201).json
   const key = made.secret
   const id = made.key.id
-  onCleanup(`key ${name}`, async () => ok(await http('DELETE', `/api/v1/control/keys/${id}`, { key: by, query: { confirmName: name } }), 200, 204, 404))
+  onCleanup(`key ${name}`, async () => {
+    // One a second or so: a clean-up shares the stage with the suites that still run.
+    const at = Math.max(Date.now(), nextKeyDeletion)
+    nextKeyDeletion = at + 1_200
+    await sleep(at - Date.now())
+    ok(await http('DELETE', `/api/v1/control/keys/${id}`, { key: by, query: { confirmName: name } }), 200, 204, 404)
+  })
   await eventually(`the new key ${name} to be accepted`, async () => (await http('GET', '/api/v1/control/whoami', { key })).status === 200, { within: 90_000, every: 1_500 })
   return { id, key, name, scopes }
 }
