@@ -22,9 +22,10 @@ import { DAY_MS, type Sim, type SimTenant, checkTenant, createSim, deliver, inge
  * Graces are real time, scaled down: a removed file may be deleted after DELETE_GRACE, an
  * unreferenced flush file after ORPHAN_GRACE, and a compaction step gives up after STEP.
  *
- * The shards run in registration mode `logged` (D61): a new stream takes no write until its
- * registration is in its ledger's log. Every stream is new at the start, so the run begins by
- * registering them the way senders do (the same request, retried while it is refused), with
+ * The shards run in registration mode `logged` (D61; the Worker's var, as in production): a new
+ * stream takes no write until its registration is in its ledger's log. Every stream is new at the
+ * start and nothing registered it ahead (as control does for a real tenant, D111), so the run begins
+ * by registering them the way senders do (the same request, retried while it is refused), with
  * evictions between attempts; each such request names one slot, so a refusal stores nothing
  * and the model stays exact.
  *
@@ -67,10 +68,10 @@ describe('soak', () => {
     /** Stage 2's decisions, apart from the metric operations' (`r`). */
     const rs = rng(SEED ^ 0x5157)
     sim?.restore()
-    sim = await createSim(3, 30, { signals })
+    sim = await createSim(3, 30, { signals, unregistered: true })
     const policy = signals ? { metric_samples_days: 2, trace_days: 3, log_days: 1 } : { metric_samples_days: 2 }
     for (const t of sim.tenants) await env.CONFIG.put(`retention:${t.name}`, JSON.stringify(policy))
-    for (const s of [...sim.shards, ...sim.signalShards]) await shard(s).configure({ sealBytes: 6000, sealAgeMs: 0, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0, notifyRetryMs: 0, registration: 'logged' })
+    for (const s of [...sim.shards, ...sim.signalShards]) await shard(s).configure({ sealBytes: 6000, sealAgeMs: 0, retainRecordedMs: 0, fingerprintTtlMs: 0, seriesPersistMs: 0, notifyRetryMs: 0 })
     const maint = { deleteGraceMs: DELETE_GRACE, orphanGraceMs: ORPHAN_GRACE, maxCompactStepMs: STEP, orphanEveryMs: 0, maxCompactSteps: 3 }
     const compaction = () => ({ minL0Files: 2 + r.int(3), maxL0AgeMs: r.pick([0, 600_000]), maxInputPairs: 2 + r.int(5), maxStepMs: STEP })
     const clock = () => Date.now() + r.pick([0, 3_600_000, 3 * DAY_MS])
@@ -89,9 +90,8 @@ describe('soak', () => {
     })
 
     // Registration before writes: each tenant's first request to each slot is refused
-    // `registering` (edge as built answers it 429; it is to answer 503: shard/README.md, "Needed
-    // changes elsewhere") until the ledger has logged the registration. The sender retries the
-    // same bytes; the shard and the ledger are evicted between attempts half the time.
+    // `registering` (edge answers 503) until the ledger has logged the registration. The sender
+    // retries the same bytes; the shard and the ledger are evicted between attempts half the time.
     const t0 = Date.now()
     for (const t of sim.tenants) {
       for (let slot = 0; slot < sim.shards.length; slot++) {
