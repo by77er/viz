@@ -116,9 +116,9 @@ test('record waits for the instant, asks again when an evaluation falls between 
   assert.deepEqual(asked, [])
   await run('2026-12-24T10:15:00Z')
 
-  // The rehearsal hours before, the monitors every ten seconds towards the instant and at it (twice), the rest when the data has settled.
+  // The rehearsal hours before, the monitors every four seconds towards the instant and at it (twice), the rest when the data has settled.
   const when = (path) => asked.filter(([p]) => p === path).map(([, ms]) => ms)
-  const watched = Array.from({ length: 15 }, (_, i) => (i - 15) * 10_000)
+  const watched = Array.from({ length: 38 }, (_, i) => i * 4_000 - 150_000)
   assert.deepEqual(when('/api/v1/monitors?filter=all'), [-9 * 3600_000, ...watched, 0, 0])
   assert.deepEqual(when('/api/v1/status/buildinfo'), [-9 * 3600_000, 90_000])
   assert.deepEqual(when('/live?x=1'), [-9 * 3600_000, 90_000])
@@ -139,7 +139,7 @@ test('record waits for the instant, asks again when an evaluation falls between 
   t = instant - 35_000
   trouble = { '/api/v1/status/buildinfo': [undefined, 503, new Error('reset'), 429], '/live': [undefined, 500] }
   await run('2026-12-24T10:15:00Z')
-  assert.deepEqual(when('/api/v1/monitors?filter=all'), [-35_000, -30_000, -20_000, -10_000, 0])
+  assert.deepEqual(when('/api/v1/monitors?filter=all'), [-35_000, ...watched.filter((ms) => ms >= -35_000), 0])
   assert.deepEqual(when('/api/v1/status/buildinfo'), [-35_000, 90_000, 90_300, 91_300, 94_300])
   assert.equal(JSON.parse(readFileSync(join(dir, 'out', 'recording.json'), 'utf8')).answers['GET /api/v1/status/buildinfo'].status, 200)
 

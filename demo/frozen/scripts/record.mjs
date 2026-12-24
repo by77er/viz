@@ -7,7 +7,7 @@
  * DIR holds the stage's `url` and the keys of demo/scripts/demo.mjs; only reader.key asks for what is recorded, and each key file
  * is used once to ask the stage for its own name. In order:
  *   1. a rehearsal at once: every request of requests.mjs, so that a mistake in the list is found before the instant, not at it
- *   2. for the last minutes, the monitors' list every ten seconds, as an open page reads it (WATCH_MS says why)
+ *   2. for the last minutes, the monitors' list every four seconds (WATCH_MS says why)
  *   3. at the instant, the requests marked `instant`, together: the set is taken again when an evaluation fell between two answers
  *   4. `--settle` seconds later, the others and the metric reads
  *   5. every raw answer to DIR/recorded-<instant>/, then the checks, then the two files
@@ -24,10 +24,12 @@ const IN_FLIGHT = 6
 /**
  * How long before the instant the monitors' list is first read, and how often. The ruler keeps the time of each evaluation in memory
  * and writes it down every five minutes. When nobody asks for a while the memory goes, and the list then says that a monitor was
- * evaluated minutes ago although it is evaluated every minute. Two evaluations while somebody reads put that right.
+ * evaluated minutes ago although it is evaluated every minute. Two evaluations while somebody reads put that right. Ten seconds
+ * between two reads are too long: on the stage a rehearsal so recorded evaluations 136 s old, and reads 12 s apart said 276, 48 and
+ * 300 s. With reads 4 s apart no time was older than 59 s for three minutes (measured on Cloudflare, 2026-12-24).
  */
 const WATCH_MS = 150_000
-const WATCH_EVERY_MS = 10_000
+const WATCH_EVERY_MS = 4_000
 /** A request that failed, or that the stage was too busy for, is asked again after these waits. */
 const RETRY_MS = [300, 1000, 3000]
 
