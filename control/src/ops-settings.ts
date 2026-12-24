@@ -20,6 +20,7 @@ import { fields, int, isRecord, iso } from './util'
  * (`webhookSecretSetAt`).
  */
 import type { NotificationTargetResult, WebhookFormat } from '../../contracts/control'
+import { deepEqual } from '../../dashboard/src/index.ts'
 import { DERIVED_SIGNALS, dedicatedPool, validBasePool } from '../../shard/src/pool'
 import { INGEST_RATE_FIELDS, MIN_INGEST_RATE } from '../../contracts/limits.mjs'
 
@@ -34,8 +35,10 @@ export interface General {
 
 const DEFAULTS: Record<Section, unknown> = {
   general: { agentsMayApply: false, proposalTtlDays: PROPOSAL_TTL_DAYS } satisfies General,
-  // What the readers assume when KV has no record.
-  retention: { metric_samples_days: 30 },
+  // What the readers take for a field a record leaves out, or when KV has none. The janitor keeps spans
+  // and logs its own default whatever the metrics' days are (D63); `test/settings.test.ts` checks these
+  // three against its `parseRetention`, so that the two cannot drift.
+  retention: { metric_samples_days: 30, log_days: 30, trace_days: 30 },
   limits: { active_series: 1_000_000 },
   pool: null,
   notifications: { email: [], webhookUrl: null, webhookFormat: 'alertmanager', sendResolved: true, webhookSecretSetAt: null } satisfies NotificationsValue,
@@ -73,8 +76,29 @@ export function general(t: Tenant): General {
   return r ? (JSON.parse(r.value) as General) : (DEFAULTS.general as General)
 }
 
+/** Retention of rollups, which viz does not make. Refused, except as it was stored while it was taken. */
+const ROLLUP_KEYS = ['metric_5m_days', 'metric_1h_days'] as const
+
 /**
- * What applies of the limits: the stored value, with each ingest rate capped by its ceiling, and the
+ * Fields of a stored value that nothing applies. They stay in `value`, `notApplied` names them there, and
+ * `effective` leaves them out.
+ */
+const NOT_APPLIED: Partial<Record<Section, readonly string[]>> = {
+  retention: ROLLUP_KEYS,
+  limits: ['samples_per_second', 'query_max_series', 'query_max_samples', 'query_timeout_seconds', 'query_max_range_days', 'query_concurrency'],
+}
+
+/** What applies: what is stored, the default of each field it leaves out, and nothing that is not applied. */
+function effectiveOf(section: Section, stored: unknown): unknown {
+  const defaults = DEFAULTS[section]
+  if (!isRecord(defaults)) return stored
+  const out: Record<string, unknown> = { ...defaults, ...(isRecord(stored) ? stored : {}) }
+  for (const k of NOT_APPLIED[section] ?? []) delete out[k]
+  return out
+}
+
+/**
+ * What applies of the limits: each ingest rate as capped by its ceiling, and the
  * ceiling where the value sets none, as edge enforces them (D85 re-check m-10). Null ceilings: the
  * deployment's LIMIT_CEILINGS cannot be read (the view says so instead).
  */
@@ -92,7 +116,7 @@ function effectiveLimits(value: Record<string, unknown>, ceilings: Record<string
 
 function view(section: Section, r: SettingRow | undefined, t?: Tenant): Record<string, unknown> {
   const stored = r ? (JSON.parse(r.value) as unknown) : null
-  let effective: unknown = stored ?? DEFAULTS[section]
+  let effective = effectiveOf(section, stored)
   let ceilingsError: string | undefined
   if (section === 'limits' && t) {
     let ceilings: Record<string, number> | null = null
@@ -103,18 +127,32 @@ function view(section: Section, r: SettingRow | undefined, t?: Tenant): Record<s
     }
     effective = effectiveLimits(effective as Record<string, unknown>, ceilings)
   }
+  const notApplied = isRecord(stored) ? (NOT_APPLIED[section] ?? []).filter((k) => stored[k] !== undefined) : []
   return {
     section,
     version: r?.version ?? 0,
-    // `value` is what was set; `effective` is what applies: the default when nothing was set, and
+    // `value` is what was set; `effective` is what applies: the default of what was not set, and
     // for limits each ingest rate as capped by the deployment's ceiling (as edge enforces it).
     value: stored,
     effective,
+    ...(notApplied.length ? { notApplied } : {}),
     ...(ceilingsError ? { limitCeilingsError: ceilingsError } : {}),
     updatedAt: iso(r?.updated_at),
     updatedBy: r ? (JSON.parse(r.updated_by) as Actor) : null,
     publishedTo: section === 'retention' || section === 'limits' || section === 'pool' ? `${section}:<tenant>` : null,
   }
+}
+
+/**
+ * What `view` says beside `value`: viz sets it. Whoever read a section may send all of it back with
+ * `value` changed, so these are taken as they are now, and refused otherwise.
+ */
+const SET_BY_VIZ = ['section', 'effective', 'notApplied', 'limitCeilingsError', 'updatedAt', 'updatedBy', 'publishedTo'] as const
+
+/** A field of `value` that viz sets and that came back as something else: not used, and the answer says so. */
+interface Ignored {
+  field: string
+  reason: string
 }
 
 function sectionOf(c: Ctx): Section {
@@ -125,51 +163,32 @@ function sectionOf(c: Ctx): Section {
 
 // ---- validation: each returns the value to store ----
 
-const RETENTION_KEYS = ['metric_samples_days', 'metric_5m_days', 'metric_1h_days', 'log_days', 'trace_days'] as const
-type RetentionKey = (typeof RETENTION_KEYS)[number]
+const RETENTION_KEYS = ['metric_samples_days', ...ROLLUP_KEYS, 'log_days', 'trace_days'] as const
+/** The ones data is deleted by. */
+const KEPT_KEYS = ['metric_samples_days', 'log_days', 'trace_days'] as const
+type KeptKey = (typeof KEPT_KEYS)[number]
 
-/**
- * Days its reader keeps of a signal or tier whose field the record leaves out (D63). The janitor
- * keeps spans and logs `DEFAULT_SIGNAL_DAYS` (30, janitor/src/janitor.ts) whatever the metric
- * days, and a tenant without a record 30 days of metric samples; `metric_samples_days` is never
- * left out of a value stored here. The rollup tiers have no reader yet, so what an absent one
- * keeps is not known: null. `test/settings.test.ts` checks these against the janitor's own
- * `parseRetention`, so the two cannot drift.
- */
-const KEPT_WHEN_ABSENT: Record<RetentionKey, number | null> = { metric_samples_days: 30, metric_5m_days: null, metric_1h_days: null, log_days: 30, trace_days: 30 }
-
-/** The days each field keeps under a stored value, as its reader applies it: the value, else its default. */
-const keptDays = (v: Record<string, number>, k: RetentionKey): number | null => v[k] ?? KEPT_WHEN_ABSENT[k]
+/** The days of data kept under a stored value, as the janitor applies it: the value, else the default. */
+const keptDays = (v: Record<string, number>, k: KeptKey): number => v[k] ?? (DEFAULTS.retention as Record<KeptKey, number>)[k]
 
 /**
  * A PUT replaces the whole value (as for every section), so a field left out returns to its
  * reader's default. Shortening is judged on what the readers keep, before and after, never on the
  * fields the new value happens to name (review B-1, `design/reviews/signals-end-to-end.md`): a
  * PUT that names only `metric_samples_days` over a record keeping traces 365 days shortens them
- * to 30 and needs `confirmShorter` like any other shortening. A tier that was set and is left out
- * counts as shortened too, since nothing says what its reader will keep.
+ * to 30 and needs `confirmShorter` like any other shortening.
  */
 function validateRetention(v: Record<string, unknown>, before: Record<string, number>, confirmShorter: boolean): Record<string, number> {
+  for (const k of ROLLUP_KEYS) {
+    if (v[k] !== undefined && v[k] !== before[k]) throw invalid(`"${k}" cannot be set: viz makes no rollups, so there is nothing it would keep.`, 'Leave it out. "metric_samples_days" is how long metrics are kept.', { field: k })
+  }
   const out: Record<string, number> = {}
   for (const k of RETENTION_KEYS) if (v[k] !== undefined) out[k] = int(v[k], k, 1, 3650)
-  if (out.metric_samples_days === undefined) throw invalid('"metric_samples_days" is required.', 'Send at least {"metric_samples_days": 30}. Tiers: metric_5m_days, metric_1h_days; other signals: log_days, trace_days.', { field: 'metric_samples_days' })
-  const tiers = [out.metric_samples_days, out.metric_5m_days, out.metric_1h_days]
-  for (let i = 1; i < tiers.length; i++) {
-    const coarser = tiers[i]
-    const finer = tiers.slice(0, i).filter((x): x is number => x !== undefined).pop()
-    if (coarser !== undefined && finer !== undefined && coarser < finer) {
-      throw invalid('A coarser rollup tier cannot be kept for less time than a finer one.', 'Keep metric_samples_days ≤ metric_5m_days ≤ metric_1h_days.', { field: RETENTION_KEYS[i] })
-    }
-  }
   // Shortening retention deletes data that cannot be brought back, so it has to be said twice.
-  const shorter = RETENTION_KEYS.filter((k) => {
-    const was = keptDays(before, k)
-    const now = keptDays(out, k)
-    return was !== null && (now === null || now < was)
-  })
+  const shorter = KEPT_KEYS.filter((k) => keptDays(out, k) < keptDays(before, k))
   if (shorter.length && !confirmShorter) {
     const leftOut = shorter.filter((k) => out[k] === undefined)
-    const change = (k: RetentionKey): string => `${k}: ${keptDays(before, k)} → ${out[k] !== undefined ? out[k] : keptDays(out, k) === null ? 'not set' : `${keptDays(out, k)} (left out: the default)`}`
+    const change = (k: KeptKey): string => `${k}: ${keptDays(before, k)} → ${keptDays(out, k)}${out[k] === undefined ? ' (left out: the default)' : ''}`
     throw new Problem(
       422,
       'confirmation-required',
@@ -195,7 +214,7 @@ function validateRetention(v: Record<string, unknown>, before: Record<string, nu
  *       an admin key of the tenant may set these (query/src/config.ts `forSignal`).
  *
  * `active_series` is read by edge and the shard; `samples_per_second` and the `query_*` fields
- * have no reader yet (control/README.md, "Not implemented").
+ * have no reader yet: they are kept and shown as not applied (`NOT_APPLIED`).
  */
 // The lowest ingest rate a value may set, MIN_INGEST_RATE, is 1 KiB a second (D85 review m-4;
 // contracts/limits.mjs, which also holds a ceiling to it, re-check m-9): a few bytes a second, a typo
@@ -225,18 +244,18 @@ const LIMIT_KEYS: Record<string, [number, number]> = {
  */
 const UNLIMITED_WHEN_ABSENT = ['trace_ingest_bytes_per_second', 'log_ingest_bytes_per_second'] as const
 
-function validateLimits(t: Tenant, v: Record<string, unknown>): Record<string, number> {
+/** A value above a ceiling is refused, except the one that is stored: a ceiling set later does not stand in the way of the other limits. */
+function validateLimits(t: Tenant, v: Record<string, unknown>, before: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {}
   const ceilings = t.limitCeilings
   for (const [k, [min, max]] of Object.entries(LIMIT_KEYS)) {
     if (v[k] === undefined) continue
     out[k] = int(v[k], k, min, max)
     const ceiling = ceilings[k]
-    if (typeof ceiling === 'number' && out[k]! > ceiling) {
+    if (typeof ceiling === 'number' && out[k]! > ceiling && out[k] !== before[k]) {
       throw invalid(`"${k}" may be at most ${ceiling} in this deployment.`, 'Ask the operator to raise the ceiling (LIMIT_CEILINGS), or choose a lower value.', { field: k, ceiling })
     }
   }
-  if (Object.keys(out).length === 0) throw invalid('At least one limit is required.', `Limits: ${Object.keys(LIMIT_KEYS).join(', ')}.`)
   for (const k of UNLIMITED_WHEN_ABSENT) {
     const ceiling = ceilings[k]
     if (out[k] === undefined && typeof ceiling === 'number' && Number.isSafeInteger(ceiling) && ceiling >= 1) out[k] = ceiling
@@ -258,7 +277,8 @@ interface PoolValue {
  * dedup fingerprints, and is refused.
  */
 function validatePool(t: Tenant, v: Record<string, unknown>, before: PoolValue | null): PoolValue {
-  if (v.epoch !== undefined) throw invalid('"epoch" is assigned by viz, not by the caller.', 'Send {"pool","slots","spread"} only; the epoch is bumped for you.', { field: 'epoch' })
+  // A caller that holds another epoch than the current one holds an old map.
+  if (v.epoch !== undefined && v.epoch !== before?.epoch) throw invalid(`"epoch" is assigned by viz${before ? ` and is ${before.epoch} now` : ''}.`, 'Send {"pool","slots","spread"}, or the epoch as it was last read with them; it is raised for you.', { field: 'epoch' })
   // The tenant's dedicated pool is D38's `dedicatedPool`: `tenant/<id>`, with `_` written `-`,
   // since pool names have no `_` (POOL_NAME). Nothing else is ever offered or accepted as one.
   const own = dedicatedPool(t.tenant, 1, 0).pool
@@ -320,7 +340,7 @@ function storedSecret(t: Tenant): { secret: string; setAt: number } | null {
  * sets it, null or "" removes it, and leaving it out keeps the stored one, but only while the
  * URL stays the same (a secret never follows a webhook to a new address).
  */
-function validateNotifications(v: Record<string, unknown>, before: NotificationsValue, now: number): { value: NotificationsValue; secret: string | null | undefined } {
+function validateNotifications(v: Record<string, unknown>, before: NotificationsValue, now: number): { value: NotificationsValue; secret: string | null | undefined; ignored: Ignored[] } {
   const o = fields(v, ['email', 'webhookUrl', 'webhookFormat', 'sendResolved', 'webhookSecret', 'webhookSecretSetAt'], 'notifications value')
   const email = o.email ?? []
   if (!Array.isArray(email) || email.length > 20 || !email.every((e) => typeof e === 'string' && /^[^\s@]{1,64}@[^\s@]{1,255}$/.test(e))) throw invalid('"email" must be a list of at most 20 addresses.', 'Send e.g. ["oncall@example.com"].', { field: 'email' })
@@ -338,9 +358,11 @@ function validateNotifications(v: Record<string, unknown>, before: Notifications
   const format = o.webhookFormat ?? 'alertmanager'
   if (format !== 'alertmanager' && format !== 'json') throw invalid('"webhookFormat" must be "alertmanager" or "json".', '"alertmanager" sends Alertmanager\'s webhook JSON (version 4); "json" sends viz\'s plain form (viz.notification/v1).', { field: 'webhookFormat' })
   if (o.sendResolved !== undefined && typeof o.sendResolved !== 'boolean') throw invalid('"sendResolved" must be true or false.', 'Send a boolean; the default is true.', { field: 'sendResolved' })
-  // Assigned here; a client that sends back what it read may repeat it, but not choose it.
+  // Set below, never from what is sent. It comes back with everything a client read, and is another
+  // one when the secret was set, replaced or removed since: no reason to refuse the rest.
+  const ignored: Ignored[] = []
   if (o.webhookSecretSetAt !== undefined && o.webhookSecretSetAt !== before.webhookSecretSetAt) {
-    throw invalid('"webhookSecretSetAt" is assigned by viz.', 'Leave it out. Send "webhookSecret" to set or replace the secret, or null to remove it.', { field: 'webhookSecretSetAt' })
+    ignored.push({ field: 'webhookSecretSetAt', reason: 'Set by viz: when the secret was last set. A secret is never shown, so sending back what was read cannot restore one; send "webhookSecret" to set it.' })
   }
   let secret: string | null | undefined
   let setAt: number | null
@@ -362,7 +384,7 @@ function validateNotifications(v: Record<string, unknown>, before: Notifications
     secret = before.webhookSecretSetAt !== null ? null : undefined
     setAt = null
   }
-  return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt }, secret }
+  return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt }, secret, ignored }
 }
 
 /**
@@ -400,25 +422,36 @@ const get: Op = (t, c) => {
 
 const put: Op = (t, c) => {
   const section = sectionOf(c)
-  const b = fields(c.input.body, ['value', 'version', 'confirmShorter', 'dryRun'], 'request body')
-  if (!isRecord(b.value)) throw invalid('"value" must be a JSON object.', `Send {"value": {…}} for the ${section} section.`, { field: 'value' })
+  const b = fields(c.input.body, ['value', 'version', 'confirmShorter', 'dryRun', ...SET_BY_VIZ], 'request body')
   const current = row(t, section)
   const version = current?.version ?? 0
+  const shown = view(section, current, t)
+  const differs = (k: string): boolean => b[k] !== undefined && !deepEqual(b[k], shown[k] ?? null)
+  const setByViz = (k: string): Problem => invalid(`"${k}" is set by viz and differs from what it is now.`, 'Change only "value". Send the rest as it was last read, or leave it out.', { field: k })
+  if (differs('section')) throw setByViz('section') // whatever its version, it is not this section's document
   if (b.version !== undefined && b.version !== version) {
-    throw new Problem(409, 'stale-version', `The ${section} settings are at version ${version}, not ${String(b.version)}. Nothing was changed.`, 'Read the section again and resend with its current "version".', { currentVersion: version, current: view(section, current, t) })
+    if (!Number.isSafeInteger(b.version)) throw invalid('"version" must be a whole number.', 'Send the "version" that was read, a number, or leave it out.', { field: 'version' })
+    throw new Problem(409, 'stale-version', `The ${section} settings are at version ${version}, not ${String(b.version)}. Nothing was changed.`, 'Read the section again and resend with its current "version".', { currentVersion: version, current: shown })
   }
+  const edited = SET_BY_VIZ.find(differs)
+  if (edited) throw setByViz(edited)
+  // A section nobody has set reads `"value": null`, and may be saved like that too.
+  if (b.value === null && !current) throw new NoChange({ status: 200, body: { outcome: 'unchanged', ...shown } })
+  if (!isRecord(b.value)) throw invalid('"value" must be a JSON object.', `Send {"value": {…}} for the ${section} section.`, { field: 'value' })
   const before = current ? (JSON.parse(current.value) as unknown) : null
   for (const k of Object.keys(b.value)) {
     const known = section === 'retention' ? (RETENTION_KEYS as readonly string[]) : section === 'limits' ? Object.keys(LIMIT_KEYS) : section === 'pool' ? ['pool', 'slots', 'spread', 'epoch'] : null
-    if (known && !known.includes(k)) throw invalid(`Unknown ${section} setting "${k}".`, `Known: ${known.filter((x) => x !== 'epoch').join(', ')}.`, { field: k })
+    if (known && !known.includes(k)) throw invalid(`Unknown ${section} setting "${k}".`, `Known: ${known.filter((x) => x !== 'epoch' && !(ROLLUP_KEYS as readonly string[]).includes(x)).join(', ')}.`, { field: k })
   }
   let value: unknown
-  if (section === 'retention') value = validateRetention(b.value, (before ?? DEFAULTS.retention) as Record<string, number>, b.confirmShorter === true)
-  else if (section === 'limits') value = validateLimits(t, b.value)
+  let ignored: Ignored[] = []
+  if (section === 'retention') value = validateRetention(b.value, (before ?? {}) as Record<string, number>, b.confirmShorter === true)
+  else if (section === 'limits') value = validateLimits(t, b.value, (before ?? {}) as Record<string, number>)
   else if (section === 'pool') value = validatePool(t, b.value, before as PoolValue | null)
   else if (section === 'notifications') {
     const n = validateNotifications(b.value, notificationsOf(before ?? DEFAULTS.notifications), c.now)
     value = n.value
+    ignored = n.ignored
     // In the same transaction as the value; rolled back with it on a dry run. Never in the value or the audit row.
     if (n.secret === null) t.run('DELETE FROM tenant_meta WHERE tenant = ? AND k = ?', t.tenant, SECRET_KEY)
     else if (n.secret !== undefined) {
@@ -427,17 +460,21 @@ const put: Op = (t, c) => {
   } else value = validateGeneral(b.value)
 
   const text = JSON.stringify(value)
-  if (current && current.value === text) throw new NoChange({ status: 200, body: { outcome: 'unchanged', ...view(section, current, t) } })
+  const said = ignored.length ? { ignored } : {}
+  if (current && current.value === text) throw new NoChange({ status: 200, body: { outcome: 'unchanged', ...shown, ...said } })
   t.run(
     'INSERT INTO settings (tenant, section, version, value, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant, section) DO UPDATE SET version = excluded.version, value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by',
     t.tenant, section, version + 1, text, c.now, JSON.stringify(c.actor),
   )
   // The retention record also carries `revision` (this section's new version), which control's
-  // maintenance request names, so a run can tell an older copy from the change (contracts/maintenance.ts).
-  if (section === 'retention') t.publish(`${section}:${t.tenant}`, { ...(value as Record<string, number>), revision: version + 1 }, c.now)
-  else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
+  // maintenance request names, so a run can tell an older copy from the change (contracts/maintenance.ts),
+  // and always the days of metrics: the janitor deletes nothing by a record without them.
+  if (section === 'retention') {
+    const { metric_samples_days } = effectiveOf(section, value) as Record<string, number>
+    t.publish(`${section}:${t.tenant}`, { metric_samples_days, ...(value as Record<string, number>), revision: version + 1 }, c.now)
+  } else if (section === 'limits' || section === 'pool') t.publish(`${section}:${t.tenant}`, value, c.now)
   t.audit(c.actor, c.now, `settings.${section}`, 'setting', section, { version, value: before }, { version: version + 1, value })
-  return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t) } }
+  return { status: 200, body: { outcome: 'applied', ...view(section, row(t, section), t), ...said } }
 }
 
 export const settingsOps = {

@@ -33,15 +33,16 @@ export class Problem extends Error {
   }
 
   body(): ProblemBody {
-    return {
+    const standard = {
       type: `https://viz.bitcru.sh/problems/${this.code}`,
       title: TITLES[this.status] ?? 'Error',
       status: this.status,
       code: this.code,
       detail: this.message,
       fix: this.fix,
-      ...this.extra,
     }
+    // The six are in every error and first; nothing a refusal adds takes the place of one.
+    return { ...standard, ...this.extra, ...standard }
   }
 }
 

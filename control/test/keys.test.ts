@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { authenticate } from '../../edge/src/auth'
 import { auditOf, call, clearAuthCache, env, get, kvGet, makeKey, newTenant, post, stubOf } from './helpers'
 import { expiryOf, maxExpiryMs } from '../src/ops-keys'
-import { kvLimitBroken } from '../src/tenant'
+import { kvExpiration, kvLimitBroken } from '../src/tenant'
 
 const edgeReq = (key: string) => new Request('https://viz.bitcru.sh/api/v1/write', { headers: { Authorization: `Bearer ${key}` } })
 /** Edge's own verifier, against the same KV, with its cache emptied first unless told otherwise. */
@@ -185,6 +185,43 @@ describe('keys', () => {
     expect((await get(k3, '/whoami')).status).toBe(200)
   })
 
+  it('an overlap of a minute is a minute: at edge as here the old secret works until it is over, whatever happens to the key meanwhile', async () => {
+    const t = await newTenant()
+    const k = await makeKey(t.admin, ['write', 'dashboards:read'])
+    const expiration = async (keyId: string) => (await env.CONFIG.list({ prefix: `key:${keyId}` })).keys[0]?.expiration
+    const asked = Date.now()
+    const r = await post(t.admin, `/keys/${k.id}/rotate`, { overlapSeconds: 60 })
+    expect(r.body.kv).toBe('published')
+    const end = Date.parse(r.body.key.previousSecretValidUntil)
+    expect(end).toBeGreaterThanOrEqual(asked + 60_000)
+    expect(end).toBeLessThanOrEqual(Date.now() + 60_000)
+    expect(await edgeAccepts(k.key)).toBe(t.tenant)
+    expect((await get(k.key, '/whoami')).status).toBe(200)
+    // KV ends its record, not before the overlap is over and a few seconds after it. The new secret has no end.
+    expect((await expiration(k.keyId))! * 1000).toBeGreaterThanOrEqual(end)
+    expect((await expiration(k.keyId))! * 1000).toBeLessThan(end + 10_000)
+    expect(await expiration(/^viz_([^_]+)_/.exec(r.body.secret)![1]!)).toBeUndefined()
+
+    // Changed when the overlap has seconds left: still an overlap, and still one that ends.
+    const soon = Date.now() + 5_000
+    await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE key_secrets SET valid_until = ? WHERE tenant = ? AND key_id = ?', soon, t.tenant, k.keyId))
+    expect((await post(t.admin, `/keys/${k.id}/disable`)).body.kv).toBe('published')
+    expect(await kvGet(`key:${k.keyId}`)).toMatchObject({ disabled: true })
+    expect(await edgeAccepts(k.key)).toBe(401)
+    await post(t.admin, `/keys/${k.id}/enable`)
+    expect(await edgeAccepts(k.key)).toBe(t.tenant)
+    expect((await expiration(k.keyId))! * 1000).toBeGreaterThan(soon)
+    expect((await expiration(k.keyId))! * 1000).toBeLessThan(Date.now() + 67_000)
+  })
+
+  it('the expiration a record is written with: its own, or the nearest KV takes when that is later, and none when its time is over', () => {
+    const now = Date.parse('2027-03-01T00:00:00.500Z')
+    const s = Math.floor(now / 1000)
+    for (const left of [-3600, 0]) expect(kvExpiration(s + left, now), `${left} s`).toBeNull()
+    for (const left of [1, 59, 60, 61, 65]) expect(kvExpiration(s + left, now), `${left} s`).toBe(s + 1 + 65)
+    for (const left of [66, 67, 3600]) expect(kvExpiration(s + left, now), `${left} s`).toBe(s + left)
+  })
+
   it('delete needs the key\'s name repeated; then the key is gone everywhere', async () => {
     const t = await newTenant()
     const k = await makeKey(t.admin, ['write'], { name: 'staging collectors' })
@@ -219,6 +256,11 @@ describe('keys', () => {
     await runInDurableObject(stubOf(t.tenant), (_i, state) => void state.storage.sql.exec('UPDATE keys SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1, t.tenant, k.id))
     expect((await get(k.key, '/whoami')).status).toBe(401)
     expect((await get(t.admin, `/keys/${k.id}`)).body.key.expired).toBe(true)
+    // An overlap that would go on for longer than its key ends with the key.
+    const end = Date.now() + 10 * 60_000
+    const short = await makeKey(t.admin, ['read'], { name: 'ten minutes', expiresAt: new Date(end).toISOString() })
+    const rotated = await post(t.admin, `/keys/${short.id}/rotate`, { overlapSeconds: 3600 })
+    for (const id of [short.keyId, /^viz_([^_]+)_/.exec(rotated.body.secret)![1]!]) expect((await env.CONFIG.list({ prefix: `key:${id}` })).keys[0]!.expiration, id).toBe(Math.ceil(end / 1000))
   })
 
   it('validation, scopes and the last-admin guard', async () => {

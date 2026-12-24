@@ -3,7 +3,7 @@
   "info": {
     "title": "viz tenant control plane",
     "version": "1.0.0",
-    "description": "Keys, dashboards and their revisions, proposed changes, settings and the audit log of one tenant. The tenant is always the one the credential belongs to: no path, query or body takes a tenant, and a request that names one is refused. Errors are problem details with a \"code\" and a \"fix\". Every write accepts \"dryRun\": true. Lists page with an opaque \"next\" cursor."
+    "description": "Keys, dashboards and their revisions, proposed changes, settings and the audit log of one tenant. The tenant is always the one the credential belongs to: no path, query or body takes a tenant, and a request that names one is refused. Errors are problem details with a \"code\" and a \"fix\". Every write accepts \"dryRun\": true in the body or ?dryRun=true in the query, and refuses any other spelling of it. Lists page with an opaque \"next\" cursor."
   },
   "servers": [
     {
@@ -54,7 +54,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -166,7 +166,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -221,6 +221,21 @@
         "x-scopes": [
           "admin"
         ],
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -251,7 +266,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -274,7 +289,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -377,7 +392,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -464,9 +479,13 @@
             "name": "dryRun",
             "in": "query",
             "required": false,
-            "description": "true to only report.",
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
             }
           }
         ],
@@ -482,7 +501,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -502,6 +521,10 @@
                     },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
                     }
                   }
                 }
@@ -509,7 +532,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -604,6 +627,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -615,7 +651,7 @@
                 "properties": {
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -635,6 +671,10 @@
                     },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
                     }
                   }
                 }
@@ -642,7 +682,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -726,6 +766,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -737,7 +790,7 @@
                 "properties": {
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -757,6 +810,10 @@
                     },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
                     }
                   }
                 }
@@ -764,7 +821,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -839,6 +896,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -854,7 +924,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -873,7 +943,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -999,7 +1069,11 @@
             "required": false,
             "description": "true: only deleted dashboards that can still be restored.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
             }
           },
           {
@@ -1059,7 +1133,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1118,6 +1192,21 @@
           "dashboards:write",
           "dashboards:apply"
         ],
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1137,7 +1226,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -1159,7 +1248,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1265,9 +1354,14 @@
             "name": "view",
             "in": "query",
             "required": false,
-            "description": "spec (default), outline, or resolved.",
+            "description": "spec is the default.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "spec",
+                "outline",
+                "resolved"
+              ]
             }
           },
           {
@@ -1327,7 +1421,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1406,6 +1500,19 @@
             }
           },
           {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "If-Match",
             "in": "header",
             "required": false,
@@ -1439,7 +1546,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -1468,7 +1575,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1587,9 +1694,13 @@
             "name": "dryRun",
             "in": "query",
             "required": false,
-            "description": "true to only report.",
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
             }
           },
           {
@@ -1614,7 +1725,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -1642,7 +1753,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1728,6 +1839,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -1739,7 +1863,7 @@
                 "properties": {
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -1763,7 +1887,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1849,6 +1973,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -1870,7 +2007,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -1900,7 +2037,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2048,7 +2185,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2150,7 +2287,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2237,6 +2374,19 @@
             }
           },
           {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "If-Match",
             "in": "header",
             "required": false,
@@ -2261,7 +2411,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -2280,7 +2430,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2391,6 +2541,19 @@
             }
           },
           {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "If-Match",
             "in": "header",
             "required": false,
@@ -2430,7 +2593,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -2452,7 +2615,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2569,9 +2732,16 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "open (default), applied, declined, expired or all.",
+            "description": "open is the default.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "open",
+                "applied",
+                "declined",
+                "expired",
+                "all"
+              ]
             }
           },
           {
@@ -2637,7 +2807,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2696,6 +2866,21 @@
           "dashboards:write",
           "dashboards:apply"
         ],
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2713,7 +2898,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -2736,7 +2921,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2873,7 +3058,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2950,6 +3135,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -2983,7 +3181,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -3002,7 +3200,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3101,6 +3299,19 @@
             }
           },
           {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "If-Match",
             "in": "header",
             "required": false,
@@ -3132,7 +3343,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -3151,7 +3362,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3250,6 +3461,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -3264,7 +3488,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -3294,7 +3518,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3400,7 +3624,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3478,7 +3702,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3532,7 +3756,7 @@
       "put": {
         "operationId": "PUT_settings_section",
         "summary": "Replace a settings section",
-        "description": "general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, metric_5m_days, metric_1h_days, log_days, trace_days}; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter (log_days and trace_days default to 30 days) and a rollup tier left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch is bumped. notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret. The ruler notifier sends to webhookUrl as its receiver viz:default (contracts/control.ts); email is stored, not acted on.",
+        "description": "Read the section, change \"value\", send it back: the value alone, or the whole document as it was read. general: {agentsMayApply, proposalTtlDays}. The value replaces the stored one, and a field left out returns to its default. retention: {metric_samples_days, log_days, trace_days}, each 30 days unless it is set; any change that shortens what is kept needs confirmShorter, including a field left out whose default is shorter. metric_5m_days and metric_1h_days are refused, since viz makes no rollups; one that was stored before is taken as it is stored, and dropped when it is left out. limits: {active_series, samples_per_second, query_max_series, query_max_samples, query_timeout_seconds, query_max_range_days, query_concurrency, trace_ingest_bytes_per_second, log_ingest_bytes_per_second, trace_query_max_spans, trace_query_max_bytes, log_query_max_rows, log_query_max_bytes}; samples_per_second and the five that start with query_ are stored, and nothing applies them yet (notApplied names them, effective leaves them out); the two ingest rates (bytes a second of span or log batches, at least 1024, refused with 429 past them) are not limited when left out, unless the deployment has a ceiling for them, which then applies (edge caps every tenant at it where it reads the rate, and it is stored); the four trace and log query limits only lower the deployment limits. pool: {pool, slots, spread}; the pool is the dedicated pool of the tenant, tenant/<id> with _ written -, or the shared pool, and must be one the data path accepts (no _, at most 120 characters, not ending in /traces or /logs); only a first map or a larger spread is accepted, and the epoch goes up with it (it may be sent as it was read, no other). notifications: {email, webhookUrl, webhookFormat (alertmanager|json), sendResolved, webhookSecret (write-only: never returned; null removes it; left out it is kept while webhookUrl is unchanged)}; the response shows webhookSecretSetAt instead of the secret (viz sets it; another value than the current one is not used, which the answer says under \"ignored\"). The ruler notifier sends to webhookUrl as its receiver viz:default (contracts/control.ts); email is stored, not acted on.",
         "security": [
           {
             "apiKey": [
@@ -3551,6 +3775,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -3561,7 +3798,15 @@
                 "type": "object",
                 "properties": {
                   "value": {
-                    "type": "object"
+                    "anyOf": [
+                      {
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "What to store. Null is taken only where nothing was ever set, which is how such a section reads."
                   },
                   "version": {
                     "type": "integer",
@@ -3572,7 +3817,28 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
+                  },
+                  "section": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "effective": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "notApplied": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "updatedAt": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "updatedBy": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "publishedTo": {
+                    "description": "Set by viz: as it was read, or left out."
+                  },
+                  "limitCeilingsError": {
+                    "description": "Set by viz: as it was read, or left out."
                   }
                 },
                 "required": [
@@ -3600,6 +3866,29 @@
                         },
                         "kv": {
                           "$ref": "#/components/schemas/KvState"
+                        },
+                        "note": {
+                          "type": "string",
+                          "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
+                        },
+                        "ignored": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "field": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "field",
+                              "reason"
+                            ]
+                          },
+                          "description": "Fields of the value that viz sets and that were sent as something else than they are. They were not used."
                         }
                       }
                     }
@@ -3609,7 +3898,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3710,9 +3999,19 @@
             "name": "targetType",
             "in": "query",
             "required": false,
-            "description": "key, dashboard, proposal, setting, tenant or outbox.",
+            "description": "What the entry is about.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "key",
+                "dashboard",
+                "proposal",
+                "setting",
+                "tenant",
+                "oauth-grant",
+                "oauth-client",
+                "outbox"
+              ]
             }
           },
           {
@@ -3737,9 +4036,15 @@
             "name": "kind",
             "in": "query",
             "required": false,
-            "description": "user, agent, key or system.",
+            "description": "Who did it.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "user",
+                "agent",
+                "key",
+                "system"
+              ]
             }
           },
           {
@@ -3814,7 +4119,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3892,7 +4197,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3959,6 +4264,21 @@
         "x-scopes": [
           "admin"
         ],
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -3978,7 +4298,7 @@
                   },
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 },
                 "required": [
@@ -4068,6 +4388,10 @@
                     },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
                     }
                   },
                   "required": [
@@ -4084,7 +4408,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4176,9 +4500,13 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "live (default; includes suspended) or all.",
+            "description": "live is the default, and includes suspended ones.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "live",
+                "all"
+              ]
             }
           },
           {
@@ -4235,7 +4563,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4321,7 +4649,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4396,6 +4724,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "description": "The same as \"dryRun\" in the body: true reports exactly what would happen and changes nothing. Any other spelling or value is refused with 422.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -4407,7 +4748,7 @@
                 "properties": {
                   "dryRun": {
                     "type": "boolean",
-                    "description": "Run everything, report exactly what would happen, change nothing. The response carries \"dryRun\": true."
+                    "description": "Run everything, report exactly what would happen, change nothing. The answer is that of the change itself, with \"dryRun\": true first; what it would have made has no id and no secret there."
                   }
                 }
               }
@@ -4430,6 +4771,10 @@
                     },
                     "kv": {
                       "$ref": "#/components/schemas/KvState"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
                     }
                   },
                   "required": [
@@ -4441,7 +4786,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (bad JSON, cursor, limit, If-Match), or a tenant was named in the request",
+            "description": "Malformed request (bad JSON, cursor, limit, time, If-Match), a query parameter the operation does not take or a value it cannot have, or a tenant was named in the request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4536,7 +4881,7 @@
           "detail",
           "fix"
         ],
-        "description": "RFC 9457 problem details. Some codes add fields: stale-revision adds currentRevision, currentNumber, changedUnderneath, revisionsSince; invalid-dashboard adds errors; needs-rebase adds review.",
+        "description": "RFC 9457 problem details. Some codes add fields: stale-revision adds currentRevision, currentNumber, changedUnderneath (null when the base is not a revision of the dashboard), revisionsSince; invalid-dashboard adds errors; needs-rebase adds review; proposal-closed adds proposalStatus and appliedNumber.",
         "additionalProperties": true
       },
       "Actor": {
@@ -4634,7 +4979,15 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Null only where a dry run shows the key it would make."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -4652,8 +5005,15 @@
             }
           },
           "prefix": {
-            "type": "string",
-            "description": "viz_<keyId>: the public part of the key. The secret is never returned after creation."
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "viz_<keyId>: the public part of the key. The secret is never returned after creation. Null only where a dry run shows a key it would make or rotate."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "string",
@@ -4743,7 +5103,8 @@
         "type": "object",
         "properties": {
           "key": {
-            "$ref": "#/components/schemas/Key"
+            "$ref": "#/components/schemas/Key",
+            "description": "In a dry run nothing was made: the id of a new key and the prefix of a new secret are null."
           },
           "secret": {
             "anyOf": [
@@ -4757,10 +5118,15 @@
             ]
           },
           "shownOnce": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True with a secret, which is never shown again; false in a dry run."
           },
           "kv": {
             "$ref": "#/components/schemas/KvState"
+          },
+          "note": {
+            "type": "string",
+            "description": "With \"kv\": \"pending\": what that means for the next requests, in words."
           }
         },
         "required": [
@@ -4774,7 +5140,7 @@
           "pending",
           "refused"
         ],
-        "description": "Whether the change has been written to KV for the data path. \"pending\": KV failed or did not answer, and the write is retried within 30 s, whatever the error. \"refused\": a write this call queued breaks one of KV's limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s; the first two are documented by Cloudflare, the third is measured in local workerd and not documented), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key's record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. A revocation generation set aside is replaced by the next one published. Each such write is in the audit log as \"kv.refused\" (D88). A retention change also asks for the tenant's maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it."
+        "description": "Whether the change has been written to KV for the data path. \"pending\": KV failed or did not answer, and the write is retried within 30 s, whatever the error; until then the data path goes by what KV had before, so it may refuse a new key now and then, and \"note\" says so. \"refused\": a write this call queued breaks one of KV's limits (a key over 512 bytes, a value over 25 MiB, an expiration past 2^31 - 1 s; the first two are documented by Cloudflare, the third is measured in local workerd and not documented), checked before it is sent, so it was set aside instead of blocking the writes queued after it; for a key's record, the record is removed instead, so the key, or its new secret, does not work on the data path or on this API. A revocation generation set aside is replaced by the next one published. Each such write is in the audit log as \"kv.refused\" (D88). A retention change also asks for the tenant's maintenance run (D89); that request is sent apart from KV and retried on its own, and this field does not reflect it."
       },
       "Dashboard": {
         "type": "object",
@@ -5067,7 +5433,15 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Null only where a dry run shows the proposal it would store."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "kind": {
             "enum": [
@@ -5369,12 +5743,19 @@
             "anyOf": [
               {
                 "type": "object",
-                "description": "What applies: the value, or the default when never set."
+                "description": "What applies: the value, with the default of each field it leaves out, and without the fields named in notApplied."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "notApplied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields of the value that are stored and that nothing applies yet. Left out when there are none."
           },
           "updatedAt": {
             "anyOf": [

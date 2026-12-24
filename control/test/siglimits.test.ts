@@ -90,7 +90,7 @@ describe('trace and log limits (D85)', () => {
     const g = await call(t.admin, 'GET', '/settings/limits')
     expect(g.status).toBe(200)
     expect(g.body.value).toEqual({ trace_ingest_bytes_per_second: 1_000_000_000, log_ingest_bytes_per_second: 2_048 })
-    expect(g.body.effective).toEqual({ trace_ingest_bytes_per_second: 1_000_000, log_ingest_bytes_per_second: 2_048 })
+    expect(g.body.effective).toEqual({ active_series: 1_000_000, trace_ingest_bytes_per_second: 1_000_000, log_ingest_bytes_per_second: 2_048 })
   })
 
   it('a LIMIT_CEILINGS the shared parser refuses fails closed: a PUT of limits is 503 naming it, never "no ceilings" (re-check M-6)', async () => {

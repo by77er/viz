@@ -5,7 +5,7 @@ import type { Actor } from './identity'
 import { createProposal } from './ops-proposals'
 import { general } from './ops-settings'
 import { type Ctx, NoChange, type Op, type Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, isRecord, iso, pageLimit, str, utf8Length } from './util'
+import { decodeCursor, encodeCursor, fields, isRecord, iso, oneOf, pageLimit, str, utf8Length } from './util'
 
 /**
  * Dashboards: `viz.dashboard/v1` specs with their whole history.
@@ -141,12 +141,22 @@ export function mayApply(t: Tenant, c: Ctx): boolean {
   return c.id.kind !== 'agent' || general(t).agentsMayApply
 }
 
-function requireApply(t: Tenant, c: Ctx, what: string): void {
+/** The changes that need the right to apply, each with how to propose it, where that can be done. */
+const DIRECT = {
+  'create a dashboard': 'POST /api/v1/control/proposals with the whole "spec"',
+  'revert a dashboard': 'POST /api/v1/control/dashboards/{dashboard}/proposals with the change',
+  'delete a dashboard': null,
+  'restore a dashboard': null,
+  'change a dashboard\'s owner': null,
+}
+
+function requireApply(t: Tenant, c: Ctx, what: keyof typeof DIRECT): void {
   if (mayApply(t, c)) return
+  const proposing = DIRECT[what]
   if (c.id.kind !== 'agent' || !(c.id.scopes.includes('dashboards:apply') || c.id.scopes.includes('admin'))) {
-    throw new Problem(403, 'missing-scope', `To ${what} needs the dashboards:apply scope.`, 'Use a key with dashboards:apply, or propose a patch to an existing dashboard for someone else to apply.', { required: ['admin', 'dashboards:apply'] })
+    throw new Problem(403, 'missing-scope', `To ${what} needs the dashboards:apply scope.`, `Use a key with dashboards:apply, or ${proposing ? `propose it (${proposing}) for someone with that scope to apply` : 'ask someone who has that scope: this cannot be proposed'}.`, { required: ['admin', 'dashboards:apply'] })
   }
-  throw new Problem(403, 'agents-may-not-apply', `An agent may not ${what} directly in this tenant.`, `Propose it instead (${what === 'create a dashboard' ? 'POST /api/v1/control/proposals with the spec' : 'POST /api/v1/control/dashboards/{dashboard}/proposals'}) and let a person apply it, or have an admin set the general setting "agentsMayApply" to true.`)
+  throw new Problem(403, 'agents-may-not-apply', `An agent may not ${what} directly in this tenant.`, `${proposing ? `Propose it instead (${proposing}) and let a person apply it` : 'Ask a person with dashboards:apply to do it (this cannot be proposed)'}, or have an admin set the general setting "agentsMayApply" to true.`)
 }
 
 /** The revision the caller says it is working from: `baseRevision` in the body, or `If-Match`. */
@@ -171,8 +181,10 @@ export function staleProblem(t: Tenant, dash: DashRow, base: string): Problem {
   return new Problem(
     409,
     'stale-revision',
-    `The dashboard changed since revision ${base}; it is now ${dash.revision} (number ${dash.head}). Nothing was changed.`,
-    'Read the dashboard again, rebuild the ops against "currentRevision" (see "changedUnderneath" for what moved), and resend. dryRun shows the outcome without writing.',
+    known === null
+      ? `No revision ${base} of this dashboard is known; it is at ${dash.revision} (number ${dash.head}). Nothing was changed.`
+      : `The dashboard changed since revision ${base}; it is now ${dash.revision} (number ${dash.head}). Nothing was changed.`,
+    `Read the dashboard again, rebuild the ops against "currentRevision"${known === null ? '' : ' (see "changedUnderneath" for what moved)'}, and resend. dryRun shows the outcome without writing.`,
     {
       baseRevision: base,
       currentRevision: dash.revision,
@@ -260,24 +272,24 @@ const list: Op = (t, c) => {
   const q = c.input.query
   const limit = pageLimit(q.limit?.[0])
   const after = decodeCursor(q.cursor?.[0], ['string'])
-  const where = ['tenant = ?', q.deleted?.[0] === 'true' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL']
+  const where = ['tenant = ?', oneOf(q.deleted?.[0], 'deleted', ['true', 'false']) === 'true' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL']
   const bind: (string | number)[] = [t.tenant]
-  const search = q.q?.[0]?.trim()
-  if (search) {
-    // Substring match with instr() rather than LIKE: Cloudflare's SQLite rejects a LIKE pattern past
-    // a short length ("LIKE or GLOB pattern too complex"), so a long search answered 500. instr()
-    // has no such limit and needs no escaping; lower() keeps LIKE's ASCII case-insensitivity.
-    where.push('(instr(lower(title), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0 OR instr(lower(intent), lower(?)) > 0 OR instr(lower(owner), lower(?)) > 0 OR instr(lower(tags), lower(?)) > 0)')
-    const needle = search.slice(0, 200)
-    bind.push(needle, needle, needle, needle, needle)
-  }
-  if (q.tag?.[0]) {
-    where.push('instr(lower(tags), lower(?)) > 0')
-    bind.push(JSON.stringify(q.tag[0]))
-  }
   if (q.owner?.[0]) {
     where.push('owner = ?')
     bind.push(q.owner[0])
+  }
+  const same = (s: string): string => s.normalize('NFC').toLowerCase()
+  const words = same(q.q?.[0]?.trim().slice(0, 200) ?? '')
+  const tag = same(q.tag?.[0] ?? '')
+  if (words || tag) {
+    // Compared here and not in SQL, whose lower() knows the letters of ASCII only. It reads the rows that
+    // counting them reads anyway, and a tenant has at most 2,000.
+    const found = t.all<Pick<DashRow, 'id' | 'title' | 'intent' | 'tags' | 'owner'>>(`SELECT id, title, intent, tags, owner FROM dashboards WHERE ${where.join(' AND ')}`, ...bind).filter((d) => {
+      const tags = (JSON.parse(d.tags) as string[]).map(same)
+      return (!tag || tags.includes(tag)) && [same(d.title), same(d.id), same(d.intent), same(d.owner ?? ''), ...tags].some((s) => s.includes(words))
+    })
+    where.push('id IN (SELECT value FROM json_each(?))')
+    bind.push(JSON.stringify(found.map((d) => d.id)))
   }
   const total = t.one<{ n: number }>(`SELECT COUNT(*) AS n FROM dashboards WHERE ${where.join(' AND ')}`, ...bind)!.n
   const rows = t.all<DashRow>(`SELECT ${DASH_COLUMNS} FROM dashboards WHERE ${where.join(' AND ')} AND id > ? ORDER BY id LIMIT ?`, ...bind, (after?.[0] as string) ?? '', limit + 1)
@@ -305,11 +317,13 @@ export function idHolder(t: Tenant, id: string): 'live' | 'deleted' | null {
   return !row ? null : row.deleted_at === null ? 'live' : 'deleted'
 }
 
-/** 409 when the id is taken. `proposal`: the caller is proposing or applying a creation, and the fix says what to do then. */
-export function requireFreeId(t: Tenant, id: string, proposal = false): void {
+/** 409 when the id is taken. `how`: for a direct creation, for a new proposal of one, or for one that has been made; the fix says what to do then. */
+export function requireFreeId(t: Tenant, id: string, how: 'create' | 'propose' | 'proposed'): void {
   const holder = idHolder(t, id)
   if (holder === 'live') {
-    throw new Problem(409, 'dashboard-exists', `A dashboard with id "${id}" already exists.`, proposal ? `Decline this proposal and propose the difference as a change to the existing dashboard (POST /api/v1/control/dashboards/${id}/proposals), or propose under another /metadata/id.` : 'Patch the existing dashboard, or choose another /metadata/id.')
+    const difference = `the difference as a change to the existing dashboard (POST /api/v1/control/dashboards/${id}/proposals)`
+    const fix = { create: 'Patch the existing dashboard, or choose another /metadata/id.', propose: `Propose ${difference}, or a dashboard with another /metadata/id.`, proposed: `Decline this proposal and propose ${difference}, or propose under another /metadata/id.` }[how]
+    throw new Problem(409, 'dashboard-exists', `A dashboard with id "${id}" already exists.`, fix)
   }
   if (holder === 'deleted') {
     throw new Problem(409, 'dashboard-deleted', `A deleted dashboard still holds the id "${id}".`, `Restore it (POST /api/v1/control/dashboards/${id}/restore), or choose another /metadata/id.`)
@@ -331,7 +345,7 @@ export function insertDashboard(
   meta: { owner: string | null; message: string; kind: 'create' | 'apply'; proposal?: string; proposedBy?: Actor },
 ): { number: number; revision: string; summary: string[] } {
   const id = spec.metadata.id
-  requireFreeId(t, id, meta.proposal !== undefined)
+  requireFreeId(t, id, meta.proposal === undefined ? 'create' : 'proposed')
   if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM dashboards WHERE tenant = ?', t.tenant)!.n >= t.caps.maxDashboards) {
     throw new Problem(409, 'too-many-dashboards', `This tenant already has ${t.caps.maxDashboards} dashboards, the most it may have.`, 'Delete dashboards that are no longer needed.')
   }

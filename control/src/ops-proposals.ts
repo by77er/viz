@@ -275,7 +275,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
   if (existing && id !== existing.dashboard) {
     throw invalid('A proposal cannot change the id of the dashboard it creates.', `Keep /metadata/id "${existing.dashboard}", or decline this proposal and propose the dashboard under the new id.`, { path: '/metadata/id' })
   }
-  requireFreeId(t, id, true)
+  requireFreeId(t, id, existing ? 'proposed' : 'propose')
   const text = JSON.stringify(spec)
   const specBytes = utf8Length(text)
   if (specBytes > t.caps.maxSpecBytes) {
@@ -308,7 +308,7 @@ function proposeCreation(t: Tenant, c: Ctx, spec: Dashboard, message: string, ex
     t.audit(c.actor, c.now, 'proposal.create', 'proposal', pid, null, view(load(t, pid), c.now, true))
   }
   const row = load(t, pid) as PropRow & { spec: string }
-  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: view(row, c.now, true), review: reviewCreation(t, row) } }
+  return { status: existing ? 200 : 202, body: { outcome: existing ? 'edited' : 'proposed', proposal: asAnswered(c, view(row, c.now, true), !existing), review: reviewCreation(t, row) } }
 }
 
 /** POST /proposals: propose a new dashboard for a person to review and apply. */
@@ -341,6 +341,9 @@ function applyCreation(t: Tenant, c: Ctx, row: PropRow & { spec: string }, b: Re
     headers: { ETag: `"${rev.revision}"` },
   }
 }
+
+/** A proposal as the answer to its proposer has it: one that a dry run only tried has no id. */
+const asAnswered = (c: Ctx, shown: Record<string, unknown>, made: boolean): Record<string, unknown> => (c.dryRun && made ? { ...shown, id: null } : shown)
 
 /** Validate changes against the current revision and store them as a proposal. Shared by PATCH and POST …/proposals. */
 export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, message: string, changes: Change[], existing?: PropRow): OpResult {
@@ -391,7 +394,7 @@ export function createProposal(t: Tenant, c: Ctx, dash: DashRow, base: string, m
     status: existing ? 200 : 202,
     body: {
       outcome: existing ? 'edited' : 'proposed',
-      proposal: view(row, c.now, true),
+      proposal: asAnswered(c, view(row, c.now, true), !existing),
       review: review(dash, evaluate(t, dash, row, changes)),
     },
   }
@@ -454,7 +457,7 @@ const get: Op = (t, c) => {
 function mustBeOpen(row: PropRow, now: number): void {
   const status = statusOf(row, now)
   // A retry of an apply whose answer was lost finds the proposal applied, and which revision that made.
-  if (status !== 'open') throw new Problem(409, 'proposal-closed', `This proposal is ${status}; it can no longer be changed or applied.`, 'Create a new proposal against the current revision.', { status, appliedNumber: row.applied_number })
+  if (status !== 'open') throw new Problem(409, 'proposal-closed', `This proposal is ${status}; it can no longer be changed or applied.`, 'Create a new proposal against the current revision.', { proposalStatus: status, appliedNumber: row.applied_number })
 }
 
 const edit: Op = (t, c) => {

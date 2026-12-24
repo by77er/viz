@@ -50,6 +50,26 @@ export function int(v: unknown, field: string, min: number, max: number): number
   return v
 }
 
+/** A query parameter that has a list of values; undefined when it was not sent. */
+export function oneOf<T extends string>(raw: string | undefined, name: string, allowed: readonly T[]): T | undefined {
+  if (raw === undefined || (allowed as readonly string[]).includes(raw)) return raw as T | undefined
+  throw new Problem(400, 'bad-parameter', `"${name}" cannot be "${raw.slice(0, 80)}".`, `Use one of: ${allowed.join(', ')}, or leave it out.`, { field: name })
+}
+
+const RFC3339 = /^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/i
+
+/**
+ * An RFC 3339 time as Unix ms, or null. `Date.parse` alone also reads "2028" and "Jan 5 2028", and takes a
+ * time without a zone for UTC or for local time depending on its form; here the zone must be there.
+ */
+export function timeOf(raw: unknown): number | null {
+  const m = typeof raw === 'string' ? RFC3339.exec(raw) : null
+  // The last day of the month, since a day the month does not have would roll over into the next.
+  if (!m || Number(m[3]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate()) return null
+  const ms = Date.parse(m[0].toUpperCase())
+  return Number.isFinite(ms) ? ms : null
+}
+
 // ---- opaque cursors ----
 // A cursor is only a position in an order the caller could already see; it never names a
 // tenant, and every query it feeds is scoped by the credential's tenant.

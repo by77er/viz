@@ -320,7 +320,7 @@ describe('proposed changes', () => {
     await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec('UPDATE proposals SET expires_at = ? WHERE tenant = ? AND id = ?', Date.now() - 1000, t.tenant, id))
     // before any alarm has run it already counts as expired
     expect((await get(dana.key, `/proposals/${id}`)).body.proposal.status).toBe('expired')
-    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ code: 'proposal-closed', status: 'expired' })
+    expect((await post(dana.key, `/proposals/${id}/apply`)).body).toMatchObject({ status: 409, code: 'proposal-closed', proposalStatus: 'expired' })
     expect((await get(dana.key, '/proposals')).body.items.map((p: any) => p.id)).toEqual([second])
     expect((await get(dana.key, '/proposals?status=expired')).body.items.map((p: any) => p.id)).toEqual([id])
 
@@ -360,7 +360,7 @@ describe('proposed changes', () => {
     expect(dry.status).toBe(202)
     expect(dry.body).toMatchObject({ dryRun: true, outcome: 'proposed', review: { needsRebase: false, result: { number: 2 } } })
     expect((await get(dana.key, '/proposals?status=all')).body.items).toHaveLength(0)
-    expect((await get(dana.key, `/proposals/${dry.body.proposal.id}`)).status).toBe(404)
+    expect(dry.body.proposal).toMatchObject({ id: null, dashboard: 'checkout_api', status: 'open', by: { name: 'investigator' } })
 
     // someone who could apply directly may still ask for review
     const asked = await call(dana.key, 'PATCH', '/dashboards/checkout_api', { ops, baseRevision: r1, propose: true, message: 'second opinion please' })

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import published from '../openapi.json'
 import { buildOpenApi } from '../src/openapi'
-import { PREFIX, ROUTES, SCOPES } from '../src/routes'
+import { TARGET_TYPES } from '../src/ops-audit'
+import { PREFIX, ROUTES, SCOPES, parametersOf } from '../src/routes'
 import { get, newTenant } from './helpers'
 
 const doc = published as any
@@ -28,6 +29,8 @@ describe('OpenAPI', () => {
       expect(op.security).toEqual([{ apiKey: op['x-scopes'] }])
       const inPath = (op.parameters ?? []).filter((p: any) => p.in === 'path').map((p: any) => p.name)
       expect(inPath, `${r.method} ${r.path} parameters`).toEqual([...r.path.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]))
+      const inQuery = (op.parameters ?? []).filter((p: any) => p.in === 'query').map((p: any) => p.name)
+      expect(inQuery.sort(), `${r.method} ${r.path} query`).toEqual(parametersOf(r).map((p) => p.replace('*', '{name}')).sort())
       // no operation takes a tenant, anywhere
       for (const p of op.parameters ?? []) expect(p.name.toLowerCase()).not.toContain('tenant')
       expect(Object.keys(op.requestBody?.content['application/json'].schema.properties ?? {})).not.toContain('tenant')
@@ -39,6 +42,7 @@ describe('OpenAPI', () => {
       expect(op.summary.length).toBeGreaterThan(5)
     }
     expect(doc.components.schemas.Scope.enum).toEqual([...SCOPES])
+    expect(doc.paths[`${PREFIX}/audit`].get.parameters.find((p: any) => p.name === 'targetType').schema.enum).toEqual([...TARGET_TYPES])
     // every $ref resolves
     const refs = JSON.stringify(doc).match(/#\/components\/schemas\/[A-Za-z]+/g) ?? []
     for (const ref of refs) expect(doc.components.schemas[ref.split('/').pop()!], ref).toBeDefined()

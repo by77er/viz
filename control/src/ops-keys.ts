@@ -6,7 +6,7 @@ import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { SCOPES } from './routes'
 import type { Ctx, Op, Tenant } from './tenant'
-import { decodeCursor, encodeCursor, fields, int, iso, pageLimit, randomId, str } from './util'
+import { decodeCursor, encodeCursor, fields, int, iso, pageLimit, randomId, str, timeOf } from './util'
 
 /**
  * API keys. The Tenant object is the authority; KV is what edge reads.
@@ -17,7 +17,8 @@ import { decodeCursor, encodeCursor, fields, int, iso, pageLimit, randomId, str 
  * object once, in the response to create or rotate.
  *
  * Expiry and the overlap after a rotation are KV expirations on the record, so they need
- * no alarm here and edge needs no new field.
+ * no alarm here and edge needs no new field. KV takes none under 60 s away, so a record written
+ * in the last minute of its time ends up to about a minute late (`kvExpiration`, tenant.ts).
  *
  *   revocation:<tenant> → { generation, revokedBefore }
  * is bumped whenever a credential stops being valid (disable, delete, rotate without
@@ -59,9 +60,9 @@ export const maxExpiryMs = (now: number): number => Math.min(now + MAX_EXPIRY_DA
  */
 export function expiryOf(raw: unknown, now: number): number | null {
   if (raw === undefined || raw === null) return null
-  const expiresAt = typeof raw === 'string' ? Date.parse(raw) : NaN
-  if (!Number.isFinite(expiresAt) || expiresAt < now + MIN_EXPIRY_MS) {
-    throw invalid('"expiresAt" must be an RFC 3339 time at least 5 minutes from now.', 'Send e.g. "2027-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
+  const expiresAt = timeOf(raw)
+  if (expiresAt === null || expiresAt < now + MIN_EXPIRY_MS) {
+    throw invalid('"expiresAt" must be an RFC 3339 time with a zone, at least 5 minutes from now.', 'Send e.g. "2028-01-01T00:00:00Z", or leave it out for a key that does not expire.', { field: 'expiresAt' })
   }
   if (expiresAt > maxExpiryMs(now)) {
     throw invalid(
@@ -276,6 +277,9 @@ const list: Op = (t, c) => {
 
 const get: Op = (t, c) => ({ status: 200, body: { key: keyView(t, load(t, c.input.params.key!), c.now) } })
 
+/** Where the answer to a change has its new secret, the one time it is shown, a dry run has this. */
+const NO_SECRET = { secret: null, shownOnce: false }
+
 const create: Op = (t, c) => {
   const b = fields(c.input.body, ['name', 'scopes', 'kind', 'expiresAt', 'dryRun'], 'request body')
   const name = str(b.name, 'name', { max: 80 })!
@@ -302,8 +306,8 @@ const create: Op = (t, c) => {
   }
   const k = newKey(t, c.actor, c.now, { name, scopes, kind, expiresAt })
   t.audit(c.actor, c.now, 'key.create', 'key', k.view.id as string, null, k.view)
-  // A dry run mints nothing a caller could use: the secret it generated is rolled back with the rest.
-  return { status: 201, body: { key: k.view, secret: c.dryRun ? null : k.secret, shownOnce: true } }
+  // A dry run makes nothing a caller could use, and answers with nothing that looks like it: the key it made is rolled back.
+  return { status: 201, body: c.dryRun ? { key: { ...k.view, id: null, prefix: null }, ...NO_SECRET } : { key: k.view, secret: k.secret, shownOnce: true } }
 }
 
 const setDisabled =
@@ -351,7 +355,7 @@ const rotate: Op = (t, c) => {
   publishKey(t, row.id, c.now)
   const after = keyView(t, load(t, row.id), c.now)
   t.audit(c.actor, c.now, 'key.rotate', 'key', row.id, before, { ...after, overlapSeconds: overlap })
-  return { status: 200, body: { key: after, secret: c.dryRun ? null : `viz_${keyId}_${secret}`, shownOnce: true, overlapSeconds: overlap } }
+  return { status: 200, body: { ...(c.dryRun ? { key: { ...after, prefix: null }, ...NO_SECRET } : { key: after, secret: `viz_${keyId}_${secret}`, shownOnce: true }), overlapSeconds: overlap } }
 }
 
 const remove: Op = (t, c) => {

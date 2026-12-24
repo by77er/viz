@@ -1,5 +1,6 @@
 // Mutation check: break one behaviour at a time, run the suite, expect it to FAIL, restore.
 //   node scripts/mutants.mjs [substring of a mutant's name]
+//   node scripts/mutants.mjs --check                        only check that every replacement applies
 //   MUTANT_TESTS='test/keys.test.ts' MUTANT_TIMEOUT_S=120 node scripts/mutants.mjs D88
 // Each mutant runs with a module cache of its own (AGENTS.md: a shared cache can serve the previous
 // mutant's code). A run that outlives MUTANT_TIMEOUT_S (default 900) is "killed (timeout)": the
@@ -18,7 +19,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-try {
+if (process.argv[2] !== '--check') try {
   execSync('git rev-parse --is-inside-work-tree', { stdio: 'pipe' })
   console.error('Refusing to mutate sources inside a git work tree. Copy the tree first (see the header of this file).')
   process.exit(2)
@@ -65,11 +66,11 @@ const mutants = [
     ['src/ops-dashboards.ts', "  t.audit(c.actor, c.now, 'dashboard.owner', 'dashboard', dash.id, { owner: dash.owner }, { owner })\n", ''],
   ]],
   ['disabled key still accepted by the Tenant object', [['src/tenant.ts', 'WHERE s.tenant = ? AND s.key_id = ? AND k.disabled = 0', 'WHERE s.tenant = ? AND s.key_id = ?']]],
-  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }\n    t.publish', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }\n    t.publish']]],
+  ['disabled key published to KV as enabled', [['src/ops-keys.ts', 'scopes: JSON.parse(row.scopes) as string[], disabled: row.disabled === 1 }', 'scopes: JSON.parse(row.scopes) as string[], disabled: false }']]],
   ['old secret kept in KV after a rotation without overlap', [['src/ops-keys.ts', "t.all<{ key_id: string }>('SELECT key_id FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation", "[] as { key_id: string }[]) t.publish(`key:${s.key_id}`, null, c.now)\n    t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n    bumpRevocation"]]],
   ['revocation generation not bumped on disable', [['src/ops-keys.ts', '    if (disabled) bumpRevocation(t, c.now)\n', '']]],
   ['key deleted without its name as confirmation', [['src/ops-keys.ts', 'if (confirm !== row.name) {', 'if (false) {']]],
-  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', 'if (others.length === 0) {', 'if (false) {']]],
+  ['last admin key may be disabled or deleted', [['src/ops-keys.ts', '  const rule = lastAdminRule(t, row, now)\n  if (!rule) return\n  throw new Problem(409, ', '  const rule = lastAdminRule(t, row, now)\n  if (rule !== undefined) return\n  throw new Problem(409, ']]],
   ['usage accepted for another tenant', [['src/tenant.ts', "if (this.tenant === '' || tenant !== this.tenant) return { accepted: 0, unknown: batch.length }", '']]],
   ['rebase check ignores edits made underneath (only failing ops count)', [['src/ops-proposals.ts', 'const conflicts = [...new Set(underneath.filter((u) => mine.some((m) => overlaps(m, u.prefix))).map((u) => u.path))]', 'const conflicts: string[] = []']]],
   ['expired proposal can still be applied', [['src/ops-proposals.ts', "(row.status === 'open' && row.expires_at <= now ? 'expired' : row.status)", '(now > 0 ? row.status : row.status)']]],
@@ -117,7 +118,7 @@ const mutants = [
   // 59–65: the service surface (contracts/control.ts) and the notification settings it serves.
   ['service: notificationTarget answers for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    return notificationTarget(this)"]]],
   ['service: serviceKey issues for any tenant (the tenant check dropped)', [['src/tenant.ts', "    if (this.tenant === '' || tenant !== this.tenant) return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))", "    if (this.tenant === '') return { v: 1, status: 'not_provisioned' }\n    if (!Object.hasOwn(SERVICE_KEYS, service))"]]],
-  ['service: the webhook secret is stored in the settings value (so reads and the audit log carry it)', [['src/ops-settings.ts', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt }, secret }', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt, ...(typeof secret === \'string\' ? { webhookSecret: secret } : {}) } as NotificationsValue, secret }']]],
+  ['service: the webhook secret is stored in the settings value (so reads and the audit log carry it)', [['src/ops-settings.ts', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt }, secret, ignored }', 'return { value: { email: email as string[], webhookUrl, webhookFormat: format, sendResolved: o.sendResolved !== false, webhookSecretSetAt: setAt, ...(typeof secret === \'string\' ? { webhookSecret: secret } : {}) } as NotificationsValue, secret, ignored }']]],
   ['service: a webhook secret follows the webhook to a new URL', [['src/ops-settings.ts', '} else if (webhookUrl !== null && webhookUrl === before.webhookUrl && before.webhookSecretSetAt !== null) {', '} else if (webhookUrl !== null && before.webhookSecretSetAt !== null) {']]],
   ['service: a service key a person disabled is replaced (access the tenant withdrew comes back)', [['src/ops-keys.ts', "  if (row && row.disabled === 1) return { v: 1, status: 'disabled', name }\n", '']]],
   ['service: a rotation keeps the previous secret live', [['src/ops-keys.ts', "  t.run('DELETE FROM key_secrets WHERE tenant = ? AND key = ?', t.tenant, row.id)\n  bumpRevocation(t, now)\n  const { keyId, secret } = mint()", "  bumpRevocation(t, now)\n  const { keyId, secret } = mint()"]]],
@@ -201,12 +202,11 @@ const mutants = [
   ["rate limit (D70): the per-grant limit is checked before reuse detection (a rotated token at the limit no longer ends the grant)", [["src/ops-oauth.ts", "    if (row.rotated_at !== null) {\n      // Reuse of a rotated refresh token", "    if (t.one<{ n: number }>(\"SELECT COUNT(*) AS n FROM oauth_tokens WHERE tenant = ? AND grant_id = ? AND kind = 'refresh' AND issued_at > ?\", t.tenant, row.grant_id, now - REFRESH_WINDOW_MS)!.n >= REFRESHES_PER_WINDOW) return { error: { v: 1, status: 'rate_limited', retryAfterMs: 1000 } }\n    if (row.rotated_at !== null) {\n      // Reuse of a rotated refresh token"]]],
   ["rate limit (D70): the per-grant limit counts every grant of the tenant (one loop refuses the others)", [["src/ops-oauth.ts", "WHERE tenant = ? AND grant_id = ? AND kind = 'refresh' AND issued_at > ?\",\n      t.tenant, g.id, now - REFRESH_WINDOW_MS,", "WHERE tenant = ? AND kind = 'refresh' AND issued_at > ?\",\n      t.tenant, now - REFRESH_WINDOW_MS,"]]],
   // ---- the review of spans and logs (design/reviews/signals-end-to-end.md): B-1 retention, M-5 pools; each undoes or narrows one fix ----
-  ['signals review B-1: shortening is judged only on the fields both values name (the fix undone)', [['src/ops-settings.ts', '  const shorter = RETENTION_KEYS.filter((k) => {\n    const was = keptDays(before, k)\n    const now = keptDays(out, k)\n    return was !== null && (now === null || now < was)\n  })', '  const shorter = RETENTION_KEYS.filter((k) => before[k] !== undefined && out[k] !== undefined && out[k]! < before[k]!)']]],
-  ['signals review B-1: a field left out counts as unchanged (a PUT that drops trace_days or log_days passes)', [['src/ops-settings.ts', '    const now = keptDays(out, k)\n', '    const now = out[k] ?? was\n']]],
-  ['signals review B-1: a signal set for the first time is not compared with its default', [['src/ops-settings.ts', '    const was = keptDays(before, k)\n', '    const was = before[k] ?? null\n']]],
+  ["signals review B-1: shortening is judged only on the fields both values name (the fix undone)", [["src/ops-settings.ts", "  const shorter = KEPT_KEYS.filter((k) => keptDays(out, k) < keptDays(before, k))", "  const shorter = KEPT_KEYS.filter((k) => before[k] !== undefined && out[k] !== undefined && out[k]! < before[k]!)"]]],
+  ["signals review B-1: a field left out counts as unchanged (a PUT that drops trace_days or log_days passes)", [["src/ops-settings.ts", "  const shorter = KEPT_KEYS.filter((k) => keptDays(out, k) < keptDays(before, k))", "  const shorter = KEPT_KEYS.filter((k) => (out[k] ?? keptDays(before, k)) < keptDays(before, k))"]]],
+  ["signals review B-1: a signal set for the first time is not compared with its default", [["src/ops-settings.ts", "  const shorter = KEPT_KEYS.filter((k) => keptDays(out, k) < keptDays(before, k))", "  const shorter = KEPT_KEYS.filter((k) => before[k] !== undefined && keptDays(out, k) < before[k]!)"]]],
   ["signals review B-1: control's signal default is 29 days, the janitor's 30 (they drift: shortenings pass)", [['src/ops-settings.ts', 'log_days: 30, trace_days: 30 }', 'log_days: 29, trace_days: 29 }']]],
   ["signals review B-1: control's signal default is 31 days, the janitor's 30 (they drift: lengthenings refused)", [['src/ops-settings.ts', 'log_days: 30, trace_days: 30 }', 'log_days: 31, trace_days: 31 }']]],
-  ['signals review B-1: a rollup tier that was set and is left out passes', [['src/ops-settings.ts', '    return was !== null && (now === null || now < was)', '    return was !== null && now !== null && now < was']]],
   ['signals review M-5: the dedicated pool is tenant/<id> verbatim, with its "_" (edge refuses it)', [['src/ops-settings.ts', '  const own = dedicatedPool(t.tenant, 1, 0).pool\n', '  const own = `tenant/${t.tenant}`\n']]],
   ['signals review M-5: only the derived suffixes are checked, not POOL_NAME (D66 as first built)', [['src/ops-settings.ts', '  if (!validBasePool(pool as unknown)) {', '  if (DERIVED_SIGNALS.some((s) => pool.endsWith(`/${s}`))) {']]],
   ['signals review M-5: the shared base-pool rule drops POOL_NAME (a pool with "_" passes control and edge alike)', [['../shard/src/pool.ts', 'validPoolName(pool) && !DERIVED_SIGNALS', "typeof pool === 'string' && pool !== '' && !DERIVED_SIGNALS"]]],
@@ -292,10 +292,81 @@ const mutants = [
   ['D89 R2: the published retention row owes nothing', [['src/tenant.ts', "        if (row.kv_key === `retention:${this.tenant}`) this.oweMaintenance(row.value)\n", '']]],
   ['D89 R3: a failed send deletes the owed row', [['src/tenant.ts', "      } catch {\n        return\n      }\n    }\n    // Only what was sent", "      } catch {\n        // ignored\n      }\n    }\n    // Only what was sent"]]],
   ['D89 R4: the alarm ignores an owed request', [['src/tenant.ts', "    if (o !== null || this.one('SELECT 1 AS x FROM tenant_meta WHERE tenant = ? AND k = ?', t, MAINT_OWED)) deadlines", '    if (o !== null) deadlines']]],
-  ['D89 R5: the record published without its revision', [['src/ops-settings.ts', '{ ...(value as Record<string, number>), revision: version + 1 }', '{ ...(value as Record<string, number>) }']]],
+  ["D89 R5: the record published without its revision", [["src/ops-settings.ts", "{ metric_samples_days, ...(value as Record<string, number>), revision: version + 1 }", "{ metric_samples_days, ...(value as Record<string, number>) }"]]],
   ['D89 R6: the request sent without retentionRevision', [['src/tenant.ts', ', ...(revision > 0 ? { retentionRevision: revision } : {}) }', ' }']]],
   ['D89 R7: the owed revision is the latest, not the highest (expected to survive: equivalent while the outbox drains in order)', [['src/tenant.ts', 'String(Math.max(before, revision))', 'String(revision)']]],
+  // ---- D114: what a request asks for ----
+  ['D114 dry run: the query is not read', [['src/tenant.ts', 'readDryRun(Object.entries(input.query).flatMap(([name, values]) => values.map((v) => [name, v] as const)), body)', 'readDryRun([], body)']]],
+  ['D114 dry run: one asked for in a way that is refused is carried out', [['src/tenant.ts', '    if (!asked.ok) throw invalid(asked.problems[0]!.message, asked.problems[0]!.fix, { field: asked.problems[0]!.path })\n    dryRun = asked.dryRun\n', '    dryRun = asked.ok && asked.dryRun\n']]],
+  ['D114 dry run: a body that is not an object counts as none', [['src/tenant.ts', "    const body = input.body === undefined ? {} : input.body\n    if (!isRecord(body)) throw invalid('The request body must be a JSON object.', 'Send a JSON object, or no body at all.')\n", '    const body = isRecord(input.body) ? input.body : {}\n']]],
+  ['D114 dry run: another value than true or false is ignored', [['../contracts/dry-run.ts', "    else if (typeof value !== 'boolean') problems.push({ path: name, message: 'dryRun must be true or false', fix: DRY_RUN_FIX })\n    else given.add(value)", '    else if (typeof value === \'boolean\') given.add(value)']]],
+  ['D114 dry run: another spelling of the name is ignored', [['../contracts/dry-run.ts', "    if (name !== 'dryRun') problems.push({ path: name, message: `unknown field \"${name}\"; a dry run is asked for with \"dryRun\"`, fix: DRY_RUN_FIX })\n    else if", "    if (name !== 'dryRun') continue\n    if"]]],
+  ['D114 dry run: true in one place and false in the other makes the change', [['../contracts/dry-run.ts', "  if (given.size === 2) problems.push({ path: 'dryRun', message: 'dryRun is given as true and as false', fix: DRY_RUN_FIX })\n", '  if (given.size === 2) given.delete(true)\n']]],
+  ['D114 query: a parameter the route does not take is ignored', [['src/tenant.ts', '  if (unknown !== undefined) {\n    const known', '  if (false) {\n    const known']]],
+  ['D114 query: a value outside the list of a parameter is ignored', [['src/util.ts', "  throw new Problem(400, 'bad-parameter'", "  if (raw) return undefined\n  throw new Problem(400, 'bad-parameter'"]]],
+  ['D114 times: any that JavaScript can read', [['src/util.ts', "  const m = typeof raw === 'string' ? RFC3339.exec(raw) : null\n", "  if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) return Date.parse(raw)\n  const m = typeof raw === 'string' ? RFC3339.exec(raw) : null\n"]]],
+  ['D114 times: a day its month does not have is one of the next month', [['src/util.ts', '  if (!m || Number(m[3]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate()) return null\n', '  if (!m) return null\n']]],
+  ['D114 times: the audit log reads since and until in its own way', [['src/ops-audit.ts', 'const ms = timeOf(raw)\n  if (ms === null)', 'const ms = Date.parse(raw)\n  if (!Number.isFinite(ms))']]],
+  // ---- D114: a settings section that is read, changed and saved, and what it says applies ----
+  ['D114 settings: what viz sets beside the value is an unknown field', [['src/ops-settings.ts', "['value', 'version', 'confirmShorter', 'dryRun', ...SET_BY_VIZ]", "['value', 'version', 'confirmShorter', 'dryRun']"]]],
+  ['D114 settings: a change to what viz sets beside the value is not noticed', [['src/ops-settings.ts', '  if (edited) throw setByViz(edited)\n', '']]],
+  ['D114 settings: a document of another section is not noticed before its version', [['src/ops-settings.ts', "  if (differs('section')) throw setByViz('section')", "  if (false) throw setByViz('section')"]]],
+  ['D114 settings: a section nobody has set cannot be saved as it reads', [['src/ops-settings.ts', '  if (b.value === null && !current) throw new NoChange', '  if (false) throw new NoChange']]],
+  ['D114 settings: null is taken where there is a value', [['src/ops-settings.ts', '  if (b.value === null && !current) throw new NoChange', '  if (b.value === null) throw new NoChange']]],
+  ['D114 settings: what viz does not say now may be sent as anything', [['src/ops-settings.ts', '!deepEqual(b[k], shown[k] ?? null)', 'shown[k] !== undefined && !deepEqual(b[k], shown[k])']]],
+  ['D114 settings: a pool map cannot be sent with its epoch', [['src/ops-settings.ts', 'if (v.epoch !== undefined && v.epoch !== before?.epoch) throw', 'if (v.epoch !== undefined) throw']]],
+  ['D114 settings: another epoch than the current one is not noticed', [['src/ops-settings.ts', 'if (v.epoch !== undefined && v.epoch !== before?.epoch) throw', 'if (false) throw']]],
+  ['D114 settings: another webhookSecretSetAt is dropped without a word', [['src/ops-settings.ts', '  const said = ignored.length ? { ignored } : {}\n', '  const said = {}\n']]],
+  ['D114 settings: webhookSecretSetAt is taken from what is sent', [['src/ops-settings.ts', '    setAt = before.webhookSecretSetAt\n', "    setAt = (typeof o.webhookSecretSetAt === 'number' ? o.webhookSecretSetAt : before.webhookSecretSetAt)\n"]]],
+  ["D114 settings: a section with a value of its own says nothing of the defaults", [["src/ops-settings.ts", "const out: Record<string, unknown> = { ...defaults, ...(isRecord(stored) ? stored : {}) }", "const out: Record<string, unknown> = { ...(isRecord(stored) ? stored : defaults) }"]]],
+  ["D114 settings: a limit that nothing applies is shown as one that applies", [["src/ops-settings.ts", "  for (const k of NOT_APPLIED[section] ?? []) delete out[k]\n", ""]]],
+  ["D114 settings: nobody is told that a stored field does nothing", [["src/ops-settings.ts", "...(notApplied.length ? { notApplied } : {})", "...{}"]]],
+  ["D114 settings: retention of rollups is taken", [["src/ops-settings.ts", "if (v[k] !== undefined && v[k] !== before[k]) throw invalid(`\"${k}\" cannot be set", "if (false) throw invalid(`\"${k}\" cannot be set"]]],
+  ["D114 settings: retention of rollups is refused where it is stored, too", [["src/ops-settings.ts", "if (v[k] !== undefined && v[k] !== before[k]) throw invalid(`\"${k}\" cannot be set", "if (v[k] !== undefined) throw invalid(`\"${k}\" cannot be set"]]],
+  ["D114 settings: a stored limit is refused when it is sent back under a lower ceiling", [["src/ops-settings.ts", " && out[k] !== before[k]) {", ") {"]]],
+  ["D114 settings: a limit above the ceiling is taken from whoever has another one stored", [["src/ops-settings.ts", " && out[k] !== before[k]) {", " && before[k] === undefined) {"]]],
+  ["D114 settings: the janitor's record has no days for metrics when they are left out", [["src/ops-settings.ts", "{ metric_samples_days, ...(value as Record<string, number>), revision", "{ ...(value as Record<string, number>), revision"]]],
+  // ---- D114: what an answer says ----
+  ["D114 answers: a dry run says so last", [["src/tenant.ts", "{ dryRun: c.dryRun, ...body }", "{ ...body, dryRun: c.dryRun }"]]],
+  ["D114 answers: a dry run has the ETag of a revision that was not made", [["src/tenant.ts", "...(headers && e instanceof NoChange ? { headers } : {})", "...(headers ? { headers } : {})"]]],
+  ["D114 answers: a dry run of a new key names a key", [["src/ops-keys.ts", "{ key: { ...k.view, id: null, prefix: null }, ...NO_SECRET }", "{ key: k.view, ...NO_SECRET }"]]],
+  ["D114 answers: a dry run of a rotation names the prefix of a secret", [["src/ops-keys.ts", "{ key: { ...after, prefix: null }, ...NO_SECRET }", "{ key: after, ...NO_SECRET }"]]],
+  ["D114 answers: a dry run says it shows a secret once", [["src/ops-keys.ts", "const NO_SECRET = { secret: null, shownOnce: false }", "const NO_SECRET = { secret: null, shownOnce: true }"]]],
+  ["D114 answers: a dry run of a proposal names one", [["src/ops-proposals.ts", "(c.dryRun && made ? { ...shown, id: null } : shown)", "shown"]]],
+  ["D114 answers: an edit tried by a dry run loses the id of its proposal", [["src/ops-proposals.ts", "(c.dryRun && made ? { ...shown, id: null } : shown)", "(c.dryRun ? { ...shown, id: null } : shown)"]]],
+  ["D114 answers: what an error adds takes the place of its status", [["src/errors.ts", "{ ...standard, ...this.extra, ...standard }", "{ ...standard, ...this.extra }"]]],
+  ["D114 answers: the word of a closed proposal is nowhere in its error", [["src/ops-proposals.ts", "{ proposalStatus: status, appliedNumber: row.applied_number }", "{ status, appliedNumber: row.applied_number }"]]],
+  ["D114 answers: a base that is not known is one the dashboard has changed since", [["src/ops-dashboards.ts", "    known === null\n      ? `No revision", "    base === undefined\n      ? `No revision"]]],
+  ["D114 answers: who proposes a taken id is told to decline a proposal", [["src/ops-proposals.ts", "existing ? 'proposed' : 'propose'", "'proposed'"]]],
+  ["D114 answers: a creation is refused without the way to propose it", [["src/ops-dashboards.ts", "'create a dashboard': 'POST /api/v1/control/proposals with the whole \"spec\"'", "'create a dashboard': null as string | null"]]],
+  ["D114 answers: a deletion is refused with a way to propose it, which there is not", [["src/ops-dashboards.ts", "'delete a dashboard': null", "'delete a dashboard': 'POST /api/v1/control/proposals'"]]],
+  ["D114 http: HEAD is a method that no path has", [["src/index.ts", "(req.method === 'HEAD' ? 'GET' : req.method)", "req.method"]]],
+  ["D114 http: OPTIONS does not say which methods there are", [["src/index.ts", "headers: { ...allowOf(pathname), ...cors }", "headers: cors"]]],
+  ["D114 search: only the letters of ASCII are the same in both cases", [["src/ops-dashboards.ts", "s.normalize('NFC').toLowerCase()", "s.replace(/[A-Z]/g, (l) => l.toLowerCase())"]]],
+  ["D114 search: an accent that is a character of its own is another text", [["src/ops-dashboards.ts", "s.normalize('NFC').toLowerCase()", "s.toLowerCase()"]]],
+  ["D114 search: a part of a tag is the tag", [["src/ops-dashboards.ts", "tags.includes(tag)", "tags.some((s) => s.includes(tag))"]]],
+  ['D114 answers: "pending" without what that means', [['src/tenant.ts', "...(kv === 'pending' ? { note: PENDING_NOTE } : {})", '']]],
+  // ---- D114: how long an old secret works ----
+  ['D114 overlap: a record with less than a minute to go is removed at once', [['src/tenant.ts', 'return expiration <= now / 1000 ? null', 'return expiration - now / 1000 < 61 ? null']]],
+  ['D114 overlap: a record with less than a minute to go is written with an expiration KV refuses', [['src/tenant.ts', 'Math.max(expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)', 'expiration']]],
+  ['D114 overlap: a record whose time is over is given another minute', [['src/tenant.ts', 'return expiration <= now / 1000 ? null : Math.max', 'return Math.max']]],
+  ['D114 overlap: the later of the overlap and the expiry of the key', [['src/ops-keys.ts', 'const end = ends.length ? Math.min(...ends) : null', 'const end = ends.length ? Math.max(...ends) : null']]],
 ]
+
+// `--check`: only whether every replacement still applies, one mutant after another, nothing run.
+if (process.argv[2] === '--check') {
+  const stale = mutants.filter(([, edits]) => {
+    const files = new Map()
+    return !edits.every(([file, from, to]) => {
+      const current = files.get(file) ?? readFileSync(file, 'utf8')
+      files.set(file, current.replace(from, to))
+      return current.includes(from)
+    })
+  })
+  for (const [name] of stale) console.log(`NOT APPLIED  ${name}`)
+  console.log(`\n${mutants.length - stale.length} of ${mutants.length} mutants apply`)
+  process.exit(stale.length ? 1 : 0)
+}
 
 const only = process.argv[2]
 let survived = 0

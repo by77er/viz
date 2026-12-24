@@ -1,11 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
+import { readDryRun } from '../../contracts/dry-run'
 import { parseLimitCeilings } from '../../contracts/limits.mjs'
 import { TENANT_ID } from '../../contracts/ledger'
 import { openSchema, refusalOf, type SchemaState, type SchemaTooNew, SchemaTooNewError } from '../../contracts/schema'
 import { type Caps, capsFrom } from './caps'
-import { Problem, schemaProblem } from './errors'
+import { Problem, invalid, schemaProblem } from './errors'
 import type { Actor, Identity } from './identity'
-import { auditOps } from './ops-audit'
+import { type TargetType, auditOps } from './ops-audit'
 import { dashboardOps } from './ops-dashboards'
 import { expireProposals, proposalOps } from './ops-proposals'
 import { issueServiceKey, keyOps, newKey, purgeStaleSecrets } from './ops-keys'
@@ -15,10 +16,10 @@ import { SERVICE_INSTANCE, SERVICE_KEYS, type NotificationTargetResult, type Ser
 import { type IntrospectionResult, type RevokeResult, type TenantOAuthRpc, type TokenRequest, type TokenResult, parseCredential } from '../../contracts/oauth'
 import { type OAuthConfig, type OAuthEnv, oauthConfig } from './oauth'
 import { exchangeCode, introspect, oauthDeadlines, oauthOps, prepareApprove, refreshTokens, revokeToken, sweepOAuth } from './ops-oauth'
-import { type OpInput, type OpName, type OpResult, routeOf } from './routes'
+import { type OpInput, type OpName, type OpResult, type Route, parametersOf, routeOf, takesParameter } from './routes'
 import { TENANT_SCHEMA } from './schema'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_APPLY_DELAY_S } from '../../contracts/maintenance'
-import { randomId } from './util'
+import { isRecord, randomId } from './util'
 
 export interface TenantEnv extends OAuthEnv {
   CONFIG: KVNamespace
@@ -65,7 +66,7 @@ export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, expirati
  * Why KV can never take this write, checked before it is sent; null when it can (D88, after review
  * d83-keys-r4, N4-1). Only a write that breaks a known limit is set aside: what KV throws is never
  * read as permanent, since a transient failure may arrive as any error class, so every throw is retried.
- * An expiration under 60 s away is not a refusal: the drain removes such a record instead.
+ * An expiration too near for KV is not a refusal: the record is written with the nearest one KV takes (`kvExpiration`).
  */
 export function kvLimitBroken(row: { kv_key: string; value: string | null; expiration: number | null }): string | null {
   const bytes = (x: string) => new TextEncoder().encode(x).length
@@ -73,6 +74,19 @@ export function kvLimitBroken(row: { kv_key: string; value: string | null; expir
   if (row.value !== null && bytes(row.value) > KV_LIMITS.valueBytes) return `value of ${bytes(row.value)} bytes, over KV's ${KV_LIMITS.valueBytes}`
   if (row.value !== null && row.expiration !== null && row.expiration > KV_LIMITS.expirationS) return `expiration ${row.expiration}, past KV's ${KV_LIMITS.expirationS}`
   return null
+}
+
+/** The nearest expiration a record is given. KV refuses one less than 60 s away; the rest is time for the write to get there. */
+const KV_NEAREST_EXPIRATION_S = 65
+
+/**
+ * The expiration (Unix s) to write a record with, or null when its time is over and it is to be removed.
+ *
+ * A record that ends sooner than KV can expire it stays up to that long instead of going at once: the
+ * shortest overlap a rotation may ask for is an overlap, and a late write does not cut one short.
+ */
+export function kvExpiration(expiration: number, now: number): number | null {
+  return expiration <= now / 1000 ? null : Math.max(expiration, Math.ceil(now / 1000) + KV_NEAREST_EXPIRATION_S)
 }
 
 /** Thrown inside the transaction to undo it and still return what would have happened. */
@@ -85,6 +99,9 @@ class Rollback extends Error {
 /** A mutation that turned out to change nothing: no revision, no audit row. */
 export class NoChange extends Rollback {}
 
+/** Said with `"kv": "pending"`: the change is made, and yet the next requests may be answered as if it were not. */
+const PENDING_NOTE =
+  'KV has not taken this change yet. The change is made, and viz goes on writing it to KV: nothing needs to be sent again. Until then the services that take data and answer queries go by what KV had before, so they may refuse a new key now and then.'
 
 const OPS: Record<OpName, Op> = {
   // mayApply: whether this caller's direct dashboard writes take effect (rather than being refused or
@@ -105,6 +122,29 @@ const OPS: Record<OpName, Op> = {
  */
 const PREPARE: Partial<Record<OpName, (t: Tenant, input: OpInput) => Promise<unknown>>> = {
   'oauth.approve': (t, input) => prepareApprove(t, input.body),
+}
+
+/**
+ * What a request asks for besides its operation's own fields, settled here for every route at once:
+ * whether it is a dry run, by the rule all of viz's APIs share (contracts/dry-run.ts), and that it
+ * has no query parameter the route does not take. Both are refused rather than ignored, because the
+ * answer would look right: the change made, or a list without the filter that was asked for.
+ */
+function askedOf(route: Route, input: OpInput): { dryRun: boolean } {
+  let dryRun = false
+  if (route.mutation) {
+    const body = input.body === undefined ? {} : input.body
+    if (!isRecord(body)) throw invalid('The request body must be a JSON object.', 'Send a JSON object, or no body at all.')
+    const asked = readDryRun(Object.entries(input.query).flatMap(([name, values]) => values.map((v) => [name, v] as const)), body)
+    if (!asked.ok) throw invalid(asked.problems[0]!.message, asked.problems[0]!.fix, { field: asked.problems[0]!.path })
+    dryRun = asked.dryRun
+  }
+  const unknown = Object.keys(input.query).find((name) => !takesParameter(route, name))
+  if (unknown !== undefined) {
+    const known = parametersOf(route).map((p) => p.replace('*', '<name>'))
+    throw new Problem(400, 'unknown-parameter', `Unknown query parameter "${unknown}".`, known.length ? `This request takes: ${known.join(', ')}.` : 'This request takes no query parameters; leave it out.', { field: unknown })
+  }
+  return { dryRun }
 }
 
 /**
@@ -220,7 +260,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
 
   // ---- audit and outbox: only ever called inside a mutation's transaction ----
 
-  audit(actor: Actor, now: number, action: string, targetType: string, targetId: string, before: unknown, after: unknown): string {
+  audit(actor: Actor, now: number, action: string, targetType: TargetType, targetId: string, before: unknown, after: unknown): string {
     const id = `a_${randomId(22)}`
     this.run(
       'INSERT INTO audit (tenant, id, at, subject, kind, name, action, target_type, target_id, before, after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -262,8 +302,10 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       return { result, committed: true, queued }
     } catch (e) {
       if (e instanceof Rollback) {
-        const body = e.result.body
-        return { result: { ...e.result, body: typeof body === 'object' && body !== null ? { ...body, dryRun: c.dryRun } : body }, committed: false, queued: [] }
+        // `dryRun` first, and no ETag of something a dry run only tried: nothing in the answer to a dry run can be used.
+        const { status, body, headers } = e.result
+        const shown = typeof body === 'object' && body !== null ? { dryRun: c.dryRun, ...body } : body
+        return { result: { status, body: shown, ...(headers && e instanceof NoChange ? { headers } : {}) }, committed: false, queued: [] }
       }
       throw e
     }
@@ -315,10 +357,9 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
         continue
       }
       try {
-        // KV refuses an expiration less than 60 s away; a record that close to its end is removed instead.
-        const expired = row.expiration !== null && row.expiration - Date.now() / 1000 < 61
-        if (row.value === null || expired) await this.kv.delete(row.kv_key)
-        else await this.kv.put(row.kv_key, row.value, row.expiration !== null ? { expiration: row.expiration } : undefined)
+        const expiration = row.expiration === null ? undefined : kvExpiration(row.expiration, Date.now())
+        if (row.value === null || expiration === null) await this.kv.delete(row.kv_key)
+        else await this.kv.put(row.kv_key, row.value, expiration === undefined ? undefined : { expiration })
       } catch {
         return false // whatever KV threw, the row stays at the head and the alarm retries it
       }
@@ -609,8 +650,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       if (!route.scopes.some((s) => identity.scopes.includes(s))) {
         throw new Problem(403, 'missing-scope', `This needs one of the scopes: ${route.scopes.join(', ')}.`, `Use a key that has one of: ${route.scopes.join(', ')}. This key has: ${identity.scopes.join(', ') || 'none'}.`, { required: route.scopes })
       }
-      const body = input.body as { dryRun?: unknown } | undefined | null
-      const dryRun = route.mutation && (body?.dryRun === true || input.query.dryRun?.[0] === 'true')
+      const { dryRun } = askedOf(route, input)
       const c: Ctx = { id: identity, actor: { subject: identity.subject, kind: identity.kind, name: identity.name ?? null }, input, now, dryRun }
       const prepare = PREPARE[op]
       if (prepare) c.prepared = await prepare(this, input)
@@ -625,7 +665,7 @@ export class Tenant extends DurableObject<TenantEnv> implements TenantServiceRpc
       if (queued.length) await this.schedule()
       if (!queued.length || typeof result.body !== 'object' || result.body === null) return result
       const kv = this.refusedOf(queued) > 0 ? 'refused' : published ? 'published' : 'pending'
-      return { ...result, body: { ...result.body, kv } }
+      return { ...result, body: { ...result.body, kv, ...(kv === 'pending' ? { note: PENDING_NOTE } : {}) } }
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, body: e.body(), headers: { ...e.headers, 'Content-Type': 'application/problem+json' } }
       throw e
