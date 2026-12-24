@@ -7,6 +7,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import spec from '../openapi.json'
 import { type ApiEnv, goTime, promFloat, ROUTES } from '../src/http'
+import worker from '../src/index'
 import { ALL_SCOPES, apiKey, call } from './api'
 import { api, tenantWorld, world, T0 } from './harness'
 import { MIN, newTenant, nextTick, notifierStub, ok, rulerStub, runNotifierUntil, vec } from './helpers'
@@ -88,6 +89,24 @@ describe('authentication and scopes (edge\'s API-key verification, imported)', (
     expect((await call(null, 'GET', '/api/v1/monitors/not-an-id')).status).toBe(404)
     expect((await call(null, 'PATCH', '/api/v1/monitors')).status).toBe(405)
     expect((await call(null, 'POST', '/api/v1/rules')).status).toBe(405)
+  })
+})
+
+describe('headers of every answer', () => {
+  it('every route, whatever it answers, says no-store and nosniff', async () => {
+    const key = await apiKey(newTenant('headers'))
+    const asked = [...ROUTES.map((r) => [r.method, concrete(r.path)] as const), ['GET', '/healthz'], ['POST', '/healthz'], ['GET', '/api/v1/nope'], ['PATCH', '/api/v1/monitors'], ['OPTIONS', '/api/v1/monitors']] as const
+    const statuses = new Set<number>()
+    for (const [method, path] of asked) {
+      for (const auth of [{ Authorization: key.auth }, {}]) {
+        const body = method === 'POST' || method === 'PUT' ? '{}' : undefined
+        const res = await worker.fetch(new Request(`https://viz.test${path}`, { method, headers: { ...auth, 'Content-Type': 'application/json' } as Record<string, string>, body }) as never, env as never)
+        await res.arrayBuffer()
+        statuses.add(res.status)
+        expect([method, path, res.headers.get('Cache-Control'), res.headers.get('X-Content-Type-Options')]).toEqual([method, path, 'no-store', 'nosniff'])
+      }
+    }
+    expect([...statuses].sort()).toEqual(expect.arrayContaining([200, 401, 404, 405, 422]))
   })
 })
 

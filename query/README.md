@@ -169,6 +169,10 @@ it gets that origin echoed, with `Vary: Origin`; any other origin gets no CORS h
 `Access-Control-Allow-Credentials` is never sent: the API is authenticated by a bearer
 key, not by cookies. A preflight (`OPTIONS`) is answered from the list without a key.
 
+**Every answer** (errors, preflights and `/healthz` too, on the Prometheus, Loki and Tempo routes) carries
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. A form body is read from the stream up to 1 MiB
+(`readCapped`, `contracts/body.ts`); a longer one is refused there with 400 and the rest is not read.
+
 ### Planning
 
 1. The engine's `plan` gives the fetch ranges (matchers and inclusive millisecond ranges:

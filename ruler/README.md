@@ -126,6 +126,10 @@ against edge's key store `CONFIG`; scopes `monitors:read`, `monitors:write`,
 parameter, header or body field is read for it, and every object call passes it on, so a
 Durable Object reached for another tenant answers `wrong_tenant`.
 
+Every answer of the Worker, errors and `/healthz` included, carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. A body is read from the stream up to 4 MiB (`readCapped`,
+`contracts/body.ts`); a longer one is refused there with 413 and the rest is not read.
+
 **Prometheus-compatible, read-only.** `GET /api/v1/rules` (with `type`, `rule_name[]`,
 `rule_group[]`, `file[]`, `exclude_alerts`, `group_limit`, `group_next_token`) and
 `GET /api/v1/alerts`, in Prometheus' envelope `{status, data}` and error form
