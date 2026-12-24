@@ -12,11 +12,11 @@ import type { Limits } from './limits'
  * else is a retryable refusal of the whole request; batch fingerprints (SHA-256 of the
  * batch bytes) make the sender's full retry idempotent on the slots that had succeeded.
  *
- * A 429 stores nothing (D77; contracts/BATCH.md "What a refusal stored"): a request of more
- * than one batch first reserves room on every shard it routes to (`Shard.reserve`, all at
- * once) and appends, with the grants' tokens, only when every shard granted it; a refusal there
- * appends nothing and releases the other grants. Anything refused after a batch of the request
- * was stored is answered 503, never 429.
+ * A refusal for a full buffer or a rate stores nothing (D77; contracts/BATCH.md "What a refusal
+ * stored"): a request of more than one batch first reserves room on every shard it routes to
+ * (`Shard.reserve`, all at once) and appends, with the grants' tokens, only when every shard
+ * granted it; a refusal there appends nothing and releases the other grants. Anything refused
+ * after a batch of the request was stored is `unavailable`: a 503 that does not say so.
  */
 
 export interface RouteEnv {
@@ -93,8 +93,8 @@ export interface RateLimited {
 export type Outcome =
   | { status: 'ok'; rows: number; batches: number; limited?: Limited }
   /**
-   * A tenant or shard buffer is full, or the tenant is over its ingest byte rate (`rate`, D85): 429.
-   * Nothing of the request was stored (D77). `plan`: its batches, when known.
+   * A tenant or shard buffer is full: 503 (D116). Or the tenant is over its ingest byte rate
+   * (`rate`, D85): 429. Nothing of the request was stored (D77). `plan`: its batches, when known.
    */
   | { status: 'backpressure'; retryAfterMs: number; plan?: Plan; rate?: RateLimited }
   /** A shard has more in flight than it takes (or cannot serve its storage): 503, which every sender retries. */
@@ -528,8 +528,8 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
   }
   // Fail closed: only `ok` counts as stored; anything not handled above refuses the request.
   if (results.some((r) => r.status !== 'ok' && r.status !== 'backpressure')) return { status: 'unavailable', reason: 'shard refused the batch' }
-  // An overloaded shard, or a stream whose registration is not yet logged (D61), is a 5xx:
-  // Remote Write senders MUST retry 5xx and MAY drop 429. A full buffer stays 429.
+  // An overloaded shard, a stream whose registration is not yet logged (D61) and a full buffer are
+  // all 503: every sender retries that, and Prometheus drops what is answered 429 (D116).
   let overloadMs = 0
   let retryAfterMs = 0
   let rated = false
@@ -541,7 +541,7 @@ export async function appendAll(env: RouteEnv, tenant: string, c: Collected, sig
     if (scope === 'rate') rated = true
   }
   if (overloadMs > 0) return { status: 'overloaded', retryAfterMs: Math.max(overloadMs, retryAfterMs) }
-  // A full buffer is a 429 only if nothing of the request was stored (D77): a shard that lost its
+  // `backpressure` promises that nothing of the request was stored (D77): a shard that lost its
   // grant, a shard of a release without `reserve`, or a later round can refuse after another stored.
   if (retryAfterMs > 0) {
     if (stored.any) return { status: 'unavailable', reason: 'ingest buffer filled while the request was being appended', retryAfterMs }
