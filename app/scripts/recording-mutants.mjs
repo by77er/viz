@@ -33,7 +33,7 @@ const MUTANTS = [
   ['session: nothing is shown until whoami is answered', 'src/shell/session.tsx', "(recorded ? { status: 'in', identity: recordingIdentity(recorded) } : readKey() !== ''", "(readKey() !== ''"],
   ['identity: a recording may acknowledge', 'src/shell/session.tsx', "scopes: ['read', 'dashboards:read', 'monitors:read'] }\n}", "scopes: ['read', 'dashboards:read', 'monitors:read', 'monitors:ack'] }\n}"],
   ['notice: the instant is left out', 'src/shell/RecordingBanner.tsx', ' as of ${instantText(r.frozenAt, readerNowMs)}.`', '.`'],
-  ['notice: the zone may wrap away from its time', 'src/shell/RecordingBanner.tsx', '\\u00a0${zoneName(LOCAL, ms)}', ' ${zoneName(LOCAL, ms)}'],
+  ['notice: the instant may break over two lines', 'src/shell/RecordingBanner.tsx', ".replaceAll(' ', '\\u00a0')", ''],
   ['notice: it is an alert, not a note', 'src/shell/RecordingBanner.tsx', '<div role="note"', '<div role="alert"'],
   ['errors: a refusal is a fault', 'src/api/errors.ts', "  if (isRecordingRefusal(error)) return 'recording'\n", ''],
   ['errors: not_recorded reads as a fault to report', 'src/api/errors.ts', '  return `This demo is a recording of one instant, and it holds no answer for this request. Nothing failed.', '  return `The API failed on its side; report it. This demo is a recording of one instant, and it holds no answer for this request. Nothing failed.'],

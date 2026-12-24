@@ -34,10 +34,9 @@ const dashboards = answer('/api/v1/control/dashboards').items
 const monitors = answer('/api/v1/monitors?filter=all').monitors
 const T = new Date(vars.FROZEN_AT)
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const day = `${T.getUTCDate()} ${MONTHS[T.getUTCMonth()]}`
 const hm = T.toISOString().slice(11, 16)
-/** The notice, read in UTC; the instant carries its year once the reader is in another one. */
-const NOTICE = new RegExp(`^A recording of the synthetic demo shop as of ${day} (${T.getUTCFullYear()} )?${hm}\\u00a0UTC\\.$`)
+/** The notice, read in UTC: its instant is held together by no-break spaces, and carries its year once the reader is in another one. */
+const NOTICE = new RegExp(`^A recording of the synthetic demo shop as of ${T.getUTCDate()}\\u00a0${MONTHS[T.getUTCMonth()]}\\u00a0(${T.getUTCFullYear()}\\u00a0)?${hm}\\u00a0UTC\\.$`)
 
 /** Words no page of a recording may hold: what only a live service can offer, and what only a broken page says. */
 const NEVER = [/\bsign(ed)? (in|out)\b/i, /not evaluated yet/i, /updated just now/i, /\(now\)/, /not acknowledged/i, /nobody yet/i, /\bundefined\b/, /\bNaN\b/, /\[object/, /could not be read/i, /the API (is|was|stayed) busy/i]

@@ -3,8 +3,8 @@ import { LOCAL, momentText, zoneName } from '../lib/timeInput'
 
 /** An instant of the recording for its reader: "24 Dec 10:15 UTC", in the reader's zone, and with its year when that is not the reader's own year. */
 export function instantText(ms: number, readerNowMs: number): string {
-  // The time and its zone are one unit: a no-break space keeps "UTC" with the time on a narrow screen.
-  return `${momentText(ms / 1000, readerNowMs)}\u00a0${zoneName(LOCAL, ms)}`
+  // One unit, held together by no-break spaces: on a narrow screen neither the day nor the zone is left alone on a line.
+  return `${momentText(ms / 1000, readerNowMs)} ${zoneName(LOCAL, ms)}`.replaceAll(' ', '\u00a0')
 }
 
 /** "A recording of the synthetic demo shop as of 24 Dec 10:15 UTC." `readerNowMs` is the real time, not the app's: a recording is read long after it was made. */

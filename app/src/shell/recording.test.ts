@@ -32,10 +32,10 @@ describe('a recording', () => {
   afterEach(() => setRecording(null))
 
   it('says what it is and as of when, in the app\'s date style and the reader\'s zone', () => {
-    // The time and its zone are held together by a no-break space, so the zone never stands alone on a line.
-    expect(noticeText(REC, T)).toMatch(/^A recording of the synthetic demo shop as of \d{1,2} Dec \d\d:\d\d\u00a0UTC([+−]\d+(:\d\d)?)?\.$/)
+    // The instant is held together by no-break spaces, so neither its day nor its zone is left alone on a line.
+    expect(noticeText(REC, T)).toMatch(/^A recording of the synthetic demo shop as of \d{1,2}\u00a0Dec\u00a0\d\d:\d\d\u00a0UTC([+−]\d+(:\d\d)?)?\.$/)
     // Read in another year, the instant carries its own.
-    expect(instantText(T, Date.UTC(2027, 1, 3))).toMatch(/ Dec 2026 \d\d:\d\d\u00a0/)
+    expect(instantText(T, Date.UTC(2027, 1, 3))).toMatch(/^\d{1,2}\u00a0Dec\u00a02026\u00a0\d\d:\d\d\u00a0UTC/)
     // A note, not a state that needs attention: no mark, no alert.
     const html = renderToStaticMarkup(createElement(RecordingBanner, { recorded: REC }))
     expect(html).toMatch(/^<div role="note"/)
