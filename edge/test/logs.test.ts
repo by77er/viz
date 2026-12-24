@@ -585,4 +585,25 @@ describe('OTLP/HTTP logs and Loki push', () => {
     expect(where.get('otlp')).toBe(slotFor(DEFAULT_MAP, tenant, 'job=svc\u0000instance=i9'))
     expect([...(await storedBatches(DEFAULT_MAP, tenant)).values()].flat()).toEqual([])
   })
+
+  it('routes a Loki stream with neither job nor instance by itself, so that such streams use all of a tenant\'s shards', async () => {
+    const tenant = newTenant()
+    const k = await makeKey(tenant)
+    const streams = Array.from({ length: 24 }, (_, i): [string, string][] => [['app', `app-${i}`], ['env', 'prod']])
+    const push = (some: [string, string][][], ts: bigint) => postSignal('/loki/api/v1/push', k, JSON.stringify({ streams: some.map((l) => ({ stream: Object.fromEntries(l), values: [[String(ts), l[0]![1]]] })) }), 'application/json')
+    // All in one push, then each alone: where a stream goes does not depend on what else is in the push.
+    expect((await push(streams, NOW)).status).toBe(204)
+    for (const s of streams) expect((await push([s], NOW + 1n)).status).toBe(204)
+    // One of the two labels is enough to be a sender's key.
+    const half: [string, string][] = [['app', 'half'], ['instance', 'h:1']]
+    expect((await push([half], NOW)).status).toBe(204)
+    const { decodeLogBatch } = await import('./otelhelpers')
+    const where = new Map<string, Set<number>>()
+    for (const [slot, batches] of await storedBatches(signalPool(DEFAULT_MAP, 'logs'), tenant)) {
+      for (const b of batches) for (const r of decodeLogBatch(b)) where.set(r.line, (where.get(r.line) ?? new Set()).add(slot))
+    }
+    for (const s of streams) expect(where.get(s[0]![1]), s[0]![1]).toEqual(new Set([slotFor(DEFAULT_MAP, tenant, `stream=${streamIdOf(s)}`)]))
+    expect(where.get('half')).toEqual(new Set([slotFor(DEFAULT_MAP, tenant, 'job=\u0000instance=h:1')]))
+    expect(new Set(streams.flatMap((s) => [...where.get(s[0]![1])!])).size).toBeGreaterThan(1)
+  })
 })

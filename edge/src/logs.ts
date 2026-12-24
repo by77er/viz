@@ -269,7 +269,8 @@ export class LogCollector {
 
   /**
    * The stream for a label set: its index, or the reason its records are refused. `route` is
-   * the routing key; by default it is built from the `job` and `instance` labels.
+   * the routing key; by default it is built from the `job` and `instance` labels, or is the stream
+   * itself when it has neither: one key for all of those would put them all on one shard.
    */
   stream(raw: readonly [string, string][], route?: string): number | string {
     const labels = labelPairs(raw)
@@ -303,7 +304,7 @@ export class LogCollector {
     for (let i = 0; i < bytes.length; i += 4096) key += String.fromCharCode(...bytes.subarray(i, i + 4096))
     const hit = this.streamByKey.get(key)
     if (hit !== undefined) return hit
-    const r = route ?? `job=${job}\u0000instance=${instance}`
+    const r = route ?? (job === '' && instance === '' ? `stream=${id}` : `job=${job}\u0000instance=${instance}`)
     this.charge(bytes.length + key.length + r.length)
     const idx = this.streamBytes.length
     this.streamBytes.push(bytes)

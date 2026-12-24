@@ -262,6 +262,10 @@ const mutants = [
   ['beside (D116): the short way to see that a row has room takes a character for a byte', 'src/logs.ts', 'size(md, (s) => 3 * s.length) + size(extra, (s) => 3 * s.length)', 'size(md, (s) => s.length) + size(extra, (s) => s.length)'],
   ['beside (D116): room is not used up by what was added', 'src/logs.ts', '    room -= need\n', ''],
   ['beside (D116): a scope name with a NUL byte or too long is stored', 'src/logs.ts', 'if (need > room || badValue(e[1], maxValueBytes)) continue', 'if (need > room) continue'],
+  // where a pushed stream goes that names no sender (D116)
+  ['route (D116): Loki streams with neither job nor instance all go to one shard', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", '(false ? `stream=${id}` : '],
+  ['route (D116): a stream with an instance and no job is routed by itself', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", "(job === '' ? `stream=${id}` : "],
+  ['route (D116): a stream without a sender is routed by its place in the push', 'src/logs.ts', "(job === '' && instance === '' ? `stream=${id}` : ", "(job === '' && instance === '' ? `stream=${this.streamBytes.length}` : "],
   // Remote Write at the path of Mimir and Cortex (D116)
   ['push (D116): /api/v1/push is not served', 'src/index.ts', "new Set(['/api/v1/write', '/api/v1/push'])", "new Set(['/api/v1/write'])"],
   ['push (D116): /api/v1/push is taken for OTLP', 'src/index.ts', "path === '/v1/metrics' ? otlpMetrics(req, env)", "path !== '/api/v1/write' ? otlpMetrics(req, env)"],
