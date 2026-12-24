@@ -8,12 +8,21 @@ import { NUDGE_TIMEOUT_MS, nudge } from '../../publisher/src/nudge'
 import { readFailed, writeFailed } from './failed'
 
 /**
- * Maintenance of one tenant's files, and what makes it run without anyone calling it.
+ * Maintenance of one tenant's files, and what makes it run without anyone calling it. A run has
+ * two halves:
  *
- *   maintainTenant   compaction steps, then retention (expire), then physical deletion of
- *                    what the ledger calls deletable, and now and then the orphan sweep.
+ *   tidyTenant     retention (expire), physical deletion of what the ledger calls deletable, now
+ *                  and then the orphan sweep, and a nudge to the publisher;
+ *   finishTenant   compaction, then the marker that says when to look again.
  *
- * Who calls it: the consumer of the maintenance queue (`MAINT_QUEUE`, messages `{tenant}`).
+ * The merges come last, and in a batch after the first half of EVERY tenant (`consumeMaintBatch`),
+ * because they are what can end an invocation: a merge is by far the most CPU a run spends, and an
+ * invocation past its CPU limit is stopped where it stands, with no chance to catch anything. So
+ * whatever becomes of the merges, storage is freed and the rest is published. Nothing is lost by
+ * the order: what a merge removes waits an hour before it may be deleted (`DEFAULT_DELETE_GRACE_MS`),
+ * and a run that merged something nudges the publisher once more. (design/DECISIONS.md D113)
+ *
+ * Who calls them: the consumer of the maintenance queue (`MAINT_QUEUE`, messages `{tenant}`).
  * Who writes to that queue:
  *
  *   - the flush consumer, after every flush run that ended ok (new files may be mergeable);
@@ -31,9 +40,9 @@ import { readFailed, writeFailed } from './failed'
  * whose tenants are idle wakes no Durable Object and sends no message until the first of
  * them has a day to expire.
  *
- * With a publisher bound (`PUBLISHER`, the viz-publisher Worker's namespace), every run ends by
- * nudging the cell's publisher (design/DECISIONS.md D34): bounded, never throwing, and off the
- * ingest and flush paths (D15: the publisher is never upstream of ingest). A nudge that may not
+ * With a publisher bound (`PUBLISHER`, the viz-publisher Worker's namespace), every run nudges the
+ * cell's publisher (design/DECISIONS.md D34): bounded, never throwing, and off the ingest and flush
+ * paths (D15: the publisher is never upstream of ingest). A nudge that may not
  * have been recorded makes the tenant due again within the hour, so the cron runs it and it
  * nudges again. Deletion then also waits for publication (janitor's `purgeTenant`).
  */
@@ -48,7 +57,7 @@ export type MaintMessage = MaintenanceRequest
 
 export const MAINT_MESSAGE_VERSION = MAINTENANCE_REQUEST_VERSION
 
-/** The cell's publisher as maintenance uses it: nudged at the end of a run (D34), asked before deletion (janitor). */
+/** The cell's publisher as maintenance uses it: nudged by every run (D34), asked before deletion (janitor). */
 export interface MaintPublisherNamespace {
   idFromName(name: string): DurableObjectId
   get(id: DurableObjectId): PublisherGate & { notify(tenants: string[]): Promise<void> }
@@ -125,20 +134,29 @@ export class StaleRetentionError extends Error {
 }
 
 
-export interface MaintReport {
-  tenant: string
-  compaction: CompactRun
+/** What the first half of a run did (`tidyTenant`). */
+export interface Tidied {
+  /** The marker as the run found it, null if there was none. */
+  marker: MaintMarker | null
   expired: ExpireResult
   purged: PurgeResult
   orphans: OrphanResult | null
-  /** When to look again, or null if the tenant has nothing left (its marker is deleted). */
-  nextDueAt: number | null
-  /** True if compaction stopped at `maxCompactSteps`: run again now. */
-  more: boolean
+  /** When the orphan sweep last ran, and whether it is needed again for what it had to leave. */
+  orphansAt: number
+  sweep: boolean
   /** The nudge to the cell's publisher: recorded (true), maybe not (false: looked at again within the hour), or no publisher bound (null). */
   nudged: boolean | null
   /** Set when the run gave up waiting for the retention record it was asked for (`retentionGiveUp`): it expired nothing. */
   staleRetention?: { asked: number; read: number | null }
+}
+
+export interface MaintReport extends Pick<Tidied, 'expired' | 'purged' | 'orphans' | 'nudged' | 'staleRetention'> {
+  tenant: string
+  compaction: CompactRun
+  /** When to look again, or null if the tenant has nothing left (its marker is deleted). */
+  nextDueAt: number | null
+  /** True if compaction stopped at `maxCompactSteps`: run again now. */
+  more: boolean
 }
 
 export const MAINT_MARKER_PREFIX = 'maint:'
@@ -235,14 +253,16 @@ export async function noteFlushed(env: MaintEnv, result: Pick<FlushResult, 'tena
   await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant: result.tenant, wrote: true })
 }
 
+/** One run for one tenant, both halves (the consumer runs those of a whole batch apart). */
 export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: string, opts: MaintOptions = {}): Promise<MaintReport> {
+  return finishTenant(env, engine, tenant, await tidyTenant(env, tenant, opts), opts)
+}
+
+/** The first half of a run: what frees storage and publishes, and costs little. */
+export async function tidyTenant(env: MaintEnv, tenant: string, opts: MaintOptions = {}): Promise<Tidied> {
   if (!TENANT_ID.test(tenant)) throw new Error('maintain: tenant id must match [A-Za-z0-9_-]{1,64}')
-  const now = opts.now ?? Date.now()
-  const deleteGraceMs = opts.deleteGraceMs ?? DEFAULT_DELETE_GRACE_MS
-  const orphanEveryMs = opts.orphanEveryMs ?? DAY_MS
   // A marker of a version this code does not read: refuse the run (retried), never overwrite it.
-  const before = await readMarker(env, tenant)
-  const marker: MaintMarker = before ? { ...before } : { v: MAINT_MARKER_VERSION, due: 0, orphansAt: 0, sweep: true }
+  const marker = await readMarker(env, tenant)
 
   // D89, review M-2: a request from control names the retention record it was sent for. A copy
   // older than that (KV has not reached this location yet) is not applied: nothing is expired with
@@ -255,37 +275,25 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // remove live data: the purge deletes only objects whose keys left the ledger before this run,
   // and the orphan sweep only objects no ledger knows.
   let staleRetention: { asked: number; read: number | null } | undefined
-  // Retention first: there is no point merging a day that is about to expire.
-  const expired = await expireTenant(env, tenant, now, opts.retentionRevision !== undefined ? { revisionAtLeast: opts.retentionRevision } : {})
+  // Retention before anything else: there is no point merging a day that is about to expire.
+  const expired = await expireTenant(env, tenant, opts.now ?? Date.now(), opts.retentionRevision !== undefined ? { revisionAtLeast: opts.retentionRevision } : {})
   if (expired.stale) {
     if (!opts.retentionGiveUp) throw new StaleRetentionError(expired.stale.asked, expired.stale.read)
     staleRetention = expired.stale
     console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${expired.stale.read ?? 'none'}, older than revision ${expired.stale.asked} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; expiring nothing, running the rest, looking again within the hour`)
   }
-  // Merges that failed in earlier runs are not paid for again until they are due (D113).
-  const remembered = await readFailed(env, tenant)
-  let compaction: CompactRun
-  try {
-    compaction = await compactTenant(env, engine, tenant, { now, policy: opts.compaction, failed: remembered.failed, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
-  } catch (e) {
-    // The merges before it may have left outputs behind, which only the orphan sweep removes.
-    if (!marker.sweep) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
-    throw e
-  } finally {
-    // Not kept: the next run tries the same merge once more.
-    await retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
-  }
   // With a publisher, deletion also waits for publication (janitor): bounded, fails closed.
   const publisherTimeoutMs = opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS
-  const purged = await purgeTenant(env, tenant, { graceMs: deleteGraceMs, publisherTimeoutMs })
-  // The orphan sweep lists the tenant's whole prefix. It is needed only if objects may have
-  // been written since the last sweep that found nothing to wait for: by a flush (the
-  // message says so), or by this run's compaction (a merge, a conflict, a refused swap).
-  let sweep = marker.sweep || opts.wrote === true || compaction.steps.some((s) => s.status !== 'idle' && s.status !== 'budget')
+  const purged = await purgeTenant(env, tenant, { graceMs: opts.deleteGraceMs ?? DEFAULT_DELETE_GRACE_MS, publisherTimeoutMs })
+  // The orphan sweep lists the tenant's whole prefix. It is needed only if objects may have been
+  // written since the last sweep that found nothing to wait for: by a flush (the message says so),
+  // or by the merges of an earlier run (`finishTenant` notes them in the marker).
+  let sweep = (marker?.sweep ?? true) || opts.wrote === true
   let orphans: OrphanResult | null = null
-  if (sweep && Date.now() - marker.orphansAt >= orphanEveryMs) {
+  let orphansAt = marker?.orphansAt ?? 0
+  if (sweep && Date.now() - orphansAt >= (opts.orphanEveryMs ?? DAY_MS)) {
     orphans = await sweepOrphans(env, tenant, { graceMs: opts.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS, maxCompactStepMs: opts.maxCompactStepMs })
-    marker.orphansAt = Date.now()
+    orphansAt = Date.now()
     // Still needed only for what it had to leave for later: young objects, units that may
     // yet be admitted, streams the ledger has not seen, merges whose inputs remain. (A name it
     // cannot judge never changes.) Only while the youngest of those has waited less than
@@ -294,6 +302,56 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
     const stalledAfterMs = opts.stalledAfterMs ?? STALLED_AFTER_MS
     sweep = orphans.waitingSince !== undefined && Date.now() - orphans.waitingSince < stalledAfterMs
   }
+
+  // This half's changes to the ledger are made: tell the cell's publisher (D34). At most
+  // `publisherTimeoutMs`, never throws.
+  const nudged = await tellPublisher(env, tenant, publisherTimeoutMs)
+  return { marker, expired, purged, orphans, orphansAt, sweep, nudged, ...(staleRetention ? { staleRetention } : {}) }
+}
+
+/** Nudge the cell's publisher; null without one: no tenant is then made due for a nudge nobody would receive. */
+const tellPublisher = async (env: MaintEnv, tenant: string, timeoutMs: number): Promise<boolean | null> =>
+  env.PUBLISHER ? nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], timeoutMs) : null
+
+/** The tenant's merges, leaving out those known to fail (D113) and keeping what fails now. */
+async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: MaintOptions): Promise<CompactRun> {
+  const now = opts.now ?? Date.now()
+  const remembered = await readFailed(env, tenant)
+  try {
+    return await compactTenant(env, engine, tenant, { now, policy: opts.compaction, failed: remembered.failed, maxSteps: opts.maxCompactSteps ?? 8, ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}), ...(opts.charge ? { charge: opts.charge } : {}) })
+  } finally {
+    // Not kept: the next run tries the same merge once more.
+    await retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
+  }
+}
+
+/**
+ * For a run that will not write the marker: its merges may have left outputs behind, which only the
+ * orphan sweep removes, so the marker must say that a sweep is needed. Best effort.
+ */
+async function noteLeftovers(env: MaintEnv, tenant: string): Promise<void> {
+  const marker = await readMarker(env, tenant).catch(() => null)
+  if (marker?.sweep === false) await writeMarker(env, tenant, { ...marker, sweep: true }).catch(() => undefined)
+}
+
+/**
+ * The second half of a run: the merges, and then the marker that says when to look again, from what
+ * both halves found. The marker is written last, so a run that does not get there stays due.
+ */
+export async function finishTenant(env: MaintEnv, engine: Engine, tenant: string, tidied: Tidied, opts: MaintOptions = {}): Promise<MaintReport> {
+  const deleteGraceMs = opts.deleteGraceMs ?? DEFAULT_DELETE_GRACE_MS
+  const { marker, expired, purged, orphans, orphansAt, staleRetention } = tidied
+  let compaction: CompactRun
+  try {
+    compaction = await mergeTenant(env, engine, tenant, opts)
+  } catch (e) {
+    await noteLeftovers(env, tenant)
+    throw e
+  }
+  // A merge, a conflict or a refused swap wrote objects after the sweep looked.
+  const wrote = compaction.steps.some((s) => s.status !== 'idle' && s.status !== 'budget')
+  const sweep = tidied.sweep || wrote
+  const nudged = compaction.merged > 0 ? await tellPublisher(env, tenant, opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS) : tidied.nudged
 
   // When could time alone make work again?
   const ledger = env.LEDGER.get(env.LEDGER.idFromName(tenant))
@@ -332,31 +390,22 @@ export async function maintainTenant(env: MaintEnv, engine: Engine, tenant: stri
   // A retention record that cannot be read: nothing was expired. Look again every hour (so a
   // fix is applied within the hour), and say why in the marker, which the cron logs.
   if (expired.refused !== undefined) due.push(Date.now() + HOUR_MS)
-  // Tombstones waiting for their grace or for the ledger's log: after the grace at the latest.
-  // Those waiting only for the publisher to release them: after `publicationRecheckMs`.
-  if (purged.waiting > 0) {
-    const onLedger = purged.waiting - (purged.unpublished ?? 0)
-    if (onLedger > 0 || purged.publisher !== undefined) due.push(Date.now() + Math.max(deleteGraceMs, 60_000))
-    else due.push(Date.now() + (opts.publicationRecheckMs ?? PUBLICATION_RECHECK_MS))
-  }
-  if (sweep) due.push(marker.orphansAt + orphanEveryMs)
-
-  // The run's own ledger changes are made: tell the cell's publisher (D34). At most
-  // `publisherTimeoutMs`, never throws. Not recorded: due again within the hour, so the cron runs
-  // the tenant and it nudges again. Only with a publisher bound: without one, no tenant is made
-  // due hourly for a nudge nobody would receive.
-  let nudged: boolean | null = null
-  if (env.PUBLISHER) {
-    nudged = await nudge(env.PUBLISHER, env.CELL || 'cell-0', [tenant], publisherTimeoutMs)
-    if (!nudged) due.push(Date.now() + HOUR_MS)
-  }
+  // Tombstones waiting for their grace or for the ledger's log, those of this run's merges among
+  // them: after the grace at the latest. Those waiting only for the publisher to release them:
+  // after `publicationRecheckMs`.
+  const onLedger = purged.waiting - (purged.unpublished ?? 0)
+  if (onLedger > 0 || compaction.merged > 0 || (purged.waiting > 0 && purged.publisher !== undefined)) due.push(Date.now() + Math.max(deleteGraceMs, 60_000))
+  else if (purged.waiting > 0) due.push(Date.now() + (opts.publicationRecheckMs ?? PUBLICATION_RECHECK_MS))
+  if (sweep) due.push(orphansAt + (opts.orphanEveryMs ?? DAY_MS))
+  // A nudge that may not have been recorded: within the hour the cron runs the tenant, which nudges again.
+  if (nudged === false) due.push(Date.now() + HOUR_MS)
 
   const nextDueAt = due.length === 0 ? null : Math.min(...due)
   // The marker is written before the run is acknowledged: if this still throws after its
   // retries, the message is retried.
   const after: MaintMarker | null =
-    nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt: marker.orphansAt, sweep, ...(expired.refused !== undefined ? { retention: expired.refused.slice(0, 200) } : {}) }
-  await settleMarker(env, tenant, before, after, opts.markerRetryMs)
+    nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt, sweep, ...(expired.refused !== undefined ? { retention: expired.refused.slice(0, 200) } : {}) }
+  await settleMarker(env, tenant, marker, after, opts.markerRetryMs)
   return { tenant, compaction, expired, purged, orphans, nextDueAt, more, nudged, ...(staleRetention ? { staleRetention } : {}) }
 }
 
@@ -442,16 +491,32 @@ export interface MaintOutcome {
   report?: MaintReport
 }
 
+/** One tenant's run in a batch: its messages, what they ask for, and what its first half did, or why it did not. */
+interface TenantRun {
+  tenant: string
+  messages: Message<unknown>[]
+  opts: MaintOptions
+  /** The messages that name a retention record. */
+  asking: Message<unknown>[]
+  tidied?: Tidied
+  failed?: unknown
+}
+
 /**
  * Consumer of the maintenance queue. One run per tenant per batch; a run that throws is
  * retried with a delay (and dead-lettered by the queue after `max_retries`); a run that
  * stopped at its step limit sends a follow-up message instead of holding this one.
+ *
+ * The first half of every tenant's run comes before the merges of any: a merge can end the whole
+ * invocation at its CPU limit, and then neither the other tenants' deletion and publication nor
+ * this one's has waited for the messages to be delivered again. (`tidy` and `finish` stand in for
+ * the two halves in tests.)
  */
 export async function consumeMaintBatch(
   batch: MessageBatch<unknown>,
   env: MaintEnv,
   engine: Engine,
-  opts: MaintOptions & { run?: typeof maintainTenant; deadLetter?(messages: Message<unknown>[], reason: string): Promise<void> } = {},
+  opts: MaintOptions & { tidy?: typeof tidyTenant; finish?: typeof finishTenant; deadLetter?(messages: Message<unknown>[], reason: string): Promise<void> } = {},
 ): Promise<MaintOutcome[]> {
   const groups = new Map<string, Message<unknown>[]>()
   const junk: Message<unknown>[] = []
@@ -480,33 +545,49 @@ export async function consumeMaintBatch(
       for (const m of junk) m.retry({ delaySeconds: 60 })
     }
   }
-  const out: MaintOutcome[] = []
-  // One CPU budget for the whole batch (D82): its runs share the invocation's CPU limit. A run
-  // that finds it spent still expires and deletes; its merges wait for the follow-up message.
-  let budget = opts.cpuBudgetMs ?? MAINT_CPU_BUDGET_MS
+  const runs: TenantRun[] = []
   for (const [tenant, messages] of groups) {
-    const outcome: MaintOutcome = { tenant, action: 'done' }
-    // One run for the group; it knows a flush wrote objects if any message says so.
-    const wrote = opts.wrote === true || messages.some((m) => (m.body as MaintMessage).wrote === true)
-    // Each merge is charged as it starts (review of D82, m-1): a run that throws after merging
-    // (a PUT or the ledger's swap failing, the purge, the sweep, the marker) spent that CPU too.
     // D89, review M-2: the newest retention record a request of the group names, and whether the
     // request naming it has been delivered often enough to give up waiting for it.
     const asking = messages.filter((m) => typeof (m.body as MaintMessage).retentionRevision === 'number')
     const newest = asking.reduce<Message<unknown> | null>((a, b) => (a === null || (b.body as MaintMessage).retentionRevision! > (a.body as MaintMessage).retentionRevision! ? b : a), null)
     const retention = newest ? { retentionRevision: (newest.body as MaintMessage).retentionRevision!, retentionGiveUp: newest.attempts >= RETENTION_STALE_MAX_ATTEMPTS } : {}
-    let spent = 0
-    let stale = false
+    // One run for the group; it knows a flush wrote objects if any message says so.
+    const wrote = opts.wrote === true || messages.some((m) => (m.body as MaintMessage).wrote === true)
+    const run: TenantRun = { tenant, messages, asking, opts: { ...opts, ...retention, wrote } }
     try {
-      outcome.report = await (opts.run ?? maintainTenant)(env, engine, tenant, { ...opts, ...retention, wrote, cpuBudgetMs: budget, charge: (ms) => { spent += ms } })
+      run.tidied = await (opts.tidy ?? tidyTenant)(env, tenant, run.opts)
+    } catch (e) {
+      run.failed = e
+      if (e instanceof StaleRetentionError) console.log(`maintenance ${tenant}: ${e.message}; retried (delivery ${newest!.attempts} of at most ${RETENTION_STALE_MAX_ATTEMPTS} before running on it)`)
+    }
+    runs.push(run)
+  }
+  const out: MaintOutcome[] = []
+  // One CPU budget for the whole batch (D82): its runs share the invocation's CPU limit. A run
+  // that finds it spent merges nothing; its merges wait for the follow-up message.
+  let budget = opts.cpuBudgetMs ?? MAINT_CPU_BUDGET_MS
+  for (const { tenant, messages, asking, tidied, failed, opts: runOpts } of runs) {
+    const outcome: MaintOutcome = { tenant, action: 'done' }
+    const stale = failed instanceof StaleRetentionError
+    let spent = 0
+    // Each merge is charged as it starts (review of D82, m-1): a run that throws after merging
+    // (the ledger failing, the marker) spent that CPU too.
+    const merging: MaintOptions = { ...runOpts, cpuBudgetMs: budget, charge: (ms) => { spent += ms } }
+    try {
+      if (!tidied) {
+        // Its merges do not wait for what went wrong there, unless the run was refused for the
+        // retention record it read; the message does, and comes back for the rest and the marker.
+        if (!stale) await mergeTenant(env, engine, tenant, merging).finally(() => noteLeftovers(env, tenant))
+        throw failed
+      }
+      outcome.report = await (opts.finish ?? finishTenant)(env, engine, tenant, tidied, merging)
       if (outcome.report.more) await env.MAINT_QUEUE.send({ v: MAINT_MESSAGE_VERSION, tenant })
     } catch (e) {
       // Anything thrown is retried with a delay, including a ledger that refuses with
       // `schema_too_new` during a deploy (contracts/COMPATIBILITY.md §2.4): nothing happened.
       outcome.action = 'again'
       outcome.why = e instanceof Error ? e.message : String(e)
-      stale = e instanceof StaleRetentionError
-      if (stale) console.log(`maintenance ${tenant}: ${outcome.why}; retried (delivery ${newest!.attempts} of at most ${RETENTION_STALE_MAX_ATTEMPTS} before running on it)`)
     } finally {
       budget = Math.max(0, budget - spent)
     }

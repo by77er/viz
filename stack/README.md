@@ -20,7 +20,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | File | Contents |
 |---|---|
 | `src/index.ts` | `default`: `fetch` = edge, `queue` = flush / maintenance / dead letters by queue name, `scheduled` = both sweeps. Re-exports `Flush`, `Shard`, `Ledger` |
-| `src/maintain.ts` | `maintainTenant` (expire → compact → purge → orphan sweep), its KV marker, `noteFlushed`, `enqueueDue`, `consumeMaintBatch` |
+| `src/maintain.ts` | `maintainTenant` = `tidyTenant` (expire → purge → orphan sweep → nudge) and then `finishTenant` (merges → KV marker); `noteFlushed`, `enqueueDue`, `consumeMaintBatch` |
 | `src/failed.ts` | A tenant's failed merges between its runs: the KV key `maint-failed:<tenant>` (D113) |
 | `wrangler.jsonc` | The single config: queues, consumers, dead-letter queues, cron; what `deploy/configure.mjs` generates viz-ingest's config from |
 | `wrangler.test.jsonc`, `test/worker.ts` | The test script: the same config with the publisher's class (with a test clock) in the script as `TEST_PUBLISHER` instead of `PUBLISHER` bound to viz-publisher; `deploy/test/configure.test.mjs` holds the two configs equal otherwise |
@@ -29,6 +29,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/auto.test.ts` | 1 test where nothing is called: the simulated Queue delivers |
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
+| `test/order.test.ts` | 4 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge (D113) |
 | `test/failed.test.ts` | 4 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written (D113) |
 | `test/cron.test.ts` | 8 tests: the cron with a failing shard, listing or send (review R-7), the bound on shards per cron, the marker under KV's write rate (R-11(c)), maintenance message versions, leftovers that stop keeping the sweep due (S-6) |
 | `test/golden.test.ts`, `test/golden/` | 3 tests: golden files of the maintenance message and marker, and the marker reader's refusal of an unknown version |
@@ -52,11 +53,11 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | A shard seals a segment (size, or age in its alarm) | `{tenant, shard}` on the flush queue, written with the seal | `shard/` |
 | A flush message is delivered | `flushTenant` for that stream; acknowledged only when everything sealed is recorded; otherwise retried with backoff, then dead-lettered to R2 | `flush/src/consumer.ts` |
 | A flush run changed something (admitted a unit, created an object, or saw a segment recorded), or a redelivered flush message ran | `{v:1, tenant, wrote:true}` on the maintenance queue, and the tenant's maintenance marker exists. A duplicate delivery that found nothing asks for nothing (review R-11(b)); a request that is still missed is made up by the cron, because every run leaves a marker due at its next work | `noteFlushed`, `flush/src/consumer.ts` |
-| A maintenance message is delivered | `maintainTenant`: retention expire, up to 8 compaction merges, deletion of what the ledger calls deletable, and (at most daily, and only while objects may have been written since the last sweep that found nothing to wait for) the orphan sweep; then the marker is rewritten with the next time anything can be due, or deleted if the tenant has nothing left | `src/maintain.ts` |
+| A maintenance message is delivered | for every tenant of the batch: retention expire, deletion of what the ledger calls deletable, (at most daily, and only while objects may have been written since the last sweep that found nothing to wait for) the orphan sweep, and the publisher's nudge; then, tenant by tenant, up to 8 compaction merges, after which the marker is rewritten with the next time anything can be due, or deleted if the tenant has nothing left | `src/maintain.ts` ("The order of a maintenance run" below) |
 | The cron fires (hourly) | (1) streams of shards with a pending marker whose segments have waited 10 minutes are re-enqueued, at most 500 shards per cron (a window that moves on each hour); (2) tenants whose maintenance marker is due are enqueued. The two sweeps run independently; a shard, a listing or a send that fails stops neither the other sweep nor the rest of its own, and every failure (and every retention record that cannot be read) is logged and fails the invocation after everything else ran (review R-7) | `handleScheduled`, `sweepPending`, `enqueueDue` |
 | A message exhausts its retries | the batch is written to ONE object `{cell}/dead-letters/{queue}/…json` (review R-12) and logged; the next sweep re-enqueues the work | `consumeDeadLetters` |
 | A message of a version this release does not know (`v` other than 1) | retried with backoff, never run and never dead-lettered (contracts/COMPATIBILITY.md §3.2) | `consumeFlushBatch`, `consumeMaintBatch` |
-| A maintenance run ends (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. One log line per run (`maintenance <tenant>: merged …, deleted …, waiting … (for publication …), nudged …`) | `maintainTenant`, `summary` |
+| A maintenance run has expired and deleted, and again when it has merged something (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. One log line per run (`maintenance <tenant>: merged …, deleted …, waiting … (for publication …), nudged …`) | `tidyTenant`, `finishTenant`, `summary` |
 
 **Idle means free.** Both sweeps read KV only. A shard has a `flush-pending:` key only
 while it has unrecorded segments; a tenant's `maint:` key carries the time it is next due
@@ -121,9 +122,9 @@ publisher/README.md "Needed changes" 1 and 3, design/DECISIONS.md D34 and D15.
 
 - **Binding.** `wrangler.jsonc` binds `PUBLISHER` = class `Publisher` of script `viz-publisher`.
   `deploy/workers.json` deploys viz-publisher before viz-ingest (callee first).
-- **The nudge** (`src/maintain.ts`, end of `maintainTenant`, after the run's own ledger changes,
-  before the marker is settled): `nudge(env.PUBLISHER, CELL, [tenant], publisherTimeoutMs)` from
-  `publisher/src/nudge.ts`, at most `publisherTimeoutMs` (default `NUDGE_TIMEOUT_MS`, 2 s), never
+- **The nudge** (`src/maintain.ts`, end of `tidyTenant`; since D113 before the run's merges, and once
+  more after them if they changed the ledger): `nudge(env.PUBLISHER, CELL, [tenant], publisherTimeoutMs)`
+  from `publisher/src/nudge.ts`, at most `publisherTimeoutMs` (default `NUDGE_TIMEOUT_MS`, 2 s), never
   throws. Not recorded (a timeout, a refusal, a publisher that is gone): the tenant is due again
   within the hour, so the cron runs it and it nudges again. Only with the binding: without one,
   `nudged` is null and nothing is made due. `MaintReport.nudged` says which.
@@ -185,6 +186,29 @@ more under a concurrent retention, 25 crashed steps, 1,368 files expired, 4,964 
 76 orphans deleted, 105 evictions, 74 ledger-log outages, 72 old-plan readers verified, 0 dead
 letters.
 
+## The order of a maintenance run (D113, 2026-12-24)
+
+A merge is by far the most CPU a run spends, and an invocation that passes its CPU limit is stopped
+where it stands: no `catch` or `finally` runs, and what was still to do waits for the message to come
+back, where the same merge may end it again. So the merges come last. `consumeMaintBatch` runs
+`tidyTenant` for every tenant of its batch (retention, deletion, the orphan sweep when it is due, the
+nudge), and only then `finishTenant` for each (the merges, and the marker that says when to look again).
+
+- **Nothing waits longer for it.** What a merge takes out of the ledger may be deleted an hour later at
+  the earliest (`DEFAULT_DELETE_GRACE_MS`), so the run that merged never deleted it; and a run whose
+  merges changed the ledger nudges the publisher a second time.
+- **The marker is written last**, from what both halves found, so a run that does not get there stays
+  due and the cron brings the tenant back even if its message is lost.
+- **A first half that fails** (the ledger, R2 or KV refusing) does not hold up the merges: they run, and
+  then its error is thrown, so the message is retried for the rest. The exception is a run that was
+  refused for the retention record it read (`StaleRetentionError`, D89): it merges nothing, because it
+  might merge what is about to expire.
+- **A second half that fails** leaves `sweep: true` in the marker, because merges may have left outputs
+  that only the orphan sweep removes.
+
+`test/order.test.ts` shows it with a merge that throws and with one that never returns, which is what a
+stopped invocation looks like to everything that would have come after it.
+
 ## The write side at realistic ingest (D82, 2026-11-28)
 
 The stack takes D82 as its components ship it (`shard/README.md`, `flush/README.md`,
@@ -199,8 +223,8 @@ S18 compared the model with Cloudflare's CPU (`spikes/s18-signals-write/README.m
 
 **Since the review of D82 (2026-12-05, m-1).** A merge is charged to the batch's budget as it starts
 (`MaintOptions.charge`, passed to compact's `StepOptions.charge`), and the batch deducts what was
-charged in a `finally`: a run that throws after merging (a PUT or the ledger's swap failing, the
-purge, the sweep, the marker) spent that CPU, and the next tenant of the batch is given only what is
+charged in a `finally`: a run that throws after merging (the ledger failing, the marker) spent that CPU,
+and the next tenant of the batch is given only what is
 left (before, it was given the whole budget again: reproduction R4). The log line now reads
 `merged n (modelled CPU m ms, input b bytes, r rows, k steps run, levels …)`, counting every merge
 that did its work (a `conflict` or an `error` too, whose bytes S18's first line left out: that is why

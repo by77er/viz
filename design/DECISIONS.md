@@ -807,7 +807,8 @@ fit to page.
 ## D34. The publisher is nudged by the maintenance run and driven by its own alarm; no cron, no queue
 
 **Decision.** Every maintenance run (`stack/src/maintain.ts`, the consumer of `viz-maint`)
-ends by nudging its cell's publisher with `nudge(PUBLISHER, cell, [tenant])`
+nudges its cell's publisher (since D113 before its merges, and again if they changed the ledger) with
+`nudge(PUBLISHER, cell, [tenant])`
 (`publisher/src/nudge.ts`): one RPC to `Publisher.notify`, which writes the tenant to
 `pending` and a `publish` deadline (`publishIntervalMs`, 2 min, after the first nudge, so
 nudges coalesce into one commit per table). The nudge is best effort and bounded (2 s); if it
@@ -820,7 +821,7 @@ two has left the window, so one expiry drops them all). The alarm is set at the 
 deadline and deleted when there is none. Nothing on the ingest or flush path, and nothing in
 the cron, calls the publisher. As built in `publisher/`, and **wired since 2026-11-19**:
 `stack/wrangler.jsonc` binds `PUBLISHER` (class `Publisher` of viz-publisher, which deploys
-first), `maintainTenant` (`stack/src/maintain.ts`) ends with the nudge only when that binding
+first), a run (`stack/src/maintain.ts`) nudges only when that binding
 exists, and the janitor's purge also waits for the publisher's `safeToDelete`
 (`stack/README.md`, "The publisher wired in"; on Cloudflare, `deploy/README.md`, Trial 3).
 A tenant whose only waiting tombstones are held back by the publisher is looked at again after
@@ -6782,7 +6783,7 @@ promotion: two budgets for the same read-after-write lag, with no measurement th
 **Would change if.** Cloudflare's lag is measured (a stage that times reads of fresh versions), or a
 100146 is seen past 60 s, or the secret re-reads need a shorter wait than promotion.
 
-## D113. The work nobody waits for: a merge that fails costs only itself
+## D113. The work nobody waits for goes on when a part of it fails
 
 Compaction, retention, deletion and publication have no caller who would notice that they stopped. This
 entry records what keeps them going when a part of them fails.
@@ -6811,6 +6812,10 @@ entry records what keeps them going when a part of them fails.
    after its last retry was due. It is a hint. If it is lost, or read a minute old, a merge that fails
    is tried once more; no answer depends on it. A release that does not know the key does not read it,
    so it holds back no rollback.
+5. **The merges come last.** A maintenance run first expires, deletes what may be deleted, sweeps and
+   nudges the publisher, for every tenant of its batch, and only then merges, tenant by tenant. If the
+   first half fails, the merges run all the same and the message comes back for the rest. If the merges
+   changed the ledger, the publisher is nudged again.
 
 **Alternatives.**
 
@@ -6826,14 +6831,23 @@ entry records what keeps them going when a part of them fails.
 - *Set a file aside for good after some failures.* Nobody would look at it again, and a failure can end
   by itself: a release with a corrected engine, a merge with other neighbours. One attempt a day costs
   next to nothing.
+- *Delete in a `finally` after the merges.* That covers a merge that throws. An invocation stopped at its
+  CPU limit runs no `finally`.
+- *The merges in a message of their own.* It gives what the order gives, for a send and a delivery more
+  on every run (three queue operations, US$1.2 per million runs) and a second state to keep between the
+  two. It would also give every tenant's merges an invocation of their own, which nothing needs yet.
+- *One tenant a batch.* Tenants would no longer wait for each other's merges, but each tenant's own
+  deletion and publication still would.
 
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting
 failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
-stays true, and a merge of other files is another merge.
+stays true, and a merge of other files is another merge. The order costs nothing: what a merge removes
+may be deleted an hour later at the earliest, so the run that merged never deleted it.
 
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
 million, a day apart once a merge keeps failing); or merges fail for a reason that belongs to a
 whole table and not to its files, which would deserve a pause by kind and an alert; or the ledger
-gets another reason to keep facts about files that readers do not see.
+gets another reason to keep facts about files that readers do not see; or merges move to an invocation
+of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters.
 

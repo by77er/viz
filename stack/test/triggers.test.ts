@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dataKeys, ledgerStub, liveKeys } from '../../flush/test/helpers'
 import { listDeadLetters } from '../../flush/src/index'
 import { PENDING_MARKER_PREFIX, pendingMarkerKey } from '../../shard/src/shard'
-import worker, { FLUSH_QUEUE_NAME, MAINT_MARKER_PREFIX, MAINT_QUEUE_NAME, type StackEnv, consumeMaintBatch, engine, enqueueDue, handleQueue, handleScheduled, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
+import worker, { FLUSH_QUEUE_NAME, MAINT_MARKER_PREFIX, MAINT_QUEUE_NAME, type StackEnv, consumeMaintBatch, engine, enqueueDue, finishTenant, handleQueue, handleScheduled, maintMarkerKey, maintainTenant, noteFlushed } from '../src/index'
 import { DAY_MS, type Sim, type SimTenant, checkTenant, createSim, deliver, ingest, ledger, rng, shard, take } from './sim'
 
 let sim: Sim
@@ -84,8 +84,9 @@ describe('what happens without anyone calling it', () => {
     expect(d.acked).toBe(batch.length)
     const report = d.outcomes[0]!.report!
     expect(report.compaction.merged).toBeGreaterThanOrEqual(1)
-    expect(report.purged).toMatchObject({ deleted: [] })
-    expect(report.purged.waiting).toBeGreaterThan(0) // the merged inputs wait for their grace
+    // Deletion came before the merges: there was nothing to delete, and the merged inputs wait for
+    // their grace, for which the marker is due.
+    expect(report.purged).toMatchObject({ deleted: [], waiting: 0 })
     const after = await checkTenant(sim, a!, 3_600_000, 'after maintenance')
     expect(after.canon).toEqual(before.canon)
     expect(after.live.length).toBeLessThan(before.live.length)
@@ -105,7 +106,7 @@ describe('what happens without anyone calling it', () => {
     const batch = createMessageBatch(MAINT_QUEUE_NAME, messages.map((body, i) => ({ id: `x${i}`, timestamp: Date.now(), attempts: i + 1, body })))
     const ctx = createExecutionContext()
     const dead: string[] = []
-    const out = await consumeMaintBatch(batch, sim.env, engine, { run: async () => { throw new Error('ledger unreachable') }, deadLetter: async (_m, reason) => void dead.push(reason) })
+    const out = await consumeMaintBatch(batch, sim.env, engine, { finish: async () => { throw new Error('ledger unreachable') }, deadLetter: async (_m, reason) => void dead.push(reason) })
     const result = await getQueueResult(batch, ctx)
     expect(out).toEqual([{ tenant: b!.name, action: 'again', why: 'ledger unreachable' }])
     expect(result.retryMessages.map((m) => m.msgId)).toEqual(['x0'])
@@ -114,7 +115,7 @@ describe('what happens without anyone calling it', () => {
 
     sim.maintQueue.length = 0
     const more = await consumeMaintBatch(createMessageBatch(MAINT_QUEUE_NAME, [{ id: 'y', timestamp: Date.now(), attempts: 1, body: { tenant: b!.name } }]), sim.env, engine, {
-      run: async (e, eng, tenant, o) => ({ ...(await maintainTenant(e, eng, tenant, o)), more: true }),
+      finish: async (...run) => ({ ...(await finishTenant(...run)), more: true }),
     })
     expect(more[0]!.action).toBe('done')
     expect(sim.maintQueue.map((m) => m.body)).toEqual([{ v: 1, tenant: b!.name }])

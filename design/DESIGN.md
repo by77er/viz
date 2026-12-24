@@ -462,7 +462,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   hourly cron, for tenants whose KV marker says time alone has made work (an hour
   gone quiet, a day closed, the oldest day of a signal reaching that signal's retention (each by
   its own days since D89), a grace ending, an orphan
-  sweep still needed after objects were written). The compaction Workflow is built but not
+  sweep still needed after objects were written). It merges last, after the retention, deletion, sweep
+  and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
+  and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
 - **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
   fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
@@ -507,8 +509,9 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
 
 The publisher applies ledger changes to the cell's Iceberg tables every few minutes, only
 when something changed. As built and wired (D34): viz-ingest binds the cell's publisher
-(viz-publisher, deployed first) and every maintenance run ends with a nudge to it, at most 2 s
-and never on an ingest or flush acknowledgement path; a nudge that may not have been recorded
+(viz-publisher, deployed first) and every maintenance run nudges it, at most 2 s
+and never on an ingest or flush acknowledgement path (before the run's merges, and again if they changed
+the ledger); a nudge that may not have been recorded
 makes the tenant due again within the hour. The publisher publishes from its own alarm a
 couple of minutes later; an idle cell has no alarm and nothing calls it. The nudge is only
 that: changes are applied strictly in ledger
