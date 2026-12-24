@@ -8,7 +8,6 @@
  * in zones the test machine is not in.
  */
 import { absoluteSpec, formatDuration, parseDuration, resolveTimeSpec, stepWords, type TimeSpec } from './time'
-import { isFrozen } from './clock'
 
 export interface Zone {
   /** Minutes east of UTC at an instant. */
@@ -188,8 +187,7 @@ export function readRange(from: TimeSpec, to: TimeSpec, nowMs: number, zone: Zon
   const sameDay = a.y === b.y && a.mo === b.mo && a.d === b.d
   // A time that follows the clock is read to the minute: its seconds change as it is read.
   const clock = (w: Wall, spec: TimeSpec) => (spec.startsWith('now') ? `${pad(w.h)}:${pad(w.mi)}` : clockText(w))
-  // On a recording "now" is its end, and says so rather than reading as live.
-  const end = `${clock(b, to)}${to === 'now' ? (isFrozen() ? " (the recording's end)" : ' (now)') : ''}`
+  const end = `${clock(b, to)}${to === 'now' ? ' (now)' : ''}`
   const span = endSec > startSec ? `, ${spanWords(endSec - startSec)}` : ''
   const text = sameDay ? `${dayText(a, y)}, ${clock(a, from)} to ${end}${span}` : `${dayText(a, y)} ${clock(a, from)} to ${dayText(b, y)} ${end}${span}`
   return { text: `${text}, ${zoneName(zone, endSec * 1000)}`, startSec, endSec }

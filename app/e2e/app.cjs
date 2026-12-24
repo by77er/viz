@@ -206,10 +206,10 @@ async function main() {
       }
       await ctx.close()
 
-      // Something in a page throws (here: the chart's script, replaced by one that fails): the page says so; it is not left empty.
+      // Something in a page throws (here: the chart, which measures its words on a canvas and is refused one): the page says so; it is not left empty.
       const broken = await newPage()
       pageErrors.length = 0
-      await broken.ctx.addInitScript(() => { window.vzChart = () => { throw new Error('the chart could not draw this') } })
+      await broken.ctx.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => { throw new Error('the chart could not draw this') } })
       await broken.page.goto(url(Q_RATE))
       await broken.page.waitForSelector('[data-testid=page-error]')
       const stopped = await broken.page.evaluate(() => ({ text: document.querySelector('[data-testid=page-error]').textContent.replace(/\s+/g, ' '), nav: !!document.querySelector('.vz-nav a[href="/help"]'), button: document.querySelector('[data-testid=page-error] button').textContent }))
@@ -748,7 +748,7 @@ async function main() {
       const partial = await page.evaluate(() => ({ banner: document.querySelector('[data-testid=warnings]').textContent.replace(/\s+/g, ' ').trim(), name: document.querySelector('[data-testid=chart] svg.vz-plot').getAttribute('aria-label'), lines: [...document.querySelectorAll('#explore-text li')].map((li) => li.textContent) }))
       const sentence = `The API sent a warning with this result, so it may be incomplete: ${WARN}`
       check('review 2, M2: when the API sends a warning the head\'s banner says the result may be incomplete, and the text form says it in the same words, straight after its first line, once', partial.banner === sentence && partial.lines[1] === sentence && partial.lines.filter((l) => l === sentence).length === 1 && partial.lines[0].includes('18 Nov, 09:30 to 12:30'), JSON.stringify([partial.banner, partial.lines.slice(0, 2)]))
-      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The API sent a warning: the result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
+      check('review 2, M2: and the chart\'s accessible name says the result may be incomplete', partial.name.includes('18 Nov, 09:30 to 12:30') && partial.name.endsWith(' The result may be incomplete.') && partial.name.split('may be incomplete').length === 2, partial.name)
       await page.click('[data-testid=view-text]')
       await page.click('[data-testid=text-view] .vz-button')
       await page.waitForFunction(() => document.querySelector('[data-testid=text-view] .vz-button').textContent === 'Copied')

@@ -8,15 +8,12 @@ import { reservedStyle } from '../charts/Chart'
 import { Age, useWaiting, WAIT } from '../explore/waiting'
 import { alignSeries, seriesKey, type AlignedData, type SampleColumns } from '../lib/series'
 import { stepWords, type TimeSpec } from '../lib/time'
-import { LOCAL, zoneShiftMs } from '../lib/timeInput'
 import type { DashboardColours } from './colours'
 import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, type PanelDigest, type ResolvedDashboard, type ResolvedPanel, type Span } from './model'
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
-import { isLimited, NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
-import { RecordingRefusal } from '../shell/RecordingRefusal'
+import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
 import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
-import { now as clockNow } from '../lib/clock'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
 const STAT_FIGURES = 4
@@ -73,7 +70,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
 
   // The model's structured digest: every series (the text form leaves none out), computed for a figure, a table, a kind not drawn, or an open text form.
   const digest = useMemo(() => (result && (textOpen || !drawn || panel.kind !== 'timeseries') ? digestOf(result.resolved, id, result.data, result.window, 100_000) : null), [result, textOpen, drawn, panel.kind, id])
-  const sentences = useMemo(() => (result && digest && textOpen ? panelSentences(result.resolved, id, digest, result.window, clockNow(), agent) : null), [result, digest, textOpen, id, agent])
+  const sentences = useMemo(() => (result && digest && textOpen ? panelSentences(result.resolved, id, digest, result.window, Date.now(), agent) : null), [result, digest, textOpen, id, agent])
   const sectionRef = useRef<HTMLElement>(null)
   const seriesCount = useMemo(() => (result ? Object.values(result.data).reduce((n, s) => n + s.length, 0) : 0), [result])
   const hasQueries = current.kind !== 'text' && current.queries.length > 0
@@ -92,7 +89,7 @@ export const PanelView = memo(function PanelView({ id, span, resolved, store, fr
     if (aligned) colours.seed(view, aligned, query)
     else if ((failed && !state.waiting) || empty) colours.settle(view)
   }
-  const now = clockNow()
+  const now = Date.now()
 
   const progress = wait.shown ? (
     <div className="vz-progress" data-unmeasured="" data-testid="panel-progress">
@@ -308,11 +305,10 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   const view = state.slice(0, state.lastIndexOf('\n'))
   const others = Number(state.slice(state.lastIndexOf('\n') + 1))
   const drawn = useMemo(() => {
-    const shiftMs = zoneShiftMs(LOCAL, result.window.end * 1000)
     let max = 0
     if (panel.kind === 'timeseries' && panel.unit === 'bytes/s') for (const s of aligned.series) for (let i = 0; i < s.values.length; i++) if (Math.abs(s.values[i]!) > max) max = Math.abs(s.values[i]!)
     const unit = chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined, max)
-    return { ...toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query, shiftMs }), shiftMs }
+    return toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query }).spec
   }, [result, panel, aligned, query])
   // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
   // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
@@ -322,7 +318,7 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   }, [drawn, view, base, colours])
   return (
     <>
-      <Chart key={view} spec={drawn.spec} shiftMs={drawn.shiftMs} stepWords={stepWords(result.window.step)} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
+      <Chart key={view} spec={drawn} view={view} textFormId={`chart-text-${id}`} error={null} parked={false} />
       <ColourNote others={others} />
     </>
   )
@@ -584,7 +580,6 @@ function NotDrawn({ panel, digest, result, now, level, agent }: { panel: Resolve
 function Empty({ result, now, chart }: { result: PanelResult; now: number; chart: boolean }) {
   // In a chart's place, at the chart's height (Empty): the panel is as tall with nothing in it as with something.
   // One sentence (d7): what was asked and over which range. What nothing means is the panel's own explanation, above; Explore is linked below.
-  // On a recording, a range wholly before it is said once for the page, not in each panel.
   return (
     <div className={chart ? 'vz-chart' : undefined}>
       <div className="vz-empty" role="status" data-testid="panel-empty">
@@ -642,27 +637,9 @@ function PanelError({ error, halted, kind, retryId, onRetry, onSignIn }: { error
         </div>
       </div>
     )
-  const box = kind === 'timeseries' ? 'vz-chart' : undefined
-  // A recording's refusal: nothing failed.
-  if (k === 'recording')
-    return (
-      <div className={box}>
-        <RecordingRefusal error={error} what="panel" testId="panel-refused" />
-      </div>
-    )
-  // The page says why once, and the store asks every such panel again.
-  if (isLimited(error))
-    return (
-      <div className={box}>
-        <div className="vz-empty" role="status" data-testid="panel-limited">
-          <p className="vz-empty-title">Waiting to ask again</p>
-          <p>Asked again with the other panels, as the line above them says.</p>
-        </div>
-      </div>
-    )
   const api = error instanceof PromApiError ? error : null
   return (
-    <div className={box}>
+    <div className={kind === 'timeseries' ? 'vz-chart' : undefined}>
       <div className="vz-empty" role="alert" data-testid="panel-error" data-kind={error instanceof NotSent ? 'not-sent' : k}>
         <p className="vz-empty-title">
           <span className="vz-mark" data-state="critical" />
