@@ -38,7 +38,9 @@ every row belongs to exactly one stream.
 
 **Label-name rule.** Stream label names and structured-metadata names match
 `[A-Za-z_][A-Za-z0-9_]*` and are at most 1,024 bytes; values are non-empty (empty values
-are dropped, as for metrics), at most 8,192 bytes, with no NUL byte.
+are dropped, as for metrics), with no NUL byte, and at most 8,192 bytes for a stream label,
+65,535 for structured metadata (`BATCH.md`, "Longer metadata values": over 8,192 only where the
+deployment stores them).
 
 **Loki push** (`/loki/api/v1/push`, protobuf with snappy, or JSON optionally gzipped):
 
@@ -110,7 +112,8 @@ the tenant, which comes from the credential.
 `metadata` is Parquet's standard `MAP` (`repeated group key_value { required key; required
 value }`). Limits, enforced by `edge` on ingest and refused per record with a reason (built):
 a line is at most 256 KiB; a stream has at most 32 labels; a row has at most 128 metadata
-entries, together at most 64 KiB; `severity_text` is at most 1,024 bytes. While decoding, a
+entries, names and values together at most 64 KiB, of which one value may take nearly all;
+`severity_text` is at most 1,024 bytes. While decoding, a
 record, resource, scope or Loki label set with more than 65,536 values as received is refused
 before it is built (contracts/BATCH.md, "Decode limits").
 
@@ -154,7 +157,9 @@ The mapping from a row:
   plus its line, severity text, metadata bytes and its stream's label bytes.
 - **Pages**: `line` data pages are at most 1 MiB uncompressed (the writer cuts a page at
   768 KiB and adds at most 256 KiB at a time), so a scan decodes one page at a time in a
-  128 MB isolate; other columns as metrics (at most 20,000 rows, cut at about 256 KiB).
+  128 MB isolate. `metadata` values are added at most 64 KiB at a time, in whole rows: a data
+  page of them is at most 256 KiB and one such piece, their dictionary page 1 MiB and one. Other
+  columns as metrics (at most 20,000 rows, cut at about 256 KiB).
 - **Statistics**: exact row-group min/max on every column except `labels`, `line` and
   `metadata`; the offset index on every column; no column index. Parquet bloom filter on
   `trace_id` (log-to-trace links). No Parquet bloom on `line`: a whole-value bloom cannot
