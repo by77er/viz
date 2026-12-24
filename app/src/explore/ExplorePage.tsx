@@ -674,9 +674,9 @@ export function ExplorePage() {
                   <p className="vz-empty-title">No series matched</p>
                   <p>
                     Nothing matched <span className="vz-qty">{shown.q}</span> between <span className="vz-qty">{momentText(result.window.start, now)}</span> and{' '}
-                    <span className="vz-qty">{momentText(result.window.end, now)}</span>.{' '}
+                    <span className="vz-qty">{momentText(result.window.end, now)}</span>
                     {/* A range wholly before a recording is empty because of where it is, not because of the query. */}
-                    {outside ?? 'Check the metric name and the label matchers, or widen the time range.'}
+                    {`. ${outside ?? 'Check the metric name and the label matchers, or widen the time range.'}`}
                   </p>
                   {(!widest || outside) && (
                     <div className="vz-controls">
