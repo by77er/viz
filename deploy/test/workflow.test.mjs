@@ -521,6 +521,21 @@ test('a newer push to a branch or a pull request stops the run before it; nothin
   assert.equal(ci.group(of7), ci.group({ ...of7 }))
 })
 
+test('browser-suites.yml: packages are installed without their install scripts, and a suite is given the engine and the time its entry names', () => {
+  const [{ text }] = jobsOf(readFileSync(join(WORKFLOWS, 'browser-suites.yml'), 'utf8'))
+  const steps = stepsOf(text)
+  const installs = steps.filter((st) => /\bnpm\b/.test(scriptOf(st)))
+  assert.equal(installs.length, 1)
+  for (const m of scriptOf(installs[0]).matchAll(/\bnpm (.*)/g)) assert.match(m[1], /^ci --ignore-scripts /)
+  // Its name says Firefox, WebKit or a time a minute into a year; without these the run is one more in Chromium at the usual time.
+  const run = steps.filter((st) => /browsers\.mjs run /.test(scriptOf(st)))
+  assert.equal(run.length, 1)
+  for (const [name, flag] of [['JOB', ' run "$JOB" '], ['ENGINE', ' --engine "$ENGINE" '], ['NOW', ' --now "$NOW" ']]) {
+    assert.match(run[0], new RegExp(`^\\s+${name}: \\$\\{\\{ matrix\\.${name.toLowerCase()} \\}\\}$`, 'm'), name)
+    assert.ok(scriptOf(run[0]).includes(flag), flag)
+  }
+})
+
 test('e2e.yml: by hand only; what it deployed is destroyed after a failure and after a cancel, and a stage it did not make never', () => {
   const yml = readFileSync(join(WORKFLOWS, 'e2e.yml'), 'utf8')
   assert.deepEqual(eventsOf(yml), ['workflow_dispatch'])
