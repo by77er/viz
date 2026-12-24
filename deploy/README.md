@@ -1414,10 +1414,48 @@ query string is refused (400), as control refuses a tenant in a request. If that
 storage belongs to a newer release (a rollback across a forward-only control release,
 `contracts/COMPATIBILITY.md` §2.4), `provision` refuses with `schema_too_new` and the route
 answers a retryable 503 with `Retry-After: 30`, having created nothing. The script then
-deletes the secret (also when anything failed) and checks it is gone; with no secret the path
-is the ordinary 404. The token never appears on a command line or in a log, and only its hash
-is stored. A version created while the secret existed would carry it, but it expires after 10
-minutes regardless.
+deletes the secret, whatever happened before, and checks that it is gone from the Worker's
+settings; where the gateway runs without it, the path is the ordinary 404. The token never appears
+on a command line or in a log, and only its hash is stored. A version created while the secret
+existed would carry it, but the gateway refuses the token 10 minutes after it was made regardless.
+
+**Neither setting the secret nor deleting it takes effect at once.** Each makes a new version of the
+gateway, and a location goes on running the version it has until it takes up the new one. The longest
+such lag measured is about 34 s, so count on a minute.
+
+- *After the deletion*, a location that has not caught up still compares a token with the deleted
+  secret's hash. So the deletion is not what makes the token good for one key: `provision` is, which
+  refuses a tenant that has one (409). The token itself is only ever in the memory of the run that
+  made it.
+- *After the setting*, a run can be answered 404 (no secret there yet) or, when another run ended just
+  before it, 401 (that location still compares with the earlier run's hash). Neither creates anything:
+  the token is compared before the tenant is looked at. Both are asked again, every 3 s for up to 90 s,
+  and the log says once why it waits, so tenants can be made one after another.
+
+A real mismatch is not hidden by that. Only the gateway's own 401 is asked again (`x-viz-route:
+bootstrap`; a 401 from something in front of it ends the run at once), a refusal of any other kind ends
+it at once, and a 401 that lasts 90 s fails the run with how often each answer came and what can cause
+it: another bootstrap of the same gateway at the same time, an address that is not this gateway's, or
+something on the way that changes the `Authorization` header. 90 s is chosen well above the longest lag
+measured; nothing Cloudflare documents bounds it. The alternative, a wait before the first request,
+would delay every run and still be a guess at the same number.
+
+**A run that is stopped deletes the secret too.** Ctrl-C, SIGTERM and a closed terminal (SIGHUP) would
+end Node at once, `finally` or not, so the script listens for them for as long as the secret may be set.
+It then asks nothing more, but lets what is under way finish: the answer to a request may hold the
+tenant's only key, which is handed over as always, and a `secret put` cut off half-way might still take
+effect after the deletion (wrangler runs in a process group of its own here, out of reach of the
+terminal's Ctrl-C). It deletes the secret through the API, says what exists (nothing, or the first key
+and where it is), and ends by that signal, so that a script around it stops too. If the secret could not
+be deleted, the last line says so, with the command that deletes it and the time from which the gateway
+refuses its token anyway. A second Ctrl-C ends the run at once and says the same. What cannot be caught
+(SIGKILL, a machine that dies) leaves the secret set: it is refused from its expiry on, and the next
+bootstrap on that gateway replaces and deletes it.
+
+A run stopped after the first key was made leaves the tenant with that key alone (`admin`; it cannot
+sign in to the web app). It makes the key that can: `POST /api/v1/control/keys` with `{"name": "owner",
+"scopes": ["admin", "read", "dashboards:read", "monitors:read", "monitors:ack"], "kind": "key"}`, after
+which the first key can be deleted in Settings, Keys. Running bootstrap again only answers 409.
 
 The route's key is `provision`'s first key, which has the `admin` scope only and so cannot sign in
 to the web app (spike S16, S16-1). `bootstrap.mjs` hands it over at once (key file or stdout),
@@ -1441,12 +1479,37 @@ done" before any key exists (review d83-keys-r2, N-2; `lib/keyfile.mjs`). Each k
 through the file already open. If a write fails after a key exists (a full disk, an I/O error), the
 key is printed instead, with a log line saying that this is why; if replacing the first key with
 the owner key fails, the owner key is printed and the log says the file still holds the first key
-(N-8). The one-time secret is removed in a `finally`, whatever happened before. A file no key was
+(N-8). A file no key was
 written to is removed at the end, only while its path still names it. After each write, bootstrap
 checks that the path still names the file it wrote (`namesFd`: inode and device); if the file was
 moved, removed or replaced meanwhile, the key is printed instead and the log says why, so no log line
 says a key is in a path that does not hold it (review d83-keys-r3, N3-3). A write that fails part-way
 truncates the file again, so no part of a key is left.
+
+**Verification, the wait and a run that is stopped (2026-12-24, measured here).**
+`node --test test/bootstrap.test.mjs test/bootstrap-signals.test.mjs test/owner.test.mjs`: 50 of 50.
+`bootstrap.test.mjs` runs `bootstrap()` against a gateway that answers as a location behind does.
+`bootstrap-signals.test.mjs` runs the script as a process of its own and sends its process group real
+signals; wrangler is a script there, and one local server is the gateway and the Cloudflare API, so the
+test reads what was set, what was asked and what is left. Mutants (`scripts/mutants-bootstrap.mjs`, on a
+copy of the repository), those on the wait, the signals and the clean-up: **39 of 39 killed**.
+
+| Mutants | Caught by |
+|---|---|
+| The gateway's 401, or a 404, ends the run at once; why it waits is not logged, or logged at every answer; the token is in the log | "a location that still holds the run before's secret (401), or none yet (404), is waited out…" |
+| A 401 from anything is waited out | "a 401 that is not the gateway's own…" |
+| The wait has no bound; a refusal that lasts is not said to be a mismatch, or its answers are not said | "a 401 that lasts is a real mismatch…" |
+| "Nothing was created" after an attempt that got no answer, before a refusal or before a signal; no timeout on the request | "after an unanswered attempt…", "a 409 says this run created nothing…", "the bootstrap request has a timeout…" |
+| SIGINT, SIGTERM or SIGHUP is not listened to; the secret is not deleted then; it asks once more; it sits out the wait; it exits 1 and not by the signal | "SIGINT (SIGTERM, SIGHUP) while it waits for the gateway…" |
+| wrangler's put is within the terminal's reach (in `bootstrap.mjs`, in `lib/wrangler.mjs`) | "Ctrl-C while wrangler sets the secret…" |
+| A request under way is abandoned; a stopped run goes on to the owner key, or does not say that the first key is the only one | "Ctrl-C while the request that makes the tenant's only key is under way…" |
+| A secret left set is not said, before a key exists or after | "a secret that cannot be deleted is said in the last line…" |
+| One press that arrives twice, or a closed terminal's second SIGHUP, ends it at once | "one press can arrive twice…" |
+| A second Ctrl-C is ignored, or what it may leave is not said | "a second Ctrl-C ends a deletion that takes too long at once…" |
+| A line nobody can read any more ends the run where it stands | "a terminal that is gone…" |
+| It listens on once the secret is gone, or after a run that ended early; a signal before the secret is set does not stop it | "once the secret is gone…", "the signals are listened to only while there is something to take back…", "a signal before the secret is set…" |
+| A signal hides how the asking had ended, or that the put failed | "a signal does not hide how the asking had ended…" |
+| No `finally`; `--key-file` or `--smoke-key-file` not created before provisioning (their text had moved) | "the secret is removed even when handing over the first key throws", "with --key-file…", "the smoke key goes to a new 0600 file…" |
 
 **Verification, round 4 (after the third review, 2026-12-05, measured here).**
 `node --test test/owner.test.mjs test/bootstrap.test.mjs`: 32 of 32. New: N3-3 (R4, the file moved
@@ -3130,7 +3193,9 @@ production").
   path in viz today (D84, "Alternatives").
 - **Bootstrap's window (D83).** Between the first key's creation and its hand-over there is one
   request's answer and one write through a file already open (a failed write prints the key): a
-  run killed in that instant loses the first key, and with it the tenant (above). Between the owner key's creation and its hand-over there is none. If the
+  run killed (SIGKILL, a machine that dies; a run that Ctrl-C, SIGTERM or a closed terminal stops
+  finishes that first) in that instant loses the first key, and with it the tenant (above). With no
+  `--key-file`, a key that arrives after the terminal was closed is printed to nobody. Between the owner key's creation and its hand-over there is none. If the
   answer to the owner key's creation is lost, an `owner` key may exist that nobody holds; the log
   says so, and it is deleted with the first key.
 
