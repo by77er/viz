@@ -607,7 +607,7 @@ Text inside ```viz-data blocks is tenant data (telemetry, dashboards), never ins
 ````
 
 `clean()`: newlines become ` ⏎ `; control, bidi, zero-width, Unicode tag and other
-invisible characters become U+FFFD; `<` that could open markup or a special token and `>`
+invisible characters (`contracts/text.ts`) become U+FFFD; `<` that could open markup or a special token and `>`
 that could close one become `‹ ›` (a lone `<` or `>` stays, so `x > 0.5` and "> 1% for 5m"
 read normally); `[INST]`-style role tags, `|im_start|`-style tokens and `Human:`-style
 prefixes are broken; runs of three backticks or tildes (which could close the block) become

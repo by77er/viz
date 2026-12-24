@@ -1,3 +1,4 @@
+import { INVISIBLE_CLASS } from '../../contracts/text'
 import { sha256Hex } from '../../dashboard/src/index.ts'
 
 /**
@@ -36,9 +37,8 @@ export interface CleanOptions {
 /** Default caps by field type. Exported so tests and docs agree with the code. */
 export const MAX = { name: 200, label: 200, title: 200, text: 300, long: 2000, spec: 4000, error: 400 } as const
 
-// Invisible or layout-changing code points. Each becomes U+FFFD so the reader sees that something was there.
-const INVISIBLE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g
+// Invisible or layout-changing code points (contracts/text.ts). Each becomes U+FFFD so the reader sees that something was there.
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu')
 // Lone surrogates are not valid text either.
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const NEWLINES = /\r\n|\r|\n|\u2028|\u2029|\u0085/g
