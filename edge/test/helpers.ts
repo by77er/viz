@@ -11,6 +11,9 @@ import worker, { type Env } from '../src/index'
 const te = new TextEncoder()
 const td = new TextDecoder('utf-8', { fatal: true })
 
+/** The batches of a plan (`buildBatches`, `SpanCollector.build`, `LogCollector.build`), made. */
+export const made = <B>(plan: ReadonlyMap<number, readonly { make(): B }[]>): B[] => [...plan.values()].flat().map((b) => b.make())
+
 // ───────────────────────── protobuf writer ─────────────────────────
 
 export class PbWriter {

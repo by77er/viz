@@ -32,11 +32,13 @@ export class Rnd {
 const NUMBERS: readonly [number, string][] = [
   [-10, '-10.0'], [-0.5, '-0.5'], [0, '0.0'], [1e-5, '1e-05'], [0.005, '0.005'], [0.5, '0.5'], [0.99, '0.99'], [1, '1.0'], [2.5, '2.5'], [100, '100.0'], [123456, '123456.0'], [2.5e6, '2.5e+06'], [1e21, '1e+21'],
 ]
-/** Metric name, unit, and the name both give in Prometheus. */
-const NAMES: readonly [string, string, string][] = [['http.server.request.duration', 's', 'http_server_request_duration_seconds'], ['rpc.size', 'By', 'rpc_size_bytes'], ['h', '', 'h'], ['items', '{item}', 'items']]
+/** Metric name, unit, and the name both give in Prometheus, which is the same for two of them. */
+const NAMES: readonly [string, string, string][] = [
+  ['http.server.request.duration', 's', 'http_server_request_duration_seconds'], ['rpc.size', 'By', 'rpc_size_bytes'], ['h', '', 'h'], ['items', '{item}', 'items'], ['rpc_size', 'By', 'rpc_size_bytes'],
+]
 
-/** Gauges: one of them has the name that the count of a histogram or summary `h` gets. */
-const GAUGES: readonly [string, string, string][] = [['queue.depth', '', 'queue_depth'], ['h.count', '', 'h_count']]
+/** Gauges: two of them have the name that the count of a histogram or summary `h` gets. */
+const GAUGES: readonly [string, string, string][] = [['queue.depth', '', 'queue_depth'], ['h.count', '', 'h_count'], ['h_count', '', 'h_count']]
 
 const COUNTS: readonly string[] = ['0', '1', '7', '4294967295', '4294967296', '9007199254740993', '1152921504606846977']
 
@@ -46,23 +48,33 @@ const SCOPES: readonly J[] = [
   {}, { scope: {} }, { scope: { name: 'lib/a' } }, { scope: { name: 'lib/a', version: '1.2.3' } }, { scope: { name: 'lib/a', version: '1.2.3' }, schemaUrl: 'https://example.com/1' },
   { scope: { name: 'lib/a', attributes: [attribute('mascot.kind', 'gopher'), attribute('b', 'x')] } }, { scope: { name: 'lib/a', attributes: [attribute('b', 'x'), attribute('mascot.kind', 'gopher')] } },
   { scope: { name: 'lib/a', attributes: [attribute('name', 'other')] } }, { scope: { attributes: [attribute('name', 'other')] } },
+  // The last one, which Prometheus stores otherwise: of two attributes that become one label it keeps one.
+  { scope: { name: 'lib/a', attributes: [attribute('a_b', '2'), attribute('a.b', '1')] } },
 ]
 
 /**
  * `faults: false`: only what every receiver can store and nothing it has to choose about: no
  * malformed point, no delta, no exponential histogram, no staleness marker, no time outside the
- * accept window, no two points of one series, no empty attribute in the place of a resource's, and
- * no point's attribute in the place of a scope's. The attribute `n` of a gauge then starts with `g`.
+ * accept window, no two points of one series, no empty attribute in the place of a resource's, no
+ * point's attribute in the place of a scope's, and of attributes that become one label only a
+ * histogram's or summary's out of order. The attribute `n` of a gauge then starts with `g`.
+ * `large`: thousands of rows, of hundreds of series.
  */
-export function randomRequest(r: Rnd, now: number, { faults = true, service = '' } = {}): J {
+export function randomRequest(r: Rnd, now: number, { faults = true, service = '', large = false } = {}): J {
   const fault = (p: number) => r.chance(p) && faults
   // `le` is the one name that a resource and its points both use. Without faults it is never empty: on a
-  // point, edge takes that as "no such label", and Prometheus as "the resource's".
-  const attrs = (keys: string[]) => keys.filter(() => r.chance(0.3)).map((key) => attribute(key, r.of(['a', 'b', 'Zürich', ...((key === 'le' || key === 'otel.scope.name') && !faults ? [] : [''])])))
+  // point, edge takes that as "no such label", and Prometheus as "the resource's". Nor are those that
+  // become one label: Prometheus joins an empty value too.
+  const never = ['le', 'otel.scope.name', 'http.method', 'http_method']
+  const attrs = (keys: string[]) => keys.filter(() => r.chance(0.3)).map((key) => attribute(key, r.of(['a', 'b', 'Zürich', ...(never.includes(key) && !faults ? [] : [''])])))
+  const shuffled = (attributes: J[]) => (r.chance(0.5) ? attributes.reverse() : attributes)
   let n = 0
   const time = () => (fault(0.3) ? r.of([now - 61 * 60_000, now + 6 * 60_000]) : now - r.int(2) * 1000)
   const point = (mark = ''): J => ({
-    attributes: [...attrs(['route', 'le', 'quantile', 'http.method']), ...(faults ? (r.chance(0.1) ? attrs(['otel.scope.name']) : []) : [attribute('n', mark + String(n++))])],
+    attributes: [
+      ...(mark === '' || faults ? shuffled : (x: J[]) => x)(attrs(['route', 'le', 'quantile', 'http.method', 'http_method'])),
+      ...(faults ? (r.chance(0.1) ? attrs(['otel.scope.name']) : []) : [attribute('n', mark + String(n++))]), ...(large && faults ? [attribute('n', String(r.int(200)))] : []),
+    ],
     timeUnixNano: `${BigInt(time()) * 1_000_000n + 999_999n}`, ...(fault(0.1) ? { flags: 1 } : {}),
   })
   const numbers = (n: number): (number | string)[] => {
@@ -81,7 +93,7 @@ export function randomRequest(r: Rnd, now: number, { faults = true, service = ''
   const summary = (): J => ({ ...point(), count: r.of(COUNTS), sum: r.of([0, 2.5]), quantileValues: numbers(3).map((quantile) => ({ quantile, value: r.of([0, 1, 'NaN', 2.25]) })) })
   const metric = (): J => {
     const [name, unit] = r.of(NAMES)
-    const many = (make: () => J) => Array.from({ length: r.int(6) }, make)
+    const many = (make: () => J) => Array.from({ length: large ? 20 + r.int(60) : r.int(6) }, make)
     if (fault(0.15)) return { name, unit, exponentialHistogram: { aggregationTemporality: 2, dataPoints: many(point) } }
     if (r.chance(0.2)) return { name: r.of(GAUGES)[0], unit: '', gauge: { dataPoints: many(() => ({ ...point('g'), asDouble: 1.5 })) } }
     if (r.chance(0.2)) return { name, unit, summary: { dataPoints: many(summary) } }
@@ -89,8 +101,8 @@ export function randomRequest(r: Rnd, now: number, { faults = true, service = ''
   }
   return {
     resourceMetrics: Array.from({ length: 1 + r.int(3) }, () => ({
-      resource: { attributes: [attribute('service.name', service || r.of(['web', 'api'])), ...attrs(['le', 'region']), ...(r.chance(0.2) ? attrs(['otel.scope.name']) : [])] },
-      scopeMetrics: Array.from({ length: 1 + r.int(3) }, () => ({ ...r.of(SCOPES), metrics: Array.from({ length: r.int(5) }, metric) })),
+      resource: { attributes: [attribute('service.name', service || r.of(['web', 'api'])), ...attrs(['le', 'region']), ...(faults ? shuffled(attrs(['host.name', 'host_name'])) : []), ...(r.chance(0.2) ? attrs(['otel.scope.name']) : [])] },
+      scopeMetrics: Array.from({ length: 1 + r.int(3) }, () => ({ ...r.of(faults ? SCOPES : SCOPES.slice(0, -1)), metrics: Array.from({ length: r.int(5) }, metric) })),
     })),
   }
 }
@@ -109,14 +121,23 @@ function bitsOf(v: number): bigint {
   return dv.getBigUint64(0)
 }
 
-const labelsOf = (attributes: J[]): Record<string, string> => Object.fromEntries(attributes.map((a) => [a.key === 'service.name' ? 'job' : a.key.replaceAll('.', '_'), a.value.stringValue]))
+/** Attributes as labels. Values that meet under one name are joined, those of a gauge as they arrive and the others in the order of their keys. */
+function labelsOf(attributes: J[], arrived: boolean, prefix = ''): Record<string, string> {
+  const labels: Record<string, string> = {}
+  for (const { key, value } of arrived ? attributes : [...attributes].sort((a, b) => (a.key < b.key ? -1 : 1))) {
+    const name = key === 'service.name' ? 'job' : prefix + key.replaceAll('.', '_')
+    labels[name] = [labels[name], value.stringValue].filter((v) => v).join(';')
+  }
+  return labels
+}
 /** The labels a scope adds to its histograms and summaries: only the fields it has. */
 const scopeLabelsOf = ({ scope = {}, schemaUrl }: J): Record<string, string> => ({
-  ...Object.fromEntries((scope.attributes ?? []).filter((a: J) => a.key !== 'name').map((a: J) => [`otel_scope_${a.key.replaceAll('.', '_')}`, a.value.stringValue])),
+  ...labelsOf((scope.attributes ?? []).filter((a: J) => a.key !== 'name'), false, 'otel_scope_'),
   ...(scope.name && { otel_scope_name: scope.name }), ...(scope.version && { otel_scope_version: scope.version }), ...(schemaUrl && { otel_scope_schema_url: schemaUrl }),
 })
-/** What makes two scopes the same one. */
-const scopeOf = ({ scope = {}, schemaUrl = '' }: J): string => JSON.stringify([scope.name ?? '', scope.version ?? '', schemaUrl, (scope.attributes ?? []).map((a: J) => `${a.key}=${a.value.stringValue}`).sort()])
+/** What makes two metrics the same one. */
+const identity = ({ scope = {}, schemaUrl = '' }: J, m: J, kind: string): string =>
+  JSON.stringify([scope.name ?? '', scope.version ?? '', schemaUrl, (scope.attributes ?? []).map((a: J) => `${a.key}=${a.value.stringValue}`).sort(), m.name, m.unit, kind])
 const clean = (labels: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(labels).filter(([, v]) => v !== '').sort(([a], [b]) => (a < b ? -1 : 1)))
 const numberText = (v: number): string => (v === Infinity ? '+Inf' : Number.isNaN(v) ? 'NaN' : NUMBERS.find(([n]) => n === v)![1])
 
@@ -125,7 +146,7 @@ function rowsOfPoint(m: J, kind: string, p: J, shared: Record<string, string>, n
   const ts = Number(BigInt(p.timeUnixNano) / 1_000_000n)
   if (ts < now - 60 * 60_000 || ts > now + 5 * 60_000) return null
   const base = [...NAMES, ...GAUGES].find(([n]) => n === m.name)![2]
-  const labels = { ...shared, ...labelsOf(p.attributes) }
+  const labels = { ...shared, ...labelsOf(p.attributes, kind === 'gauge') }
   const stale = p.flags === 1
   const row = (suffix: string, value: bigint | number, extra: Record<string, string> = {}): Row => ({
     labels: clean({ ...labels, __name__: base + suffix, ...extra }), ts, bits: stale ? 0x7ff0000000000002n : bitsOf(Number(value)),
@@ -158,39 +179,49 @@ const entryBytes = (labels: Record<string, string>): number => Object.entries(la
 const batchBytes = (table: number, rows: number): number => pad8(16 + table) + pad8(4 * rows) + 16 * rows
 
 /**
- * The points stored, in the order of their rows, and how many are refused, `scopes` of them because
- * another scope has rows in one of their series: gauges first, then each point that still fits.
+ * The points stored, in the order they arrive: gauges first, then each point that still fits; how many
+ * are refused, `twice` of them because another metric has rows in one of their series; and how many
+ * gauge points are stored in a series that another metric has rows in.
  */
-export function model(req: J, limits: Limits, now: number): { points: Row[][]; refused: number; scopes: number } {
+export function model(req: J, limits: Limits, now: number): { points: Row[][]; refused: number; twice: number; noted: number } {
   const points: Row[][] = []
   const table = new Map<string, number>()
   const owner = new Map<string, string>()
   let refused = 0
-  let scopes = 0
+  let twice = 0
+  let noted = 0
   let rows = 0
+  let held = 0
   for (const kinds of [['gauge'], ['histogram', 'exponentialHistogram', 'summary']]) {
     for (const rm of req.resourceMetrics) for (const sm of rm.scopeMetrics) for (const m of sm.metrics) {
       const kind = kinds.find((k) => m[k] !== undefined)
       if (kind === undefined) continue
-      const shared = { ...labelsOf(rm.resource.attributes), ...(kind === 'gauge' ? {} : scopeLabelsOf(sm)) }
+      const shared = { ...labelsOf(rm.resource.attributes, kind === 'gauge'), ...(kind === 'gauge' ? {} : scopeLabelsOf(sm)) }
+      const me = identity(sm, m, kind)
       for (const p of m[kind].dataPoints) {
         const own = rowsOfPoint(m, kind, p, shared, now)
         const bytes = own?.reduce((n, r) => n + entryBytes(r.labels), 0) ?? 0
-        const held = [...table.values()].reduce((a, b) => a + b, 0)
-        const fits = own !== null && (kind === 'gauge' || (batchBytes(bytes, own.length) <= limits.maxBatchBytes && table.size + own.length <= limits.maxSeries && rows + own.length <= limits.maxSamples && held + bytes <= limits.maxDecodedBytes))
-        // A gauge's labels and scope are read before its time: refused for the time, its series still counts against the limits.
-        const series = (fits ? own! : kind === 'gauge' ? rowsOfPoint(m, kind, { ...p, timeUnixNano: `${BigInt(now) * 1_000_000n}` }, shared, now)! : []).map((r) => [JSON.stringify(r.labels), entryBytes(r.labels)] as const)
-        for (const [s, bytes] of series) table.set(s, bytes)
-        const taken = series.some(([s]) => (owner.get(s) ?? scopeOf(sm)) !== scopeOf(sm))
-        if (taken) scopes++
-        if (!fits || taken) refused++
-        else {
-          for (const [s] of series) owner.set(s, scopeOf(sm))
-          rows += own!.length
-          points.push(own!)
+        if (own === null || (kind !== 'gauge' && !(batchBytes(bytes, own.length) <= limits.maxBatchBytes && table.size + own.length <= limits.maxSeries && rows + own.length <= limits.maxSamples && held + bytes <= limits.maxDecodedBytes))) {
+          refused++
+          continue
         }
+        const series = own.map((r) => [JSON.stringify(r.labels), entryBytes(r.labels)] as const)
+        for (const [s, bytes] of series) {
+          if (!table.has(s)) held += bytes
+          table.set(s, bytes)
+        }
+        const others = series.some(([s]) => (owner.get(s) ?? me) !== me)
+        if (others && kind !== 'gauge') {
+          twice++
+          refused++
+          continue
+        }
+        if (others) noted++
+        else for (const [s] of series) owner.set(s, me)
+        rows += own.length
+        points.push(own)
       }
     }
   }
-  return { points, refused, scopes }
+  return { points, refused, twice, noted }
 }

@@ -213,7 +213,7 @@ async function otlpMetrics(req: Request, env: Env, limits: Limits): Promise<Resp
     // 200 means: every point not listed as rejected is durably appended.
     // Series refused for the active-series limit are a partial success too: a retry would not fix them.
     const l = outcome.limited
-    const message = [c.rejectionSummary(OTLP_SUMMARY_MAX), l ? limitMessageOtlp(l) : ''].filter((x) => x !== '').join('; ')
+    const message = [c.rejectionSummary(OTLP_SUMMARY_MAX), l ? limitMessageOtlp(l) : '', c.noteSummary(OTLP_SUMMARY_MAX)].filter((x) => x !== '').join('; ')
     return new Response(exportResponse(json, c.rejectedTotal + (l?.points ?? 0), message), { status: 200, headers: { 'Content-Type': type } })
   } catch (e) {
     if (e instanceof HttpError) return fail(e.status, e.message, e.headers)

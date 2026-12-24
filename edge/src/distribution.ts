@@ -24,9 +24,13 @@ export const REFUSED = {
   counts: 'histogram whose bucket counts do not match its bounds (there must be one more count than bounds)',
   bounds: 'histogram whose bounds are not in increasing order',
   quantiles: 'summary that gives one quantile twice',
-  scope:
-    "data point of a series that another instrumentation scope of the same request already sent (the first is kept; gauges and sums do not carry their scope: add an attribute that tells the two apart, for example the scope's name with the Collector's transform processor)",
+  twice:
+    'histogram or summary data point of a series that another metric of the same request already sent (the first is kept: the names, instrumentation scopes and attributes of the two become the same labels)',
 } as const
+
+/** What the sender is told of a gauge's or sum's points where another metric's are stored in the same series. */
+export const NOTED =
+  "data points of gauges or sums stored in a series that another metric of the same request sends too, mostly the same metric from another instrumentation scope (gauges and sums do not carry their scope, and of two values at one time the last is kept: add an attribute that tells the two apart, for example the scope's name with the Collector's transform processor)"
 
 const written = new Map<number, string>()
 

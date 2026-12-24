@@ -13,7 +13,7 @@ import { clearCaches } from '../src/index'
 import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { decodeOtlpJson, decodeOtlpProto } from '../src/otlp'
 import numbers from './canonical-numbers.json'
-import { DEFAULT_MAP, STALE_NAN, checkCanonical, decodeVZB1, makeKey, newTenant, otlpProto, postOtlp, setPool, shardStub, tail } from './helpers'
+import { DEFAULT_MAP, STALE_NAN, checkCanonical, decodeVZB1, made, makeKey, newTenant, otlpProto, postOtlp, setPool, shardStub, tail } from './helpers'
 import { NS, cat, fixed64, kvArray, ld, rep, status, str as strField } from './wire'
 
 type J = Record<string, any>
@@ -35,7 +35,7 @@ function decode(body: Uint8Array, json: boolean, limits: Partial<Limits> = {}): 
 
 /** What a collector would send: the rows of each batch, `name{label="value",…} value`, without `job="svc"`. */
 function batchesOf(c: Collector, maxBatchBytes = c.limits.maxBatchBytes): string[][] {
-  return [...buildBatches(c, new Int32Array(c.nSeries), maxBatchBytes).values()].flat().map((b) => {
+  return made(buildBatches(c, new Int32Array(c.nSeries), maxBatchBytes)).map((b) => {
     const d = decodeVZB1(b.bytes)
     d.series.forEach(checkCanonical)
     return d.rows.map((r) => {
@@ -54,11 +54,11 @@ function asNumber(bits: bigint): number {
   return v.getFloat64(0)
 }
 
-/** The rows and refusals of a request: the same from protobuf, with repeated numbers packed and not, and from JSON. */
-function store(req: J, limits: Partial<Limits> = {}): { rows: string[]; refused: Record<string, number> } {
+/** The rows and refusals of a request, and what else its sender is told: the same from protobuf, with repeated numbers packed and not, and from JSON. */
+function store(req: J, limits: Partial<Limits> = {}): { rows: string[]; refused: Record<string, number>; noted?: string } {
   const text = new TextEncoder().encode(JSON.stringify(req))
   const all = [decode(otlpProto(req), false, limits), decode(otlpProto(req, { unpacked: true }), false, limits), decode(text, true, limits)]
-  const [packed, unpacked, json] = all.map((c) => ({ rows: rowsOf(c), refused: Object.fromEntries(c.rejected) }))
+  const [packed, unpacked, json] = all.map((c) => ({ rows: rowsOf(c), refused: Object.fromEntries(c.rejected), noted: c.noteSummary(4096) || undefined }))
   expect(unpacked).toEqual(packed)
   expect(json).toEqual(packed)
   return packed!
@@ -71,10 +71,14 @@ const REFUSED = {
   delta: "data point with delta temporality (cumulative is required: set OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative in the SDK, or use the Collector's delta_to_cumulative processor, named deltatocumulative before v0.158)",
   noTemporality: 'sum or histogram without an aggregation temporality',
   exponential: 'exponential histogram (not stored: send explicit buckets, the SDK default, with OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram)',
-  scope: "data point of a series that another instrumentation scope of the same request already sent (the first is kept; gauges and sums do not carry their scope: add an attribute that tells the two apart, for example the scope's name with the Collector's transform processor)",
+  twice: 'histogram or summary data point of a series that another metric of the same request already sent (the first is kept: the names, instrumentation scopes and attributes of the two become the same labels)',
   tooLarge: 'histogram or summary with too many buckets or label bytes to fit one batch',
   full: 'histogram or summary that did not fit the limits of one request (send fewer data points per request: in the Collector, sending_queue.batch.max_size of the exporter, or send_batch_max_size of the batch processor)',
 }
+const LABELS_TOO_LARGE = 'label set too large to fit one batch'
+/** What the sender is told of `n` gauge or sum points, the first of them in `name`, that are stored where another metric's are. */
+const noted = (n: number, name: string): string =>
+  `${n} data points of gauges or sums stored in a series that another metric of the same request sends too, mostly the same metric from another instrumentation scope (gauges and sums do not carry their scope, and of two values at one time the last is kept: add an attribute that tells the two apart, for example the scope's name with the Collector's transform processor), first in ${name}`
 
 describe('an explicit-bucket histogram becomes a classic Prometheus histogram', () => {
   it('one bucket series per bound and one for +Inf with cumulative counts, then the sum and the count', () => {
@@ -140,7 +144,7 @@ describe('an explicit-bucket histogram becomes a classic Prometheus histogram', 
   it('keeps the sum\'s bytes: a NaN with a payload from protobuf, the special values from JSON', () => {
     const payload = 0x7ff8_dead_beef_0001n
     const c = decode(otlpProto(request([histogram({ count: 1, bucketCounts: [1], sumBits: payload })])), false)
-    const [batch] = [...buildBatches(c, new Int32Array(c.nSeries), 1 << 20).values()].flat()
+    const [batch] = made(buildBatches(c, new Int32Array(c.nSeries), 1 << 20))
     expect(decodeVZB1(batch!.bytes).rows[1]!.bits).toBe(payload)
     for (const v of ['NaN', 'Infinity', '-Infinity']) expect(store(request([histogram({ count: 1, bucketCounts: [1], sum: v })])).rows[1]).toBe(`h_sum ${Number(v)}`)
   })
@@ -259,7 +263,7 @@ describe('the instrumentation scope', () => {
     const named = (v: string) => [str('otel.scope.name', v)]
     const resource = [str('service.name', 'svc'), ...named('of the resource')]
     const c = (v: string, n: number) => `h_count{otel_scope_name="${v}"} ${n}`
-    // The sixth has the labels of the second and another scope, so it is refused.
+    // The sixth has the labels of the second and is of another scope, so it is refused.
     expect(counts(scoped([[{}, h(1)], [{ name: 'a' }, h(2, named('of the point')), h(3)], [{ name: 'b' }, h(4)], [{ version: '1' }, h(5)], [{}, h(6, named('of the point')), h(7, [], now - 1)]], resource))).toEqual([
       c('of the resource', 1), c('of the point', 2), c('a', 3), c('b', 4), 'h_count{otel_scope_name="of the resource",otel_scope_version="1"} 5', c('of the resource', 7),
     ])
@@ -269,41 +273,68 @@ describe('the instrumentation scope', () => {
     expect(counts(scoped([[{ name: 'a' }, h(1, [str('otel.scope.name', 'x'), str('otel_scope_name', 'y')]), h(2)]]))).toEqual([c('x;y', 1), c('a', 2)])
   })
 
-  it('two scopes that send the same gauge or sum: the first is stored, the other refused and named, never one over the other', () => {
+  it('two scopes that send the same gauge or sum: both are stored, as they were before viz looked at scopes, and the sender is told', () => {
     const g = (v: number, ms = now, attributes: J[] = []) => ({ name: 'http.active', gauge: { dataPoints: [{ timeUnixNano: at(ms), asDouble: v, attributes }] } })
     const [a, b] = [{ name: 'lib/a' }, { name: 'lib/b' }]
-    expect(store(scoped([[a, g(3)], [b, g(11)]]))).toEqual({ rows: ['http_active 3'], refused: { [REFUSED.scope]: 1 } })
-    // At another time it is still another scope's: a counter of two would alternate between them. The first goes on.
-    expect(store(scoped([[a, g(3)], [b, g(11, now - 1), g(12, now, [str('x', '1')])], [a, g(4, now - 1)]]))).toEqual({ rows: ['http_active 3', 'http_active{x="1"} 12', 'http_active 4'], refused: { [REFUSED.scope]: 1 } })
-    // The answer has the metric's name.
-    const c = decode(otlpProto(scoped([[a, g(3)], [b, g(11)]])), false)
-    expect(c.rejectionSummary()).toBe(`1 ${REFUSED.scope}, first in http_active`)
-    // What makes another scope: any of its fields. Not: the order of its attributes, or a second block of the same.
+    // At one time the later row is the one that is read.
+    expect(store(scoped([[a, g(3)], [b, g(11)]]))).toEqual({ rows: ['http_active 3', 'http_active 11'], refused: {}, noted: noted(1, 'http_active') })
+    expect(store(scoped([[a, g(3, now - 1000)], [b, g(11), g(12, now, [str('x', '1')])], [a, g(4)]]))).toEqual({ rows: ['http_active 3', 'http_active 11', 'http_active 4', 'http_active{x="1"} 12'], refused: {}, noted: noted(1, 'http_active') })
+    // What makes another metric: any field of its scope, another name, unit or type that ends in the same series. Not: the order of the scope's attributes, or a second block of the same.
+    const told = (...metrics: [J, J][]): number => Number(store(scoped(metrics)).noted?.split(' ')[0] ?? 0)
     const all = { name: 'l', version: '1', schemaUrl: 'u', attributes: [str('p', '1'), str('q', '2')] }
-    const values = (...scopes: J[]) => store(scoped(scopes.map((s, i) => [s, g(i, now - i)]))).rows.length
-    for (const other of [{ ...all, name: 'm' }, { ...all, version: '2' }, { ...all, schemaUrl: 'v' }, { ...all, attributes: [str('p', '1')] }, { ...all, attributes: [str('p', '2'), str('q', '1')] }, { ...all, name: 'l1', version: '' }, {}]) expect(values(all, other), JSON.stringify(other)).toBe(1)
-    expect(values(all, { ...all, attributes: [str('q', '2'), str('p', '1')] }, all)).toBe(3)
-    expect(values({}, { name: '', attributes: [] })).toBe(2)
-    // A point that was not stored leaves the series to the next scope that has one.
+    for (const other of [{ ...all, name: 'm' }, { ...all, version: '2' }, { ...all, schemaUrl: 'v' }, { ...all, attributes: [str('p', '1')] }, { ...all, attributes: [str('p', '2'), str('q', '1')] }, { ...all, name: 'l1', version: '' }, {}]) expect(told([all, g(1)], [other, g(2)]), JSON.stringify(other)).toBe(1)
+    expect(told([all, g(1)], [{ ...all, attributes: [str('q', '2'), str('p', '1')] }, g(2)], [all, g(3)])).toBe(0)
+    expect(told([{}, g(1)], [{ name: '', attributes: [] }, g(2)])).toBe(0)
+    const sum = { name: 'http.active', sum: { aggregationTemporality: 2, dataPoints: g(5).gauge.dataPoints } }
+    for (const other of [{ ...g(2), name: 'http_active' }, { ...g(2), unit: '{request}' }, sum]) expect(told([all, g(1)], [all, other]), JSON.stringify(other)).toBe(1)
+    // A point that was not stored leaves the series to the next metric that has one.
     expect(store(scoped([[a, g(3, now - 61 * 60_000)], [b, g(11)]]))).toEqual({ rows: ['http_active 11'], refused: { 'timestamp older than the accept window': 1 } })
-    // Many series, and one of two scopes near the end.
+    // Many series, and the other scope at the start and at the end of them.
     const many = { name: 'm', gauge: { dataPoints: Array.from({ length: 2000 }, (_, i) => ({ timeUnixNano: at(now), asDouble: i, attributes: [str('i', String(i))] })) } }
-    const last = { name: 'm', gauge: { dataPoints: many.gauge.dataPoints.slice(-3) } }
-    const { rows, refused } = store(scoped([[a, many], [b, last]]))
-    expect([rows.length, refused]).toEqual([2000, { [REFUSED.scope]: 3 }])
+    const some = { name: 'm', gauge: { dataPoints: [...many.gauge.dataPoints.slice(0, 2), ...many.gauge.dataPoints.slice(-3)] } }
+    const out = store(scoped([[a, many], [b, some]]))
+    expect([out.rows.length, out.refused, out.noted]).toEqual([2005, {}, noted(5, 'm')])
   })
 
-  it('two scopes that send the same histogram stay two, and one that no label tells apart is refused whole', () => {
+  it('that answer is a partial success that rejects nothing', async () => {
+    const key = await makeKey(newTenant('scopes'))
+    const req = (extra: J[] = []) => scoped([[{ name: 'lib/a' }, gauge('g', 3)], [{ name: 'lib/b' }, gauge('g', 11), ...extra]])
+    const json = async (body: J) => (await postOtlp(key, JSON.stringify(body), 'application/json')).json()
+    expect(await json(req())).toEqual({ partialSuccess: { rejectedDataPoints: '0', errorMessage: noted(1, 'g') } })
+    expect(await json(req([{ name: 'e', exponentialHistogram: { dataPoints: [{}] } }]))).toEqual({ partialSuccess: { rejectedDataPoints: '1', errorMessage: `1 ${REFUSED.exponential}, first in e; ${noted(1, 'g')}` } })
+    expect(await json(scoped([[{ name: 'lib/a' }, gauge('g', 3)]]))).toEqual({})
+    // ExportMetricsPartialSuccess without rejected_data_points, which is 0.
+    const res = await postOtlp(key, otlpProto(req()), 'application/x-protobuf')
+    expect([res.status, new Uint8Array(await res.arrayBuffer())]).toEqual([200, ld(0x0a, strField(0x12, noted(1, 'g')))])
+  })
+
+  it('two scopes that send the same histogram stay two', () => {
     const [http, fetch] = [{ name: 'instrumentation-http', version: '1' }, { name: 'instrumentation-undici', version: '1' }]
-    expect(counts(scoped([[http, h(3)], [fetch, h(11)]]))).toEqual(['h_count{otel_scope_name="instrumentation-http",otel_scope_version="1"} 3', 'h_count{otel_scope_name="instrumentation-undici",otel_scope_version="1"} 11'])
-    // The attribute that makes them two is one the specification drops. They have only +Inf and the count in common.
-    const bounded = (count: number, bound: number) => histogram({ count, bucketCounts: [count, 0], explicitBounds: [bound] })
-    expect(store(scoped([[{ attributes: [str('name', 'x')] }, bounded(3, 1)], [{ attributes: [str('name', 'y')] }, bounded(11, 2)]]))).toEqual({ rows: ['h_bucket{le="1.0"} 3', 'h_bucket{le="+Inf"} 3', 'h_count 3'], refused: { [REFUSED.scope]: 1 } })
-    // One of a histogram's series is a gauge of another scope.
-    expect(store(scoped([[{}, h(3)], [{ name: 'lib' }, gauge('h.count', 9)]]))).toEqual({ rows: ['h_count 9'], refused: { [REFUSED.scope]: 1 } })
+    expect(store(scoped([[http, h(3)], [fetch, h(11)]]))).toEqual({
+      rows: [['instrumentation-http', 3], ['instrumentation-undici', 11]].flatMap(([lib, n]) => [`h_bucket{le="+Inf",otel_scope_name="${lib}",otel_scope_version="1"} ${n}`, `h_count{otel_scope_name="${lib}",otel_scope_version="1"} ${n}`]),
+      refused: {},
+    })
   })
 
-  it('is read wherever its fields stand in the message, counted with its resource against the decode limit, and checked', () => {
+  it('a histogram or summary whose series another metric of the request has sent is refused whole: two would be mixed in one', () => {
+    const first = ['h_bucket{le="1.0"} 3', 'h_bucket{le="+Inf"} 3', 'h_count 3']
+    const bounded = (count: number, bound: number, ms = now) => histogram({ timeUnixNano: at(ms), count, bucketCounts: [count, 0], explicitBounds: [bound] })
+    const refused = { [REFUSED.twice]: 1 }
+    // Their bounds differ, so they have only +Inf and the count in common. The attribute that makes the scopes two is one the specification drops.
+    const named = (v: string) => ({ attributes: [str('name', v)] })
+    expect(store(scoped([[named('x'), bounded(3, 1)], [named('y'), bounded(11, 2)]]))).toEqual({ rows: first, refused })
+    // Another name that becomes the same, another unit that is not written, or another type.
+    const dotted = { ...bounded(11, 2), name: 'a.h' }
+    expect(store(scoped([[{}, { ...bounded(3, 1), name: 'a_h' }, dotted]]))).toEqual({ rows: first.map((r) => `a_${r}`), refused })
+    expect(store(scoped([[{}, bounded(3, 1), { ...bounded(11, 2), unit: '{x}' }]]))).toEqual({ rows: first, refused })
+    expect(store(scoped([[{}, bounded(3, 1), { ...summary({ count: 11, sum: 1 }), name: 'h' }]]))).toEqual({ rows: first, refused })
+    // A gauge that has the name of its count, which is read first; of the same scope too.
+    for (const scope of [{}, { name: 'lib' }]) expect(store(scoped([[{}, h(3)], [scope, gauge('h.count', 9)]]))).toEqual({ rows: ['h_count 9'], refused })
+    // The same metric again is another export of it.
+    expect(store(scoped([[{}, bounded(3, 1, now - 1000)], [{}, bounded(4, 1)]]))).toEqual({ rows: [...first, ...first.map((r) => r.replace('3', '4'))], refused: {} })
+  })
+
+  it('is read wherever its fields stand in the message, and counted with its resource against the decode limit', () => {
     const point = ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 5n)))
     const h = ld(0x12, cat(strField(0x0a, 'h'), ld(0x4a, cat(point, Uint8Array.from([0x10, 2])))))
     const g = ld(0x12, cat(strField(0x0a, 'g'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n))))))
@@ -312,22 +343,126 @@ describe('the instrumentation scope', () => {
     // Fields in any order, and a scope in two parts, which protobuf joins.
     expect(rows(cat(strField(0x1a, 'u'), h, ld(0x0a, strField(0x0a, 'lib')), ld(0x0a, strField(0x12, '1'))))).toEqual(['h_count{otel_scope_name="lib",otel_scope_schema_url="u",otel_scope_version="1"} 5'])
 
+    // A scope over the limit costs its histograms, not the gauges that do not carry it, and not the next scope.
     const values = (n: number) => ld(0x0a, ld(0x1a, kvArray('a', n)))
-    const refused = (c: Collector) => Object.fromEntries(c.rejected)
-    const over = decode(body([cat(values(65_536), h, g), cat(values(1), g)]), false)
-    expect([rowsOf(over), refused(over)]).toEqual([['g 0'], { 'label set too large to fit one batch': 2 }])
-    // 30,001 values on the resource leave 35,535 for a scope: an entry and its array.
+    const out = (c: Collector) => [rowsOf(c), Object.fromEntries(c.rejected)]
+    expect(out(decode(body([cat(values(65_536), h, g), cat(values(1), g, h)]), false))).toEqual([['g 0', 'g 0', 'h_bucket{le="+Inf",otel_scope_a="[null]"} 5', 'h_count{otel_scope_a="[null]"} 5'], { [LABELS_TOO_LARGE]: 1 }])
+    // 30,001 values on the resource leave 35,535 for a scope: an entry and its array. (Its label is then too long for a label, which is another reason.)
     const wide = ld(0x0a, kvArray('r', 30_000))
-    expect(refused(decode(body([cat(values(35_534), g)], wide), false))).toEqual({ 'label value too long': 1 })
-    expect(refused(decode(body([cat(values(35_535), g), cat(values(1), g)], wide), false))).toEqual({ 'label set too large to fit one batch': 1, 'label value too long': 1 })
+    expect(out(decode(body([cat(values(35_534), h)], wide), false))).toEqual([[], { 'label value too long': 1 }])
+    expect(out(decode(body([cat(values(35_535), h), cat(values(1), h)], wide), false))).toEqual([[], { [LABELS_TOO_LARGE]: 1, 'label value too long': 1 }])
     const array = (key: string, n: number) => ({ key, value: { arrayValue: { values: Array(n).fill({}) } } })
-    const scopes = [35_535, 1].map((n) => ({ scope: { attributes: [array('a', n)] }, metrics: [gauge('g', 1)] }))
-    expect(refused(decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ resource: { attributes: [array('r', 30_000)] }, scopeMetrics: scopes }] })), true))).toEqual({ 'label set too large to fit one batch': 1, 'label value too long': 1 })
+    const json = (...scopes: [number, J][]) => decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ resource: { attributes: [array('r', 30_000)] }, scopeMetrics: scopes.map(([n, m]) => ({ scope: { attributes: [array('a', n)] }, metrics: [m] })) }] })), true)
+    expect(out(json([35_535, histogram({ count: 1 })], [1, histogram({ count: 1 })]))).toEqual([[], { [LABELS_TOO_LARGE]: 1, 'label value too long': 1 }])
+    // A resource over it costs everything under it.
+    expect(out(decode(body([cat(values(1), h, g)], ld(0x0a, kvArray('r', 65_536))), false))).toEqual([[], { [LABELS_TOO_LARGE]: 2 }])
+  })
+})
 
-    for (const bad of [ld(0x0a, Uint8Array.from([0x0a, 9])), ld(0x0a, ld(0x0a, Uint8Array.from([0xff]))), ld(0x1a, Uint8Array.from([0xff])), Uint8Array.from([0x0a, 200])]) expect(status(() => decode(body([cat(h, bad)]), false))).toBe(400)
-    const json = (sm: J) => status(() => decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ scopeMetrics: [sm] }] })), true))
-    expect(json({ scope: null, schemaUrl: null })).toBe('ok')
-    for (const bad of [{ scope: 'lib' }, { scope: { name: 1 } }, { scope: { version: {} } }, { schemaUrl: 3 }, { scope: { attributes: {} } }]) expect(json(bad), JSON.stringify(bad)).toBe(400)
+describe('what cannot be read of a histogram, a summary or a scope costs the points it belongs to, and never the gauge beside them', () => {
+  const bytes = (...parts: (string | number)[]) => cat(...parts.map((x) => (typeof x === 'number' ? Uint8Array.from([x]) : new TextEncoder().encode(x))))
+  const kv = (key: Uint8Array, value: Uint8Array) => cat(ld(0x0a, key), ld(0x12, value))
+  const text = (v: Uint8Array) => ld(0x0a, v)
+  const nested = (depth: number): Uint8Array => (depth === 0 ? text(bytes('x')) : ld(0x2a, ld(0x0a, nested(depth - 1))))
+  const g = ld(0x12, cat(strField(0x0a, 'g'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n))))))
+  const h = (...fields: Uint8Array[]) => ld(0x12, cat(strField(0x0a, 'h'), ld(0x4a, cat(ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 5n), ...fields)), Uint8Array.from([0x10, 2])))))
+  const s = (...fields: Uint8Array[]) => ld(0x12, cat(strField(0x0a, 's'), ld(0x5a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 5n), ...fields)))))
+  const out = (c: Collector) => ({ rows: rowsOf(c), refused: Object.fromEntries(c.rejected) })
+  const proto = (...scope: Uint8Array[]) => out(decode(ld(0x0a, ld(0x12, cat(...scope))), false))
+  const bad = bytes('a', 0xff, 'b')
+
+  it('bytes that are not UTF-8 become U+FFFD', () => {
+    const labels = (l: string) => ['g 0', `h_bucket{${l.startsWith('a') ? `${l},le="+Inf"` : `le="+Inf",${l}`}} 5`, `h_count{${l}} 5`]
+    expect(proto(g, h(ld(0x4a, kv(bytes('a'), text(bad))))).rows).toEqual(labels('a="a\uFFFDb"'))
+    expect(proto(g, h(ld(0x4a, kv(bytes('a', 0xff), text(bytes('x')))))).rows).toEqual(labels('a_="x"'))
+    expect(proto(g, h(ld(0x4a, kv(bytes('a'), ld(0x2a, ld(0x0a, text(bad))))))).rows).toEqual(labels('a="["a\uFFFDb"]"'))
+    expect(proto(g, h(ld(0x4a, kv(bytes('a'), ld(0x32, ld(0x0a, kv(bad, text(bad)))))))).rows).toEqual(labels('a="{"a\uFFFDb":"a\uFFFDb"}"'))
+    expect(proto(g, s(ld(0x3a, kv(bytes('a'), text(bad)))))).toEqual({ rows: ['g 0', 's_sum{a="a\uFFFDb"} 0', 's_count{a="a\uFFFDb"} 5'], refused: {} })
+    // In a scope, over a gauge alone too.
+    for (const [scope, label] of [[ld(0x0a, bad), 'otel_scope_name'], [ld(0x12, bad), 'otel_scope_version'], [ld(0x1a, kv(bytes('k'), text(bad))), 'otel_scope_k']] as const) {
+      expect(proto(ld(0x0a, scope), g)).toEqual({ rows: ['g 0'], refused: {} })
+      expect(proto(ld(0x0a, scope), g, h())).toEqual({ rows: labels(`${label}="a\uFFFDb"`), refused: {} })
+    }
+    expect(proto(ld(0x1a, bad), g, h())).toEqual({ rows: labels('otel_scope_schema_url="a\uFFFDb"'), refused: {} })
+    // Also where a value is not kept, because the point has too many.
+    const dropped = [kv(bad, text(bad)), kv(bytes('m'), ld(0x32, ld(0x0a, kv(bad, text(bad)))))].map((x) => ld(0x4a, x))
+    expect(proto(g, h(ld(0x4a, kvArray('a', 65_536)), ...dropped))).toEqual({ rows: ['g 0'], refused: { [LABELS_TOO_LARGE]: 1 } })
+    // As before in what gauges, sums and all metrics have: the whole request.
+    const point = (attribute: Uint8Array) => ld(0x12, cat(strField(0x0a, 'g'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n), ld(0x3a, attribute))))))
+    for (const scope of [cat(point(kv(bad, text(bytes('x')))), h()), cat(point(kv(bytes('a'), text(bad))), h()), cat(g, ld(0x12, cat(ld(0x0a, bad), ld(0x4a, new Uint8Array(0)))))]) expect(status(() => proto(scope))).toBe(400)
+  })
+
+  it('a value nested more than 16 deep counts as too many', () => {
+    const [deep, deeper] = [nested(16), nested(17)].map((v) => kv(bytes('a'), v)) as [Uint8Array, Uint8Array]
+    const one = { [LABELS_TOO_LARGE]: 1 }
+    expect(proto(g, h(ld(0x4a, deep)), h(ld(0x4a, deeper)))).toMatchObject({ rows: ['g 0', expect.stringContaining('a="[[[[[[[[[[[[[[[["x"]]]]]]]]]]]]]]]]"'), expect.stringContaining('h_count')], refused: one })
+    expect(proto(g, s(ld(0x3a, deeper)))).toEqual({ rows: ['g 0'], refused: one })
+    // In a scope it costs the histograms and summaries of that one.
+    const two = (scope: Uint8Array) => ld(0x0a, cat(ld(0x12, cat(ld(0x0a, ld(0x1a, scope)), g, h(), s())), ld(0x12, cat(g, h()))))
+    expect(out(decode(two(deeper), false))).toEqual({ rows: ['g 0', 'g 0', 'h_bucket{le="+Inf"} 5', 'h_count 5'], refused: { [LABELS_TOO_LARGE]: 2 } })
+    expect(out(decode(two(deep), false)).refused).toEqual({})
+    // What follows a value that is skipped is read.
+    expect(proto(ld(0x0a, cat(ld(0x1a, deeper), strField(0x0a, 'lib'))), g, h())).toEqual({ rows: ['g 0'], refused: one })
+    const json = (depth: number): J => (depth === 0 ? { stringValue: 'x' } : { arrayValue: { values: [json(depth - 1)] } })
+    const a = (depth: number) => [{ key: 'a', value: json(depth) }]
+    const point = (depth: number) => histogram({ count: 1, attributes: a(depth) })
+    expect(store(request([gauge('g', 1), point(16), point(17)]))).toMatchObject({ rows: ['g 1', {}, {}].map(() => expect.any(String)), refused: one })
+    expect(store({ resourceMetrics: [{ scopeMetrics: [{ scope: { attributes: a(17) }, metrics: [gauge('g', 1), histogram({ count: 1 })] }, { scope: { attributes: a(16) }, metrics: [gauge('g2', 1)] }] }] })).toEqual({ rows: ['g 1', 'g2 1'], refused: one })
+    for (const at of [{ metrics: [{ ...gauge('g', 1, a(17)) }] }]) expect(status(() => store({ resourceMetrics: [{ scopeMetrics: [at] }] }))).toBe(400)
+  })
+
+  it('a JSON field of the wrong type is named', () => {
+    const json = (sm: J) => out(decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ scopeMetrics: [sm, { metrics: [gauge('next', 2)] }] }] })), true))
+    const good = { timeUnixNano: at(now), count: '18446744073709551615', bucketCounts: [1e3] }
+    const stored = ['h_bucket{le="+Inf"} 18446744073709552000', 'h_count 18446744073709552000']
+    const points = (kind: string, ...dataPoints: unknown[]) => json({ metrics: [gauge('g', 1), { name: 'h', [kind]: { aggregationTemporality: 2, dataPoints } }] })
+    const refused = (what: string, n = 1) => ({ [`malformed OTLP JSON: ${what}`]: n })
+    const attribute = (value: unknown) => ({ attributes: [{ key: 'a', value }] })
+    for (const [point, what] of [
+      [{ count: '18446744073709551616' }, 'count is not an unsigned integer'], [{ count: -1 }, 'count is not an unsigned integer'], [{ count: 'x' }, 'count is not an unsigned integer'], [{ count: 2.5 }, 'count is not an unsigned integer'], [{ count: 2 ** 64 }, 'count is not an unsigned integer'],
+      [{ bucketCounts: ['-1'] }, 'bucketCounts[] is not an unsigned integer'], [{ bucketCounts: [null] }, 'bucketCounts[] is not an unsigned integer'], [{ bucketCounts: 3 }, 'bucketCounts is not an array'],
+      [{ explicitBounds: ['x'] }, 'explicitBounds[] is not a number'], [{ explicitBounds: [1, null] }, 'explicitBounds[] is not a number'], [{ sum: {} }, 'sum is not a number'],
+      [{ timeUnixNano: {} }, 'timeUnixNano is not an unsigned integer'], [{ attributes: {} }, 'attributes is not an array'], [attribute('plain'), 'attribute value is not an object'], [attribute({ stringValue: 1 }), 'stringValue is not a string'],
+    ] as const) expect(points('histogram', { ...good, ...point }, good), JSON.stringify(point)).toEqual({ rows: ['g 1', ...stored, 'next 2'].sort(byKind), refused: refused(what) })
+    expect(points('histogram', 7, null, good)).toEqual({ rows: ['g 1', 'next 2', ...stored], refused: { ...refused('dataPoints[] is not an object'), 'timestamp older than the accept window': 1 } })
+    for (const [quantileValues, what] of [[[3], 'quantileValues[] is not an object'], [[{ quantile: 'x' }], 'quantile is not a number'], [[{ value: true }], 'quantile value is not a number'], [{}, 'quantileValues is not an array']] as const) {
+      expect(points('summary', { timeUnixNano: at(now), quantileValues }, { timeUnixNano: at(now) }), what).toEqual({ rows: ['g 1', 'next 2', 'h_sum 0', 'h_count 0'], refused: refused(what) })
+    }
+    // Of a scope, or of the histogram around its points: all of them.
+    const h = { name: 'h', histogram: { aggregationTemporality: 2, dataPoints: [good, good] } }
+    for (const [scope, what] of [
+      [{ scope: { name: 1 } }, 'scope name is not a string'], [{ scope: { version: {} } }, 'scope version is not a string'], [{ schemaUrl: 3 }, 'schemaUrl is not a string'], [{ scope: 'lib' }, 'scope is not an object'],
+      [{ scope: { attributes: {} } }, 'attributes is not an array'], [{ scope: attribute('plain') }, 'attribute value is not an object'],
+    ] as const) {
+      expect(json({ ...scope, metrics: [gauge('g', 1), h] }), what).toEqual({ rows: ['g 1', 'next 2'], refused: refused(what, 2) })
+      expect(json({ ...scope, metrics: [gauge('g', 1)] }), what).toEqual({ rows: ['g 1', 'next 2'], refused: {} })
+    }
+    expect(json({ scope: null, schemaUrl: null, metrics: [h] })).toEqual({ rows: ['next 2', ...stored, ...stored], refused: {} })
+    const temporal = (aggregationTemporality: unknown) => json({ metrics: [gauge('g', 1), { name: 'h', histogram: { aggregationTemporality, dataPoints: [good, good] } }] })
+    expect(temporal('SOMETIMES')).toEqual({ rows: ['g 1', 'next 2'], refused: refused('unknown aggregationTemporality', 2) })
+    expect(temporal('AGGREGATION_TEMPORALITY_CUMULATIVE').refused).toEqual({})
+    // As before: a gauge's or a sum's, a resource's, and what holds the points.
+    const whole = (sm: J, resource: J = {}) => status(() => decode(new TextEncoder().encode(JSON.stringify({ resourceMetrics: [{ resource, scopeMetrics: [sm] }] })), true))
+    for (const m of [{ name: 'h', histogram: 3 }, { name: 'h', histogram: { dataPoints: {} } }, { ...h, name: 5 }, gauge('g', 'x' as unknown as number), { name: 'g', gauge: { dataPoints: [3] } }]) expect(whole({ metrics: [m] }), JSON.stringify(m)).toBe(400)
+    expect(whole({ metrics: [h] }, { attributes: {} })).toBe(400)
+  })
+})
+
+/** Gauges first, as they are read. */
+const byKind = (a: string, b: string): number => Number(a.startsWith('h_')) - Number(b.startsWith('h_'))
+
+describe('attributes whose names become the same label', () => {
+  const ab = [str('a_b', '2'), str('a.b', '1'), str('a-b', '0')]
+  it('are joined in the order of their names on a histogram, a summary and their scope and resource, whatever order they come in', () => {
+    for (const attributes of [ab, [...ab].reverse()]) {
+      expect(store(request([histogram({ count: 1, attributes }), summary({ count: 1, attributes })])).rows).toEqual(['h_bucket{a_b="0;1;2",le="+Inf"} 1', 'h_count{a_b="0;1;2"} 1', 's_sum{a_b="0;1;2"} 0', 's_count{a_b="0;1;2"} 1'])
+      expect(store(request([histogram({ count: 1 })], attributes)).rows.at(-1)).toBe('h_count{a_b="0;1;2"} 1')
+      expect(store({ resourceMetrics: [{ scopeMetrics: [{ scope: { attributes }, metrics: [histogram({ count: 1 })] }] }] }).rows.at(-1)).toBe('h_count{otel_scope_a_b="0;1;2"} 1')
+    }
+  })
+  it('are joined as they come on a gauge or sum, as those that are stored have been', () => {
+    expect(store(request([gauge('g', 1, ab)])).rows).toEqual(['g{a_b="2;1;0"} 1'])
+    expect(store(request([gauge('g', 1)], ab)).rows).toEqual(['g{a_b="2;1;0"} 1'])
   })
 })
 
@@ -338,6 +473,9 @@ describe('NO_RECORDED_VALUE', () => {
     expect(store(request([histogram({ flags: 1, explicitBounds: [1], bucketCounts: [0, 0], sum: 0, count: 0 })])).rows).toEqual(stale)
     expect(store(request([histogram({ flags: 1 })])).rows).toEqual(stale.slice(1))
     expect(store(request([summary({ flags: 1, quantileValues: [{ quantile: 0.5 }] })])).rows).toEqual(['s{quantile="0.5"} stale', 's_sum stale', 's_count stale'])
+    // Whatever flags are defined later.
+    expect(store(request([histogram({ flags: 3 })])).rows).toEqual(stale.slice(1))
+    expect(store(request([histogram({ flags: 2, count: 1 })])).rows).toEqual(['h_bucket{le="+Inf"} 1', 'h_count 1'])
   })
 })
 
@@ -400,19 +538,20 @@ describe('what is refused, each point counted once', () => {
     const all = decode(body(ld(0x0a, kvArray('a', 65_536)), pointOf(), pointOf()), false)
     expect(rowsOf(all)).toEqual([])
     expect(Object.fromEntries(all.rejected)).toEqual({ 'label set too large to fit one batch': 2 })
+    // The same from JSON: an attribute and its array of 65,536 are one too many.
+    const attributes = (n: number) => [{ key: 'a', value: { arrayValue: { values: Array(n).fill({}) } } }]
+    for (const [make, rows] of [[histogram, ['h_bucket{le="+Inf"} 1', 'h_count 1']], [summary, ['s_sum 0', 's_count 1']]] as const) {
+      const c = decode(new TextEncoder().encode(JSON.stringify(request([make({ count: 1, attributes: attributes(65_536) }, { count: 1, attributes: attributes(65_535) }, { count: 1 })]))), true)
+      expect([rowsOf(c), Object.fromEntries(c.rejected)]).toEqual([rows, { [LABELS_TOO_LARGE]: 1, 'label value too long': 1 }])
+    }
   })
 
-  it('a malformed body is 400, also in the fields only histograms and summaries have', () => {
+  it('a body that is not protobuf is 400, also in the fields only histograms, summaries and scopes have', () => {
     const point = (...fields: Uint8Array[]) => ld(0x0a, ld(0x12, ld(0x12, cat(strField(0x0a, 'h'), ld(0x4a, cat(ld(0x0a, cat(fixed64(0x19, NS), ...fields)), Uint8Array.from([0x10, 2])))))))
     expect(status(() => decode(point(ld(0x32, rep([0], 8)), ld(0x3a, new Uint8Array(0))), false))).toBe('ok')
     for (const bad of [ld(0x32, rep([0], 12)), ld(0x3a, rep([0], 7)), Uint8Array.from([0x32, 200, 1, 0]), Uint8Array.from([0x31, 0])]) expect(status(() => decode(point(bad), false))).toBe(400)
-    const json = (p: J, kind = 'histogram') => status(() => decode(new TextEncoder().encode(JSON.stringify(request([{ name: 'h', [kind]: { aggregationTemporality: 2, dataPoints: [p] } }]))), true))
-    expect(json({ count: '18446744073709551615', bucketCounts: [1e3] })).toBe('ok')
-    for (const bad of [
-      { count: '18446744073709551616' }, { count: -1 }, { count: 'x' }, { count: 1.5 }, { count: 2 ** 64 }, { bucketCounts: ['-1'] }, { bucketCounts: 3 }, { bucketCounts: [null] },
-      { explicitBounds: ['x'] }, { explicitBounds: [null] }, { sum: {} },
-    ]) expect(json(bad), JSON.stringify(bad)).toBe(400)
-    for (const bad of [{ quantileValues: [3] }, { quantileValues: [{ quantile: 'x' }] }, { quantileValues: [{ value: true }] }]) expect(json(bad, 'summary'), JSON.stringify(bad)).toBe(400)
+    const g = ld(0x12, cat(strField(0x0a, 'g'), ld(0x2a, ld(0x0a, cat(fixed64(0x19, NS), fixed64(0x21, 0n))))))
+    for (const bad of [ld(0x0a, Uint8Array.from([0x0a, 9])), Uint8Array.from([0x0a, 200])]) expect(status(() => decode(ld(0x0a, ld(0x12, cat(g, bad))), false))).toBe(400)
   })
 })
 
@@ -421,7 +560,7 @@ describe('a point is stored whole or not at all', () => {
 
   it('a point of more rows than one batch holds is refused, however many buckets the sender claims', () => {
     // The largest that fits, found by the size of its batch; one bucket more does not.
-    const sizeOf = (n: number) => [...buildBatches(decode(otlpProto(request([buckets(n)])), false), new Int32Array(n + 3), 1 << 20).values()][0]![0]!.bytes.length
+    const sizeOf = (n: number) => made(buildBatches(decode(otlpProto(request([buckets(n)])), false), new Int32Array(n + 3), 1 << 20))[0]!.bytes.length
     const cap = 8192
     let most = 1
     while (sizeOf(most + 1) <= cap) most++
@@ -579,7 +718,7 @@ describe('over HTTP', () => {
     for (const i of instances) expect([rows.has(`${i} 0`), rows.has(`${i} 1`)]).toEqual([true, true])
     expect(rows.size).toBe(instances.length * 2 + slots * 2)
     expect(answer.rejected).toBe(instances.length * 30 - rows.size)
-    // Nothing was stored twice on the way, and it did not take a round for each batch.
+    // Nothing was stored twice on the way, and each shard was asked for room once.
     expect(stored).toHaveLength(4 * (instances.length * 2 + rows.size))
     const c = decode(new TextEncoder().encode(JSON.stringify(req)), true)
     const slotOf = Int32Array.from({ length: c.nSeries }, (_, i) => slotFor(t.map, t.tenant, c.routes[c.routeOf[i]!]!))
@@ -587,7 +726,7 @@ describe('over HTTP', () => {
       expect((await shardStub(t.map, slot).seriesCount(t.tenant)).count).toBe(40)
       const { reserved } = await shardStub(t.map, slot).stats()
       expect(batches.length).toBeGreaterThan(20)
-      expect(reserved! - before[slot]!).toBeLessThanOrEqual(4)
+      expect(reserved! - before[slot]!).toBe(1)
     }
   })
 })

@@ -36,21 +36,20 @@ describe('series ids travel with the batch', () => {
     const slots = Int32Array.from({ length: c.nSeries }, (_, i) => i % 3)
     for (const [, batches] of buildBatches(c, slots, 600)) {
       expect(batches.length).toBeGreaterThan(1)
-      for (const b of batches) {
+      for (const b of batches.map((p) => p.make())) {
         const d = decodeVZB1(b.bytes)
         expect([...b.seriesIds]).toEqual(d.series.map((s) => s.id))
         expect(b.seriesIds.length).toBe(new DataView(b.bytes.buffer).getUint32(12, true))
         for (const s of d.series) expect(s.id).toBe(refSeriesId(s.labels))
       }
     }
-    // Skipped rows are not there, and neither is a series that has no other.
-    const skip = new Uint8Array(c.nRows)
-    skip[3] = 1
-    const rows = [...buildBatches(c, slots, 1 << 20, skip).values()].flat().reduce((a, b) => a + b.rows, 0)
-    expect(rows).toBe(79)
-    const ids = [...buildBatches(c, slots, 1 << 20, skip).values()].flat().flatMap((b) => [...b.seriesIds])
-    expect(ids).not.toContain(c.seriesId(3))
-    expect(ids).toHaveLength(79)
+    // A series that is left out is not in the table either.
+    const [batch] = buildBatches(c, new Int32Array(c.nSeries), 1 << 20).get(0)!
+    const rest = batch!.without(new Set([c.seriesId(3), 4n]))
+    expect(rest).toMatchObject({ points: 1, rows: 1 })
+    expect(rest.batch!.make().rows).toBe(79)
+    expect([...rest.batch!.make().seriesIds]).toEqual(Array.from({ length: 80 }, (_, i) => c.seriesId(i)).filter((_, i) => i !== 3))
+    expect(batch!.without(new Set(batch!.make().seriesIds))).toEqual({ batch: null, points: 80, rows: 80 })
   })
 })
 
@@ -167,41 +166,58 @@ describe('active-series limit', () => {
   })
 })
 
-describe('the rounds at the limit (contracts/BATCH.md, "Active series"), against shards that only meter series', () => {
-  /** Stand-in shards: the series window and the batches of a real one, and nothing that can refuse for another reason. */
-  function meters() {
-    const shards = new Map<string, { window: Set<bigint>; held: Set<string>; rounds: number; again: number; ids: bigint[] }>()
+describe('at the limit one batch is settled before the next (contracts/BATCH.md, "Active series"), against shards that only meter series', () => {
+  /**
+   * Stand-in shards: the series window and the batches of a real one, and nothing that can refuse for
+   * another reason. `meanwhile`: what happens to a shard's window after each answer.
+   */
+  function meters(meanwhile: (window: Set<bigint>, answers: number) => void = () => {}) {
+    const shards = new Map<string, { window: Set<bigint>; held: Set<string>; reserved: number; limits: number[]; again: number; rows: Set<string> }>()
     const at = (name: string) => {
       let s = shards.get(name)
-      if (!s) shards.set(name, (s = { window: new Set(), held: new Set(), rounds: 0, again: 0, ids: [] }))
+      if (!s) shards.set(name, (s = { window: new Set(), held: new Set(), reserved: 0, limits: [], again: 0, rows: new Set() }))
       return s
     }
     const get = (name: string) => ({
-      reserve: async () => (at(name).rounds++, { status: 'ok', token: 'grant', expiresInMs: 5000 }),
+      reserve: async () => (at(name).reserved++, { status: 'ok', token: 'grant', expiresInMs: 5000 }),
       release: async () => {},
       append: async (b: AppendRequest) => {
         const s = at(name)
-        const ok = { status: 'ok', incarnation: 'one', seq: 1, duplicate: s.held.has(b.fingerprint) }
-        if (ok.duplicate) return s.again++, ok
-        const fresh = [...b.seriesIds!].filter((id) => !s.window.has(id))
-        const room = Math.max(0, b.seriesLimit! - s.window.size)
-        if (fresh.length > room) return { status: 'series_limit', limit: b.seriesLimit, current: s.window.size, refused: BigInt64Array.from(fresh.slice(room)) }
-        for (const id of fresh) s.window.add(id)
-        s.held.add(b.fingerprint)
-        s.ids.push(...b.seriesIds!)
-        return ok
+        const answer = () => {
+          s.limits.push(b.seriesLimit!)
+          const ok = { status: 'ok', incarnation: 'one', seq: 1, duplicate: s.held.has(b.fingerprint) }
+          if (ok.duplicate) return s.again++, ok
+          const fresh = [...b.seriesIds!].filter((id) => !s.window.has(id))
+          const room = Math.max(0, b.seriesLimit! - s.window.size)
+          if (fresh.length > room) return { status: 'series_limit', limit: b.seriesLimit, current: s.window.size, refused: BigInt64Array.from(fresh.slice(room)) }
+          for (const id of fresh) s.window.add(id)
+          s.held.add(b.fingerprint)
+          const d = decodeVZB1(b.payload)
+          for (const r of d.rows) s.rows.add(`${d.series[r.series]!.id} ${r.ts}`)
+          return ok
+        }
+        const r = answer()
+        meanwhile(s.window, s.limits.length)
+        return r
       },
     })
     return { at, env: { ...env, SHARD: { idFromName: (n: string) => n, get } as unknown as DurableObjectNamespace<Shard> } }
   }
 
-  /** A request whose points have these numbers of series, all of them new; `job` gives a point's sender. */
-  function request(widths: number[], limits: Limits = DEFAULT_LIMITS, job: (point: number) => string = () => 'a') {
+  interface Point {
+    /** Its series: this many, of the metric's `id`th combination of attributes. */
+    width: number
+    id: number
+    /** Seconds ago. */
+    ago?: number
+    job?: string
+  }
+  function request(points: Point[], limits: Limits = DEFAULT_LIMITS) {
     const c = new Collector(limits, now)
     const enc = new TextEncoder()
-    const points = widths.map((width, p) => {
+    const ids = points.map(({ width, id, ago = 0, job = 'a' }) => {
       const series = Array.from({ length: width }, (_, i) => {
-        const parts = ['__name__', 'h', 'job', job(p), 'le', String(i), 'p', String(p)].map((x) => enc.encode(x))
+        const parts = ['__name__', 'h', 'job', job, 'le', String(i), 'p', String(id)].map((x) => enc.encode(x))
         const offs = new Int32Array(parts.length * 2)
         let at = 0
         parts.forEach((x, k) => {
@@ -210,72 +226,154 @@ describe('the rounds at the limit (contracts/BATCH.md, "Active series"), against
         })
         return c.addSeries(Uint8Array.from(parts.flatMap((x) => [...x])), offs, parts.length / 2)
       })
-      c.addPoint(series, width, now, new Uint8Array(8 * width))
+      c.addPoint(series, width, now - ago * 1000, new Uint8Array(8 * width))
       return series.map((i) => c.seriesId(i))
     })
-    return { c, points }
+    return { c, ids, rows: points.map((p, k) => ids[k]!.map((id) => `${id} ${now - (p.ago ?? 0) * 1000}`)) }
   }
 
-  it('go on for as long as batches that are taken use up the room others counted on', async () => {
-    // Room for 8. The first batch wants 9 series and is refused, and so keeps 8; every later batch gets
-    // one series in, each a round after the one before it, and takes the last place the first batch kept.
-    const batches = [Array(9).fill(1), [1], [1, 8], [1, 6, 8]]
-    const { c, points } = request(batches.flat())
-    const batchOf = batches.flatMap((b, i) => b.flatMap((width) => Array<number>(width).fill(i)))
-    const build: BuildBatches = (slots, max, skip) =>
-      new Map([[0, batches.flatMap((_, i) => buildBatches(c, slots, max, Uint8Array.from(batchOf, (b, r) => (b !== i || skip?.[r] ? 1 : 0))).get(0) ?? [])]])
+  /** The same with these points in these batches, all for one shard. */
+  function batched(batches: Point[][]) {
+    const build: BuildBatches = () => new Map([[0, batches.flatMap((points) => {
+      const { c } = request(points)
+      return buildBatches(c, new Int32Array(c.nSeries), 1 << 20).get(0)!
+    })]])
+    return { ...request(batches.flat()), build }
+  }
+  const narrow = (n: number, from = 0): Point[] => Array.from({ length: n }, (_, i) => ({ width: 1, id: from + i }))
+
+  it('a later batch does not take the room that an earlier one counted on', async () => {
+    // Room for 8, all of which the first batch takes; it wants 9.
+    const { c, ids, build } = batched([narrow(9), [{ width: 1, id: 9 }], [{ width: 1, id: 10 }, { width: 8, id: 11 }], [{ width: 1, id: 12 }, { width: 6, id: 13 }, { width: 8, id: 14 }]])
     const t = await tenantWith(8)
     const m = meters()
     const out = await appendAll(m.env, t.tenant, c, 'metrics', build)
     const shard = m.at(shardName(t.map, 0))
-    // Five of the first batch, and the narrow point of each other one. `series`: those the shard named.
-    expect(out).toMatchObject({ status: 'ok', rows: 8, limited: { points: 4 + 1 + 2, series: 4 + 2 + 9 } })
-    expect([...shard.window].sort()).toEqual([...points.slice(0, 5), points[9]!, points[10]!, points[12]!].flat().sort())
-    expect([shard.rounds, shard.again]).toEqual([5, 0])
+    expect(out).toMatchObject({ status: 'ok', rows: 8, limited: { limit: 8, share: 8, current: 8, points: 1 + 1 + 2 + 3, series: 1 + 1 + 9 + 15 } })
+    expect([...shard.window]).toEqual(ids.slice(0, 8).flat())
+    // The first batch twice, the others once: nothing of them is left to send again.
+    expect([shard.reserved, shard.limits, shard.again]).toEqual([1, [8, 8, 8, 8, 8], 0])
   })
 
-  it('answer every request: whole points, up to the limit, and all of the series the tenant has', { timeout: 120_000 }, async () => {
-    const rounds: number[] = []
+  it('a series with points in two batches counts as refused where it was, and not where it was stored', async () => {
+    // Room for one. The first batch brings a and b, the second b again: refused in both, so a is stored alone.
+    const [a, b, again] = [{ width: 1, id: 0, ago: 10 }, { width: 1, id: 1, ago: 10 }, { width: 1, id: 1 }]
+    const { c, rows, build } = batched([[a, b], [again]])
+    const t = await tenantWith(1)
+    const full = meters()
+    expect(await appendAll(full.env, t.tenant, c, 'metrics', build)).toMatchObject({ status: 'ok', rows: 1, limited: { points: 2, series: 1, rows: 2 } })
+    expect([...full.at(shardName(t.map, 0)).rows]).toEqual(rows[0])
+    // The window turns over between the two: then b fits the second time.
+    const turning = meters((window, answers) => (answers === 2 ? window.clear() : null))
+    expect(await appendAll(turning.env, t.tenant, c, 'metrics', build)).toMatchObject({ status: 'ok', rows: 2, limited: { points: 1, series: 1, rows: 1 } })
+    expect([...turning.at(shardName(t.map, 0)).rows]).toEqual([...rows[0]!, ...rows[2]!])
+  })
+
+  it('answer every request: whole points, up to the limit, all of the series the tenant has, and exact counts', { timeout: 120_000 }, async () => {
     let many = 0
+    let twice = 0
+    let apart = 0
     for (let seed = 1; seed <= 200; seed++) {
       const r = new Rnd(3000 + seed)
       const slots = 1 + r.int(3)
       const share = 5 + r.int(60)
       const t = await tenantWith(share * slots, slots)
       const jobs = 1 + r.int(8)
-      const job = Array.from({ length: 20 + r.int(200) }, () => `job-${r.int(jobs)}`)
-      const { c, points } = request(job.map(() => 1 + r.int(6)), { ...DEFAULT_LIMITS, maxBatchBytes: 600 + r.int(2000) }, (p) => job[p]!)
+      // Most points are narrow; some want most of what a shard has. In one to four export cycles.
+      const some = Array.from({ length: 20 + r.int(100) }, (_, id) => ({ id, width: r.chance(0.1) ? 1 + r.int(share) : 1 + r.int(6), job: `job-${r.int(jobs)}` }))
+      const cycles = 1 + r.int(4)
+      const sent = Array.from({ length: cycles }, (_, k) => some.filter(() => r.chance(0.9)).map((p) => ({ ...p, ago: 10 * (cycles - k) }))).flat()
+      const { c, ids, rows } = request(sent, { ...DEFAULT_LIMITS, maxBatchBytes: 4000 + r.int(2000) })
       const m = meters()
-      const shardOf = job.map((j) => m.at(shardName(t.map, slotFor(t.map, t.tenant, `job=${j}\u0000instance=`))))
+      const shardOf = sent.map((p) => m.at(shardName(t.map, slotFor(t.map, t.tenant, `job=${p.job}\u0000instance=`))))
       // Some of the series are active before, of some points all of them.
-      points.forEach((ids, p) => {
-        if (r.chance(0.4)) for (const id of ids) if (shardOf[p]!.window.size < share && r.chance(0.9)) shardOf[p]!.window.add(id)
+      ids.forEach((series, p) => {
+        if (r.chance(0.4)) for (const id of series) if (shardOf[p]!.window.size < share && r.chance(0.9)) shardOf[p]!.window.add(id)
       })
-      const active = points.map((ids, p) => ids.every((id) => shardOf[p]!.window.has(id)))
+      const active = ids.map((series, p) => series.every((id) => shardOf[p]!.window.has(id)))
+      const batches = buildBatches(c, Int32Array.from({ length: c.nSeries }, (_, i) => slotFor(t.map, t.tenant, c.routes[c.routeOf[i]!]!)), c.limits.maxBatchBytes)
 
       const out = await appendAll(m.env, t.tenant, c)
-      expect(out.status, `seed ${seed}`).toBe('ok')
-      const stored = points.map((ids, p) => ids.filter((id) => shardOf[p]!.ids.includes(id)).length)
+      if (out.status !== 'ok') throw new Error(`seed ${seed}: ${out.status}`)
+      const stored = rows.map((point, p) => point.filter((row) => shardOf[p]!.rows.has(row)).length)
       stored.forEach((n, p) => {
-        expect([0, points[p]!.length], `seed ${seed}, point ${p}`).toContain(n)
-        if (active[p]) expect(n, `seed ${seed}, point ${p}`).toBe(points[p]!.length)
+        expect([0, rows[p]!.length], `seed ${seed}, point ${p}`).toContain(n)
+        if (active[p]) expect(n, `seed ${seed}, point ${p}`).toBe(rows[p]!.length)
       })
-      const left = stored.filter((n) => n === 0).length
-      expect(out.status === 'ok' ? out.limited?.points ?? 0 : -1).toBe(left)
-      for (const s of new Set(shardOf)) {
+      expect([out.limited?.points ?? 0, out.rows], `seed ${seed}`).toEqual([stored.filter((n) => n === 0).length, stored.reduce((a, b) => a + b, 0)])
+      for (const [slot, list] of batches) {
+        const s = m.at(shardName(t.map, slot))
         expect(s.window.size).toBeLessThanOrEqual(share)
-        expect(s.again).toBe(0)
-        rounds.push(s.rounds)
-        if (s.held.size > 5 && s.rounds > 1) many++
+        expect([s.again, s.reserved]).toEqual([0, [...batches.values()].flat().length > 1 ? 1 : 0])
+        // Nobody else writes, so what is left of a refused batch has its room.
+        expect(s.limits.length).toBeLessThanOrEqual(2 * list.length)
+        expect(new Set(s.limits)).toEqual(new Set([share]))
+        if (list.length > 5) many++
+        if (s.limits.length > list.length) twice++
       }
-      // A point is left out only for a shard that is full, or too full for a whole point.
-      points.forEach((_, p) => {
-        if (stored[p] === 0) expect(shardOf[p]!.window.size, `seed ${seed}, point ${p}`).toBeGreaterThan(share - 6)
+      if (new Set(sent.filter((_, p) => stored[p] === 0).map((p) => p.id)).size < stored.filter((n) => n === 0).length) apart++
+      // A point is left out only if it did not fit when its batch was sent.
+      ids.forEach((series, p) => {
+        if (stored[p] === 0) expect(shardOf[p]!.window.size, `seed ${seed}, point ${p}`).toBeGreaterThan(share - series.length)
       })
     }
-    // Requests of many batches at the limit, and few rounds for each: most of them two.
     expect(many).toBeGreaterThan(50)
-    expect(Math.max(...rounds)).toBeLessThanOrEqual(5)
-    expect(rounds.filter((n) => n <= 2).length).toBeGreaterThan(rounds.length / 2)
+    expect(twice).toBeGreaterThan(50)
+    expect(apart).toBeGreaterThan(50)
+  })
+
+  it('leaves no room from the third time on, when others take what there was', async () => {
+    // Three series the tenant has and six new ones, with room for four; other requests take that two by two.
+    const { c, ids, build } = batched([narrow(9)])
+    const t = await tenantWith(10)
+    let other = 0n
+    const m = meters((window) => {
+      for (let i = 0; i < 2; i++) if (window.size < 10) window.add(--other)
+    })
+    const shard = m.at(shardName(t.map, 0))
+    for (const id of [...ids.slice(0, 3).flat(), 1n, 2n, 3n]) shard.window.add(id)
+    const out = await appendAll(m.env, t.tenant, c, 'metrics', build)
+    // The third time the limit is what the shard counted before, 8, and all that is new is refused at once.
+    expect(shard.limits).toEqual([10, 10, 8, 10])
+    // The series it has were written; all the others are counted, each once.
+    expect(out).toMatchObject({ status: 'ok', rows: 3, limited: { points: 6, series: 6, rows: 6, current: 10 } })
+    expect([...shard.window].filter((id) => ids.flat().includes(id))).toEqual(ids.slice(0, 3).flat())
+  })
+
+  it('sends a batch at most five times, and then the sender is asked to send the request again', async () => {
+    const t = await tenantWith(20)
+    /** A shard that, once told to, refuses the last series of whatever it is sent. */
+    const never = () => {
+      const m = meters()
+      const real = m.env.SHARD.get('' as unknown as DurableObjectId) as unknown as { append(b: AppendRequest): Promise<unknown> }
+      const sent: number[] = []
+      let refusing = false
+      const append = async (b: AppendRequest) => {
+        sent.push(b.seriesIds!.length)
+        return refusing ? { status: 'series_limit', limit: b.seriesLimit, current: 1, refused: b.seriesIds!.slice(-1) } : real.append(b)
+      }
+      const SHARD = { idFromName: (n: string) => n, get: () => ({ ...real, append }) } as unknown as DurableObjectNamespace<Shard>
+      return { sent, env: { ...m.env, SHARD }, refuse: () => void (refusing = true) }
+    }
+    const one = batched([narrow(9)])
+    const alone = never()
+    alone.refuse()
+    // Nothing of the request is stored: 429.
+    expect(await appendAll(alone.env, t.tenant, one.c, 'metrics', one.build)).toMatchObject({ status: 'backpressure', retryAfterMs: 1000 })
+    expect(alone.sent).toEqual([9, 8, 7, 6, 5])
+
+    // A batch before it is: 503.
+    const two = batched([narrow(2), narrow(9, 2)])
+    const after = never()
+    const build: BuildBatches = (slots, max) => {
+      const [a, b] = two.build(slots, max).get(0)!
+      const make = () => {
+        if (after.sent.length > 0) after.refuse()
+        return b!.make()
+      }
+      return new Map([[0, [a!, { ...b!, make }]]])
+    }
+    expect(await appendAll(after.env, t.tenant, two.c, 'metrics', build)).toMatchObject({ status: 'unavailable', retryAfterMs: 1000 })
+    expect(after.sent).toEqual([2, 9, 8, 7, 6, 5])
   })
 })

@@ -6,11 +6,10 @@
  */
 import { describe, expect, it } from 'vitest'
 import { Collector, buildBatches } from '../src/batch'
-import { REFUSED } from '../src/distribution'
+import { NOTED, REFUSED } from '../src/distribution'
 import { DEFAULT_LIMITS, type Limits } from '../src/limits'
 import { decodeOtlpJson, decodeOtlpProto } from '../src/otlp'
-import { leaveOut } from '../src/route'
-import { checkCanonical, decodeVZB1, otlpProto, refSeriesId } from './helpers'
+import { checkCanonical, decodeVZB1, made, otlpProto, refSeriesId } from './helpers'
 import { Rnd, type Row, model, randomRequest } from './histogram-model'
 
 type J = Record<string, any>
@@ -31,7 +30,16 @@ function rowsIn(bytes: Uint8Array): Row[] {
   return d.rows.map((r) => ({ labels: Object.fromEntries(d.series[r.series]!.labels), ts: Number(r.ts), bits: r.bits }))
 }
 
-const oneSlot = (c: Collector, max: number, skip?: Uint8Array) => [...buildBatches(c, new Int32Array(c.nSeries), max, skip).values()].flat()
+const oneSlot = (c: Collector, max: number) => made(buildBatches(c, new Int32Array(c.nSeries), max))
+/** The points in the order `edge` writes them: those of one series (the last of a point's) together, where the first of them came. */
+function together(points: Row[][]): Row[][] {
+  const by = new Map<string, Row[][]>()
+  for (const p of points) {
+    const series = JSON.stringify(p.at(-1)!.labels)
+    by.set(series, [...(by.get(series) ?? []), p])
+  }
+  return [...by.values()].flat()
+}
 const plain = (rows: Row[]) => rows.map((r) => `${JSON.stringify(r.labels)} ${r.ts} ${r.bits.toString(16)}`)
 
 /** Batches hold whole points: the row counts at which they end are among those at which points end. */
@@ -46,35 +54,45 @@ function expectWholePoints(batches: Row[][], points: Row[][]): void {
 // Many requests in each: seconds of work, and more on a busy machine.
 describe('histograms and summaries of random requests', { timeout: 120_000 }, () => {
   it('are stored exactly as the model says, the same from protobuf and JSON, in batches of whole points', () => {
-    const seen = { points: 0, refused: 0, scopes: 0, rows: 0, cuts: 0 }
-    for (let seed = 1; seed <= 500; seed++) {
+    const seen = { points: 0, refused: 0, twice: 0, noted: 0, rows: 0, cuts: 0, moved: 0, large: 0 }
+    for (let seed = 1; seed <= 520; seed++) {
       const r = new Rnd(seed)
-      const req = randomRequest(r, now)
+      // The last are larger than what the arrays for the rows and the series start with.
+      const req = randomRequest(r, now, { large: seed > 500 })
       const want = model(req, DEFAULT_LIMITS, now)
-      const rows = plain(want.points.flat())
+      const points = together(want.points)
+      const rows = plain(points.flat())
       for (const how of ['packed', 'unpacked', 'json'] as const) {
         const c = decode(req, how, DEFAULT_LIMITS)
         expect(plain(oneSlot(c, 1 << 20).flatMap((b) => rowsIn(b.bytes))), `seed ${seed}, ${how}`).toEqual(rows)
-        expect([c.rejectedTotal, c.received, c.rejected.get(REFUSED.scope) ?? 0], `seed ${seed}, ${how}`).toEqual([want.refused, want.refused + want.points.length, want.scopes])
+        expect([c.rejectedTotal, c.received, c.rejected.get(REFUSED.twice) ?? 0], `seed ${seed}, ${how}`).toEqual([want.refused, want.refused + want.points.length, want.twice])
+        const noted = c.noteSummary(4096)
+        expect(noted.slice(0, noted.indexOf(' ')) + noted.slice(noted.indexOf(' '), noted.lastIndexOf(', first in')), `seed ${seed}, ${how}`).toBe(want.noted === 0 ? '' : `${want.noted} ${NOTED}`)
       }
       const cap = 300 + r.int(3000)
       const batches = oneSlot(decode(req, 'packed', DEFAULT_LIMITS), cap)
       expect(plain(batches.flatMap((b) => rowsIn(b.bytes)))).toEqual(rows)
-      expectWholePoints(batches.map((b) => rowsIn(b.bytes)), want.points)
+      expectWholePoints(batches.map((b) => rowsIn(b.bytes)), points)
       // Over the cap only because one point is.
       for (const b of batches) if (b.bytes.length > cap) expect(want.points.map((p) => plain(p))).toContainEqual(plain(rowsIn(b.bytes)))
       seen.points += want.points.length
       seen.refused += want.refused
-      seen.scopes += want.scopes
+      seen.twice += want.twice
+      seen.noted += want.noted
       seen.rows += rows.length
+      if (rows.length > 1024 && new Set(rows.map((row) => row.slice(0, row.indexOf('}')))).size > 256) seen.large++
       seen.cuts += batches.length - 1
+      if (points.some((p, i) => p !== want.points[i])) seen.moved++
     }
     // The corpus has what it is there to test.
     expect(seen.points).toBeGreaterThan(1500)
     expect(seen.refused).toBeGreaterThan(500)
-    expect(seen.scopes).toBeGreaterThan(30)
+    expect(seen.twice).toBeGreaterThan(30)
+    expect(seen.noted).toBeGreaterThan(30)
+    expect(seen.large).toBeGreaterThan(10)
     expect(seen.rows).toBeGreaterThan(seen.points * 2)
     expect(seen.cuts).toBeGreaterThan(300)
+    expect(seen.moved).toBeGreaterThan(50)
   })
 
   it('fill what the gauges leave of the request limits, a point at a time, and are never a 413', () => {
@@ -93,7 +111,7 @@ describe('histograms and summaries of random requests', { timeout: 120_000 }, ()
       const want = model(req, limits, now)
       for (const how of ['packed', 'json'] as const) {
         const c = decode(req, how, limits)
-        expect(plain(oneSlot(c, limits.maxBatchBytes).flatMap((b) => rowsIn(b.bytes))), `seed ${seed}, ${how}`).toEqual(plain(want.points.flat()))
+        expect(plain(oneSlot(c, limits.maxBatchBytes).flatMap((b) => rowsIn(b.bytes))), `seed ${seed}, ${how}`).toEqual(plain(together(want.points).flat()))
         expect(c.rejectedTotal, `seed ${seed}, ${how}`).toBe(want.refused)
         expect([c.nSeries <= limits.maxSeries, c.nRows <= limits.maxSamples, c.decoded <= limits.maxDecodedBytes]).toEqual([true, true, true])
         for (const b of oneSlot(c, limits.maxBatchBytes)) expect(b.bytes.length).toBeLessThanOrEqual(limits.maxBatchBytes)
@@ -111,26 +129,26 @@ describe('histograms and summaries of random requests', { timeout: 120_000 }, ()
       const req = randomRequest(r, now, { faults: false })
       const c = decode(req, 'packed', DEFAULT_LIMITS)
       const { points } = model(req, DEFAULT_LIMITS, now)
-      const refused = Uint8Array.from({ length: c.nSeries }, () => (r.chance(0.1) ? 1 : 0))
-      const gone = new Set(Array.from(refused, (x, i) => (x === 1 ? c.seriesId(i) : null)))
+      const gone = new Set<bigint>()
+      for (let i = 0; i < c.nSeries; i++) if (r.chance(0.1)) gone.add(c.seriesId(i))
       const cap = 400 + r.int(2000)
       const idOf = (row: Row) => refSeriesId(Object.entries(row.labels))
       const stay = points.filter((p) => !p.some((row) => gone.has(idOf(row))))
-      const out = leaveOut(c, refused)
-      expect([out.points, out.rows]).toEqual([points.length - stay.length, points.flat().length - stay.flat().length])
 
-      const before = oneSlot(c, cap)
-      const after = oneSlot(c, cap, out.skip)
-      expect(plain(after.flatMap((b) => rowsIn(b.bytes))), `seed ${seed}`).toEqual(plain(stay.flat()))
-      // Batch by batch: what is left of the same rows, and the very same bytes where nothing is gone.
-      let k = 0
-      for (const b of before) {
-        const rows = rowsIn(b.bytes)
-        const some = rows.some((row) => gone.has(idOf(row)))
-        if (!some) expect(hex(after[k++]!.bytes)).toBe(hex(b.bytes))
-        else if (k < after.length && rowsIn(after[k]!.bytes).every((row) => plain(rows).includes(plain([row])[0]!))) k++
+      const after: Row[] = []
+      const out = { points: 0, rows: 0 }
+      for (const b of [...buildBatches(c, new Int32Array(c.nSeries), cap).values()].flat()) {
+        const rest = b.without(gone)
+        out.points += rest.points
+        out.rows += rest.rows
+        if (rest.batch === null) continue
+        after.push(...rowsIn(rest.batch.make().bytes))
+        // The very same bytes where nothing is gone, and no more of them where something is.
+        if (rest.points === 0) expect(rest.batch.make()).toEqual(b.make())
+        else expect(rest.batch.make().bytes.length).toBeLessThan(b.make().bytes.length)
       }
-      expect(k).toBe(after.length)
+      expect(plain(after), `seed ${seed}`).toEqual(plain(together(points).filter((p) => stay.includes(p)).flat()))
+      expect(out).toEqual({ points: points.length - stay.length, rows: points.flat().length - stay.flat().length })
       left += out.points
       kept += stay.length
     }
@@ -138,5 +156,3 @@ describe('histograms and summaries of random requests', { timeout: 120_000 }, ()
     expect(kept).toBeGreaterThan(300)
   })
 })
-
-const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
