@@ -1,57 +1,55 @@
 import { describe, expect, it } from 'vitest'
 import { distinguish } from '../../../design-system/dist/viz-chart.mjs'
-import type { AlignedData } from '../lib/series'
-import { chartLabels, chartUnit, figureFormat, largest, toSpec } from './spec'
+import { alignSeries, type AlignedData, type SampleColumns } from '../lib/series'
+import { UNITS } from '../lib/units'
+import { chartLabels, chartUnit, figuresFor, figuresOf, figureWords, toSpec, writtenWords, type SpecInput } from './spec'
 
-const data = (...series: number[][]): AlignedData => ({
-  xs: series[0]!.map((_, i) => 1000 + i * 15),
-  series: series.map((v, i) => ({ key: `s=${i}`, labels: { s: String(i) }, name: `{s="${i}"}`, values: Float64Array.from(v) })),
-})
+const spec = (series: number[][], over: Partial<SpecInput> = {}) => {
+  const data: AlignedData = {
+    xs: (series[0] ?? []).map((_, i) => 1000 + i * 15),
+    series: series.map((v, i) => ({ key: `s=${i}`, labels: { s: String(i) }, name: `{s="${i}"}`, values: Float64Array.from(v) })),
+  }
+  return toSpec({ data, start: 1000, step: 15, unit: '', query: 'q', ...over })
+}
+const MiB = 1024 ** 2
+const GiB = 1024 ** 3
 
 describe('a result as the system\'s chart takes it', () => {
-  it('a gap, NaN and an infinity are null: the chart breaks the line there', () => {
-    const { spec } = toSpec({ data: data([1, NaN, 3, Infinity, -Infinity, 6]), start: 1000, step: 15, unit: 'none', query: 'q' })
-    expect(spec.series[0]!.values).toEqual([1, null, 3, null, null, 6])
+  it('its values are the result\'s own arrays, in the unit they came in, whatever they hold', () => {
+    const lcg = (seed: number) => () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296
+    const r = lcg(1128)
+    const pick = <T,>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)]!
+    for (let c = 0; c < 200; c++) {
+      const step = pick([15, 60, 0.5])
+      const n = 1 + Math.floor(r() * 50)
+      const start = 1_795_000_000
+      const series: SampleColumns[] = Array.from({ length: 1 + Math.floor(r() * 10) }, (_, i) => {
+        const at = Array.from({ length: n }, (_, k) => start + k * step).filter(() => r() > 0.15)
+        const value = () => (r() < 0.05 ? NaN : r() < 0.03 ? -Infinity : r() < 0.02 ? -0 : (r() - 0.3) * 1e6)
+        return { metric: { pod: 'p' + i }, times: Float64Array.from(at), values: Float64Array.from(at, value) }
+      })
+      const data = alignSeries(series, start, start + (n - 1) * step, step)
+      const { id } = pick(UNITS)
+      const out = toSpec({ data, start, step, unit: chartUnit(id), query: 'q' })
+      expect(out.unit).toBe(chartUnit(id))
+      out.series.forEach((s, i) => expect(s.values).toBe(data.series[i]!.values))
+    }
+  })
+  it('says when a series\' last sample is NaN, which its array cannot tell from a gap', () => {
+    const at = Float64Array.of(1000, 1015, 1030)
+    const data = alignSeries([{ metric: { s: 'a' }, times: at, values: Float64Array.of(1, 2, NaN) }, { metric: { s: 'b' }, times: at.subarray(0, 2), values: Float64Array.of(1, 2) }], 1000, 1030, 15)
+    const [a, b] = toSpec({ data, start: 1000, step: 15, unit: '', query: 'q' }).series
+    expect(a!.last).toBeNaN()
+    expect('last' in b!).toBe(false)
   })
   it('times are instants in milliseconds, and no aggregate is claimed: a range query reads one value at each step', () => {
-    const { spec } = toSpec({ data: data([1, 2]), start: 1_795_000_000, step: 15, unit: 'none', query: 'q' })
-    expect(spec.t0).toBe(1_795_000_000_000)
-    expect(spec.step).toBe(15_000)
-    expect(spec.agg).toBeUndefined()
+    const s = spec([[1, 2]], { start: 1_795_000_000 })
+    expect([s.t0, s.step, s.agg]).toEqual([1_795_000_000_000, 15_000, undefined])
   })
   it('a warning about the result goes with it; without one nothing is said', () => {
-    const say = (partial?: string | null) => toSpec({ data: data([1, 2]), start: 0, step: 15, unit: 'none', query: 'q', partial }).spec.partial
-    expect(say('store-2 did not answer.')).toBe('store-2 did not answer.')
-    expect(say(null)).toBeNull()
-    expect(say()).toBeNull()
-  })
-  it('hands the chart a unit it knows, and scales what it does not', () => {
-    expect(chartUnit('seconds', 0.2)).toEqual({ name: 's', scale: 1 })
-    expect(chartUnit('bytes', 5e8)).toEqual({ name: 'B', scale: 1 })
-    expect(chartUnit('rps', 100)).toEqual({ name: '/s', scale: 1 })
-    expect(chartUnit('cores', 2)).toEqual({ name: 'cores', scale: 1 })
-    expect(chartUnit('none', 2)).toEqual({ name: '', scale: 1 })
-    expect(chartUnit('percent', 50)).toEqual({ name: '%', scale: 1 })
-    // A ratio is shown as a percentage: 0.0421 is 4.21%.
-    expect(chartUnit('percentunit', 0.5)).toEqual({ name: '%', scale: 100 })
-    // Bytes per second in binary steps, which the chart would otherwise give a decimal k.
-    expect(chartUnit('bytes/s', 100)).toEqual({ name: 'B/s', scale: 1 })
-    expect(chartUnit('bytes/s', 3 * 1024 ** 2)).toEqual({ name: 'MiB/s', scale: 1 / 1024 ** 2 })
-    // The steps are 1024, not 1000: 1000 B/s is still B/s, and a million is 977 KiB/s, not 1 MiB/s.
-    expect(chartUnit('bytes/s', 1000)).toEqual({ name: 'B/s', scale: 1 })
-    expect(chartUnit('bytes/s', 1024)).toEqual({ name: 'KiB/s', scale: 1 / 1024 })
-    expect(chartUnit('bytes/s', 1e6)).toEqual({ name: 'KiB/s', scale: 1 / 1024 })
-    expect(chartUnit('bytes/s', 1024 ** 5)).toEqual({ name: 'TiB/s', scale: 1 / 1024 ** 4 })
-  })
-  it('values are multiplied into the chart\'s unit', () => {
-    const { spec, unit } = toSpec({ data: data([0.0421, 0.5]), start: 0, step: 15, unit: 'percentunit', query: 'q' })
-    expect(unit.name).toBe('%')
-    expect(spec.series[0]!.values[0]).toBeCloseTo(4.21, 10)
-    expect(spec.series[0]!.values[1]).toBe(50)
-  })
-  it('the largest magnitude ignores gaps and counts values below zero', () => {
-    expect(largest(data([1, NaN, -7, 3]))).toBe(7)
-    expect(largest({ xs: [], series: [] })).toBe(0)
+    expect(spec([[1, 2]], { partial: 'store-2 did not answer.' }).partial).toBe('store-2 did not answer.')
+    expect(spec([[1, 2]], { partial: null }).partial).toBeNull()
+    expect(spec([[1, 2]]).partial).toBeNull()
   })
   it('a series with no labels is named by the query it is the value of', () => {
     expect(chartLabels({}, 'sum(rate(x[5m]))')).toEqual({ query: 'sum(rate(x[5m]))' })
@@ -62,39 +60,64 @@ describe('a result as the system\'s chart takes it', () => {
   })
 })
 
-describe('the table\'s figures are the chart\'s (one format per result)', () => {
-  it('request rates: whole numbers under a 200-step axis, the unit apart', () => {
-    const f = figureFormat(chartUnit('rps', 593), 75, 593)
-    expect(f.unit).toBe('/s')
-    expect(f.value(572.4)).toBe('572')
-    expect(f.value(102)).toBe('102')
+describe('units: the app names them, the chart knows how they are read', () => {
+  const read = (unit: string, v: number) => {
+    const f = figuresFor(chartUnit(unit), [v])
+    return [f.value(v), f.unit]
+  }
+  it('each unit the app infers is read as the unit it is', () => {
+    expect(read('seconds', 0.0425)).toEqual(['42.5', 'ms'])
+    expect(read('bytes', 512 * MiB)).toEqual(['512', 'MiB'])
+    // Bytes per second in steps of 1024, not 1000.
+    expect(read('bytes/s', 3 * MiB)).toEqual(['3.00', 'MiB/s'])
+    // A share is written as a percentage; a percentage is one already.
+    expect(read('percentunit', 0.0421)).toEqual(['4.21', '%'])
+    expect(read('percent', 4.21)).toEqual(['4.21', '%'])
+    expect(read('rps', 572.4)).toEqual(['572', '/s'])
+    expect(read('cores', 1.42)).toEqual(['1.42', 'cores'])
+    expect(read('none', 7)).toEqual(['7', ''])
   })
-  it('bytes: one binary unit from the largest value', () => {
-    const MiB = 1024 ** 2
-    const f = figureFormat(chartUnit('bytes', 690 * MiB), 300 * MiB, 690 * MiB)
-    expect(f.unit).toBe('MiB')
-    expect(f.value(512 * MiB)).toBe('512')
+  it('a unit it does not know keeps its name', () => {
+    expect(chartUnit('messages')).toBe('messages')
+    expect(read('messages', 1000)).toEqual(['1,000', 'messages'])
   })
-  it('seconds are moved to the unit the largest value reads in', () => {
-    const f = figureFormat(chartUnit('seconds', 0.3), 0.01, 0.3)
-    expect(f.unit).toBe('ms')
-    expect(f.value(0.0425)).toBe('43')
+})
+
+describe('the figures beside a chart are the chart\'s own', () => {
+  it('a result\'s: one unit, from the typical last value and not the largest', () => {
+    const f = figuresOf(spec([[0.3, 0.0425], [0.01, 0.0612], [9, 30]], { unit: 's' }))
+    expect([f.unit, f.value(0.0425), f.value(0.0612), f.value(30)]).toEqual(['ms', '42.5', '61.2', '30,000'])
   })
-  it('a value that would print as zero says which side of zero it is on', () => {
-    const f = figureFormat(chartUnit('cores', 3), 0.004, 3)
-    expect(f.value(0.004)).toBe('< 0.1')
-    expect(f.value(0)).toBe('0.0')
-    expect(f.value(1.42)).toBe('1.4')
+  it('the unit the page chose for several charts, when it did', () => {
+    const s = spec([[300 * MiB]], { unit: 'B' })
+    const shared = figuresOf(spec([[3 * GiB]], { unit: 'B' }))
+    expect(figuresOf(s).unit).toBe('MiB')
+    expect(shared.unit).toBe('GiB')
+    const f = figuresOf({ ...s, scale: { unit: { unit: 'GiB', div: GiB, letter: '', binary: true, dec: 3 } } })
+    expect([f.unit, f.value(300 * MiB)]).toEqual(['GiB', '0.293'])
   })
-  it('a ratio is a percentage in the table as in the chart', () => {
-    const f = figureFormat(chartUnit('percentunit', 0.05), 0.01, 0.05)
-    expect(f.unit).toBe('%')
-    expect(f.value(0.0421)).toBe('4.2')
+  it('a value too small for the decimals says so, a value that is no number is written as it is, and a gap is empty', () => {
+    const f = figuresFor('cores', [3, 0.0004, 0, null, NaN, Infinity])
+    expect([3, 0.0004, 0, null, NaN, Infinity].map(f.value)).toEqual(['3.00', '< 0.001', '0', '', 'NaN', '+Inf'])
   })
-  it('no value is an empty cell, never "NaN"', () => {
-    const f = figureFormat(chartUnit('none', 10), 0, 10)
-    expect(f.value(null)).toBe('')
-    expect(f.value(NaN)).toBe('')
-    expect(f.unit).toBe('')
+  it('a figure alone in a sentence has no zeros at its end', () => {
+    expect(figureWords('ratio', 0.02)).toBe('2%')
+    expect(figureWords('ratio', 0.08367)).toBe('8.37%')
+    expect(figureWords('s', 0.5)).toBe('500 ms')
+    expect(figureWords('B', 1.5 * GiB)).toBe('1.5 GiB')
+    expect(figureWords('messages', 1234.5)).toBe('1,235 messages')
+    expect(figureWords('', 100)).toBe('100')
+    expect(figureWords('s', Infinity)).toBe('+Inf s')
+  })
+  it('a number somebody wrote keeps every digit it has', () => {
+    expect(writtenWords('ratio', 0.9995)).toBe('99.95%')
+    expect(writtenWords('ratio', 0.012345)).toBe('1.2345%')
+    expect(writtenWords('ratio', 0.07)).toBe('7%') // 0.07 * 100 is 7.000000000000001
+    expect(writtenWords('s', 0.0025)).toBe('2.5 ms')
+    expect(writtenWords('messages', 1000)).toBe('1,000 messages')
+    expect(writtenWords('messages', 12_345_678)).toBe('12,345,678 messages')
+    expect(writtenWords('', 0.00001)).toBe('0.00001')
+    expect(writtenWords('B', 8 * GiB)).toBe('8 GiB')
+    expect(writtenWords('B', 2e9)).toBe('1.86 GiB')
   })
 })

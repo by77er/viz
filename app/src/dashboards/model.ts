@@ -19,7 +19,6 @@ import {
   type Unit,
   type Variable,
 } from '../../../dashboard/src/index.ts'
-import { chartUnit, type ChartUnit } from '../charts/spec'
 import type { SampleColumns } from '../lib/series'
 import { alignWindow, autoStep, type QueryWindow } from '../lib/step'
 import { absoluteSpec, formatDuration, isValidTimeSpec, resolveTimeSpec, type TimeSpec } from '../lib/time'
@@ -179,38 +178,9 @@ export function sectionsOf(layout: ResolvedLayout): Section[] {
 
 // ---- units
 
-/** A unit of the model as the chart takes it: the name it is given and what a value is multiplied by first (charts/spec.ts). */
-export function chartUnitOf(unit: Unit | undefined, maxAbs = 0): ChartUnit {
-  switch (unit) {
-    case undefined:
-    case 'none':
-    case 'count':
-      return { name: '', scale: 1 }
-    case 'ratio':
-      return { name: '%', scale: 100 }
-    case 'percent':
-      return { name: '%', scale: 1 }
-    case 's':
-      return { name: 's', scale: 1 }
-    case 'ms':
-      return { name: 'ms', scale: 1 }
-    case 'us':
-      return { name: 's', scale: 1e-6 }
-    case 'ns':
-      return { name: 's', scale: 1e-9 }
-    case 'bytes':
-      return { name: 'B', scale: 1 }
-    case 'bytes/s':
-      return chartUnit('bytes/s', maxAbs)
-    case 'celsius':
-      return { name: '°C', scale: 1 }
-    case 'usd':
-      return { name: 'USD', scale: 1 }
-    default:
-      // bits, bits/s, req/s, ops/s, events/s, rows/s, errors/s, cores: the name as the model writes it.
-      return { name: unit, scale: 1 }
-  }
-}
+/** The chart's names for the model's units, where they differ. Any other (bits, req/s, ops/s, cores and so on) is written as the model writes it. */
+const CHART_NAMES: Partial<Record<Unit, string>> = { none: '', count: '', percent: '%', bytes: 'B', 'bytes/s': 'B/s', celsius: '°C', usd: 'USD' }
+export const chartUnitOf = (unit: Unit | undefined): string => (unit === undefined ? '' : (CHART_NAMES[unit] ?? unit))
 
 // ---- variables
 
@@ -284,7 +254,7 @@ export function exploreSearch(expr: string, from: TimeSpec, to: TimeSpec): { q: 
   return { q: expr, from, to }
 }
 
-/** A window as the time fields read a range, without its length and zone: "18 Nov, 09:30 to 12:30", or both days when it spans two. */
+/** A window as the time fields read a range, without its length and zone: "18 Nov 09:30 to 12:30", or both days when it spans two. */
 export function rangeWords(startSec: number, endSec: number, nowMs: number, zone: Zone = LOCAL): string {
   return readRange(absoluteSpec(startSec), absoluteSpec(endSec), nowMs, zone).text.split(', ').slice(0, -2).join(', ')
 }

@@ -30,7 +30,7 @@ export function runMutant(m, base = process.env.VIZ_MUTANT_DIR ?? tmpdir()) {
     let r
     // a change to the chart's source is built, as its author would: the Chart preview holds the script the build makes of it
     if (run === 'check') { if (m.edit.file.startsWith('src/chart') || m.after) node(['tools/build.mjs']); if (m.after) apply(); r = node(['tools/check.mjs', ...(m.args ?? []), ...(m.render ? [] : ['--no-render'])]) }
-    else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs', 'tools/test/chart-module.test.mjs'])
+    else if (run === 'chart') r = node(['--test', '--test-concurrency=1', 'tools/test/chart-rules.test.mjs', 'tools/test/chart-figures.test.mjs', 'tools/test/chart-module.test.mjs'])
     else if (run === 'page') { env.VIZ_SLOW = '1'; r = node(['--test', 'tools/test/chart-page.test.mjs']) }
     else if (run === 'audit') { for (const s of ['tools/build.mjs', 'tools/reference.mjs']) node([s]); if (m.after) apply(); r = node(['tools/audit.mjs', '--quick', ...(m.args ?? [])]) }
     const out = (r.stdout ?? '') + (r.stderr ?? ''), got = r.status === 0 ? 'pass' : 'fail', expect = m.expect ?? 'fail'

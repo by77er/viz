@@ -22,18 +22,25 @@ test('times are written in the zone the page names: UTC, the device\'s, or an of
   assert.equal(chart.clockOf().clock(at), '09:05', 'UTC unless the page says otherwise')
   assert.equal(chart.clockOf(berlin).clock(at), '10:05')
   assert.equal(chart.clockOf(() => -210).clock(at), '05:35')
+  assert.equal(chart.clockOf('UTC').clock(at + 7000, true), '09:05:07', 'with seconds, for a step under a minute')
   const d = new Date(at); assert.equal(chart.clockOf('local').clock(at), String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'))
 })
 
-test('a range: clock times inside a day, both dates past one, and its day only when it does not end today', () => {
+test('a range: clock times inside a day, both dates over a midnight, its day only when it is not today, and no comma before a time', () => {
   const a = utc(2026, 10, 18, 9, 30), b = a + 3 * H, on = (t) => chart.clockOf('UTC', () => t)
   assert.equal(chart.clockOf('UTC').range(a, b), '09:30 to 12:30', 'without the time it is now, no day is claimed')
   assert.equal(on(b + H).range(a, b), '09:30 to 12:30', 'it ends today')
-  assert.equal(on(b + D).range(a, b), '18 Nov, 09:30 to 12:30')
-  assert.equal(on(utc(2027, 0, 3)).range(a, b), '18 Nov 2026, 09:30 to 12:30', 'another year is named')
+  assert.equal(on(b + D).range(a, b), '18 Nov 09:30 to 12:30')
+  assert.equal(on(utc(2027, 0, 3)).range(a, b), '18 Nov 2026 09:30 to 12:30', 'another year is named')
   assert.equal(on(b + D).range(a, a + 7 * D), '18 Nov 09:30 to 25 Nov 09:30')
+  assert.equal(on(a + D).range(a, a + D), '18 Nov 09:30 to 19 Nov 09:30', 'a day whole: the same clock time twice says nothing')
+  // over a midnight a range is not of one day, also when it ends today
+  const night = utc(2026, 10, 18, 22), morning = utc(2026, 10, 19, 6)
+  for (const now of [morning, morning + 7 * D]) assert.equal(on(now).range(night, morning), '18 Nov 22:00 to 19 Nov 06:00')
+  assert.equal(chart.clockOf('UTC').range(night, morning), '18 Nov 22:00 to 19 Nov 06:00')
+  assert.equal(on(utc(2027, 0, 1, 7)).range(utc(2026, 11, 31, 22), utc(2027, 0, 1, 6)), '31 Dec 2026 22:00 to 1 Jan 06:00')
   // today is the zone's: at 23:30 UTC on the 18th it is the 19th in Berlin
-  assert.equal(chart.clockOf(berlin, () => utc(2026, 10, 18, 23, 30)).range(a, b), '18 Nov, 10:30 to 13:30')
+  assert.equal(chart.clockOf(berlin, () => utc(2026, 10, 18, 23, 30)).range(a, b), '18 Nov 10:30 to 13:30')
   assert.equal(chart.clockOf('UTC', () => utc(2026, 10, 18, 23, 30)).range(a, b), '09:30 to 12:30')
 })
 
@@ -54,11 +61,11 @@ test('time ticks stand at whole steps of the zone\'s clock, also across a clock 
 const spec = (o = {}) => ({ unit: 'req/s', t0: utc(2026, 10, 18, 9, 30), step: 15000, series: [{ labels: { route: '/a', service: 'web' }, values: Array.from({ length: 13 }, (_, i) => 100 + i) }, { labels: { route: '/b', service: 'web' }, values: Array.from({ length: 13 }, (_, i) => 50 + i) }], ...o })
 function form(s, o = {}) {
   const m = chart.chartModel(s, chart.newMap(), { t0: s.t0, t1: s.t0 + (s.series[0].values.length - 1) * s.step, filter: null }), vis = chart.drawnSet(m, {})
-  return chart.textLines(m, vis, chart.chartFacts(m, vis, s), s, { title: 'Requests', fmt: chart.numberFormat(50), ...o })
+  return chart.textLines(m, vis, chart.chartFacts(m, vis, s), s, { title: 'Requests', ...o })
 }
 test('the text form says the step as it is: a value read at each step, or what was made of each step', () => {
   assert.equal(form(spec())[0], 'Requests, req/s, 09:30 to 09:33, one value every 15 s. 2 series.')
-  assert.equal(form(spec({ step: 2 * H }))[0], 'Requests, req/s, 09:30 to 09:30, one value every 2 h. 2 series.')
+  assert.equal(form(spec({ step: 2 * H }))[0], 'Requests, req/s, 18 Nov 09:30 to 19 Nov 09:30, one value every 2 h. 2 series.')
   assert.equal(form(spec({ step: 90000, agg: 'max' }))[0], 'Requests, req/s, 09:30 to 09:48, every 1 min 30 s, max. 2 series.')
   assert.deepEqual([500, 15000, 60000, 90000, 7.5 * MIN, H, 36 * H].map(chart.durationWords), ['500 ms', '15 s', '1 min', '1 min 30 s', '7 min 30 s', '1 h', '1 d 12 h'])
 })
@@ -66,7 +73,7 @@ test('a result with no unit leaves no empty place for one', () => {
   assert.equal(form(spec({ unit: '' }))[0], 'Requests, 09:30 to 09:33, one value every 15 s. 2 series.')
 })
 test('the text form is in the page\'s zone and says the day the head says', () => {
-  assert.equal(form(spec(), { clock: chart.clockOf(berlin, () => utc(2026, 10, 20)) })[0], 'Requests, req/s, 18 Nov, 10:30 to 10:33, one value every 15 s. 2 series.')
+  assert.equal(form(spec(), { clock: chart.clockOf(berlin, () => utc(2026, 10, 20)) })[0], 'Requests, req/s, 18 Nov 10:30 to 10:33, one value every 15 s. 2 series.')
 })
 test('why a result may be incomplete is said straight after the line that names it, also under an error', () => {
   const why = 'store-2 did not answer.', plain = form(spec({ partial: why }))

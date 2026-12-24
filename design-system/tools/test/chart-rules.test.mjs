@@ -128,8 +128,8 @@ function checkFacts(view, ctx) {
   const th = view.spec.threshold?.value
   if (th != null) {
     const atEnd = drawn.filter((s) => s.last != null && s.last > th).map((s) => s.key).sort(), earlier = drawn.filter((s) => (s.max ?? -Infinity) > th && !(s.last != null && s.last > th)).map((s) => s.key).sort()
-    assert.deepEqual([...facts.threshold.aboveAtEnd].map((s) => s.key).sort(), atEnd, `P5 ${ctx.what}: above at the end`)
-    assert.deepEqual([...facts.threshold.aboveEarlier].map((s) => s.key).sort(), earlier, `P5 ${ctx.what}: above earlier`)
+    assert.deepEqual([...facts.threshold.atEnd].map((s) => s.key).sort(), atEnd, `P5 ${ctx.what}: above at the end`)
+    assert.deepEqual([...facts.threshold.earlier].map((s) => s.key).sort(), earlier, `P5 ${ctx.what}: above earlier`)
   }
   if (vis.band && m.other.length) { const top = m.other.reduce((a, s) => ((s.max ?? -Infinity) > (a.max ?? -Infinity) ? s : a)); assert.equal(facts.otherHighest?.key, top.key, `P5 ${ctx.what}: Other's highest member`) }
   // P6: the note's claims
@@ -142,9 +142,9 @@ function checkFacts(view, ctx) {
     else { assert.equal(note.kind, 'by-size'); assert.equal(note.coloured, m.coloured.length); assert.equal(note.other, m.other.length) }
   }
   // the text form carries the note and the threshold's names, members of Other named as such
-  const text = R.textLines(m, vis, facts, view.spec, { title: 'T', fmt: R.numberFormat(0.5, '', 1) }).join('\n')
+  const text = R.textLines(m, vis, facts, view.spec, { title: 'T' }).join('\n')
   if (note) assert.ok(text.includes(note.text), `P5 ${ctx.what}: the text form lacks the note "${note.text}"`)
-  if (th != null) for (const s of facts.threshold.aboveAtEnd) assert.ok(text.includes(R.seriesName(m, s)), `P5 ${ctx.what}: the text form does not name ${s.key} above the threshold`)
+  if (th != null) for (const s of facts.threshold.atEnd) assert.ok(text.includes(R.seriesName(m, s)), `P5 ${ctx.what}: the text form does not name ${s.key} above the threshold`)
 }
 // a fixed sequence with the properties checked at every step
 function stepper() {
@@ -365,26 +365,13 @@ test('M2: a threshold is on the axis and does not inflate it', () => {
   assert.ok(ax.top >= 4.0 && ax.top < 6, `top ${ax.top} (v5 put it at 6 from threshold x 1.15 then a step of 2)`)
   const high = R.valueTicks({ lo: 0, hi: 2, threshold: 5, plotH: 160, lineH: 16 }); assert.ok(high.top >= 5, 'a threshold above the data is still on the plot')
 })
-test('M2: precision is one decimal place finer than the place of the step\'s leading digit', () => {
-  assert.equal(R.numberFormat(2.5, '').value(7.4321), '7.4')
-  assert.equal(R.numberFormat(250, '').value(312.4), '312')
-  assert.equal(R.numberFormat(1, '').value(1.25), '1.3')
-  assert.equal(R.numberFormat(0.25, '').value(0.1234), '0.12')
-  assert.equal(R.numberFormat(2.5, '').tick(7.5), '7.5')
-})
-test('M2: negative values keep their sign, and a small one says which side of zero it is', () => {
-  assert.equal(R.numberFormat(1, '').value(-0.02), '> −0.1')
-  assert.equal(R.numberFormat(1, '').value(0.02), '< 0.1')
-  assert.equal(R.numberFormat(50, '').value(-120), '−120')
-  assert.equal(R.numberFormat(50, '').tick(-50), '−50')
-})
 test('M1 (v5), image 06: a member of Other above the threshold is in the text form', () => {
   const view = new View(), spec = D.s36()
   view.show(spec)
   const next = D.s36(); next.threshold = { value: 3.5, label: '3.5 cores limit' }
   next.series.push({ labels: { __name__: 'pod_cpu_usage_cores', namespace: 'prod', service: 'checkout-api', pod: 'checkout-api-7d9f8c6b5-new01', node: 'node-b' }, values: Array.from({ length: 61 }, (_, i) => 3.2 + 0.3 * Math.sin(i / 5) + (i === 60 ? 0.5 : 0)) })
   view.show(next)
-  const text = R.textLines(view.m, view.vis, view.facts, next, { title: 'CPU by pod', fmt: R.numberFormat(1, '', 1) }).join('\n')
+  const text = R.textLines(view.m, view.vis, view.facts, next, { title: 'CPU by pod' }).join('\n')
   assert.match(text, /3\.5 cores limit/)
   assert.match(text, /Other, checkout-api-7d9f8c6b5-new01/)
   assert.doesNotMatch(text, /no series above it/)

@@ -12,7 +12,7 @@ import {
 } from './urlState'
 import { absoluteSpec, formatDuration, isValidTimeSpec, parseDuration, resolveTimeSpec } from './time'
 import { inferUnit } from './units'
-import { alignMatrix, distinguishingNames, seriesKey, seriesName, seriesStats } from './series'
+import { alignMatrix, distinguishingNames, latest, seriesKey, seriesName } from './series'
 import fc from 'fast-check'
 
 describe('step selection', () => {
@@ -166,12 +166,23 @@ describe('series', () => {
     )
     expect(a.xs).toEqual([100, 115, 130, 145, 160])
     expect(a.series.map((s) => s.name)).toEqual(['{s="a"}', '{s="b"}'])
-    // Gaps are NaN in the views' Float64Arrays (they were null).
+    // A gap is NaN in the views' Float64Arrays; an infinite sample is what it is.
     expect([...a.series[1]!.values]).toEqual([1, 2, NaN, NaN, 5])
-    expect([...a.series[0]!.values]).toEqual([NaN, NaN, NaN, NaN, 7])
-    expect(seriesStats(a.xs, a.series[1]!.values)).toEqual({ last: 5, lastAt: 160, min: 1, max: 5, mean: 8 / 3, count: 3 })
-    // NaN gaps in a Float64Array count as gaps, as null did.
-    expect(seriesStats([0, 1, 2, 3], Float64Array.from([NaN, 2, NaN, 4]))).toEqual({ last: 4, lastAt: 3, min: 2, max: 4, mean: 3, count: 2 })
+    expect([...a.series[0]!.values]).toEqual([NaN, NaN, NaN, Infinity, 7])
+  })
+  it('a series\' latest value as it came, and when it was sampled', () => {
+    const ends = (...samples: [number, string][]) => {
+      const a = alignMatrix({ resultType: 'matrix', result: [{ metric: {}, values: samples }] }, 100, 160, 15)
+      return latest(a.xs, a.series[0]!)
+    }
+    expect(ends([100, '1'], [115, '2'])).toEqual({ last: 2, lastAt: 115 })
+    expect(ends([100, '1'], [115, '+Inf'])).toEqual({ last: Infinity, lastAt: 115 })
+    // Not the 1 before it, and not nothing: the last sample is NaN.
+    expect(ends([100, '1'], [115, 'NaN'])).toEqual({ last: NaN, lastAt: 115 })
+    expect(ends([100, 'NaN'], [115, '2'])).toEqual({ last: 2, lastAt: 115 })
+    expect(ends()).toEqual({ last: null, lastAt: null })
+    // The same when a sample is off the grid.
+    expect(ends([101, '1'], [117, 'NaN'])).toEqual({ last: NaN, lastAt: 117 })
   })
   it('shortens names to the labels that differ', () => {
     expect(

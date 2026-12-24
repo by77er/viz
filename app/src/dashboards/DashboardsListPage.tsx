@@ -44,7 +44,7 @@ export function AgentBy({ name, what }: { name: string; what: string }) {
   )
 }
 
-/** "24 Nov, 16:12" or "14 min ago", for a time the API gave as ISO text. */
+/** "24 Nov 16:12" or "14 min ago", for a time the API gave as ISO text. */
 export function changedWords(iso: string, nowMs: number): { n: string; rest: string } | null {
   const at = Date.parse(iso)
   if (!Number.isFinite(at)) return null

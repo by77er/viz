@@ -12,14 +12,20 @@
 /** A series on the result's regular grid: `values[i]` is its value at `t0 + i * step`. The chart never writes to it. */
 export interface ChartSeries {
   labels: Record<string, string>
-  /** An array in which null is a gap, or a Float64Array in which a value that is not finite is one (design/DECISIONS.md D76). */
+  /**
+   * An array in which null is a gap, or a Float64Array in which NaN is one (design/DECISIONS.md D76). An infinite value is not a gap: it is
+   * not drawn, and the legend, the readout and the text form write it as it came ("+Inf").
+   */
   values: readonly (number | null)[] | Float64Array
+  /** The series' last value as it came, where `values` cannot say it: a NaN, which in a Float64Array is a gap. Used while the chart shows the end of the result. */
+  last?: number | null
 }
 
-/** A dashed line across the plot with its words ("> 0.02 threshold"); `value` is in the values' unit. */
+/** A dashed line across the plot with its words ("> 0.02 threshold"); `value` is in the values' unit. `below`: past it is under it ("Below it at 01:41"). */
 export interface ChartThreshold {
   value: number
   label: string
+  below?: boolean
 }
 
 /** A shaded interval of time with its words ("Firing since 13:07"). */
@@ -38,7 +44,10 @@ export interface ChartMarker {
 
 /** One result, as the chart draws it. */
 export interface ChartSpec {
-  /** The unit the values arrive in: `B` (shown in binary steps), `s` or `ms` (shown in s, ms or µs), any other name, kept as it is, or '' for none. */
+  /**
+   * The unit the values arrive in: `B` or `B/s` (shown in binary steps), `s`, `ms`, `us` or `ns` (shown in one of them), `ratio` (shown in %),
+   * any other name, kept as it is, or '' for none.
+   */
   unit: string
   /** What was made of the samples of one step ("max"), for the text form. Left out when each value was read at its step. */
   agg?: string
@@ -52,6 +61,14 @@ export interface ChartSpec {
   markers?: ChartMarker[]
   /** Why the result may be incomplete, as a sentence for the text form; the chart's accessible name then says that it may be. */
   partial?: string | null
+  /** The scale the page chose for this chart and its neighbours (`shareScales`). Left out: the chart chooses its own from its own values. */
+  scale?: ChartScale | null
+}
+
+/** The display unit of a chart's figures and axis, and the span its value axis holds beside its own values, both in the values' unit. */
+export interface ChartScale {
+  unit: UnitScale
+  axis?: { lo: number; hi: number; threshold: number | null; whole: boolean } | null
 }
 
 /** The zone times are written in: 'UTC', 'local' (the device's), or a function from an instant to its offset, in minutes east of UTC. */
@@ -77,7 +94,7 @@ export interface ChartOptions {
   textForm?: string | HTMLElement
   /** Default 'UTC'. */
   zone?: ChartZone
-  /** The time it is now. With it, a range of clock times that does not end today says its day ("18 Nov, 09:30 to 12:30"). */
+  /** The time it is now. With it, a range of clock times that does not end today says its day ("18 Nov 09:30 to 12:30"). */
   now?: () => number
   /** A legend row's accessible name. Default: the words the row shows, then the series' whole label set. */
   rowName?: (row: ChartRow) => string
@@ -108,6 +125,8 @@ export interface Chart {
   draw(): void
   /** A new result for the same view, drawn whole. Colours, chosen rows and the legend's order stay; an error ends. */
   setData(next: ChartSpec): void
+  /** The scale the page chose for several charts (`shareScales`), or null for the chart's own. The range shown, the crosshair and the chosen rows stay. */
+  setScale(scale: ChartScale | null): void
   /** Hides the series for which `shown` is false (a filter of the view's own; null: none). */
   setFilter(shown: ((series: { key: string; labels: Record<string, string> }) => boolean) | null): void
   setError(error: ChartError | null): void
@@ -121,7 +140,7 @@ export interface Chart {
   slot(key: string): number
   /** The members of Other, largest first. */
   otherKeys(): string[]
-  /** The figures the legend shows for each series, in the chart's format. */
+  /** The figures the legend shows for each series, in the chart's words. */
   figures(): { key: string; names: string[]; slot: number; last: string; min: string; max: string }[]
 }
 
@@ -143,32 +162,58 @@ export function durationWords(ms: number): string
 export function rowName(row: ChartRow): string
 
 // ---- the Chart rules as functions, for what shows the same figures without the chart
+/** The scale a result's figures are written in, one for all of them. */
 export interface UnitScale {
-  /** What a value is divided by before it is written. */
-  div: number
+  /** The unit as it is shown ("ms"). */
   unit: string
-  /** Written after each number on the axis: 'k', 'M' or ''. */
-  suffix: string
-  binary?: boolean
+  /** What a value is divided by to be in that unit. */
+  div: number
+  /** The letter every figure carries where the unit keeps its name: '', 'M', 'G', 'T' or 'P'. */
+  letter: string
+  /** The axis steps in powers of two. */
+  binary: boolean
+  /** The most decimals a figure has. */
+  dec: number
 }
-/** The unit a result is shown in, from its largest value. */
-export function scaleUnit(unit: string, max: number): UnitScale
+/** What the choice of a scale needs of a result. Numbers are in the result's own unit. */
+export interface ScaleFacts {
+  unit: string
+  /** The middle one of the series' last values, by size; 0 when there is none. */
+  typical: number
+  lo: number
+  hi: number
+  threshold: number | null
+  whole: boolean
+}
+export function scaleFacts(spec: Pick<ChartSpec, 'unit' | 'series' | 'threshold'>): ScaleFacts
+/** The scale for figures of a typical size, the largest of which is `largest` (default: the typical one). */
+export function scaleUnit(unit: string, typical: number, largest?: number): UnitScale
+/** One scale for each of several results that are read together: those of one unit are shown in the same, and those that name the same `axis` hold one span of values. */
+export function shareScales(results: readonly (ScaleFacts & { axis?: string | null })[]): ChartScale[]
+/** The words of figures in a scale. `whole`: every value of the result is a whole number (`ScaleFacts.whole`). */
+export interface FigureFormat {
+  /** A value as it arrived, in words without its unit; '' for null. */
+  value(raw: number | null | undefined): string
+  /** How many decimals those words have. */
+  dec(raw: number | null | undefined): number
+  /** For a column of these values: what each of them holds free after its last digit, so that the points stand under each other (`data-pad`). */
+  column(raws: readonly (number | null | undefined)[]): (raw: number | null | undefined) => string
+  /** The values between `lo` and `hi`, zero or at least `tiny` in size, whose words are the widest. */
+  reach(lo: number, hi: number, tiny: number, under?: number): number[]
+}
+export function figureFormat(scale: UnitScale, whole?: boolean): FigureFormat
+/** A figure with its unit after it: "572/s", "6.7%", "62.4 ms". */
+export function quantity(figure: string, unit: string): string
 export interface ValueAxis {
   bottom: number
   top: number
   step: number
   ticks: number[]
 }
-/** The value axis that holds `lo` to `hi` and the threshold (all in the shown unit) on a plot of height `plotH`, with tick words `lineH` high. */
-export function valueTicks(o: { lo?: number; hi?: number; threshold?: number | null; plotH: number; lineH: number; binary?: boolean; from?: number }): ValueAxis
-export interface NumberFormat {
-  dec: number
-  /** A tick's words, from a value in the shown unit. */
-  tick(value: number): string
-  /** A figure's words, from a value as it arrived; '' for null. */
-  value(raw: number | null): string
-}
-export function numberFormat(step: number, suffix?: string, div?: number): NumberFormat
+/** The value axis that holds `lo` to `hi` and the threshold (all in the shown unit) on a plot of height `plotH`, with tick words `lineH` high and at most `room` characters long. */
+export function valueTicks(o: { lo?: number; hi?: number; threshold?: number | null; plotH: number; lineH: number; binary?: boolean; whole?: boolean; from?: number; room?: number }): ValueAxis
+/** The words of an axis's ticks, from a value in the shown unit. */
+export function tickFormat(axis: ValueAxis): (value: number) => string
 /** The labels every series shares, and the others in the order that tells the series apart soonest. */
 export function distinguish(series: readonly { labels: Record<string, string> }[]): { common: Record<string, string>; order: string[] }
 
@@ -189,12 +234,12 @@ export function drawnSet(model: ChartModel, chosen: { picked?: Set<string>; pick
 export function otherNote(model: ChartModel): { kind: string; text: string } | null
 export function legendActions(model: ChartModel): string[]
 export function chartFacts(model: ChartModel, drawn: Record<string, any>, spec: ChartSpec): Record<string, any>
-export function textLines(model: ChartModel, drawn: Record<string, any>, facts: Record<string, any>, spec: ChartSpec, o: { title: string; fmt: NumberFormat; error?: string | null; clock?: ChartClock }): string[]
+export function textLines(model: ChartModel, drawn: Record<string, any>, facts: Record<string, any>, spec: ChartSpec, o: { title: string; error?: string | null; clock?: ChartClock }): string[]
 export function seriesName(model: ChartModel, series: Record<string, any>): string
 export function fit(values: readonly string[], width: number, measure: (text: string) => number): string
 export interface ChartClock {
-  clock(at: number): string
-  stamp(at: number, long?: boolean): string
+  clock(at: number, seconds?: boolean): string
+  stamp(at: number, long?: boolean, seconds?: boolean): string
   midnight(at: number): boolean
   day(at: number): string
   range(from: number, to: number): string

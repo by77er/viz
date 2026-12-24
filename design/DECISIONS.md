@@ -4698,20 +4698,22 @@ Would change if: vis's analytics show requests under `/assets/` (then (ii), or t
 this (it has no custom domain): `deploy/smoke.mjs` checks the documents and a missing asset on vis
 after every production deploy.
 
-## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with a value that is not finite for a gap
+## D76. The chart takes a series' values in either of two forms: an array with null for a gap, or a Float64Array with NaN for one
 
-**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; built in the design system's
-Chart, `design-system/src/chart.js`). `spec.series[k].values`
-is either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which a
-value that is not finite (NaN, ±Infinity) is a gap. The chart reads a series' window once on entry
-(`windowOf`): a typed series with no gap in the window is held as a view of the caller's array, with no
-copy; one with a gap becomes an array with `null` for each gap, the first form. Everything after that
-point reads one form, so the picture, the legend, the readout and the text form are the same for the
-same values in either form (checked over 600 random results: `design-system/reviews/chart-speed/
-model-equivalence.test.mjs`, and in the browser by `design-system/reviews/chart-speed/tools/identity.cjs`).
-The chart never writes to what it is given. The first form stays: the system's own preview and fixture
-and the app's dashboards use it. The app's Explore view passes its result's own Float64Arrays
-(`app/src/charts/spec.ts`, `toSpec(…, typed: true)`), copied only when the unit is scaled.
+**Decision** (2026-11-28, the lead's decision on the app-v9 review's B1; amended 2026-12-24 with D118b, when
+an infinite value stopped being a gap; built in `design-system/src/chart.js`). `spec.series[k].values` is
+either the first form, an array of numbers in which `null` is a gap, or a `Float64Array` in which NaN is
+one. An infinite value is a value in both: it is not drawn, and the figures say it. A NaN that a query
+answered cannot be told from a gap in a `Float64Array`, so the last value, the one the legend shows, can be
+given beside it (`last: NaN`). The chart reads a series' window once on entry (`windowOf`): a typed series
+with nothing but numbers in the window is held as a view of the caller's array, with no copy; any other
+becomes an array with `null` for each step that is not drawn, the first form. Everything after that point
+reads one form, so the picture, the legend, the readout and the text form are the same for the same values
+in either form (`tools/test/chart-figures.test.mjs`; over 600 random results,
+`design-system/reviews/chart-speed/model-equivalence.test.mjs`; in the browser,
+`design-system/reviews/chart-speed/tools/identity.cjs`). The chart never writes to what it is given. The
+first form stays: the system's own preview and fixture use it. The app passes its results' own arrays from
+every view and copies none, because the chart takes the unit they came in (D118b).
 
 **Alternatives.** (a) Arrays only, as before: the app copied every value of a result into a new array
 before the chart copied its window again, 144,000 values twice at 200 series, after the last byte of
@@ -6812,3 +6814,37 @@ its result, its listeners and its observer until the tab was closed.
 
 **Would change if** a second kind of chart needs the same axes and legend (then the module is split along
 them), or the system gets a compiler for another reason (then (d)).
+
+
+**D118b. Two values that differ read differently: three significant digits, in the unit the typical value reads
+in, and one scale for charts that are read together.**
+
+**Decision.** The legend, the readout, the text form and every figure a page writes beside a chart have three
+significant digits, at most three decimals, and their decimal points in line. The display unit is the one in
+which the middle one of the series' last values is at least 1, and one step larger while the largest value
+would need five digits on the axis. The chart takes values in the unit they came in: it knows bytes, bytes a
+second, time and ratios, and keeps any other name. It writes ±Infinity and NaN as they are and draws neither.
+`scaleFacts` and `shareScales` choose the unit, and for charts compared by height the span of the value axis,
+for several results together; a chart takes that scale with its result or later (`setScale`). An axis has a
+tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
+gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
+(`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
+
+**Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
+version 9: the largest series decided how much of the smallest was left. The readability review measured it:
+0.125 s and 0.062 s both read "0.1", and of 36 rates 15 read "< 1" though they differ by a factor of 33. (b)
+As many decimals as the smallest value needs, for every figure ("414.216" beside "0.014"): digits nobody
+compares, and wider columns. (c) A letter for large figures alone ("41.2k" beside "3.20"): two scales in one
+column. (d) A unit for each row ("62.4 ms", "1.2 s"): the column cannot be compared at a glance. (e) The unit
+of the largest value: after one spike to 30 s three services at 40 to 70 ms all read "< 1"; and the median of
+all samples in place of the last ones: the figures compared are the last ones. (f) The page
+scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
+functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
+no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
+style sheet instead (`data-pad`).
+
+**Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
+answers without a sign that something is missing.
+
+**Would change if** results whose series share nothing but a query become common (a rate beside a count), where
+one unit for the column is a fiction: then a unit for each row, (d), with the points in line.

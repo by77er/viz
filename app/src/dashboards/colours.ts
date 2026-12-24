@@ -80,10 +80,10 @@ interface Ranked {
 function rankedOf(data: AlignedData, query: string): Ranked[] {
   const series = data.series.map((s) => {
     const labels = chartLabels(s.labels, query)
-    // The chart's rank: the highest value in the window; a series with no value in it ranks last.
+    // The chart's rank: the highest value drawn in the window; a series with none ranks last.
     let rank = -Infinity
     const v = s.values
-    for (let i = 0; i < v.length; i++) if (v[i]! > rank) rank = v[i]! // NaN (a gap) compares false
+    for (let i = 0; i < v.length; i++) if (v[i]! > rank && v[i]! < Infinity) rank = v[i]! // NaN (a gap) compares false
     return { key: seriesKey(labels), ...identityOf(labels), rank }
   })
   return series.sort(byRank)

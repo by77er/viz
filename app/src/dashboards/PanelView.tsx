@@ -13,7 +13,7 @@ import { chartUnitOf, digestOf, exploreSearch, isDrawn, queryWords, rangeWords, 
 import { drawNow, drawSoon, layOutNow } from './drawSoon'
 import { Note } from './Note'
 import { NotSent, type DashboardStore, type PanelResult, type PanelState } from './store'
-import { bucketsOf, formatFor, panelSentences, tableOf, thresholdWords, withUnit, type AgentName } from './textForm'
+import { bucketsOf, exactFigure, formatFor, panelSentences, seriesFormat, tableOf, thresholdWords, type AgentName } from './textForm'
 
 /** The series a stat panel shows as figures; the rest are in its text form, and the panel says how many. */
 const STAT_FIGURES = 4
@@ -304,12 +304,10 @@ const ChartBody = memo(function ChartBody({ id, result, panel, colours, aligned,
   )
   const view = state.slice(0, state.lastIndexOf('\n'))
   const others = Number(state.slice(state.lastIndexOf('\n') + 1))
-  const drawn = useMemo(() => {
-    let max = 0
-    if (panel.kind === 'timeseries' && panel.unit === 'bytes/s') for (const s of aligned.series) for (let i = 0; i < s.values.length; i++) if (Math.abs(s.values[i]!) > max) max = Math.abs(s.values[i]!)
-    const unit = chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined, max)
-    return toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: 'none', as: unit, query }).spec
-  }, [result, panel, aligned, query])
+  const drawn = useMemo(
+    () => toSpec({ data: aligned, start: result.window.start, step: result.window.step, unit: chartUnitOf(panel.kind === 'timeseries' ? panel.unit : undefined), query }),
+    [result, panel, aligned, query],
+  )
   // After the chart has drawn (its own layout effect runs first): a chart drawn off screen is laid out now, in its answer's task, so
   // that the frame that brings it into view has only to paint it (`drawSoon.ts`, `layOutNow`: D-B3 of the fourth review).
   useLayoutEffect(() => {
@@ -347,31 +345,24 @@ const STATE: Record<string, { state: string; words: string }> = {
   crit: { state: 'critical', words: 'Past its critical threshold' },
 }
 
-/** A figure in a panel's unit, as the chart would write it: the unit the chart picks for its size, and the chart's number format. */
-function figure(unit: Parameters<typeof chartUnitOf>[0], v: number | null): { text: string; unit: string } {
-  if (v === null || !Number.isFinite(v)) return { text: 'no value', unit: '' }
-  const f = formatFor(unit, [v])
-  return { text: f.figure(v), unit: f.unit }
-}
-
 function StatBody({ digest, panel, result, now, agent }: { digest: PanelDigest; panel: ResolvedPanel; result: PanelResult; now: number; agent: AgentName }) {
   if (panel.kind !== 'stat') return null
   const shown = digest.series.slice(0, STAT_FIGURES)
   const reducer = REDUCER_WORDS[panel.options?.reduce ?? 'last'] ?? 'Last value'
   const w = result.window
+  // The panel's figures in one unit and the chart's words, so that one can be read against the next.
+  const format = formatFor(panel.unit, digest.series.map((s) => s.value))
   return (
     <div className="vz-stack" data-testid="panel-stat">
       <div className="vz-controls">
         {shown.map((s) => {
-          const f = figure(panel.unit, s.value)
           const st = s.state ? STATE[s.state] : null
-          const limit = s.breached ? figure(panel.unit, Number(s.breached.slice(1))) : null
           return (
             <div className="vz-stat" key={seriesKey(s.labels) + (s.query ?? '')}>
               {digest.seriesCount > 1 && <span className="vz-label">{s.name}</span>}
               <span className="vz-stat-value" data-testid="stat-value">
-                {f.text}
-                {f.unit && <span className="vz-stat-unit">{f.unit}</span>}
+                {s.value === null ? 'no value' : format.figure(s.value)}
+                {s.value !== null && format.unit && <span className="vz-stat-unit">{format.unit}</span>}
               </span>
               <span className="vz-stat-context" data-testid="stat-context">
                 {reducer} of {rangeWords(w.start, w.end, now)}.{' '}
@@ -379,9 +370,9 @@ function StatBody({ digest, panel, result, now, agent }: { digest: PanelDigest; 
                   <span className="vz-status" data-state={st.state} data-testid="stat-state">
                     <span>
                       {st.words}
-                      {limit && s.breached ? (
+                      {s.breached ? (
                         <>
-                          : {s.breached.startsWith('>') ? 'above' : 'below'} <span className="vz-qty">{withUnit(limit.text, limit.unit)}</span>
+                          : {s.breached.startsWith('>') ? 'above' : 'below'} <span className="vz-qty">{exactFigure(panel.unit, Number(s.breached.slice(1)))}</span>
                         </>
                       ) : null}
                     </span>
@@ -452,7 +443,7 @@ function TableBody({ digest, panel }: { digest: PanelDigest; panel: ResolvedPane
                   </td>
                 ))}
                 {table.heads.map((h) => (
-                  <td key={h.query} className="vz-num vz-right">
+                  <td key={h.query} className="vz-num vz-right" data-pad={h.pad(r.values[h.query] ?? null) || undefined}>
                     {r.values[h.query] == null ? 'none' : h.value(r.values[h.query]!)}
                   </td>
                 ))}
@@ -503,7 +494,7 @@ function NotDrawn({ panel, digest, result, now, level, agent }: { panel: Resolve
   const kind = KIND_WORDS[panel.kind] ?? panel.kind
   const buckets = digest ? bucketsOf(digest, panel, result.resolved) : null
   const range = rangeWords(result.window.start, result.window.end, now)
-  const fmt = digest && !buckets ? formatFor('unit' in panel ? panel.unit : undefined, digest.series.flatMap((s) => [s.last, s.min, s.max])) : null
+  const fmt = digest && !buckets ? seriesFormat('unit' in panel ? panel.unit : undefined, digest.series) : null
   return (
     <div className="vz-stack" data-testid="panel-not-drawn">
       <p className="vz-secondary">
@@ -534,9 +525,11 @@ function NotDrawn({ panel, digest, result, now, level, agent }: { panel: Resolve
                     <td className="vz-num" data-key="">
                       {r.bound}
                     </td>
-                    <td className="vz-num vz-right">{buckets.value(r.last)}</td>
-                    <td className="vz-num vz-right">{buckets.value(r.min)}</td>
-                    <td className="vz-num vz-right">{buckets.value(r.max)}</td>
+                    {[r.last, r.min, r.max].map((v, i) => (
+                      <td key={i} className="vz-num vz-right" data-pad={buckets.pad(v) || undefined}>
+                        {buckets.value(v)}
+                      </td>
+                    ))}
                   </tr>
                 ))}
               </tbody>

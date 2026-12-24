@@ -4,10 +4,11 @@
  * page's own units and time format, every series included, never the model's Markdown. The
  * Markdown digest (`renderDigest`) is kept for one use only: "Copy the digest for an agent".
  *
- * Formatting is the chart's (`figureFormat` over the system's rules), so a figure here reads as
- * the chart and the table write it. Runs in the page (the rules are the chart script's).
+ * Formatting is the chart's (`figuresOf` and `figuresFor` over the system's rules), so a figure
+ * here reads as the chart and the table write it.
  */
-import { chartUnit, figureFormat, scaleUnit } from '../charts/spec'
+import { chartUnit, figuresFor, figuresOf, writtenWords, type Figures } from '../charts/spec'
+import { quantity } from '../charts/systemChart'
 import { seriesKey } from '../lib/series'
 import type { QueryWindow } from '../lib/step'
 import { stepWords } from '../lib/time'
@@ -20,31 +21,23 @@ type SeriesDigest = PanelDigest['series'][number]
 type Level = 'info' | 'warn' | 'crit'
 
 /** A figure and its unit as one piece of text: "8.4%", "312 req/s", "12". */
-export const withUnit = (text: string, unit: string) => (unit === '' ? text : unit === '%' ? `${text}%` : `${text} ${unit}`)
+export const withUnit = quantity
 
-const finite = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v)
-/** One formatter for the page: `toLocaleString` with options builds a new one on every call, which a profile found costly (D-B2). */
-const WHOLE = new Intl.NumberFormat('en-US')
-const EXACT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 })
-
-/** One number format for a set of figures in a unit, as the chart would write them (the unit it picks for the largest, its decimals). */
-export function formatFor(unit: Unit, values: readonly (number | null | undefined)[]): { unit: string; value: (v: number | null | undefined) => string; figure: (v: number) => string } {
-  const vs = values.filter(finite)
-  if ((unit === undefined || unit === 'none' || unit === 'count') && vs.every((v) => Number.isInteger(v))) return { unit: '', value: (v) => (finite(v) ? WHOLE.format(v) : 'no value'), figure: (v) => WHOLE.format(v) }
-  const lo = Math.min(0, ...vs)
-  const hi = Math.max(0, ...vs)
-  const f = figureFormat(chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
-  // `figure`: the number alone, for a place that sets the unit apart (a stat panel's figure).
-  return { unit: f.unit, value: (v) => (finite(v) ? withUnit(f.value(v), f.unit) : 'no value'), figure: (v) => f.value(v) }
+interface Format {
+  unit: string
+  value: (v: number | null | undefined) => string
+  /** The number alone, for a place that sets the unit apart (a stat panel's figure). */
+  figure: (v: number) => string
 }
+const formatOf = (f: Figures): Format => ({ unit: f.unit, value: (v) => (v == null ? 'no value' : withUnit(f.value(v), f.unit)), figure: (v) => f.value(v) })
 
-/** A value a person wrote (a threshold) in the unit a figure is read in, with no more digits than it has: "2%", "1 s", "8 GiB". */
-export function exactFigure(unit: Unit, v: number): string {
-  const cu = chartUnitOf(unit, Math.abs(v))
-  const scaled = scaleUnit(cu.name, Math.abs(v) * cu.scale)
-  const n = (v * cu.scale) / scaled.div
-  return withUnit(`${EXACT.format(Number(n.toPrecision(3)))}${scaled.suffix}`, scaled.unit)
-}
+/** One number format for a set of figures in a unit: the unit the typical one reads in, three significant digits. */
+export const formatFor = (unit: Unit, values: readonly (number | null | undefined)[]): Format => formatOf(figuresFor(chartUnitOf(unit), values))
+/** The number format of a panel's series, which is their chart's. */
+export const seriesFormat = (unit: Unit, series: readonly SeriesDigest[]): Format => formatOf(figuresOf({ unit: chartUnitOf(unit), series: series.map((s) => ({ labels: {}, values: [s.min, s.max, s.last] })) }))
+
+/** A value a person wrote (a threshold) in the unit a figure is read in, with the digits it has: "2%", "1 s", "8 GiB". */
+export const exactFigure = (unit: Unit, v: number): string => writtenWords(chartUnitOf(unit), v)
 
 export const LEVEL_WORDS: Record<Level, string> = { info: 'information', warn: 'warning', crit: 'critical' }
 
@@ -63,7 +56,8 @@ export interface PanelTable {
   shown: { labels: Record<string, string>; values: Record<string, number | null> }[]
   total: number
   keys: string[]
-  heads: { query: string; title: string; head: string; unit: string; value: (raw: number | null) => string }[]
+  /** `pad`: what a figure lacks after its point beside the others of its column, kept free after it (`data-pad`). */
+  heads: { query: string; title: string; head: string; unit: string; value: (raw: number | null) => string; pad: (raw: number | null) => string }[]
   order: string
 }
 
@@ -88,19 +82,10 @@ export function tableOf(digest: PanelDigest, panel: ResolvedPanel): PanelTable |
   else all.sort((a, b) => (seriesKey(a.labels) < seriesKey(b.labels) ? -1 : 1))
   const shown = all.slice(0, panel.options?.limit ?? all.length)
   const heads = columns.map((c) => {
-    const unit = c.unit ?? panel.unit
-    let lo = 0
-    let hi = 0
-    for (const r of all) {
-      const v = r.values[c.query]
-      if (v != null && Number.isFinite(v)) {
-        lo = Math.min(lo, v)
-        hi = Math.max(hi, v)
-      }
-    }
-    const format = figureFormat(chartUnitOf(unit, Math.max(Math.abs(lo), Math.abs(hi))), lo, hi)
+    const values = all.map((r) => r.values[c.query])
+    const format = figuresFor(chartUnitOf(c.unit ?? panel.unit), values)
     const title = c.title ?? c.query
-    return { query: c.query, title, head: format.unit ? `${title}, ${format.unit}` : title, unit: format.unit, value: format.value }
+    return { query: c.query, title, head: format.unit ? `${title}, ${format.unit}` : title, unit: format.unit, value: format.value, pad: format.column(values) }
   })
   const sortTitle = heads.find((h) => h.query === sortBy)?.title
   const order = sortBy ? `${dir === 1 ? 'lowest' : 'highest'} ${sortTitle ?? sortBy} first` : `by ${keys.join(', ') || 'name'}`
@@ -114,24 +99,23 @@ export interface Buckets {
   /** `bound`: the bucket's upper bound with its own unit ("50 ms", "1 s"). */
   rows: { le: string; bound: string; last: number | null; min: number | null; max: number | null }[]
   value: (v: number | null | undefined) => string
+  /** As a table's column: what a figure lacks after its point beside the others, kept free after it. */
+  pad: (v: number | null | undefined) => string
 }
 
 export function bucketsOf(digest: PanelDigest, panel: ResolvedPanel, resolved: ResolvedDashboard): Buckets | null {
   if (!digest.series.length || !digest.series.every((s) => s.labels.le !== undefined)) return null
   const unit = 'unit' in panel ? panel.unit : undefined
   const expr = panel.kind === 'text' ? '' : (resolved.queries[panel.queries[0] ?? '']?.expr ?? '')
-  const vu = chartUnit(inferUnit(expr), 0)
   const num = (le: string) => (le === '+Inf' ? Infinity : Number(le))
   const sorted = [...digest.series].sort((a, b) => num(a.labels.le!) - num(b.labels.le!))
-  const fmt = formatFor(undefined, sorted.flatMap((s) => [s.last, s.min, s.max]))
-  const values = sorted.flatMap((s) => [s.last, s.min, s.max]).filter(finite)
-  const lo = Math.min(0, ...values)
-  const hi = Math.max(0, ...values)
-  const f = figureFormat(vu, lo, hi)
+  const values = sorted.flatMap((s) => [s.last, s.min, s.max])
+  const f = figuresFor(chartUnit(inferUnit(expr)), values)
   return {
     valueUnit: f.unit,
     rows: sorted.map((s) => ({ le: s.labels.le!, bound: s.labels.le === '+Inf' ? 'any' : exactFigure(unit, Number(s.labels.le)), last: s.last, min: s.min, max: s.max })),
-    value: vu.name === '' ? fmt.value : (v) => (finite(v) ? f.value(v) : 'no value'),
+    value: (v) => (v == null ? 'no value' : f.value(v)),
+    pad: f.column(values),
   }
 }
 
@@ -167,7 +151,7 @@ export function panelSentences(resolved: ResolvedDashboard, id: string, digest: 
     return out
   }
   const all = [...digest.series].sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity))
-  const f = formatFor(unit, all.flatMap((s) => [s.value, s.last, s.min, s.max]))
+  const f = panel.kind === 'stat' ? formatFor(unit, all.map((s) => s.value)) : seriesFormat(unit, all)
   // A heatmap counts buckets, and its unit is its bounds', not its values' (review round 4, n-d2).
   const counted = panel.kind === 'table' ? '' : panel.kind === 'heatmap' && digest.series.length > 0 && digest.series.every((s) => s.labels.le !== undefined) ? `, ${n} buckets` : n === 1 ? ', one series' : `, ${n} series`
   out.push(`${panel.title}. A ${KIND[panel.kind] ?? panel.kind}${counted}${f.unit && !counted.endsWith('buckets') ? ` in ${f.unit}` : ''}, ${range}, every ${stepWords(w.step)}.`)

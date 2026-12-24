@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Link, useNavigate } from '@tanstack/react-router'
 import { answerLine, errorKind } from '../api/errors'
 import { getMonitor, getRenderedAlerts, setAcknowledged, silenceMonitor, undoSilence, ACK_SCOPE, RulerApiError, type Acknowledgement, type Monitor, type MonitorDocument, type MonitorList, type RenderedAlerts } from '../api/monitors'
-import { Chart, toSpec } from '../charts'
+import { Chart, chartUnit, toSpec } from '../charts'
 import { reservedStyle } from '../charts/Chart'
 import { windowOf } from '../dashboards/model'
 import { RangeControls, TimeRangeField } from '../explore/TimeRangeField'
@@ -757,23 +757,25 @@ const MonitorChart = memo(function MonitorChart({ monitor, from, to, onRange }: 
   const firingSince = monitor.firingSince
   // Primitives, not the condition object: each read of the monitor parses a new one, and a new object would redraw the chart (M-B1).
   const threshold = monitor.condition?.threshold ?? null
+  const below = monitor.condition?.op.startsWith('<') ?? false
+  const side = below ? 'Below' : 'Above'
   const drawn = useMemo(() => {
     const d = result.data
     if (!d || d.series.length === 0) return null
     const aligned = alignSeries(d.series, d.window.start, d.window.end, d.window.step)
-    const { spec, unit: u } = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit, query: monitor.name })
+    const spec = toSpec({ data: aligned, start: d.window.start, step: d.window.step, unit: chartUnit(unit), query: monitor.name })
     const nowMs = Date.now()
     const markers = [
-      ...(activeAt !== null ? [{ t: activeAt, label: `Above ${when(activeAt, nowMs)}` }] : []),
+      ...(activeAt !== null ? [{ t: activeAt, label: `${side} ${when(activeAt, nowMs)}` }] : []),
       ...(firingSince !== null ? [{ t: firingSince, label: `Fired ${when(firingSince, nowMs)}` }] : []),
     ]
     return {
       ...spec,
-      ...(threshold !== null ? { threshold: { value: threshold * u.scale, label: thresholdLabel } } : {}),
+      ...(threshold !== null ? { threshold: { value: threshold, label: thresholdLabel, below } } : {}),
       ...(firingSince !== null ? { spans: [{ from: firingSince, to: d.window.end * 1000, label: `Firing since ${when(firingSince, nowMs)}` }] } : {}),
       markers,
     }
-  }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, thresholdLabel])
+  }, [result.data, unit, monitor.name, activeAt, firingSince, threshold, below, side, thresholdLabel])
   const stale = result.isPlaceholderData
   const failed = result.isError ? result.error : null
   return (
