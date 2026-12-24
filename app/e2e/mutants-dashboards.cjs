@@ -115,6 +115,7 @@ const LIST = [
   ['[n-d2] a heatmap\'s text form counts series in its bounds\' unit', ['panels'], 'src/dashboards/textForm.ts', "panel.kind === 'heatmap' && digest.series.length > 0", "panel.kind === 'never' && digest.series.length > 0", 'r4'],
   // ---- [reload]
   ['[reload] a failed panel does not keep the place of its text form (what is under it moves up when the failure comes)', ['reload'], 'src/dashboards/PanelView.tsx', '{drawn && (failed || !result) && (', '{drawn && !failed && !result && ('],
+  ['[reload] a figure waits one line tall, whatever its words take', ['reload'], 'src/dashboards/PanelView.tsx', '{reducerWords(panel.options?.reduce)} of {range}.', '{reducerWords(panel.options?.reduce)}'],
   // ---- what the gateway serves
   ['serve.json: /dashboards is not a document (a reload there would be a 404)', ['unit', 'prod'], 'serve.json', '"documents": ["/", "/explore", "/dashboards", "/monitors", "/help", "/settings"]', '"documents": ["/", "/explore", "/monitors", "/help", "/settings"]'],
 ]
