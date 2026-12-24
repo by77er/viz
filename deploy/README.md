@@ -1734,6 +1734,9 @@ suites had only run on a machine where `bench/node_modules` and the fixtures alr
 Each exclusion names the import that justifies it, and
 `test/matrix.test.mjs` fails once the file no longer contains it (commit 587f3df, which
 also dropped the exclusion of `query/test/http.test.ts`: it no longer imports `app/`).
+A newer push to a branch, or to a pull request, stops the run before it, whose result nobody will read. A deploy's
+checks are this same file called by `deploy.yml`, and are never stopped so: the called file sees that run's event and
+ref, `push` on `main` or a start by hand. Neither are the weekly run and any run started by hand.
 Actions are pinned to full commit SHAs (checkout v7.0.1, setup-node v7.1.0, cache v6.1.0,
 upload-artifact v7.0.2, download-artifact v8.0.2; SHAs read from the tags through the Go
 module proxy and cross-checked against GitHub's tag pages). Rust comes from the runner's
@@ -1750,7 +1753,7 @@ reads. `.github/workflows/browser-suites.yml` runs them, one job each, in parall
 | When | What | Can it stop a merge |
 |---|---|---|
 | A pull request that changes something they read | In Chromium: the app's suites (`app`, `dashboards`, `monitors`, `keys`, `layers`, and `errors`, `prod` and `spacing` together: the built app against its mock API), the design system (`design system`: its build, the rendered `tools/check.mjs`, `tools/audit.mjs --quick`), and the app against viz itself run locally (`local stack`: `e2e/contract.cjs` and `e2e/real.cjs`) | yes, through "CI passed" |
-| Mondays on `main`, by hand on any branch, and on a branch that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
+| Mondays on `main`, by hand on any branch, and on a pull request that changes Playwright's version (`browsers.yml`) | The app's suites in Firefox and in WebKit; in Chromium at the runner's own time, a minute into a year and across a midnight; the design system's audit at every width | no |
 | By hand, on one machine | What measures speed (`app/e2e/measure-*.cjs`, `design-system/tools/speed.mjs`), the design-review images, the mutants that need a browser | no |
 
 - **Which pull requests.** `discover` takes the files that differ between the pull request's merge and the
@@ -1822,6 +1825,21 @@ All measured here unless it says Cloudflare.
   the smoke test with one problem that names it. Mutants on it in `scripts/mutants-release.mjs`: of the first eleven one
   survived, which took a `Link` without `Deprecation`, because the test always left both headers out together. Each is
   now also left out alone, and a twelfth mutant takes `Deprecation` without the `Link`: **12 of 12 killed**.
+- **Every mutation harness first shows that the tests pass (2026-12-24).** `test/mutants-check.test.mjs` runs each
+  of the 31 in a copy where no test can start: no test files, no packages, and an `npx`, `npm`, `cargo` and `go`
+  that fail. Each must say "the unmutated tests fail" and exit with 2: 63 of 63 tests in 4 s, 31 of them these.
+  **Before the change 28 of the 31 did not**: thirteen counted mutants as killed there (one ended "43 of 43 mutants
+  caught"); the others stopped with another status or without the reason. Two mutants in `scripts/mutants-ci.mjs`
+  take the first run out of a harness again.
+- **The suites at other times (2026-12-24, measured here).** Each component's suite was run on a copy with its
+  processes' clock moved (a small preloaded library, not in the repository). At 2027-01-01T00:05Z and at
+  2027-11-30T12:00Z: shard 185, ledger 120, edge 172, control 409, mcp 250, query 218, flush 85, compact 44, janitor
+  34, stack 60 and 4 (one skipped, as always), anomaly 292 (three skipped, as always), ruler 449, publisher 152,
+  docs 24, app 297 and the gateway's 418, all passing; the deploy scripts' 319 at the first of the two. At
+  2026-12-27T23:57:30Z, so that a day ended while they ran, shard, flush, compact, janitor and stack passed too. So
+  none of these takes today for granted at the times that have broken tests before (stack's retention tests, fixed
+  in #26). What did were browser suites (D109) and the app's local stack, whose fixed day of data had become older
+  than the 30 days a tenant keeps.
 - **Phase 2 waits for a version Cloudflare does not find yet (2026-12-10, branch `…-promote`).** The
   production deploy of `5538e83` failed in phase 2 on a 100146 for viz-ingest's new version and rolled
   viz-publisher back (measured on Cloudflare: "Phase 2: a version not found yet"). Fixed in

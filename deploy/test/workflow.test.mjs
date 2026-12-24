@@ -486,9 +486,44 @@ test('ci.yml: a pull request runs the browser suites its files need, a run by ha
   }
 })
 
+/** The events that start a workflow. */
+const eventsOf = (yml) => [...yml.slice(yml.indexOf('\non:\n'), yml.indexOf('\npermissions:')).matchAll(/^ {2}(\w+):/gm)].map((m) => m[1])
+
+test('a newer push to a branch or a pull request stops the run before it; nothing stops the checks of a deploy, a deploy, the weekly run or one started by hand', () => {
+  const of = (file) => {
+    const yml = readFileSync(join(WORKFLOWS, file), 'utf8'), [, group, cancel] = /^concurrency:\n(?: +#.*\n)* {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m.exec(yml)
+    const name = /^name: (.*)$/m.exec(yml)[1]
+    return {
+      yml,
+      stops: (github) => (cancel === 'false' ? false : evaluated(cancel, { github })),
+      // The group's name for a run; `workflow` is the name of the workflow that was started, also in one it calls.
+      group: (github) => group.replace(/\$\{\{.*?\}\}/g, (e) => evaluated(e, { github: { workflow: name, ...github } })),
+    }
+  }
+  const [main, branch, pull] = ['refs/heads/main', 'refs/heads/claude/x', 'refs/pull/7/merge']
+  const ci = of('ci.yml'), weekly = of('browsers.yml'), deployment = of('deploy.yml')
+  assert.equal(ci.stops({ event_name: 'push', ref: branch }), true)
+  assert.notEqual(ci.group({ event_name: 'push', ref: branch }), ci.group({ event_name: 'workflow_dispatch', ref: branch }))
+  for (const w of [ci, weekly]) {
+    assert.equal(w.stops({ event_name: 'pull_request', ref: pull }), true)
+    assert.equal(w.stops({ event_name: 'workflow_dispatch', ref: branch }), false)
+    assert.notEqual(w.group({ event_name: 'workflow_dispatch', ref: branch }), w.group({ event_name: 'workflow_dispatch', ref: `${branch}y` }))
+  }
+  assert.notEqual(weekly.group({ event_name: 'schedule', ref: main }), weekly.group({ event_name: 'workflow_dispatch', ref: main }))
+  assert.equal(weekly.stops({ event_name: 'schedule', ref: main }), false)
+  // Whatever starts a deploy, on main: neither its checks (ci.yml, called) nor the deploy itself is stopped by a later run.
+  assert.deepEqual(eventsOf(deployment.yml), ['push', 'workflow_dispatch'])
+  for (const event_name of eventsOf(deployment.yml)) for (const w of [ci, deployment]) assert.equal(w.stops({ event_name, ref: main }), false, event_name)
+  assert.equal(new Set(['push', 'workflow_dispatch'].map((event_name) => deployment.group({ event_name, ref: main }))).size, 1, 'one deploy at a time')
+  // Two pull requests never share a group, also when their branches have the same name (from two forks).
+  const of7 = { event_name: 'pull_request', ref: pull, head_ref: 'patch-1' }
+  assert.notEqual(ci.group(of7), ci.group({ ...of7, ref: 'refs/pull/8/merge' }))
+  assert.equal(ci.group(of7), ci.group({ ...of7 }))
+})
+
 test('e2e.yml: by hand only; what it deployed is destroyed after a failure and after a cancel, and a stage it did not make never', () => {
   const yml = readFileSync(join(WORKFLOWS, 'e2e.yml'), 'utf8')
-  assert.deepEqual([...yml.slice(yml.indexOf('\non:\n'), yml.indexOf('\npermissions:')).matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'])
+  assert.deepEqual(eventsOf(yml), ['workflow_dispatch'])
   assert.match(yml, /concurrency:\n(\s+#.*\n)*\s+group: e2e-stage\n\s+cancel-in-progress: false/)
   const jobs = Object.fromEntries(jobsOf(yml).map((j) => [j.name, j.text]))
   assert.deepEqual(Object.keys(jobs), ['build', 'suites', 'destroy'])

@@ -35,10 +35,11 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer push to the same pull request or branch makes the older run pointless. Runs called
-  # by the deploy workflow are never cancelled from here (the event is not pull_request).
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to the same pull request or branch makes the older run pointless, and stops it. Never the checks of a
+  # deploy: called by the deploy workflow, this file sees that run's event and ref (a push to main, or a start by hand). A
+  # run started by hand is left to end. The ref of a pull request is its own, whatever its branch is called.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
 
 env:
   RUST_TOOLCHAIN: '1.97.0'

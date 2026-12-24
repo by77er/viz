@@ -3,7 +3,8 @@
 #
 # Once a week on main; by hand on any branch (Actions, "Browsers", "Run workflow"; or
 # `gh api -X POST repos/<owner>/<repo>/actions/workflows/browsers.yml/dispatches -f ref=<branch> -f 'inputs[engine]=webkit'`); and on a
-# branch that changes Playwright's version, which brings new builds of all three browsers, or this file.
+# pull request that changes Playwright's version, which brings new builds of all three browsers, or this file. (Not on a push: the
+# push of a branch that has merged such a change from main would run all of it again.)
 # It blocks nothing: a failure here is a finding to look at, not a check of a pull request. ci.yml runs the required ones.
 # Cost: nothing on this public repository's standard runners; about 28 jobs of a few minutes each.
 name: Browsers
@@ -12,8 +13,8 @@ on:
   schedule:
     # Mondays, at a minute of no importance (the start of an hour is when GitHub's queue is longest).
     - cron: '23 4 * * 1'
-  push:
-    branches: ['claude/**']
+  pull_request:
+    branches: [main]
     paths: ['deploy/ci/browsers/**', '.github/workflows/browsers.yml']
   workflow_dispatch:
     inputs:
@@ -27,8 +28,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: browsers-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to the pull request makes the older run pointless, and stops it. The weekly run and one started by hand are left
+  # to end: a second one started by hand waits for the first.
+  group: browsers-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   list:

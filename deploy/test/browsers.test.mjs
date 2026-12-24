@@ -181,10 +181,12 @@ test('the weekly run: every functional suite in Firefox and WebKit, the suites t
   assert.equal([...yml.matchAll(/- cron: '([^']+)'/g)].length, 1)
   assert.match(yml, /- cron: '\d+ \d+ \* \* [0-6]'/, 'weekly, not more')
   // Firefox and WebKit are tried before a merge in one case: when the version that brings their builds changes.
-  const push = /\n {2}push:\n {4}branches: \['claude\/\*\*'\]\n {4}paths: \[(.+)\]\n/.exec(yml)?.[1] ?? ''
-  assert.deepEqual(push.split(', ').sort(), ["'.github/workflows/browsers.yml'", "'deploy/ci/browsers/**'"])
+  // GitHub compares a pull request with where it left main. A push it compares with the push before, so a branch that merges main
+  // would start all of it for a change that main has run already.
+  const pull = /\n {2}pull_request:\n {4}branches: \[main\]\n {4}paths: \[(.+)\]\n/.exec(yml)?.[1] ?? ''
+  assert.deepEqual(pull.split(', ').sort(), ["'.github/workflows/browsers.yml'", "'deploy/ci/browsers/**'"])
   assert.ok(existsSync(join(REPO_ROOT, 'deploy/ci/browsers/package-lock.json')))
-  assert.doesNotMatch(yml, /^ {2}pull_request/m)
+  assert.doesNotMatch(yml, /^ {2}push:/m)
   // The fixed time is in the year of the app's fixtures, or every dated row would show a year.
   assert.match(NOW, /^2026-/)
 })
