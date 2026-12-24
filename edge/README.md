@@ -824,7 +824,7 @@ npx vitest run --maxWorkers=2 --testTimeout 30000         # 190 passed of 190 (1
 node scripts/mutants.mjs '(D116)'                         # on a copy outside the checkout: 47 of 56 run so far, all killed
 node bench/differential.mjs origin/main --seeds 1,2,3     # not run yet on this change
 node scripts/senders/statuses.mjs PROGRAMS WORK 60        # "What senders do with each status"
-node scripts/senders/trial.mjs ORIGIN KEYFILE PROGRAMS WORK 60
+node scripts/senders/trial.mjs ORIGIN KEYFILE PROGRAMS WORK 30
 ```
 
 Measured here, on a machine shared with other work (load 13 to 24). That is what the longer test timeout is
@@ -849,9 +849,23 @@ other.
 - *Loki push*: names made legal and joined, a push without a stream refused, a stream without `values` refused
   alone, and streams with neither `job` nor `instance` spread over the tenant's shards.
 
-**Not run yet on this change** (2026-12-24, 04:50 UTC): `bench/differential.mjs` against `main`; `trial.mjs` to its
-end, with real senders and a buffer that is full now and then (for a small one, set `tenantMaxBytes` in
-`shard/src/shard.ts` to `6 << 20` in a copy); 9 of the mutants: "beside: a full row is refused for what stands beside its attributes"; "beside: what does not fit ends the list, though the next entry would"; "beside: room is counted in characters, not bytes"; "beside: the short way to see that a row has room takes a character for a byte"; "beside: room is not used up by what was added"; "beside: a scope name with a NUL byte or too long is stored"; "route: Loki streams with neither job nor instance all go to one shard"; "route: a stream with an instance and no job is routed by itself"; "route: a stream without a sender is routed by its place in the push".
+**Real senders** (`trial.mjs`, one run of 30 s here, 2026-12-24, against the whole viz in one process with
+`tenantMaxBytes` in `shard/src/shard.ts` set to `6 << 20` in a copy). Every sender was set up with the file that the
+page prints, but the Collector's exporter still had its old name and no batches. The floods got their 333 refusals of 667
+requests, all 503, from viz itself.
+
+| Sender | It had | Requests | 503, buffer full | 429 | Cut | Answer lost | Missing in viz | There twice |
+|---|---|---|---|---|---|---|---|---|
+| Prometheus 3.17.0 | 10,366 samples | 117 | 1 | 1 | 1 | 1 | 0 | 0 |
+| Alloy 1.23.0, `prometheus.remote_write` | 140 scrapes, by the gaps in `up` | 113 | 4 | 2 | 1 | 1 | 0 | 0 |
+| Alloy 1.23.0, `loki.write` | 75 log lines | 26 | 0 | 3 | 3 | 2 | 0 | 0 |
+| Promtail 3.6.24 | 75 log lines | 20 | 0 | 2 | 2 | 2 | 0 | 0 |
+
+**Not known from it**: the Collector, Alloy's OTLP exporter and the two SDKs, which met 429s and cut connections too. Their
+spans lie in the same files as the flood's, and counting them was refused (422, more than 16 MiB to read). A flood of spans
+with the same text in each, which fills the buffer as well and compresses, would keep the files small.
+
+**Not run yet on this change**: `bench/differential.mjs` against `main`, and 9 of the mutants: "beside: a full row is refused for what stands beside its attributes"; "beside: what does not fit ends the list, though the next entry would"; "beside: room is counted in characters, not bytes"; "beside: the short way to see that a row has room takes a character for a byte"; "beside: room is not used up by what was added"; "beside: a scope name with a NUL byte or too long is stored"; "route: Loki streams with neither job nor instance all go to one shard"; "route: a stream with an instance and no job is routed by itself"; "route: a stream without a sender is routed by its place in the push".
 
 **Mutants** (each run on a copy whose unmutated tests had passed):
 
