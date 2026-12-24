@@ -1,3 +1,5 @@
+**Version 9's bar.** Bar replaces it in the application; it stays for pages that are not rebuilt yet and for the documentation. Nothing new is made with it.
+
 The product's sections, across the top. `vz-nav`: the name, then links; the current one has `aria-current="page"` and is `ink` in `ui-strong`. The group at the right (the tenant, Settings) starts with a link carrying `vz-nav-end`, which pushes it to the right edge; no spacer element.
 
 A link's focus ring is drawn inside it, because the strip that scrolls clips anything outside; the link keeps `space-1` round its words (its side padding given back by a negative margin, so nothing moves) and the ring stays a hairline clear of their letters, above and below too (v8: the sides; v9: the descender of "Explore" touched it at the fine pointer). `tools/audit.mjs` checks the ring against the ink of the words.

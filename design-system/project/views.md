@@ -281,18 +281,19 @@ be cut short. If somebody sent it to you, ask for the whole link."; *Open viz* (
 
 ## 11. The wall
 
-Screens: `wall`, `wall-quiet`, at 1920 by 1080 and 2560 by 1440. A dashboard at `?wall`, opened by *Full screen*: no bar, no controls, no pointer.
+Screens: `wall`, `wall-quiet`, `wall-old` (viz does not answer), at 1920 by 1080 and 2560 by 1440. A dashboard at `?wall`, opened by *Full screen*: no bar, no controls, no pointer.
 
 | Row | What | Size at 1920 px |
 |---|---|---|
 | Head | name, clock | `wall-title` 44 px |
-| Band | what fires here in the words of the dashboard's line, and at the right what fires elsewhere. `critical-fill` while something fires here that nobody has; `sunken` otherwise | `wall-band` 72 px, words 28 px |
+| Band | what fires here in the words of the dashboard's line, and at the right what fires elsewhere. `critical-fill` while something fires here that nobody has; `sunken` otherwise. "Nothing fires. 34 monitors checked in the last minute." | `wall-band` 72 px, words 28 px |
 | Numbers | up to four | `wall-figure` 104 px |
 | Charts | two in a row, two rows at most; the names and last values at the right of each plot | lines 3 px, axis 17 px, names 22 px |
 | Foot | tenant, day, zone, range · age and page | 17 px |
 
 Every size is a multiple of `wall-unit`, so the picture is the same on every screen. Nothing scrolls: what does not fit is on the next page, shown for 20 s each, and the
-page with what fires is shown first. A key or a move of the mouse shows how to leave ("Esc leaves full screen") for 3 s. If it cannot be read again the foot says "Not updated for 5 min. Trying again."
+page with what fires is shown first. A key or a move of the mouse shows how to leave ("Esc leaves full screen") for 3 s. If it could not be read again for a minute the band says so, because nobody reads
+the foot from across a room: "◆ Not updated for 5 min: viz does not answer. Nothing fired at 15:11." It never says "Nothing fires" when it does not know (Wall).
 
 ## 12. What viz cannot do yet
 

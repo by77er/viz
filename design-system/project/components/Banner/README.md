@@ -1,3 +1,5 @@
 One or two sentences that change what the person should do next. `vz-banner` holding a `vz-mark` (`warn`, `critical` or `info`), a sentence, and optionally one small button or one link. A button changes something here; going somewhere else is a link.
 
+On a view it is for one thing: what concerns everything on the page and comes from outside it ("No connection since 15:11. What is on screen stays, and viz tries again by itself."). What concerns the view is in the head's line.
+
 It sits directly above the thing it concerns. Say what happened and what to do; offer the fix as the button. It wraps on narrow regions: the button drops below the sentence. Do not use a banner for success: the result is its own confirmation. A failed action is a Notice, not a banner. A sentence an agent wrote takes `vz-agent` and starts with "Agent:"; that banner has no status mark, because the agent's rule is its mark (one mark per sentence). The link or button that leads on stands after the sentence, never inside it: it is the main path, so it keeps its whole hit area.

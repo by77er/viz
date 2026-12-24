@@ -1,3 +1,5 @@
+**Version 9's head.** `vz-head` replaces it (View): one row, and a line that is always there. It stays for pages that are not rebuilt yet, and nothing new is made with it.
+
 The top of a page: what it is, what state it is in, and what can be done. `vz-page-head` inside `vz-page`: a first child holding `vz-page-title` (an `h1` in `title`), an optional `vz-page-state` and a `vz-page-sub`, then a `vz-controls` row of actions.
 
 - **Title**: the name of the thing, never a verb. One per page.

@@ -1,11 +1,28 @@
-A titled region holding one chart or one table. `vz-panel`: a head, an optional description, and a `vz-panel-body` with the content. Charts are specified in Chart.
+A titled region that holds one chart, one table or one number: `vz-panel`. Charts are specified in Chart, numbers in Stat. (What version 9's pages still draw, `vz-panel-head` with `vz-panel-meta`, is at the end.)
 
 - A `hairline` `ink` rule above the title is the only chrome. No box, fill or shadow.
-- **The head describes the data on screen, never the request in flight.** Title, unit, range, step, legend, the chart's accessible name and the text form all come from the result that is drawn.
-- **Meta** (`vz-panel-meta`, right of the title, `small` in `ink-muted`): the range, the step and aggregate, and the age: "09:16 to 15:16 · 6 min max · updated 12 s ago". Each part is its own `span`, so the line wraps between parts. The age follows the Number rules ("just now", "12 s ago", "14 min ago"). The age is required whenever the data is not live; for a fixed past range the range is stated too, because the age is then the age of the fetch.
-- **While a new query is waiting** and the previous result is still drawn, the meta starts with `vz-panel-note`: **"Showing the previous query"**, in `ink`, and everything else in the head stays the previous query's. The same words stay after a cancel or a failure, until a result for the new query is drawn. An automatic refresh of the same query is not a new query and shows nothing.
-- **Where the waiting line sits.** `vz-progress` is the first child of `vz-panel-body`. Every view in a body starts with a strip of words about the data (`--strip`: `space-6`, and `control-touch` with a coarse pointer, so Cancel's hit area never reaches the plot or the first row): a chart's strip above the plot (the unit and marker words), a table's `vz-table-caption` (count and order), a log's `vz-log-tail` (count, order, and the lines held while the person reads). The waiting line lies over that strip, on `ground`; in a chart it starts right of the value axis. Nothing is reserved for the waiting line alone, nothing moves when it appears or goes, it never covers data, a unit, a tick or a column head, and the result under it stays usable. (Rejected: reserving an empty line, which answers nothing when idle; and lying over the body's top edge as such, which hid the axis unit and top tick: `reviews/system-v4/alternatives/waiting-line.png`.)
+- **One row** (`vz-panel-row`, `control-sm` tall): the title, its unit in `ink-muted` (`vz-panel-unit`), and at the right (`vz-panel-acts`) what differs from the view, if anything, and `⋯`. Then the plot. No description, no range, no step, no age, no link and no second menu round it: they are the view's, or in the menu.
+- **The menu** ("More about ⟨title⟩") is always drawn, never only on hover: a finger and a keyboard have no hover. It begins with what a person should conclude from the panel, in a sentence, and how each point is made ("Each point is the highest of 6 min."); then *Open in Explore*, *Open alone*, *Show as a table*, *Show as text*, *Copy link*. The words of each act are the same on every panel.
+- **What differs from the view** stands at the right of the title, and only then:
+
+| | In the row | In the plot's place |
+|---|---|---|
+| it failed | "No answer", the critical mark | `vz-panel-missing`, at the plot's height: what happened, what answers sooner, *Try again*, *Open in Explore* |
+| it is older than the view says | "Not updated for 5 min", the mark of a warning; since when and why is in its menu | the plot as it was |
+| it still shows another range after 2 s | "Previous range" | the plot as it was |
+| another author than the view's | "incident-agent made this" | |
+| it is being changed | "New", "Changed", "Would be removed" | |
+
+- **Everything the row says is about the data on screen, never about the request in flight.** Title, unit, legend, accessible name and text form come from the result that is drawn.
+- **One age in the head never hides a panel that stopped**: the head counts ("8 of 11 panels updated just now") and the panel says it itself.
+- **A panel whose menu would hold nothing but its description** still has one. A panel that is alone in its view may hold another control in the menu's place: the range control on a monitor's graph.
+- **Open alone**: the view's head stays, and in the grid's place stands the one, large (`plot-view`), with its series in a table beside it (`vz-beside`) and *All 11 panels* beside its menu. With a finger it is where a chart is zoomed.
+- **While a dashboard is changed** a strip of acts stands above the row (Arrange).
+- Dashboards put panels in `vz-grid` inside `vz-dashboard`: twelve columns from `breakpoint-wide` of dashboard width, six from `breakpoint-narrow`, one below, where numbers stay two to a row. The titles of a row stand on one line and its plots begin and end level, because no panel has a line that another has not.
+- `vz-group` puts a title in `label` over some of a dashboard's panels.
+- **Waiting.** A panel reserves its final height before its data arrives (a chart from its tokens, Chart; a table from its row count; a missing plot `plot`), on every pointer, so nothing below it moves when the result lands. When a whole dashboard waits the view's line says so, once. Where one region waits by itself `vz-progress` is the first child of `vz-panel-body` and lies over the strip above the plot or the first row (`--strip`: `space-4`, `control-touch` with a coarse pointer), on `ground`: it never covers data, a unit, a tick or a column head.
 - If a read fails, what is on screen stays, and from the first failure the place that says its age says "Not updated for 5 min" with the warning mark: the head of the view, or the note at this panel's title when it is late alone. The reason is said once on the page.
-- The description says what the reader should conclude from a change, in one or two sentences.
-- Dashboards put panels in `vz-grid` inside `vz-dashboard`: twelve columns from `breakpoint-wide` of dashboard width, six from `breakpoint-narrow`, one below.
-- Before its data arrives a panel reserves its body's final height (a chart from `--legend-rows` and `--legend-notes`, Chart; a table from its row count), on every pointer, so nothing below it moves when the result lands.
+- **Keyboard**: the menu, then the plot (one tab stop, Chart), then what the panel holds.
+- **Touch**: `⋯` is drawn 24 px and takes 44 px round its centre, which reaches into the space above the title and the strip over the plot, where nothing else is pressed.
+
+**Version 9's head** (`vz-panel-head`, `vz-panel-meta`, `vz-panel-note`, `vz-panel-desc`): title, a line of range, step and age, "Showing the previous query", and a description under it. It stays until the last page is rebuilt; nothing new is made with it. Why it went: on a dashboard of twelve panels it said the same range, step and age twelve times, and stood 60 px between every title and its plot.

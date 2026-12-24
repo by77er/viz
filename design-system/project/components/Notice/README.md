@@ -1,5 +1,6 @@
 An action that was started and has failed after the person looked away: a save, a silence, an export, an optimistic change that the server refused. `vz-notice` with `role="alert"`: the critical mark, a sentence, the fix as a small button, and "Dismiss".
 
+- **Not in a view's head**: there the line under the name says it, with *Try again* at its end, and nothing is added to the page (View). A notice is for a row, a section, a dialog, and for what the person has left.
 - **Where.** At the control that started the action, directly under it: put the control (or its row) and the notice in a `vz-notice-group`, which keeps them `space-2` apart, so the failure is found where the change was made. The control shows its old value again: the optimistic change is undone before the notice appears. Only if that control is no longer on screen (the person has moved to another view) does the notice float: `data-floating`, bottom left, on `raised` with the shadow.
 - **What it says.** What was not done, why in the system's words, and what is true now: "Could not silence the monitor: the server did not answer. It is still paging." Never "Something went wrong".
 - **Actions.** The fix first ("Try again", "Review and save"), then "Dismiss" (quiet). At most those two.
