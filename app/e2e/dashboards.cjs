@@ -337,10 +337,13 @@ async function main() {
           }
         }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-state'] })
       })
+      // The first charts begin at the bottom edge of a window 900 px high (882 px; 900 px when the year is written, which takes a line more).
+      await page.setViewportSize({ width: 1440, height: 1100 })
       await page.reload()
       await settled(page, 12)
       const answered = await page.evaluate(() => window.__answered.map((a) => ({ ...a, after: Math.round(document.querySelector(`[data-testid=panel][data-panel=${a.id}]`).getBoundingClientRect().height) })))
-      check('[speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at 1440 x 900 that is every chart of this dashboard', answered.length === 6 && answered.filter((a) => a.on).length >= 1 && answered.every((a) => !a.near || a.drawn) && answered.filter((a) => !a.on && a.near).length >= 1, JSON.stringify(answered))
+      await page.setViewportSize({ width: 1440, height: 900 })
+      check('[speed] a chart on screen or within ten screens of it is drawn in the task its answer arrives (D-B3: so a jump finds it drawn); at 1440 x 1100 that is every chart of this dashboard', answered.length === 6 && answered.filter((a) => a.on).length >= 1 && answered.every((a) => !a.near || a.drawn) && answered.filter((a) => !a.on && a.near).length >= 1, JSON.stringify(answered))
       const ps = await panels(page)
       const head = await page.evaluate(() => ({ title: document.querySelector('[data-testid=dashboard-title]').textContent, intent: document.querySelector('[data-testid=dashboard-intent]').textContent, facts: document.querySelector('[data-testid=dashboard-facts]').textContent.replace(/\s+/g, ' ').trim(), doc: document.title, sections: [...document.querySelectorAll('.vz-section-title')].map((h) => h.textContent), read: document.querySelector('[data-testid=time-read]').textContent }))
       check('the dashboard shows its title and its intent, and who changed it last', head.title === 'Services overview' && head.intent.startsWith('On-call view of the four API services.') && head.facts.startsWith(dated('Revision 1, changed 24 Nov 16:12 by Dana.')) && head.doc === 'Services overview · Dashboards · viz', JSON.stringify(head))

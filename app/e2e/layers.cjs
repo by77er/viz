@@ -21,7 +21,8 @@
 // link over the navigation, and the system's layers in pairs over the real page (menu over a sticky cell, floating notice under a menu,
 // scrim over a menu, a notice and the list).
 //
-// Ports: VIZ_E2E_APP_PORT + 60 and VIZ_E2E_MOCK_PORT + 60 (the app on the mock), and + 61 each (the keys page, on a mock that needs a key).
+// Ports: VIZ_E2E_APP_PORT + 60 and VIZ_E2E_MOCK_PORT + 60 (the app on the mock), and + 62 each (the keys page, on a mock that needs a key):
+// the two are neighbours by default, so + 61 would be one port twice.
 const path = require('node:path')
 const fs = require('node:fs')
 const { spawn } = require('node:child_process')
@@ -36,7 +37,7 @@ const SHOTS = process.env.VIZ_SHOTS ? path.resolve(process.env.VIZ_SHOTS) : null
 const DIST = process.env.VIZ_DIST ? path.resolve(process.env.VIZ_DIST) : path.join(lib.ROOT, 'dist')
 
 const APP_PORT = lib.APP_PORT + 60, MOCK_PORT = lib.MOCK_PORT + 60
-const KEYS_APP_PORT = lib.APP_PORT + 61, KEYS_MOCK_PORT = lib.MOCK_PORT + 61
+const KEYS_APP_PORT = lib.APP_PORT + 62, KEYS_MOCK_PORT = lib.MOCK_PORT + 62
 const APP = `http://127.0.0.1:${APP_PORT}`, MOCK = `http://127.0.0.1:${MOCK_PORT}`
 const KEYS_APP = `http://127.0.0.1:${KEYS_APP_PORT}`, KEYS_MOCK = `http://127.0.0.1:${KEYS_MOCK_PORT}`
 const OWNER = 'viz_e2eOwnerKey000000_ownerSecretOwnerSecretOwnerSecret00'

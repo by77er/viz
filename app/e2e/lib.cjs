@@ -326,9 +326,15 @@ const COARSE_IN_BLINK = '--blink-settings=primaryPointerType=2,availablePointerT
  * reload summed, and whether the pointer was coarse before and after. No input is given.
  */
 async function reloadLandings(ctx, cases) {
-  await ctx.addInitScript(() => { window.__shift = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__shift += e.value }).observe({ type: 'layout-shift', buffered: true }) } catch {} })
+  await ctx.addInitScript(() => {
+    window.__shift = 0
+    window.__shifted = [] // when, how much, and what moved from where to where: for the message of a check that fails
+    const what = (n) => { const e = n?.nodeType === 1 ? n : n?.parentElement; return e ? `${e.tagName.toLowerCase()}${e.className?.split ? '.' + e.className.split(' ').slice(0, 2).join('.') : ''}${e.closest('[data-panel]') ? ` in ${e.closest('[data-panel]').dataset.panel}` : ''}` : 'gone' }
+    const box = (r) => `${Math.round(r.y)}+${Math.round(r.height)}`
+    try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { window.__shift += e.value; if (e.value >= 0.001) window.__shifted.push(`${e.value.toFixed(3)} at ${Math.round(e.startTime)} ms: ${e.sources.map((s) => `${what(s.node)} ${box(s.previousRect)} to ${box(s.currentRect)}`).join(', ')}`) } }).observe({ type: 'layout-shift', buffered: true }) } catch {}
+  })
   // An anchor is a selector, or [selector, n] for the n-th match (from the end when negative).
-  const read = (page, sel) => page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); return { y: Math.round(scrollY), top: el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null, shift: window.__shift, coarse: matchMedia('(pointer: coarse)').matches, height: document.documentElement.scrollHeight } }, sel)
+  const read = (page, sel) => page.evaluate((sel) => { const el = Array.isArray(sel) ? [...document.querySelectorAll(sel[0])].at(sel[1]) : document.querySelector(sel); return { y: Math.round(scrollY), top: el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null, shift: window.__shift, shifted: window.__shifted, coarse: matchMedia('(pointer: coarse)').matches, height: document.documentElement.scrollHeight } }, sel)
   const rows = []
   for (const [name, address, anchor, wait] of cases) {
     const page = await ctx.newPage()
@@ -344,7 +350,7 @@ async function reloadLandings(ctx, cases) {
       await wait(page)
       await page.waitForTimeout(1500)
       const after = await read(page, anchor)
-      rows.push({ name, y0: before.y, y: after.y, moved: after.top === null || before.top === null ? null : Math.round((after.top - before.top) * 10) / 10, shift: Math.round(after.shift * 10000) / 10000, coarse: before.coarse && after.coarse, fine: !before.coarse && !after.coarse })
+      rows.push({ name, y0: before.y, y: after.y, moved: after.top === null || before.top === null ? null : Math.round((after.top - before.top) * 10) / 10, shift: Math.round(after.shift * 10000) / 10000, ...(after.shifted.length ? { shifted: after.shifted } : {}), coarse: before.coarse && after.coarse, fine: !before.coarse && !after.coarse })
     } finally {
       await page.close()
     }
