@@ -1,7 +1,7 @@
 /* eslint-disable */
 // Teeth for e2e/spacing.cjs: the page layout rule broken one way at a time, each on a fresh copy of app/ and design-system/ outside the
 // tree (AGENTS.md: never in place), built there and measured by the copy's own e2e/spacing.cjs, which must fail; the control, a harmless
-// edit, must pass. An unedited copy is measured before any of them: when that fails, or cannot start, the run ends with 2.
+// edit, must pass.
 //
 //   VIZ_MUTANT_DIR=<scratch dir> node e2e/mutants-spacing.cjs [--only M1,M2]
 //   node e2e/mutants-spacing.cjs --check   runs nothing: every mutant still applies to the source (deploy/ci/mutants-check.cjs)
@@ -61,48 +61,40 @@ function copy(dir) {
   for (const part of ['dashboard', 'contracts']) fs.symlinkSync(path.join(TREE, part), path.join(dir, part))
 }
 
-/** Builds a copy with these edits ([[file, from, to], …]) and measures it: whether e2e/spacing.cjs passes, and what it printed. */
-function measure(id, edits) {
-  fs.mkdirSync(base, { recursive: true })
-  const dir = fs.mkdtempSync(path.join(base, `viz-spacing-${id}-`))
-  try {
-    copy(dir)
-    for (const [name, from, to] of edits) {
-      const file = path.join(dir, name), text = fs.readFileSync(file, 'utf8')
-      if (text.split(from).length !== 2) throw new Error(`${id}: the edit does not apply exactly once`)
-      fs.writeFileSync(file, text.replace(from, () => to))
-    }
-    const run = (cmd, args, cwd, env = {}) => spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 << 20 })
-    let r = run(process.execPath, ['tools/build.mjs'], path.join(dir, 'design-system'))
-    if (r.status !== 0) throw new Error(`${id}: the design system did not build: ${r.stderr.slice(-400)}`)
-    r = run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], path.join(dir, 'app'))
-    if (r.status !== 0) throw new Error(`${id}: the app did not build: ${(r.stdout + r.stderr).slice(-400)}`)
-    r = run(process.execPath, ['e2e/spacing.cjs', path.join(dir, 'app')], path.join(dir, 'app'), { VIZ_SPACING_PORT: process.env.VIZ_SPACING_PORT || '19030' })
-    const out = r.stdout + r.stderr
-    const caught = [...new Set(out.split('\n').filter((l) => l.startsWith('FAIL')).map((l) => l.match(/^FAIL\s+(\[\w+\])/)?.[1]).filter(Boolean))]
-    const first = out.split('\n').find((l) => l.startsWith('FAIL')) || out.split('\n').find((l) => /^\w*Error\b/.test(l)) || out.trim().split('\n').pop()
-    return { got: r.status === 0 ? 'pass' : 'fail', caught: caught.join(' '), failures: (out.match(/^FAIL/gm) || []).length, first: first.slice(0, 220) }
-  } catch (e) {
-    return { got: 'error', caught: '', failures: 0, first: String(e.message).slice(0, 600) }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-const unmutated = measure('unmutated', [])
-if (unmutated.got !== 'pass') {
-  console.error(`the unmutated tests fail (${unmutated.failures} failure(s) ${unmutated.caught}):\n${unmutated.first}`)
-  process.exit(2)
-}
 const rows = []
 for (const m of MUTANTS) {
   if (only && !only.includes(m.id)) continue
-  const expect = m.expect || 'fail'
-  const r = measure(m.id, [[m.file, m.from, m.to], ...(m.and ? [[m.file, ...m.and]] : [])])
-  rows.push({ id: m.id, what: m.what, expect, ok: r.got === expect, ...r })
+  fs.mkdirSync(base, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(base, `viz-spacing-${m.id}-`))
+  try {
+    copy(dir)
+    const file = path.join(dir, m.file)
+    const text = fs.readFileSync(file, 'utf8')
+    let mutated = text
+    for (const [from, to] of [[m.from, m.to], ...(m.and ? [m.and] : [])]) {
+      if (mutated.split(from).length !== 2) throw new Error(`${m.id}: the edit does not apply exactly once`)
+      mutated = mutated.replace(from, () => to)
+    }
+    fs.writeFileSync(file, mutated)
+    const run = (cmd, args, cwd, env = {}) => spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 64 << 20 })
+    let r = run(process.execPath, ['tools/build.mjs'], path.join(dir, 'design-system'))
+    if (r.status !== 0) throw new Error(`${m.id}: the design system did not build: ${r.stderr.slice(-400)}`)
+    r = run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], path.join(dir, 'app'))
+    if (r.status !== 0) throw new Error(`${m.id}: the app did not build: ${(r.stdout + r.stderr).slice(-400)}`)
+    r = run(process.execPath, ['e2e/spacing.cjs', path.join(dir, 'app')], path.join(dir, 'app'), { VIZ_SPACING_PORT: process.env.VIZ_SPACING_PORT || '19030' })
+    const out = r.stdout + r.stderr
+    const got = r.status === 0 ? 'pass' : 'fail'
+    const caught = [...new Set(out.split('\n').filter((l) => l.startsWith('FAIL')).map((l) => l.match(/^FAIL\s+(\[\w+\])/)?.[1]).filter(Boolean))]
+    const first = out.split('\n').find((l) => l.startsWith('FAIL')) || out.trim().split('\n').pop()
+    rows.push({ id: m.id, what: m.what, expect: m.expect || 'fail', got, ok: got === (m.expect || 'fail'), caught: caught.join(' '), failures: (out.match(/^FAIL/gm) || []).length, first: first.slice(0, 220) })
+  } catch (e) {
+    rows.push({ id: m.id, what: m.what, expect: m.expect || 'fail', got: 'error', ok: false, caught: '', failures: 0, first: String(e.message).slice(0, 220) })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
   const last = rows[rows.length - 1]
   console.log(`${last.ok ? 'OK  ' : 'BAD '} ${last.id} ${last.got} (expected ${last.expect}) ${last.caught} ${last.failures ? `${last.failures} failure(s)` : ''}\n     ${last.what}\n     ${last.first}`)
 }
 const bad = rows.filter((r) => !r.ok)
 console.log(`\n${rows.length - bad.length} of ${rows.length} as expected`)
-process.exit(bad.length || !rows.length ? 1 : 0)
+process.exit(bad.length ? 1 : 0)

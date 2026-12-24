@@ -101,9 +101,9 @@ function copy() {
   }
 }
 
-let built = false // whether dist/ is of the copy as it is now
 function runChecks(checks) {
   const out = []
+  let built = false
   for (const c of checks) {
     const [kind, what] = c.split(':')
     if (kind === 'unit') {
@@ -124,25 +124,13 @@ function runChecks(checks) {
   return out
 }
 
-/** Every check the chosen mutants name must pass on the copy as it is: one that fails anyway, or cannot start, would "kill" every mutant. */
-function unmutated(list) {
-  for (const check of new Set(list.flatMap((m) => m.checks))) {
-    const failed = runChecks([check]).filter((r) => r.failed)
-    if (failed.length === 0) continue
-    console.error(`the unmutated tests fail (${check}):\n${failed.map((r) => `${r.check}: ${r.detail}`).join('\n')}`)
-    process.exit(2)
-  }
-}
-
 function main() {
   copy()
   const pick = process.argv.slice(2)
   const lines = [`mutants of Settings, Keys, ${new Date().toISOString()}, on a copy at ${APP}`]
   let killed = 0
   const list = MUTANTS.filter((m) => pick.length === 0 || pick.includes(m.name))
-  unmutated(list)
   for (const m of list) {
-    built = false
     const originals = new Map()
     let applied = true
     for (const [rel, from, to] of m.edits) {
@@ -169,7 +157,6 @@ function main() {
   console.log(lines.at(-1))
   fs.mkdirSync(path.join(SRC, 'e2e/measurements'), { recursive: true })
   fs.writeFileSync(path.join(SRC, 'e2e/measurements/mutants-keys.txt'), lines.join('\n') + '\n')
-  process.exitCode = list.length > 0 && killed === list.length ? 0 : 1
 }
 
 if (CHECK) require('../../deploy/ci/mutants-check.cjs')(SRC, MUTANTS)

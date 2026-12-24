@@ -203,7 +203,6 @@ async function main() {
       const opened = await page.evaluate(() => window.__opened)
       check('[speed] a press on a monitor in the list shows its name and state line in the press\'s own task, and the router\'s change of address comes after that frame', opened && opened.title === 'Checkout 5xx ratio' && opened.mark && !opened.list && !opened.addressed, JSON.stringify(opened))
       const shown = await page.waitForFunction(() => document.querySelector('[data-testid=monitor-title]')?.textContent.trim().length > 1 && document.querySelector('[data-testid=monitor-mark]'), null, { timeout: 5000 }).then(() => true, () => false)
-      await page.waitForURL((u) => u.searchParams.get('id') === FIRING.id, { timeout: 5000 }).catch(() => {}) // the address changes after the frame that shows the page
       check('opening a monitor from the list shows its name and state from the list at once, at /monitors?id=…', shown && new URL(page.url()).searchParams.get('id') === FIRING.id && (await text(page, '[data-testid=monitor-title]')) === 'Checkout 5xx ratio')
       await settled(page)
       const now = await monitor('Checkout 5xx ratio')

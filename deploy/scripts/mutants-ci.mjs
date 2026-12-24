@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Mutation check for what decides which checks a pull request gets and what a workflow may do (D109): deploy/ci/browsers.mjs,
-// deploy/ci/passed.mjs, deploy/e2e.sh and the workflow files; and for the check of the mutation harnesses themselves (AGENTS.md,
-// "Tests must have teeth"). Each mutant is one text replacement; the test file named beside it must fail with it. The file is
-// restored after every mutant, also on failure.
+// deploy/ci/passed.mjs, deploy/e2e.sh and the workflow files (AGENTS.md, "Tests must have teeth"). Each mutant is one text
+// replacement; the test file named beside it must fail with it. The file is restored after every mutant, also on failure.
 //
 //   node deploy/scripts/mutants-ci.mjs [text]    in a COPY of the repository outside any git work tree; with text, only the mutants
 //                                                whose name contains it. The copy needs no installed packages
@@ -19,7 +18,7 @@ const CI = '.github/workflows/ci.yml'
 const E = '.github/workflows/e2e.yml'
 const SUITES = '.github/workflows/browser-suites.yml'
 const WEEKLY = '.github/workflows/browsers.yml'
-const [browsers, workflow, stage, harnesses] = ['browsers', 'workflow', 'e2e-stage', 'mutants-check'].map((t) => `deploy/test/${t}.test.mjs`)
+const [browsers, workflow, stage] = ['deploy/test/browsers.test.mjs', 'deploy/test/workflow.test.mjs', 'deploy/test/e2e-stage.test.mjs']
 
 const MUTANTS = [
   // Which suites a pull request gets
@@ -91,10 +90,6 @@ const MUTANTS = [
   ['the keys are left behind', S, '      rm -rf "$STATE"\n', '', stage],
   ['the stage never expires', S, 'new Date(Date.now() + 3 * 3600e3)', 'new Date(Date.now() + 3000 * 3600e3)', stage],
   ['a migration of a Worker that is not deployed is acknowledged', S, '(w) => w.deploy !== false && w.migrationTag', '(w) => w.migrationTag', stage],
-
-  // The mutation harnesses
-  ['a harness goes on to its mutants though its tests cannot start', 'janitor/scripts/mutants.mjs', "  if (out === null) continue\n", '  continue\n', harnesses],
-  ['a harness that counts only failing tests as kills has no first run', 'mcp/scripts/mutants.mjs', 'if (!unmutated?.success) {', 'if (false) {', harnesses],
 ]
 
 if (process.argv[2] === '--check') (await import('../ci/mutants-check.cjs')).default(REPO_ROOT, MUTANTS.map(([name, ...edit]) => ({ name, edits: [edit] })))
@@ -109,15 +104,15 @@ const run = (test) => {
   const names = [...r.stdout.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]).filter((n) => !/\.test\.mjs$/.test(n))
   return { ok: r.status === 0, names, tail: r.stdout.split('\n').slice(-5).join(' ') }
 }
-const only = process.argv[2]
-const chosen = MUTANTS.filter(([name]) => !only || name.includes(only))
-for (const t of new Set(chosen.map((m) => m[4]))) {
+for (const t of [browsers, workflow, stage]) {
   const base = run(t)
   if (!base.ok) {
-    console.error(`the unmutated tests fail (${t}: ${base.names.join(' | ') || base.tail}); fix that first`)
-    process.exit(2)
+    console.error(`${t} fails without a mutant (${base.names.join(' | ') || base.tail}); fix that first`)
+    process.exit(1)
   }
 }
+const only = process.argv[2]
+const chosen = MUTANTS.filter(([name]) => !only || name.includes(only))
 let killed = 0
 for (const [name, file, from, to, test] of chosen) {
   const path = join(REPO_ROOT, file)

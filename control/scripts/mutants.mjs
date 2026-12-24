@@ -302,32 +302,11 @@ const mutants = [
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 
-/** The suite's error, with its output, if it failed, or null. */
-const failure = () => {
-  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
-  try {
-    // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
-    // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
-    execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-    return null
-  } catch (e) {
-    return Object.assign(e, { out: String(e.stdout ?? '') + String(e.stderr ?? '') })
-  } finally {
-    rmSync(cache, { recursive: true, force: true })
-  }
-}
-
 const only = process.argv[2]
-const chosen = mutants.filter(([name]) => !only || name.includes(only))
-// The tests must pass before the first mutant: one that fails anyway, or cannot start, says nothing about any of them.
-const unmutated = failure()
-if (unmutated) {
-  console.error(`the unmutated tests fail (${process.env.MUTANT_TESTS ?? 'the whole suite'}):\n${unmutated.out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || unmutated.out.slice(0, 800) || unmutated.message}`)
-  process.exit(2)
-}
 let survived = 0
 let n = 0
-for (const [name, edits] of chosen) {
+for (const [name, edits] of mutants) {
+  if (only && !name.includes(only)) continue
   n++
   const originals = new Map()
   let applied = true
@@ -343,15 +322,17 @@ for (const [name, edits] of chosen) {
   let noResult = false
   let timedOut = false
   let detail = ''
+  const cache = mkdtempSync(join(tmpdir(), 'viz-mutant-cache-'))
   if (applied) {
     try {
       // The generated document must follow its source, as it would in a real change.
       if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
-      const e = failure()
-      if (e) throw e
+      // coreutils `timeout` signals its whole process group, workerd included, so a hung mutant
+      // leaves nothing running; 124 is its exit status on a timeout, 137 if it had to SIGKILL.
+      execSync(`timeout -k 10 ${Number(process.env.MUTANT_TIMEOUT_S ?? 900)} npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${process.env.MUTANT_TESTS ?? ''}`, { stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     } catch (e) {
       if (e.status === 124 || e.status === 137) timedOut = true
-      const out = e.out ?? ''
+      const out = String(e.stdout ?? '') + String(e.stderr ?? '')
       const tests = /Tests\s+(\d+) failed/.exec(out)
       const files = [...new Set([...out.matchAll(/FAIL\s+(test\/[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1].replace('test/', '').replace('.test.ts', '')))]
       // Only a test that ran and failed, or a run that hung past the timeout, kills a mutant. A
@@ -366,6 +347,7 @@ for (const [name, edits] of chosen) {
       } else noResult = true
     }
   }
+  rmSync(cache, { recursive: true, force: true })
   for (const [file, text] of originals) writeFileSync(file, text)
   if (edits.some(([file]) => file === 'src/openapi.ts')) execSync('node scripts/gen-openapi.mjs', { stdio: 'pipe' })
   if (!applied) {

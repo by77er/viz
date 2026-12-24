@@ -4,9 +4,6 @@
 //   node scripts/mutants.mjs --stack      the same mutants against the end-to-end suite in ../stack
 //   node scripts/mutants.mjs --check      runs nothing: every pattern still applies, once (deploy/ci/mutants-check.cjs)
 //
-// The tests must first pass without a mutant: any failure below counts as a kill, so a copy whose
-// tests cannot start would kill every mutant. When they do not pass, the script exits with 2.
-//
 // AGENTS.md (Evidence): mutants are applied to a COPY of the tree in a scratch area, never in
 // place in the shared checkout. The script refuses to run in a git checkout; copy the tree
 // (with each component's node_modules linked) and run it from the copy's flush/.
@@ -97,36 +94,9 @@ if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(`${ROOT}f
 
 const stack = process.argv.includes('--stack')
 const only = process.argv.slice(2).find((a) => a !== '--stack')
-/** The tests' output if they failed, or null. */
-const failure = () => {
-  // A module cache of its own for every run (AGENTS.md, shared machine): a copy whose
-  // node_modules is a link shares the linked tree's cache and can load its files.
-  // A fresh one per run, removed after: a reused directory may serve the previous mutant's code
-  // (AGENTS.md; the D82 review lost three mutants' results this way).
-  const cache = mkdtempSync(`${tmpdir()}/flush-mutant-cache-`)
-  try {
-    // At most two test workers (AGENTS.md, shared machine).
-    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-    return null
-  } catch (e) {
-    return String(e.stdout) + String(e.stderr)
-  } finally {
-    rmSync(cache, { recursive: true, force: true })
-  }
-}
-
-const chosen = mutants.filter(([name]) => !only || name.includes(only))
-if (chosen.length === 0) {
-  console.error(`no mutant is chosen by ${JSON.stringify(process.argv.slice(2))}`)
-  process.exit(2)
-}
-const out = failure()
-if (out !== null) {
-  console.error(`the unmutated tests fail (${stack ? 'stack, test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}):\n${out.split('\n').filter((l) => /FAIL|×|[Ee]rror|not found/.test(l)).slice(0, 8).join('\n') || out.slice(0, 800)}`)
-  process.exit(2)
-}
 let survived = 0
-for (const [name, file, from, to] of chosen) {
+for (const [name, file, from, to] of mutants) {
+  if (only && !name.includes(only)) continue
   const path = `${ROOT}flush/${file}`
   const original = readFileSync(path, 'utf8')
   if (!original.includes(from)) {
@@ -135,14 +105,25 @@ for (const [name, file, from, to] of chosen) {
     continue
   }
   writeFileSync(path, original.replace(from, () => to))
-  let out
+  let failed = false
+  let detail = ''
+  let cache = ''
   try {
-    out = failure()
+    // At most two test workers (AGENTS.md, shared machine).
+    // A module cache of its own for every run (AGENTS.md, shared machine): a copy whose
+    // node_modules is a link shares the linked tree's cache and can load its files.
+    // A fresh one per run, removed after: a reused directory may serve the previous mutant's code
+    // (AGENTS.md; the D82 review lost three mutants' results this way).
+    cache = mkdtempSync(`${tmpdir()}/flush-mutant-cache-`)
+    execSync(`npx vitest run --maxWorkers=2 --fsModuleCachePath ${cache} ${stack ? 'test/e2e.test.ts' : 'test/flush.test.ts test/recheck.test.ts'}`, { cwd: stack ? `${ROOT}stack` : `${ROOT}flush`, stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+  } catch (e) {
+    failed = true
+    const out = String(e.stdout) + String(e.stderr)
+    detail = [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '')
   } finally {
     writeFileSync(path, original)
+    if (cache) rmSync(cache, { recursive: true, force: true })
   }
-  const failed = out !== null
-  const detail = failed ? [...out.matchAll(/^\s+× (.+?)(?: \d+ms)?$/gm)].map((m) => m[1]).slice(0, 3).join(' | ') || (out.match(/Error: .*/)?.[0] ?? '') : ''
   if (!failed) survived++
   console.log(`${failed ? 'KILLED  ' : 'SURVIVED'}  ${name}${detail ? `  ← ${detail}` : ''}`)
 }

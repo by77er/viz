@@ -135,7 +135,7 @@ const chosen = MUTANTS.filter(([name]) => !only || (only.startsWith('re:') ? new
 const base = run([...new Set(chosen.flatMap(([, , , , tests]) => tests ?? TESTS))])
 if (base.failed || base.crashed) {
   console.error(`the unmutated tests fail (${base.detail}); fix that first`)
-  process.exit(2)
+  process.exit(1)
 }
 let killed = 0
 for (const [name, file, from, to, tests] of chosen) {
