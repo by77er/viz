@@ -467,8 +467,9 @@ export type AppendResult =
    * may run maps it (shard/README.md, "Rollout").
    * `rate` (added 2026-12-05, D85): the tenant is over the ingest byte rate the request named
    * (`bytesPerSecond`); `retryAfterMs` is when enough of the window's bytes have aged out. The
-   * tenant over a limit, like `tenant`: edge answers it 429. A caller before D85 never sends
-   * `bytesPerSecond`, so never receives it (and would treat it as `tenant`).
+   * only refusal edge answers 429: the tenant has used up a limit of its own (D116; the others are
+   * 503). A caller before D85 never sends `bytesPerSecond`, so never receives it (and would treat it
+   * as `tenant`).
    */
   | { status: 'backpressure'; scope: BackpressureScope; retryAfterMs: number }
   | { status: 'stale_epoch'; epoch: number }

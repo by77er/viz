@@ -1,7 +1,8 @@
 /**
- * A request refused with 429 stores nothing (D77; spikes/s10-signals-trial/README.md, "A request
- * refused at the end can be partly stored"), and a retry of a body this isolate saw refused is
- * refused before it is decoded ("A 429 costs edge a full decode").
+ * A request refused for a full buffer stores nothing (D77; spikes/s10-signals-trial/README.md, "A
+ * request refused at the end can be partly stored"), is answered 503 and told so (D116), and a
+ * retry of a body this isolate saw refused is refused before it is decoded ("A 429 costs edge a
+ * full decode").
  *
  * The shapes are S10's: a tenant whose spans (or log records, or series) go to two shards, one of
  * which has room and one of which is full; and a sender that retries the same body.
@@ -13,7 +14,7 @@ import { Shard } from '../../shard/src/shard'
 import { SpanCollector } from '../src/spans'
 import { LogCollector } from '../src/logs'
 import { Collector } from '../src/batch'
-import { type PrwSeries, makeKey, newTenant, postWrite, setPool, shardStub } from './helpers'
+import { FULL, type PrwSeries, makeKey, newTenant, postWrite, refusalOf, setPool, shardStub } from './helpers'
 import { type ResourceM, lokiProto, postSignal, signalPool, storedBatches, tracesProto } from './otelhelpers'
 
 afterEach(() => clearCaches())
@@ -93,14 +94,14 @@ function countDecodes(): { n: number; restore(): void } {
   return counter
 }
 
-describe('defect 1: a 429 stores nothing (two shards, one full)', () => {
-  it('OTLP traces: one shard full, the other with room: 429 and neither shard holds a batch of the request', async () => {
+describe('defect 1: a refusal for a full buffer stores nothing (two shards, one full)', () => {
+  it('OTLP traces: one shard full, the other with room: refused, and neither shard holds a batch of the request', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 3), ...servicesOn(spans, t.tenant, 1, 3)], 20)
     const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
-    expect(res.status).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     expect(Number(res.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1)
     expect(await storedCount(spans, t.tenant)).toEqual([0, 0])
     // Once the full shard has room, the same request is stored whole, once.
@@ -111,35 +112,35 @@ describe('defect 1: a 429 stores nothing (two shards, one full)', () => {
     expect(await storedCount(spans, t.tenant)).toEqual([1, 1])
   })
 
-  it('OTLP traces, one shard, several batches: the buffer has room for the first batch only: 429 and nothing stored', async () => {
+  it('OTLP traces, one shard, several batches: the buffer has room for the first batch only: refused, and nothing stored', async () => {
     const t = await tenant(1)
     const spans = signalPool(t.map, 'traces')
     // Batches of at most 16 KiB; room for about one.
     await shardStub(spans, 0).configure({ tenantMaxBytes: 20_000 })
     const body = traces(['svc-a'], 200, 400)
     const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf', { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 16_384 }) } })
-    expect(res.status).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     expect(await storedCount(spans, t.tenant)).toEqual([0])
   })
 
-  it('Loki push: one log shard full: 429 and nothing stored', async () => {
+  it('Loki push: one log shard full: refused, and nothing stored', async () => {
     const t = await tenant(2)
     const logs = signalPool(t.map, 'logs')
     await shardStub(logs, 0).configure({ tenantMaxBytes: 1 })
     const jobs = [...servicesOn(logs, t.tenant, 0, 2), ...servicesOn(logs, t.tenant, 1, 2)]
     const body = lokiProto(jobs.map((j) => ({ labels: `{job="${j}"}`, entries: Array.from({ length: 10 }, (_, i) => ({ ts: NOW + BigInt(i), line: `line ${i} of ${j}` })) })))
     const res = await postSignal('/loki/api/v1/push', t.key, body, 'application/x-protobuf')
-    expect(res.status, await res.clone().text()).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     expect(await storedCount(logs, t.tenant)).toEqual([0, 0])
   })
 
-  it('Remote Write: one metric shard full: 429 and nothing stored', async () => {
+  it('Remote Write: one metric shard full: refused, and nothing stored', async () => {
     const t = await tenant(2)
     await shardStub(t.map, 1).configure({ tenantMaxBytes: 1 })
     const jobs = [...servicesOn(t.map, t.tenant, 0, 2), ...servicesOn(t.map, t.tenant, 1, 2)]
     const series: PrwSeries[] = jobs.map((j) => ({ labels: [['__name__', 'up'], ['job', j]], samples: [{ ts: Date.now(), value: 1 }] }))
     const res = await postWrite(t.key, series)
-    expect(res.status).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     expect(await storedCount(t.map, t.tenant)).toEqual([0, 0])
   })
 })
@@ -152,13 +153,13 @@ describe('defect 2: a refused retry is not decoded again', () => {
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
     const decodes = countDecodes()
     try {
-      const statuses: number[] = []
+      const answers: string[] = []
       for (let i = 0; i < 5; i++) {
         const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
-        statuses.push(res.status)
+        answers.push(await refusalOf(res))
         expect(Number(res.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1)
       }
-      expect(statuses).toEqual([429, 429, 429, 429, 429])
+      expect(answers).toEqual([FULL, FULL, FULL, FULL, FULL])
       expect(decodes.n).toBeLessThanOrEqual(2)
     } finally {
       decodes.restore()
@@ -167,17 +168,17 @@ describe('defect 2: a refused retry is not decoded again', () => {
 })
 
 
-describe('D77: what is left after a refusal, and when 429 may not be said', () => {
+describe('D77: what is left after a refusal, and when it may not say that nothing was stored', () => {
   it('the shard that granted room gets it back when another refuses: no grant is left held', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 3), ...servicesOn(spans, t.tenant, 1, 3)], 20)
-    expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(429)
+    expect(await refusalOf(postSignal('/v1/traces', t.key, body, 'application/x-protobuf'))).toBe(FULL)
     expect(await shardStub(spans, 0).stats()).toMatchObject({ reservations: 0, reservedBytes: 0, reserved: 1 })
   })
 
-  it('a grant lost between the two calls (a shard restarted), then refused at append after the other shard stored its part: 503, never 429', async () => {
+  it('a grant lost between the two calls (a shard restarted), then refused at append after the other shard stored its part: 503, and not told that nothing was stored', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
@@ -189,7 +190,9 @@ describe('D77: what is left after a refusal, and when 429 may not be said', () =
       const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
       expect(res.status).toBe(503)
       expect(Number(res.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1)
-      expect(await res.text()).toContain('retry the whole request')
+      const told = await res.text()
+      expect(told).toContain('retry the whole request')
+      expect(told).not.toContain('nothing was stored')
       expect(await storedCount(spans, t.tenant)).toEqual([1, 0])
     } finally {
       proto.reserve = real
@@ -208,12 +211,13 @@ describe('D77: what is left after a refusal, and when 429 may not be said', () =
       await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
       const res = await postSignal('/v1/traces', t.key, traces([...servicesOn(spans, t.tenant, 0, 3), ...servicesOn(spans, t.tenant, 1, 3)], 20, 200, 1), 'application/x-protobuf')
       expect(res.status).toBe(503)
+      expect(await res.text()).not.toContain('nothing was stored')
     } finally {
       proto.reserve = real
     }
   })
 
-  it('a request of one batch is appended without reserving (no extra call), and a 429 for it stored nothing', async () => {
+  it('a request of one batch is appended without reserving (no extra call), and a refusal of it stored nothing', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     const proto = Shard.prototype as unknown as { reserve: Shard['reserve'] }
@@ -228,7 +232,7 @@ describe('D77: what is left after a refusal, and when 429 may not be said', () =
       expect((await postSignal('/v1/traces', t.key, one, 'application/x-protobuf')).status).toBe(200)
       expect(calls).toBe(0)
       await shardStub(spans, 0).configure({ tenantMaxBytes: 1 })
-      expect((await postSignal('/v1/traces', t.key, traces(servicesOn(spans, t.tenant, 0, 1), 3, 200, 1), 'application/x-protobuf')).status).toBe(429)
+      expect(await refusalOf(postSignal('/v1/traces', t.key, traces(servicesOn(spans, t.tenant, 0, 1), 3, 200, 1), 'application/x-protobuf'))).toBe(FULL)
       expect(await storedCount(spans, t.tenant)).toEqual([1, 0])
       expect(calls).toBe(0)
     } finally {
@@ -243,8 +247,8 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(429) // marks the tenant
-    expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(429) // remembered
+    expect(await refusalOf(postSignal('/v1/traces', t.key, body, 'application/x-protobuf'))).toBe(FULL) // marks the tenant
+    expect(await refusalOf(postSignal('/v1/traces', t.key, body, 'application/x-protobuf'))).toBe(FULL) // remembered
     const proto = Shard.prototype as unknown as { reserve: Shard['reserve']; append: Shard['append'] }
     const [realR, realA] = [proto.reserve, proto.append]
     let calls = 0
@@ -258,7 +262,7 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     }
     try {
       const inside = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
-      expect(inside.status).toBe(429)
+      expect(await refusalOf(inside)).toBe(FULL)
       expect(Number(inside.headers.get('Retry-After'))).toBe(1)
       expect(calls).toBe(0)
       for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 64 << 20 })
@@ -284,12 +288,12 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, 'application/x-protobuf'))).toBe(FULL)
     await new Promise((r) => setTimeout(r, 1100))
     const decodes = countDecodes()
     try {
       const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
-      expect(res.status).toBe(429)
+      expect(await refusalOf(res)).toBe(FULL)
       expect(Number(res.headers.get('Retry-After'))).toBe(1)
       expect(decodes.n).toBe(0)
     } finally {
@@ -304,7 +308,7 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     const spans = signalPool(t.map, 'traces')
     await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, 'application/x-protobuf'))).toBe(FULL)
     // Another body of t that goes only to the shard with room: accepted.
     expect((await postSignal('/v1/traces', t.key, traces(servicesOn(spans, t.tenant, 0, 2), 5, 200, 2), 'application/x-protobuf')).status).toBe(200)
     // The same bytes from another tenant: its own shards, decoded and accepted.
@@ -320,7 +324,7 @@ describe('D77: refusing before decoding is never longer than the shard said, and
     const series: PrwSeries[] = jobs.map((j) => ({ labels: [['__name__', 'up'], ['job', j]], samples: [{ ts: Date.now(), value: 1 }] }))
     const decodes = countDecodes()
     try {
-      for (let i = 0; i < 4; i++) expect((await postWrite(t.key, series)).status).toBe(429)
+      for (let i = 0; i < 4; i++) expect(await refusalOf(postWrite(t.key, series))).toBe(FULL)
       expect(decodes.n).toBe(2)
     } finally {
       decodes.restore()
@@ -328,8 +332,8 @@ describe('D77: refusing before decoding is never longer than the shard said, and
   })
 })
 
-describe('D77 with D82: a shard that gives up recorded payloads for a request still stores nothing of it on a 429', () => {
-  it('one shard has room only once its recorded payloads are given up, the other is full: 429, no batch and no grant left on either; with room, stored once', async () => {
+describe('D77 with D82: a shard that gives up recorded payloads for a request still stores nothing of it when it is refused', () => {
+  it('one shard has room only once its recorded payloads are given up, the other is full: refused, no batch and no grant left on either; with room, stored once', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     const s0 = shardStub(spans, 0)
@@ -346,7 +350,7 @@ describe('D77 with D82: a shard that gives up recorded payloads for a request st
     // Smaller than what shard 0 retains, so it fits there once that is given up, and only then.
     const body = traces([...servicesOn(spans, t.tenant, 0, 3), ...servicesOn(spans, t.tenant, 1, 3)], 10, 200, 1)
     const res = await postSignal('/v1/traces', t.key, body, 'application/x-protobuf')
-    expect(res.status).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     for (const s of [s0, s1]) expect(await s.stats()).toMatchObject({ reservations: 0, reservedBytes: 0 })
     expect((await s0.describe(t.tenant))!.nextSeq).toBe(d.nextSeq)
     expect((await s1.describe(t.tenant))?.nextSeq ?? 1).toBe(1)

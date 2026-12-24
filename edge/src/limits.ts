@@ -92,7 +92,8 @@ export function limitsFrom(raw: string | undefined): Limits {
   try {
     o = JSON.parse(raw)
   } catch {
-    throw new HttpError(500, 'INGEST_LIMITS is not valid JSON')
+    // The deployment's fault, not the sender's: a status it retries, so nothing is lost while it is put right.
+    throw new HttpError(503, 'INGEST_LIMITS is not valid JSON', { 'Retry-After': '30' })
   }
   const out: Limits = { ...DEFAULT_LIMITS }
   if (o && typeof o === 'object') {

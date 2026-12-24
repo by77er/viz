@@ -4,7 +4,7 @@
  * M-1: a grant counts against D37's in-flight limits as one append of its largest batch (its
  * batches go one at a time), so a request of more batches, or more bytes, to one shard than those
  * limits is admitted on an idle shard, and two large requests can share a shard.
- * M-2: no grant outlives its request: after every outcome of a request (ok, 429, 503, the series
+ * M-2: no grant outlives its request: after every outcome of a request (ok, refused, the series
  * rounds, a stale epoch, a status this code does not know, a thrown append) the shards it routed
  * to hold no reservation.
  * m-4: the edge-side properties whose mutants survived the review's subset of the suite.
@@ -17,7 +17,7 @@ import { clearCaches } from '../src/index'
 import { MAX_BODY_BYTES, earlyStats, noteOutcome, planCost, refuseKnown } from '../src/early'
 import { type Plan, clearMapCache } from '../src/route'
 import { SpanCollector } from '../src/spans'
-import { type PrwSeries, makeKey, newTenant, postWrite, setPool, shardStub } from './helpers'
+import { FULL, type PrwSeries, makeKey, newTenant, postWrite, refusalOf, setPool, shardStub } from './helpers'
 import { type ResourceM, postSignal, signalPool, storedBatches, tracesProto } from './otelhelpers'
 
 afterEach(() => clearCaches())
@@ -131,11 +131,11 @@ describe('M-1: a grant is one append of its largest batch against the in-flight 
 })
 
 describe('M-2: no grant outlives its request', () => {
-  it('R2: a metrics request at the active-series limit (series rounds, then 429): no grant is left, and another tenant is not refused for load', async () => {
+  it('R2: a metrics request at the active-series limit (series rounds): no grant is left, and another tenant is not refused for load', async () => {
     const t = await tenant(1, 10)
     const series: PrwSeries[] = Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', 'api'], ['n', String(i)]], samples: [{ ts: Date.now(), value: i }] }))
     const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    expect([200, 429, 503]).toContain(res.status)
+    expect([400, 503]).toContain(res.status)
     const st = await shardStub(t.map, 0).stats()
     expect(st).toMatchObject({ reservations: 0, reservedBytes: 0 })
     expect(st.reserved).toBeGreaterThanOrEqual(2)
@@ -190,13 +190,13 @@ describe('M-2: no grant outlives its request', () => {
     }
   })
 
-  it('a 429 at reserve: the shard that granted is released (and nothing is appended)', async () => {
+  it('refused at reserve: the shard that granted is released (and nothing is appended)', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     await shardStub(spans, 1).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 400, 400)
     const res = await postSignal('/v1/traces', t.key, body, PROTO, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 16_384 }) } })
-    expect(res.status).toBe(429)
+    expect(await refusalOf(res)).toBe(FULL)
     await noGrants([spans])
   })
 })
@@ -240,7 +240,7 @@ function countDecodes(): { n: number; restore(): void } {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () => {
-  it('R1: an append that throws counts as stored: a later refusal of the request (after a re-route) is 503, never 429', async () => {
+  it('R1: an append that throws counts as stored: a later refusal of the request (after a re-route) does not say that nothing was stored', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     // Cache the map at epoch 1 in this isolate, then publish epoch 2.
@@ -262,12 +262,13 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
       const res = await postSignal('/v1/traces', t.key, body, PROTO, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 16_384 }) } })
       expect(threw).toBe(true)
       expect(res.status).toBe(503)
+      expect(await res.text()).not.toContain('nothing was stored')
     } finally {
       proto.append = real
     }
   })
 
-  it('R4: a duplicate is not counted as stored: a request whose only appended part was already stored, refused on the other shard, is 429', async () => {
+  it('R4: a duplicate is not counted as stored: a request whose only appended part was already stored, refused on the other shard, stored nothing', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
     const a = servicesOn(spans, t.tenant, 0, 1)
@@ -283,14 +284,14 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
       // Slot 0's batch is byte-identical to the one stored (a duplicate); slot 1 is refused for room.
       const body = tracesProto([...a.map((svc) => ({ svc, seed: 1 })), ...b.map((svc) => ({ svc, seed: 2 }))].map(({ svc, seed }) => resourceOf(svc, 20, 50, seed)))
       const res = await postSignal('/v1/traces', t.key, body, PROTO)
-      expect(res.status).toBe(429)
+      expect(await refusalOf(res)).toBe(FULL)
     } finally {
       proto.reserve = realR
     }
     expect((await storedBatches(spans, t.tenant)).get(0)!.length).toBe(before.get(0)!.length)
   })
 
-  it('R5: the series rounds give up after a part was stored: 503, never 429', async () => {
+  it('R5: the series rounds give up after a part was stored: 503, and not told that nothing was stored', async () => {
     const t = await tenant(2, 20) // a share of 10 per shard
     const a = servicesOn(t.map, t.tenant, 0, 1)[0]!
     const b = servicesOn(t.map, t.tenant, 1, 1)[0]!
@@ -300,7 +301,9 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
       ...Array.from({ length: 400 }, (_, i) => ({ labels: [['__name__', 'up'], ['job', b], ['n', String(i)]] as [string, string][], samples: [{ ts: at, value: i }] })),
     ]
     const res = await postWrite(t.key, series, { env: { INGEST_LIMITS: JSON.stringify({ maxBatchBytes: 4096 }) } })
-    expect(res.status, await res.clone().text()).toBe(503)
+    const told = await res.text()
+    expect(res.status, told).toBe(503)
+    expect(told).not.toContain('nothing was stored')
     await noGrants([t.map])
   })
 
@@ -309,13 +312,13 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, PROTO))).toBe(FULL)
     await setPool(t.tenant, { ...t.map, epoch: 2 })
     clearMapCache() // the map only; the remembered body stays
     await wait(1100)
     const decodes = countDecodes()
     try {
-      expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(429)
+      expect(await refusalOf(postSignal('/v1/traces', t.key, body, PROTO))).toBe(FULL)
       expect(decodes.n).toBe(1)
     } finally {
       decodes.restore()
@@ -327,7 +330,7 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, PROTO))).toBe(FULL)
     // Not gzip: decoded (and refused as a bad body), not refused as the remembered one.
     const res = await postSignal('/v1/traces', t.key, body, PROTO, { headers: { 'Content-Encoding': 'gzip' } })
     expect(res.status).toBe(400)
@@ -338,7 +341,7 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, PROTO))).toBe(FULL)
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 64 << 20 })
     await wait(1100)
     expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(200)
@@ -361,7 +364,7 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     const spans = signalPool(t.map, 'traces')
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 1 })
     const body = traces([...servicesOn(spans, t.tenant, 0, 2), ...servicesOn(spans, t.tenant, 1, 2)], 20)
-    for (let i = 0; i < 2; i++) expect((await postSignal('/v1/traces', t.key, body, PROTO)).status).toBe(429)
+    for (let i = 0; i < 2; i++) expect(await refusalOf(postSignal('/v1/traces', t.key, body, PROTO))).toBe(FULL)
     for (const s of [0, 1]) await shardStub(spans, s).configure({ tenantMaxBytes: 64 << 20 })
     await wait(1100)
     const realR = proto.reserve
