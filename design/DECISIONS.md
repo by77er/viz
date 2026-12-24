@@ -567,8 +567,9 @@ a person in the control plane. `write_dashboard` mode `apply` is refused for an 
 with an offer to propose) rather than silently turned into a proposal; whether a caller may
 apply comes from the control plane's `whoami` (`mayApply`). The agent surface has no apply,
 approve, revert or delete tool, and it does not honour `admin`: agent keys get explicit
-scopes. A tenant can let agents apply (`agentsMayApply`); applying a proposal that creates a
-dashboard then follows the same rule as a direct create.
+scopes. A tenant can let agents apply (`agentsMayApply`). Applying a proposal, of whatever kind and whoever wrote it,
+follows the same rule as a direct write (since 2026-12-24 for a change too, so that "a person applies" holds with several
+agents).
 
 **Alternatives.** (a) The control plane turns an agent's apply into a proposal and says so
 (its behaviour for `PATCH`), with the agent surface passing that through. (b) New dashboards

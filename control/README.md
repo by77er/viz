@@ -310,8 +310,9 @@ revision, plus a message.
 - **Decline** needs a reason. A proposer may withdraw their own.
 - **Expiry**: 30 days by default (`general.proposalTtlDays`, 1 to 90). An overdue proposal
   counts as expired at once; the alarm then closes it and writes the audit entry.
-- **Agents.** An agent may not apply a proposal it wrote or edited, whatever scopes its key
-  has, unless `general.agentsMayApply` is true (default false). For the same reason an
+- **Agents.** An agent applies no proposal, whatever scopes its key has, unless
+  `general.agentsMayApply` is true (default false): 403 `self-apply` for one it wrote or edited,
+  403 `agents-may-not-apply` for any other. It may decline one. For the same reason an
   agent's direct patch becomes a proposal, and its create, revert, delete and restore are
   refused with 403 `agents-may-not-apply`.
 
@@ -332,8 +333,7 @@ a person for review instead of describing it in text.
 - **Apply** is whole (no `changes`, no `baseRevision`; 422 otherwise) and needs the right
   to create dashboards directly: `dashboards:apply` (or `admin`) and, for an agent,
   `agentsMayApply`. So an agent key is refused with 403 `agents-may-not-apply` whatever its
-  scopes, its own proposal or another agent's, unlike a change, which an agent with the
-  apply scope may apply for another. The spec is validated again; the dashboard is created by
+  scopes, its own proposal or another agent's, as for a change. The spec is validated again; the dashboard is created by
   the same code as `POST /dashboards`, its revision 1 of kind `apply` with the proposal and
   proposer recorded, and the person who applied it as creator. One audit entry,
   `proposal.apply`, with `created: true`.
@@ -1440,7 +1440,8 @@ What the tests establish:
   removed panel, an append to an array edited underneath: all `needsRebase` and refused;
   one on an untouched panel: clean, applied, both edits kept); rebase by editing; edit then
   apply; decline; expiry; an agent applying its own proposal, with and without the apply
-  scope, after editing someone else's, and with `agentsMayApply` on.
+  scope, after editing someone else's, and with `agentsMayApply` on; another agent applying it (refused, dry run
+  included) and declining it.
 - **Proposals that create a dashboard** (`creation.test.ts`, 11 tests). An agent proposes
   a new dashboard: 202, nothing created; listed without the spec, shown with it; the review
   gives revision 1 and the summary; a dry-run apply equals the real one and writes nothing; a
@@ -2430,10 +2431,6 @@ ratelimit (1).
   (training knowledge). Rapid changes to one key or setting would then fail in the drain
   and be retried by the alarm 30 s later, in order. Local KV does not enforce the limit, so
   this path is tested only with a KV that fails entirely.
-- **Two agents can approve each other's changes.** The rule is that an agent may not apply
-  its own proposal; an agent with the apply scope may apply another's change. (Not a
-  proposal that creates a dashboard: that needs `agentsMayApply`, as a direct create does.)
-  Do not give agents `dashboards:apply` until that is wanted.
 - **Release 1 against a proposal that creates a dashboard was not run.** That the previous
   release fails closed on such a row ("Versioned storage" above) rests on reading its
   handlers. What is tested: its runner opens version 2 storage unchanged, and this release

@@ -28,7 +28,7 @@ Each service checks its own scopes, exactly as written; a key holds any of them.
 
 ## Kinds {#kinds}
 
-A key is made as kind `key` (a person or a program) or `agent`. Changes made with an agent's key are shown as made by an agent, and an agent cannot apply its own proposals unless the tenant's setting `agentsMayApply` is on. Give each agent a key of its own with only the scopes it needs; OAuth grants for MCP clients are agent keys too.
+A key is made as kind `key` (a person or a program) or `agent`. Changes made with an agent's key are shown as made by an agent, and an agent cannot apply proposals, its own or anyone's, unless the tenant's setting `agentsMayApply` is on. Give each agent a key of its own with only the scopes it needs; OAuth grants for MCP clients are agent keys too.
 
 ## Make a key {#create}
 

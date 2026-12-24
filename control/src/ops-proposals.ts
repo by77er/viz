@@ -484,10 +484,12 @@ const apply: Op = (t, c) => {
   if (isCreation(row)) return applyCreation(t, c, row, b)
   const by = JSON.parse(row.by) as Actor
   const editors = JSON.parse(row.editors) as Actor[]
-  // An agent never approves its own work, whatever scopes its key has, unless the tenant allows it.
-  const own = by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject)
-  if (c.id.kind === 'agent' && own && !general(t).agentsMayApply) {
-    throw new Problem(403, 'self-apply', 'An agent may not apply a proposal it wrote or edited.', 'Ask a person, or another reviewer, to apply it. An admin can allow this with the general setting "agentsMayApply".')
+  // An agent applies nothing, its own work or another's, whatever scopes its key has, unless the tenant allows it.
+  if (!mayApply(t, c)) {
+    const own = by.subject === c.id.subject || editors.some((e) => e.subject === c.id.subject)
+    const fix = 'Ask a person with dashboards:apply to review and apply it. An admin can allow agents to apply with the general setting "agentsMayApply".'
+    if (own) throw new Problem(403, 'self-apply', 'An agent may not apply a proposal it wrote or edited.', fix)
+    throw new Problem(403, 'agents-may-not-apply', 'An agent may not apply proposals in this tenant, whoever wrote them.', fix)
   }
   const dash = loadDashboard(t, row.dashboard)
   const expected = baseOf(c, b, false)
