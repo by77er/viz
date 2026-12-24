@@ -57,8 +57,12 @@ function counting(base: StackEnv) {
 describe('what happens without anyone calling it', () => {
   it('a seal leads to a flush, a flush to a maintenance run, and the run leaves a marker that says when to look again', async () => {
     const [a] = sim.tenants
+    // The samples end in the last minute of the hour before this one. Files of an open day are merged by the hour of their newest
+    // sample, and a merge may not jump over a file of another hour: with samples up to now, the files sent in the first minutes of an
+    // hour lie on both sides of it, now and then in an order that leaves nothing to merge.
+    const sentAt = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 60_000
     for (let i = 0; i < 5; i++) {
-      expect(await ingest(sim, a!, r, 6, 3, 0)).toBe(204)
+      expect(await ingest(sim, a!, r, 6, 3, 0, sentAt)).toBe(204)
       for (const s of sim.shards) await shard(s).seal(a!.name)
     }
     // The seals put messages on the flush queue; the stack's queue handler consumes them.

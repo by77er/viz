@@ -14,9 +14,14 @@
 //    itself (no redirect, x-viz-route ingest, Deprecation and Link headers) and answers
 //    /.well-known/oauth-authorization-server with a 308 to the same path on the domain; where the
 //    release serves the web app, each alias also answers its documents and a missing hashed asset
-//    with a 308 to the domain (the app is served on the domain only; D75 with D74). Retried
-//    until the health timeout, as locations pick up the new gateway. Not with --url or --no-hosts
-//    (after a rollback, which may restore a release from before D75, whose issuer is vis.bitcru.sh).
+//    with a 308 to the domain (the app is served on the domain only; D75 with D74). On the domain
+//    and on each alias, /mcp is a protected resource of that host (D102): asked without a
+//    credential it answers 401 with a challenge that names that host's own metadata, the metadata
+//    names <that host>/mcp as the resource and the domain as the one authorization server, and the
+//    root form is the 404 that names the path form (D103); an alias serves all three itself, with
+//    the same Deprecation and Link headers. Retried until the health timeout, as locations pick up
+//    the new gateway. Not with --url or --no-hosts (after a rollback, which may restore a release
+//    from before D75, whose issuer is vis.bitcru.sh, or from before D102).
 // 4. Where the release serves the web app (the manifest's viz-gateway has an app build; D74): the
 //    app as app/serve.json says it is served, through the public URL: every document with its
 //    headers and the released document's bytes; EVERY file of the version (the build's, also those
@@ -71,6 +76,64 @@ export async function waitHealthy(base, timeoutMs, expectRelease) {
   }
 }
 
+/** An MCP client's first call, with no credential: `initialize`, which /mcp answers with its challenge. */
+const MCP_INITIALIZE = {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'viz-deploy-smoke', version: '1' } } }),
+}
+
+/** What is wrong with the headers that tell a caller of an alias where the path has moved (D75 point 2), or null. */
+function successorProblem(res, base, path) {
+  const deprecation = res.headers.get('Deprecation')
+  const link = res.headers.get('Link') ?? ''
+  return /^@\d+$/.test(deprecation ?? '') && link.includes(`<${base}${path}>; rel="successor-version"`) ? null : `lacks Deprecation (${deprecation}) or the successor Link (${link})`
+}
+
+/**
+ * /mcp as a protected resource of `host` (D102), asked as an MCP client discovers it (RFC 9728 §5.1 and §3): the
+ * unauthenticated call, the metadata its challenge must name, and the root form of the metadata (D103). A client given
+ * https://<host>/mcp drops metadata that names another resource (§3.3), so a redirect to the canonical host, or metadata that
+ * names it, ends its sign-in; `base` is the one authorization server either way. Returns the problems found.
+ */
+async function mcpProblems(host, base, f, ua) {
+  const problems = []
+  const own = host === new URL(base).host ? base : `https://${host}`
+  const PATH = '/.well-known/oauth-protected-resource/mcp'
+  const ROOT = '/.well-known/oauth-protected-resource'
+  const ask = async (path, init, check) => {
+    const what = `${host}: ${init.method ?? 'GET'} ${path}`
+    try {
+      const r = await f(`${own}${path}`, { ...init, headers: { ...ua, ...init.headers }, redirect: 'manual' })
+      const text = await r.text()
+      if (r.status >= 300 && r.status < 400) return void problems.push(`${what} was redirected (${r.status} to ${r.headers.get('Location')}); an MCP client given ${own}/mcp must be served there`)
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {}
+      for (const p of check(r, json)) problems.push(`${what} ${p}`)
+      const moved = own === base ? null : successorProblem(r, base, path)
+      if (moved) problems.push(`${what} ${moved}`)
+    } catch (e) {
+      problems.push(`${what}: ${e.cause?.code ?? e.message}`)
+    }
+  }
+  await ask('/mcp', MCP_INITIALIZE, (r) => {
+    const challenge = r.headers.get('WWW-Authenticate') ?? ''
+    if (r.status !== 401) return [`without a credential answered ${r.status}, not 401`]
+    return /^Bearer /.test(challenge) && challenge.includes(`resource_metadata="${own}${PATH}"`) && /scope="[^"]+"/.test(challenge) ? [] : [`answered a challenge that does not name ${own}${PATH} and the scopes (WWW-Authenticate ${JSON.stringify(challenge)})`]
+  })
+  await ask(PATH, {}, (r, json) => {
+    if (r.status !== 200 || json === null) return [`answered ${r.status}${json === null ? ', not JSON' : ''}`]
+    const out = []
+    if (json.resource !== `${own}/mcp`) out.push(`names the resource ${JSON.stringify(json.resource)}, not ${own}/mcp`)
+    if (JSON.stringify(json.authorization_servers) !== JSON.stringify([base])) out.push(`names the authorization servers ${JSON.stringify(json.authorization_servers)}, not ${base} alone: OAuth must have one issuer`)
+    return out
+  })
+  await ask(ROOT, {}, (r, json) => (r.status === 404 && json?.resource_metadata === `${own}${PATH}` ? [] : [`answered ${r.status}, resource_metadata ${JSON.stringify(json?.resource_metadata ?? null)}, not 404 naming ${own}${PATH}`]))
+  return problems
+}
+
 /**
  * D75's hosts, once: `{ ok, problems }`. `base` is the canonical origin; `aliases` the hostnames
  * kept for the transition. Unauthenticated requests only (a 401 from ingest is the data path served).
@@ -90,14 +153,15 @@ export async function checkHostsOnce(base, aliases, f = fetch, { app = null } = 
   } catch (e) {
     problems.push(`${canonical}: OAuth metadata: ${e.cause?.code ?? e.message}`)
   }
+  for (const host of [canonical, ...aliases]) problems.push(...(await mcpProblems(host, base, f, ua)))
   for (const host of aliases) {
     try {
       const w = await f(`https://${host}/api/v1/write`, { method: 'POST', headers: { ...ua, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy' }, body: new Uint8Array(0), redirect: 'manual' })
       await w.body?.cancel()
-      const link = w.headers.get('Link') ?? ''
+      const moved = successorProblem(w, base, '/api/v1/write')
       if (w.status >= 300 && w.status < 400) problems.push(`${host}: POST /api/v1/write was redirected (${w.status} to ${w.headers.get('Location')}); data senders must be served there`)
       else if (w.headers.get('x-viz-route') !== 'ingest') problems.push(`${host}: POST /api/v1/write answered ${w.status} without x-viz-route ingest`)
-      else if (!/^@\d+$/.test(w.headers.get('Deprecation') ?? '') || !link.includes(`<${base}/api/v1/write>; rel="successor-version"`)) problems.push(`${host}: POST /api/v1/write lacks Deprecation (${w.headers.get('Deprecation')}) or the successor Link (${link})`)
+      else if (moved) problems.push(`${host}: POST /api/v1/write ${moved}`)
     } catch (e) {
       problems.push(`${host}: POST /api/v1/write: ${e.cause?.code ?? e.message}`)
     }
@@ -314,7 +378,7 @@ export async function checkDocs(base, { fetchImpl = fetch } = {}) {
       }
     }
     // The MCP endpoint without a credential: the challenge an agent follows to sign in (mcp/; this only reads it).
-    const mcp = await ask('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'viz-deploy-smoke', version: '1' } } }) })
+    const mcp = await ask('/mcp', MCP_INITIALIZE)
     if (want('POST /mcp without a credential', mcp, 401)) {
       const challenge = mcp.headers.get('www-authenticate') ?? ''
       if (!/^Bearer /.test(challenge) || !/resource_metadata="[^"]+\/\.well-known\/oauth-protected-resource\/mcp"/.test(challenge) || !/scope="[^"]+"/.test(challenge)) problems.push(`POST /mcp without a credential: WWW-Authenticate ${JSON.stringify(challenge)} does not name the resource metadata and the scopes`)

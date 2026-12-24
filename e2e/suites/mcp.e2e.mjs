@@ -641,7 +641,7 @@ test('MCP-67 a request that is not safe to approve never gets that far', async (
   const cases = {
     'no PKCE': [{ code_challenge: undefined, code_challenge_method: undefined }, /code_challenge is required/], 'plain PKCE': [{ code_challenge_method: 'plain' }, /must be S256/],
     'the implicit flow': [{ response_type: 'token' }, /response_type must be code/], 'another resource': [{ resource: 'https://example.org/mcp' }, /issues tokens only for/],
-    'a scope that is never granted': [{ scope: 'read admin' }, /Unknown scope\(s\): admin/], 'another redirect': [{ redirect_uri: 'https://example.org/callback' }, /redirect_uri is missing or is not one the application registered/],
+    'a scope that is never granted': [{ scope: 'read admin' }, /a permission that viz does not offer \(admin\)/], 'another redirect': [{ redirect_uri: 'https://example.org/callback' }, /redirect_uri is missing or is not one the application registered/],
     'an unknown application': [{ client_id: 'made-up' }, /not registered with this server/],
   }
   for (const [what, [more, says]] of Object.entries(cases)) {

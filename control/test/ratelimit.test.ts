@@ -115,23 +115,23 @@ afterEach(() => {
 })
 
 describe('the source limits: registration and the authorization page, per network, before the body is read', () => {
-  it('register and authorize share one budget per network; over it, 429 too_many_requests with Retry-After; another network is served; the metadata, preflights and other methods are not counted', async () => {
+  it('register and authorize have a budget each per network; over it, 429 too_many_requests with Retry-After; another network is served; the metadata, preflights and other methods are not counted', async () => {
     const l = limited(ALL)
     const a = ip()
     const clientId = await newClient()
     const { challenge } = await pkce()
-    for (let i = 0; i < 3; i++) expect((await l.register(a)).status).toBe(201)
-    expect((await l.send(authorizeUrl(clientId, challenge), { from: a })).status).toBe(200)
-    expect((await l.send(authorizeUrl(clientId, challenge), { from: a, method: 'HEAD' })).status).toBe(200)
+    for (let i = 0; i < 5; i++) expect((await l.register(a)).status).toBe(201)
     // Not counted: the metadata, a preflight on any of the four, a method an endpoint does not serve.
     expect((await l.send('/.well-known/oauth-authorization-server', { from: a })).status).toBe(200)
     for (const p of ['/oauth/register', '/oauth/authorize', '/oauth/token', '/oauth/revoke']) expect((await l.send(p, { method: 'OPTIONS', from: a })).status, p).toBeLessThan(429)
     expect((await l.send('/oauth/register', { method: 'GET', from: a })).status).toBe(405)
     expect((await l.send('/oauth/authorize', { method: 'POST', from: a })).status).toBe(405)
-    // The sixth counted request in the minute.
+    // The sixth counted registration in the minute. The page has its own five, a HEAD among them.
     const reg = await l.register(a)
     expect429(reg)
     expect(reg.body.error_description).toMatch(/your network/)
+    for (let i = 0; i < 4; i++) expect((await l.send(authorizeUrl(clientId, challenge), { from: a })).status).toBe(200)
+    expect((await l.send(authorizeUrl(clientId, challenge), { from: a, method: 'HEAD' })).status).toBe(200)
     // The authorization page is for a person: a page, with the same code and header.
     const page = await l.send(authorizeUrl(clientId, challenge), { from: a })
     expect(page.status).toBe(429)
