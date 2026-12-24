@@ -11,7 +11,7 @@ const kindOf = (url: unknown) => webhookUrlProblem(url)?.kind ?? null
 describe('where a webhook may point', () => {
   it('an https URL at a public host name, with any path, query and port', () => {
     for (const url of [
-      'https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX', 'https://discord.com/api/webhooks/1/token', 'https://example.com', 'https://example.com:8443/a?b=c#d',
+      'https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX', 'https://discord.com/api/webhooks/1/token', 'https://example.com', 'https://example.com:8443/a?b=c', 'https://example.com/a%23b?c=%23d',
       'https://viz-sink.team.workers.dev/hook', 'HTTPS://Hooks.Example.COM/x', 'https://bücher.example.com/x', 'https://a_b.example.com/x', 'https://example.com./x', 'https://xn--p1ai.xn--p1ai/',
       'https://127.0.0.1.nip.example.com/', 'https://10.example.com/', 'https://localhost.example.com/', `https://example.com/${'x'.repeat(WEBHOOK_URL_MAX - 20)}`,
     ]) expect(webhookUrlProblem(url), url).toBeNull()
@@ -54,15 +54,34 @@ describe('where a webhook may point', () => {
     expect(kindOf('https://user:pass@localhost/')).toBe('unreachable')
   })
 
-  it('nothing that is not a web address, and not the shortened form viz shows', () => {
+  it('no fragment: it would never be sent', () => {
+    for (const url of ['https://hooks.example.com/x#y', 'https://hooks.example.com/x#', 'https://hooks.example.com#y', 'https://hooks.example.com/?a=b#c']) {
+      expect(webhookUrlProblem(url), url).toMatchObject({ kind: 'unsafe', message: 'must not have a fragment ("#" and what follows): it is never sent' })
+    }
+    expect(kindOf('https://127.0.0.1/#x')).toBe('unreachable')
+  })
+
+  it('not the shortened form viz shows, whatever a tool has made of it on its way back', () => {
+    const shown = `https://hooks.example.com/${SHORTENED}#7f3a9c21${SHORTENED}`
+    const [marked, unmarked] = [new URL(shown).href, `https://hooks.example.com/${SHORTENED}`]
+    expect(marked).toBe('https://hooks.example.com/%E2%80%A6#7f3a9c21%E2%80%A6')
+    const damaged = [
+      shown, unmarked, marked, marked.toLowerCase(), new URL(unmarked).href, encodeURI(shown), `${shown} `, shown.replace(/#.*/, ''), new URL(shown.replace(/#.*/, '')).href, SHORTENED,
+      // Sent as Latin-1, read as Latin-1 or CP1252, folded to ASCII, or left out.
+      ...['?', '\u00e2\u0080\u00a6', '\u00e2\u20ac\u00a6', '...', ''].map((x) => shown.replaceAll(SHORTENED, x)),
+    ]
+    for (const url of damaged) expect(webhookUrlProblem(url), url).not.toBeNull()
+    expect(damaged.slice(0, 10).map((url) => webhookUrlProblem(url)!.message)).toEqual(Array(10).fill('is the shortened form viz shows, not the address itself'))
+  })
+
+  it('nothing that is not a web address', () => {
     for (const v of [undefined, null, 7, {}, ['https://example.com'], '', 'hooks.example.com/x', '//hooks.example.com/x', 'https://', 'https://exa mple.com/', 'ftp://example.com/', 'file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,x', 'wss://example.com/']) {
       expect(kindOf(v), String(v)).toBe('invalid')
     }
-    expect(webhookUrlProblem(`https://hooks.example.com/${SHORTENED}`)).toMatchObject({ kind: 'invalid', message: 'is the shortened form viz shows, not the address itself' })
   })
 
   it('an answer never quotes the address, says what is wrong after the field\'s name, and ends with what to do', () => {
-    for (const url of ['http://hooks.example.com/T0K3N', 'https://T0K3N:T0K3N@hooks.example.com/T0K3N', 'https://T0K3N/T0K3N', 'https://10.0.0.1/T0K3N', 'T0K3N', 'https://T0K3N.internal/', `https://example.com/T0K3N${'x'.repeat(WEBHOOK_URL_MAX)}`, `https://example.com/T0K3N${SHORTENED}`]) {
+    for (const url of ['http://hooks.example.com/T0K3N', 'https://T0K3N:T0K3N@hooks.example.com/T0K3N', 'https://T0K3N/T0K3N', 'https://10.0.0.1/T0K3N', 'T0K3N', 'https://T0K3N.internal/', `https://example.com/T0K3N${'x'.repeat(WEBHOOK_URL_MAX)}`, `https://example.com/T0K3N${SHORTENED}`, 'https://example.com/T0K3N#T0K3N']) {
       const p = webhookUrlProblem(url)!
       expect(`${p.message} ${p.fix}`.toLowerCase(), url.slice(0, 60)).not.toContain('t0k3n')
       expect(p.message, url.slice(0, 60)).toMatch(/^(must|is) /)

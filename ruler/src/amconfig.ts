@@ -523,10 +523,14 @@ export function addressesOf(config: unknown): string[] {
 /** The mark of each address (`WebhookConfig.url`): the notifier makes and keeps them. */
 export type Marks = ReadonlyMap<string, string>
 
-/** An address as it may be shown: where it points, and its mark if it has one. The rest can be the credential. */
+/**
+ * An address as it may be shown: where it points, and its mark if it has one. The rest can be the
+ * credential. It is made so that whatever a tool does to it (encodes or loses the ellipsis, drops the
+ * fragment) is refused as an address, and that it ends as an earlier release knows a shown one.
+ */
 export function shownAddress(url: string, marks: Marks): string {
   const mark = marks.get(url)
-  return `${URL.canParse(url) ? `${new URL(url).origin}/` : ''}${SHORTENED}${mark === undefined ? '' : `#${mark}`}`
+  return `${URL.canParse(url) ? `${new URL(url).origin}/` : ''}${SHORTENED}${mark === undefined ? '' : `#${mark}${SHORTENED}`}`
 }
 
 /** `o` with only what `fields` lists of it, each as its type. The rest is not used and may be anything, a credential too, so it is only named. */

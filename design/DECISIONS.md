@@ -6801,7 +6801,7 @@ point. The ruler applies it to every receiver of a notifier config, control to t
    notification for it fails at once, with the reason in the monitor's history. Both are named
    wherever a receiver is shown (`integrations[].problem`).
 4. **A read shows where an address points and a mark, never its path** or query, which for many
-   services are the credential: `https://hooks.example.com/…#7f3a9c21`. The mark is random, stored
+   services are the credential: `https://hooks.example.com/…#7f3a9c21…`. The mark is random, stored
    beside the config and the same wherever the same address stands. An address sent back in that form
    means the stored one; one that means none is refused. A field viz does not use is refused, and in a
    config stored before that it is shown without its value.

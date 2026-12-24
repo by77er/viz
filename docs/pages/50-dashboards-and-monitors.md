@@ -67,7 +67,7 @@ curl -sS "https://viz.bitcru.sh/api/v1/monitors?dryRun=true" \
 
 ### Notifications {#notifications}
 
-`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again. A field viz does not use is refused.
+`PUT /api/v1/monitors/notifier` sets where alerts go, in Alertmanager's shape; the tenant's webhook from [the notifications setting](/docs/control#notifications) is its default receiver. A webhook secret is write-only, and the path of an address is often a credential too, so `GET` shows neither: `has_secret`, and for an address where it points and a mark, `https://hooks.example.com/…#7f3a9c21…`. The mark is the same wherever the same address stands. Sent back in that form, an address keeps its stored value and secret, so what `GET` answers can be changed and `PUT` again. A field viz does not use is refused.
 
 A webhook's address must be `https` and name a public host: not an IP address, not a name that exists only inside a network, and without a user name or password in it. Redirects are not followed: a receiver that answers with one has not received the notification, and the monitor's history says so. A receiver has at most 16 destinations.
 

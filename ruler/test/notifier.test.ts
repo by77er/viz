@@ -305,7 +305,7 @@ describe('the outbox: tries and the pauses between them', () => {
     let h = ok(await t.stub.health(t.tenant))
     expect(h).toMatchObject({ outboxDepth: 1, oldestUndeliveredAgeMs: 0, deadLetters: 0 })
     const entry = ok(await t.stub.outbox(t.tenant)).entries[0]!
-    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: expect.stringMatching(/^https:\/\/receiver\.example\.com\/…#[0-9a-f]{8}$/) })
+    expect(entry).toMatchObject({ status: 'pending', attempts: 1, lastError: 'HTTP 503', receiver: 'hook', integration: 'webhook[0]', url: expect.stringMatching(/^https:\/\/receiver\.example\.com\/…#[0-9a-f]{8}…$/) })
     await t.run(T0 + 10 * MIN)
     expect(t.w.received.length).toBe(3)
     expect(new Set(t.w.received.map((r) => r.key))).toEqual(new Set([entry.idempotencyKey]))

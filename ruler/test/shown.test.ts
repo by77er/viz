@@ -25,7 +25,7 @@ const C = 'https://hooks.example.com:8443/hook?key=T0K3N-of-c'
 const SLACK = 'https://hooks.slack.example.com/services/T0K3N-of-slack'
 const SECRET_A = 'T0K3N-signing-secret-of-a'
 const SECRET_B = 'T0K3N-signing-secret-of-b'
-const SHOWN = /^https:\/\/hooks\.example\.com\/…#[0-9a-f]{8}$/
+const SHOWN = /^https:\/\/hooks\.example\.com\/…#[0-9a-f]{8}…$/
 
 const route = { receiver: 'ops', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' }
 const CONFIG = {
@@ -82,7 +82,7 @@ describe('what a read shows of an address', () => {
     const rpcs = await Promise.all([s.stub.getConfig(s.tenant), s.stub.outbox(s.tenant), s.stub.health(s.tenant), s.stub.listAlerts(s.tenant), s.stub.notificationLog(s.tenant, 'm_1'), s.stub.describe(s.tenant, [{ ref: 'x', labels: {}, fingerprints: [] }])])
     expect(rpcs.map((r) => r.status)).toEqual(rpcs.map(() => 'ok'))
     expect([...answers, JSON.stringify(rpcs)].filter((text) => text.includes('T0K3N'))).toEqual([])
-    expect(ok(await s.stub.outbox(s.tenant)).entries.map((e) => e.url.replace(/#[0-9a-f]{8}$/, '#'))).toEqual([
+    expect(ok(await s.stub.outbox(s.tenant)).entries.map((e) => e.url.replace(/#[0-9a-f]{8}…$/, '#'))).toEqual([
       'https://hooks.example.com/…#', 'https://hooks.example.com/…#', 'https://hooks.example.com:8443/…#', 'https://hooks.slack.example.com/…#',
     ])
   })
@@ -93,8 +93,8 @@ describe('what a read shows of an address', () => {
     const [a, b, c] = config.receivers[0].webhook_configs.map((x: { url: string }) => x.url) as [string, string, string]
     expect(config.receivers[0]).toEqual({
       name: 'ops',
-      webhook_configs: [{ url: expect.stringMatching(SHOWN), has_secret: true }, { url: expect.stringMatching(SHOWN), format: 'json', has_secret: true }, { url: expect.stringMatching(/^https:\/\/hooks\.example\.com:8443\/…#[0-9a-f]{8}$/), has_secret: false }],
-      slack_configs: [{ api_url: expect.stringMatching(/^https:\/\/hooks\.slack\.example\.com\/…#[0-9a-f]{8}$/), channel: '#ops' }],
+      webhook_configs: [{ url: expect.stringMatching(SHOWN), has_secret: true }, { url: expect.stringMatching(SHOWN), format: 'json', has_secret: true }, { url: expect.stringMatching(/^https:\/\/hooks\.example\.com:8443\/…#[0-9a-f]{8}…$/), has_secret: false }],
+      slack_configs: [{ api_url: expect.stringMatching(/^https:\/\/hooks\.slack\.example\.com\/…#[0-9a-f]{8}…$/), channel: '#ops' }],
     })
     expect(new Set([a, b, c]).size).toBe(3)
     expect(config.receivers[1].webhook_configs[0].url, 'b again, in another receiver').toBe(b)
@@ -157,13 +157,28 @@ describe('sending back what was shown', () => {
     const s = await saved()
     const { config } = await s.read()
     const other = (await (await saved()).read()).config
-    for (const url of ['https://hooks.example.com/…', 'https://hooks.example.com/…#00000000', other.receivers[0].webhook_configs[0].url, '…']) {
+    for (const url of ['https://hooks.example.com/…', 'https://hooks.example.com/…#00000000…', other.receivers[0].webhook_configs[0].url, '…']) {
       for (const query of ['', '?dryRun=true']) {
         const r = await s.put({ route, receivers: [{ name: 'ops', webhook_configs: [{ url: B }, { url }] }] }, query)
-        expect([r.status, r.json.problems], url).toEqual([422, [{ path: 'receivers[0].webhook_configs[1].url', message: 'is the shortened form viz shows, not the address itself', fix: 'Give the full address of the receiving endpoint.' }]])
+        expect([r.status, r.json.problems], url).toEqual([422, [{ path: 'receivers[0].webhook_configs[1].url', message: 'is the shortened form viz shows, not the address itself', fix: 'Give the full address of the receiving endpoint. An address that is to stay can be sent back exactly as it was shown.' }]])
       }
     }
     expect((await s.read()).config).toEqual(config)
+  })
+
+  it('whatever a tool has made of a shown address, it is refused: the stored one and its secret stay', async () => {
+    const s = await saved()
+    const { config } = await s.read()
+    const shown = config.receivers[0].webhook_configs[0].url as string
+    const damages: ((x: string) => string)[] = [
+      (x) => new URL(x).href, encodeURI, (x) => x.replaceAll('…', '?'), (x) => x.replaceAll('…', '...'), (x) => x.replaceAll('…', ''),
+      (x) => x.replaceAll('…', '\u00e2\u0080\u00a6'), (x) => x.replaceAll('…', '\u00e2\u20ac\u00a6'), (x) => x.replace(/#.*/, ''), (x) => new URL(x.replace(/#.*/, '')).href, (x) => `${x} `,
+    ]
+    for (const damage of damages) {
+      const r = await s.put({ ...config, receivers: [{ ...config.receivers[0], webhook_configs: [{ ...config.receivers[0].webhook_configs[0], url: damage(shown) }] }, config.receivers[1]] })
+      expect([r.status, r.json.problems.map((p: { path: string }) => p.path)], damage(shown)).toEqual([422, ['receivers[0].webhook_configs[0].url']])
+    }
+    expect((await s.delivered())[0]).toEqual([A, 'a'])
   })
 
   it('a dry run answers what the save would, and saves nothing', async () => {

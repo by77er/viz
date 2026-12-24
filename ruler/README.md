@@ -1127,7 +1127,7 @@ monitor's page), and so is an address set in control before the rule.
 **What a read shows** (`redactConfig`, `shownAddress`). For many services the path of a webhook's
 address is the credential: whoever has it can post there. So no read holds one, whatever the key: the
 config, the outbox RPC, a refusal and a dry run show where an address points and a mark,
-`https://hooks.example.com/…#7f3a9c21`; a signing secret is `has_secret`. The mark is random and
+`https://hooks.example.com/…#7f3a9c21…`; a signing secret is `has_secret`. The mark is random and
 stored (`meta`, k `marks`), so it says nothing about the address, and it is the same wherever the same
 address stands: whoever may write the config can tell two on one host apart. It lasts as long as the
 config holds the address; one saved by an earlier release gets its mark when it is first shown.
