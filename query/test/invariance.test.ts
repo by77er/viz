@@ -9,7 +9,7 @@
  *   3. after everything is flushed and the shards have discarded: all lake.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
-import { QUERIES, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, ledgerOf, run, sealAll, seriesIn, shardOf, workload, world } from './world'
+import { QUERIES, type Tenant, type World, api, cost, discardAll, expected, flushAll, ingest, ledgerOf, run, runLazy, sealAll, seriesIn, shardOf, workload, world } from './world'
 
 const STATUS: Record<string, number> = { bad_data: 400, execution: 422, unsupported: 422 }
 
@@ -75,7 +75,10 @@ async function runAll(w: World, name: string): Promise<Moment> {
 describe('results do not depend on where the rows are', () => {
   let w: World
   beforeAll(async () => {
-    w = await world()
+    // Tenant a as control makes one: its streams registered before it writes (D111). Tenant b as one
+    // that wrote before production ran `logged` (D61): its ledger hears of a stream with its first flush.
+    w = await world(2, undefined, { unregistered: ['b'] })
+    await runLazy(w)
     await ingest(w)
   })
 
@@ -84,8 +87,12 @@ describe('results do not depend on where the rows are', () => {
     // Both tenants really have a stream in both shard objects.
     for (const t of [w.a, w.b]) for (const s of w.shards) expect((await shardOf(s).describe(t.name))?.nextSeq, `${t.name} in ${s}`).toBeGreaterThan(1)
 
-    // ── 1. Everything in shard tails. The ledgers have never heard of these streams. ──
-    for (const t of [w.a, w.b]) expect((await ledgerOf(t).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })).watermarks).toEqual([])
+    // ── 1. Everything in shard tails. a's ledger names its streams and no unit of them; b's has never heard of its own. ──
+    const planOf = (t: Tenant) => ledgerOf(t).plan({ table: 'metric_samples', minTs: 0, maxTs: Number.MAX_SAFE_INTEGER })
+    const [planA, planB] = [await planOf(w.a), await planOf(w.b)]
+    expect([planA.files, planB.files]).toEqual([[], []])
+    for (const s of w.shards) expect(planA.watermarks.find((m) => m.shard === s)).toMatchObject({ seq: 0, incarnation: (await shardOf(s).describe(w.a.name))!.incarnation })
+    expect(planB.watermarks).toEqual([])
     const tail = await runAll(w, 'all tail')
     const c1 = tail.costs.get('a/rate-sum-by')!
     expect(c1).toMatchObject({ files: 0, shards: 2 })

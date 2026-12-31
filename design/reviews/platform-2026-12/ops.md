@@ -308,6 +308,17 @@ Held back until the repair was on `main` (`c3e1f734`, 2026-12-24).
   held in every case. The README says so now.
 - **Repair.** The script listens for the three signals, lets a request under way finish, deletes the secret and says what exists.
 
+### OPS-F20 (minor), repaired in #47: one tenant's merges could end the maintenance run that others share
+
+Held back until the repair was in production (`770dde41`, 2026-12-31, 18:12 UTC). It is the other half of OPS-F18.
+
+- **What happened.** A sample whose value never changes takes 0.4 to 0.9 bytes in a merged file, and merges were priced by size. 33 million such samples (150,000 series over
+  55 minutes, within the default limits), sent in a minute and a half, led to two runs ended at 32.0 and 30.0 s of CPU, beside runs of 18.7, 29.8 and 30.4 s.
+- **Whom else it reached.** One run takes up to 20 messages, of any tenants, one after the other. When it was ended, the tenants after the heavy one got nothing done until
+  their messages came again, and each delivery spent one of five retries. Read in `consumeMaintBatch`, not tried with two tenants. Merges and expiry were late; nothing was lost.
+- **Repair.** Merges are priced by what is in the files. Every tenant's expiry and deletion come before anybody's merges. A batch that comes back does one smaller merge and sends what is due
+  for the others on as messages of their own (D113 points 5 to 7). Not run again with this load.
+
 ### OPS-F10 (minor): when Cloudflare refuses the token, the deploy stops at a number, and no page says what to do
 
 - **Reproduce.** `CLOUDFLARE_API_TOKEN=<not a token> node deploy/resources.mjs ensure --stage <s>`: `resources: Cloudflare

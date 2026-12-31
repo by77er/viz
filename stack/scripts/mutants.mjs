@@ -6,8 +6,8 @@
 //     whose pattern does not occur in its file (STALE) or occurs more than once (AMBIGUOUS: only the
 //     first is mutated); applies nothing, runs no test, writes nothing, so it may run in the
 //     checkout. Exits 1 if any pattern does not apply (deploy/ci/mutants-check.cjs).
-// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway, failures. Paths are
-// relative to the root of the tree the script sits in.
+// Parts: trigger, signals, compaction, precedence, deletion, limit, review, publication, gateway, registration,
+// failures. Paths are relative to the root of the tree the script sits in.
 //
 // The commands the chosen mutants name must first pass without one: any failure below counts as a
 // kill, so a copy whose tests cannot start would kill every mutant. When one fails, it exits with 2.
@@ -53,6 +53,8 @@ const T = {
   janitorPub: ['janitor', `npx vitest run ${W} test/publication.test.ts`],
   stackPub: ['stack', `npx vitest run ${W} test/publisher.test.ts`],
   gatewayE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W}`],
+  registration: ['stack', `npx vitest run ${W} test/registration.test.ts`],
+  registrationE2E: ['stack', `npx vitest run -c vitest.gateway.config.ts ${W} test/gateway/registration.e2e.test.ts`],
   compactFailed: ['compact', `npx vitest run ${W} test/failed.test.ts`],
   compactPrice: ['compact', `npx vitest run ${W} test/price.test.ts test/footer.test.ts test/budget.test.ts`],
   failed: ['stack', `npx vitest run ${W} test/failed.test.ts`],
@@ -63,6 +65,23 @@ const T = {
 }
 
 const mutants = [
+  // ── Registration before writes, from sender to shard (D61, D111) ──
+  ['registration', 'a shard takes a new stream\'s first write unregistered', 'shard/src/shard.ts', T.registration,
+    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", 'return true'],
+  ['registration', 'a stream that holds rows waits for its registration too (a tenant of the mode before is refused)', 'shard/src/shard.ts', T.registration,
+    "return this.mode() === 'lazy' || s.registered || s.nextSeq > 1", "return this.mode() === 'lazy' || s.registered"],
+  ['registration', 'edge answers a registering refusal 429', 'edge/src/route.ts', T.registration,
+    "if (scope === 'overload' || scope === 'registering')", "if (scope === 'overload')"],
+  ['registration', 'streams registered ahead for metrics only', 'edge/src/streams.ts', T.registration,
+    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ['registration', 'streams registered ahead for metrics only (from the bootstrap on)', 'edge/src/streams.ts', T.registrationE2E,
+    'const maps = [map, ...DERIVED_SIGNALS.map((s) => signalPool(map, s)).filter((m) => m !== null)]', 'const maps = [map]'],
+  ['registration', 'control does not ask for a new tenant', 'control/src/tenant.ts', T.registrationE2E,
+    'const registered = await askForStreams(this.streams, tenant, null)', 'const registered = true'],
+  ['registration', 'a tenant is not made when viz-ingest has no such entrypoint', 'control/src/streams.ts', T.registrationE2E,
+    '  } catch {\n    return false\n  } finally {', '  } finally {'],
+  ['registration', 'control does not ask before it publishes a changed map', 'control/src/tenant.ts', T.registrationE2E,
+    "if (op === 'settings.put' && input.params.section === 'pool' && !dryRun) {", 'if (false) {'],
   // ── Part 1: flush triggering ──
   ['trigger', 'a seal writes no notification', 'shard/src/shard.ts', T.shardTrigger,
     "    sql.exec(`INSERT INTO notify (tenant, due) VALUES (?, ?) ON CONFLICT (tenant) DO UPDATE SET due = excluded.due`, tenant, now)\n", ''],

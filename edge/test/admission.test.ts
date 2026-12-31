@@ -307,6 +307,24 @@ describe('m-4: the review\'s surviving edge mutants, each pinned by a test', () 
     await noGrants([t.map])
   })
 
+  it('R5: the series rounds give up with nothing stored: 503 that says so, and not that a buffer is full', async () => {
+    const t = await tenant(1, 20)
+    const real = proto.append
+    // The tenant's window moves with every append: each is over the limit, and names none of the request's own series.
+    proto.append = async () => ({ status: 'series_limit', refused: [], current: 20 }) as never
+    try {
+      const res = await postWrite(t.key, [{ labels: [['__name__', 'up'], ['job', 'a']], samples: [{ ts: Date.now(), value: 1 }] }])
+      const told = await res.text()
+      expect(res.status, told).toBe(503)
+      expect(told).toContain('active series changed while the request was appended; nothing was stored')
+      expect(told).not.toContain('buffer')
+      expect(res.headers.get('Retry-After')).toBe('1')
+    } finally {
+      proto.append = real
+    }
+    await noGrants([t.map])
+  })
+
   it('R2: a remembered body is decoded again when the tenant\'s map moved (another epoch), not refused on its old plan', async () => {
     const t = await tenant(2)
     const spans = signalPool(t.map, 'traces')
