@@ -10,7 +10,7 @@ Both APIs are described in full, with every schema, in [/openapi.json](/openapi.
 
 ## Dashboards {#dashboards}
 
-A dashboard is a `viz.dashboard/v1` JSON document: metadata, variables, panels (a map by panel id), layout. Its schema is the MCP tool `get_schema`, or the resource `viz://schema/dashboard/v1`. Every change makes a new numbered revision. A dashboard keeps 500 of them: past that, old ones are removed, evenly over its history, and never the current one or what it was a day, a week and a month ago. A deleted dashboard can be restored until the time the answer gives, normally 30 days.
+A dashboard is a `viz.dashboard/v1` JSON document: metadata, variables, panels (a map by panel id), layout. Its schema is the MCP tool `get_schema`, or the resource `viz://schema/dashboard/v1`. Every change makes a new numbered revision. A dashboard keeps 500 of them: past that, old ones are removed, evenly over its history, and never the current one or what it was at the end of each of the last seven days and of the last five weeks (UTC). The same happens when a tenant's dashboards pass 64 MiB together. A deleted dashboard can be restored for 30 days (`restorableUntil`), or for a shorter time in a tenant that has deleted more than 2,000 or 64 MiB of them since.
 
 ```sh title=List_dashboards check=curl
 curl -sS https://viz.bitcru.sh/api/v1/control/dashboards -H "Authorization: Bearer $VIZ_KEY"
@@ -33,7 +33,7 @@ Every write takes `"dryRun": true`: it runs every check and reports exactly what
 
 ### Proposals {#proposals}
 
-A proposal holds named changes, each a group of operations with a reason, so a reviewer can accept some and not others. `GET /api/v1/control/proposals/{proposal}` reviews it against the dashboard as it is now. `POST …/apply` applies it whole, or the changes named in `"changes"`, as a new revision attributed to whoever applied it, with the proposer recorded; `POST …/decline` declines it with a reason. A proposer can have 100 open proposals (a tenant 1,000), and a closed one can be read for 30 days. An agent cannot apply its own proposal unless the tenant allows agents to apply. Agents propose with the MCP tool `propose_dashboard_change`, after checking the change with `preview_dashboard_change`.
+A proposal holds named changes, each a group of operations with a reason, so a reviewer can accept some and not others. `GET /api/v1/control/proposals/{proposal}` reviews it against the dashboard as it is now. `POST …/apply` applies it whole, or the changes named in `"changes"`, as a new revision attributed to whoever applied it, with the proposer recorded; `POST …/decline` declines it with a reason. A proposer can have 100 open proposals (a tenant 1,000), and a closed one can be read for 30 days, or until 1,000 others or 16 MiB have been closed after it. An agent cannot apply its own proposal unless the tenant allows agents to apply. Agents propose with the MCP tool `propose_dashboard_change`, after checking the change with `preview_dashboard_change`.
 
 ### Routes {#dashboard-routes}
 

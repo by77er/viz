@@ -64,7 +64,7 @@ const CHANGE_NAME = /^[a-z][a-z0-9_-]{0,47}$/
 
 function load(t: Tenant, id: string): PropRow {
   const row = t.one<PropRow>(`SELECT ${COLUMNS} FROM proposals WHERE tenant = ? AND id = ?`, t.tenant, id)
-  if (!row) throw new Problem(404, 'not-found', 'No such proposal, or it is no longer kept.', 'List the ones there are with GET /api/v1/control/proposals?status=all. One that was applied, declined or expired is kept for 30 days; the audit log says what became of it.')
+  if (!row) throw new Problem(404, 'not-found', 'No such proposal, or it is no longer kept.', 'List the ones there are with GET /api/v1/control/proposals?status=all. One that was applied, declined or expired is kept for 30 days, or less when very many are closed; the audit log says what became of it.')
   return row
 }
 

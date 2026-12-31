@@ -6885,9 +6885,10 @@ D88 and D89 describe):
 (e) *What is kept of dashboards and proposals gives way before a change is refused* (`control/src/kept.ts`, caps in `control/src/caps.ts`):
 - Dashboards in use, deleted ones and proposals are counted apart. Deleting a dashboard, or closing a proposal, makes room at once.
 - Past 500 revisions of a dashboard, or 64 MiB in use, old revisions go, those left being spread over the whole history (`grid`). What a dashboard
-  was a day, a week and a month ago, its newest revisions and what an open proposal is based on stay.
-- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first.
-- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days. The audit log has their outline, not their content.
+  was at the end of each of the last seven days and of the last five weeks (UTC) stays, and so do the current one and what an open proposal is based on; the newest 50 go last.
+- Deleted dashboards stay for 30 days, within 2,000 and 64 MiB; past that, the ones that existed for the shortest time go first, so a later deletion can shorten
+  the time that an earlier one was given.
+- Open proposals are limited for each proposer as well as for the tenant. Closed ones go after 30 days, or sooner past 1,000 or 16 MiB, those closed first going first. The audit log has their outline, not their content.
 
 **Why.** (a) An end that is only the removal of a record comes later by every cache in between, and KV takes no expiration nearer than 60 s. The documentation
 says that a change to a key reaches every service within 60 s: the two times are chosen so that their sum keeps to it, with 10 s left for KV to take the change.
@@ -6902,6 +6903,9 @@ says that a change to a key reaches every service within 60 s: the two times are
 dashboard is changed in a short time, its earlier states stay, because a revision that was current for long is worth more than many that were not.
 Simulated with hourly edits and 12 of 60 kept, the largest gap is 10 h, against 49 h for the two orders below; after 40 good versions and a script
 that writes each minute for two days, all 40 are kept, against 3 for oldest first.
+The ends of days and weeks are fixed in time, and the end of a week is one of a day, so what has to stay later has stayed all along. They cost at most
+twelve revisions a dashboard with the current one, and that many only when it changes every day: a tenant that changes all its dashboards daily has room for about 5 MiB of
+current ones (680 of 8 KB) before a change is refused, against 64 MiB when they rarely change.
 
 **Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
@@ -6913,16 +6917,22 @@ what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and jo
 next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
 own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
 request alone*: a crash loses the record. (e) *Oldest first* and *shortest-lived first*: the gaps above. *Refuse at the cap and offer a call that prunes*: somebody
-has to see to it each time. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
+has to see to it each time. *What it was 1, 7 and 30 days before each removal*: what it was three days ago is then free to go, and missing
+four days later. *Differences instead of whole revisions*: smaller, and a removed one breaks those after it.
 
 **Storage.** (a) An additive field in a KV record without a version. A reader from before it ignores it and lets the secret end when KV removes the record: with an overlap under 90 s, up to 90 s after
 the rotation. A record without it, written before this release or by a rollback, ends the same way until the next change to its key. (d) `control.Tenant` version 4 (`readableFrom: 1`): two columns on `outbox`
 (`tries`, `retry_at`) and three indexes. The release before reads and empties the same rows in the order of
 the changes; this one takes the rows that release left, several of one name included, and writes the newest. (e) Version 5 (`readableFrom: 1`): two columns, two triggers and three indexes. The release before,
-after a rollback, refuses changes to dashboards numbered 500 or higher and counts proposals as it did.
+after a rollback, has one limit of 64 MiB for dashboards in use, deleted ones and proposals together: once they pass it, it answers every change to a dashboard, and every new proposal, with 409
+`tenant-storage-full`. It counts deleted dashboards towards the 2,000, and refuses changes to dashboards numbered 500 or higher.
 
 **Not covered.** (d) KV has no conditional write. When an object is lost while a write is on its way, its
 successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
+(e) The 64 MiB are the tenant's, not shared out: the new dashboards of one key with `dashboards:apply` can take the place of most of the history of the others, all but what has to stay. That is accepted, because
+such a key may change and delete every dashboard anyway, the ends of days and weeks stay, and the audit entry says what went and by whose change; a share for each key would leave room unused
+in a tenant with one busy key. Closed proposals are not shared out either: many closed by one proposer make those of others go sooner. One proposer can hold all 50 open proposals of one dashboard.
+A change in a tenant at its 64 MiB looks at every dashboard when little may go: about 10 rows read for each.
 
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
 case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write

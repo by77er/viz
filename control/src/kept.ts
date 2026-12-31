@@ -9,15 +9,18 @@ import type { Tenant } from './tenant'
  * - **Revisions** are never the reason to refuse a change. Past a cap old ones go, so that those left are spread
  *   over the dashboard's whole history (`grid`): what was current for a day stays, and of a thousand that
  *   were current for a second each a few do.
- * - **Whatever is done to a dashboard, an earlier state can be put back for 30 days**: what it was a day, a
- *   week and a month ago stays, and so does a deleted dashboard.
+ * - **Whatever is done to a dashboard, an earlier state can be put back**: what it was at the end of each of the
+ *   last seven days and of the last five weeks stays (`moments`). Deleted dashboards are kept too, for 30 days
+ *   within a cap of their own.
  * - **Deleted dashboards** are counted apart from those in use, so deleting one makes room at once.
  * - **Proposals** are counted apart from dashboards, so a key that may only propose cannot keep anybody
- *   from changing one. Open ones are limited, with a share for each proposer; closed ones go after 30 days.
+ *   from changing one. Open ones are limited, with a share for each proposer; closed ones go after 30 days, or
+ *   sooner past a cap. (The limit for one dashboard, 50, is lower than a proposer's share, 100.)
  */
 
-/** Of each dashboard, what it was this many days ago stays. */
-const STAYS_DAYS = [1, 7, 30]
+/** Of each dashboard, what it was at the end of so many days, and of so many weeks, stays. UTC; a week ends with its Sunday. */
+const STAYS_DAYS = 7
+const STAYS_WEEKS = 5
 /** The most revisions one change removes. What is over after that goes with the next one. */
 const MOST_AT_ONCE = 1_000
 /** Which revisions went, by dashboard, for the audit entry of the change that made them go. */
@@ -37,16 +40,35 @@ function grid(at: number, until: number): number {
 }
 
 /**
+ * The moments at which what a dashboard was stays, the latest first: at most eleven, since one of the weeks ends in
+ * the last seven days. They are fixed in time, and the end of a week is the end of a day: a moment that counts
+ * now has counted ever since it was over, so what a dashboard was then has not been removed before. (Moments
+ * counted back from now would not do: what it was three days ago would be free to go, and missing in four days.)
+ */
+export function moments(now: number): number[] {
+  const today = Math.floor(now / DAY_MS) // days since 1970-01-01, a Thursday
+  const monday = today - ((today + 3) % 7)
+  const starts = new Set([...Array.from({ length: STAYS_DAYS }, (_, i) => today - i), ...Array.from({ length: STAYS_WEEKS }, (_, i) => monday - 7 * i)])
+  return [...starts].map((day) => day * DAY_MS)
+}
+
+/** What the tenant's open proposals are based on, by dashboard. */
+function openBases(t: Tenant): Map<string, number[]> {
+  const bases = new Map<string, number[]>()
+  for (const p of t.all<{ dashboard: string; base: number }>("SELECT dashboard, base_number AS base FROM proposals WHERE tenant = ? AND status = 'open'", t.tenant)) bases.set(p.dashboard, [...(bases.get(p.dashboard) ?? []), p.base])
+  return bases
+}
+
+/**
  * Take revisions of one dashboard away, `count` of them or `bytes` in all, whichever is more, as long
  * as there are any that may go: the newest ones last, before them by `grid`, and of equals the oldest first.
  */
-function thin(t: Tenant, dash: { id: string; head: number }, now: number, want: { count?: number; bytes?: number }): { numbers: number[]; bytes: number } {
+function thin(t: Tenant, dash: { id: string; head: number }, now: number, bases: readonly number[], want: { count?: number; bytes?: number }): { numbers: number[]; bytes: number } {
   const { count = 0, bytes = 0 } = want
   const kept = t.all<{ number: number; at: number; bytes: number }>('SELECT number, at, bytes FROM revisions WHERE tenant = ? AND dashboard = ? ORDER BY number', t.tenant, dash.id)
-  // The current one, what open proposals are based on, and what it was a day, a week and a month ago (or at first).
-  const stays = new Set([dash.head])
-  for (const p of t.all<{ base: number }>("SELECT base_number AS base FROM proposals WHERE tenant = ? AND status = 'open' AND dashboard = ?", t.tenant, dash.id)) stays.add(p.base)
-  for (const days of STAYS_DAYS) stays.add((kept.filter((r) => r.at <= now - days * DAY_MS).at(-1) ?? kept[0]!).number)
+  // The current one, what open proposals are based on, and what it was at each of the moments (or at first).
+  const stays = new Set([dash.head, ...bases])
+  for (const moment of moments(now)) stays.add((kept.filter((r) => r.at <= moment).at(-1) ?? kept[0]!).number)
 
   const may = kept
     .map((r, i) => ({ ...r, newest: i >= kept.length - t.caps.newestRevisions, grid: grid(r.at, kept[i + 1]?.at ?? r.at) }))
@@ -72,8 +94,10 @@ const bytesInUse = (t: Tenant): number => t.one<{ n: number | null }>('SELECT SU
 export function makeRoom(t: Tenant, dash: { id: string; head: number }, now: number): Removed {
   const removed: Removed = {}
   let left = MOST_AT_ONCE
+  let bases: Map<string, number[]> | undefined // read once, and only when something has to go
   const take = (d: { id: string; head: number }, want: { count?: number; bytes?: number }): number => {
-    const gone = thin(t, d, now, want)
+    bases ??= openBases(t)
+    const gone = thin(t, d, now, bases.get(d.id) ?? [], want)
     if (gone.numbers.length > 0) removed[d.id] = [...(removed[d.id] ?? []), ...gone.numbers].sort((a, b) => a - b)
     left -= gone.numbers.length
     return gone.bytes
@@ -99,7 +123,7 @@ export function makeRoom(t: Tenant, dash: { id: string; head: number }, now: num
   }
   if (over <= 0) return removed
   const used = t.caps.maxTenantBytes + over
-  throw new Problem(409, 'tenant-storage-full', `The tenant's dashboards would come to ${used} bytes, with as little of their history as viz keeps; the limit is ${t.caps.maxTenantBytes}. Nothing was changed.`, 'Delete a dashboard that is no longer needed, which makes room at once (it can be restored for 30 days), or ask the operator to raise the limit.', { usedBytes: used, limitBytes: t.caps.maxTenantBytes })
+  throw new Problem(409, 'tenant-storage-full', `The tenant's dashboards would come to ${used} bytes, with as little of their history as viz keeps; the limit is ${t.caps.maxTenantBytes}. Nothing was changed.`, 'Delete a dashboard that is no longer needed, which makes room at once (it can be restored for a while, normally 30 days), or ask the operator to raise the limit.', { usedBytes: used, limitBytes: t.caps.maxTenantBytes })
 }
 
 /** Refuse one dashboard more than the tenant may have in use. */

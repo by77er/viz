@@ -1,6 +1,7 @@
 import { runInDurableObject } from 'cloudflare:test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Caps } from '../src/caps'
+import { moments } from '../src/kept'
 import type { Tenant } from '../src/tenant'
 import { type Res, auditOf, call, createDashboard, example, get, makeKey, newTenant, post, stubOf } from './helpers'
 
@@ -127,19 +128,19 @@ describe('the revisions of a dashboard', () => {
 })
 
 describe('the bytes of a tenant\'s dashboards', () => {
-  it('past them, history gives way, from the dashboard with the most; what a dashboard was a day, a week and a month ago stays; when nothing else is left a change is refused, and deleting a dashboard makes room at once', async () => {
+  it('past them, history gives way, from the dashboard with the most; what a dashboard was at the end of the last days and weeks stays; when nothing else is left a change is refused, and deleting a dashboard makes room at once', async () => {
     clock(T)
     const t = await newTenant('kept')
     for (const id of ['a', 'b']) await createDashboard(t.admin, id)
     await edits(t.admin, 'a', 8)
     await edits(t.admin, 'b', 2)
-    await ages(t.tenant, 'a', { 1: 50 * DAY, 2: 40 * DAY, 3: 20 * DAY, 4: 8 * DAY, 5: 5 * DAY, 6: 2 * DAY, 7: 3 * HOUR, 8: 2 * HOUR, 9: HOUR })
+    await ages(t.tenant, 'a', { 1: 50 * DAY, 2: 40 * DAY, 3: 20 * DAY, 4: 14 * DAY, 5: 5.1 * DAY, 6: 4.3 * DAY, 7: 3 * HOUR, 8: 2 * HOUR, 9: HOUR })
     const before = await sizes(t.tenant)
     const one = before.b! / 3
     await setCaps(t.tenant, { maxTenantBytes: Math.round(before.a! + before.b! + one / 2), newestRevisions: 2 })
 
-    // Each new dashboard takes the place of one old revision: of `a`, by the coarsest grid of moments before T that finds them (of 7 one
-    // every 2.3 hours, of 5 every 3 days, of 3 every 12 days, of 1 every 50) and one of the newest last, then of `b`.
+    // Each new dashboard takes the place of one old revision: of `a`, the ones that were current the shortest
+    // first and one of the newest last, then of `b`. T is 4.8 hours into a Sunday: days ended 0.2, 1.2 … 6.2 days ago, weeks 6.2, 13.2 … 34.2.
     const went: (number | string)[] = []
     for (const id of ['c', 'd', 'e', 'f', 'g', 'h']) {
       const was = { a: await numbers(t.admin, 'a'), b: await numbers(t.admin, 'b') }
@@ -169,6 +170,71 @@ describe('the bytes of a tenant\'s dashboards', () => {
     expect((await get(t.admin, '/dashboards?deleted=true')).body.items.map((d: { id: string }) => d.id)).toEqual(['c'])
     await call(t.admin, 'DELETE', '/dashboards/d')
     expect((await post(t.admin, '/dashboards/c/restore')).status).toBe(200)
+    await sizes(t.tenant)
+  })
+
+  it('what a dashboard was at the end of a day that is not a week ago yet stays, and is there when it is', async () => {
+    clock(T)
+    const t = await newTenant('kept')
+    await createDashboard(t.admin, 'a')
+    await edits(t.admin, 'a', 3)
+    await ages(t.tenant, 'a', { 1: 60 * DAY, 2: 5 * DAY, 3: 2 * DAY, 4: HOUR })
+    await setCaps(t.tenant, { maxTenantBytes: (await sizes(t.tenant)).a! + 100, newestRevisions: 1 })
+    expect((await post(t.admin, '/dashboards', { spec: example('service_red', 'b') })).body.code).toBe('tenant-storage-full')
+    clock(T + 3 * DAY)
+    expect((await get(t.admin, '/dashboards/a/revisions/2')).status).toBe(200) // what it was a week ago
+  })
+
+  it('the moments are the ends of the last seven days and of the last five weeks', () => {
+    const at = (now: string) => moments(Date.parse(now)).map((m) => new Date(m).toISOString().replace('T00:00:00.000Z', ''))
+    // 2031-01-01 is a Wednesday. The start of a day is the end of the one before; a Monday that of a week.
+    const days = ['2031-01-01', '2030-12-31', '2030-12-30', '2030-12-29', '2030-12-28', '2030-12-27', '2030-12-26']
+    expect(at('2031-01-01T12:00:00Z')).toEqual([...days, '2030-12-23', '2030-12-16', '2030-12-09', '2030-12-02'])
+    expect(at('2030-12-30T00:00:00Z')).toEqual([...days.slice(2), '2030-12-25', '2030-12-24', '2030-12-23', '2030-12-16', '2030-12-09', '2030-12-02'])
+    expect(at('2030-12-29T23:59:59.999Z')[0]).toBe('2030-12-29')
+  })
+
+  it('however often it is changed, and for months, what it was at each of the moments is there', { timeout: 60_000 }, async () => {
+    const t = await newTenant('kept')
+    clock(T)
+    await createDashboard(t.admin, 'red')
+    await setCaps(t.tenant, { maxRevisionsPerDashboard: 13, newestRevisions: 1 })
+    const all = [{ number: 1, at: T }]
+    let base = (await get(t.admin, '/dashboards/red')).body.revision
+    let now = T
+    let most = 0
+    for (let n = 2; n <= 220; n++) {
+      now += ((n * 7919) % 17) * HOUR + MINUTE // from a minute to 16 hours: 73 days in all
+      clock(now)
+      const r = await patch(t.admin, 'red', base, `edit ${n}`)
+      expect(r.status, r.text).toBe(200)
+      base = r.body.revision
+      all.push({ number: n, at: now })
+      const kept = await numbers(t.admin, 'red')
+      const was = moments(now).map((m) => (all.filter((r) => r.at <= m).at(-1) ?? all[0]!).number)
+      expect(kept, `after edit ${n}`).toEqual(expect.arrayContaining(was))
+      most = Math.max(most, new Set(was).size)
+      expect(kept.length).toBeLessThanOrEqual(13)
+    }
+    expect(now - T).toBeGreaterThan(60 * DAY)
+    expect(most).toBe(11)
+  })
+
+  it('one change removes about a thousand revisions at most, and the next one goes on', async () => {
+    const t = await newTenant('kept')
+    for (const id of ['a', 'b', 'c', 'd', 'e']) await createDashboard(t.admin, id)
+    await sql(t.tenant, `INSERT INTO revisions (tenant, dashboard, number, revision, spec, bytes, at, by, message, kind, summary)
+      WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 402) SELECT d.tenant, d.id, i, 'r', '{}', 1000, i, '{}', '', 'patch', '[]' FROM dashboards d, n WHERE d.tenant = ?`, t.tenant)
+    await sql(t.tenant, 'UPDATE dashboards SET head = 402 WHERE tenant = ?', t.tenant)
+    const left = async () => (await sql<{ n: number }>(t.tenant, 'SELECT COUNT(*) AS n FROM revisions WHERE tenant = ?', t.tenant))[0]!.n
+    const before = await left()
+    await setCaps(t.tenant, { maxTenantBytes: 200_000 })
+    expect((await createDashboard(t.admin, 'f')).status).toBe(201)
+    const first = before + 1 - (await left())
+    expect(first).toBeGreaterThanOrEqual(1_000)
+    expect(first).toBeLessThan(1_000 + 402) // the dashboard with which the thousand is full is finished
+    expect((await createDashboard(t.admin, 'g')).status).toBe(201)
+    expect(await left()).toBeLessThan(before + 2 - first - 500)
     await sizes(t.tenant)
   })
 
@@ -228,6 +294,19 @@ describe('the number of dashboards', () => {
     await make('young6', 6 * MINUTE)
     await vi.waitFor(async () => expect(await bin()).toEqual(['old', 'young6']), 5_000)
     expect((await post(t.admin, '/dashboards/old/restore')).status).toBe(200)
+  })
+})
+
+describe('dashboards in use beside deleted ones', () => {
+  it('are never marked for removal, however many there are and however short they existed; the alarm waits for the deleted one', async () => {
+    const t = await newTenant('kept')
+    for (const id of ['a', 'b', 'c', 'd']) await createDashboard(t.admin, id)
+    await sql(t.tenant, "UPDATE dashboards SET created_at = created_at - ? WHERE tenant = ? AND id = 'd'", DAY, t.tenant)
+    await setCaps(t.tenant, { maxDeletedDashboards: 1 })
+    const until = Date.parse((await call(t.admin, 'DELETE', '/dashboards/d')).body.restorableUntil)
+    expect(await sql(t.tenant, 'SELECT id, purge_at FROM dashboards WHERE tenant = ? ORDER BY id', t.tenant)).toEqual([{ id: 'a', purge_at: null }, { id: 'b', purge_at: null }, { id: 'c', purge_at: null }, { id: 'd', purge_at: until }])
+    expect(until).toBeGreaterThan(Date.now() + 29 * DAY)
+    expect(await runInDurableObject(stubOf(t.tenant), (_i, s) => s.storage.getAlarm())).toBe(until)
   })
 })
 
@@ -372,32 +451,47 @@ describe('what an older release left, and what it would find', () => {
   })
 })
 
+/** The rows one change of dashboard `a` reads, whether it is made or refused. */
+async function counted(t: { tenant: string; admin: string }, status = 200): Promise<number> {
+  const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
+  const { revision } = (await get(t.admin, '/dashboards/a')).body
+  const undo = await runInDurableObject(stubOf(t.tenant), (_i, s) => {
+    const real = s.storage.sql.exec
+    s.storage.sql.exec = function (this: SqlStorage, ...a: Parameters<typeof real>) {
+      const c = real.apply(s.storage.sql, a)
+      cursors.push(c)
+      return c
+    } as typeof real
+    return () => void (s.storage.sql.exec = real)
+  })
+  expect((await patch(t.admin, 'a', revision, `n ${revision}`)).status).toBe(status)
+  undo()
+  return cursors.reduce((n, c) => n + c.rowsRead, 0)
+}
+
 describe('the rows a change reads', () => {
+  it('in a full tenant are in proportion to its dashboards and to its open proposals, not to the one times the other', async () => {
+    const t = await newTenant('kept')
+    await createDashboard(t.admin, 'a')
+    const [N, now] = [300, Date.now()]
+    await sql(t.tenant, `INSERT INTO dashboards (tenant, id, head, revision, title, intent, tags, panel_count, created_at, created_by, updated_at, updated_by)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT ?, 'd' || i, 2, 'r', 't', 'i', '[]', 1, 0, '{}', 0, '{}' FROM n`, N, t.tenant)
+    for (const [number, at] of [[1, now - DAY], [2, now]] as const) await sql(t.tenant, "INSERT INTO revisions (tenant, dashboard, number, revision, spec, bytes, at, by, message, kind, summary) SELECT tenant, id, ?, 'r', '{}', 1000, ?, '{}', '', 'patch', '[]' FROM dashboards WHERE tenant = ? AND id <> 'a'", number, at, t.tenant)
+    await sql(t.tenant, `INSERT INTO proposals (tenant, id, dashboard, base_revision, base_number, message, changes, status, created_at, by, editors, expires_at, bytes)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT ?, 'p_' || i, 'd' || i, 'r', 1, 'm', '[]', 'open', 0, '{"subject":"key:k"}', '[]', ?, 2 FROM n`, N, t.tenant, now + 30 * DAY)
+    await setCaps(t.tenant, { maxTenantBytes: 1000 })
+    expect(await counted(t, 409)).toBeLessThan(12 * N) // all of it has to stay, so every dashboard was looked at
+  })
+
   it('do not grow with the revisions and the closed proposals there are', async () => {
     const t = await newTenant('kept')
     for (const id of ['a', 'b', 'c']) await createDashboard(t.admin, id)
-    const counted = async (): Promise<number> => {
-      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
-      const { revision } = (await get(t.admin, '/dashboards/a')).body
-      const undo = await runInDurableObject(stubOf(t.tenant), (_i, s) => {
-        const real = s.storage.sql.exec
-        s.storage.sql.exec = function (this: SqlStorage, ...a: Parameters<typeof real>) {
-          const c = real.apply(s.storage.sql, a)
-          cursors.push(c)
-          return c
-        } as typeof real
-        return () => void (s.storage.sql.exec = real)
-      })
-      expect((await patch(t.admin, 'a', revision, `n ${revision}`)).status).toBe(200)
-      undo()
-      return cursors.reduce((n, c) => n + c.rowsRead, 0)
-    }
-    const few = await counted()
+    const few = await counted(t)
     await sql(t.tenant, `INSERT INTO revisions (tenant, dashboard, number, revision, spec, bytes, at, by, message, kind, summary)
       WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 599) SELECT ?, 'b', i, 'r', '{}', 2, i, '{}', '', 'patch', '[]' FROM n`, t.tenant)
     await sql(t.tenant, `INSERT INTO proposals (tenant, id, dashboard, base_revision, base_number, message, changes, status, created_at, by, editors, expires_at, resolved_at, bytes)
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT ?, 'p_' || i, 'b', 'r', 1, 'm', '[]', 'declined', i, '{"subject":"key:k"}', '[]', 0, ?, 2 FROM n`, t.tenant, Date.now())
-    const many = await counted()
+    const many = await counted(t)
     expect(many - few, `${few} with few, ${many} with 500 more revisions and 500 closed proposals`).toBeLessThanOrEqual(2)
     expect(few).toBeLessThan(60)
   })

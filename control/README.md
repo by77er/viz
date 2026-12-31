@@ -299,12 +299,13 @@ the `ETag`), and a number counting from 1 (what people say: "revision 14").
     refused can make room at once: a deleted dashboard and a closed proposal no longer count.
   - *Gives way*: a dashboard keeps 500 revisions, and the dashboards in use 64 MiB of them. Past either, old ones are
     removed, so that those left are spread over the whole history. The current one, what an open proposal is based on and what
-    the dashboard was a day, a week and a month ago always stay; the newest 50 go last. A change is refused (409
+    the dashboard was at the end of each of the last seven days and of the last five weeks (UTC, a week ending with its Sunday) always stay: at most twelve and
+    the bases. The newest 50 go last. A change is refused (409
     `tenant-storage-full`) only when nothing that may go is left. The audit entry of the change names what went
     (`revisionsRemoved`). Numbers are never used again, so they have gaps; a removed revision is a 404 that says it may be gone.
   - *Deleted dashboards* are kept for 30 days, up to 2,000 and 64 MiB of them. Past that, those that had existed for the shortest time
-    go first; the answer to the deletion says until when (`restorableUntil`), and the purge has an audit entry of its own.
-  - *Closed proposals* are kept for 30 days, up to 1,000 and 16 MiB. Their removal is not audited. The audit entries
+    go first; the answer to the deletion says until when (`restorableUntil`), a later deletion can make it sooner, and the purge has an audit entry of its own.
+  - *Closed proposals* are kept for 30 days, up to 1,000 and 16 MiB of the whole tenant; past that, those closed first go sooner. Their removal is not audited. The audit entries
     of a proposal say who proposed what and why, its size and its outline, and not its content, which is in the revision it became.
 - **The `state` hook.** `state` is computed from data, which this component never holds.
   `createWorker({ dashboardStates })` takes a function `(tenant, ids) → states`; the list
@@ -1115,7 +1116,9 @@ on the table. System actions (provisioning, proposal expiry, purge) are entries 
   the rows that release queued, several of one name included. **Version 5** adds the size of a dashboard's
   revisions (`dashboards.bytes`, kept by two triggers), a proposal's proposer (a generated column) and three indexes
   (`readableFrom: 1`): the triggers hold whichever release writes. After a rollback the previous release works with
-  what is there, but refuses a change to a dashboard whose number is 500 or higher and counts proposals as it did.
+  what is there, under its own limits: 64 MiB for dashboards in use, deleted ones and all proposals together. Once they pass
+  that, it answers every change to a dashboard, and every new proposal, with 409 `tenant-storage-full`; it counts deleted dashboards towards the 2,000, and
+  refuses a change to a dashboard whose number is 500 or higher.
   `schemaRelease` is `{ latest: 5, compat: 1 }`. Nothing has to be done for the upgrade; how long it
   takes is under "Verification". A creation is a row with
   `base_number` 0 and `spec` set; both conditions, because a release that does not know the
@@ -2599,7 +2602,7 @@ ratelimit (1).
   after it, and stay until the next change of that key or setting. How long a write of a lost object
   can take is not documented and not measured.
 - **A write to KV that never ends** holds its name, and one of the object's five places for writes,
-  until the runtime ends the request it belongs to. The change itself is safe in storage.
+  until the runtime ends the request it belongs to; five of them hold up all names until then. The change itself is safe in storage.
 - **Release 1 against a proposal that creates a dashboard was not run.** That the previous
   release fails closed on such a row ("Versioned storage" above) rests on reading its
   handlers. What is tested: its runner opens version 2 storage unchanged, and this release
