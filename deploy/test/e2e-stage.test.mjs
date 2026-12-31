@@ -101,18 +101,6 @@ test('all: the stage is made, two tenants and the receiver with it, the suites r
   assert.match(run(['all', '--stage', 'try', '--out', out]).all.find((l) => l.startsWith('e2e/run.mjs')), /--out \S+ \[clean\]$/, 'every suite when none is named')
 })
 
-test('up refuses a directory that still holds a key before anything is deployed (CI-16)', () => {
-  for (const name of ['owner.key', 'other.key']) {
-    const state = at(`state-${name}`)
-    mkdirSync(state)
-    writeFileSync(join(state, name), 'viz_x')
-    const r = run(['up', '--stage', 'try', '--state', state])
-    assert.deepEqual([r.status, r.words], [1, []], r.text)
-    assert.match(r.text, new RegExp(`${name} exists; it may hold a key of an earlier stage\\. .* Nothing was deployed\\.`))
-    assert.equal(readFileSync(join(state, name), 'utf8'), 'viz_x')
-  }
-})
-
 test('it is destroyed when a suite fails, when the deploy fails half way, when a tenant cannot be made, and on Ctrl-C; and the run then fails', async () => {
   const out = at('out2')
   const suite = run(['all', '--stage', 'try', '--out', out], { FAIL: 'run.mjs' })

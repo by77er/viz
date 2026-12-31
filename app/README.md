@@ -3216,11 +3216,6 @@ nothing there can stop a merge (`deploy/README.md`, "In a browser").
   still without a height, and moved a page that was scrolled beyond that shorter end up: on a phone from 484 px to 212.
   Two checks of `e2e/app.cjs` found it. With the panel's height held only from the change on, the second still failed (a page
   wheeled to 250 px was left at 120): the height has to be laid out before the old form goes.
-- In WebKit a dashboard has that defect still: a page scrolled to its end while the panels wait goes up when their answers come,
-  by 196 to 461 px in the four cases measured (Playwright's WebKit, 1440 and 400 px wide), and the panel one was reading is
-  then outside the window. `src/dashboards/PanelView.tsx` exchanges a panel's contents without `HeldBody`. With it every panel
-  would be laid out twice more when its answer comes, up to twenty of them at once; that has to be measured against the budgets
-  first (CI-15 in `design/reviews/d109-ci-suites.md`).
 
 **Speed of that repair**, which adds a layout to each change of form (`tools/speed.mjs` of the design system, before and
 after in turns on one GitHub runner, 20 runs each, Chromium, medians in ms; not the reference machine, so the difference

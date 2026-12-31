@@ -9,7 +9,6 @@ declare namespace Cloudflare {
     CONTROL: Fetcher
     RULER: Fetcher
     MCP: Fetcher
-    PUBLISHER: Fetcher
     TENANT: DurableObjectNamespace<import('../../../control/src/tenant').Tenant>
     CONFIG: KVNamespace
     DEFAULT_POOL?: string

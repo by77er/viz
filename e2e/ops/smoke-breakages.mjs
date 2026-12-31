@@ -6,8 +6,6 @@
 //
 //   node e2e/ops/smoke-breakages.mjs --stage <s> --tree <throwaway checkout> --smoke-key-file <f> --out <dir> [--only <case>,…]
 //
-//   node e2e/ops/smoke-breakages.mjs --check    whether every case still applies to this checkout; touches nothing
-//
 // Needs the two Cloudflare variables. The stage must already serve the commit <tree> is at, deployed
 // with the web app, and <tree>/deploy/generated/stage-<s>/ must be a copy of the one that deploy made.
 // <tree> is reset (`git checkout -- .`) before every case: never give it a checkout somebody works in.
@@ -24,7 +22,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { redact, sleep } from '../lib/viz.mjs'
 
-const { values: a } = parseArgs({ options: { stage: { type: 'string' }, tree: { type: 'string' }, 'smoke-key-file': { type: 'string' }, out: { type: 'string' }, only: { type: 'string' }, list: { type: 'boolean', default: false }, check: { type: 'boolean', default: false }, leave: { type: 'boolean', default: false } } })
+const { values: a } = parseArgs({ options: { stage: { type: 'string' }, tree: { type: 'string' }, 'smoke-key-file': { type: 'string' }, out: { type: 'string' }, only: { type: 'string' }, list: { type: 'boolean', default: false }, leave: { type: 'boolean', default: false } } })
 
 /** `worker`: which one is deployed. `edits`: [file, text that occurs once, what replaces it]. */
 const CASES = [
@@ -36,8 +34,8 @@ const CASES = [
   { name: 'ingest-logs-500', worker: 'viz-ingest', what: 'every push of logs and traces answers 500', edits: [['edge/src/index.ts', '      if (signal !== null && signalEnabled(env, signal)) {', "      if (signal !== null) throw new Error('broken on purpose')\n      if (signal !== null && signalEnabled(env, signal)) {"]] },
   { name: 'query-no-ledger', worker: 'viz-query', what: 'viz-query without its LEDGER binding', edits: [['query/wrangler.jsonc', '{ "name": "SHARD", "class_name": "Shard", "script_name": "viz-edge" },', '{ "name": "SHARD", "class_name": "Shard", "script_name": "viz-edge" }'], ['query/wrangler.jsonc', '{ "name": "LEDGER", "class_name": "Ledger", "script_name": "viz-flush" }', '']] },
   { name: 'query-no-bucket', worker: 'viz-query', what: 'viz-query without its R2 binding: stored files cannot be read', edits: [['query/wrangler.jsonc', '"r2_buckets": [{ "binding": "BUCKET", "bucket_name": "viz-lake" }],', '']] },
-  { name: 'query-nothing', worker: 'viz-query', what: 'every PromQL query answers "success" and nothing', edits: [['query/src/index.ts', '  const corsHeaders = cors(req, env)\n  // A preflight', "  if (path === '/api/v1/query' || path === '/api/v1/query_range') return Response.json({ status: 'success', data: { resultType: 'vector', result: [] } })\n  const corsHeaders = cors(req, env)\n  // A preflight"]] },
-  { name: 'query-logs-500', worker: 'viz-query', what: 'every LogQL and TraceQL request answers 500', edits: [['query/src/index.ts', '  const corsHeaders = cors(req, env)\n  // A preflight', "  if (path.startsWith('/loki/') || path.startsWith('/api/search') || path.startsWith('/api/traces')) return new Response('broken on purpose', { status: 500 })\n  const corsHeaders = cors(req, env)\n  // A preflight"]] },
+  { name: 'query-nothing', worker: 'viz-query', what: 'every PromQL query answers "success" and nothing', edits: [['query/src/index.ts', '    const corsHeaders = cors(req, env)\n    // A preflight', "    if (path === '/api/v1/query' || path === '/api/v1/query_range') return Response.json({ status: 'success', data: { resultType: 'vector', result: [] } })\n    const corsHeaders = cors(req, env)\n    // A preflight"]] },
+  { name: 'query-logs-500', worker: 'viz-query', what: 'every LogQL and TraceQL request answers 500', edits: [['query/src/index.ts', '    const corsHeaders = cors(req, env)\n    // A preflight', "    if (path.startsWith('/loki/') || path.startsWith('/api/search') || path.startsWith('/api/traces')) return new Response('broken on purpose', { status: 500 })\n    const corsHeaders = cors(req, env)\n    // A preflight"]] },
   { name: 'control-500', worker: 'viz-control', what: 'every route of the control API answers 500: no sign-in, no keys, no settings, no dashboards', edits: [['control/src/index.ts', '    const identity: Identity = await identify(req, env)\n', "    if (path !== '') throw new Error('broken on purpose')\n    const identity: Identity = await identify(req, env)\n"]] },
   { name: 'ruler-asleep', worker: 'viz-ruler', what: 'the ruler evaluates nothing', edits: [['ruler/src/ruler.ts', '  private async tick(): Promise<void> {\n', '  private async tick(): Promise<void> {\n    if (this.ctx) return\n']] },
   { name: 'publisher-throws', worker: 'viz-publisher', what: 'the publisher publishes nothing', edits: [['publisher/src/publisher.ts', '  async alarm(): Promise<void> {\n', "  async alarm(): Promise<void> {\n    if (this.ctx) throw new Error('broken on purpose')\n"]] },
@@ -52,16 +50,6 @@ if (a.list) {
   for (const c of CASES) console.log(`${c.name.padEnd(24)} ${c.what}`)
   process.exit(0)
 }
-/** How often the text that an edit replaces is in the file: once, or the edit cannot be made. */
-const occurs = (text, find) => (find instanceof RegExp ? (text.match(new RegExp(find.source, find.flags.includes('g') ? find.flags : `${find.flags}g`)) ?? []).length : text.split(find).length - 1)
-if (a.check) {
-  // Touches nothing and needs no stage: whether every case still applies to the checkout this file is in.
-  const root = resolve(import.meta.dirname, '..', '..')
-  const stale = CASES.flatMap((c) => c.edits.filter(([file, find]) => occurs(readFileSync(join(root, file), 'utf8'), find) !== 1).map(([file]) => `${c.name}: its text is not in ${file} exactly once`))
-  for (const s of stale) console.log(s)
-  console.log(`${CASES.length} cases, ${stale.length} that no longer apply`)
-  process.exit(stale.length ? 1 : 0)
-}
 if (!/^[a-z][a-z0-9]{1,15}$/.test(a.stage ?? '')) throw new Error('--stage: the name of a stage (never production)')
 const TREE = resolve(a.tree)
 const OUT = resolve(a.out)
@@ -72,11 +60,6 @@ const RELEASE = JSON.parse(readFileSync(join(GENERATED, 'manifest.json'), 'utf8'
 
 const clean = (s) => redact(s).replace(/https:\/\/(viz-[a-z0-9-]+)\.[a-z0-9.-]+/g, '<$1>').replace(/[a-z0-9-]+\.workers\.dev/g, '<subdomain>.workers.dev').replace(/[0-9a-f]{32}/g, '<id>')
 const last = (text, n = 3) => clean(text).trim().split('\n').slice(-n).join(' | ').slice(0, 700)
-/** The checks of the smoke test that failed or warned, or its last lines where it names none. */
-const found = (text) => {
-  const lines = clean(text).split('\n').filter((l) => /FAILED|WARNING|did not report healthy|notes:/.test(l))
-  return lines.length ? lines.map((l) => l.trim()).join(' | ').slice(0, 1200) : last(text, 2)
-}
 /** Runs a tool of the tree; resolves to how it ended and what it said. `input` goes to its stdin. */
 const sh = (args, env = {}, input = '') => new Promise((done) => {
   const t = Date.now()
@@ -127,7 +110,7 @@ async function putBack() {
 function edit(c) {
   for (const [file, find, replace] of c.edits) {
     const text = readFileSync(join(TREE, file), 'utf8')
-    const n = occurs(text, find)
+    const n = find instanceof RegExp ? (text.match(new RegExp(find.source, find.flags.includes('g') ? find.flags : `${find.flags}g`)) ?? []).length : text.split(find).length - 1
     if (n !== 1) throw new Error(`${c.name}: the text to change occurs ${n} times in ${file}`)
     writeFileSync(join(TREE, file), text.replace(find, replace))
   }
@@ -169,8 +152,8 @@ for (const c of chosen) {
         // that met only that one would say nothing about this one.
         await sleep(15_000)
         const [without, withKey] = await Promise.all([smoke(null), smoke(key)])
-        v.smokeWithoutKey = { passes: without.exit === 0, seconds: without.seconds, said: found(without.out) }
-        v.smokeWithKey = { passes: withKey.exit === 0, seconds: withKey.seconds, said: found(withKey.out) }
+        v.smokeWithoutKey = { passes: without.exit === 0, seconds: without.seconds, said: last(without.out, 2) }
+        v.smokeWithKey = { passes: withKey.exit === 0, seconds: withKey.seconds, said: last(withKey.out, 2) }
         if (known) v.agentAfter = await known()
       }
     }
