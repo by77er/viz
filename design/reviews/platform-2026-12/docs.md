@@ -317,6 +317,9 @@ to KV can be late as well: for some 40 s that day (02:45 UTC) every new key, fou
 key that is in use and send every second; one pair in 39 did it here. **Fix.** Say "usually within a minute", and what
 `pending` means for whoever revokes a key in a hurry; or keep the answer for 30 s.
 
+**Repaired in #41** (D114): a service keeps an answer for 20 s and asks KV for a copy at most 30 s old, 50 s together after KV has the
+change. That is Cloudflare's documentation and a local measurement; it was not measured again on Cloudflare.
+
 ### DOC-F17 (minor): half of what happens to an OpenTelemetry name is told, and one sentence is wrong
 
 `30-ingest.md:68`. "Every other resource and point attribute becomes a label" is wrong for `service.namespace`: it goes
