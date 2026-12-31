@@ -99,7 +99,7 @@ describe('alerts from anomaly rules: the detector decides, the alert state machi
     const notifier = notifierStub(r.tenant)
     ok(await notifier.setConfig(r.tenant, {
       route: { receiver: 'tickets', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h', routes: [{ match: { severity: 'page' }, receiver: 'pager' }] },
-      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.test/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.test/hook' }] }],
+      receivers: [{ name: 'tickets', webhook_configs: [{ url: 'https://tickets.example.com/hook' }] }, { name: 'pager', webhook_configs: [{ url: 'https://pager.example.com/hook' }] }],
     }))
     // The page rule had no detector named: severity page makes it a static threshold (D33).
     expect(r.saved.groups[0]!.rules.map((x) => x.name)).toEqual(['LatencyAnomaly', 'ErrorsPage'])
@@ -109,8 +109,8 @@ describe('alerts from anomaly rules: the detector decides, the alert state machi
       await runNotifierUntil(notifier, r.tenant, world.now)
     }
     const received = r.w.received
-    const tickets = received.filter((x) => x.url.startsWith('https://tickets.test'))
-    const pages = received.filter((x) => x.url.startsWith('https://pager.test'))
+    const tickets = received.filter((x) => x.url.startsWith('https://tickets.example.com'))
+    const pages = received.filter((x) => x.url.startsWith('https://pager.example.com'))
     expect(tickets).toHaveLength(1)
     expect(pages).toHaveLength(1)
     type Body = { alerts: { status: string; labels: Record<string, string>; annotations: Record<string, string> }[] }

@@ -10,7 +10,9 @@ Settings and the audit log need a key with `admin`. The control plane's own Open
 
 ## Settings {#settings}
 
-`GET /api/v1/control/settings` lists every section; `GET` and `PUT /api/v1/control/settings/{section}` read and replace one. A `PUT` takes `{"value": {…}}`, which replaces the stored value (a field left out returns to its default), optionally `"version"` (the write is refused unless it is the current one) and `"dryRun": true`. The sections are {{v:settings.sections}}.
+`GET /api/v1/control/settings` lists every section; `GET` and `PUT /api/v1/control/settings/{section}` read and replace one. A `PUT` takes `{"value": {…}}`, which replaces the stored value (a field left out returns to its default), optionally `"version"` (the write is refused unless it is the current one) and `"dryRun": true`. `{"value": {}}` sets every field of `general`, `retention`, `limits` or `notifications` back to its default. The sections are {{v:settings.sections}}.
+
+To change one field, read the section, change `value` in the answer, and send the whole answer back. Next to `value`, which is what was set, it has `effective`: what applies, defaults included. `notApplied` names the fields of `value` that viz stores and does not apply yet. `ignored`, in the answer to a `PUT`, names a field that viz sets itself and that you sent with another value.
 
 ### General {#general}
 
@@ -20,9 +22,11 @@ Settings and the audit log need a key with `admin`. The control plane's own Open
 
 {{block:retention}}
 
-Each value is a number of days. A coarser rollup is never kept for less time than a finer one. Shortening a retention deletes data that cannot be brought back, so it must be said twice: send `"confirmShorter": true` as well. Data past a new retention is deleted within minutes.
+Each value is a number of days. viz makes no rollups, so there is no setting for them: `metric_samples_days` is how long metrics are kept. Shortening a retention deletes data that cannot be brought back, so it must be said twice: send `"confirmShorter": true` as well. Data past a new retention is deleted within minutes.
 
-```sh title=Keep_logs_for_14_days check=curl
+This only tries the change, and its answer begins with `"dryRun": true`. Leave `dryRun` out to make it.
+
+```sh title=Keep_logs_for_14_days_dry_run check=curl
 curl -sS -X PUT https://viz.bitcru.sh/api/v1/control/settings/retention \
   -H "Authorization: Bearer $VIZ_ADMIN_KEY" \
   -H "Content-Type: application/json" \
@@ -37,7 +41,13 @@ The two ingest rates are refused with 429 past them, and are not limited when le
 
 ### Notifications {#notifications}
 
-`webhookUrl`, `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
+`webhookUrl` (`https`, to a public host: [the rule for webhooks](/docs/dashboards-and-monitors#notifications)), `webhookFormat` (`alertmanager` or `json`), `sendResolved` and `webhookSecret` (write-only: never returned, `webhookSecretSetAt` shows when it was set). The monitors' notifier sends to the webhook. `email` is stored but nothing is sent to it yet.
+
+## How much there may be {#amounts}
+
+These are the numbers for one tenant. Whoever runs the deployment can set others.
+
+{{block:tenant-caps}}
 
 ## Audit log {#audit}
 

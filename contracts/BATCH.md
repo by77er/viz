@@ -249,12 +249,23 @@ been built. They are `edge`'s; nothing downstream checks them.
   and so is any of these faults in a gauge, a sum, a resource, or a metric's name or unit.
 - **Events and links** past the 128th of a span are read but not built; the span is refused
   for its events or links, as before.
+- **Names, values and lists up to their limits** (added 2026-12-31, `design/DECISIONS.md` D140). A
+  name, a value, a log line and the JSON of a nested value are built up to their own limit and at
+  most 1,024 characters more, which is enough to refuse them. A data point is read up to one label
+  more than a series may have; the attributes of a log resource, scope or record up to one metadata
+  entry more than a record may have.
+- **Labels of a metric resource** (added 2026-12-31, D140). A resource whose labels alone hold more
+  bytes than a batch (`maxBatchBytes`, 1 MiB by default) refuses every point under it as `label set
+  too large to fit one batch`, also a point that would replace enough of those labels to fit.
 - **Which reason.** An item over the values limit is refused for it after the checks that need
   only its scalar fields (ids, kind, status, timestamps, event and link counts), which keep
   their reasons. The checks that need its attributes are not made, so an item that also breaks
-  one of those is named for the values limit. An item under the limit is checked exactly as
-  before. Likewise a span whose attribute list passes 256 KiB while it is encoded is refused
-  as over 256 KiB without the keys after that point being checked.
+  one of those is named for the values limit. Likewise a span whose attribute list passes
+  256 KiB while it is encoded is refused as over 256 KiB without the keys after that point being
+  checked, and a data point with more labels, or a log record with more metadata entries, than
+  allowed is refused for their number without what follows being checked. An item that breaks one
+  rule is refused for that rule. Of an item that breaks several one is named, and a sender must
+  not rely on which.
 - **Decoded size per request.** At most `maxDecodedBytes` (16 MiB unless the deployment sets
   less or more) of decoded data: the series table for metrics, the entries (or streams) and
   rows for spans and logs. Over it the request is refused whole: 413, nothing appended. This

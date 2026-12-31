@@ -108,7 +108,7 @@ describe('defining monitors', { concurrency: true }, () => {
     assert.deepEqual(now.history, before.history)
   })
 
-  test('MON-03 a `dryRun` in another spelling, or in the body of a DELETE, is refused or taken as a dry run, never carried out', { todo: 'MON-F9: "true" and 1 in a body, ?dryRun=TRUE, yes or nothing in the query, and any `dryRun` in the body of a DELETE are ignored, and the monitor is saved or deleted' }, async () => {
+  test('MON-03 a `dryRun` in another spelling, or in the body of a DELETE, is refused or taken as a dry run, never carried out', async () => {
     const done = []
     const at = { group: named('dry spelled'), expr: 'e2e_none == 1' }
     const tries = [[{ dryRun: 'true' }], [{ dryRun: 1 }], [{}, { dryRun: 'TRUE' }], [{}, { dryRun: 'yes' }], [{}, { dryRun: '' }]]
@@ -222,7 +222,9 @@ describe('defining monitors', { concurrency: true }, () => {
     const { id } = await made({ name: named('export'), group: named('export'), expr: 'e2e_none == 7' })
     const res = ok(await api.raw('GET', '/rulefile'), 200)
     await api.remove(id)
-    const rule = res.text.split(/^(?=\s*- (?:alert|record):)/m).find((b) => b.includes(named('export')))
+    // By the rule's own first line: the group's name stands at the end of the rule before it.
+    const rule = res.text.split(/^(?=\s*- (?:alert|record):)/m).find((b) => /^\s*- alert:/.test(b) && b.split('\n', 1)[0].includes(named('export')))
+    assert.ok(rule, `the rule is in the file:\n${res.text.slice(0, 2_000)}`)
     const keys = [...rule.matchAll(/^ {8}(\w+):/gm)].map((m) => m[1])
     assert.deepEqual(keys.filter((x) => !['record', 'alert', 'expr', 'for', 'keep_firing_for', 'labels', 'annotations'].includes(x)), [])
   })
@@ -280,7 +282,7 @@ describe('defining monitors', { concurrency: true }, () => {
     assert.ok(value.lastEvaluationMs - at <= 10 * SEC, `evaluated ${value.lastEvaluationMs - at} ms after it was made`)
   })
 
-  test('MON-12 a body that is not an object is refused by every write as a mistake of the caller', { todo: 'MON-F15: `null` is answered with 500 "internal error" by PUT /notifier, PUT /groups/{name}, POST /backtest and POST /silences/undo' }, async () => {
+  test('MON-12 a body that is not an object is refused by every write as a mistake of the caller', async () => {
     const wrong = []
     for (const [method, path] of [['POST', ''], ['PUT', '/notifier'], ['PUT', `/groups/${encodeURIComponent(named('null'))}`], ['POST', '/backtest'], ['POST', '/silences/undo']]) {
       const { status } = await api.raw(method, path, { body: 'null', type: 'application/json' })
@@ -600,7 +602,7 @@ const ring = async (scn, who, on, labels = () => ({})) => {
 }
 
 const PLAIN = ['steady', 'group', 'repeat', 'tiers', 'gold', 'metal', 'inhibit', 'twin', 'names', 'fast', 'gone', 'ack', 'silence']
-const NAMES = [...PLAIN, 'quiet', 'again', 'refused', 'down', 'slow']
+const NAMES = [...PLAIN, 'quiet', 'again', 'refused', 'down', 'slow', 'moved', 'moved-to']
 let down // the receiver `down` refuses everything until then
 /** The routes and receivers of every test below, saved once: a tenant has one notifier config. */
 let saved
@@ -613,7 +615,7 @@ async function configure() {
     routes: [
       route('content'), route('steady', { group_by: ['who'] }), route('group', { group_by: ['alertname', 'team'], group_wait: '15s', group_interval: '20s' }), route('repeat', { repeat_interval: '20s' }), route('quiet'),
       route('tiers', { group_by: ['alertname', 'who'], routes: [{ matchers: ['who="gold"'], receiver: named('gold'), continue: true }, { matchers: ['who=~"gold|silver"'], receiver: named('metal') }] }),
-      route('inhibit', { group_by: ['alertname', 'who'] }), route('again'), route('refused'), route('down'), route('slow', { group_by: ['who'] }), route('fast'), route('gone'), route('twin'), route('names'), route('ack', { group_by: ['who'], repeat_interval: '20s' }), route('silence', { group_by: ['who'], repeat_interval: '20s' }),
+      route('inhibit', { group_by: ['alertname', 'who'] }), route('again'), route('refused'), route('moved', { repeat_interval: '20s' }), route('down'), route('slow', { group_by: ['who'] }), route('fast'), route('gone'), route('twin'), route('names'), route('ack', { group_by: ['who'], repeat_interval: '20s' }), route('silence', { group_by: ['who'], repeat_interval: '20s' }),
     ],
     receivers: [
       { name: named('content'), webhook_configs: [webhook('content'), webhook('content-am', { format: 'alertmanager' })], slack_configs: [{ api_url: sink.hook(tag('content-slack')), channel: '#e2e', send_resolved: true }] },
@@ -621,6 +623,7 @@ async function configure() {
       receiver('quiet', { send_resolved: false }),
       receiver('again', { wrong: { status: 500, times: 2 } }),
       receiver('refused', { wrong: { status: 404, until: Date.now() + 45 * SEC } }),
+      receiver('moved', { wrong: { status: 302, until: Date.now() + 45 * SEC, to: tag('moved-to') } }),
       receiver('down', { wrong: { status: 500, until: down } }),
       receiver('slow', { wrong: { slow: 8_000 } }),
     ],
@@ -722,13 +725,26 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(sent.map((e) => [e.receiver, e.status, e.idempotencyKey, e.failed, e.deliveredAt !== null]), [[named('again'), 'firing', records[0].idempotencyKey, null, true]])
   })
 
-  test('MON-46 a message that was refused is sent once the receiver takes messages again, while its alert still fires', { skip: needsSink, todo: 'MON-F1: after a 4xx, or eight tries (about 95 s), it is given up, and the next one is due after repeat_interval, four hours by default' }, async () => {
+  test('MON-46 a message that was refused is sent once the receiver takes messages again, while its alert still fires', { skip: needsSink }, async () => {
     const rings = await Promise.all([ring('refused', ['a'], () => true), ring('down', ['a'], () => true)])
     const heard = (name) => async () => (await requests(name)).some((r) => r.answered < 300)
     // The first receiver answered 404 for its first 45 s, the second 500 for its first 150 s.
     await eventually('the message that got a 404', heard('refused'), { within: 90 * SEC, every: 2 * SEC })
     await eventually('the message that got 500s', heard('down'), { within: down + 60 * SEC - Date.now(), every: 2 * SEC })
     await Promise.all(rings.map((g) => g.stop()))
+  })
+
+  test('MON-55 a redirect is not followed: the monitor says so, and the receiver is told at the next repeat once it takes messages itself', { skip: needsSink }, async () => {
+    const g = await ring('moved', ['a'], () => true)
+    const { value: monitor } = await eventually('the failed message on the monitor', async () => { const { monitor: m } = await g.monitor('Ring'); return m.lastFailure && m }, { within: 60 * SEC, every: 2 * SEC })
+    assert.deepEqual([monitor.lastFailure.receiver, monitor.lastNotifiedAt], [named('moved'), null])
+    assert.match(monitor.lastFailure.reason, /^HTTP 302: .*save the address it points to$/)
+    // It pointed elsewhere for its first 45 s.
+    await eventually('the message, taken by the receiver itself', async () => (await requests('moved')).some((r) => r.answered < 300), { within: 90 * SEC, every: 2 * SEC })
+    await g.stop()
+    const all = await requests('moved')
+    assert.ok(all.slice(1).every((r, i) => r.receivedAt - all[i].receivedAt > 15 * SEC), `sent again no sooner than a repeat: ${all.map((r) => r.receivedAt - all[0].receivedAt)}`)
+    assert.deepEqual(await requests('moved-to'), [], 'nothing was sent to the address it points to')
   })
 
   test('MON-48 deleting a monitor that fires tells its receiver, at once, that the alert has resolved', { skip: needsSink }, async () => {
@@ -763,7 +779,7 @@ describe('notifications', { concurrency: true }, () => {
     assert.deepEqual(ok(await api.raw('GET', '/notifier'), 200).json.config, before)
   })
 
-  test('MON-54 a misspelled field anywhere in a notifier config is refused', { todo: 'MON-F20: in a webhook, a Slack receiver, an inhibition rule and `delivery` it is ignored' }, async () => {
+  test('MON-54 a misspelled field anywhere in a notifier config is refused', async () => {
     const hook = { url: 'https://example.com/x' }
     const conf = ({ receiver = { webhook_configs: [hook] }, ...more }) => ({ route: { receiver: 'a' }, receivers: [{ name: 'a', ...receiver }], ...more })
     const wrong = {
@@ -875,7 +891,7 @@ describe('notifications, one test at a time', () => {
     assert.equal((await got('steady')).length, 3)
   })
 
-  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink, todo: 'MON-F5: messages are sent one after the other, so three to the slow receiver delay everybody else by 24 s' }, async () => {
+  test('MON-47 a receiver that takes eight seconds to answer does not hold up the messages to another', { skip: needsSink, todo: 'MON-F5: a new alert is decided only when the requests that are out have ended, so it can wait for as long as the slow receiver takes' }, async () => {
     // By itself, because for now it holds up those of every other test too.
     const [slow, fast] = await Promise.all([ring('slow', ['a', 'b', 'c'], () => true), ring('fast', ['a'], (_, n) => n > 0.5)])
     await Promise.all([slow.reached(3), fast.reached(4)])

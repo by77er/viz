@@ -6,7 +6,7 @@ use crate::json;
 pub use crate::sparse::Source;
 use bytes::Bytes;
 use parquet::basic::{Compression, ConvertedType, Encoding, Repetition, Type as PhysicalType};
-use parquet::column::reader::get_typed_column_reader;
+use parquet::column::reader::{get_typed_column_reader, ColumnReaderImpl};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::{ByteArray, DataType};
 use parquet::errors::ParquetError;
@@ -490,6 +490,58 @@ pub(crate) fn read_col<T: DataType>(rg: &dyn RowGroupReader, col: usize, n: usiz
         return Err(Error::Parquet { index: Some(index), message: format!("column {col}: expected {n} values, read {}", out.len()) });
     }
     Ok(())
+}
+
+/// Rows of a series file decoded at a time. A row group has up to [`MAX_ROW_GROUP_ROWS`], whose
+/// label sets can be a hundred megabytes of text together: read in pieces, about a page of each
+/// column is held, however large the metrics beside the wanted one are.
+pub(crate) const PIECE_ROWS: usize = 1024;
+
+/// One column of a row group, read piece by piece beside others.
+pub(crate) struct Column<T: DataType> {
+    reader: ColumnReaderImpl<T>,
+    index: usize,
+    col: usize,
+    /// Rows the other columns have passed that this one was not asked for.
+    behind: usize,
+    pub vals: Vec<T::T>,
+}
+
+impl<T: DataType> Column<T> {
+    pub fn open(rg: &dyn RowGroupReader, col: usize, index: usize) -> Result<Column<T>> {
+        let reader = get_typed_column_reader::<T>(rg.get_column_reader(col).map_err(perr(Some(index)))?);
+        Ok(Column { reader, index, col, behind: 0, vals: Vec::new() })
+    }
+
+    /// Leave out the next `n` rows.
+    pub fn pass(&mut self, n: usize) {
+        self.behind += n;
+    }
+
+    /// Read the next `n` rows into `vals`, after those left out (a page that holds none of the
+    /// rows read is not decompressed).
+    pub fn read(&mut self, n: usize) -> Result<()> {
+        let (index, col) = (self.index, self.col);
+        let e = perr(Some(index));
+        if self.behind > 0 {
+            let passed = self.reader.skip_records(self.behind).map_err(&e)?;
+            if passed != self.behind {
+                return Err(Error::Parquet { index: Some(index), message: format!("column {col}: expected to skip {} rows, skipped {passed}", self.behind) });
+            }
+            self.behind = 0;
+        }
+        self.vals.clear();
+        while self.vals.len() < n {
+            let (got, _, _) = self.reader.read_records(n - self.vals.len(), None, None, &mut self.vals).map_err(&e)?;
+            if got == 0 {
+                break;
+            }
+        }
+        if self.vals.len() != n {
+            return Err(Error::Parquet { index: Some(index), message: format!("column {col}: expected {n} values, read {}", self.vals.len()) });
+        }
+        Ok(())
+    }
 }
 
 /// Read rows `runs` (sorted, disjoint `[start, end)` row ranges) of column `col` of a row

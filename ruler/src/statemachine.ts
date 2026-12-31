@@ -10,6 +10,7 @@
 import type { PromScalar, PromVector } from '../../contracts/engine'
 import { NO_DATA_LABEL, type Alert, type AlertingRuleV2, type RecordedSample, type RecordingRule } from '../contracts-proposal/rules.v2'
 import type { CompiledAlertRule } from './rules'
+import { alertsExceed, boundAlert, longestOf, MAX_RULE_ALERTS_BYTES, RULER_LABELS_BYTES } from './sizes'
 import { expandTemplate } from './template'
 import { byteLength, fingerprint, labelsKey, parseSampleValue, type Labels } from './util'
 
@@ -135,7 +136,14 @@ export function evalAlertingRule(
     const annotations: Labels = {}
     for (const [name, tmpl] of compiled.annotations) annotations[name] = truncate(expandTemplate(tmpl, data), opts.maxAnnotationBytes)
     if (s.annotations) for (const [name, v] of Object.entries(s.annotations)) annotations[name] = truncate(v, opts.maxAnnotationBytes)
-    result.set(fp, { fingerprint: fp, labels, annotations, state: 'pending', activeAt: ts, firedAt: null, resolvedAt: null, keepFiringSince: null, value: s.value })
+    // Which alert it is, the whole label set says; what is kept and handed on is as long as a row may hold.
+    result.set(fp, { fingerprint: fp, ...boundAlert(labels, annotations, RULER_LABELS_BYTES), state: 'pending', activeAt: ts, firedAt: null, resolvedAt: null, keepFiringSince: null, value: s.value })
+  }
+
+  if (alertsExceed(result.values(), MAX_RULE_ALERTS_BYTES)) {
+    const all = [...result.values()]
+    const longest = longestOf(all.map((a) => a.labels), 'label') || longestOf(all.map((a) => a.annotations), 'annotation')
+    return { ok: false, error: `the labels and annotations of ${all.length} alerts take more than ${MAX_RULE_ALERTS_BYTES} bytes together; nothing was changed. Aggregate the expression by fewer labels, or drop long ones: the longest here is ${longest}` }
   }
 
   const next = new Map(prev)

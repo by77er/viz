@@ -72,7 +72,7 @@ Each command is run by a shell exactly as printed; only the hostname and the key
 | DOC-35 | Be refused when a request names a tenant | works, with a caveat | control plane and agent API only: DOC-F13, `todo` |
 | DOC-36 | Read a query's cost from any answer | works, with a caveat | not from a 401 or 403: DOC-F14, `todo` |
 | DOC-37 | Rely on the MCP page's counts and bounds | works | test: 16 tools, 3 resources, 1 template, 3 prompts, 11,000 points |
-| DOC-38 | Know what is left to do after a refusal in part | broken | DOC-F7, `todo` |
+| DOC-38 | Know what is left to do after a refusal in part | works since #44 | test; it was the first half of DOC-F7 |
 | DOC-39 | Find an OpenTelemetry metric under its new name | works, with a caveat | the renaming works; the page tells half of it: DOC-F17, `todo` |
 
 ### Errors
@@ -170,6 +170,7 @@ The page asks for this so that the key is not on a command line others can see. 
   number, and a new key gets 201, an id and `"shownOnce":true`.
 - **Fix, small.** Title "Keep logs for 14 days (dry run)", and "remove `dryRun` to do it". In the API, an outcome of
   its own (`would-apply`), or `dryRun` as the first member.
+- **Repaired** (D139): the title says "dry run", the text above says how to make the change, and the answer to every dry run of the control plane begins with `"dryRun": true`.
 
 ### DOC-F4 (major): a client generated from `/openapi.json` cannot read a trace
 
@@ -226,6 +227,8 @@ The page asks for this so that the key is not on a command line others can see. 
 - **Reproduce.** DOC-33 and DOC-38. STO-F11 is the first half, with metrics.
 - **Fix, small.** Rewrites 6 to 8 below, and rows for the limits, generated from `edge/src/{logs,spans}.ts` like the
   others.
+- **Half of it is done** (#44, D116): the page says that a 400 can leave the rest stored, and DOC-38 passes on a stage. The limits are still
+  missing (DOC-33).
 
 ### DOC-F8 (major): with the printed Prometheus file, what viz answers with 429 is lost
 
@@ -284,6 +287,8 @@ The page asks for this so that the key is not on a command line others can see. 
 least one limit is required", `retention` wants `metric_samples_days`, and `DELETE` is 405. A tenant that once set a
 rate can only raise it. **Reproduce.** DOC-34. **Cause.** `control/src/ops-settings.ts:155,239`. **Fix, small.** Accept
 the empty value: it is what the page promises and what `general` and `notifications` do.
+
+**Repaired** (D139): `{}` is taken for `general`, `retention`, `limits` and `notifications`.
 
 ### DOC-F13 (minor): "a request that names a tenant is refused" holds for two of five APIs
 

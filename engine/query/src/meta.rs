@@ -75,6 +75,12 @@ fn listed_as(
     let want = |n: &[u8]| names.as_ref().is_none_or(|s| s.contains(n));
     // (Statistics with min above max are a broken file: keep the group, never panic.)
     let want_range = |lo: &[u8], hi: &[u8]| lo > hi || names.as_ref().is_none_or(|s| s.range(lo.to_vec()..=hi.to_vec()).next().is_some());
+    // (Collecting what is kept of a list into a list reuses its memory: given back here.)
+    let keep = |l: Labels| {
+        let mut kept = keep(l);
+        kept.shrink_to_fit();
+        kept
+    };
     let matches = |l: &Labels| compiled.iter().any(|ms| ms.iter().all(|m| m.matches(l)));
 
     // series_id -> index in `matched` if its labels match (None: they do not), parsed once;

@@ -258,7 +258,8 @@ until then. No key is ever accepted by two shards.
    buffer or a rate is remembered by its hash in that isolate; sent again,
    it is refused before it is decoded while its `Retry-After` lasts, and after that if the
    shards, asked without holding anything, would still refuse exactly its batches (D77). A new stream whose registration is not yet logged (§4.3) is refused the same
-   way, at once and holding nothing, and answered 503 (D61).
+   way, at once and holding nothing, and answered 503 (D61); a new tenant's are registered
+   before its senders write, so they do not meet it (D111).
 5. Timestamps outside the **accept window** (per signal, configurable; for example one hour
    back and five minutes ahead for metrics) are rejected with a reason.
 
@@ -341,9 +342,16 @@ because rows between the old watermark and a loss are gone and that must be visi
 alert is raised for it yet. While a tenant's ledger cannot log, its new streams take no
 writes (fails closed, retryable, reported after a minute). A ledger that forgets a logged
 registration is outside the protocol (a lost or replaced log: tenant re-creation, a restore);
-the shard does not re-register then. As built, production turns this on in the release after
-the one in which `edge` maps the refusal (`shard/README.md`, "Rollout"); until then appends
-register lazily, at the stream's first flush.
+the shard does not re-register then.
+
+**Registered ahead of senders** (D111). Production runs its shards that way, so somebody has to
+register a new tenant's streams before its senders write. `control` does: before it hands out a
+tenant's first key, and before it publishes a changed pool map, it asks viz-ingest's entrypoint
+`TenantStreams`, which has every shard the tenant routes to, for all three signals, register the
+stream and waits until each is logged, at most four seconds. A failure holds back neither the
+tenant nor the map; control's alarm asks again. What is left is one 503 with `Retry-After` on a
+stream nobody registered ahead: a slot a tenant from before D111 never used, a shard that lost
+its storage, a change of the deployment's default pool.
 
 **Ledger durability** (D36, `contracts/LEDGER-LOG.md`). The ledger commits each change to
 SQLite together with an outbox row and answers; it does not wait for R2. Its alarm writes
@@ -404,7 +412,7 @@ and time.
 |---|---|---|---|
 | `metric_series` | series per day | `metric_name, series_id` | promoted label columns + full label map |
 | `metric_samples` | sample | `metric_name, series_id, ts` | `series_id` is a plain 64-bit hash of all labels (`contracts/BATCH.md`). Putting hashes of `namespace` and `job` in its top 24 bits was measured on 200,000 series: a `{namespace=…}` query reads 1.3–2.6× fewer bytes by row group (6–17× only with page-level pruning, which the engine does in memory but does not fetch, D41), a full-metric scan is no better, and 40 bits are left to tell series apart, which is not enough (D19). Locality is to come from the sort key instead: a promoted-label column before `series_id` |
-| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control stores `metric_5m_days` and `metric_1h_days` and nothing reads them (S20, D89) |
+| `metric_rollup_5m`, `_1h` | series per window | same | count, sum, min, max, last, reset-aware increase. **Not built** (no writer, no reader, not in the ledger or the publisher): control refuses to set days for it (D139) |
 | `spans` | span | `service_name` (nulls first), `span_name`, `start_unix_nano` | hour partitions (keys `…/day=D/hour=HH/`); promoted attributes + typed residual maps; bloom filter on `trace_id` (`contracts/TRACES.md`; written by flush through `engine/wasm`, listed by the ledger: stage 2) |
 | `trace_index` | trace per flush unit (a fragment), files per day | `trace_id` | root, start, end, counts, and the **hour partitions** that hold its spans (logical references survive compaction); fragments merge at read and compaction |
 | `logs` | record | `service_name, stream_id, ts, line, metadata` | day partitions; `stream_id` hashes the stream labels as `series_id` does; labels as canonical JSON per row (dictionary-encoded), structured metadata, OTLP severity and trace ids; OTLP stream labels from a fixed list of resource attributes (D58); an advisory per-file token filter written at compaction, inside the Parquet object between the last row group and the footer (`contracts/LOGS.md` §6, D65; built, not yet read by query) |
@@ -483,8 +491,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   and nudge (§5.3) of every tenant in its batch: a merge is what can end an invocation at its CPU limit,
   and then nothing after it runs (D113). The compaction Workflow is built but not
   started.
-- **Rollups** (not built: no rollup table is written or read; S20 found the tiers' retention
-  fields stored by control and read by nothing) are to be written when an hour closes, so the trailing day already has them. An hour
+- **Rollups** (not built: no rollup table is written or read; control refuses
+  days for the tiers, D139) are to be written when an hour closes, so the trailing day already has them. An hour
   closes when the accept window has passed *and* every stream's watermark is past the end
   of the hour, so no row for it is still in a tail. Nothing later can change it.
 - **Retention** is per tenant, per signal and per tier (raw, 5-minute, 1-hour). Expiry
@@ -511,8 +519,8 @@ rows are chosen over chunk blobs for openness and simplicity, pending the read-s
   copy expires nothing with it and is retried; after five deliveries (about six minutes after the
   change) it stops waiting, still expires nothing, and comes back within the hour. The request is owed in control's
   storage and sent apart from its KV outbox, so a queue outage holds back no other
-  publication (review of D89). The tiers are not built: only the raw tables exist, and `metric_5m_days` and
-  `metric_1h_days` are stored and read by nothing. On Cloudflare (S20, 2026-12-05) this path ran
+  publication (review of D89). The tiers are not built: only the raw tables exist, and control
+  refuses to set `metric_5m_days` and `metric_1h_days` (D139). On Cloudflare (S20, 2026-12-05) this path ran
   end to end for metrics, spans and logs: back-dated data answered, a confirmed shortening to one
   day, the next run expiring it (the queries stop answering it at once), the publisher's next commit
   leaving it out of the current snapshot as PyIceberg and DuckDB read it, and the objects deleted
@@ -617,7 +625,9 @@ with label-based access rules. A caller cannot omit it.
   sums rounded once; `avg` as sum and count; `topk` per part then merged), so a split answer
   is byte-identical to one place. Partials travel in the engine's own binary form, not Arrow
   IPC. `L` covers both the samples (scan bound) and the series (estimated from the series
-  files) at three quarters of one isolate's limits. Queries that do not decompose run in one
+  files) at three quarters of one isolate's limits, and, where the series' matchers were resolved, their
+  label sets at half of what a leaf may hold of them (8 MiB, D138; a part that turns out to have more has the
+  query cut into more parts, and past the most parts it is refused). Queries that do not decompose run in one
   place. Approximate quantiles are not built.
 - A tail read is a filtered scan over a shard's unsealed and unflushed segments. Segments
   are bounded by seal size, so the shard needs no query engine and no second index. The
@@ -803,8 +813,9 @@ another signal refuses the query, never misread).
 Bytes to scan and shards touched are known after planning. They are returned with every
 result, limited per tenant, and exposed to agents through `validate_query`. As built, the
 query Worker returns them as `X-Viz-*` headers on every answer, and `/api/v1/plan` returns
-what a query would read (files, bytes, scan bound, series estimate, split and leaves, the
-refusal it would get) from one ledger read, touching no shard, leaf or R2 object.
+what a query would read (files, bytes, scan bound, its series, split and leaves), the refusal it
+would get and the limits it may pass, from one ledger read and the series files of its range,
+which it fetches through leaves as a query does; no sample is read and no shard is asked.
 
 ## 7. Monitors
 
@@ -827,7 +838,12 @@ refusal it would get) from one ledger read, touching no shard, leaf or R2 object
   plane (webhook URL, Alertmanager's JSON or viz's plain `viz.notification/v1`, a write-only
   signing secret); the notifier reads it over the `Tenant` binding and offers it as the
   receiver `viz:default` (D39). Bodies are built once, at the decision, and every attempt
-  sends the same bytes under the same `Idempotency-Key`.
+  sends the same bytes under the same `Idempotency-Key`. A destination has been told what it
+  accepted: until then every tick of the group decides again what it still has to hear, and it is
+  tried again with a growing pause for as long as that is true. A webhook points to a public host
+  over https, and a redirect is not followed. What comes from telemetry is bounded in bytes before
+  it is stored or sent: long labels are shortened, and the message and the monitor's history say so
+  (D112).
 - **As built, until query exports an RPC entrypoint** (D39), a tick sends its group's
   expressions to viz-query's Prometheus HTTP API one at a time (one engine call in flight per
   `Ruler` object: a service-bound callee shares its caller's six connections), authenticated
@@ -1195,7 +1211,7 @@ and its version API lists them as `type: ratelimit` with `namespace_id`.
 | First-load query latency on flat rows | Read-slice spike before any PromQL breadth; chunk-blob rows are the fallback |
 | PromQL compliance is a long tail | Port from the reference with the upstream corpus; publish the supported subset |
 | ~~The ledger admits about one flush unit per second~~ (measured, `spikes/s4-ledger-scale/`) | **Fixed** (D36): it answers after the SQLite commit and logs in batched background segments; 234–422 units per second with eight writers, measured on Cloudflare 2026-11-19 |
-| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Built** (D61): a read naming a lost incarnation registers a fresh one; registration logged before a new stream's first write, which production turns on in the release after edge maps the refusal to 503. Cost: about a second before a new stream's first acknowledgement; a tenant whose ledger cannot log takes no writes on new streams |
+| A shard that lost its storage and gets no new writes is never registered in its new incarnation, so queries naming the old one are refused indefinitely (spec F6); a stream registered lazily can hide acknowledged rows from a query after a storage loss (F6(b)) | **Closed** (D61, switched on by D111): a read naming a lost incarnation registers a fresh one; a new stream's registration is logged before its first write, and ahead of a new tenant's senders. Cost: one 503 and about a second on a stream nobody registered ahead; a tenant whose ledger cannot log takes no writes on new streams |
 | Plans grow with file count: 276 ms and 5.8 MB at 7,000 files | Not yet fixed. Index fragments inline only for small plans; consolidated partition indexes; paging |
 | A tenant's ledger holds at most 300 MiB of state, about 300,000 live files: memory no longer bounds it (checkpoints in parts, a rebuild that streams; D47), the time a rebuild takes does (20 s here at that size, modelled 20–60 s on Cloudflare, the tenant refused meanwhile) | `addUnit` answers `full`, retryably, above it; compaction and retention make room. The publisher re-bases such a tenant streaming, from its newest checkpoint or its base, in bounded memory (measured at 300,000 files under a capped heap, `publisher/README.md`), but production keeps 16 MiB: a rollback to a release before D47 must not meet a larger state, and the time is the bound. Measured on Cloudflare since (S11, `spikes/s11-large-ledger/`, 2026-11-19): a rebuild used 14.2 s of CPU at 64 MiB and 16.4–18.6 s at 150 MiB, a first publication 5.6 s and 14.0 s, against the 30 s default; 300 MiB was not run and extrapolates over it. S11 recommends 64 MiB; not lifted yet (D47; `design/reviews/d47-d48-d55.md`, P-2, P-3) |
 | The first release over production carries viz-control's six Rate Limiting bindings, which have never been uploaded to Cloudflare or read back from its version API (review of D69, round 2, M2-2); that release is forward-only for viz-control | **Closed** (2026-11-28). `spikes/s13-upgrade-trial/` ran the release on a stage: Cloudflare accepted the six bindings and lists them as `type: ratelimit`, `namespace_id` (measured on Cloudflare). The release was deployed to production the same day (375e9ba, Deploy run 46125868615). The other six Workers can be rolled back alone (`--only`) |

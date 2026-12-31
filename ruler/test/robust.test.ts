@@ -230,7 +230,7 @@ describe('shard splitting through the API', () => {
     const key = await apiKey(tenant)
     const w = tenantWorld(tenant)
     ok(await rulerStub(tenant).configure(tenant, { deadman: false }))
-    ok(await notifierStub(tenant).setConfig(tenant, { route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.test/hook' }] }] }))
+    ok(await notifierStub(tenant).setConfig(tenant, { route: { receiver: 'hook', group_by: ['alertname'], group_wait: '0s', group_interval: '1m', repeat_interval: '4h' }, receivers: [{ name: 'hook', webhook_configs: [{ url: 'https://receiver.example.com/hook' }] }] }))
     const where = async () => {
       const n = (await indexStub(tenant).shardCount(tenant)).shards
       const out = new Map<string, string[]>()

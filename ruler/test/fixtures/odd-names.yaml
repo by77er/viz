@@ -1,0 +1,13 @@
+# Names and texts that are allowed, and that neither a YAML file nor a comment in one can hold as they are.
+groups:
+  - name: "a line\nbreak: in a group's name"
+    rules:
+      - alert: "a\nb: c"
+        expr: up == 0
+      - alert: "delete \u007f, next line \u0085, separators \u2028 \u2029, byte order mark \ufeff, no characters \ufffe \uffff"
+        expr: up == 0
+        labels:
+          escape: "\u001b[31m"
+        annotations:
+          summary: "first line \u009b\nsecond line \uffff"
+          description: "first line\nsecond line\n"

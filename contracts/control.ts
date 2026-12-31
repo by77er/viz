@@ -43,7 +43,11 @@ export type WebhookFormat = 'alertmanager' | 'json'
  * reserved receiver `CONTROL_RECEIVER` (`rules.ts`).
  */
 export interface NotificationTarget {
-  /** https only. May carry a credential in its path or query: treat the whole URL as secret. */
+  /**
+   * https and a public host name: the rule is `webhook.ts` (D112). One that was set before the rule
+   * can break it, so the caller applies the rule too. May carry a credential in its path or query:
+   * treat the whole URL as secret.
+   */
   url: string
   format: WebhookFormat
   /** Also notify when alerts resolve. */

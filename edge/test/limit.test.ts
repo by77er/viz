@@ -359,13 +359,13 @@ describe('at the limit one batch is settled before the next (contracts/BATCH.md,
     const one = batched([narrow(9)])
     const alone = never()
     // Nothing of the request is stored, and the sender is told so.
-    expect(await appendAll(alone.env, t.tenant, one.c, 'metrics', one.build)).toMatchObject({ status: 'backpressure', retryAfterMs: 1000 })
+    expect(await appendAll(alone.env, t.tenant, one.c, 'metrics', one.build)).toMatchObject({ status: 'unavailable', reason: 'active series changed while the request was appended; nothing was stored', retryAfterMs: 1000 })
     expect(alone.sent).toEqual([9, 8, 7, 6, 5])
 
     // A batch before it is.
     const two = batched([narrow(2), narrow(9, 2)])
     const after = never(1)
-    expect(await appendAll(after.env, t.tenant, two.c, 'metrics', two.build)).toMatchObject({ status: 'unavailable', retryAfterMs: 1000 })
+    expect(await appendAll(after.env, t.tenant, two.c, 'metrics', two.build)).toMatchObject({ status: 'unavailable', reason: 'active series changed while the request was appended', retryAfterMs: 1000 })
     expect(after.sent).toEqual([2, 9, 8, 7, 6, 5])
   })
 })

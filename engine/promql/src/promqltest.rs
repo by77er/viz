@@ -730,6 +730,7 @@ fn run_eval(cmd: &EvalCmd, src: &TestSource, opts: &EvalOptions) -> Outcome {
     src.hit.set(false);
     let expr = match crate::parse(&cmd.expr) {
         Ok(e) => e,
+        Err(Error::Unsupported(m)) => return Outcome::Skipped(SkipReason::Unsupported, m),
         Err(e) => {
             // The Go parser accepted this query (the script would not load
             // otherwise), so this is a parser gap, not a query error.

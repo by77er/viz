@@ -84,7 +84,7 @@ The schema is published at `schema/viz.dashboard.v1.schema.json` (generated from
 | Function | What it does |
 |---|---|
 | `validate(spec) → { ok, errors[] }` | Schema, then references, duplicates, cycles, variable use. Each error: `path` (JSON Pointer), `code`, `message`, `suggestion` |
-| `lint(spec, { maxPanels?, disable? }) → warnings[]` | 16 non-fatal rules, listed in `LINT_RULES` |
+| `lint(spec, { maxPanels?, disable? }) → warnings[]` | 17 non-fatal rules, listed in `LINT_RULES` |
 | `getSchema(kind?) → { schema, example, catalog, units, builtins, kinds }` | A self-contained schema slice plus one valid example. Kinds: dashboard, timeseries, stat, table, heatmap, text, panel, query, variable, layout, fragment, threshold |
 | `revisionOf(spec) → string` | 32 hex chars: SHA-256 of canonical JSON, truncated to 128 bits |
 | `applyPatch(spec, ops, { baseRevision }) → { ok, spec, revision } \| { ok:false, conflict } \| { ok:false, errors }` | RFC 6902 edit; rejects a stale revision; re-validates the result |
@@ -161,7 +161,7 @@ Not implemented:
 
 - **Perses import**: skipped.
 - **Grafana v2 (schemaVersion 42+, `elements`/`layout`) import**: only the classic model is read.
-- **Query parsing and type-checking**: `validate` checks variables and references, not PromQL syntax; that needs the engine. The same goes for dry-run against real data and cost estimates (research/09 §1.5 item 9). `lint`'s rate-window rule is a regular expression, not a parse.
+- **Query parsing and type-checking**: `validate` checks variables and references, not PromQL syntax; that needs the engine, which control asks when a dashboard is written (`control/src/querycheck.ts`). The same goes for dry-run against real data and cost estimates (research/09 §1.5 item 9). `lint`'s rate-window rule is a regular expression, not a parse.
 - **Provenance and revision history**: the spec carries no author or revision number; `revisionOf` is a content hash. Who made a revision belongs to whatever stores revisions.
 - **`outline` projection**, `showIf`, tabs, annotations, panel links, logs/traces/flame panel kinds, variables in panel titles: not in v1 of this schema.
 - **Heatmap digests** treat bucket series like any other series (no quantile reconstruction). `PromScalar` results are not accepted by `digestPanel`.

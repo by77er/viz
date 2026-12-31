@@ -1,8 +1,10 @@
 import { type Collector, Reject } from './batch'
 import { CUMULATIVE, DELTA, Distribution, NOTED, REFUSED } from './distribution'
 import { HttpError, badRequest, tooLarge } from './errors'
+import { CONTRACT } from './limits'
 import { BUILT, FREE, Meter, SKIM, checkJsonTokens } from './meter'
 import { PbReader, checkUtf8, utf8String } from './pb'
+import { base64, cut, jsonText, pieceEnd } from './text'
 
 /**
  * OTLP metrics → Prometheus-shaped samples, following the OpenTelemetry → Prometheus
@@ -35,14 +37,16 @@ import { PbReader, checkUtf8, utf8String } from './pb'
  * scopes, and of a data point, are counted while they are decoded (src/meter.ts). A resource over the
  * limit refuses every point under it, a scope over it its histograms and summaries, a point over it is
  * refused on its own ("label set too large to fit one batch": a series cannot hold 65,536 values), and
- * none of them is built past the limit.
+ * none of them is built past the limit. Names and values are built up to their own limits (src/text.ts), a
+ * point's labels up to one more than a series may have, a resource's and a scope's up to the size of a batch.
  *
  * Time: a point's labels are its own and all of its resource's. They are read only for a point that has
  * a value and a time to store it at, not twice in a row for the same series, and up to `maxLabelBytes` of
  * them a request.
  */
 
-type Attr = readonly [key: string, value: string]
+/** An attribute as it was sent: `attrText` is its value as a label. */
+type Attr = readonly [key: string, value: unknown]
 
 /** The instrumentation scope that metrics were recorded under, and the schema URL of its metrics. */
 interface Scope {
@@ -64,55 +68,64 @@ const UNIT: Record<string, string> = {
 }
 const PER: Record<string, string> = { s: 'second', m: 'minute', min: 'minute', h: 'hour', d: 'day', w: 'week', mo: 'month', y: 'year' }
 
-/** `[^a-zA-Z0-9_]` (and `:` unless allowed) → `_`, runs of `_` collapsed. */
-function sanitise(s: string, allowColon: boolean): string {
+/** The longest metric name that is built: over the limit even without `_total` and a last `_`. */
+const MAX_METRIC = CONTRACT.maxLabelValueBytes + 16
+
+/** `[^a-zA-Z0-9_]` (and `:` unless allowed) → `_`, runs of `_` collapsed. Built up to `max` characters and a piece. */
+function sanitise(s: string, allowColon: boolean, max: number): string {
+  const other = allowColon ? /[^a-zA-Z0-9:]+/g : /[^a-zA-Z0-9]+/g
   let out = ''
-  let lastUnderscore = false
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    const ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || (allowColon && c === 58)
-    if (ok) {
-      out += s[i]
-      lastUnderscore = false
-    } else if (!lastUnderscore) {
-      out += '_'
-      lastUnderscore = true
-    }
+  for (let i = 0; i < s.length && out.length <= max; ) {
+    const end = pieceEnd(s, i)
+    const piece = s.slice(i, end).replace(other, '_')
+    out += piece.startsWith('_') && out.endsWith('_') ? piece.slice(1) : piece
+    i = end
   }
   return out
 }
 
+/**
+ * Attribute key → label name, for keys that repeat on every point. It lives as long as the isolate, so it
+ * holds at most `MAX_KEYS` keys, and only short ones: longer keys are not what repeats.
+ */
 const labelNames = new Map<string, string>()
+const MAX_KEYS = 4096
+const MAX_KEY = 128
 
-/** Attribute key → label name. Keys repeat on every point, so the result is remembered. */
+/** Attribute key → label name. */
 export function labelName(key: string): string {
   let name = labelNames.get(key)
   if (name === undefined) {
-    const s = sanitise(key, false)
+    const s = sanitise(key, false, CONTRACT.maxLabelNameBytes)
     name = s.length > 0 && s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57 ? `key_${s}` : s
-    if (labelNames.size >= 4096) labelNames.clear()
-    labelNames.set(key, name)
+    if (key.length <= MAX_KEY) {
+      if (labelNames.size >= MAX_KEYS) labelNames.clear()
+      labelNames.set(key, name)
+    }
   }
   return name
 }
 
 function unitSuffix(unit: string, ratio: boolean): string {
-  const u = unit.replace(/\{[^}]*\}/g, '').trim()
+  // Annotations are dropped, `{...}` from each opening brace to the next closing one. Behind the last closing
+  // brace there is none, so an opening one there is not searched for its end.
+  const end = unit.lastIndexOf('}') + 1
+  const u = (unit.slice(0, end).replace(/\{[^}]*\}/g, '') + unit.slice(end)).trim()
   if (u === '') return ''
   if (u === '1') return ratio ? 'ratio' : ''
   const slash = u.indexOf('/')
   if (slash >= 0) {
     const a = u.slice(0, slash).trim()
     const b = u.slice(slash + 1).trim()
-    if (b === '') return sanitise(UNIT[a] ?? a, false)
-    return sanitise(`${a === '' ? '' : `${UNIT[a] ?? a}_`}per_${PER[b] ?? UNIT[b] ?? b}`, false)
+    if (b === '') return sanitise(UNIT[a] ?? a, false, MAX_METRIC)
+    return sanitise(`${a === '' ? '' : `${UNIT[a] ?? a}_`}per_${PER[b] ?? UNIT[b] ?? b}`, false, MAX_METRIC)
   }
-  return sanitise(UNIT[u] ?? u, false)
+  return sanitise(UNIT[u] ?? u, false, MAX_METRIC)
 }
 
 /** `ratio`: whether the unit `1` is written as `_ratio`, which it is for gauges only. */
 export function metricName(name: string, unit: string, counter: boolean, ratio = !counter): string {
-  let n = sanitise(name, true)
+  let n = sanitise(name, true, MAX_METRIC)
   if (n.length > 0 && n.charCodeAt(0) >= 48 && n.charCodeAt(0) <= 57) n = `_${n}`
   if (counter && n.endsWith('_total')) n = n.slice(0, -6)
   n = n.replace(/(?<=.)_+$/, '')
@@ -135,8 +148,8 @@ type Hashes = readonly [number, number]
 function scopeHashes({ name, version, schemaUrl, attrs }: Scope): Hashes {
   let [a, b] = hashes([name, version, schemaUrl])
   // Added up, so that the order of the attributes does not matter.
-  for (const attr of attrs) {
-    const [x, y] = hashes(attr)
+  for (const [k, v] of attrs) {
+    const [x, y] = hashes([k, attrText(v)])
     a += x
     b += y
   }
@@ -191,6 +204,10 @@ export class OtlpMapper {
   private metricOf = new Float64Array(256)
   /** Set by a decoder when the request has metrics whose points are several series: it goes through the request again for them. */
   several = false
+  /** The labels of the current resource alone take more than a batch: nothing under it can be stored. */
+  private resourceFull = false
+  /** The last metric, its name as it is stored and its `current`: a metric may have many data messages. */
+  private named: { name: string; unit: string; kind: Kind; monotonic: boolean; scope: Hashes; as: string; is: number } | null = null
   // Scratch for one point.
   private ownNames: string[] = []
   private ownValues: string[] = []
@@ -242,9 +259,9 @@ export class OtlpMapper {
     }
     const o = 4 * slot
     this.offs[o] = this.p
-    this.write(name)
+    this.write(cut(name, CONTRACT.maxLabelNameBytes))
     this.offs[o + 1] = this.offs[o + 2] = this.p
-    this.write(value)
+    this.write(cut(value, CONTRACT.maxLabelValueBytes))
     this.offs[o + 3] = this.p
   }
 
@@ -259,13 +276,26 @@ export class OtlpMapper {
     const m = new Map<string, string>()
     let service = ''
     let namespace = ''
-    for (const [k, v] of attrs) {
+    let size = 0
+    this.resourceFull = false
+    for (const [k, raw] of attrs) {
+      const v = attrText(raw)
       if (k === 'service.name') service = v
       else if (k === 'service.namespace') namespace = v
       else if (k === 'service.instance.id') m.set('instance', v)
       else {
         const name = attrLabel(k)
-        m.set(name, join(m.get(name), v))
+        const had = m.get(name)
+        const joined = join(had, v)
+        m.set(name, joined)
+        if (joined === '') continue
+        size = grown(size, name, had, joined)
+        if (size > this.c.limits.maxBatchBytes) {
+          // More than a series may take in a batch: its points are refused, and no label is needed.
+          this.resourceFull = true
+          m.clear()
+          break
+        }
       }
     }
     if (service !== '') m.set('job', namespace !== '' ? `${namespace}/${service}` : service)
@@ -284,7 +314,7 @@ export class OtlpMapper {
 
   /** Start the metrics of a scope. `refusal`: why none of their points can be stored, or 0. */
   scope(scope: Scope, labelled: boolean, refusal: Refusal): void {
-    this.refusal = refusal
+    this.refusal = refusal !== 0 ? refusal : this.resourceFull ? Reject.SeriesTooLarge : 0
     this.scopeIs = scopeHashes(scope)
     // The resource's labels as they were before the last scope.
     this.restore(this.scopeReplaced)
@@ -294,9 +324,19 @@ export class OtlpMapper {
     let n = this.nResource
     if (labelled) {
       const m = new Map<string, string>()
-      for (const [k, v] of scope.attrs.sort(byKey)) {
+      let size = 0
+      for (const [k, raw] of scope.attrs.sort(byKey)) {
         const name = attrLabel(`otel_scope_${k}`)
-        m.set(name, join(m.get(name), v))
+        const had = m.get(name)
+        const joined = join(had, attrText(raw))
+        m.set(name, joined)
+        if (joined === '') continue
+        size = grown(size, name, had, joined)
+        if (size > this.c.limits.maxBatchBytes) {
+          if (this.refusal === 0) this.refusal = Reject.SeriesTooLarge
+          m.clear()
+          break
+        }
       }
       // Over an attribute that would take one of these names, also when the scope has no such field:
       // the specification drops the attribute.
@@ -321,7 +361,7 @@ export class OtlpMapper {
     const o = 4 * slot
     replaced.push(o, this.offs[o + 2]!, this.offs[o + 3]!)
     this.offs[o + 2] = this.p
-    this.write(value)
+    this.write(cut(value, CONTRACT.maxLabelValueBytes))
     this.offs[o + 3] = this.p
   }
 
@@ -337,9 +377,17 @@ export class OtlpMapper {
 
   /** Start a metric with `points` data points. False, and they are counted as refused, if none of them can be stored. */
   metric(name: string, unit: string, kind: Kind, points: number, temporality = 0, monotonic = false): boolean {
+    // Nothing to name or to refuse.
+    if (points === 0) return false
     this.last = null
     const several = kind === 'histogram' || kind === 'summary'
-    this.name = metricName(name, unit, kind === 'sum' && monotonic, kind === 'gauge' || (kind === 'sum' && !monotonic))
+    let is = this.named
+    if (is === null || is.scope !== this.scopeIs || is.kind !== kind || is.monotonic !== monotonic || is.name !== name || is.unit !== unit) {
+      const [a, b] = hashes([name, unit, kind], this.scopeIs)
+      const as = metricName(name, unit, kind === 'sum' && monotonic, kind === 'gauge' || (kind === 'sum' && !monotonic))
+      this.named = is = { name, unit, kind, monotonic, scope: this.scopeIs, as, is: (a >>> 0) * 2 ** 21 + (b >>> 11) + 1 }
+    }
+    this.name = is.as
     let reason: Refusal = this.refusal
     if (kind === 'exponential histogram') reason = REFUSED.exponential
     else if ((kind === 'sum' || kind === 'histogram') && temporality !== CUMULATIVE) reason = temporality === DELTA ? REFUSED.delta : REFUSED.noTemporality
@@ -349,8 +397,7 @@ export class OtlpMapper {
       this.c.reject(reason, points, reason === Reject.SeriesTooLarge ? '' : this.name)
       return false
     }
-    const [a, b] = hashes([name, unit, kind], this.scopeIs)
-    this.current = (a >>> 0) * 2 ** 21 + (b >>> 11) + 1
+    this.current = is.is
     this.p = this.sharedEnd
     if (several) {
       this.partLabel = kind === 'histogram' ? 'le' : 'quantile'
@@ -358,7 +405,7 @@ export class OtlpMapper {
       const suffixes = [kind === 'histogram' ? '_bucket' : '', '_sum', '_count']
       suffixes.forEach((suffix, i) => {
         this.partNames[2 * i] = this.p
-        this.write(this.name + suffix)
+        this.write(cut(this.name, CONTRACT.maxLabelValueBytes) + suffix)
         this.partNames[2 * i + 1] = this.p
       })
     } else this.label(this.nShared, '__name__', this.name)
@@ -393,7 +440,7 @@ export class OtlpMapper {
   /** The series of a gauge's or sum's point, or `-Reject`. */
   private seriesOf(attrs: Attr[]): number {
     const { last, c } = this
-    if (last !== null && last.length === attrs.length && last.every(([k, v], i) => k === attrs[i]![0] && v === attrs[i]![1])) return this.lastSeries
+    if (last !== null && last.length === attrs.length && last.every(([k, v], i) => k === attrs[i]![0] && sameValue(v, attrs[i]![1]))) return this.lastSeries
     if (this.spent) throw tooLarge(`request has more than ${c.limits.maxLabelBytes} bytes of labels, those of a resource counted for each of its points; send smaller requests`)
     const n = this.layout(attrs) // before the two are looked at: it may put larger ones in their place
     this.lastSeries = c.addSeries(this.buf, this.offs, n)
@@ -501,28 +548,35 @@ export class OtlpMapper {
     names.length = values.length = 0
     index.clear()
     const first = this.nShared + 1
-    for (let a = 0; a < attrs.length; a++) {
-      const name = attrLabel(attrs[a]![0])
-      let v = attrs[a]![1]
+    let used = 0
+    for (const [key, raw] of attrs) {
+      const name = attrLabel(key)
+      const v = attrText(raw)
       // A Map, not `indexOf`: a point may carry thousands of attributes before it is refused.
-      let k = index.get(name) ?? -1
-      if (k < 0) {
-        k = names.length
-        index.set(name, k)
+      const k = index.get(name)
+      if (k === undefined) {
+        index.set(name, names.length)
         names.push(name)
         values.push(v)
       } else {
+        if (values[k] !== '') used--
         // Two attributes of this point that sanitise to one name are joined with `;`.
-        v = values[k] = join(values[k], v)
+        values[k] = join(values[k], v)
       }
-      const shared = this.sharedSlot.get(name)
+      // One label more than a series may have is enough for the collector to refuse the point.
+      if (values[k ?? names.length - 1] !== '' && ++used > this.c.limits.maxLabelsPerSeries) break
+    }
+    // Written once each, when every value is whole.
+    for (let k = 0; k < names.length; k++) {
+      const v = values[k]!
+      const shared = this.sharedSlot.get(names[k]!)
       if (shared !== undefined) {
         // A point attribute replaces the label of the same name that the resource or the scope
         // has, for this point only: its value goes into that label's slot, and its own slot
         // stays empty, which the collector drops.
         this.replace(shared, v, this.replaced)
         this.label(first + k, '', '')
-      } else this.label(first + k, name, v)
+      } else this.label(first + k, names[k]!, v)
     }
     return first + names.length
   }
@@ -546,10 +600,20 @@ const byName = ([a]: Attr, [b]: Attr): number => (a < b ? -1 : 1)
 /** The order in which attributes that become one label are joined. */
 const byKey = ([a]: Attr, [b]: Attr): number => (a < b ? -1 : a > b ? 1 : 0)
 
-const join = (prev: string | undefined, value: string): string => (prev === undefined || prev === '' ? value : value === '' ? prev : `${prev};${value}`)
+/** Values of one label name. One that is too long already is refused, whatever else is joined to it. */
+const join = (prev: string | undefined, value: string): string =>
+  prev === undefined || prev === '' ? value : value === '' || prev.length > CONTRACT.maxLabelValueBytes ? prev : `${prev};${value}`
 
-function attrString(v: unknown): string {
-  return typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v)
+/** The size of a set of labels, `size`, once the value of `name` in it is `joined` and no longer `had`: the name counts once, a value up to one character over its limit. */
+const grown = (size: number, name: string, had: string | undefined, joined: string): number =>
+  size + (had ? 0 : name.length) + Math.min(joined.length, CONTRACT.maxLabelValueBytes + 1) - Math.min((had ?? '').length, CONTRACT.maxLabelValueBytes + 1)
+
+/** Whether two values of attributes are one label value. */
+const sameValue = (a: unknown, b: unknown): boolean => a === b || (typeof a === 'object' && typeof b === 'object' && attrText(a) === attrText(b))
+
+/** An attribute's value as a label: a string as it is, anything else its JSON, built up to the limit of a label. */
+function attrText(v: unknown): string {
+  return typeof v === 'string' ? v : v === undefined ? '' : jsonText(v, CONTRACT.maxLabelValueBytes)
 }
 
 // ───────────────────────────── protobuf ─────────────────────────────
@@ -929,7 +993,7 @@ function keyValue(r: PbReader, view: DataView, meter: Meter): Attr | null {
   r.done(end)
   if (!keep || meter.over) return null
   BUILT.n++
-  return [key, attrString(value)]
+  return [key, value]
 }
 
 /**
@@ -1021,7 +1085,8 @@ function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unk
       }
       case 0x3a: {
         const e = r.len()
-        if (keep) value = base64(r.buf.subarray(r.pos, e))
+        // As many bytes as a label may have are more than that in base64.
+        if (keep) value = base64(r.buf.subarray(r.pos, Math.min(e, r.pos + CONTRACT.maxLabelValueBytes)))
         r.pos = e
         break
       }
@@ -1031,12 +1096,6 @@ function anyValue(r: PbReader, view: DataView, depth: number, meter: Meter): unk
   }
   r.done(end)
   return value
-}
-
-function base64(b: Uint8Array): string {
-  let s = ''
-  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]!)
-  return btoa(s)
 }
 
 // ─────────────────────────────── JSON ───────────────────────────────
@@ -1163,8 +1222,10 @@ function temporality(v: unknown): number {
   return bad('unknown aggregationTemporality')
 }
 
+const DECIMAL = /^\d{1,10}$/
+
 function jsonPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Meter): void {
-  const flags = typeof p.flags === 'number' ? p.flags : 0
+  const flags = typeof p.flags === 'string' && DECIMAL.test(p.flags) ? Number(p.flags) : typeof p.flags === 'number' ? p.flags : 0
   let value: number | undefined
   if (p.asDouble !== undefined && p.asDouble !== null) value = jsonNumber(p.asDouble, 'asDouble')
   else if (p.asInt !== undefined && p.asInt !== null) value = jsonNumber(p.asInt, 'asInt')
@@ -1203,7 +1264,7 @@ function jsonSummaryPoint(m: OtlpMapper, p: Record<string, unknown>, meter: Mete
 function jsonDistribution(d: Distribution, p: Record<string, unknown>): void {
   d.reset()
   d.tsMs = nanosToMs(p.timeUnixNano)
-  d.flags = typeof p.flags === 'number' ? p.flags : 0
+  if (p.flags !== undefined && p.flags !== null) d.flags = jsonUint64(p.flags, 'flags').lo
   if (p.count !== undefined && p.count !== null) {
     const count = jsonUint64(p.count, 'count')
     d.countLo = count.lo
@@ -1272,7 +1333,7 @@ function jsonAttrs(v: unknown, meter: Meter = FREE, lenient = false): Attr[] {
     const value = jsonAny(kv.value, 0, meter, lenient)
     if (ok && !meter.over) {
       BUILT.n++
-      out.push([key, attrString(value)])
+      out.push([key, value])
     }
   }
   return out
