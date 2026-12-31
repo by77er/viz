@@ -1,6 +1,9 @@
 # Deploy
 
-How viz gets from a commit on `main` to `viz.bitcru.sh` (and `vis.bitcru.sh`, kept for data senders during a transition: "Hostnames", D75), and back again. This directory holds
+How viz gets from a commit on `main` to `viz.bitcru.sh` (and `vis.bitcru.sh`, kept for data senders during a transition: "Hostnames", D75), and back again. **`RUNNING.md`** beside this file is for
+whoever runs a viz: what to do when something is wrong, and how to put one up in an account of your own.
+
+This directory holds
 the deploy tooling, the public gateway Worker, and the record of the trial on Cloudflare. It
 changes no component: everything it needs from one is under "Needed changes".
 
@@ -11,6 +14,8 @@ changes no component: everything it needs from one is under "Needed changes".
 | `resources.mjs` | Creates the R2 bucket, KV namespace and queues (idempotent), and gives viz-control's Rate Limiting bindings namespace ids of their own (reads the account's bindings; creates nothing); `destroy --stage` deletes a stage and frees its ids |
 | `release.mjs` | Upload every Worker, then promote callees first; the migration gate; release records (with schema and format versions, rollback floors, and whether the release is forward-only); rollback of a record (or `--only` some of its Workers, the others judged as they serve), refused across a forward-only release, under a format version a restored Worker does not read, below a rollback floor, or across the OAuth key's creation or rotation; `plan`; `passed` (after a smoke test: this release is what a later deploy goes back to) |
 | `lib/good.mjs` | The last good release (D120): the record in the deployment's own R2 bucket of the versions that last passed a smoke test or were put back by a rollback, and what a deploy that fails goes back to ("What a deploy goes back to") |
+| `lib/losses.mjs`, `test/losses.test.mjs` | What a release takes away from a Worker that serves: bindings, settings, crons, queue consumers ("What a release takes away") |
+| `lib/drawn.mjs`, `test/drawn.test.mjs` | Opens the built start page in Chrome where the app is built, before anything is deployed, and refuses a build that draws nothing or whose scripts throw |
 | `lib/formats.mjs` | Reads each Worker's format versions (written and read) from its components' `FORMATS` maps and read lists, for the manifest, the `VIZ_FORMATS` var of each version, and the rollback check (D69) |
 | `lib/floors.mjs` | Rollback floors a switch raises (`INGEST_SIGNALS`; `OAUTH_PUBLIC`): which Workers, how each is judged (schema version or a `VIZ_FLOORS` stamp), and the deploy and rollback refusals, or a forward-only mark where a rule says so (D64, D69) |
 | `lib/secrets.mjs` | Worker secrets the deploy generates (viz-control's `OAUTH_CLIENT_KEY`): put on the release's upload only where missing, value on wrangler's stdin, replaced only when asked, never on another run's upload, never on a viz-control without its rate limits (D70); rollbacks across its creation or rotation refused ("Worker secrets the deploy generates") |
@@ -39,6 +44,7 @@ changes no component: everything it needs from one is under "Needed changes".
 | `scripts/mutants-release.mjs` | Mutation check of the schema, format and floor rules in `release.mjs`, `configure.mjs`, `lib/schemas.mjs`, `lib/formats.mjs`, `lib/floors.mjs`, of the class-binding allowlist and viz-mcp's bindings, of the workflow's main-only gate, of D70's gate in `configure.mjs`, of the rate-limit ids in `resources.mjs`, of phase 2's retry of a version or a Worker Cloudflare does not find yet, and of what a deploy goes back to (`lib/good.mjs`, `deploy.sh`) (run on a copy; a mutant may name the test files that hold it) |
 | `scripts/mutants-ci.mjs` | Mutation check of the browser jobs' choice and running, "CI passed", `e2e.sh`, and the rules the workflow files keep (run on a copy) |
 | `scripts/mutants-bootstrap.mjs` | Mutation check of `bootstrap.mjs`, `lib/owner.mjs` and `lib/keyfile.mjs`: the hand-over of the keys, the wait, a run stopped by a signal (run on a copy) |
+| `test/bootstrap-turns.test.mjs` | Two bootstraps of one gateway at once: the second waits; and what is left of a run that is stopped |
 | `lib/checks.mjs`, `test/checks.test.mjs`, `test/fake-viz.mjs`, `scripts/mutants-smoke.mjs` | What the smoke test asks with a key ("What the smoke test checks"), its tests against a small viz that is broken in one way after another, and the mutation check |
 | `scripts/mutants-secrets.mjs` | Mutation check of the generated secrets (`lib/secrets.mjs`, its use in `release.mjs`, stdin in `lib/wrangler.mjs`, the API timeout in `lib/cf.mjs`, D70's gate on the key; run on a copy) |
 | `test/fake-wrangler.mjs` | A stand-in for wrangler that the end-to-end tests (`secrets`, `release-checks`, `review-d69`, `workflow`, `oauth-gate`, `upgrade-production`) run as a real child process (`VIZ_WRANGLER_BIN`, tests only), with `test/fake-account.mjs` answering the Cloudflare API from the same state (versions show their vars, secrets and Rate Limiting bindings) |
@@ -1567,7 +1573,7 @@ that happens, dispatch it again.
    (`lib/owner.mjs`). To also make a data key: add `--smoke-key-file ./smoke.key` (a key named
    `smoke` with the scopes `write`, `read` and `monitors:read`, written to a new 0600 file, never printed); other
    keys are made in Settings or with `POST /api/v1/control/keys`. If the run is interrupted, do
-   not rerun it blind: a rerun answers 409 for a tenant that has keys; the keys are in the key
+   not rerun it blind ("The owner key of a tenant is lost" in `RUNNING.md`): a rerun answers 409 for a tenant that has keys; the keys are in the key
    file or the terminal of the interrupted run ("Known risks").
 4. **`SMOKE_KEY`**: store the key of `--smoke-key-file` as the secret `SMOKE_KEY` of the environment `production` and delete the
    file ("The key of the smoke test"). Until then every deploy ends with a warning that nobody checked whether data flows.
@@ -1609,9 +1615,15 @@ it at once, and a 401 that lasts 90 s fails the run with how often each answer c
 it: another bootstrap of the same gateway at the same time, an address that is not this gateway's, or
 something on the way that changes the `Authorization` header. A 404 that lasts has two causes, and the
 message names both: the address does not lead to this gateway, or another bootstrap of it ended first and
-deleted this run's secret. So make tenants one after another, not side by side. 90 s is chosen well above
+deleted this run's secret. 90 s is chosen well above
 the longest lag seen; nothing Cloudflare documents bounds it. The alternative, a wait before the first
 request, would delay every run and still be a guess at the same number.
+
+**Two runs at once take turns** (D120). A run that finds a one-time secret on the gateway says so, once, and waits until it is gone: the
+other run deletes it when it ends. A run that was killed leaves its secret; that is waited for until ten minutes after it was set, when
+its token is refused in any case, and then replaced. The message has the command that deletes it at once, for whoever knows that the other
+run is dead. Two runs that look at the same instant can still both go on; one of them then ends with the 401 or the 404 described above,
+and made nothing. A key file that was left empty is named as empty, so that one knows it holds no key.
 
 **A run that is stopped deletes the secret too.** Ctrl-C, SIGTERM and a closed terminal (SIGHUP) would
 end Node at once, `finally` or not, so the script listens for them for as long as the secret may be set.
@@ -1626,7 +1638,7 @@ refuses its token anyway; a secret that is still set may also be another bootstr
 time, which the line says too, since deleting that one would stop the other run. A second Ctrl-C ends the run at
 once and says the same. What cannot be caught
 (SIGKILL, a machine that dies) leaves the secret set: it is refused from its expiry on, and the next
-bootstrap on that gateway replaces and deletes it.
+bootstrap on that gateway waits for that, then replaces and deletes it.
 
 A run stopped after the first key was made leaves the tenant with that key alone (`admin`; it cannot
 sign in to the web app). It makes the key that can: `POST /api/v1/control/keys` with `{"name": "owner",
@@ -2918,13 +2930,13 @@ All measured here unless it says Cloudflare.
   | `/api/v1/label` prefix too wide | `/api/v1/label` is a 404 (2) |
   | control prefix matches `/api/v1/controls` | `/api/v1/controls` is a 404 (2) |
   | healthy when any backend is | unhealthy when one fails (2) |
-  | control's health probes the OpenAPI document again | control's health is its own `/healthz` (1) |
+  | (then) control's health probes the OpenAPI document again | control's health is its own `/healthz` (1) |
   | bootstrap answers a `schema_too_new` refusal with 500 | a retryable 503, nothing created (1) |
   | a throwing backend crashes the gateway | retryable 502 (1) |
   | monitors prefix matches `/api/v1/monitorsx` | `/api/v1/monitorsx` is a 404 (2) |
   | `/mcp` matched as a prefix (`/mcpx`, `/mcp/x` reach the agent surface) | the three `/mcp…` near misses are 404 (4) |
   | agent prefix matches `/api/v1/agents` | `/api/v1/agents`, `/api/v1/agentx` are 404 (3) |
-  | the ruler is left out of `/healthz` | healthy over five backends; unhealthy naming the ruler (2) |
+  | (then) the ruler is left out of `/healthz` | healthy over five backends; unhealthy naming the ruler (2) |
   | the ruler's paths go to the query service (both speak the Prometheus API) | the ruler's routing rows (8) |
 
   The five above are this change's: run on 2026-11-19 with the other 13, in a scratch copy
@@ -3339,8 +3351,8 @@ None of these were made here; 3 was made since in query/, and 4 in control/ and 
 3. **`query/test/http.test.ts` imported `app/src/api/client.ts`.** Done in `query/`: the test
    has its own client, and CI no longer excludes it (commit 587f3df).
 4. **`control/`: no health route.** Done: control serves `GET /healthz` without a credential,
-   as ingest and query do (200 `ok` when the Worker runs with its `TENANT` and `CONFIG`
-   bindings, 503 naming a missing one; it asks no Durable Object or KV), and the gateway
+   as every Worker does (its release and the bindings it found, 503 naming one it cannot work without; it asks no Durable Object or
+   KV: "Health"), and the gateway
    probes it instead of `/api/v1/control/openapi.json`; `workers.json` records it as
    viz-control's health path (a test holds the two equal).
 5. **`query/wrangler.jsonc` names the write path `viz-edge` and `viz-flush`**, Workers that
@@ -3368,8 +3380,8 @@ None of these were made here; 3 was made since in query/, and 4 in control/ and 
 Every Worker is deployed. **viz-publisher** is since 2026-11-19: viz-ingest binds its
 `Publisher` class (`PUBLISHER`, by `script_name`), every maintenance run nudges it, and the
 janitor's purge deletes only what it releases (`stack/README.md`, `janitor/README.md`). It deploys
-first (callees first), has no route and no cron, and its health route (`GET /healthz`) is
-recorded in `workers.json` but not asked by the gateway, which has no binding to it. viz-ruler and
+first (callees first), has no route and no cron, and the gateway asks it for its health alone (`GET /healthz`, over the binding
+`PUBLISHER`). viz-ruler and
 viz-mcp are deployed since Trial 2 (below): viz-ruler after viz-control, viz-query and
 viz-ingest, which it calls; viz-mcp after viz-ruler; the gateway last. A test
 (`test/configure.test.mjs`) fails if any deployed Worker binds one that is not deployed
@@ -3380,6 +3392,15 @@ has no page), and it is refused until a stage is recorded to have gone before it
 production").
 
 ## Not implemented
+
+- **Of making a deploy safe to repeat (D120), not done:**
+  - **Nothing checks the data between deploys.** The canary of `design/VERIFICATION.md` is not built, and no trouble of viz's own is told
+    to whoever runs it (`RUNNING.md`, "What is missing here").
+  - **The deploy has no key of its own.** Until `SMOKE_KEY` is set, a deploy does not check whether data flows, and ends with a warning that says so.
+  - **The smoke test does not look at the publisher**, nor at whether agents that registered before are still known: a publisher that
+    publishes nothing passes, and so does another `OAUTH_CLIENT_KEY`.
+  - **Two `deploy.sh` runs of one deployment at once** are kept apart by the workflow only, not between two shells.
+  - **Destroying a stage is as slow as it was**, about seven minutes for each thousand objects; it says how far it is.
 
 - **CI in a browser (D109), not done:**
   - **"CI passed" is not required by GitHub** until the owner adds it to `main`'s branch protection. Until

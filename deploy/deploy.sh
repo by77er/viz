@@ -222,7 +222,7 @@ set +e
 node deploy/release.mjs deploy ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 rc=$?
 set -e
-if [ $rc -eq 3 ]; then note "release: REFUSED before promoting anything (see above: an unacknowledged Durable Object migration, a rollback floor, the web app's build, a first production release with the web app that no stage went before, or a generated secret)"; exit 3; fi
+if [ $rc -eq 3 ]; then note "release: REFUSED before promoting anything (see above: an unacknowledged Durable Object migration, something the release takes away, a rollback floor, the web app's build, a first production release with the web app that no stage went before, or a generated secret)"; exit 3; fi
 if [ $rc -ne 0 ]; then
   # Where it stopped, what was put back, and whether running the same command again is all there is to do.
   # shellcheck disable=SC2016
