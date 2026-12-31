@@ -121,9 +121,12 @@ describe('HTTP surface', () => {
     const noTenant = await at('GET', { ...env, TENANT: undefined })
     expect(noTenant.status).toBe(503)
     expect(await noTenant.json()).toMatchObject({ ok: false, missing: ['TENANT'] })
-    // Without the maintenance queue a change of retention waits for the next run: named, not a failure.
-    const noQueue = await at('GET', { ...env, MAINT_QUEUE: undefined })
-    expect([noQueue.status, await noQueue.json()]).toMatchObject([200, { absent: ['MAINT_QUEUE'] }])
+    // Without the maintenance queue a change of retention waits for the next run, and without viz-ingest's entrypoint a new
+    // tenant's streams wait for the first write: named, not a failure.
+    for (const [name, other] of [['MAINT_QUEUE', { STREAMS: {} }], ['STREAMS', {}]] as const) {
+      const without = await at('GET', { ...env, ...other, [name]: undefined })
+      expect([without.status, await without.json()]).toMatchObject([200, { absent: [name] }])
+    }
     expect((await at('GET', { ...env, CONFIG: undefined })).status).toBe(503)
     // Only that exact path: the API's own namespace has no health route, and a credentialed route still needs one.
     expect((await at('GET', env, '/api/v1/control/healthz')).status).toBe(404)
