@@ -224,7 +224,7 @@ export class SpanCollector {
     if (sname.length > SPAN.maxString || sver.length > SPAN.maxString) return SpanReject.field
     let sattrs = ''
     if (scopeAttrs.length > 0) {
-      sattrs = checkedList(scopeAttrs)
+      sattrs = checkedList(scopeAttrs, SPAN.maxEntryBytes)
       if (sattrs.startsWith('!')) return `scope ${sattrs.slice(1)}`
     }
     const sa = utf8(sattrs)
@@ -329,7 +329,7 @@ export class SpanCollector {
       if (e.hi >= 0x80000000) return undo(SpanReject.eventTime)
       h.i64(e.lo, e.hi)
       if (e.name.length > SPAN.maxString || h.strU16(e.name) > SPAN.maxString) return undo(SpanReject.field)
-      const j = e.attrs.length === 0 ? '[]' : checkedList(e.attrs)
+      const j = e.attrs.length === 0 ? '[]' : checkedList(e.attrs, maxVar)
       if (j.startsWith('!')) return undo(`event ${j.slice(1)}`)
       if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
@@ -341,7 +341,7 @@ export class SpanCollector {
       h.bytes(l.traceId)
       h.bytes(l.spanId)
       if (l.traceState.length > SPAN.maxString || h.strU16(l.traceState) > SPAN.maxString) return undo(SpanReject.field)
-      const j = l.attrs.length === 0 ? '[]' : checkedList(l.attrs)
+      const j = l.attrs.length === 0 ? '[]' : checkedList(l.attrs, maxVar)
       if (j.startsWith('!')) return undo(`link ${j.slice(1)}`)
       if (j.length > maxVar - (h.n - d0)) return undo(SpanReject.tooLarge)
       h.strU32(j)
