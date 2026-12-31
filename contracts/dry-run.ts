@@ -10,6 +10,10 @@
  * - so is the name spelled another way (`dryrun`, `dry_run`, `dry-run`);
  * - so is `true` in one place and `false` in the other.
  *
+ * The name may be sent more than once, as long as every value is the same. A service that refuses other
+ * parameters that are sent twice, as control does, leaves this one to this rule. (Of a field that is twice in a JSON
+ * body only the last is seen: the parser has dropped the first before anybody can compare them.)
+ *
  * A refusal is a 422 and changes nothing. A service calls `readDryRun` in one place, for every
  * write and before any handler runs, and puts what it returns into its own form of error.
  */
