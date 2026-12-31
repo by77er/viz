@@ -1332,6 +1332,12 @@ URL>/mcp`, RFC 8707). mcp publishes RFC 9728 metadata and answers 401 and 403 wi
   afterwards: suspended while it is disabled, ended once it is deleted. The answer carries the
   redirect with the code, `state` and `iss`, which the person opens. The server never redirects
   by itself.
+- **A wider dashboards scope includes the narrower ones, and the person is told** (2026-12-24). `OAUTH_SCOPE_INCLUDES` in
+  `contracts/oauth.ts` says what control's routes and the agent surface decide: the page names it beside the scope, the answer warns of what
+  is included without having been granted by name, and `withheld` holds only what the application cannot do. *Alternatives:* scopes that
+  stand each for itself (a key with `dashboards:write` could then not read what it changes, and every key in use would lose
+  something); refusing an approval that leaves a narrower one out (an error for what can be said in a sentence). *Would change if* a scope
+  is added that can be used without the one below it.
 - **A grant is backed by an agent key.** Approval creates an ordinary key `oauth:<grantId>`
   (kind `agent`, the grant's scopes, expiring with the grant). The resource calls the query
   service, the control plane and the ruler with that key, never with the client's token. The
@@ -6853,6 +6859,9 @@ overlap of 60 s, the shortest that is taken, lasts 60 s. *And a changed record i
 of at most 100 levels, and its copies add at most 1 MiB of JSON together, counted over all changes of a proposal
 (`MAX_PATCH_DEPTH`, `MAX_PATCH_COPIED`, `CopyBudget` in `dashboard/src/patch.ts`, so mcp's preview says the same as control). A dashboard has about ten levels and at most 256 KiB.
 
+(c) *A name that a person gives can be seen, all of it.* The name of a key and of a dashboard's owner with a character that shows as nothing, draws a
+blank or turns the text around it (`contracts/text.ts`) is refused (422), and the answer names the character. Names stored before stay.
+
 (d) *From storage to KV, each name on its own* (`control/src/outbox.ts`; this replaces the drain in order that
 D88 and D89 describe):
 - One waiting record a KV name. A newer one takes its place, in the transaction of its own change.
@@ -6870,13 +6879,17 @@ says that a change to a key reaches every service within 60 s: the two times are
 
 (b) Whatever comes after a body was read follows it by recursion and holds it in memory: a limit where it is read gives every later step one.
 
+(c) Lists and the audit log tell keys and people apart by their names: two that differ in something nobody sees are one to the reader.
+
 (d) KV takes about one write a second for a name and refuses more. Changes to one name that come faster have to be joined, and a refusal of one name says nothing about another.
 
 **Alternatives.** (a) *A longer shortest overlap* (120 s): refuses what callers send today, and the end stays late by the caches. *An alarm in control that removes the record at its end*: the caches again, and an alarm for every such key. *Document a
 longer time*: cheaper, and worth less. *Ask the `Tenant` object on every request*: exact, for a Durable Object call on every request that writes or
 reads samples. The two shorter times cost KV reads: in steady use three a minute for each isolate and key instead of one, $0.065 a month instead of $0.022
 (modelled, at $0.50 a million). (b) *Refuse `copy`*: it is part of RFC 6902 and the published test suite. *Check the size of the
-document after each operation*: exact, and serialises the whole document up to 500 times. (d) *One queue in order, with a time for the next try on each row*: finding the
+document after each operation*: exact, and serialises the whole document up to 500 times. (c) *Take the characters out*, as from an application's name
+(D44): there an error would keep a person from an application that somebody else named; here the one who wrote the name can correct it, and what is stored is
+what was sent. *Let joiners through* (U+200C, U+200D), which some scripts and joined emoji are written with: then two names could again look the same. (d) *One queue in order, with a time for the next try on each row*: finding the
 next row that may go means reading past those that may not. *Publish from a Queue or from an object of its
 own*: one more step between a change and KV, and the order has to be kept there all the same. *Write from the
 request alone*: a crash loses the record.
@@ -6890,5 +6903,6 @@ the changes; this one takes the rows that release left, several of one name incl
 successor waits a second before it writes; a write that needs longer to arrive would land after a newer one.
 
 **Would change if.** (a) KV takes a shorter expiration and every reader sees a removal at once; or the KV reads become a cost one notices, in which
-case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (d) KV gets a conditional write, or a
+case the two times can be traded, but not their sum. (b) The dashboard format needs deeper nesting, or a dashboard may be larger than 256 KiB. (c) Somebody cannot write
+the name they need without a joiner. (d) KV gets a conditional write, or a
 tenant needs more than five names written at a time.

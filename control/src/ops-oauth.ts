@@ -5,6 +5,8 @@ import {
   type IntrospectionResult,
   OAUTH_LIFETIMES,
   OAUTH_LIMITS,
+  OAUTH_SCOPES,
+  OAUTH_SCOPE_INCLUDES,
   type OAuthApproveAnswer,
   type OAuthGrantView,
   type OAuthScope,
@@ -27,7 +29,9 @@ import {
   type AuthzRequest,
   approverScopes,
   callback,
+  covers,
   decodeRequest,
+  displayName,
   hashCredential,
   isLoopback,
   mintCredential,
@@ -117,7 +121,13 @@ const GRANT_COLS = 'id, client, scopes, resource, key, created_at, created_by, e
 const TOKEN_COLS = 'hash, kind, grant_id, scopes, issued_at, expires_at, rotated_at, sealed'
 
 const loadGrant = (t: Tenant, id: string): GrantRow | undefined => t.one<GrantRow>(`SELECT ${GRANT_COLS} FROM oauth_grants WHERE tenant = ? AND id = ?`, t.tenant, id)
-const loadClient = (t: Tenant, id: string): ClientRow | undefined => t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id)
+/** A stored client, its name cleaned as it is read: an earlier release may have stored it. */
+const readable = (c: ClientRow): ClientRow => ({ ...c, name: displayName(c.name) })
+const readClient = (t: Tenant, q: string, ...b: SqlStorageValue[]): ClientRow | undefined => {
+  const c = t.one<ClientRow>(q, ...b)
+  return c && readable(c)
+}
+const loadClient = (t: Tenant, id: string): ClientRow | undefined => readClient(t, `SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND id = ?`, t.tenant, id)
 const keyOf = (t: Tenant, g: GrantRow) =>
   g.key === null ? undefined : t.one<{ id: string; name: string; key_id: string; disabled: number; expires_at: number | null }>('SELECT id, name, key_id, disabled, expires_at FROM keys WHERE tenant = ? AND id = ?', t.tenant, g.key)
 
@@ -256,7 +266,7 @@ const approve: Op = (t, c) => {
   // The client: bound in this tenant already, or a signed registration young enough to bind now. A
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
   // document may have changed since it was bound, and the approval follows what it says now.
-  let client = t.one<ClientRow>(`SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
+  let client = readClient(t, `SELECT ${CLIENT_COLS} FROM oauth_clients WHERE tenant = ? AND client_id = ?`, t.tenant, req.client_id)
   let evicted: ClientRow | null = null
   const reg = p.registration
   const byDocument = isClientIdUrl(req.client_id)
@@ -299,7 +309,9 @@ const approve: Op = (t, c) => {
   }
   const mine = approverScopes(c.id.scopes)
   const granted = wanted.filter((s) => mine.has(s))
-  const withheld = req.scope.filter((s) => !granted.includes(s))
+  // Neither granted nor included in what is: whoever holds a wider dashboards scope can do what the narrower ones allow.
+  const withheld = req.scope.filter((s) => !covers(granted, s))
+  const included = OAUTH_SCOPES.filter((s) => !granted.includes(s) && covers(granted, s))
   if (granted.length === 0) {
     throw new Problem(403, 'nothing-to-grant', 'Your key holds none of the scopes this would grant; an application never gets more than the person who approves it.', `Approve with a key that also holds ${wanted.join(', ')}, or grant fewer scopes.`, { requested: req.scope })
   }
@@ -356,7 +368,8 @@ const approve: Op = (t, c) => {
   const publishedOn = byDocument ? { host: docHost!, uri: req.client_id, readAt: iso(reg!.fetched * 1000)! } : null
   // Anyone can make an authorization link and ask a person to approve it (review of D44, m-5): said first, for every redirect.
   const warnings = [`Approve only a connection you started yourself, in the application you mean to connect. Anyone can make an authorization link and send it to you.`]
-  warnings.push(`The application's name ("${client.name}") is the name it gives itself. viz has not checked it.`)
+  // The name itself is in `grant.client`: no sentence of viz's holds text the application chose but an address.
+  warnings.push("The application's name is the one it gives itself. viz has not checked it.")
   if (publishedOn) warnings.push(`The description was read at ${publishedOn.uri}. That shows only where it is published. Anyone who can put files on ${publishedOn.host} could have written it.`)
   // The page showed an older copy: so does the answer, with its age now (design review round 2, R2-1).
   if (publishedOn && reg!.stale) warnings.push(staleCopySentences(reg!.fetched * 1000, c.now).join(' '))
@@ -366,6 +379,10 @@ const approve: Op = (t, c) => {
     warnings.push(`The approval code goes to ${new URL(req.redirect_uri).hostname}, not to ${docHost}, which published the description.`)
   } else {
     warnings.push(`The approval code goes to ${host}, which the application chose.`)
+  }
+  if (included.length) {
+    const wider = granted.filter((g) => OAUTH_SCOPE_INCLUDES[g].some((s) => included.includes(s)))
+    warnings.push(`${wider.join(' and ')} ${wider.length === 1 ? 'includes' : 'include'} ${included.join(' and ')}: the application can do that too.`)
   }
   if (withheld.length) warnings.push(`Not granted, because your key does not hold them or you left them out: ${withheld.join(', ')}.`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
@@ -641,7 +658,8 @@ function inertClient(t: Tenant, now: number): ClientRow | null {
   // client that keeps an older registration and is evicted cannot be approved again, so it is
   // preferred to stay that long). Then any, least recently used first: a tenant is never refused new
   // applications for days because of clients that can do nothing (round 2, B4).
-  return t.one<ClientRow>(
+  return readClient(
+    t,
     `SELECT ${CLIENT_COLS} FROM oauth_clients c WHERE c.tenant = ?
        AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.tenant = c.tenant AND g.client = c.id AND g.revoked_at IS NULL AND g.expires_at > ?)
      ORDER BY CASE WHEN c.client_id LIKE 'https:%' OR c.registered_at > ?
@@ -670,7 +688,7 @@ export function sweepOAuth(t: Tenant, now: number): void {
   )
   for (const c of idle) {
     t.run('DELETE FROM oauth_clients WHERE tenant = ? AND id = ?', t.tenant, c.id)
-    t.audit(SYSTEM, now, 'oauth.client.expire', 'oauth-client', c.id, { name: c.name, redirectUris: JSON.parse(c.redirect_uris) as string[], lastUsedAt: iso(c.last_used_at) }, null)
+    t.audit(SYSTEM, now, 'oauth.client.expire', 'oauth-client', c.id, { name: displayName(c.name), redirectUris: JSON.parse(c.redirect_uris) as string[], lastUsedAt: iso(c.last_used_at) }, null)
   }
 }
 

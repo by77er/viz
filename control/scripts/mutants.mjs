@@ -310,7 +310,7 @@ const mutants = [
   ['D114 body: copies are not counted', [['../dashboard/src/patch.ts', 'if (root.copies.used > MAX_PATCH_COPIED) throw', 'if (false) throw']]],
   ['D114 body: a patch nests as deep as it likes', [['../dashboard/src/patch.ts', 'if (deeperThan(value, MAX_PATCH_DEPTH - at.length)) throw', 'if (false) throw']]],
   ['D114 names: any character is taken', [['src/util.ts', 'const unseen = s === undefined ? null : UNSEEN.exec(s)', 'const unseen = null as RegExpExecArray | null']]],
-  ['D114 names: only control characters are refused', [['src/util.ts', String.raw`/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u`, String.raw`/[\p{Cc}]/u`]]],
+  ['D114 names: only control characters are refused', [['src/util.ts', '(?![\\u{FE00}-\\u{FE0F}])${INVISIBLE_CLASS}|[\\p{Zl}\\p{Zp}\\u{2800}]', '[\\p{Cc}]']]],
   ['D114 names: a dashboard\'s owner may be any text', [['src/ops-dashboards.ts', "nameStr(b.owner, 'owner', { max: 80 })!", "str(b.owner, 'owner', { max: 80 })!"]]],
   // ---- D114: when a secret ends ----
   ['D114 end: the record does not say when its secret ends', [['src/ops-keys.ts', '...(end === null ? {} : { expiresAt: end }) }', '}']]],
@@ -344,6 +344,13 @@ const mutants = [
   ['D114 queue: an alarm waits for its writes however long they take', [['src/outbox.ts', 'const ALARM_WAITS_MS = 10_000', 'const ALARM_WAITS_MS = 600_000']]],
   ['D114 queue: what a rolled-back change queued is left for the next request', [['src/tenant.ts', '      this.outbox.taken() // rolled back with the rest\n', '']]],
   ['D114 queue: the queue is counted for every change', [['src/outbox.ts', "    this.queued.add(name)\n", "    this.queued.add(name)\n    t.one('SELECT COUNT(*) AS n, MIN(created_at) AS m FROM outbox WHERE tenant = ?', t.tenant)\n"]]],
+  // The name an application gives itself, without the characters that show as nothing (contracts/text.ts); what a granted scope includes (contracts/oauth.ts).
+  ['names: only controls, zero-width characters and direction marks are taken out', [['../contracts/text.ts', String.raw`[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}]`, String.raw`[\p{Cc}\p{Cs}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]`]]],
+  ['names: one that an earlier release signed is shown as it signed it', [['src/oauth.ts', 'name: displayName(r.name)', 'name: r.name']]],
+  ['names: one that an earlier release stored is shown as it stored it', [['src/ops-oauth.ts', '({ ...c, name: displayName(c.name) })', 'c']]],
+  ['names: the approval\'s answer puts the name into a sentence', [['src/ops-oauth.ts', `warnings.push("The application's name is the one it gives itself. viz has not checked it.")`, 'warnings.push(`The application\'s name ("${client.name}") is the one it gives itself. viz has not checked it.`)']]],
+  ['includes: what a granted scope includes is said to be withheld', [['src/ops-oauth.ts', 'req.scope.filter((s) => !covers(granted, s))', 'req.scope.filter((s) => !granted.includes(s))']]],
+  ['includes: the approval does not say what a granted scope includes', [['src/ops-oauth.ts', '  if (included.length) {\n', '  if (false) {\n']]],
 ]
 if (CHECK) (await import('../../deploy/ci/mutants-check.cjs')).default(join(import.meta.dirname, '..'), mutants.map(([name, edits]) => ({ name, edits })))
 

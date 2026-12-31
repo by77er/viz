@@ -1,3 +1,4 @@
+import { INVISIBLE_CLASS } from '../../contracts/text'
 import { Problem, invalid } from './errors'
 
 export const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -43,8 +44,11 @@ export function str(v: unknown, field: string, { min = 1, max = 200, optional = 
   return s
 }
 
-/** Control characters (a line break, NUL), ones without a width or that draw a blank letter, ones that turn the text around them, and halves of a pair. Variation selectors are let through: signs are written with them. */
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u
+/**
+ * What a name may not hold: what shows as nothing or turns the text around it (contracts/text.ts), the line and paragraph separators, and
+ * the empty braille cell, which draws a blank. Sixteen variation selectors are let through: signs are written with them (U+FE0F makes an emoji of one).
+ */
+const UNSEEN = new RegExp(String.raw`(?![\u{FE00}-\u{FE0F}])${INVISIBLE_CLASS}|[\p{Zl}\p{Zp}\u{2800}]`, 'u')
 
 /**
  * `str` for a text that names somebody or something: every character of it can be seen, and none changes how
