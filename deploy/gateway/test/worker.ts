@@ -80,3 +80,9 @@ export class FakePublisher extends WorkerEntrypoint {
     return echo('publisher', req)
   }
 }
+/** viz-ingest's `TenantStreams` (contracts/ingest.ts), as control's Tenant object calls it: every stream it is asked for is registered. */
+export class FakeStreams extends WorkerEntrypoint {
+  register() {
+    return { v: 1, status: 'registered', streams: 1 }
+  }
+}

@@ -15,7 +15,9 @@
     { "binding": "CONTROL", "service": "viz-gateway-test", "entrypoint": "FakeControl" },
     { "binding": "RULER", "service": "viz-gateway-test", "entrypoint": "FakeRuler" },
     { "binding": "MCP", "service": "viz-gateway-test", "entrypoint": "FakeMcp" },
-    { "binding": "PUBLISHER", "service": "viz-gateway-test", "entrypoint": "FakePublisher" }
+    { "binding": "PUBLISHER", "service": "viz-gateway-test", "entrypoint": "FakePublisher" },
+    // control's own, for its health route as above and for a new tenant's streams (D111).
+    { "binding": "STREAMS", "service": "viz-gateway-test", "entrypoint": "FakeStreams" }
   ],
   "vars": {
     "DEFAULT_POOL": "{\"pool\":\"shared/c1\",\"slots\":8,\"spread\":2,\"epoch\":1}",
