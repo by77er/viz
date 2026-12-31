@@ -261,7 +261,8 @@ test('DOC-28 the configuration files are well formed and name this deployment', 
   const config = samples(await markdown('/docs/mcp')).filter((s) => s.lang === 'json').map((s) => JSON.parse(s.code))
   assert.equal(config.length, 5)
   for (const c of config) assert.equal((c.mcpServers ?? c.servers).viz.url, `${HERE}/mcp`)
-  const senders = samples(await markdown('/docs/ingest')).filter((s) => s.lang === 'yaml' || s.lang === 'alloy').map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
+  // A sample that only adds a processor to a Collector's file has no address in it.
+  const senders = samples(await markdown('/docs/ingest')).filter((s) => (s.lang === 'yaml' || s.lang === 'alloy') && !s.code.startsWith('processors:')).map((s) => [s.title, /(?:url|endpoint)\s*[:=]\s*"?([^"\s{]+)/.exec(s.code)[1]])
   assert.deepEqual(senders.map(([, url]) => url.replace(HERE, '')), ['/api/v1/write', '/api/v1/write', '', '', '/loki/api/v1/push'])
 })
 

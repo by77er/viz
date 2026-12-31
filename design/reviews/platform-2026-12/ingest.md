@@ -108,6 +108,7 @@ By severity. The ids are fixed because tests and other reviews name them.
   thing most new users send, and nothing on their side says why the graph is empty.
 - **Cause.** `edge/src/otlp.ts:392` and `:627`. **Fix, large**, and being built. Until then the page should say which
   metrics are lost, not only "histograms": the names above, and that the SDK will not say so.
+- **Repaired with D108**: histograms with explicit buckets and summaries are stored as `_bucket`, `_sum` and `_count`.
 
 ### ING-F5 (major): Prometheus, configured as the page shows, drops what viz answers with 429
 

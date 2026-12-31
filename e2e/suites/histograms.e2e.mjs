@@ -136,7 +136,7 @@ describe('OTLP histograms and summaries', { concurrency: true }, () => {
     assert.deepEqual(await at(last), [], 'from then on')
   })
 
-  test('HIS-07 two libraries that report one metric stay two histograms; of one gauge the second is refused and named, not written over the first', async () => {
+  test('HIS-07 two libraries that report one metric stay two histograms; two that report one gauge share its series, and the sender is told', async () => {
     const at = Date.now() - 2_000
     const library = (name, n) => ({
       scope: { name, version: '1.2.3' }, schemaUrl: 'https://example.com/1',
@@ -145,12 +145,13 @@ describe('OTLP histograms and summaries', { concurrency: true }, () => {
     for (const [how, sender] of Object.entries({ proto: otlpProto, json: otlp })) {
       const resource = { attributes: service('libraries', { how }) }
       const p = partial(ok(await sender(key, 'metrics', { resourceMetrics: [{ resource, scopeMetrics: [library('lib/http', 3), library('lib/fetch', 11)] }] }), 200))
-      assert.equal(p.rejected, 1, how)
-      assert.match(p.message, /^1 data point of a series that another instrumentation scope .*, first in his_active$/, how)
+      // The gauge has no scope in its labels: both points are stored in one series, and at one time the last counts.
+      assert.equal(p.rejected, 0, how)
+      assert.match(p.message, /data points of gauges or sums stored in a series that another metric of the same request sends too.*his_active/, how)
       const stored = await samplesOf(key, `{run="${runId}",job="libraries",how="${how}",__name__=~"his_active|his_two_seconds_count"}`)
       const parts = ({ labels: l, samples }) => [l.__name__, l.otel_scope_name, l.otel_scope_version, l.otel_scope_schema_url, samples]
       assert.deepEqual(stored.map(parts).sort((a, b) => (a.join() < b.join() ? -1 : 1)), [
-        ['his_active', undefined, undefined, undefined, [[at, '3']]],
+        ['his_active', undefined, undefined, undefined, [[at, '11']]],
         ['his_two_seconds_count', 'lib/fetch', '1.2.3', 'https://example.com/1', [[at, '11']]],
         ['his_two_seconds_count', 'lib/http', '1.2.3', 'https://example.com/1', [[at, '3']]],
       ], how)

@@ -3,7 +3,7 @@
 // sender had. They are programs this repository does not carry: name a directory with those you have.
 //   VIZ_E2E_SENDERS=~/senders node e2e/run.mjs … --only ingest-senders
 // It may hold `prometheus` (3.x), `otelcol` (any build of the OpenTelemetry Collector with the otlp
-// receiver and the otlphttp exporter), `alloy` and `promtail`. A missing one is skipped. They are only
+// receiver and the otlp_http exporter), `alloy` and `promtail`. A missing one is skipped. They are only
 // run here, never copied from (AGENTS.md, "Licensing").
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -116,7 +116,7 @@ describe('real senders with the documented configuration', { concurrency: true }
 
   test('ING-96 the OpenTelemetry Collector: spans, log records and metrics sent through it are stored as they were', { skip: needs('otelcol') }, async () => {
     const port = await freePort()
-    const snippet = file('otelcol.yaml', documented('yaml', /otlphttp/))
+    const snippet = file('otelcol.yaml', documented('yaml', /otlp_http/))
     const ours = file('otelcol-receiver.yaml', `receivers: { otlp: { protocols: { http: { endpoint: '127.0.0.1:${port}' } } } }\nservice: { telemetry: { metrics: { level: none } } }\n`)
     await start('otelcol', ['--config', snippet, '--config', ours], `http://127.0.0.1:${port}/`)
     await throughOtlp(`http://127.0.0.1:${port}`, 'e2e-otelcol')
