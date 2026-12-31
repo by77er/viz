@@ -2086,6 +2086,12 @@ the new "dryRun on every write" test.
 | 403 | http: a backtest takes any JSON for a body | http: "a backtest with a body that is no object is refused, and says why" |
 | 404 | http: the backtest of a saved monitor takes any JSON for a body | the same |
 
+**On Cloudflare** (a stage of this branch without the app, 2026-12-31, 19:18 to 19:47 UTC; `e2e/run.mjs --only monitors` with a receiver
+of its own): 30 tests passed, 11 are known defects, and one failed: a backtest with the body `null` was answered 500 (MON-12). Three marks for
+defects were stale (MON-03, MON-46, MON-54). On the repaired source MON-03, 12, 46 and 54 pass, and so does MON-55, which is new: a redirect is
+not followed, the monitor says so, and the receiver is told at the next repeat. What stays: a new alert waits as long as a slow receiver takes
+(MON-47: 14.8 s late), and a route added in front of others sends their messages again (MON-51).
+
 **A backtest's body: mutants 403 and 404** (`node scripts/mutants.mjs 403 404`, on a scratch copy, 2026-12-31): 2 of 2 killed; all
 404 match exactly once (`--check`).
 

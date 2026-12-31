@@ -178,6 +178,7 @@ Reproduce each with its test: `node e2e/run.mjs … --only control --name CTL-18
   deleted instead of written. The record of a 60 s overlap always has less.
 - **Fix:** give the record at least 61 s, so that the old secret lives a second or two longer, or make 120 s the shortest
   overlap. Small. Also ING-F4.
+- **Repaired in #48** (D114): the record itself says when its secret ends, and its KV expiration, never nearer than 90 s, only clears it away. CTL-13 passes on a stage (2026-12-31).
 
 ### CTL-F4, major: six of the thirteen limits do nothing, and the answer says they apply
 
