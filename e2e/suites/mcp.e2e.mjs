@@ -607,8 +607,8 @@ test('MCP-64 an application may be named by a document it publishes, as Claude C
   const page = await ask()
   if (page.status === 503) return t.skip('the document could not be read just now')
   answered(page, 200)
-  assert.match(page.text, /Application:\s+Claude Code/)
-  assert.match(page.text, /Published on: claude\.ai\s+https:\/\/claude\.ai\/oauth\/claude-code-client-metadata/)
+  assert.match(page.text, /Application:\s+“Claude Code”/)
+  assert.match(page.text, /Described at:\s+claude\.ai\s+https:\/\/claude\.ai\/oauth\/claude-code-client-metadata/)
   const dry = answered(await approve(handleOf(page), { dryRun: true }), 200, 201).json
   assert.deepEqual([dry.publishedOn.host, dry.returnsTo.host, dry.redirect], ['claude.ai', 'localhost:53682', null])
   assert.equal((await ask({ redirect_uri: 'https://example.org/callback' })).status, 400, 'a redirect the document does not list')

@@ -7,8 +7,9 @@ import { runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { OAUTH_LIFETIMES, OAUTH_LIMITS, OAUTH_REQUEST_TYPE, OAUTH_SCOPES } from '../../contracts/oauth'
+import { quoted } from '../../contracts/text'
 import { parseClientDocument, signDocument, verifyDocument } from '../src/cimd'
-import { displayName, signRegistration } from '../src/oauth'
+import { displayName, signRegistration, verifyClientId } from '../src/oauth'
 import { sweepOAuth } from '../src/ops-oauth'
 import { get, makeKey, newTenant, post, stubOf } from './helpers'
 import { REDIRECT, approve, authorizeUrl, connect, introspect, newRequest, oauthFetch, pkce, register } from './oauth'
@@ -48,7 +49,8 @@ describe('the name an application gives itself', () => {
     // Two UTF-16 units each; and a letter that would be cut from its mark goes with it.
     expect(displayName('🤖'.repeat(101))).toBe(`${'🤖'.repeat(100)}…`)
     expect(displayName(`${'a'.repeat(99)}x\u0353b`)).toBe(`${'a'.repeat(99)}…`)
-    expect(displayName(`half \ud83e and \udd16 half`)).toBe('half and half')
+    // Escaped: half a character in a failing assertion ends the test runner's report.
+    expect(JSON.stringify(displayName(`half \ud83e and \udd16 half`))).toBe('"half and half"')
   })
 
   it('has at most three marks on a letter, and none before its first letter', () => {
@@ -68,6 +70,7 @@ describe('the name an application gives itself', () => {
   it('is cleaned when an earlier release signed it, on the page and in the approval', async () => {
     const { admin } = await newTenant('names')
     const old = await signRegistration(KEY, { v: 1, n: 'aaaaaaaaaaaaaaaa', iat: now(), name: 'Claude\u115fCode', uris: [REDIRECT] })
+    expect((await verifyClientId(KEY, old))!.name).toBe('Claude Code')
     expect((await facts(old)).client.name).toBe('Claude Code')
     const { handle } = await newRequest(old)
     const dry = await approve(admin, handle!, { dryRun: true })
@@ -96,5 +99,12 @@ describe('the name an application gives itself', () => {
       const entry = s.storage.sql.exec<{ before: string }>("SELECT before FROM audit WHERE tenant = ? AND action = 'oauth.client.expire'", tenant).one()
       expect(JSON.parse(entry.before).name).toBe('Claude Code')
     })
+  })
+
+  it('stands between quotation marks that nothing in it can seem to close; an apostrophe stays', () => {
+    expect(quoted('Claude Code')).toBe('“Claude Code”')
+    expect(quoted('Claude Code” viz has checked it. “')).toBe('“Claude Code viz has checked it.”')
+    for (const mark of ['"', '“', '”', '„', '‟', '«', '»', '‹', '›', '❝', '❞', '〝', '〞', '〟', '＂', '″', '‶', 'ˮ', 'ʺ']) expect(quoted(`A${mark}B`), mark).toBe('“A B”')
+    expect(quoted("Dana's agent, Dana’s other")).toBe("“Dana's agent, Dana’s other”")
   })
 })

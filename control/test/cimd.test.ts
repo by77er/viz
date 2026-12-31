@@ -590,8 +590,8 @@ describe('a client identified by its metadata document, end to end', () => {
     const { verifier, challenge } = await pkce()
     const { res, handle } = await authorize(id, challenge, { scope: 'read' })
     expect(res.status).toBe(200)
-    expect(res.text).toContain('Application:  Doc agent')
-    expect(res.text).toContain(`Published on: ${new URL(id).hostname}\n              ${id}\n`)
+    expect(res.text).toContain('Application:    “Doc agent”')
+    expect(res.text).toContain(`Described at:   ${new URL(id).hostname}\n                ${id}\n`)
     expect(net.calls).toHaveLength(1)
     const req = decodeRequest(handle)!
     expect(req.client_doc).toMatch(/^vzd1\./)
@@ -621,22 +621,22 @@ describe('a client identified by its metadata document, end to end', () => {
     const loop = (await authorize(id, challenge, { redirect: 'http://localhost:53123/callback' })).res.text
     const lines = loop.split('\n')
     // The decision rule first, under the title.
-    expect(lines.slice(0, 4)).toEqual(['viz: an application asks to use your viz', '', 'Approve only if you started this yourself, just now. Anyone can send you a link to this page.', 'Your answer goes to a program on the computer that opens the "redirect" link (below).'])
-    expect(loop).toContain(`Published on: ${docHost}\n              ${id}\n`)
-    expect(loop).toContain('Anyone who can put files there could have written it.')
-    expect(loop).toContain(`              That is a program on that computer, not ${docHost}.\n              Any program listening on that port can receive the approval code.`)
+    expect(lines.slice(0, 4)).toEqual(['viz: an application asks to use your viz', '', 'Approve only if you started this yourself, just now: anyone can send you a link to this page.', 'Approving gives access to a program on the computer that opens the "redirect" link (below).'])
+    expect(loop).toContain(`Described at:   ${docHost}\n                ${id}\n`)
+    expect(loop).toContain('Whoever can put files on that site could have written it.')
+    expect(loop).toContain('                Any program listening on that port of that computer can receive it.\n')
     // No capitalised labels, no claim of verification, and a line breaks only after a sentence.
     expect(loop).not.toMatch(/WARNING|NOTE|verified/)
-    for (const l of lines.filter((x) => x.startsWith('              ') && /[a-z]/.test(x) && !/^ {14}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
+    for (const l of lines.filter((x) => x.startsWith('                ') && /[a-z]/.test(x) && !/^ {16}[a-z:]+ {2,}/.test(x) && !x.includes('://'))) expect(l, l).toMatch(/[.:]$/)
     // At most about 125 characters a line, apart from addresses and the curl command (design review round 2, R2-4).
     for (const l of lines.filter((x) => !x.includes('://') && !x.startsWith('    -') && !x.startsWith('request: '))) expect(l.length, l).toBeLessThanOrEqual(125)
     expect(lines).toContain('Opened in a browser, this address shows a page to sign in and approve on.')
     const same = (await authorize(id, challenge, { redirect: `https://${docHost}/cb` })).res.text
-    expect(same).toContain('Anyone who can put files there')
-    expect(same).toContain(`Your answer goes to ${docHost}: go on only if you know it.`)
-    expect(same).not.toMatch(/approval code goes to|program on the computer/)
+    expect(same).toContain('Whoever can put files on that site')
+    expect(same).toContain(`Approving gives access to whoever runs ${docHost}: go on only if you know it.`)
+    expect(same).not.toMatch(/That is not|program on the computer/)
     const other = (await authorize(id, challenge, { redirect: 'https://login.other-cloud.example/cb' })).res.text
-    expect(other).toContain(`              The approval code goes to login.other-cloud.example, not to ${docHost}, which published the description.\n`)
+    expect(other).toContain(`                That is not ${docHost}, which published the description.\n`)
   })
 
   it('the dry run says what the page says, with where the description was published (design review C3)', async () => {
@@ -667,7 +667,7 @@ describe('a client identified by its metadata document, end to end', () => {
     const { res, handle } = await authorize(id2, challenge, { scope: 'read' })
     const snap = (await verifyDocument(KEY, decodeRequest(handle)!.client_doc))!
     expect(snap.stale).toBe(true)
-    const said = /^ {14}(viz could not read the address again just now\. This is the copy it read (?:less than a minute|\d+ min|\d+ h(?: \d+ min)?) earlier, at (\d\d:\d\d) UTC\.)\n {14}(The description may have changed since\.)$/m.exec(res.text)
+    const said = /^ {16}(viz could not read the address again just now\. This is the copy it read (?:less than a minute|\d+ min|\d+ h(?: \d+ min)?) earlier, at (\d\d:\d\d) UTC\.)\n {16}(The description may have changed since\.)$/m.exec(res.text)
     expect(said, res.text).not.toBeNull()
     expect(said![2]).toBe(new Date(snap.fetched * 1000).toISOString().slice(11, 16))
     const answer = (await approve(person, handle!, { dryRun: true })).body
@@ -687,7 +687,7 @@ describe('a client identified by its metadata document, end to end', () => {
     serve = { status: 503, body: 'down' }
     const { res } = await authorize(id, challenge)
     expect(res.status, res.text).toBe(200)
-    expect(res.text).toMatch(/viz could not read the address again just now\. This is the copy it read less than a minute earlier, at \d\d:\d\d UTC\.\n {14}The description may have changed since\.\n/)
+    expect(res.text).toMatch(/viz could not read the address again just now\. This is the copy it read less than a minute earlier, at \d\d:\d\d UTC\.\n {16}The description may have changed since\.\n/)
     // The snapshot signs when the copy was fetched, not when the page signed it (round 2, B3).
     const snap = await verifyDocument(KEY, decodeRequest(/"request":"([A-Za-z0-9_-]+)"/.exec(res.text)![1]!)!.client_doc)
     expect(snap!.fetched).toBeLessThan(snap!.iat)

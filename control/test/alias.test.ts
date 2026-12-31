@@ -53,7 +53,7 @@ describe('a client that connects through the alias', () => {
     const { verifier, challenge } = await pkce()
     const { res, handle } = await authorize(client, challenge, { resource: ALIAS, scope: 'read' })
     expect(res.status).toBe(200)
-    expect(res.text).toContain(`Resource:     ${ALIAS}`)
+    expect(res.text).toMatch(new RegExp(`^Resource: +${ALIAS}$`, "m"))
     const ap = await approve(p.key, handle!)
     expect(ap.status).toBe(201)
     expect(ap.body.grant.resource).toBe(ALIAS)

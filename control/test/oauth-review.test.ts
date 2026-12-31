@@ -354,7 +354,7 @@ describe('minors', () => {
     const { res, handle } = await authorize(clientId, challenge, { redirect: uri })
     expect(res.status).toBe(200)
     expect(res.text).toContain('Approve only if you started this yourself')
-    expect(res.text).toContain('Your answer goes to app.example: go on only if you know it.')
+    expect(res.text).toContain('Approving gives access to whoever runs app.example: go on only if you know it.')
     expect(res.text).not.toContain('program on the computer')
     const dry = await approve(admin, handle!, { dryRun: true })
     expect(dry.status).toBe(201)

@@ -5,9 +5,10 @@
  */
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import tokens from '../../design-system/project/tokens.json'
 import { CLIENT_METADATA, OAUTH_APPROVAL_PATH, OAUTH_REQUEST_TYPE, OAUTH_SCOPES, OAUTH_SCOPE_WORDS, OAUTH_TEXT_PARAM, type OAuthRequestProblem, type OAuthRequestView } from '../../contracts/oauth'
 import { resetDocumentCache } from '../src/cimd'
-import { DOOR_SCRIPT, DOOR_SCRIPT_SHA256, authorizeForm } from '../src/oauth-http'
+import { DOOR_SCRIPT, DOOR_SCRIPT_SHA256, PAGE_STYLE, PAGE_STYLE_SHA256, authorizeForm } from '../src/oauth-http'
 import { decodeRequest } from '../src/oauth'
 import { resetLimiterState } from '../src/ratelimit'
 import worker from '../src/index'
@@ -63,7 +64,8 @@ describe('which form a request gets', () => {
 
   it('the text parameter gives a browser the text, and not the approval page', () => {
     const q = new URLSearchParams({ [OAUTH_TEXT_PARAM]: '1' })
-    expect(authorizeForm(BROWSER, q)).toBe('text')
+    expect(authorizeForm(BROWSER, q)).toBe('text-page')
+    expect(authorizeForm('*/*', q)).toBe('text')
     expect(authorizeForm(OAUTH_REQUEST_TYPE, q)).toBe('json')
   })
 
@@ -80,7 +82,7 @@ describe('which form a request gets', () => {
     for (const r of [plain, await html(url), await facts(url)]) expect(r.headers.get('Vary')).toBe('Accept')
     expect(plain.text).toContain('\nOpened in a browser, this address shows a page to sign in and approve on.\nTo approve from a terminal, send this with an admin key that a person holds, not an agent\'s:\n')
     // Reached by its parameter, the same address shows text in a browser too, so it does not say otherwise.
-    const asked = await html(`${url}&${OAUTH_TEXT_PARAM}=1`)
+    const asked = await text(`${url}&${OAUTH_TEXT_PARAM}=1`)
     expect(asked.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
     expect(asked.text).toContain('\nThe page to approve on needs JavaScript.\nTo approve without it, send this with an admin key that a person holds, not an agent\'s:\n')
     expect(asked.text).not.toContain('Opened in a browser')
@@ -106,7 +108,7 @@ describe('the HTML form: a door to the approval page and nothing else', () => {
     expect(DOOR_SCRIPT).toContain(`location.replace('${OAUTH_APPROVAL_PATH}'+location.search)`)
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(DOOR_SCRIPT)))
     expect(DOOR_SCRIPT_SHA256).toBe(btoa(String.fromCharCode(...digest)))
-    expect(r.headers.get('Content-Security-Policy')).toBe(`default-src 'none'; script-src 'sha256-${DOOR_SCRIPT_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+    expect(r.headers.get('Content-Security-Policy')).toBe(`default-src 'none'; script-src 'sha256-${DOOR_SCRIPT_SHA256}'; style-src 'sha256-${PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
   })
 
   it('may not be framed, kept, read by another site or told to anyone, and does not redirect', async () => {
@@ -127,15 +129,41 @@ describe('the HTML form: a door to the approval page and nothing else', () => {
     const client = await newClient()
     const { challenge } = await pkce()
     const r = await html(authorizeUrl(client, challenge, { scope: 'read', state: 'a b&c' }))
-    expect(r.text).toContain('Approve only if you started this yourself, just now. Anyone can send you a link to this page.')
+    expect(r.text).toContain('Approve only if you started this yourself, just now: anyone can send you a link to this page.')
     expect(r.text).toContain('needs JavaScript')
-    expect(r.text).toContain('Nothing has been approved')
+    expect(r.text).toContain('nothing has been approved, and nothing has been stored')
     const href = /<a href="([^"]+)">/.exec(r.text)![1]!.replace(/&amp;/g, '&')
     const there = await html(href)
-    expect(there.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
-    expect(there.text).toContain('Application:  Test agent')
+    expect(there.headers.get('Content-Type')).toBe('text/html; charset=utf-8')
+    expect(there.text).toContain('Application:    “Test agent”')
     const handle = /"request":"([A-Za-z0-9_-]+)"/.exec(there.text)![1]!
     expect(decodeRequest(handle)).toMatchObject({ client_id: client, code_challenge: challenge, state: 'a b&c', scope: ['read'] })
+  })
+
+  it('gives a browser that text as a page a phone can lay out, with the same words, and an application\'s name in it as text', async () => {
+    const url = `${authorizeUrl(await newClient({ client_name: 'A </pre><script>alert(1)</script> & "B"' }), (await pkce()).challenge)}&${OAUTH_TEXT_PARAM}=1`
+    const [page, plain] = [await html(url), await text(url)]
+    expect(page.text).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    expect(page.text).not.toMatch(/<script|<\/pre>[^]*<\/pre>/)
+    expect(/<pre>([^]*)<\/pre>/.exec(page.text)![1]!.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')).toBe(plain.text)
+    expect(plain.text).toContain('“A </pre><script>alert(1)</script> & B”')
+    expect(page.headers.get('Content-Security-Policy')).toBe(`default-src 'none'; style-src 'sha256-${PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+    // A request that cannot be approved is a page too, with its status.
+    const refused = await html(`/oauth/authorize?client_id=x&${OAUTH_TEXT_PARAM}=1`)
+    expect([refused.status, refused.headers.get('Content-Type')]).toEqual([400, 'text/html; charset=utf-8'])
+    expect(refused.text).toContain('<pre>viz: this authorization request cannot be completed.')
+  })
+
+  it('both pages have one style, allowed by its hash, in the design system\'s values and with a way on a finger can hit', async () => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(PAGE_STYLE)))
+    expect(PAGE_STYLE_SHA256).toBe(btoa(String.fromCharCode(...digest)))
+    const url = authorizeUrl(await newClient(), (await pkce()).challenge)
+    for (const at of [url, `${url}&${OAUTH_TEXT_PARAM}=1`]) expect([...(await html(at)).text.matchAll(/<style>([^]*?)<\/style>/g)].map((m) => m[1])).toEqual([PAGE_STYLE])
+    const value = (name: string) => tokens.color.tokens.find((t) => t.name === name)!.value as { light: string; dark: string }
+    const colours = (theme: 'light' | 'dark') => ['ground', 'ink', 'ink-secondary', 'rule-control', 'focus'].map((n) => `--${n}:${value(n)[theme]}`).join(';')
+    expect(PAGE_STYLE).toContain(`:root{color-scheme:light dark;${colours('light')}}`)
+    expect(PAGE_STYLE).toContain(`@media (prefers-color-scheme:dark){:root{${colours('dark')}}}`)
+    expect(PAGE_STYLE).toContain(`min-height:${tokens.size.tokens.find((t) => t.name === 'control-touch')!.value};`)
   })
 
   it('writes nothing of a hostile query into the page but its own link, percent-encoded', async () => {
@@ -221,18 +249,18 @@ describe('the facts for the approval page', () => {
     expect((await facts(authorizeUrl(id, challenge, { redirect: 'https://login.other-cloud.example/cb' }))).body.returnsTo).toEqual({ host: 'login.other-cloud.example', uri: 'https://login.other-cloud.example/cb', loopback: false, otherHost: true })
   })
 
-  it('the text says first where the answer goes, and who receives the approval code there: a program here, the publisher, another site', async () => {
+  it('the text says first where the answer goes, and who gets access there: a program here, the publisher, another site', async () => {
     const id = docUrl()
     vi.stubGlobal('fetch', serveDoc(id))
     const { challenge } = await pkce()
     const under = async (redirect: string) => {
       const t = (await text(authorizeUrl(id, challenge, { redirect }))).text
-      return [/^Approve only .*\n(Your answer .*)$/m.exec(t)![1], /Returns to: .*\n.*\n((?: {14}.*\n)+)Asks for:/.exec(t)![1]!.replace(/^ {14}/gm, '').trimEnd()]
+      return [/^Approve only .*\n(Approving gives .*)$/m.exec(t)![1], /Access goes to: .*\n.*\n((?: {16}.*\n)*)Asks for:/.exec(t)![1]!.trim()]
     }
     const host = new URL(id).hostname
-    expect(await under('http://localhost:53123/callback')).toEqual(['Your answer goes to a program on the computer that opens the "redirect" link (below).', `That is a program on that computer, not ${host}.\nAny program listening on that port can receive the approval code.`])
-    expect(await under(`https://${host}/cb`)).toEqual([`Your answer goes to ${host}: go on only if you know it.`, 'Whoever runs that site receives the approval code.'])
-    expect(await under('https://login.other-cloud.example/cb')).toEqual(['Your answer goes to login.other-cloud.example: go on only if you know it.', `The approval code goes to login.other-cloud.example, not to ${host}, which published the description.`])
+    expect(await under('http://localhost:53123/callback')).toEqual(['Approving gives access to a program on the computer that opens the "redirect" link (below).', 'Any program listening on that port of that computer can receive it.'])
+    expect(await under(`https://${host}/cb`)).toEqual([`Approving gives access to whoever runs ${host}: go on only if you know it.`, ''])
+    expect(await under('https://login.other-cloud.example/cb')).toEqual(['Approving gives access to whoever runs login.other-cloud.example: go on only if you know it.', `That is not ${host}, which published the description.`])
   })
 
   it('of an application that registered itself, the text says that nobody is known to have made it', async () => {
@@ -240,11 +268,11 @@ describe('the facts for the approval page', () => {
     vi.stubGlobal('fetch', serveDoc(id))
     const { challenge } = await pkce()
     const own = (await text(authorizeUrl(await newClient(), challenge))).text
-    expect(own).toContain('\nMade by:      viz does not know. Any program can give itself this name.\n')
-    expect(own).not.toContain('Published on:')
+    expect(own).toContain('\nApplication:    “Test agent”\n                That is what it calls itself. viz does not know who made it: any program can register under any name.\n')
+    expect(own).not.toContain('Described at:')
     const published = (await text(authorizeUrl(id, challenge, { redirect: 'http://localhost:1/callback' }))).text
-    expect(published).toContain(`\nPublished on: ${new URL(id).hostname}\n              ${id}\n              viz read the application's description there. Anyone who can put files there could have written it.\n`)
-    expect(published).not.toContain('Made by:')
+    expect(published).toContain(`\nApplication:    “Claude Code”\n                That is what it calls itself. viz has not checked it.\nDescribed at:   ${new URL(id).hostname}\n                ${id}\n                Whoever can put files on that site could have written it.\n`)
+    expect(published).not.toContain('does not know who made it')
   })
 
   it('a copy that could not be read again is said to be one, with when it was read', async () => {
@@ -266,14 +294,14 @@ describe('the facts for the approval page', () => {
     const r = await facts(url)
     const t = (await text(url)).text
     expect([...r.body.scopes].sort()).toEqual([...OAUTH_SCOPES].sort())
-    const line = (s: string) => t.split('\n').find((l) => l.startsWith(`              ${s} `))!.slice(14 + s.length).trim()
+    const line = (s: string) => t.split('\n').find((l) => l.startsWith(`                ${s} `))!.slice(16 + s.length).trim()
     for (const s of OAUTH_SCOPES) expect(line(s).startsWith(OAUTH_SCOPE_WORDS[s])).toBe(true)
     // What a wider scope includes is said with it, whether or not it was asked for by name.
     expect(line('dashboards:write')).toBe(OAUTH_SCOPE_WORDS['dashboards:write'])
     expect(line('dashboards:apply')).toBe(OAUTH_SCOPE_WORDS['dashboards:apply'])
     // What one includes is on a line of its own.
-    expect(t).toMatch(/for a person to apply\n {32}includes dashboards:read\n/)
-    expect(t).toMatch(/\n {32}includes dashboards:read and dashboards:write\n/)
+    expect(t).toMatch(/for a person to apply\n {34}includes dashboards:read\n/)
+    expect(t).toMatch(/\n {34}includes dashboards:read and dashboards:write\n/)
     expect(line('read')).toBe(OAUTH_SCOPE_WORDS.read)
   })
 })
@@ -352,7 +380,7 @@ describe('what a request says is not said again by viz', () => {
   const sentences = (v: unknown, key = ''): string[] =>
     typeof v === 'string' ? (OWN.has(key) ? [] : [v]) : typeof v === 'object' && v !== null ? Object.entries(v).flatMap(([k, x]) => (OWN.has(k) ? [] : [...sentences(x, Array.isArray(v) ? key : k), ...(Array.isArray(v) ? [] : [k])])) : []
   /** The text form without the line that holds a link back, and without the application's own name and addresses, each on a line of its own. */
-  const lines = (t: string) => t.split('\n').filter((l) => !l.startsWith('  http://') && !/^(Application: |Returns to: | {14}http)/.test(l) && !l.includes('"request":"') && !l.startsWith('request: ')).join('\n')
+  const lines = (t: string) => t.split('\n').filter((l) => !l.startsWith('  http://') && !/^(Application: |Access goes to: | {16}http)/.test(l) && !l.includes('"request":"') && !l.startsWith('request: ')).join('\n')
 
   it.each(WORDS)('no answer of an OAuth endpoint repeats %j, whichever parameter carries it', async (word) => {
     const client = await newClient()

@@ -25,6 +25,7 @@ import { Problem, invalid, notFound } from './errors'
 import type { Actor } from './identity'
 import { mayApply } from './ops-dashboards'
 import { dropKey, mintKey, newKey } from './ops-keys'
+import { general } from './ops-settings'
 import { REFRESHES_PER_WINDOW, REFRESH_WINDOW_MS } from './ratelimit'
 import {
   type AuthzRequest,
@@ -306,7 +307,8 @@ const approve: Op = (t, c) => {
   // Asked for and not held by the key, and what the request's application has already: said also when a limit refuses the approval, so
   // that the person can make room with `ends` (contracts/oauth.ts, OAuthApproveAnswer).
   const mine = approverScopes(c.id.scopes)
-  const atLimit = (known: GrantRow[]) => ({ earlier: known.map(connection), withheld: notGiven(req.scope, req.scope.filter((s) => mine.has(s))) })
+  const { agentsMayApply } = general(t)
+  const atLimit = (known: GrantRow[]) => ({ earlier: known.map(connection), withheld: notGiven(req.scope, req.scope.filter((s) => mine.has(s))), agentsMayApply })
 
   // The client: bound in this tenant already, or a signed registration young enough to bind now. A
   // client identified by its metadata document (D99) always needs a young snapshot, bound or not: the
@@ -386,9 +388,11 @@ const approve: Op = (t, c) => {
   }
 
   // Bounds per tenant.
-  const recent = t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_grants WHERE tenant = ? AND created_at > ?', t.tenant, c.now - HOUR_MS)!.n
-  if (recent >= OAUTH_LIMITS.approvalsPerHour) {
-    throw new Problem(429, 'too-many-approvals', `This tenant approved ${OAUTH_LIMITS.approvalsPerHour} OAuth clients in the last hour, the most it may.`, 'Wait, then approve again.', atLimit(left), { 'Retry-After': '600' })
+  const recent = t.all<{ at: number }>('SELECT created_at AS at FROM oauth_grants WHERE tenant = ? AND created_at > ? ORDER BY created_at DESC LIMIT ?', t.tenant, c.now - HOUR_MS, OAUTH_LIMITS.approvalsPerHour)
+  if (recent.length >= OAUTH_LIMITS.approvalsPerHour) {
+    // The next is accepted once the oldest of the most recent ones that fill the hour is an hour old.
+    const retryAfterS = Math.max(1, Math.ceil((recent.at(-1)!.at + HOUR_MS - c.now) / 1000))
+    throw new Problem(429, 'too-many-approvals', `This tenant approved ${OAUTH_LIMITS.approvalsPerHour} OAuth clients in the last hour, the most it may.`, `Approve again in ${retryAfterS} seconds.`, { ...atLimit(left), retryAfterS }, { 'Retry-After': String(retryAfterS) })
   }
   if (t.one<{ n: number }>('SELECT COUNT(*) AS n FROM oauth_grants WHERE tenant = ? AND revoked_at IS NULL AND expires_at > ?', t.tenant, c.now)!.n >= OAUTH_LIMITS.liveGrantsPerTenant) {
     throw new Problem(409, 'too-many-grants', `This tenant already has ${OAUTH_LIMITS.liveGrantsPerTenant} live OAuth grants.`, 'Revoke grants that are no longer used: POST /api/v1/control/oauth/grants/{id}/revoke.', atLimit(left))
@@ -466,7 +470,7 @@ const approve: Op = (t, c) => {
   if (left.length) warnings.push(`Earlier connections of this application that your key approved and that stay: ${left.length}. To end them with this approval, name them in "ends" ("earlier" lists them).`)
   // A dry run is the consent preview: exactly what would be granted, and no code.
   const redirect = c.dryRun ? null : callback(req.redirect_uri, { code: p.code!, state: req.state, iss: cfg.issuer })
-  const answer: OAuthApproveAnswer = { outcome: 'approved', grant: view, withheld, earlier: left.map(connection), ended: ended.map(connection), returnsTo: { host, uri: req.redirect_uri }, publishedOn, warnings, redirect, codeExpiresAt: iso(codeExpires)!, shownOnce: true }
+  const answer: OAuthApproveAnswer = { outcome: 'approved', grant: view, withheld, earlier: left.map(connection), ended: ended.map(connection), agentsMayApply, returnsTo: { host, uri: req.redirect_uri }, publishedOn, warnings, redirect, codeExpiresAt: iso(codeExpires)!, shownOnce: true }
   return { status: 201, body: answer }
 }
 

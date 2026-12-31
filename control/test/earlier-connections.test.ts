@@ -7,13 +7,22 @@ import { runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { OAUTH_LIMITS, OAUTH_SCOPES } from '../../contracts/oauth'
 import { DEFAULT_CAPS } from '../src/caps'
-import { get, makeKey, newTenant, post, stubOf } from './helpers'
+import { call, get, makeKey, newTenant, post, stubOf } from './helpers'
 import { RESOURCE, approve, codeOf, connect, exchange, introspect, newClient, newRequest, refresh, revokeAtServer } from './oauth'
 
 const personKey = async (admin: string) => (await makeKey(admin, ['admin', ...OAUTH_SCOPES])).key
 const sql = (tenant: string, q: string, ...b: SqlStorageValue[]) => runInDurableObject(stubOf(tenant), (_i, s) => s.storage.sql.exec(q, ...b).toArray())
 const ids = (list: { grant: string }[]) => list.map((x) => x.grant)
 const live = async (admin: string) => ((await get(admin, '/oauth/grants')).body.items as { id: string }[]).map((g) => g.id).sort()
+
+it('the answer about an approval says whether the tenant lets applications change dashboards by themselves now', async () => {
+  const { admin } = await newTenant('may-apply')
+  const dana = await personKey(admin)
+  const { handle } = await newRequest(await newClient(), { scope: 'dashboards:apply' })
+  expect((await approve(dana, handle!, { dryRun: true })).body.agentsMayApply).toBe(false)
+  expect((await call(admin, 'PUT', '/settings/general', { value: { agentsMayApply: true } })).status).toBe(200)
+  expect((await approve(dana, handle!, { dryRun: true })).body.agentsMayApply).toBe(true)
+})
 
 describe('an application that signs in again', () => {
   it('the approval names its earlier connections, and leaves them when it is not told otherwise', async () => {
@@ -31,6 +40,19 @@ describe('an application that signs in again', () => {
     for (const c of [one, two]) expect(await introspect(tenant, c.access)).toMatchObject({ status: 'active' })
     expect(one.approval).toMatchObject({ earlier: [], ended: [] })
     expect(one.approval.warnings.join(' ')).not.toContain('Earlier connections')
+  })
+
+  it('one that is over is not offered, and may be named; one of another application may not, over or not', async () => {
+    const { tenant, admin } = await newTenant('earlier')
+    const dana = await personKey(admin)
+    const one = await connect(dana)
+    const other = await connect(dana)
+    await sql(tenant, 'UPDATE oauth_grants SET expires_at = 1 WHERE tenant = ? AND id = ?', tenant, one.grant.id)
+    expect((await post(admin, `/oauth/grants/${other.grant.id}/revoke`)).status).toBe(200)
+    const { handle } = await newRequest(one.clientId)
+    const dry = await approve(dana, handle!, { dryRun: true, ends: [one.grant.id] })
+    expect([dry.status, dry.body.earlier, dry.body.ended]).toEqual([201, [], []])
+    expect((await approve(dana, handle!, { dryRun: true, ends: [other.grant.id] })).status).toBe(422)
   })
 
   it('the ones it names end with the approval, in one transaction and one audit entry; the others stay', async () => {
@@ -109,6 +131,7 @@ describe('an application that signs in again', () => {
         expect(ids(r.body.earlier), code).toEqual([one.grant.id])
         // `admin` stands for the dashboards scopes; a key that does not hold monitors:read cannot grant it.
         expect(r.body.withheld, code).toEqual(['monitors:read'])
+        expect(r.body.agentsMayApply, code).toBe(false)
       }
       return (await newRequest(one.clientId, { scope: 'read' })).handle!
     }

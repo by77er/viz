@@ -4081,6 +4081,10 @@
                         ]
                       }
                     },
+                    "agentsMayApply": {
+                      "type": "boolean",
+                      "description": "Whether the tenant lets applications change dashboards by themselves now. False: dashboards:apply is granted and does nothing until the setting is on."
+                    },
                     "returnsTo": {
                       "type": "object",
                       "properties": {
@@ -4149,6 +4153,7 @@
                     "withheld",
                     "earlier",
                     "ended",
+                    "agentsMayApply",
                     "returnsTo",
                     "publishedOn",
                     "warnings",

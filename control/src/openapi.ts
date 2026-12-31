@@ -383,8 +383,8 @@ const operations: Record<string, OpDoc> = {
       201,
       'Approved. The redirect is shown in this response only; null in a dry run.',
       obj(
-        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), earlier: arr(EARLIER), ended: arr(EARLIER), returnsTo: obj({ host: str(), uri: str() }), publishedOn: nullable(obj({ host: str(), uri: str('The client id URL its metadata document was read at.'), readAt: time() })), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
-        ['outcome', 'grant', 'withheld', 'earlier', 'ended', 'returnsTo', 'publishedOn', 'warnings', 'redirect'],
+        { outcome: str(), grant: ref('OAuthGrant'), withheld: arr(ref('OAuthScope')), earlier: arr(EARLIER), ended: arr(EARLIER), agentsMayApply: { type: 'boolean', description: 'Whether the tenant lets applications change dashboards by themselves now. False: dashboards:apply is granted and does nothing until the setting is on.' }, returnsTo: obj({ host: str(), uri: str() }), publishedOn: nullable(obj({ host: str(), uri: str('The client id URL its metadata document was read at.'), readAt: time() })), warnings: arr(str()), redirect: nullable(str('The callback with code, state and iss.')), codeExpiresAt: time(), shownOnce: { type: 'boolean' }, kv: ref('KvState') },
+        ['outcome', 'grant', 'withheld', 'earlier', 'ended', 'agentsMayApply', 'returnsTo', 'publishedOn', 'warnings', 'redirect'],
       ),
     ],
     errors: [403, 409, 422, 429],

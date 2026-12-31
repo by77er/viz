@@ -21,6 +21,7 @@ import {
   parseCredential,
   redirectUriMatches,
 } from '../../contracts/oauth'
+import { quoted } from '../../contracts/text'
 import { clientDocument, clientIdUrlProblem, signDocument, staleCopySentences } from './cimd'
 import { Problem } from './errors'
 import { type AuthzRequest, CODE_CHALLENGE, type OAuthEnv, callback, canonicalResource, credentialExpired, credentialTagValid, displayName, encodeRequest, isLoopback, oauthConfig, parseScope, redirectProblem, sameResource, servedResource, signRegistration, verifyClientId, type OAuthConfig } from './oauth'
@@ -214,8 +215,8 @@ async function register(req: Request, cfg: OAuthConfig): Promise<Response> {
 /** What the text says of one scope: what it lets an application do and, on a line of its own, what it includes. Behind the description that would be longer than a window shows. */
 function scopeLines(s: OAuthScope, pad: number, words: Readonly<Record<OAuthScope, string>>): string[] {
   const includes = OAUTH_SCOPE_INCLUDES[s]
-  const lines = [`              ${s.padEnd(pad)}  ${words[s]}`]
-  if (includes.length > 0) lines.push(`              ${' '.repeat(pad)}  includes ${includes.join(' and ')}`)
+  const lines = [`                ${s.padEnd(pad)}  ${words[s]}`]
+  if (includes.length > 0) lines.push(`                ${' '.repeat(pad)}  includes ${includes.join(' and ')}`)
   return lines
 }
 
@@ -231,7 +232,8 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Sec
 
 const page = (status: number, text: string, extra: Record<string, string> = {}): Response => new Response(text, { status, headers: { ...TEXT_HEADERS, ...extra } })
 
-export type AuthorizeForm = 'text' | 'html' | 'json'
+/** `text-page`: the text, for a browser that asked for it by its parameter, as a page it can lay out. */
+export type AuthorizeForm = 'text' | 'text-page' | 'html' | 'json'
 
 /**
  * Which form of the page a request asks for. A media type counts only when it is named and not
@@ -248,12 +250,34 @@ export function authorizeForm(accept: string | null, query: URLSearchParams): Au
     if (type) q[type] = Math.max(q[type] ?? 0, Number.isFinite(n) ? n : 0)
   }
   if ((q[OAUTH_REQUEST_TYPE] ?? 0) > 0) return 'json'
-  if (query.has(OAUTH_TEXT_PARAM)) return 'text'
-  return (q['text/html'] ?? 0) > 0 && q['text/html']! >= (q['text/plain'] ?? 0) ? 'html' : 'text'
+  const browser = (q['text/html'] ?? 0) > 0 && q['text/html']! >= (q['text/plain'] ?? 0)
+  if (query.has(OAUTH_TEXT_PARAM)) return browser ? 'text-page' : 'text'
+  return browser ? 'html' : 'text'
 }
 
 /** What decides, said first in every form of the page: whoever made the link may not be the person who opens it (review of D44, m-5). */
-const RULE = 'Approve only if you started this yourself, just now. Anyone can send you a link to this page.'
+const RULE = 'Approve only if you started this yourself, just now: anyone can send you a link to this page.'
+/** The title of every form and of the app's page (app/src/connect/start.tsx): one request has one name. */
+const TITLE = 'An application asks to use your viz'
+
+/**
+ * The style of control's two HTML pages, for browsers that run no script: the design system's values, written out because control serves
+ * no file of the app's. A test holds each to `design-system/project/tokens.json`. A finger's height for the way on.
+ */
+export const PAGE_STYLE = [
+  ':root{color-scheme:light dark;--ground:#ffffff;--ink:#111111;--ink-secondary:#474747;--rule-control:#8a8a8a;--focus:#1257ff}',
+  '@media (prefers-color-scheme:dark){:root{--ground:#121212;--ink:#f2f2f2;--ink-secondary:#b8b8b8;--rule-control:#707070;--focus:#5c8dff}}',
+  'body{margin:0;background:var(--ground);color:var(--ink);font:400 14px/20px Arial,Helvetica,sans-serif}',
+  'main{max-width:576px;padding:24px 16px}',
+  'h1{margin:0 0 8px;font-size:28px;line-height:34px;font-weight:400}',
+  'p{margin:0 0 12px}',
+  'small{font-size:13px;line-height:18px;color:var(--ink-secondary)}',
+  'a{display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding:0 12px;border:1px solid var(--rule-control);border-radius:4px;color:inherit;font-weight:600;text-decoration:none}',
+  'a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}',
+  'pre{margin:0;padding:24px 16px;font:400 13px/20px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}',
+].join('\n')
+/** Its SHA-256, as `DOOR_SCRIPT_SHA256`. */
+export const PAGE_STYLE_SHA256 = 'EdeugRYKekXFz6OhUM8XCQIDhnS0WOzfiEVNWNk2iFo='
 
 /** The one script of the HTML form: hide what is written for a browser without script, and open the approval page in this page's place in the history. */
 export const DOOR_SCRIPT = `document.documentElement.hidden=true;location.replace('${OAUTH_APPROVAL_PATH}'+location.search)`
@@ -274,17 +298,18 @@ function door(url: URL, head: boolean): Response {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Connection request &middot; viz</title>
+<title>${TITLE}</title>
+<style>${PAGE_STYLE}</style>
 <script>${DOOR_SCRIPT}</script>
 </head>
 <body>
 <main>
-<h1>An application asks to use your viz</h1>
+<h1>${TITLE}</h1>
 <p>${RULE}</p>
-<p>The page to approve on needs JavaScript, which this browser does not run here. Nothing has been approved, and nothing has been stored.</p>
-<p><a href="/oauth/authorize?${q.toString().replace(/&/g, '&amp;')}">Read the request as plain text</a>: who asks, for what, where the answer goes, and how to approve it with a command.</p>
-<p>To refuse, close this page.</p>
+<p>The page to approve on needs JavaScript, which this browser does not run here.</p>
+<p><a href="/oauth/authorize?${q.toString().replace(/&/g, '&amp;')}">Read the request as plain text</a></p>
+<p><small>It says who asks, for what, who gets access, and how to approve it with a command.</small></p>
+<p>To refuse, close this page: nothing has been approved, and nothing has been stored.</p>
 </main>
 </body>
 </html>
@@ -292,9 +317,30 @@ function door(url: URL, head: boolean): Response {
   return new Response(head ? null : html, {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${DOOR_SCRIPT_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${DOOR_SCRIPT_SHA256}'; style-src 'sha256-${PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       ...PAGE_HEADERS,
     },
+  })
+}
+
+/** The text as a page: the same words, wrapped at the width of the screen. The text holds an application's name and addresses, so what HTML reads as its own is written out. */
+function textPage(status: number, text: string, head: boolean, extra: Record<string, string> = {}): Response {
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${TITLE}</title>
+<style>${PAGE_STYLE}</style>
+</head>
+<body>
+<pre>${text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>
+</body>
+</html>
+`
+  return new Response(head ? null : html, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, ...PAGE_HEADERS, ...extra },
   })
 }
 
@@ -361,7 +407,10 @@ const documentUnavailable = (retryAfterS: number): Refused => ({
 })
 
 function refusal(r: Refused, form: AuthorizeForm, head: boolean): Response {
-  if (form !== 'json') return page(r.status, head ? '' : (r.text ?? `viz: ${r.headline}\n\n${r.why}\n\n${r.next}\n`), r.headers)
+  if (form !== 'json') {
+    const text = r.text ?? `viz: ${r.headline}\n\n${r.why}\n\n${r.next}\n`
+    return form === 'text-page' ? textPage(r.status, text, head, r.headers) : page(r.status, head ? '' : text, r.headers)
+  }
   const p = new Problem(r.status, r.code, r.why, r.next, { tell: r.tell }, r.headers)
   return new Response(head ? null : JSON.stringify(p.body()), { status: r.status, headers: { 'Content-Type': 'application/problem+json', ...PAGE_HEADERS, ...p.headers } })
 }
@@ -469,34 +518,31 @@ function requestText(v: OAuthRequestView, cfg: OAuthConfig, asked: boolean): str
     '',
     // Anyone can make this link and send it to a person (review of D44, m-5): the rule comes first, and who gets the answer with it.
     RULE,
-    v.returnsTo.loopback ? 'Your answer goes to a program on the computer that opens the "redirect" link (below).' : `Your answer goes to ${v.returnsTo.host}: go on only if you know it.`,
+    v.returnsTo.loopback ? 'Approving gives access to a program on the computer that opens the "redirect" link (below).' : `Approving gives access to whoever runs ${v.returnsTo.host}: go on only if you know it.`,
     '',
-    `Application:  ${v.client.name}`,
-    '              The name the application gives itself. viz has not checked it.',
+    `Application:    ${quoted(v.client.name)}`,
+    `                That is what it calls itself. ${doc !== null ? 'viz has not checked it.' : 'viz does not know who made it: any program can register under any name.'}`,
     ...(doc !== null
       ? [
-          `Published on: ${doc.host}`,
-          `              ${doc.uri}`,
-          "              viz read the application's description there. Anyone who can put files there could have written it.",
+          `Described at:   ${doc.host}`,
+          `                ${doc.uri}`,
+          '                Whoever can put files on that site could have written it.',
           // A copy past its freshness, served because this URL could not be read again (round 2, B2),
           // with its age and why that matters (design review round 2, R2-3).
-          ...(doc.stale ? staleCopySentences(Date.parse(doc.readAt), Date.parse(v.checkedAt)).map((l) => `              ${l}`) : []),
+          ...(doc.stale ? staleCopySentences(Date.parse(doc.readAt), Date.parse(v.checkedAt)).map((l) => `                ${l}`) : []),
         ]
-      : ['Made by:      viz does not know. Any program can give itself this name.']),
-    `Returns to:   ${v.returnsTo.host}`,
-    `              ${v.returnsTo.uri}`,
-    // Where the approval code goes, in plain sentences (design review C2, C4).
-    ...(v.returnsTo.loopback
-      ? [`              That is a program on that computer${doc !== null ? `, not ${doc.host}` : ''}.`, '              Any program listening on that port can receive the approval code.']
-      : v.returnsTo.otherHost
-        ? [`              The approval code goes to ${new URL(v.returnsTo.uri).hostname}, not to ${doc!.host}, which published the description.`]
-        : ['              Whoever runs that site receives the approval code.']),
+      : []),
+    `Access goes to: ${v.returnsTo.host}`,
+    `                ${v.returnsTo.uri}`,
+    // Who gets access stands at the top, for every request. Here: what the address alone does not tell.
+    ...(v.returnsTo.loopback ? ['                Any program listening on that port of that computer can receive it.'] : []),
+    ...(v.returnsTo.otherHost ? [`                That is not ${doc!.host}, which published the description.`] : []),
     'Asks for:',
     ...v.scopes.flatMap((s) => scopeLines(s, pad, v.words)),
-    `Resource:     ${v.resource}`,
-    `If approved:  access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days.`,
-    '              An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.',
-    '              It never gets a scope the approving key does not hold.',
+    `Resource:       ${v.resource}`,
+    `If approved:    access tokens last ${OAUTH_LIFETIMES.accessSeconds / 60} minutes and are renewed for at most ${OAUTH_LIFETIMES.grantDays} days.`,
+    '                An admin can end it at any time: POST /api/v1/control/oauth/grants/{grant}/revoke.',
+    '                It never gets a scope the approving key does not hold.',
     '',
     // At most about 125 characters a line (design review round 2, R2-4): broken between sentences.
     asked ? 'The page to approve on needs JavaScript.' : 'Opened in a browser, this address shows a page to sign in and approve on.',
@@ -527,7 +573,8 @@ async function authorize(req: Request, env: OAuthHttpEnv, cfg: OAuthConfig, form
   const v = await checkRequest(req, env, cfg, q)
   if ('code' in v) return refusal(v, form, head)
   if (form === 'json') return new Response(head ? null : JSON.stringify(v), { headers: { 'Content-Type': `${OAUTH_REQUEST_TYPE}; charset=utf-8`, ...PAGE_HEADERS } })
-  return page(200, head ? '' : requestText(v, cfg, q.has(OAUTH_TEXT_PARAM)))
+  const text = requestText(v, cfg, q.has(OAUTH_TEXT_PARAM))
+  return form === 'text-page' ? textPage(200, text, head) : page(200, head ? '' : text)
 }
 
 // ---- token and revocation ----

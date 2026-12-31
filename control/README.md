@@ -580,9 +580,10 @@ does for it, in `src/oauth-http.ts`:
 
 | `Accept` | Form |
 |---|---|
-| names `text/html`, not below `text/plain` | HTML, always 200: one script opens `/connect` with the same query, and the words are for a browser that runs none (what this is, the rule, a link to the text form by `viz_text=1`). It checks, fetches and counts nothing, so it says the same about every request; the policy allows that one script by its hash |
+| names `text/html`, not below `text/plain` | HTML, always 200: one script opens `/connect` with the same query, and the words are for a browser that runs none (what this is, the rule, a link to the text form by `viz_text=1`), in the design system's colours and sizes. It checks, fetches and counts nothing, so it says the same about every request; the policy allows that one script and the page's style, each by its hash |
 | names `application/vnd.viz.oauth-request+json` | the facts (`OAuthRequestView`), or a problem document whose `code` says what is wrong and whose `tell` holds the link that tells the application, when there is one (`OAuthRequestProblem`) |
-| anything else, or nothing: a wildcard, `application/json`, `text/plain`; or the query has `viz_text` | plain text, as every client was answered before D107. Its words are for people and change; the last line is `request: ` and the request to approve, for a program that reads it |
+| names `text/html`, and the query has `viz_text` | the plain text, unchanged, in an HTML page that breaks its lines to the window: for a person whose browser runs no scripts |
+| anything else, or nothing: a wildcard, `application/json`, `text/plain` | plain text. Its words are for people and change; the last line is `request: ` and the request to approve, for a program that reads it |
 
 The text and the facts are made from one checked request (`checkRequest`), so they cannot say different things. The link that
 declines (`access_denied`, the state, `iss`) is made here and opened by the page, on a press.
@@ -626,6 +627,8 @@ that registers itself anew at every sign-in has a new id each time, and its earl
 - A wider dashboards scope includes the narrower ones (`OAUTH_SCOPE_INCLUDES` in `contracts/oauth.ts`, held to the routes here and to mcp's
   checks by a test in each): `dashboards:write` also reads, `dashboards:apply` also reads and proposes. The page says so beside the scope, a warning
   names what is included without having been granted by name, and `withheld` never lists it: leaving `dashboards:read` out while `dashboards:write` is granted withholds nothing.
+- The answer, and a refusal at a limit, says whether the tenant lets agents apply changes by themselves now (`agentsMayApply`): the page says
+  it beside `dashboards:apply`. A refusal for the hour's approvals says how long it lasts (`retryAfterS`, and `Retry-After`), to the second.
 - `dryRun: true` is the consent preview: the grant exactly as it would be, `redirect: null`,
   nothing stored.
 - Approval stores the client in the tenant (first time), the grant, the grant's key
@@ -713,7 +716,7 @@ Claude Code, ChatGPT and VS Code publish one). At `/oauth/authorize`:
   (`registered_at`); content fetched earlier and approved later changes nothing about it and is
   checked against its current URIs (review A3; round 2, B3, which found the signing time let a
   cached copy signed later roll a client back). The page shows the document's URL under
-  "Published on: <host>", the one verified fact about such a client, with what it is worth: it
+  "Described at", the one verified fact about such a client, with what it is worth: it
   shows only where the description is published, and anyone who can put files on that host could
   have written it; when the redirect URI's host differs from the client id's host, the page says
   where the approval code goes instead (review A7; design review C1, C2). The dry-run approval
@@ -1404,12 +1407,17 @@ the endpoints has a count of its own, and no header a sender writes gives it ano
 Against the source before the change all seven of its tests fail. Mutants (`node scripts/mutants.mjs "answers and counts"`, on a copy whose unmutated tests passed first): 6 of 7 killed. The seventh, `error_description` keeping every
 character, survives because every sentence viz has today keeps to the characters OAuth allows; the filter is for one written later.
 
+2026-12-31, D107 on the merged tree (what the approval page needs to say who gets access, that a tenant is full, and whether applications may change
+dashboards by themselves; the text form as a page): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 558 of 558 in 40 files; `tsc` clean. **Mutants**: all 66
+in `scripts/mutants.mjs` named "D107:", on a copy, against `authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `oauth`, `oauth-answers`, `oauth-review`, `cimd`,
+`words-version` and `ratelimit` (276 tests, first green unmutated): **66 of 66 killed**. Two of them only
+since their tests were changed: a name that an earlier release signed is now asked of `verifyClientId` itself (the page's facts clean it once more), and a test of half a character compares
+it escaped, because the character itself ended the test runner's report. `mcp/` against the same contracts: 269 of 269 in 14 files, `tsc` clean.
+
 2026-12-24, D107, second round (refusals in viz's own words, a count for each use and sender, what a wider scope includes, limits that say what could make room, names, a
 used code that stays when its grant ends, the wording a grant was approved under): `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`: 488 of 488 in 35
 files; `tsc` clean. New: `test/client-names.test.ts` and `test/words-version.test.ts`; the other cases are in the files of the behaviour they
-belong to. **Mutants**: every one in `scripts/mutants.mjs` named "D107:" applies to the source as it is; of these the first 27, in the order of the list, were run against
-`authorize-forms`, `approve-once`, `earlier-connections`, `client-names`, `ratelimit` and `words-version` (100 tests, first green unmutated): **27 of 27 killed**. The
-ones after "names: what shows as nothing stays in a name" (the rest of the names, the counts, the limits, what a scope includes, the wording) have **not been run yet**.
+belong to.
 
 2026-12-24, D107, first round (the approval page's side of `/oauth/authorize`, one approval per request, and an application's earlier connections): `npx vitest run
 --maxWorkers=2` with a fresh `--fsModuleCachePath`: 463 of 463 in 33 files; `tsc` clean. New: `test/authorize-forms.test.ts`
@@ -2907,9 +2915,8 @@ ratelimit (1).
   who asks and where the answer goes before a press counts; for an https address, whoever runs that site gets the access
   (D107, "What stays"). The `kind` of an approver key is a label: an agent given a
   person's admin key can approve itself. Open.
-- **OAuth: the plain text loses its label column at 400 px.** A phone browser wraps the aligned `Application:` / `Published on:` /
-  `Returns to:` rows. Since D107 a browser gets the approval page instead, and meets the text only when it runs no script and the
-  person asks for it.
+- **OAuth: the text form's label column** holds at 80 columns. A browser that asks for it gets it as a page that breaks the lines to its
+  window, and at 400 px the second line of a long value starts at the left.
 - **OAuth: a request can be approved again about ten minutes after an approval whose code was never used** (D107): by then the
   code's row, which is how a second approval is recognised, is gone. The grant made then ends by itself unless its code is used,
   and only the application that made the request can use it.
